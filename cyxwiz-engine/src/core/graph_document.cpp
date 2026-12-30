@@ -6,6 +6,7 @@
 #include "extension_node_document.h"
 #include "fitted_state_link.h"
 #include "graph_node_factory.h"
+#include "graph_pin_identity.h"
 #include "pipeline_runtime_capabilities.h"
 #include "../gui/node_import_guardrails.h"
 
@@ -515,6 +516,19 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
         out.next_node_id = max_node_id + 1;
         out.next_link_id = max_link_id + 1;
         out.next_pin_id = next_pin_id;
+        const bool restored = graph_pins::Restore(content, out);
+        if (restored && !preserve_legacy_data_boundary) {
+            // RebuildDataBoundaryPins annotates a migrated node. Adding the same
+            // marker to an unmodified v2 node changes the recorded model hash.
+            for (size_t i = 0; i < out.nodes.size(); ++i) {
+                auto& node = out.nodes[i];
+                if (node.type != NodeType::DataInput && node.type != NodeType::DataSplit &&
+                    node.type != NodeType::DataLoader) continue;
+                const auto& saved = content.at("nodes")[i];
+                if (!saved.contains("parameters") || !saved.at("parameters").contains("data_boundary_pin_contract"))
+                    node.parameters.erase("data_boundary_pin_contract");
+            }
+        }
         return true;
     } catch (const std::exception& e) {
         error = e.what();

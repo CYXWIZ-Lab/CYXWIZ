@@ -330,6 +330,9 @@ public:
     void SetPythonDiagnosticsCallback(std::function<std::string()> callback) { python_diagnostics_callback_ = callback; }
 
     // Compute device selection callback
+    void SetDeviceEvidenceAppliedCallback(std::function<void()> cb) {
+        device_evidence_applied_callback_ = std::move(cb);
+    }
     void SetComputeDeviceChangedCallback(
         std::function<bool(DeviceType,
                            int,
@@ -663,6 +666,7 @@ private:
     // Keep the last verification error visible even after task history rotates.
     std::shared_ptr<AsyncTask> route_qualification_task_;
     bool route_qualification_task_refreshed_ = true;
+    std::function<void()> device_evidence_applied_callback_;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the
     // providers it started with)

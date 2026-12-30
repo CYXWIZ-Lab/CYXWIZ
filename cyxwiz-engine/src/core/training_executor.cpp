@@ -1,6 +1,9 @@
 #include "training_executor.h"
 #include "studio_live_debug.h"
+#include "studio_health.h"
+#include "studio_live_pins.h"
 #include "backward_history.h"
+#include "update_capture.h"
 #include "user_folders.h"
 #include "training_report_window.h"
 #include "metric_accumulator.h"
@@ -917,7 +920,7 @@ void TrainingExecutor::Train(
             fail_run("initialization_failed");
             return;
         }
-        if (studio_live_) studio_live_->Bind(training_run_id, module_provenance_);
+        if (studio_live_) studio_live_->Bind(training_run_id, module_provenance_, &config_);
         LogTrainingBackendPlacementPlan(config_);
         // A sequential model's chains of Dense layers, fused as the placement
         // plan placed them (the same plan, from the same configuration)
@@ -1347,6 +1350,7 @@ void TrainingExecutor::Train(
         trace_facts.stratified = config_.stratified;
         trace_facts.shuffled = config_.shuffle;
         trace_facts.objective = config_.GetLossName();
+        trace_facts.pairs = config_.dataset_roles.pair_audit;
         try {
             if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
             const auto& bindings = config_.dataset_roles;
@@ -1361,7 +1365,8 @@ void TrainingExecutor::Train(
             };
             if (shares(roles.dev.get()) && shares(roles.test.get())) {
                 if (const auto* arrow = dynamic_cast<const ArrowDatasetBatcher*>(first))
-                    arrow->DescribePartition(trace_facts);
+                    arrow->DescribePartition(trace_facts, config_.dataset_roles.policy.whole_classes,
+                                             {config_.train_ratio, config_.val_ratio, config_.test_ratio});
                 else if (const auto* disk = dynamic_cast<const ParquetArrowBatcher*>(first)) {
                     if (const auto* split = disk->RowSplit()) {
                         trace_facts.assigned.assign(split->counts.begin(), split->counts.end());
@@ -1710,6 +1715,7 @@ void TrainingExecutor::Train(
         if (p.module_index && *p.module_index < snapshot_run_record_.module_nodes.size())
             snapshot_run_record_.module_nodes[*p.module_index] = p.node_id;
     snapshot_run_record_.checkpoint_folder = run_folder_.string();
+    if (auto check = std::move(prepared_reader_check_); check) check(resume_identity_);
     if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&
         (resume_enabled_ || !resume_from_.empty())) {
         try {
@@ -3060,6 +3066,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         return false;
     }
     if (report) health_sample_pending_ = true;
+    if (studio_live_ && studio_live_->pending_update_ && config_.grad_accum_steps > 1)
+        update_history::ObserveBatch(studio_live_->pending_update_, batch_num,
+            loss_->GetReduction() == Reduction::Mean, gradient_weight, device_gradient_weight, grads);
 
     const int grad_accum_steps =
         training_contract::ClampGradientAccumulationSteps(
@@ -3209,7 +3218,13 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
     // A plain Adam steps every tensor, with the clip, in one provider launch
     // while the run's provider takes it (optimizer_step.h)
     if (config_.optimizer_type == gui::NodeType::Adam) step_settings.joint_adam = &joint_adam_;
+    if (studio_live_ && studio_live_->pending_update_)
+        update_history::Before(studio_live_->pending_update_, *model_, module_provenance_, *optimizer_,
+                               gradients, step_settings, batch_num, std::max(1, gradient_accumulated_batches_));
     GradientNorm norm = ApplyOptimizerStep(*model_, *optimizer_, gradients, step_settings);
+    if (studio_live_ && studio_live_->pending_update_)
+        update_history::After(std::move(studio_live_->pending_update_), *model_, *optimizer_, gradients, norm,
+                              step_settings.joint_adam && step_settings.joint_adam->together);
     // Keep the raw norm (including NaN and infinity) on the device until a
     // reported batch needs it. CPU clipping already computed the host scalar.
     if (step_settings.grad_clip_norm > 0.0f) {
@@ -4050,6 +4065,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
 
+    if (studio_live_) studio_live_->pending_update_.reset();
     TrainingStepInput step;
     bool stopped = false;  // the pass ended before its last batch
     while (!batches.Complete()) {
@@ -4135,8 +4151,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             // Install before forward so a fused dense chain cannot hide a backward call.
             StudioRecording history_graph;
             std::optional<backward_history::Recorder> history;
-            if (trace_batch && step.batch && !step.batch->HasSparseFeatures()) {
-                history_graph = StudioRecording::Decode(studio_graph_);
+            std::optional<backward_history::Pass> sparse_sample;
+            if (trace_batch && step.batch) {
                 backward_history::Pass record;
                 record.run = snapshot_run_record_.run_id;
                 record.epoch = epoch;
@@ -4150,10 +4166,34 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
                 const auto& receipt=step.batch->trace;
-                if (receipt && !record.rows.empty() && receipt->rows==record.rows)
+                if (receipt && !record.rows.empty() && receipt->rows==record.rows) {
+                    if (receipt->origin.first_draw==0) record.origin=receipt->origin;
                     record.transforms=std::move(receipt->steps);
-                history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+                }
+                if (step.batch->HasSparseFeatures()) {
+                    // Keep the row receipt without installing unsupported sparse pin hooks.
+                    if (record.origin.reader==backward_history::ReaderKind::Sparse)
+                        sparse_sample.emplace(std::move(record));
+                } else {
+                    history_graph = StudioRecording::Decode(studio_graph_);
+                    auto& pending = studio_live_->pending_update_;
+                    if (studio_live_->record_updates && !record.run.empty() && !record.accumulation) {
+                        pending = std::make_shared<update_history::Step>();
+                        pending->run = record.run;
+                        pending->epoch = epoch;
+                        pending->revision = history_graph.revision;
+                        pending->batch = batch_num;
+                        pending->total_batches = total;
+                        pending->before_step = record.update;
+                    }
+                    history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record),
+                                    pending.get());
+                }
             }
+            // Install after the recorder and before breakpoints so all observers chain.
+            auto health_scope = studio_live_ && studio_live_->health_session
+                ? studio_live_->health_session->Observe(*model_, step, epoch, batch_num,
+                    UsesSpatialSequentialInput(config_), bool(preference_reference_)) : nullptr;
             // Preserve existing instrumentation through the entire observed step.
             struct ReverseScope {
                 IExecutableModel* model = nullptr;
@@ -4162,14 +4202,24 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     if (model) model->SetLayerBackwardObserver(std::move(prior));
                 }
             } reverse;
-            if (studio_live_ && studio_live_->Armed() && !preference_reference_)
-                studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+            std::optional<LivePinScope> pins;
+            if (studio_live_ && studio_live_->Armed()) {
+                if (preference_reference_)
+                    studio_live_->Unsupported("Live watches are unavailable for preference pairs.");
+                else if (step.batch && step.batch->HasSparseFeatures())
+                    studio_live_->Unsupported("Sparse CSR bypasses pin callbacks. Gradient coverage is unknown.");
+                else {
+                    studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_),
+                                             epoch, batch_num);
+                    if (studio_live_->PinMode()) pins.emplace(*model_, *studio_live_, epoch, batch_num);
+                }
+            }
             if (studio_live_ && studio_live_->Watching(true) && !preference_reference_) {
                 reverse.model = model_.get();
                 reverse.prior = model_->ExchangeBackwardObserver({});
                 model_->SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
                     if (reverse.prior) reverse.prior(i, gradient);
-                    if (!ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
+                    if (!pins && !ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
                 });
             }
             if (preference_reference_) {
@@ -4196,7 +4246,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 } restore{*model_, model_->ExchangeForwardObserver({})};
                 model_->SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
                     if (restore.prior) restore.prior(i, in, out, ms);
-                    if (!ShouldStop()) studio_live_->Observe(i, in, out, epoch, batch_num);
+                    if (!ShouldStop() && (!pins || !pins->GraphForward()))
+                        studio_live_->Observe(i, in, out, epoch, batch_num);
                 });
                 predictions = StepForward(step);
                 studio_live_->EndPass();
@@ -4209,6 +4260,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 }
             } else {
                 predictions = StepForward(step);
+            }
+            if (!preference_reference_) {
                 // A loss target the model makes (a Monotonic Alignment's
                 // Durations, TOFIX251 251.16a), read after the forward.
                 batches.ReadMadeTargets(*model_, step);
@@ -4291,6 +4344,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
             if (!reverse.model) backward();
             if (history && !ShouldStop()) history->Finish();
+            if (sparse_sample && !ShouldStop()) try {
+                backward_history::Save(*sparse_sample);
+            } catch (const std::exception& ex) {
+                spdlog::warn("Could not save sparse sample history: {}",ex.what());
+            }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
         }

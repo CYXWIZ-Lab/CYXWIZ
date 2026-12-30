@@ -80,7 +80,8 @@ def sgd(model: torch.nn.Module, settings: dict[str, str]) -> torch.optim.Optimiz
 
 
 def case(name: str, node: str | None, params: dict[str, str],
-         optimizer_settings: dict[str, str] | None = None, batch_norm: bool = False) -> dict[str, Any]:
+         optimizer_settings: dict[str, str] | None = None, batch_norm: bool = False,
+         batch_repeats: int = 1) -> dict[str, Any]:
     dense = torch.nn.Linear(2, 1)
     norm = torch.nn.BatchNorm1d(1)
     model = torch.nn.Sequential(dense, norm) if batch_norm else dense
@@ -90,17 +91,25 @@ def case(name: str, node: str | None, params: dict[str, str],
         dense.weight.copy_(torch.tensor(INITIAL[weight_name]).reshape(2, 1).t())
         dense.bias.copy_(torch.tensor(INITIAL[bias_name]))
     optimizer = sgd(model, optimizer_settings or {})
-    x = torch.tensor([X0, X1]).t()
-    y = torch.tensor(LABEL).reshape(-1, 1)
+    # Preserve the two updates per epoch while exercising longer gradient reductions.
+    def expand(values: list[float]) -> list[float]:
+        return [v for i in range(0, len(values), BATCH_SIZE)
+                for v in values[i:i + BATCH_SIZE] * batch_repeats]
+
+    x = torch.tensor([expand(X0), expand(X1)]).t()
+    y = torch.tensor(expand(LABEL)).reshape(-1, 1)
+    batch = BATCH_SIZE * batch_repeats
     for _ in range(EPOCHS):
-        for start in range(0, len(LABEL), BATCH_SIZE):
+        for start in range(0, len(y), batch):
             optimizer.zero_grad()
-            out = model(x[start:start + BATCH_SIZE])
-            loss = torch.nn.functional.mse_loss(out, y[start:start + BATCH_SIZE])
+            out = model(x[start:start + batch])
+            loss = torch.nn.functional.mse_loss(out, y[start:start + batch])
             loss = loss + penalty(node, params, model)
             loss.backward()
             optimizer.step()
     result: dict[str, Any] = {"name": name}
+    if batch_repeats != 1:
+        result["batch_repeats"] = batch_repeats
     if node is not None:
         result["node"] = node
         result["parameters"] = params
@@ -125,6 +134,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
+    # Preserve both original CPU references. The BatchNorm reduction order
+    # depends on the number of threads used to generate each fixture.
+    torch.set_num_threads(6)
     fixture = {
         "schema_version": SCHEMA_VERSION,
         "torch_version": torch.__version__,
@@ -154,6 +166,9 @@ def main() -> None:
             case("batch_norm_l2", "L2Regularization", {"lambda": "0.05"}, batch_norm=True),
         ],
     }
+    torch.set_num_threads(2)
+    fixture["cases"].append(case("batch_norm_l2_long", "L2Regularization", {"lambda": "0.05"},
+                                 batch_norm=True, batch_repeats=64))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {args.output}")

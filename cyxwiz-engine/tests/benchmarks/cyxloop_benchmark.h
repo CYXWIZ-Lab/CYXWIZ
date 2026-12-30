@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cyxwiz/sequential.h>
+#include <cyxwiz/neural_provider.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <arrayfire.h>
 #include <algorithm>
 #include <chrono>
@@ -16,6 +18,16 @@ namespace cyxwiz::test {
 // not process RSS, provider-private memory or a kernel's transient peak.
 inline void BenchmarkCyxLoop(int repeat) {
     using Clock = std::chrono::steady_clock;
+    // Report actual dispatches. An active GPU alone does not establish
+    // that the selected shape used a fused attention kernel.
+    static thread_local size_t forwards, backwards;
+    forwards = backwards = 0;
+    const ScopedNeuralDispatchObserver observer([](const NeuralDispatchEvent& event) {
+        if (event.outcome != NeuralDispatchOutcome::Ran) return;
+        if (event.op == NeuralOpName(NeuralOp::AttentionForward)) ++forwards;
+        if (event.op == NeuralOpName(NeuralOp::AttentionBackward)) ++backwards;
+    });
+    const ScopedNeuralProviderFailurePolicy strict(NeuralProviderFailurePolicy::Fail);
     constexpr int width = 128, heads = 4, steps = 64, batch = 2, decode = 8;
     const auto tensor = [](int b, int t) {
         const auto a = af::randu(af::dim4(b, t, width), f32);
@@ -77,6 +89,7 @@ inline void BenchmarkCyxLoop(int repeat) {
             sample("inference");
         }
         sample("end");
+        std::printf("FUSED %d %zu %zu\n", repeat, forwards, backwards);
         return;
     }
     {
@@ -113,6 +126,7 @@ inline void BenchmarkCyxLoop(int repeat) {
         sample("decode");
     }
     sample("end");
+    std::printf("FUSED %d %zu %zu\n", repeat, forwards, backwards);
 }
 
 } // namespace cyxwiz::test

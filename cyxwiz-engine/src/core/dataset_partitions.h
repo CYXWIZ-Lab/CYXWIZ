@@ -1,5 +1,7 @@
 #pragma once
 
+#include "split_pair_audit.h"
+
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
@@ -149,6 +151,8 @@ struct ResolvedDatasetPartitions {
     DatasetSourceRef test;
     SplitPolicy policy;
     PartitionManifest manifest;
+    // Transient launch evidence, outside the partition identity and checkpoint.
+    sample_trace::PairAudit pair_audit{};
 };
 
 // Compatibility names for the existing tabular launcher while it is moved to

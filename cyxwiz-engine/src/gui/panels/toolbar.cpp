@@ -18,6 +18,7 @@
 #include "../dock_style.h"
 #include "../../core/compute_path_evidence.h"
 #include "../../core/execution_device_context.h"
+#include "../../core/execution_device_preferences.h"
 #include "../../core/project_manager.h"
 #include "../../core/route_qualification_service.h"
 #include "../../core/training_manager.h"
@@ -41,8 +42,11 @@ void ToolbarPanel::ApplyVerifiedComputePathEvidence() {
     compute_path_evidence_pending_->store(false);
     const auto snapshot = GetRouteQualificationSnapshot();
     if (!snapshot) return;
-    const auto applied = ApplyComputePathEvidence(*snapshot, Device::GetAvailableDevices());
+    auto inventory = Device::GetAvailableDevices();
+    const auto applied = ApplyComputePathEvidence(*snapshot, inventory);
+    RefreshExecutionRouteResolution(std::move(inventory));
     if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
+    if (device_evidence_applied_callback_) device_evidence_applied_callback_();
 }
 
 void ToolbarPanel::Render() {

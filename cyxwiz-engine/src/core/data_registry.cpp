@@ -904,6 +904,33 @@ static std::shared_ptr<arrow::Table> CompactIntegerColumns(
     return new_table;
 }
 
+// A Parquet cache hit can add all-valid bitmaps to columns that the CSV
+// reader produced without them. Keep both paths identical for memory reporting
+// and replay. Share the values and leave actual nulls and nested layouts alone.
+static std::shared_ptr<arrow::Table> CanonicalCsvBuffers(const std::shared_ptr<arrow::Table>& table) {
+    if (!table) return table;
+    auto columns = table->columns();
+    bool changed = false;
+    for (auto& column : columns) {
+        if (!arrow::is_primitive(column->type()->id())) continue;
+        auto chunks = column->chunks();
+        bool stripped = false;
+        for (auto& chunk : chunks) {
+            const auto& buffers = chunk->data()->buffers;
+            if (buffers.empty() || !buffers.front() || chunk->null_count() != 0) continue;
+            auto view = chunk->data()->Copy();
+            view->buffers.front().reset();
+            chunk = arrow::MakeArray(std::move(view));
+            stripped = true;
+        }
+        if (stripped) {
+            column = std::make_shared<arrow::ChunkedArray>(std::move(chunks), column->type());
+            changed = true;
+        }
+    }
+    return changed ? arrow::Table::Make(table->schema(), std::move(columns), table->num_rows()) : table;
+}
+
 std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
     const std::string& path, const std::string& name,
     bool has_header, char delimiter, int skip_rows, int64_t max_rows,
@@ -1123,7 +1150,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
         // mnist_784 where Arrow promotes uint8 pixels to int64, this reduces
         // memory by 8x and makes per-batch reads 8x less data-bound. Runs
         // after bounded ingestion so the min/max scan only sees kept rows.
-        auto compacted = CompactIntegerColumns(dataset->GetArrowTable());
+        auto compacted = CanonicalCsvBuffers(CompactIntegerColumns(dataset->GetArrowTable()));
         if (compacted && compacted.get() != dataset->GetArrowTable().get()) {
             dataset = std::make_shared<ArrowDataset>(compacted, unique_name);
         }
@@ -1278,6 +1305,9 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
             auto cached_dataset = ArrowDataset::FromParquet(
                 cache_path, final_name);
             if (cached_dataset) {
+                auto canonical = CanonicalCsvBuffers(cached_dataset->GetArrowTable());
+                if (canonical != cached_dataset->GetArrowTable())
+                    cached_dataset = std::make_shared<ArrowDataset>(std::move(canonical), final_name);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     InvalidateTabularPublicationUnlocked(final_name);

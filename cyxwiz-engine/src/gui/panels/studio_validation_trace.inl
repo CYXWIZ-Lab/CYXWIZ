@@ -201,6 +201,7 @@ void ValidationSamples(const bh::Validation& v,const std::optional<bh::Validatio
     const auto j=item.slot;
     Fact("Batch",std::to_string(batch.batch));
     Fact("Slot",std::to_string(j+1));
+    DrawOrigin(batch,j);
     if (item.occurrence) Fact("Occurrence",std::to_string(item.occurrence+1));
     if (vt::Known(input,j)) {
         Fact("Target",Number(input.targets[j]));

@@ -408,6 +408,17 @@ void TestRunCheckpoint(const fs::path& work) {
     const auto latest = cyxwiz::FindRunCheckpoint(work / "resume", cyxwiz::RunCheckpoint::LatestResume);
     Check(latest.has_value() && latest->filename() == "resume-0003-0000000", "the newest checkpoint is after epoch 2");
     if (!latest) return;
+    Check(cyxwiz::ReadCheckpointGraph(*latest, identity.run_id) == identity.graph_json &&
+              cyxwiz::ReadCheckpointGraph(*latest, "unrelated").empty(),
+          "graph-only lookup verifies the run ID");
+    const auto graph_only = work / "graph-only";
+    fs::create_directories(graph_only);
+    for (const auto* file : {"manifest.json", "graph.cyxgraph"})
+        fs::copy_file(*latest / file, graph_only / file, fs::copy_options::overwrite_existing);
+    Check(cyxwiz::ReadCheckpointGraph(graph_only, identity.run_id) == identity.graph_json,
+          "recording lookup skips model and optimizer payloads");
+    std::ofstream(graph_only / "graph.cyxgraph", std::ios::app) << ' ';
+    Check(cyxwiz::ReadCheckpointGraph(graph_only, identity.run_id).empty(), "damaged graph is rejected");
 
     std::string error;
     const auto view = cyxwiz::OpenCheckpoint(*latest, error);

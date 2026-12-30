@@ -1,11 +1,13 @@
 #include "cyxwiz/layers/transformer.h"
 #include <cyxwiz/attention_dimensions.h>
+#include <cyxwiz/neural_provider.h>
 #include "cyxwiz/activations/relu.h"
 #include "../arrayfire_backend_utils.h"
 #include "attention_mask.h"
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -713,9 +715,13 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
         throw std::invalid_argument(
             "TransformerDecoderLayer block_layout=parallel and sandwich_norm support the decoder-only path only");
     }
-    // The caller's tgt_mask is arbitrary here: keep self-attention on the
-    // ArrayFire path, which applies the mask as given.
-    self_attn_->ClearStandardMaskDeclaration();
+    // Unlike decoder-only mode, an absent target mask means bidirectional
+    // attention. Each explicit additive mask needs the ArrayFire path only
+    // for its own attention block.
+    if (tgt_mask) self_attn_->ClearStandardMaskDeclaration();
+    else self_attn_->DeclareStandardMask(false);
+    if (memory_mask) cross_attn_->ClearStandardMaskDeclaration();
+    else cross_attn_->DeclareStandardMask(false);
     cached_has_cross_attention_ = true;
 
     const auto& shape = tgt.Shape();
@@ -1066,16 +1072,54 @@ Tensor TransformerDecoderLayer::ForwardIncremental(const Tensor& input, size_t p
     // Each pass keeps its own key/value cache (pass 1 here, the others in the
     // replicas), so a looped block decodes like `repeat` stacked blocks.
     ValidateTransformerSequence(input, d_model_, dim_feedforward_);
-    Tensor x = options_.step_signal == TransformerStepSignal::StepEmbedding
-        ? ForwardIncrementalBlock(AddStepSignal(input, input, 0), position_offset)
-        : ForwardIncrementalBlock(input, position_offset);
-    for (size_t pass = 1; pass <= replicas_.size(); ++pass) {
-        auto& replica = *replicas_[pass - 1];
-        x = options_.step_signal == TransformerStepSignal::None
-            ? replica.ForwardIncremental(x, position_offset)
-            : replica.ForwardIncremental(AddStepSignal(x, input, pass), position_offset);
+    const auto run_passes = [&](const Tensor& tokens, size_t offset) {
+        Tensor x = options_.step_signal == TransformerStepSignal::StepEmbedding
+            ? ForwardIncrementalBlock(AddStepSignal(tokens, tokens, 0), offset)
+            : ForwardIncrementalBlock(tokens, offset);
+        for (size_t pass = 1; pass <= replicas_.size(); ++pass) {
+            auto& replica = *replicas_[pass - 1];
+            x = options_.step_signal == TransformerStepSignal::None
+                ? replica.ForwardIncremental(x, offset)
+                : replica.ForwardIncremental(AddStepSignal(x, tokens, pass), offset);
+        }
+        return x;
+    };
+
+    // The ArrayFire fallback masks a dense score matrix even for a local
+    // window. Limit prefill to 256 queries and at most one window of history
+    // per pass. Leave providers that can fuse attention the original request.
+    constexpr size_t chunk = 256;
+    const auto& shape = input.Shape();
+    const size_t steps = shape[1];
+    if (training_ || steps <= chunk || !options_.sliding_window ||
+        static_cast<size_t>(options_.sliding_window) > steps / 2 ||
+        !NeuralProviderRegistry::Instance().ListServing(CaptureCurrentNeuralDeviceTarget(),
+                                                        NeuralOp::AttentionForward).empty()) {
+        return run_passes(input, position_offset);
     }
-    return x;
+    if (steps > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        position_offset > static_cast<size_t>(std::numeric_limits<dim_t>::max()) - steps) {
+        throw std::invalid_argument("TransformerDecoderLayer incremental position exceeds the device index range");
+    }
+    const size_t previous = self_attn_->CachedPositions();
+    const af::array source = input.GetSemanticArray();
+    af::array output(source.dims(), f32);
+    try {
+        for (size_t first = 0; first < steps; first += chunk) {
+            const size_t count = std::min(chunk, steps - first);
+            const af::seq rows(static_cast<double>(first), static_cast<double>(first + count - 1));
+            const Tensor tokens = Tensor::FromSemanticArray(source(af::span, rows, af::span),
+                                                           {shape[0], count, shape[2]});
+            const Tensor result = run_passes(tokens, position_offset + first);
+            output(af::span, rows, af::span) = result.GetSemanticArray();
+        }
+        return Tensor::FromSemanticArray(output, shape);
+    } catch (...) {
+        // A bad continuation offset leaves the existing history usable. A
+        // partially consumed prompt must never leave the passes out of sync.
+        if (!position_offset || self_attn_->CachedPositions() != previous) ResetIncrementalState();
+        throw;
+    }
 }
 
 Tensor TransformerDecoderLayer::ForwardIncrementalBlock(const Tensor& input, size_t position_offset) {

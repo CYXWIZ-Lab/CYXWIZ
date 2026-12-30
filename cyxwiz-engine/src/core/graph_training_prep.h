@@ -72,12 +72,10 @@ std::string ReadTrainedTable(TrainingConfiguration& config, const std::string& d
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const TrainingConfiguration& config);
 
-// Supplied Dev/Test roles: schema compatibility and bounded leakage checks
-// (tabular), or required sequence columns (sequence graphs). False = refuse.
-// Marks the supplied Validation / Test roles whose rows are in the Training
-// table (its partition holds 1 / 2, TOFIX178 S0-g4); ValidateSuppliedRolePreflight
-// calls it first.
-void MarkJoinedSuppliedRoles(ResolvedDatasetRoles& roles);
+// Train, Run Test and restart must agree on supplied labels and on which
+// partitions were already joined to the training table by a pipeline.
+void ResolveSuppliedRoleInputs(ResolvedDatasetRoles& roles);
+// Check schema compatibility and leakage or the required sequence columns.
 bool ValidateSuppliedRolePreflight(ResolvedDatasetRoles& roles, const TrainingConfiguration& config,
                                    LaunchBlock& launch_result);
 bool ValidateSequenceLaunchColumns(const std::string& dataset_name, const TrainingConfiguration& config,

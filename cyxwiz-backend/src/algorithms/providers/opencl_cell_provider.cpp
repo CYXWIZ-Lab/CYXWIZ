@@ -536,7 +536,13 @@ constexpr const char* kAttentionKernelSource = R"CLC(
 // row's keys end at min(Sk, key_lengths[b]): padded keys get no attention and
 // no dK / dV.
 #define ATTN_BR 64
+// dK/dV uses two vector tiles and three scalar tiles. At D=128
+// 32 rows would need 33,152 bytes, above a 32 KiB local memory limit.
+#if HEAD_DIM > 126
+#define ATTN_BC 16
+#else
 #define ATTN_BC 32
+#endif
 
 // Counter-based attention-dropout mask, identical to the CUDA tenant's.
 float cyx_keep(ulong seed, ulong index, float p) {
@@ -651,6 +657,7 @@ void cyx_attention_backward_dq(__global const float* Q, __global const float* K,
                                __global const float* dO, __global const float* LSE, __global const float* delta,
                                __global const float* slopes, int has_slopes,
                                __global const float* key_lengths, int has_lengths, __global float* dQ,
+                               __global float* inv_mass,
                                int B, int H, int KVH, int Sq, int Sk, int q_offset,
                                int causal, int window, float softcap, float scale, float dropout, ulong seed)
 {
@@ -674,6 +681,9 @@ void cyx_attention_backward_dq(__global const float* Q, __global const float* K,
     }
     const float lse = active ? LSE[row_index] : 0.0f;
     const float dl = active ? delta[row_index] : 0.0f;
+    // LSE = max + log(sum) can lose the log term when max is large.
+    // Recover the common normalization factor before applying dropout.
+    float mass = 0.0f;
     const float slope = has_slopes ? slopes[h] : 0.0f;
     const int k_limit = has_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const int first_q = get_group_id(0) * ATTN_BR + q_offset;
@@ -701,6 +711,7 @@ void cyx_attention_backward_dq(__global const float* Q, __global const float* K,
                 float t;
                 const float x = cyx_score(dot, scale, softcap, has_slopes ? slope * (float)(key - qpos) : 0.0f, &t);
                 const float p = exp(x - lse);
+                mass += p;
                 const float keep = cyx_keep(seed, (((ulong)b * H + h) * Sq + row) * Sk + key, dropout);
                 float ds = p * (dp * keep - dl);
                 if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -711,7 +722,9 @@ void cyx_attention_backward_dq(__global const float* Q, __global const float* K,
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     if (active) {
-        for (int d = 0; d < HEAD_DIM; ++d) dQ[q_base + d] = dq[d];
+        const float inv = mass > 0.0f ? 1.0f / mass : (mass == 0.0f ? 0.0f : mass);
+        inv_mass[row_index] = inv;
+        for (int d = 0; d < HEAD_DIM; ++d) dQ[q_base + d] = dq[d] * inv;
     }
 }
 
@@ -721,6 +734,7 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
                                  __global const float* slopes, int has_slopes,
                                  __global const float* key_lengths, int has_lengths,
                                  __global float* dK, __global float* dV,
+                                 __global const float* inv_mass,
                                  int B, int H, int KVH, int Sq, int Sk, int q_offset,
                                  int causal, int window, float softcap, float scale, float dropout, ulong seed)
 {
@@ -728,6 +742,7 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
     __local float Gs[ATTN_BC][HEAD_DIM];
     __local float Ls[ATTN_BC];
     __local float Ds[ATTN_BC];
+    __local float invs[ATTN_BC];
     const int lid = get_local_id(0);
     const int kvh = get_group_id(1);
     const int b = get_group_id(2);
@@ -750,7 +765,8 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
     q_begin = (q_begin / ATTN_BC) * ATTN_BC;
     // A work-group of padded keys only has nothing to add (the same for the
     // whole group: one batch row).
-    const int q_end = first_key >= k_limit ? 0 : window > 0 ? min(Sq, last_key + window - q_offset) : Sq;
+    const int q_end = first_key >= k_limit ? 0 :
+        window > 0 ? (int)min((long)Sq, (long)last_key + window - q_offset) : Sq;
     for (int g = 0; g < groups; ++g) {
         const int h = kvh * groups + g;
         const float slope = has_slopes ? slopes[h] : 0.0f;
@@ -768,6 +784,7 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
                 const int row = i0 + i;
                 Ls[i] = row < Sq ? LSE[head_rows + row] : -INFINITY;
                 Ds[i] = row < Sq ? delta[head_rows + row] : 0.0f;
+                invs[i] = row < Sq ? inv_mass[head_rows + row] : 0.0f;
             }
             barrier(CLK_LOCAL_MEM_FENCE);
             if (real_key) {
@@ -781,7 +798,7 @@ void cyx_attention_backward_dkdv(__global const float* Q, __global const float* 
                     for (int d = 0; d < HEAD_DIM; ++d) { dot += Qs[i][d] * k[d]; dp += Gs[i][d] * v[d]; }
                     float t;
                     const float x = cyx_score(dot, scale, softcap, has_slopes ? slope * (float)(key - qpos) : 0.0f, &t);
-                    const float p = exp(x - Ls[i]);
+                    const float p = exp(x - Ls[i]) * invs[i];
                     const float keep = cyx_keep(seed, (((ulong)b * H + h) * Sq + row) * Sk + key, dropout);
                     float ds = p * (dp * keep - Ds[i]);
                     if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -1822,6 +1839,18 @@ public:
         return &(attention_[head_dim] = kernels);
     }
 
+    // Caller holds Mutex() through enqueue. Only launches on the same queue
+    // are ordered by our barriers. Keep one high-water buffer across head
+    // widths and retire it on a queue switch, even within the same context.
+    cl_mem AttentionInverseMass(cl_command_queue queue, size_t bytes) {
+        if (queue != attention_queue_) {
+            if (clRetainCommandQueue(queue) != CL_SUCCESS) return nullptr;
+            ReleaseAttentionWorkspace();
+            attention_queue_ = queue;
+        }
+        return Grow(attention_context_, attention_inv_mass_, attention_inv_mass_bytes_, bytes);
+    }
+
     struct PpoKernels {
         cl_kernel sample = nullptr;
         cl_kernel loss = nullptr;
@@ -2112,7 +2141,16 @@ private:
     cl_context mlp_context_ = nullptr;
     cl_device_id mlp_device_ = nullptr;
 
+    void ReleaseAttentionWorkspace() {
+        if (attention_inv_mass_) clReleaseMemObject(attention_inv_mass_);
+        if (attention_queue_) clReleaseCommandQueue(attention_queue_);
+        attention_inv_mass_ = nullptr;
+        attention_inv_mass_bytes_ = 0;
+        attention_queue_ = nullptr;
+    }
+
     void ReleaseAttention() {
+        ReleaseAttentionWorkspace();
         for (auto& [dim, k] : attention_) {
             for (cl_kernel kernel : {k.forward, k.delta, k.dq, k.dkdv}) if (kernel) clReleaseKernel(kernel);
             if (k.program) clReleaseProgram(k.program);
@@ -2122,6 +2160,9 @@ private:
     std::map<int, AttentionKernels> attention_;
     cl_context attention_context_ = nullptr;
     cl_device_id attention_device_ = nullptr;
+    cl_command_queue attention_queue_ = nullptr;
+    cl_mem attention_inv_mass_ = nullptr;
+    size_t attention_inv_mass_bytes_ = 0;
 
     std::mutex mutex_;
     bool ready_ = false;
@@ -2312,6 +2353,18 @@ inline bool CopyDevice(cl_command_queue queue, const ClBuffer& dst,
                                nullptr) == CL_SUCCESS;
 }
 
+// The kernels pad positions to 64-row tiles and use a signed delta count.
+// Check products before estimating workspace or constructing device buffers.
+bool AttentionFitsOpenCl(const NeuralOpRequest& r) {
+    constexpr size_t max_rows = (std::numeric_limits<cl_int>::max)();
+    constexpr size_t max_floats = (std::numeric_limits<size_t>::max)() / sizeof(cl_float);
+    return r.batch && r.heads && r.kv_heads && r.head_dim && r.seq && r.kv_seq &&
+           r.seq <= max_rows - 63 && r.query_offset <= max_rows - 63 - r.seq && r.kv_seq <= max_rows - 63 &&
+           r.seq <= max_rows / r.batch / r.heads &&
+           r.seq <= max_floats / r.batch / r.heads / r.head_dim &&
+           r.kv_seq <= max_floats / r.batch / r.kv_heads / r.head_dim;
+}
+
 class OpenclCellProvider final : public INeuralNetworkProvider {
 public:
     explicit OpenclCellProvider(OpenclRuntimeProbe probe)
@@ -2367,6 +2420,10 @@ public:
             request.device_resident) {
             capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
+            if (!AttentionFitsOpenCl(request)) {
+                capability.detail = "attention dimensions exceed the OpenCL row or buffer limits";
+                return capability;
+            }
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
@@ -2489,6 +2546,12 @@ public:
         // Same buffer plan as the CUDA provider (contract 0.6.0).
         NeuralResourceEstimate estimate;
         const size_t f = sizeof(float);
+        if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
+            if (request.op == NeuralOp::AttentionBackward && AttentionFitsOpenCl(request)) {
+                estimate.workspace_bytes = request.seq * request.batch * request.heads * sizeof(cl_float);
+            }
+            return estimate;
+        }
         if (request.op == NeuralOp::AdamStep) {
             // The provider allocates the reusable partial buffer at kernel creation, even with clipping off.
             estimate.workspace_bytes = kAdamWorkspaceBytes;
@@ -3115,6 +3178,10 @@ private:
     NeuralOpStatus ExecuteAttention(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
         const bool backward = r.op == NeuralOp::AttentionBackward;
         const bool alibi = r.position_strategy == NeuralPositionStrategy::Alibi;
+        if (!AttentionFitsOpenCl(r)) {
+            return Fail(BackendFallbackReason::OpenclProviderUnsupportedContract,
+                        "attention dimensions exceed the OpenCL row or buffer limits");
+        }
         const size_t q_elements = r.head_dim * r.seq * r.batch * r.heads;
         const size_t kv_elements = r.head_dim * r.kv_seq * r.batch * r.kv_heads;
         const size_t rows = r.seq * r.batch * r.heads;
@@ -3143,6 +3210,13 @@ private:
         std::string failure;
         const auto* kernels = device_program_.Attention(context, device, static_cast<int>(r.head_dim), failure);
         if (!kernels) return ExecFail(failure);
+        cl_mem inv_mass = nullptr;
+        if (backward) {
+            inv_mass = device_program_.AttentionInverseMass(queue, rows * sizeof(cl_float));
+            if (!inv_mass)
+                return Fail(BackendFallbackReason::OpenclProviderWorkspaceExhausted,
+                            "attention backward row normalization workspace");
+        }
         const auto mem = [](const NeuralDeviceBuffer& b) { return static_cast<cl_mem>(b.handle); };
         cl_mem slopes = alibi ? mem(in[alibi && backward ? 6 : 3]) : nullptr;
         const int has_slopes = alibi ? 1 : 0;
@@ -3210,15 +3284,16 @@ private:
         set_mem(kq, mem(in[0])); set_mem(kq, mem(in[1])); set_mem(kq, mem(in[2])); set_mem(kq, mem(in[4]));
         set_mem(kq, mem(in[5])); set_mem(kq, mem(out[3])); set_mem(kq, slopes); set_int(kq, has_slopes);
         set_mem(kq, key_lengths); set_int(kq, has_lengths);
-        set_mem(kq, mem(out[0]));
+        set_mem(kq, mem(out[0])); set_mem(kq, inv_mass);
         set_tail(kq);
         launch3(kq, r.seq, r.heads);
+        barrier();  // dK/dV reads the reciprocal probability mass written by dQ
         cl_kernel kkv = kernels->dkdv;
         arg = 0;
         set_mem(kkv, mem(in[0])); set_mem(kkv, mem(in[1])); set_mem(kkv, mem(in[2])); set_mem(kkv, mem(in[4]));
         set_mem(kkv, mem(in[5])); set_mem(kkv, mem(out[3])); set_mem(kkv, slopes); set_int(kkv, has_slopes);
         set_mem(kkv, key_lengths); set_int(kkv, has_lengths);
-        set_mem(kkv, mem(out[1])); set_mem(kkv, mem(out[2]));
+        set_mem(kkv, mem(out[1])); set_mem(kkv, mem(out[2])); set_mem(kkv, inv_mass);
         set_tail(kkv);
         launch3(kkv, r.kv_seq, r.kv_heads);
         barrier();

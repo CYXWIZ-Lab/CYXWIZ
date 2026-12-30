@@ -21,9 +21,10 @@ inline std::string Coordinates(const std::vector<size_t>& shape, size_t offset) 
     return "[" + text + "]";
 }
 
-inline bool RuleEditor(WatchRule& rule, bool backward) {
+inline bool RuleEditor(WatchRule& rule, bool backward, bool returning = false) {
     ImGui::SetNextItemWidth(std::min(178.f, ImGui::GetContentRegionAvail().x));
     bool changed = ImGui::Combo("##condition", &rule.condition,
+                                returning ? "Gradient returns\0Maximum exceeds\0NaN or infinity\0" :
                                 backward ? "Gradient arrives\0Maximum exceeds\0NaN or infinity\0"
                                          : "Call completes\0Maximum exceeds\0NaN or infinity\0");
     if (ImGui::IsItemHovered())

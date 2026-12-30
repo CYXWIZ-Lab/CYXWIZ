@@ -446,7 +446,8 @@ private:
     // the caller that same configuration only after every launch check passes.
     void BuildCompileResult(const std::vector<MLNode>& nodes,
                             const std::vector<NodeLink>& links,
-                            cyxwiz::TrainingConfiguration* accepted = nullptr);
+                            cyxwiz::TrainingConfiguration* accepted = nullptr,
+                            bool* device_only_blocker = nullptr);
 
     // The compile report (TOFIX129 B3): the findings, placements and
     // configuration of the last compile, and the report built from them when
