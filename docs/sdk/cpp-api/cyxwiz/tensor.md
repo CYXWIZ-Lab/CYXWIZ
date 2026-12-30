@@ -55,6 +55,7 @@ Backend header of the plugin SDK; [every header](../index.md). It needs the Arra
 - `size_t NumBytes() const`
 - `DataType GetDataType() const`
 - `int NumDimensions() const`
+- `bool HasCurrentHostData() const noexcept`: True when ReadData can use existing host storage without a device transfer.
 
 **Other members**
 

@@ -24,7 +24,7 @@
 #include "crash_run_recorder.h"
 #include "error_codes.h"
 #include "algorithms/arrayfire_backend_utils.h"
-#include "algorithms/arrayfire_eval.h"
+#include "gradient_window_weights.h"
 #include "algorithms/arrayfire_host_materialization.h"
 #include "core/tensor_math_utils.h"
 #include "training_profile_fence.h"
@@ -188,47 +188,26 @@ void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int b
     }
 }
 
-void AccumulateDeviceValue(Tensor& accumulator,
-                           bool& initialized,
-                           const Tensor& value,
-                           size_t expected_elements,
-                           const char* value_name) {
-    if (value.GetDataType() != DataType::Float32 ||
-        value.NumElements() != expected_elements) {
-        throw std::runtime_error(
-            std::string("Training ") + value_name + " accumulator requires " +
-            std::to_string(expected_elements) + " Float32 value(s)");
-    }
+using training_detail::DeviceGradientWeights;
+using training_detail::NextGradientWeights;
 
-    Tensor next = initialized ? accumulator + value : value;
-    af::array materialized = next.GetSemanticArray();
-    materialized.eval();
-    next.SetFromSemanticArray(materialized, {expected_elements});
-    accumulator = std::move(next);
-    initialized = true;
-}
-
-void AccumulateDeviceScalar(Tensor& accumulator,
-                            bool& initialized,
-                            const Tensor& value) {
-    AccumulateDeviceValue(
-        accumulator, initialized, value, 1, "scalar");
-}
-
-Tensor ApplyDeviceScalar(const Tensor& value,
-                         const Tensor& scalar,
-                         bool divide) {
-    if (value.GetDataType() != DataType::Float32 ||
-        scalar.GetDataType() != DataType::Float32 ||
-        scalar.NumElements() != 1) {
-        throw std::runtime_error(
-            "Training device-scalar operations require Float32 tensors and one scalar value");
-    }
-    af::array result = divide
-        ? value.GetSemanticArray() / scalar.GetSemanticArray()
-        : value.GetSemanticArray() * scalar.GetSemanticArray();
+Tensor EvaluatedGradient(af::array result, const Tensor& like) {
     result.eval();
-    return Tensor::FromSemanticArray(result, value.Shape());
+    return tensor_math_utils::FromElementwiseArray(result, like.Shape());
+}
+
+// Fuse scaling and addition into one device expression per parameter.
+Tensor AddGradient(Tensor&& gradient, const Tensor* previous, float host_weight,
+                   const DeviceGradientWeights* device) {
+    if (!device && host_weight == 1.f) return previous ? *previous + gradient : std::move(gradient);
+    if (gradient.NumElements() == 0) return std::move(gradient);
+    const af::array values = tensor_math_utils::ElementwiseArray(gradient);
+    af::array result = device ? device->ScaleCurrent(values) : values * host_weight;
+    if (previous) {
+        const af::array old = tensor_math_utils::ElementwiseArray(*previous);
+        result = (device ? device->ScalePrevious(old) : old) + result;
+    }
+    return EvaluatedGradient(result, gradient);
 }
 
 // Sum windows and unit-weight means need no final multiply. Keep a separate
@@ -3084,6 +3063,12 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         training_contract::ClampGradientAccumulationSteps(
             config_.grad_accum_steps);
     const bool steps_now = force_step || gradient_accumulated_batches_ + 1 >= grad_accum_steps;
+    if (device_gradient_weight) {
+        if (device_gradient_weight->NumElements() != 1 || device_gradient_weight->GetDataType() != DataType::Float32)
+            throw std::runtime_error("TrainingExecutor: gradient accumulation requires one Float32 device weight");
+    } else if (!std::isfinite(gradient_weight) || gradient_weight < 0.0f) {
+        throw std::runtime_error("TrainingExecutor: gradient accumulation weight must be finite and non-negative");
+    }
     // (A Mean batch weighing 0 on the host counted nothing: the window steps it as zeros, as before.)
     const bool counted = loss_->GetReduction() != Reduction::Mean || device_gradient_weight != nullptr ||
                          gradient_weight > 0.0f;
@@ -3097,11 +3082,6 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         return true;
     }
 
-    if (device_gradient_weight == nullptr &&
-        (!std::isfinite(gradient_weight) || gradient_weight < 0.0f)) {
-        throw std::runtime_error(
-            "TrainingExecutor: gradient accumulation weight must be finite and non-negative");
-    }
     const bool mean_reduction = loss_->GetReduction() == Reduction::Mean;
     if (mean_reduction && gradient_accumulated_batches_ > 0 &&
         gradient_accumulation_device_weight_initialized_ !=
@@ -3109,46 +3089,49 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         throw std::runtime_error(
             "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
     }
-    // This function owns the gradients. Move any that need no scaling.
-    const bool unit_weight = !mean_reduction || (!device_gradient_weight && gradient_weight == 1.0f);
-    for (auto& [name, grad] : grads) {
+    // Validate the entire incoming set before changing a partial window.
+    for (const auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation requires Float32 gradients for '" +
                 name + "'");
         }
 
-        Tensor weighted_grad = unit_weight
-            ? std::move(grad)
-            : device_gradient_weight != nullptr
-                ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
-                : grad * gradient_weight;
-        auto found = gradient_accumulator_.find(name);
-        if (found == gradient_accumulator_.end()) {
-            gradient_accumulator_[name] = std::move(weighted_grad);
-            continue;
-        }
-
-        Tensor& accumulated = found->second;
-        if (accumulated.Shape() != weighted_grad.Shape()) {
+        const auto found = gradient_accumulator_.find(name);
+        if (found != gradient_accumulator_.end() && found->second.Shape() != grad.Shape()) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation shape mismatch for '" +
                 name + "'");
         }
 
-        accumulated = accumulated + weighted_grad;
     }
 
-    ++gradient_accumulated_batches_;
-    if (mean_reduction) {
-        if (device_gradient_weight != nullptr) {
-            AccumulateDeviceScalar(
-                gradient_accumulation_device_weight_,
-                gradient_accumulation_device_weight_initialized_,
-                *device_gradient_weight);
-        } else {
-            gradient_accumulation_weight_ += gradient_weight;
+    std::optional<DeviceGradientWeights> weights;
+    if (mean_reduction && device_gradient_weight) {
+        const auto* ce = dynamic_cast<const CrossEntropyLoss*>(loss_.get());
+        weights = NextGradientWeights(*device_gradient_weight,
+            gradient_accumulation_device_weight_initialized_ ? &gradient_accumulation_device_weight_ : nullptr,
+            ce && !ce->GetClassWeights().empty());
+        if (!weights->previous.isempty()) {
+            // A parameter skipped by this batch still shares its denominator.
+            for (auto& [name, value] : gradient_accumulator_) {
+                if (!grads.count(name) && value.NumElements() != 0)
+                    value = EvaluatedGradient(weights->ScalePrevious(tensor_math_utils::ElementwiseArray(value)), value);
+            }
         }
+    }
+    for (auto& [name, grad] : grads) {
+        auto [position, inserted] = gradient_accumulator_.try_emplace(name);
+        Tensor& accumulated = position->second;
+        accumulated = AddGradient(std::move(grad), inserted ? nullptr : &accumulated,
+                                  mean_reduction ? gradient_weight : 1.f, weights ? &*weights : nullptr);
+    }
+    ++gradient_accumulated_batches_;
+    if (weights) {
+        gradient_accumulation_device_weight_ = std::move(weights->total);
+        gradient_accumulation_device_weight_initialized_ = true;
+    } else if (mean_reduction) {
+        gradient_accumulation_weight_ += gradient_weight;
     }
     if (!steps_now) {
         record_accumulation();
@@ -3170,17 +3153,19 @@ std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
                ? 1.0f / gradient_accumulation_weight_
                : 0.0f)
         : 1.0f;
-    // One clipped weight for every tensor of the step.
-    const Tensor safe_weight = device_weight
-        ? gradient_accumulation_device_weight_.Clip(
-              std::numeric_limits<float>::min(),
-              std::numeric_limits<float>::max())
-        : Tensor();
+    // Only the scalar-count path still needs division. A weighted CE
+    // window already holds means. Guard zero without clipping valid values.
+    af::array divisor;
+    if (device_weight && gradient_accumulation_device_weight_.NumElements() == 1) {
+        const af::array count = gradient_accumulation_device_weight_.GetSemanticArray();
+        divisor = af::select(count == 0.f, 1.0, count);
+        divisor.eval();
+    }
     std::map<std::string, Tensor> averaged_grads;
     for (const auto& [name, accumulated] : gradient_accumulator_) {
-        averaged_grads.emplace(name, device_weight
-            ? ApplyDeviceScalar(accumulated, safe_weight, true)
-            : ScaleAccumulatedGradient(accumulated, host_scale));
+        averaged_grads.emplace(name, divisor.isempty() || accumulated.NumElements() == 0
+            ? ScaleAccumulatedGradient(accumulated, host_scale)
+            : EvaluatedGradient(tensor_math_utils::ElementwiseArray(accumulated) / divisor, accumulated));
     }
     return averaged_grads;
 }

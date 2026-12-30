@@ -90,6 +90,26 @@ GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
 
+## Training loop benchmark
+
+Use the same device switch as the oracle. For example, with the Release
+runtime and its dependencies on your path, run the following from the repository root.
+
+```text
+python cyxwiz-engine/tests/computation_truth/reference/verify_training_loop.py build/bin/Release/cyxwiz-bench-training-loop.exe
+```
+
+The check rejects malformed and overflowing options, then runs two epochs
+with 33 batches each. Four batches per update give eight full windows and
+one short window per epoch. The benchmark checks the strict device binding
+and actual step count. A failed run or incomplete epoch exits unsuccessfully.
+
+For a throughput comparison use the same seed, backend, index and inputs in
+each process. Use `--warmup 1 --epochs 4 --checkpoint 0` and compare the
+three epochs marked `warmup: false`. The `seconds` field measures training
+and validation together. The `train_samples_per_second` field covers training.
+The first epoch includes first-use costs and is reported separately.
+
 ## First-batch profiling
 
 Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch

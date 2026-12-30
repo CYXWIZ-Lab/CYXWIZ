@@ -307,21 +307,30 @@ void CheckAccumulationIsOneBatch(const std::string& reduction) {
         Check(model != nullptr, name + ": the model is kept");
         return std::make_pair(metrics.train_loss, model->GetParameters());
     };
-    const auto [window_loss, window] = run({kFirst, kSecond}, 2, "window");
-    const auto [together_loss, together] = run({Together()}, 1, "together");
-    Check(Near(window_loss, together_loss), "the epoch's loss: two batches equal the two together (" +
-                                                std::to_string(window_loss) + ", " + std::to_string(together_loss) +
-                                                ")");
-    Check(window.size() == together.size() && !window.empty(), "both runs have the same parameters");
-    for (const auto& [name, value] : window) {
-        const auto found = together.find(name);
-        Check(found != together.end() && found->second.NumElements() == value.NumElements(), name + " in both runs");
-        const float* a = value.ReadData<float>();
-        const float* b = found->second.ReadData<float>();
-        for (size_t i = 0; i < value.NumElements(); ++i)
-            Check(Near(a[i], b[i]), name + "[" + std::to_string(i) + "] after a window of two batches (" +
-                                        std::to_string(a[i]) + ") is the step on both together (" +
-                                        std::to_string(b[i]) + ")");
+    const auto compare = [](const auto& accumulated, const auto& direct, const std::string& what) {
+        Check(Near(accumulated.first, direct.first), what + ": same epoch loss (" +
+                  std::to_string(accumulated.first) + ", " + std::to_string(direct.first) + ")");
+        const auto& window = accumulated.second;
+        const auto& together = direct.second;
+        Check(window.size() == together.size() && !window.empty(), what + ": same parameter count");
+        for (const auto& [name, value] : window) {
+            const auto found = together.find(name);
+            Check(found != together.end() && found->second.Shape() == value.Shape(), what + ": " + name + " shape");
+            const float* a = value.template ReadData<float>();
+            const float* b = found->second.template ReadData<float>();
+            for (size_t i = 0; i < value.NumElements(); ++i)
+                Check(Near(a[i], b[i]), what + ": " + name + "[" + std::to_string(i) + "] (" +
+                          std::to_string(a[i]) + ", " + std::to_string(b[i]) + ")");
+        }
+    };
+    const auto together = run({Together()}, 1, "together");
+    compare(run({kFirst, kSecond}, 2, "window"), together, reduction + " window");
+    if (reduction == "mean") {
+        const PaddedRows empty{1, {0.1f, -0.2f, 0.3f}, {0, 0, 0}, {0}};
+        compare(run({empty, kFirst, kSecond}, 4, "partial"), together, "zero-weight batch in a short window");
+        const auto zero = run({empty}, 1, "zero");
+        Check(zero.first == 0.f, "all-padding regression yields zero loss");
+        compare(run({empty, empty}, 2, "all_padding"), zero, "all-padding regression window");
     }
     std::error_code ec;
     fs::remove_all(work, ec);

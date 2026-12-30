@@ -85,7 +85,7 @@ void PrepareDevices() {
     LoadAndInstallRouteQualificationSnapshot(GetRouteQualificationCachePath());
     ApplyMachineComputePreference();
     const auto devices = Device::GetAvailableDevices();
-    RefreshExecutionRouteResolution(devices);
+    ResolveSavedDeviceAtStartup(devices);
     if (const auto snapshot = GetRouteQualificationSnapshot()) ApplyComputePathEvidence(*snapshot, devices);
     rl::UseRegistryEnvironments();
     prepared = true;
