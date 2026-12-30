@@ -61,3 +61,4 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `int GetEmbedDim() const`
 - `int GetNumHeads() const`
 - `int GetHeadDim() const`
+- `float GetScale() const`: The factor on the scores before the softmax.

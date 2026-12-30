@@ -116,6 +116,8 @@ public:
     int GetEmbedDim() const { return embed_dim_; }
     int GetNumHeads() const { return num_heads_; }
     int GetHeadDim() const { return head_dim_; }
+    // The factor on the scores before the softmax
+    float GetScale() const { return scale_; }
 
 private:
     int embed_dim_;

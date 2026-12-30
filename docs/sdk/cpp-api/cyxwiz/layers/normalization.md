@@ -55,6 +55,7 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `float GetEps() const`
 - `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 
 ## InstanceNorm2DLayer

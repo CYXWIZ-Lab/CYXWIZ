@@ -183,6 +183,12 @@ public:
 
     void SetTraining(bool training) override;
 
+    // What the block was built with: read by code that describes a model.
+    int GetModelSize() const { return d_model_; }
+    int GetFeedForwardSize() const { return dim_feedforward_; }
+    bool IsNormFirst() const { return norm_first_; }
+    // Null: the classic block's ReLU
+    const Activation* GetFeedForwardActivation() const { return ffn_activation_.get(); }
     // KV-cached decoding of positions [position_offset, +seq_len) through the
     // self-attention cache (decoder-only path, inference).
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset);

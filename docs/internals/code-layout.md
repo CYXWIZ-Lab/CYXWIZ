@@ -124,7 +124,11 @@ inference server, the training preview and the import check all go through it.
 `LayerRuntime` in the same folder is the runtime every model has: the model's
 own layers, with their cache where every layer has one. The interface includes
 standard headers only, so a caller learns nothing of what computes the scores
-(`scripts/checks/check_text_runtime_boundary.py` keeps it so).
+(`scripts/checks/check_text_runtime_boundary.py` keeps it so). `text_plan` in
+the same folder describes a built model as a short list of simple operations
+that names the model's weights and holds none; a layer it cannot describe
+gives no plan, with the layer's name
+([why](decisions/0007-text-runtime-behind-one-interface.md)).
 
 `cyxwiz-engine --export-code <pytorch|tensorflow|keras|pycyxwiz> <graph>
 <out>` writes a graph's generated code without opening a window,

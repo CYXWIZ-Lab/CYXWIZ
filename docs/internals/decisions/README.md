@@ -27,6 +27,7 @@ short: its status, the context, the decision and its consequences.
 | [0004](0004-no-legacy-loader-shims.md) | Old graphs are rebuilt on current contracts; the loader refuses retired nodes | Accepted |
 | [0005](0005-docs-in-the-repository.md) | All documentation lives in `docs/` and changes with the code | Accepted |
 | [0006](0006-four-pipeline-bands.md) | Every training graph is read as four bands | Accepted |
+| [0007](0007-text-runtime-behind-one-interface.md) | A language model's text is written by a runtime behind one interface | Accepted |
 
 ## Statuses
 

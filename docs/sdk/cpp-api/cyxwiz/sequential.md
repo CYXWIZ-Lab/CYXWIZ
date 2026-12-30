@@ -818,6 +818,8 @@ Wrapper for LinearLayer.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
+- `bool HasBias() const`: What the module was built with: read by code that describes a model, never changed by it.
+
 ## CosineDenseModule
 
 `class cyxwiz::CosineDenseModule : public cyxwiz::Module`
@@ -1004,6 +1006,12 @@ Translates [batch, seq_len] integer indices into [batch, seq_len, embedding_dim]
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
+- `size_t InFeatures() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `size_t OutFeatures() const`
+
+- `bool HasBias() const`
+
 ## EmbeddingModule
 
 `class cyxwiz::EmbeddingModule : public cyxwiz::Module`
@@ -1058,6 +1066,10 @@ Token embedding lookup: [batch, seq_len] -> [batch, seq_len, embedding_dim].
 
 - `size_t EmbeddingDim() const`
 
+- `int PaddingIndex() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `float MaxNorm() const`
+
 ## TiedOutputProjectionModule
 
 `class cyxwiz::TiedOutputProjectionModule : public cyxwiz::Module`
@@ -1103,6 +1115,10 @@ Output projection tied to an EmbeddingModule's table (GPT-2 / most small LMs): l
 - `std::string GetName() const override`: Get module name for debugging.
 
 - `IncrementalDecoding GetIncrementalDecoding() const override`
+
+- `bool HasBias() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `const EmbeddingModule& Embedding() const`
 
 ## SequenceFeatureFusionModule
 
@@ -1180,6 +1196,10 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Gradients pass through
 
 - `Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override`: input holds positions [position_offset, position_offset + seq_len).
 
+- `size_t Width() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `size_t MaxSequenceLength() const`
+
 ## LearnedPositionalEmbeddingModule
 
 `class cyxwiz::LearnedPositionalEmbeddingModule : public cyxwiz::Module`
@@ -1229,6 +1249,10 @@ Learned absolute position embeddings (GPT-2): output = input + P[0:seq_len].
 - `IncrementalDecoding GetIncrementalDecoding() const override`
 
 - `Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override`: input holds positions [position_offset, position_offset + seq_len).
+
+- `size_t Width() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `size_t MaxSequenceLength() const`
 
 ## LSTMModule
 
@@ -1533,6 +1557,8 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 
 - `void ResetIncrementalState() override`
 
+- `const TransformerDecoderLayer& GetLayer() const`: What the module was built with: read by code that describes a model, never changed by it.
+
 ## MultiHeadAttentionOptions
 
 `struct cyxwiz::MultiHeadAttentionOptions`
@@ -1611,6 +1637,10 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 - `Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override`: input holds positions [position_offset, position_offset + seq_len).
 
 - `void ResetIncrementalState() override`
+
+- `const MultiHeadAttentionLayer& GetLayer() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `const MultiHeadAttentionOptions& Options() const`
 
 ## CrossAttentionModule
 
@@ -2636,6 +2666,12 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
 
 - `IncrementalDecoding GetIncrementalDecoding() const override`: Position-wise only when it normalizes over the feature axis alone.
 
+- `const std::vector<int>& NormalizedShape() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `float Eps() const`
+
+- `bool IsAffine() const`
+
 ## RMSNormModule
 
 `class cyxwiz::RMSNormModule : public cyxwiz::Module`
@@ -2685,6 +2721,12 @@ LayerNorm without the mean and the shift: its only weight is `gamma`. Several tr
 - `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `IncrementalDecoding GetIncrementalDecoding() const override`: Position-wise only when it normalizes over the feature axis alone.
+
+- `const std::vector<int>& NormalizedShape() const`: What the module was built with: read by code that describes a model, never changed by it.
+
+- `float Eps() const`
+
+- `bool IsAffine() const`
 
 ## GroupNormModule
 

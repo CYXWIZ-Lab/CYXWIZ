@@ -688,6 +688,8 @@ public:
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
+    // What the module was built with: read by code that describes a model, never changed by it.
+    bool HasBias() const { return layer_->HasBias(); }
 
 private:
     std::unique_ptr<LinearLayer> layer_;
@@ -844,6 +846,10 @@ public:
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    size_t InFeatures() const { return in_features_; }
+    size_t OutFeatures() const { return out_features_; }
+    bool HasBias() const { return linear_.HasBias(); }
 private:
     LinearModule linear_;
     size_t in_features_;
@@ -871,6 +877,9 @@ public:
     size_t NumEmbeddings() const { return num_embeddings_; }
     size_t EmbeddingDim() const { return embedding_dim_; }
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    int PaddingIndex() const { return padding_idx_; }
+    float MaxNorm() const { return max_norm_; }
 private:
     std::unique_ptr<EmbeddingLayer> layer_;
     size_t num_embeddings_;
@@ -898,6 +907,9 @@ public:
     std::string GetName() const override;
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::PositionWise; }
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    bool HasBias() const { return use_bias_; }
+    const EmbeddingModule& Embedding() const { return embedding_; }
 private:
     EmbeddingModule& embedding_;
     bool use_bias_;
@@ -953,6 +965,9 @@ public:
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::Stateful; }
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    size_t Width() const { return d_model_; }
+    size_t MaxSequenceLength() const { return max_sequence_length_; }
 private:
     Tensor ForwardAt(const Tensor& input, size_t position_offset);
     size_t d_model_;
@@ -981,6 +996,9 @@ public:
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::Stateful; }
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    size_t Width() const { return d_model_; }
+    size_t MaxSequenceLength() const { return max_sequence_length_; }
 private:
     Tensor ForwardAt(const Tensor& input, size_t position_offset);
     size_t d_model_;
@@ -1254,6 +1272,8 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
     void ResetIncrementalState() override;
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    const TransformerDecoderLayer& GetLayer() const { return *layer_; }
 private:
     std::unique_ptr<TransformerDecoderLayer> layer_;
     size_t d_model_;
@@ -1319,6 +1339,9 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
     void ResetIncrementalState() override;
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    const MultiHeadAttentionLayer& GetLayer() const { return *layer_; }
+    const MultiHeadAttentionOptions& Options() const { return options_; }
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
@@ -2127,6 +2150,10 @@ public:
         return normalized_shape_.size() == 1 ? IncrementalDecoding::PositionWise : IncrementalDecoding::Unsupported;
     }
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
+    float Eps() const { return eps_; }
+    bool IsAffine() const { return elementwise_affine_; }
 private:
     std::unique_ptr<LayerNormLayer> layer_;
     std::vector<int> normalized_shape_;
@@ -2160,6 +2187,10 @@ public:
         return normalized_shape_.size() == 1 ? IncrementalDecoding::PositionWise : IncrementalDecoding::Unsupported;
     }
 
+    // What the module was built with: read by code that describes a model, never changed by it.
+    const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
+    float Eps() const { return layer_->GetEps(); }
+    bool IsAffine() const { return elementwise_affine_; }
 private:
     // [rows, normalized size], the view RMSNormLayer reads.
     std::vector<size_t> RowsShape(const Tensor& tensor, const char* pass) const;

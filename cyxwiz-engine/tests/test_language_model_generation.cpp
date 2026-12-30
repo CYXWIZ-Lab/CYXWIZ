@@ -961,6 +961,7 @@ void TestCachedReplyMemory() {
 
 void TestTrainingGenerationPreview();
 void TestTextRuntime();
+void TestTextPlan();
 
 int main(int argc, char** argv) {
     const std::string backend = argc > 1 ? argv[1] : "cpu";
@@ -979,6 +980,7 @@ int main(int argc, char** argv) {
     TestInvalidModelOutput();
     TestTrainingGenerationPreview();
     TestTextRuntime();
+    TestTextPlan();
     TestKvCacheMatchesFullRecompute();
     TestCachedReplyMemory();
     TestConfigValidation();
