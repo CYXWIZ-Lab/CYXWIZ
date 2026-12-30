@@ -4149,7 +4149,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 else if (step.batch && step.batch->HasSparseFeatures())
                     studio_live_->Unsupported("Sparse CSR bypasses pin callbacks. Gradient coverage is unknown.");
                 else {
-                    studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+                    studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_),
+                                             epoch, batch_num);
                     if (studio_live_->PinMode()) pins.emplace(*model_, *studio_live_, epoch, batch_num);
                 }
             }

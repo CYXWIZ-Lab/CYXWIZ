@@ -1,5 +1,6 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_update.h"
+#include "studio_debugger_rolling.h"
 #include "studio_debugger_widgets.h"
 #include "studio_debugger_colors.h"
 #include "studio_tensor_page.h"
@@ -24,11 +25,12 @@ std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const Stu
     LiveMarker next;
     next.graph = graph;
     if (marker_.Anchor() >= 0 && MatchStudioGraph(marker_.graph, graph, marker_.Anchor()).allowed)
-        next = marker_;
+        next.watches = marker_.watches;
     live_sequence_ = live_index_ = 0;
     live_offsets_.clear();
     live_ = std::make_shared<StudioLiveDebug>(std::move(next), StudioLiveDebug::record_next_runs);
     live_->record_updates = studio_update::CaptureEnabled();
+    AttachRolling();
     PrepareHealth(graph);
     return live_;
 }
@@ -52,7 +54,17 @@ void StudioDebuggerPanel::RenderBreakpoints() {
     auto& tm = TrainingManager::Instance();
     const bool running = tm.IsTrainingActive();
     const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
+    if (rolling_open_) {
+        RenderRolling();
+        return;
+    }
     ImGui::BeginChild("##liveBreakpoints");
+    if (ui::SecondaryButton(ICON_FA_CHART_LINE "  Rolling capture")) rolling_open_ = true;
+    ImGui::SetItemTooltip("Keep a bounded window around one live watch or inspect a saved interval.");
+    if (rolling_view_ && rolling_view_->armed && MarkerMatchesCanvas()) {
+        SameLineIfFits(124.f);
+        ImGui::TextColored(DebuggerInfo(), "Armed for Train");
+    }
     ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Live pin watches");
     const auto* config = live_compile_ ? live_compile_->CleanConfig() : nullptr;
     if (!running) {
@@ -165,6 +177,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             if (!watches.empty() && !stale && !marker_.Observes(false) && !marker_.Observes(true))
                 ImGui::TextDisabled("All watches muted");
             if (changed) {
+                if (rolling_view_) rolling_view_->armed.reset();
                 live_.reset();
                 live_offsets_.clear();
                 live_index_ = live_sequence_ = 0;

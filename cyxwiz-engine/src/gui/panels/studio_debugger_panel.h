@@ -40,6 +40,7 @@ struct StudioRestart;
 struct StudioOptimizerView;
 struct StudioDifferenceView;
 struct StudioHealthView;
+struct StudioRollingView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -470,6 +471,10 @@ private:
     int live_index_ = 0, live_sequence_ = 0;
     std::map<std::pair<int, bool>, int> live_offsets_;
     std::shared_ptr<StudioLiveDebug> live_;
+    std::shared_ptr<StudioRollingView> rolling_view_;
+    bool rolling_open_ = false;
+    void RenderRolling();
+    void AttachRolling();
     void RenderBreakpoints();
     void RenderLiveStatus();
     std::shared_ptr<StudioOptimizerView> optimizer_;

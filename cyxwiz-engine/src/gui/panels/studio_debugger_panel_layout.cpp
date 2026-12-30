@@ -335,7 +335,7 @@ void StudioDebuggerPanel::RenderToolbar() {
                 ShowTrainingRun(row.run_id);
                 const int view = section_view_[static_cast<int>(active_section_)];
                 if (active_section_ != StudioDebuggerSection::Replay &&
-                    !(active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9))) {
+                    !(active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9 || (view == 7 && rolling_open_)))) {
                     SelectSection(StudioDebuggerSection::Model);
                     section_view_[static_cast<int>(active_section_)] = 0;
                 }
@@ -658,6 +658,12 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
         return;
     }
     if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
+        if (ViewingCaptureHistory()) {
+            CardHeading("Selected recording");
+            ImGui::TextWrapped("%s", shown_training_run_.c_str());
+            ImGui::TextWrapped("Rolling capture uses its own saved interval. Choose another run in the recording selector.");
+            return;
+        }
         ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  Captured calls");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
         if (view.calls.empty()) ImGui::TextWrapped("Add a watch and start training to inspect a call.");
@@ -668,6 +674,7 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
                 (c.pin < 0 ? "" : (c.returning ? "  IN " : "  OUT ") + std::to_string(c.pin));
             if (ImGui::Selectable(label.c_str(), i == live_index_)) {
                 live_index_ = i;
+                rolling_open_ = false;
                 compact_pane_ = CompactPane::Workspace;
             }
             if (ImGui::IsItemHovered())
@@ -1126,6 +1133,11 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         return;
     }
     if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
+        if (ViewingCaptureHistory()) {
+            CardHeading("Recorded interval");
+            ImGui::TextWrapped("Use the chart to inspect one batch. Only the first match can contain tensor values. Later batches require an explicit follow-up during training.");
+            return;
+        }
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Breakpoint inspector");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
         const auto& marker = live_ ? live_->Marker() : marker_;

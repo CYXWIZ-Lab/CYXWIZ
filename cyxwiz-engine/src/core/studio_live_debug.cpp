@@ -1,4 +1,6 @@
 #include "studio_live_debug.h"
+#include "rolling_capture.h"
+#include <chrono>
 #include "studio_health.h"
 #include "studio_pin_binding.h"
 #include "debug_host_read.h"
@@ -93,6 +95,17 @@ void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleP
             ++missing;
         }
     }
+    if (rolling) {
+        bool available = false;
+        for (size_t i=0; i<marker_.watches.size(); ++i) {
+            const auto& w = marker_.watches[i];
+            if (w.rule.enabled && view_.pins[i].status != PinStatus::Unbound &&
+                rolling->Accepts(w.node, w.pin, w.backward, w.returning, w.call) &&
+                rolling->Target().call == w.call && rolling->Target().rule.condition == w.rule.condition &&
+                rolling->Target().rule.threshold == w.rule.threshold) available = true;
+        }
+        rolling->Bind(id, marker_.graph, available);
+    }
     if (missing) view_.coverage = std::to_string(missing) + " watch target(s) unavailable in this model.";
     if (!directions_[0] && !directions_[1]) {
         armed_ = false;
@@ -104,6 +117,7 @@ void StudioLiveDebug::Unsupported(const char* reason) {
     std::lock_guard lock(mutex_);
     armed_ = false;
     view_.message = reason;
+    if (rolling) rolling->Bind(view_.run, marker_.graph, false);
     for (auto& p : view_.pins)
         if (p.status != PinStatus::Muted && p.status != PinStatus::Unbound)
             p.status = PinStatus::Unsupported;
@@ -128,8 +142,9 @@ void StudioLiveDebug::Skipped(int node, int epoch, int batch) {
     if (Watching(true)) Report(node, -1, true, false, PinStatus::Skipped, epoch, batch);
 }
 
-void StudioLiveDebug::BeginBatch(int completed_updates, size_t samples, bool spatial) {
+void StudioLiveDebug::BeginBatch(int completed_updates, size_t samples, bool spatial, int epoch, int batch) {
     ++generation_;
+    if (rolling) rolling->BeginBatch(epoch, batch, completed_updates);
     samples_ = samples;
     spatial_ = spatial;
     updates_ = completed_updates;
@@ -230,6 +245,23 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
             }
         }
     }
+    const bool follow = rolling && rolling->Following();
+    const auto observe = [&](const LiveCall* hit) {
+        if (!rolling || !rolling->Accepts(point.node, point.pin, backward, point.returning, invocation)) return;
+        rolling::Row row{epoch, batch, updates_, int(invocation), int(order_), point.source,
+                         point.source_pin, int(point.source_call), point.slot,
+                         index == kGraphWatch ? -1 : int(index)};
+        try {
+            rolling->Observe(output, row, hit);
+        } catch (const std::exception& e) {
+            spdlog::warn("Rolling capture ended: {}", e.what());
+            EndRolling();
+        }
+    };
+    if (follow) {
+        observe(nullptr);
+        return;
+    }
     if (!stepping && !rule) return;
     visited_ = true;
     const Identity key{index, point.node, point.pin, point.returning, backward, invocation};
@@ -237,6 +269,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
     if (!stepping) {
         offset = tensor_watch::Match(output, rule->condition, rule->threshold);
         if (!offset) {
+            observe(nullptr);
             Report(point.node, point.pin, backward, point.returning, PinStatus::NoMatch, epoch, batch, invocation);
             // Bound history independently of model depth and recurrent call count.
             // Only the same slot of the immediately preceding batch is comparable.
@@ -289,6 +322,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
             }
         }
     }
+    if (offset) observe(call.get());
     std::unique_lock lock(mutex_);
     if (!armed_) return;
     if (!stepping) view_.calls.clear();
@@ -309,6 +343,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
                  view_.run, view_.message, call->node, owner, epoch, batch, invocation, order_, match, port);
     // Only the training thread can access the tensors. A release invalidates both
     // queued reads and any response in flight, even if the same layer runs again.
+    const auto paused_at = std::chrono::steady_clock::now();
     while (view_.paused) {
         wake_.wait(lock, [&] { return !view_.paused || pending_[0] || pending_[1]; });
         if (!view_.paused) break;
@@ -324,6 +359,8 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         lock.lock();
         if (view_.paused && view_.sequence == page->sequence) pages_[page->output] = page;
     }
+    if (rolling) rolling->PausedFor(std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-paused_at).count());
 }
 
 void StudioLiveDebug::RequestPage(int sequence, bool output, size_t offset) {
@@ -352,6 +389,18 @@ void StudioLiveDebug::EndPass(bool backward) {
             if (marker_.watches[i].backward == backward && status == PinStatus::Waiting)
                 status = PinStatus::Unobserved;
         }
+        if (rolling) {
+            auto status = PinStatus::Unobserved;
+            for (size_t i=0; i<marker_.watches.size(); ++i) {
+                const auto& w = marker_.watches[i];
+                if (rolling->Accepts(w.node, w.pin, w.backward, w.returning, w.call))
+                    status = view_.pins[i].status;
+            }
+            if (rolling->EndPass(backward, status)) {
+                armed_ = false;
+                view_.message = "Rolling interval complete. Training continues.";
+            }
+        }
         if (!step_) {
             visited_ = false;
             return; // Routing can change on the next batch.
@@ -368,11 +417,13 @@ void StudioLiveDebug::EndPass(bool backward) {
     visited_ = false;
 }
 
-void StudioLiveDebug::Release(bool next) {
+void StudioLiveDebug::Release(bool next, bool follow) {
     std::lock_guard lock(mutex_);
-    if (next && !view_.paused) return;
+    if ((next || follow) && !view_.paused) return;
+    if (follow && (next || !rolling)) return;
+    if (rolling && !rolling->Resume(follow)) return;
     step_ = next;
-    armed_ = next;
+    armed_ = next || follow;
     if (view_.paused) view_.message = next ? "Stepping" : "Continued";
     if (!next)
         for (auto& p : view_.pins)
@@ -381,6 +432,13 @@ void StudioLiveDebug::Release(bool next) {
     for (auto& request : pending_) request.reset();
     view_.paused = false;
     wake_.notify_all();
+}
+
+void StudioLiveDebug::EndRolling() {
+    std::lock_guard lock(mutex_);
+    if (!rolling) return;
+    if (rolling->Following()) armed_ = false;
+    rolling->End();
 }
 
 void StudioLiveDebug::Boundary(bool confirmed, bool can_capture) {
@@ -418,6 +476,7 @@ void StudioLiveDebug::FinishSample(const std::string& error) {
     view_.message = error.empty() ? "Evaluation capture (no update)" : error;
 }
 void StudioLiveDebug::Finish() {
+    if (rolling) rolling->Finish();
     Release(false);
     if (health_session) health_session->Finish();
     Boundary(false, false);

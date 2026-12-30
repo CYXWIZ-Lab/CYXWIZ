@@ -379,6 +379,13 @@ void StudioDebuggerPanel::RenderCaptureControl() {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
         ImGui::SetItemTooltip("Record training samples in this session. Sparse CSR saves row details only. Preference training is excluded.");
         studio_update::CaptureOption();
+        if (ui::LinkButton(ICON_FA_CHART_LINE "  Rolling capture")) {
+            SelectSection(StudioDebuggerSection::Runtime);
+            section_view_[static_cast<int>(active_section_)] = 7;
+            rolling_open_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemTooltip("Open Breakpoints to plan an independent interval around an enabled pin watch.");
         if (ImGui::TreeNode("History limits")) {
             WrappedNote(
                 "Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Sample Trace saves "

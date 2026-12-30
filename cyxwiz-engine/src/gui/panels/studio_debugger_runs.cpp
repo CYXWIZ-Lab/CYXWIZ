@@ -5,6 +5,7 @@
 // Overview > Compare. The wording comes from training_snapshots_presentation.
 
 #include "studio_debugger_panel.h"
+#include "studio_debugger_rolling.h"
 #include "../../core/debug_preparation.h"
 #include "studio_debugger_difference_inspector.h"
 #include "studio_debugger_colors.h"
@@ -72,6 +73,10 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     section_view_[static_cast<int>(StudioDebuggerSection::Training)] = 0;
     selection_error_.clear();
     shown_training_run_ = run_id;
+    if (!rolling_view_) rolling_view_ = std::make_shared<StudioRollingView>();
+    rolling_view_->archive.reset();
+    rolling_view_->show_archive = true;
+    rolling_view_->tab = 0;
     recording_.reset();
     recorded_node_ = -1;
     center_recording_ = true;
@@ -95,6 +100,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
         std::optional<TrainingRunRecord> record;
         std::shared_ptr<StudioRecording> graph;
         std::shared_ptr<debug_prep::History> preparation;
+        std::shared_ptr<rolling::Window> interval;
         std::vector<LayerCaptureInfo> captures;
     };
     auto loaded = std::make_shared<Loaded>();
@@ -105,6 +111,8 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
             if (loaded->record && !loaded->record->studio_graph.empty()) {
                 loaded->graph = std::make_shared<StudioRecording>(StudioRecording::Decode(loaded->record->studio_graph));
                 loaded->preparation = debug_prep::Load(run_id, loaded->graph->revision, true);
+                if (auto interval = rolling::Load(run_id, *loaded->graph))
+                    loaded->interval = std::make_shared<rolling::Window>(std::move(*interval));
                 RestoreInputIdentity(*loaded->graph, *loaded->record, root);
             }
             loaded->captures = ListLayerCaptureInfo(run_id);
@@ -116,6 +124,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
             recording_id_ = run_id;
             shown_training_record_ = loaded->record;
             training_preparation_ = std::move(loaded->preparation);
+            if (rolling_view_) rolling_view_->archive = std::move(loaded->interval);
             shown_training_captures_ = loaded->captures;
             shown_training_read_ = true;
             if (!ok || (!loaded->record && loaded->captures.empty())) {

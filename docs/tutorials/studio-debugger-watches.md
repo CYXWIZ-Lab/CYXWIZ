@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-30
 related:
   - studio-debugger.md
   - ../user-guide/training/layer-capture.md
@@ -100,6 +100,60 @@ to a snapshot containing the call to inspect it.
 4. Choose **Go to match**. Verify that the original output pin, call and
    coordinate are still selected. **Return to stop** shows the latest
    observation. **Continue** releases all live watches for this run.
+
+### Keep the batches around a match
+
+Use **Rolling capture** to see whether a peak was isolated or grew over
+several training batches. Try the Digits graph with one enabled watch.
+
+1. In **Runtime > Breakpoints**, select an **OUT** pin with **Backward
+   arrival**. Choose **Gradient arrives** and set **Call** to `1`.
+2. Open **Rolling capture** and choose **Set up**. Check the pin and
+   direction. Keep six **Earlier batches**, two **Later batches** and
+   an 8 KiB limit. Choose **Hit page (up to 64 values)**.
+3. Read the estimate. Select **Arm for Train** and start **Train** in
+   Studio. This arms one run. The first enabled watch that matches
+   pauses training, so mute competing watches for this exercise.
+4. Look at the first match. An arrival establishes that the gradient
+   reached the pin. It does not imply a numerical failure. A hit on
+   the first batch has no earlier history.
+5. If you want training to advance, choose **Continue + record 2**.
+   Training resumes and can update the weights. The hit stays fixed.
+   Recording ends after two more batches, or earlier if training ends.
+6. Select a later point on the chart. In a narrow dock, choose **Inspect**
+   to see the batch, call, pass order and number of prior updates.
+   Choose **Chart**, then **Go to hit** to return to the original offset.
+7. Open **Cost**. Compare the packed size with the allowance. Host reads
+   count extra transfers by the recorder. Collection time excludes the
+   pause. Neither figure measures the change in training speed.
+8. After training, choose the training recording in the run selector.
+   Return to **Runtime > Breakpoints > Rolling capture** to read it.
+
+For a second run, use **Maximum exceeds** with a limit near the observed
+peaks. The comparison is strict. The current reading occupies its own
+slot even when **Earlier batches** is zero. A missing call leaves a gap.
+With **Call** set to zero, the first observation represents a batch until
+a call matches. Follow-up tracks that invocation. A peak can move to a
+different offset and a sample slot can hold a different example.
+
+Only the hit can retain individual values. **Full tensor if it fits** falls
+back to the page containing the hit. The recorder reserves the hit, then
+later summaries, then recent history. The allowance includes a 256-byte
+header, 96 bytes per batch and four bytes per retained value. The actual
+batch shape determines what fits. Live previews and temporary device
+memory have separate costs.
+
+**Cancel capture** discards temporary history while leaving the watch
+enabled. **End capture** keeps the available evidence without changing
+the worker's pause state. Ordinary **Continue** releases the watch
+without requesting later batches. A nonfinite tensor blocks follow-up.
+If **Cost** shows **No space**, the hit left no room for a later summary.
+Choose a smaller hit page or a larger limit for the next run.
+Use **Breakpoints** to step, continue or stop training.
+
+No match means no saved interval. Earlier recordings without rolling
+capture cannot supply one. Sparse CSR and preference-pair training lack
+this live observer.
 
 ### Stop on one input
 

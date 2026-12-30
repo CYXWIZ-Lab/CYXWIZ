@@ -14,6 +14,7 @@ namespace cyxwiz {
 class Tensor;
 class IBatcher;
 namespace health { class Session; }
+namespace rolling { class Recorder; }
 namespace update_history { struct Step; }
 struct TrainingConfiguration;
 namespace debug_prep { struct History; }
@@ -86,6 +87,7 @@ public:
     // UI session preference. Freeze the choice for each run at launch.
     inline static bool record_next_runs = false;
     const bool record_history;
+    std::shared_ptr<rolling::Recorder> rolling; // Optional, attached before dispatch.
     bool record_updates = true; // Subset of history. Set only before worker dispatch.
     std::shared_ptr<health::Session> health_session; // Optional, frozen before launch.
     // Set once before dispatch. Consume only after the real Train fit has finished.
@@ -120,7 +122,7 @@ public:
     void Skipped(int node, int epoch, int batch);
     bool Armed() const { return armed_.load(); }
     bool Watching(bool backward) const { return Armed() && directions_[backward]; }
-    void BeginBatch(int completed_updates, size_t samples, bool spatial);
+    void BeginBatch(int completed_updates, size_t samples, bool spatial, int epoch = 0, int batch = 0);
     void Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch);
     void ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch);
     void EndPass(bool backward = false);
@@ -133,7 +135,8 @@ public:
     };
     void RequestPage(int sequence, bool output, size_t offset);
     std::shared_ptr<const Page> ReadPage(bool output) const;
-    void Release(bool next);
+    void Release(bool next, bool follow = false);
+    void EndRolling();
     void Boundary(bool confirmed, bool can_capture);
     void RequestSample();
     bool TakeRequest();

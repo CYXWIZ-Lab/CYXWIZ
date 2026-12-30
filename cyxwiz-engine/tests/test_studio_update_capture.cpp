@@ -11,6 +11,8 @@
 #include "core/training_executor.h"
 #include "core/training_trace_collector.h"
 #include "core/update_history.h"
+#include "core/rolling_capture.h"
+#include <thread>
 
 #include <arrayfire.h>
 #include <arrow/api.h>
@@ -190,12 +192,34 @@ void CheckCapture(const Example& example, const history::Step& capture, const We
     }
 }
 
-Result Train(const Example& example, bool enabled, bool observe = false) {
+enum class Scenario { Update, Rolling, Waiting };
+
+Result Train(const Example& example, bool enabled, bool observe, Scenario scenario) {
+    const bool rolling_test = scenario != Scenario::Update;
+    const bool awaiting = scenario == Scenario::Waiting;
     cyxwiz::test::PinTrainingDevice();
     const auto& config = example.config;
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(example.dataset, "label"));
-    auto live = std::make_shared<cyxwiz::StudioLiveDebug>(cyxwiz::LiveMarker{}, true);
-    live->record_updates = enabled;
+    auto marker = cyxwiz::LiveMarker{};
+    if (rolling_test) {
+        marker.graph = cyxwiz::StudioRecording::Decode(example.recording);
+        const auto* node = marker.graph.Find(example.trunk);
+        Require(node && !node->pins.empty(), "missing recorded trunk");
+        const auto out = std::find_if(node->pins.begin(), node->pins.end(), [](const auto& pin){return pin[0] == 1;});
+        Require(out != node->pins.end(), "missing recorded output");
+        const auto layer = std::find_if(config.layers.begin(), config.layers.end(), [&](const auto& l){
+            return l.node_id == example.trunk;
+        });
+        Require(layer != config.layers.end(), "compiled trunk");
+        marker.watches.push_back({example.trunk, size_t(layer-config.layers.begin()), true,
+                                  {awaiting ? 2 : 0}, (*out)[1], false, 1});
+    }
+    auto live = std::make_shared<cyxwiz::StudioLiveDebug>(std::move(marker), true);
+    live->record_updates = enabled && !rolling_test;
+    if (rolling_test && enabled)
+        live->rolling = std::make_shared<cyxwiz::rolling::Recorder>(live->Marker().watches.front(),
+                                                                   cyxwiz::rolling::Plan{});
+    if (rolling_test && !enabled && !awaiting) live->Release(false);
     executor.SetStudioDebug(example.recording, live);
     cyxwiz::TrainingExecutor::LayerSnapshotSchedule schedule;
     schedule.source_count = 1;
@@ -214,6 +238,21 @@ Result Train(const Example& example, bool enabled, bool observe = false) {
         result.in_use = std::max(result.in_use, in_use);
     };
 
+    std::jthread controls;
+    if (rolling_test && enabled && !awaiting) {
+        controls = std::jthread([live](std::stop_token stop) {
+            const auto deadline = Clock::now()+std::chrono::seconds(60);
+            while (!stop.stop_requested() && Clock::now() < deadline) {
+                if (live->Read().paused) {
+                    live->Release(false, true);
+                    if (live->Read().paused) live->Release(false);
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (!stop.stop_requested()) live->Release(false);
+        });
+    }
     const auto begin = Clock::now();
     executor.Train(config.epochs, config.batch_size, nullptr, std::move(observer), nullptr);
     const auto metrics = executor.GetMetrics();
@@ -232,13 +271,42 @@ Result Train(const Example& example, bool enabled, bool observe = false) {
     for (const auto& event : trace.recent_events)
         result.rss = std::max(result.rss, event.process_resident_memory_bytes);
     for (const auto& group : trace.arrayfire_host_sync_groups) {
-        if (group.operation != "StudioExplainUpdate") continue;
+        if (group.operation != (rolling_test ? "StudioRollingCapture" : "StudioExplainUpdate")) continue;
         result.reads += group.event_count;
         result.read_bytes += group.bytes;
     }
     const auto snapshots = executor.LayerSnapshots();
     Require(!snapshots.empty(), "missing saved layer snapshots");
     const auto& run = snapshots.back().run_id;
+    if (rolling_test) {
+        const auto saved = cyxwiz::rolling::Load(run, live->Marker().graph);
+        Require(bool(saved) == (enabled && !awaiting), "wrong rolling attachment");
+        if (enabled) {
+            const auto w = live->rolling->Read();
+            result.capture_ms = w.capture_ms + w.save_ms;
+            result.elapsed_ms -= w.paused_ms;
+            result.max_value_bytes = w.Used();
+            if (awaiting) {
+                Require(w.state == cyxwiz::rolling::State::Clear && w.rows.size()==7 && w.Earlier()==6 &&
+                        w.dropped == size_t(config.epochs*6-7) && w.bytes == size_t(4*config.epochs*6),
+                        "unmatched watch did not rotate");
+            } else {
+                Require(saved && saved->state == cyxwiz::rolling::State::Complete && saved->hit == 0 &&
+                        saved->Later()==2 && saved->rows[2].batch==3 && saved->values &&
+                        saved->values->size()==64 && saved->target.backward &&
+                        saved->rows[0].value==saved->values->front() && w.saved, "saved trigger or follow-up");
+                result.payload=fs::file_size(cyxwiz::GetDebugRunStoreRoot()/run/"rolling.bin");
+                Require(result.payload == w.Used(), "rolling byte count");
+                auto stale = live->Marker().graph;
+                ++stale.revision;
+                Require(!cyxwiz::rolling::Load(run, stale), "wrong graph accepted");
+            }
+            std::cout << "rolling measured_ms=" << w.capture_ms << " save_ms=" << w.save_ms
+                      << " excluded_pause_ms=" << w.paused_ms << " reads=" << w.reads << " bytes=" << w.bytes
+                      << " used=" << w.Used() << " dropped=" << w.dropped << std::endl;
+        }
+        return result;
+    }
     const auto layers = cyxwiz::GetDebugRunStoreRoot() / run / "layers";
     for (int epoch = 1; epoch <= config.epochs; ++epoch) {
         const auto file = layers / ("update-" + std::to_string(epoch) + ".cbor");
@@ -276,9 +344,9 @@ double MaxDelta(const Weights& a, const Weights& b) {
     return largest;
 }
 
-void Check(const Example& example, bool benchmark) {
-    const auto off = Train(example, false, true);
-    const auto on = Train(example, true, true);
+void Check(const Example& example, bool benchmark, Scenario scenario = Scenario::Update) {
+    const auto off = Train(example, false, true, scenario);
+    const auto on = Train(example, true, true, scenario);
     std::cout << "update_capture heads=" << example.config.losses.size() << " epochs=" << example.config.epochs
               << " max_abs_delta=" << MaxDelta(off.parameters, on.parameters)
               << " epoch_reserved_off_on=" << off.allocated << "/" << on.allocated
@@ -293,7 +361,7 @@ void Check(const Example& example, bool benchmark) {
         Result pair[2];
         for (int pass = 0; pass < 2; ++pass) {
             const bool enabled = (i + pass) % 2 != 0;
-            pair[enabled] = Train(example, enabled);
+            pair[enabled] = Train(example, enabled, false, scenario);
             MaxDelta((enabled ? on : off).parameters, pair[enabled].parameters);
         }
         baseline[i] = pair[0].elapsed_ms;
@@ -314,15 +382,24 @@ void Check(const Example& example, bool benchmark) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-    const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
-    Require(benchmark || argc == 1, "usage: test_studio_update_capture [--benchmark]");
+    const bool rolling = argc >= 2 && std::string(argv[1]) == "--rolling";
+    const bool benchmark = argc >= 2 && std::string(argv[argc-1]) == "--benchmark";
+    Require(rolling || benchmark || argc == 1, "usage: test_studio_update_capture [--rolling] [--benchmark]");
     const auto root = fs::temp_directory_path() / ("cyxwiz-update-" + std::to_string(Clock::now().time_since_epoch().count()));
     Require(fs::create_directory(root), "create temporary test directory");
     {
         cyxwiz::ScopedDebugRunRootOverrideForTesting isolated(root / "debug_runs");
         if (!cyxwiz::test::BeginTrainingOracleTest("test_studio_update_capture")) return 1;
-        Check(Build(root, false, 1), false);
-        Check(Build(root, true, benchmark ? history::kEpochs + 1 : 2), benchmark);
+        if (rolling) {
+            const auto graph = Build(root, true, benchmark ? 9 : 2);
+            std::cout << "Rolling: unobserved baseline vs first hit and two later batches" << std::endl;
+            Check(graph, benchmark, Scenario::Rolling);
+            std::cout << "Rolling: same nonfinite watch, without and with recording" << std::endl;
+            Check(graph, benchmark, Scenario::Waiting);
+        } else {
+            Check(Build(root, false, 1), false);
+            Check(Build(root, true, benchmark ? history::kEpochs + 1 : 2), benchmark);
+        }
         const auto problem = cyxwiz::test::TrainingDeviceProblem();
         Require(problem.empty(), problem);
     }

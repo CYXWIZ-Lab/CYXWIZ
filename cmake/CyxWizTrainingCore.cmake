@@ -162,6 +162,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
     ${_cyxwiz_engine_src}/core/studio_recording.cpp
     ${_cyxwiz_engine_src}/core/studio_live_debug.cpp
+    ${_cyxwiz_engine_src}/core/rolling_capture.cpp
+    ${_cyxwiz_engine_src}/core/rolling_store.cpp
     ${_cyxwiz_engine_src}/core/studio_health.cpp
     ${_cyxwiz_engine_src}/core/studio_health_presentation.cpp
     ${_cyxwiz_engine_src}/core/backward_history.cpp

@@ -1,6 +1,8 @@
 // Read-only inspection of Studio Debugger captures. Playback never dispatches
 // a training command or maps an unverified historical node onto a live graph.
 #include "studio_debugger_panel.h"
+#include "studio_debugger_rolling.h"
+#include "../../core/training_manager.h"
 #include "../../core/studio_optimizer_presentation.h"
 #include "../../core/studio_recording.h"
 #include "studio_debugger_widgets.h"
@@ -478,6 +480,9 @@ void StudioDebuggerPanel::RenderRecordedPreview(size_t index) {
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
     const int view = section_view_[static_cast<int>(active_section_)];
+    if (active_section_ == StudioDebuggerSection::Runtime && view == 7)
+        return rolling_open_ && rolling_view_ && rolling_view_->show_archive &&
+               !TrainingManager::Instance().IsTrainingActive();
     return active_section_ == StudioDebuggerSection::Replay ||
            (active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9)) ||
            (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
