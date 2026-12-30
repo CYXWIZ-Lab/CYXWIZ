@@ -1,5 +1,6 @@
 #include "cyxwiz/layers/dropout.h"
 #include "layer_arrayfire_utils.h"
+#include "../arrayfire_eval.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -23,6 +24,8 @@ DropoutLayer::DropoutLayer(float p) : p_(p) {
 
 Tensor DropoutLayer::Forward(const Tensor& input) {
     has_forward_ = false;
+    // The previous mask expires here, even for evaluation or a rejected input.
+    mask_ = Tensor();
     forward_used_dropout_ = training_ && p_ > 0.0f;
     output_shape_ = input.Shape();
     output_dtype_ = input.GetDataType();
@@ -43,14 +46,15 @@ Tensor DropoutLayer::Forward(const Tensor& input) {
 
         if (p_ == 1.0f) {
             mask = af::constant(0.0f, x.dims(), af::dtype::f32);
+            mask.eval();
             output = mask;
         } else {
             af::array random = af::randu(x.dims(), af::dtype::f32);
             mask = (random > p_).as(af::dtype::f32);
             output = x * mask * (1.0f / (1.0f - p_));
+            // Materialize the saved mask and its application in the same pass.
+            EvalArrays(mask, output);
         }
-        mask.eval();
-        output.eval();
 
         mask_ = Tensor::FromSemanticArray(mask, input.Shape());
         Tensor result = Tensor::FromSemanticArray(output, input.Shape());

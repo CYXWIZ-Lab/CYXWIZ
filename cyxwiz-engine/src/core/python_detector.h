@@ -47,6 +47,14 @@ public:
      */
     static std::vector<PythonInstallation> FindAllPythonInstallations();
 
+    // Startup needs one compatible interpreter. An explicit rescan lists all.
+    enum class ScanMode { FirstUsable, All };
+    struct SetupResult {
+        std::vector<PythonInstallation> found;
+        bool configured_ok = false;
+    };
+    static SetupResult DiscoverForSetup(const std::string& configured, ScanMode mode);
+
     /**
      * @brief Find the best Python installation for CyxWiz.
      *

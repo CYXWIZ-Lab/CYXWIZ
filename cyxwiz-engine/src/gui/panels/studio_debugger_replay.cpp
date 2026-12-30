@@ -1,6 +1,8 @@
 // Read-only inspection of Studio Debugger captures. Playback never dispatches
 // a training command or maps an unverified historical node onto a live graph.
 #include "studio_debugger_panel.h"
+#include "studio_debugger_rolling.h"
+#include "../../core/training_manager.h"
 #include "../../core/studio_optimizer_presentation.h"
 #include "../../core/studio_recording.h"
 #include "studio_debugger_widgets.h"
@@ -478,6 +480,9 @@ void StudioDebuggerPanel::RenderRecordedPreview(size_t index) {
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
     const int view = section_view_[static_cast<int>(active_section_)];
+    if (active_section_ == StudioDebuggerSection::Runtime && view == 7)
+        return rolling_open_ && rolling_view_ && rolling_view_->show_archive &&
+               !TrainingManager::Instance().IsTrainingActive();
     return active_section_ == StudioDebuggerSection::Replay ||
            (active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9)) ||
            (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
@@ -752,8 +757,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     const auto capture = layer_capture_; // keep this frame valid while an asynchronous seek starts
     const int count = capture ? static_cast<int>(capture->Layers().size()) : 0;
     const bool ready = !cursor.missing && selected_layer_ < static_cast<size_t>(count);
-    if (inspector && training && curves && cursor.samples) {
-        RenderSampleTrace(true);
+    if (training && curves && cursor.samples && (inspector || cursor.trace_tab==6)) {
+        // The result trace owns keyboard navigation and keeps the playhead fixed.
+        RenderSampleTrace(inspector);
         return;
     }
     if (inspector && !ready) {
@@ -801,7 +807,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         const bool next = ui::SecondaryButton(ICON_FA_FORWARD_STEP " Next node", ready && selected_layer_ + 1 < static_cast<size_t>(count),
                                                "No later recorded layer");
         Tip("Next captured forward call. Right arrow. Uncaptured operations are skipped.");
-        if (ready && (prev || next || (keys && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
+        // The visual event timeline steps through backward calls independently of forward layers.
+        const bool layer_keys = keys && !(cursor.samples && cursor.trace_tab == 5);
+        if (ready && (prev || next || (layer_keys && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                                                  ImGui::IsKeyPressed(ImGuiKey_RightArrow))))) {
             cursor.playing = false;
             cursor.samples = false;

@@ -1,4 +1,5 @@
 #include "device_identity.h"
+#include "../algorithms/arrayfire_launch_limits.h"
 #include "loaded_library.h"
 
 #include <algorithm>
@@ -60,6 +61,7 @@ using ClBool = ClUint;
 constexpr ClInt kClSuccess = 0;
 constexpr ClBool kClTrue = 1;
 constexpr ClUint kClDeviceType = 0x1000;
+constexpr ClUint kClDeviceMaxParameterSize = 0x1017;
 constexpr ClUint kClDeviceVendorId = 0x1001;
 constexpr ClUint kClDeviceGlobalMemSize = 0x101F;
 constexpr ClUint kClDeviceName = 0x102B;
@@ -150,29 +152,36 @@ bool HasOpenClExtension(const std::string& extensions,
     return false;
 }
 
-void EnrichOpenClIdentity(DeviceInfo& info) {
+// Keep the ICD loaded for the lifetime of its function pointers.
+struct SelectedOpenClDevice {
 #ifdef _WIN32
-    DynamicLibrary opencl(L"OpenCL.dll");
+    DynamicLibrary opencl{L"OpenCL.dll"};
 #elif defined(__APPLE__)
-    DynamicLibrary opencl("/System/Library/Frameworks/OpenCL.framework/OpenCL");
+    DynamicLibrary opencl{"/System/Library/Frameworks/OpenCL.framework/OpenCL"};
 #else
-    DynamicLibrary opencl("libOpenCL.so.1");
+    DynamicLibrary opencl{"libOpenCL.so.1"};
 #endif
-
-    using AfGetDeviceId = af_err (*)(ClDeviceId*);
-    const auto af_get_device_id = reinterpret_cast<AfGetDeviceId>(
-        FindLoadedSymbol("afopencl", "afcl_get_device_id"));
     OpenClIdentityApi api;
-    api.get_device_info = FindFunction<OpenClIdentityApi::GetDeviceInfo>(
-        opencl, "clGetDeviceInfo");
-    api.get_platform_info = FindFunction<OpenClIdentityApi::GetPlatformInfo>(
-        opencl, "clGetPlatformInfo");
-
     ClDeviceId device = nullptr;
-    if (!af_get_device_id || !api.get_device_info ||
-        af_get_device_id(&device) != AF_SUCCESS || device == nullptr) {
-        return;
+
+    SelectedOpenClDevice() {
+        using AfGetDeviceId = af_err (*)(ClDeviceId*);
+        const auto af_get_device_id = reinterpret_cast<AfGetDeviceId>(
+            FindLoadedSymbol("afopencl", "afcl_get_device_id"));
+        api.get_device_info = FindFunction<OpenClIdentityApi::GetDeviceInfo>(
+            opencl, "clGetDeviceInfo");
+        api.get_platform_info = FindFunction<OpenClIdentityApi::GetPlatformInfo>(
+            opencl, "clGetPlatformInfo");
+        if (!af_get_device_id || !api.get_device_info || af_get_device_id(&device) != AF_SUCCESS)
+            device = nullptr;
     }
+};
+
+void EnrichOpenClIdentity(DeviceInfo& info) {
+    const SelectedOpenClDevice selected;
+    if (!selected.device) return;
+    const auto device = selected.device;
+    const auto& api = selected.api;
 
     // The device's own name: with two OpenCL devices ArrayFire 3.10.0's
     // af::deviceInfo can give one the other's (a processor named as the GPU)
@@ -369,6 +378,22 @@ void EnrichCudaIdentity(DeviceInfo& info) {
 }
 
 } // namespace
+
+std::size_t SelectedKernelParameterBytes() {
+    const auto backend = af::getActiveBackend();
+    if (backend == AF_BACKEND_CPU) return 0;
+    if (backend == AF_BACKEND_CUDA) return 4096;  // Portable CUDA argument budget.
+#ifdef CYXWIZ_ENABLE_OPENCL
+    if (backend == AF_BACKEND_OPENCL) {
+        const SelectedOpenClDevice selected;
+        std::size_t bytes = 0;
+        if (selected.device && selected.api.Query(selected.device, kClDeviceMaxParameterSize, bytes) && bytes)
+            return bytes;
+    }
+#endif
+    // Keep execution on the selected device even if the limit is unknown.
+    return 1024;
+}
 
 void FinalizeDeviceIdentity(DeviceInfo& info) {
     info.physical_fingerprint.clear();

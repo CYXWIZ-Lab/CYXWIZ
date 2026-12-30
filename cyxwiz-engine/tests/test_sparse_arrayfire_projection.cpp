@@ -166,6 +166,65 @@ void TestSparseForwardAndWeightGradient(const BackendRequest& request) {
     af::sync();
 }
 
+// A hot feature receives contributions from many rows. Repeated transposed
+// sparse products must yield the same gradient for the same training step.
+void TestRepeatedSparseGradient() {
+    constexpr size_t rows = 256;
+    std::vector<float> values, dy;
+    std::vector<int32_t> offsets{0}, columns;
+    for (size_t i = 0; i < rows; ++i) {
+        columns.push_back(static_cast<int32_t>(i % 2));
+        columns.push_back(2 + static_cast<int32_t>(i % 2));
+        values.push_back(1.f);
+        values.push_back(static_cast<float>((i % 57) + 1) / 58.f);
+        offsets.push_back(static_cast<int32_t>(values.size()));
+        const auto value = static_cast<float>((i % 37) + 1) / 39.f;
+        dy.push_back(value);
+        dy.push_back(-value);
+    }
+    const cyxwiz::LinearSparseCsrBatchView batch{rows, 5, values.size(), offsets.data(), columns.data(), values.data()};
+    const cyxwiz::Tensor gradient({rows, 2}, dy.data(), cyxwiz::DataType::Float32);
+    cyxwiz::LinearLayer layer(5, 2, true);
+    std::vector<float> first;
+    for (int trial = 0; trial < 16; ++trial) {
+        (void)layer.ForwardSparseCsr(batch);
+        layer.BackwardSparseCsr(batch, gradient);
+        const auto weight = layer.GetGradients().at("weight");
+        const float* data = weight.ReadData<float>();
+        const std::vector<float> current(data, data + 10);
+        if (!trial) first = current;
+        Check(current == first, "identical sparse batches must reproduce the weight gradient");
+        Check(current[4] == 0.f && current[9] == 0.f, "a missing feature receives no gradient");
+    }
+}
+
+void TestSparseGradientBoundaries() {
+    // One nonzero with an empty row on each side.
+    const int32_t offsets[] = {0,0,1,1}, cols[] = {2};
+    const float value[] = {0.5f};
+    const float dy[] = {9,8,7, 2,-4,6, 5,4,3};
+    cyxwiz::LinearLayer single(4,3,false);
+    single.BackwardSparseCsr({3,4,1,offsets,cols,value},
+        cyxwiz::Tensor({3,3},dy,cyxwiz::DataType::Float32));
+    CheckTensor(single.GetGradients().at("weight"), {3,4}, {0,0,1,0, 0,0,-2,0, 0,0,3,0},
+                "one sparse entry in one row");
+    // More than one contribution tile. Verify the final, partial tile
+    // with a column-dependent gradient so a broadcast cannot pass.
+    constexpr size_t rows = 2048, outputs = 513;
+    std::vector<int32_t> ptr(rows+1), feature(rows,1);
+    std::vector<float> values(rows,0.5f), gradient(rows*outputs,0.f), expected(2*outputs,0.f);
+    for (size_t i=0;i<=rows;++i) ptr[i]=static_cast<int32_t>(i);
+    for (size_t i=0;i<outputs;++i) {
+        gradient[i]=static_cast<float>(i);
+        gradient[(rows-1)*outputs+i]=2.f;
+        expected[2*i+1]=.5f*static_cast<float>(i)+1.f;
+    }
+    cyxwiz::LinearLayer wide(2,outputs,false);
+    wide.BackwardSparseCsr({rows,2,rows,ptr.data(),feature.data(),values.data()},
+        cyxwiz::Tensor({rows,outputs},gradient.data(),cyxwiz::DataType::Float32));
+    CheckTensor(wide.GetGradients().at("weight"), {outputs,2}, expected, "multi-tile sparse reduction");
+}
+
 void TestLinearAndSequentialSparseParity(
     const BackendRequest& request,
     const SparseLinearFixture& fixture) {
@@ -334,6 +393,8 @@ int main(int argc, char** argv) {
         }
         TestSparseForwardAndWeightGradient(*request);
         TestLinearAndSequentialSparseParity(*request, fixture);
+        TestRepeatedSparseGradient();
+        TestSparseGradientBoundaries();
     } catch (const af::exception& error) {
         std::cerr << "FAIL: ArrayFire " << request->name
                   << " sparse projection failed: " << error.what() << '\n';

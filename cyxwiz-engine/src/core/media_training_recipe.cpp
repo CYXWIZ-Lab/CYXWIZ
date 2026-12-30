@@ -1,8 +1,10 @@
 #include "media_training_recipe.h"
+#include "media_replay_identity.h"
 
 #include "audio_clip_policy.h"
 #include "audio_dataset_batcher.h"
 #include "audio_features.h"
+#include "audio_manifest.h"
 #include "audio_shortest_clip.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
@@ -31,8 +33,11 @@ namespace {
 // Run once when recording history. Read the actual, unshuffled parts after
 // filtering. Never decode media, change a phase or reconstruct a random split.
 template<class Reader>
-auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool grouped = false) {
-    return [source, split, grouped](sample_trace::Facts& f) {
+auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
+                std::shared_ptr<const AudioManifest> manifest = {}) {
+    return [source, split, manifest](sample_trace::Facts& f) {
+        const bool grouped = manifest && !manifest->group_column.empty();
+        sample_trace::GroupCounter groups;
         const size_t n = source->SourceSampleCount();
         if (!n || n > 4000000) return;
         std::vector<int8_t> parts(n, -1);
@@ -50,13 +55,20 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
             for (size_t row : rows) {
                 if (row >= n || parts[row] != -1) return;
                 parts[row] = static_cast<int8_t>(role);
+                if (grouped && !split.whole_classes && manifest->rows.size() == n) {
+                    const int id = manifest->rows[row].group;
+                    if (id >= 0 && static_cast<size_t>(id) < manifest->group_names.size())
+                        groups.Add(id, static_cast<int>(role));
+                }
             }
             if constexpr (!std::is_same_v<Reader, SpeechBatcher>) {
-                if (classes.empty()) continue;
+                if (classes.empty() && !(split.whole_classes && n <= 250000)) continue;
                 const auto labels = source->ClassesOf(phase);
                 if (labels.size() != rows.size()) { classes.clear(); continue; }
                 for (int c : labels) {
-                    if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); break; }
+                    if (split.whole_classes) groups.Add(c, static_cast<int>(role));
+                    if (classes.empty()) continue;
+                    if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); continue; }
                     ++classes[role][c];
                 }
             }
@@ -76,7 +88,13 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
             auto& ids = before ? f.excluded_before : f.excluded_after;
             if (ids.size() < 64) ids.push_back(static_cast<int64_t>(row));
         }
-        f.policy = grouped ? "Grouped" : split.stratified ? "By class" : split.shuffle ? "Shuffled" : "Ordered";
+        f.policy = split.whole_classes ? "Whole classes" : grouped ? "Grouped" : split.stratified ? "By class"
+                                                                 : split.shuffle ? "Shuffled" : "Ordered";
+        if (grouped || split.whole_classes) {
+            const auto ratios = split_partition_detail::Normalize(split.train, split.val, split.test);
+            f.groups = groups.Finish(split.whole_classes ? "Whole classes" : "Manifest groups",
+                                     counts[0] + counts[1] + counts[2], {ratios.train, ratios.val, ratios.test});
+        }
         f.seed = static_cast<int>(split.seed);
         f.assigned = std::move(counts);
         f.classes = std::move(classes);
@@ -95,8 +113,9 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split, bool 
 std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
                                                                const DataRegistry::AudioDatasetEntry& training,
                                                                const TrainingConfiguration& config,
-                                                               std::string& error) {
-    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
+                                                               std::string& error,
+                                                               const media_replay::Roles<media_replay::Audio>* held = nullptr) {
+    const auto entry = held ? held->Get(role.dataset_name) : DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
     if (!entry) {
         error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
         return std::nullopt;
@@ -211,7 +230,7 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
                 return std::map<std::string, std::string>{{name, manifest->fingerprint}};
             };
             batchers.train = batcher;
-            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), !AudioGroupColumn(speech_entry).empty());
+            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), speech_entry.manifest);
             if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
             if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batcher;
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
@@ -242,17 +261,19 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
 
 }  // namespace
 
-TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) {
-    return MakeTrainingRecipe(
+TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, const TrainingConfiguration* run_config) {
+    media_replay::Roles<media_replay::Images> held(run_config, image_entry, "image", &DataRegistry::CopyImageDatasetEntry);
+    auto inputs = std::move(held.inputs);
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Image)", "Training from Image Dataset",
-        [image_entry](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
+        [image_entry, held](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // A Validation or Test image dataset wired to the Data Split (TOFIX178
             // 1.5): read in full as that part, through the same image steps.
             std::optional<DataRegistry::ImageDatasetEntry> dev_entry, test_entry;
             for (auto [role, entry] : {std::pair{&config.dataset_roles.dev, &dev_entry},
                                        std::pair{&config.dataset_roles.test, &test_entry}}) {
                 if (!role->IsSupplied() || role->joined_to_training) continue;
-                *entry = DataRegistry::Instance().CopyImageDatasetEntry(role->dataset_name);
+                *entry = held.Get(role->dataset_name);
                 if (!*entry) {
                     error = "'" + role->dataset_name + "' is wired as " +
                             (role == &config.dataset_roles.dev ? "validation" : "test") +
@@ -326,14 +347,22 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             return executor;
         },
         ImageTestRole(image_entry));
+    recipe.replay_inputs = std::move(inputs);
+    return recipe;
 }
 
-TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
+TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry, const TrainingConfiguration* run_config) {
     // Recordings with their text train through the Data Loader's named pins.
     if (audio_entry.paired) return SpeechTrainingRecipe(std::move(audio_entry));
-    return MakeTrainingRecipe(
+    media_replay::Roles<media_replay::Audio> held(run_config, audio_entry, "audio", &DataRegistry::CopyAudioDatasetEntry);
+    auto inputs = std::move(held.inputs);
+    if (run_config && run_config->audio_preprocessing.has_augmentation) {
+        const auto& spec = run_config->audio_preprocessing.augmentation;
+        if (spec.RecordedNoise() || (spec.Room() && spec.rooms == AudioRooms::Recorded)) inputs.clear();
+    }
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Audio)", "Training from Audio Dataset",
-        [audio_entry](TrainingConfiguration config, int batch_size,
+        [audio_entry, held](TrainingConfiguration config, int batch_size,
                       std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // AudioDatasetBatcher loads with the entry's settings and computes
             // the features config.audio_preprocessing describes (Spectrogram /
@@ -379,7 +408,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 if (!role->IsSupplied() || role->joined_to_training) continue;
                 const bool dev = role == &config.dataset_roles.dev;
                 const std::string part = dev ? "validation" : "test";
-                const auto entry = WiredAudioEntry(*role, part, audio_entry, config, error);
+                const auto entry = WiredAudioEntry(*role, part, audio_entry, config, error, &held);
                 if (!entry) return nullptr;
                 std::shared_ptr<AudioDatasetBatcher> set;
                 try {
@@ -414,7 +443,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 return files;
             };
             batchers.train = batcher;
-            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), !AudioGroupColumn(audio_entry).empty());
+            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), audio_entry.manifest);
             if (wired_dev) batchers.dev = wired_dev;
             else if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batcher;
             if (wired_test) batchers.test = wired_test;
@@ -476,6 +505,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             role.rows = std::move(batcher);
             return role;
         });
+    recipe.replay_inputs = std::move(inputs);
+    return recipe;
 }
 
 }  // namespace cyxwiz

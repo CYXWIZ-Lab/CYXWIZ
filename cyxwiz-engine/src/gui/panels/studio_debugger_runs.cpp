@@ -5,6 +5,7 @@
 // Overview > Compare. The wording comes from training_snapshots_presentation.
 
 #include "studio_debugger_panel.h"
+#include "studio_debugger_rolling.h"
 #include "../../core/debug_preparation.h"
 #include "studio_debugger_difference_inspector.h"
 #include "studio_debugger_colors.h"
@@ -14,6 +15,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../../core/studio_recording.h"
+#include "../../core/training_checkpoint.h"
 #include "../../core/studio_compare_presentation.h"
 #include "../../core/studio_hover.h"
 #include "../../core/project_manager.h"
@@ -26,6 +28,21 @@ namespace cyxwiz {
 namespace ts = training_snapshots;
 
 namespace {
+
+// Older recordings kept only the exact revision. Recover a second comparison
+// key on the reader thread, from the active project's own verified graph.
+void RestoreInputIdentity(StudioRecording& graph, const TrainingRunRecord& record,
+                          const std::filesystem::path& root) {
+    if (graph.replay_revision || !graph.revision || !root.is_absolute() ||
+        graph.project.empty() || graph.project != StudioProjectKey(root)) return;
+    const auto& id = record.checkpoint_id.empty() ? record.run_id : record.checkpoint_id;
+    if (id.empty() || id == "." || id == ".." || std::filesystem::path(id).filename() != id) return;
+    const auto folder = root / "checkpoints" / id;
+    for (auto which : {RunCheckpoint::LatestResume, RunCheckpoint::Best}) {
+        const auto path = FindRunCheckpoint(folder, which);
+        if (path && RestoreStudioReplayRevision(graph, ReadCheckpointGraph(*path, id))) return;
+    }
+}
 
 void Wrapped(const ImVec4& colour, const std::string& text) {
     ImGui::PushTextWrapPos(0.0f);
@@ -56,6 +73,10 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     section_view_[static_cast<int>(StudioDebuggerSection::Training)] = 0;
     selection_error_.clear();
     shown_training_run_ = run_id;
+    if (!rolling_view_) rolling_view_ = std::make_shared<StudioRollingView>();
+    rolling_view_->archive.reset();
+    rolling_view_->show_archive = true;
+    rolling_view_->tab = 0;
     recording_.reset();
     recorded_node_ = -1;
     center_recording_ = true;
@@ -77,24 +98,33 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     shown_training_facts_ = {};
     struct Loaded {
         std::optional<TrainingRunRecord> record;
+        std::shared_ptr<StudioRecording> graph;
         std::shared_ptr<debug_prep::History> preparation;
+        std::shared_ptr<rolling::Window> interval;
         std::vector<LayerCaptureInfo> captures;
     };
     auto loaded = std::make_shared<Loaded>();
     AsyncTaskManager::Instance().RunAsync(
         "Studio Debugger: read a training run",
-        [loaded, run_id](LambdaTask&) {
+        [loaded, run_id, root = std::filesystem::path(ProjectManager::Instance().GetProjectRoot())](LambdaTask&) {
             loaded->record = LoadTrainingRunRecord(run_id);
-            if (loaded->record && !loaded->record->studio_graph.empty())
-                loaded->preparation = debug_prep::Load(run_id, StudioRecording::Decode(loaded->record->studio_graph).revision, true);
+            if (loaded->record && !loaded->record->studio_graph.empty()) {
+                loaded->graph = std::make_shared<StudioRecording>(StudioRecording::Decode(loaded->record->studio_graph));
+                loaded->preparation = debug_prep::Load(run_id, loaded->graph->revision, true);
+                if (auto interval = rolling::Load(run_id, *loaded->graph))
+                    loaded->interval = std::make_shared<rolling::Window>(std::move(*interval));
+                RestoreInputIdentity(*loaded->graph, *loaded->record, root);
+            }
             loaded->captures = ListLayerCaptureInfo(run_id);
         },
         nullptr,
         [this, loaded, run_id](bool ok, const std::string&) {
             if (shown_training_run_ != run_id) return;  // another run is shown now
-            recording_.reset();
+            recording_ = std::move(loaded->graph);
+            recording_id_ = run_id;
             shown_training_record_ = loaded->record;
             training_preparation_ = std::move(loaded->preparation);
+            if (rolling_view_) rolling_view_->archive = std::move(loaded->interval);
             shown_training_captures_ = loaded->captures;
             shown_training_read_ = true;
             if (!ok || (!loaded->record && loaded->captures.empty())) {
@@ -384,11 +414,11 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
 }
 
 void StudioDebuggerPanel::BrowseRuns() {
-    if (RecordingBusy() || history_refresh_in_progress_) return;
+    if (RecordingBusy()) return;
     selection_error_.clear();
     SelectSection(StudioDebuggerSection::Overview);
     section_view_[0] = 1;
-    RequestRunHistoryRefresh();
+    EnsureHistory();
 }
 
 void StudioDebuggerPanel::InspectRun(const ts::RunRow& row) {
@@ -502,6 +532,12 @@ void StudioDebuggerPanel::RenderRunHistory() {
         EnsureHistory();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Include earlier recordings with unknown project identity");
+    if (!history_failed_) {
+        SameLineIfFits(95.f);
+        if (ui::GhostButton("Refresh", !history_refresh_in_progress_, "Reading saved runs"))
+            RequestRunHistoryRefresh();
+        ImGui::SetItemTooltip("Check the recording folder again, including runs saved by another window.");
+    }
     ImGui::EndDisabled();
     if (busy || history_failed_) {
         Wrapped(DebuggerMuted(), busy ? "Wait for the active run or load to finish." : "Could not read saved runs.");
@@ -511,7 +547,7 @@ void StudioDebuggerPanel::RenderRunHistory() {
     }
     Wrapped(DebuggerMuted(), "Newest recordings first. Choose Compare to inspect a saved run.");
     if (!shown_training_run_.empty() || has_session_) RenderRecordedGraph(false);
-    if (history_refresh_in_progress_) {
+    if (history_refresh_in_progress_ || !history_loaded_ || history_scope_ != RunScope()) {
         ImGui::TextDisabled("Reading saved runs...");
         ImGui::EndChild();
         return;

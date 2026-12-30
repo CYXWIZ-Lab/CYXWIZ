@@ -64,7 +64,7 @@ public:
     Totals Read(std::string_view sums_operation, std::string_view counts_operation);
 
 private:
-    af::array sums_;    // compute precision: [loss_sum, device_weight_sum, |e| sum, e^2 sum]
+    af::array sums_;    // [loss_sum, device_weight_sum], followed by [|e| sum, e^2 sum] for regression
     af::array counts_;  // s64: [correct, total, outside the classes, non-finite logits]
     af::array regression_count_;  // s64 [1]: the real elements of masked regression batches
     bool has_sums_ = false;
@@ -76,7 +76,7 @@ private:
     uint64_t regression_values_ = 0;
     uint64_t batches_ = 0;
 
-    void AddSums(const af::array& values);  // 4 values in sums_'s order
+    void AddSums(const af::array& values);  // 2 or 4 values in sums_'s order
 };
 
 }  // namespace cyxwiz

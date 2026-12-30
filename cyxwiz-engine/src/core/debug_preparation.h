@@ -1,5 +1,7 @@
 #pragma once
 
+#include "split_vocabulary_audit.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -51,6 +53,8 @@ struct History {
     std::vector<Stage> stages;
     std::vector<Column> columns;
     std::vector<Row> rows;
+    sample_trace::VocabularyAudit vocabulary;
+    bool column_measured = false;
     bool Valid() const;
     const Row* At(size_t index) const;
     std::vector<size_t> Filter(int part) const;

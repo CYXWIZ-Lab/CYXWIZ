@@ -1,5 +1,7 @@
 #include <cyxwiz/layers/transformer.h>
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/sequential.h>
+#include "../support/test_device_switch.h"
 #include "core/execution_device_context.h"
 #include "core/language_model_generation.h"
 #include <arrayfire.h>
@@ -10,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 
 namespace {
 using cyxwiz::Tensor;using json=nlohmann::json;
@@ -93,27 +96,96 @@ void Generation(json& results,int iterations){
     measured["last_position_logits_bytes_per_call"]=8*2540*4;
     results.push_back(measured);
 }
+
+// Compare the same graph node, projections and upstream gradient on one
+// device. No optimizer step or comparison readback is inside the timed loop.
+void CrossAttention(json& results, int iterations) {
+    constexpr size_t batch = 2, sq = 128, sk = 257, width = 64, heads = 4;
+    const std::vector<Tensor> inputs{Fixture({batch, sq, width}, 0.3f), Fixture({batch, sk, width}, 0.5f),
+                                     Fixture({batch, sk, width}, 0.7f)};
+    const auto dy = Fixture(inputs[0].Shape(), 0.9f);
+    cyxwiz::CrossAttentionModule node(width, heads);
+    FixedParameters(node);
+    node.SetTraining(true);
+    const cyxwiz::ScopedNeuralProviderFailurePolicy strict(cyxwiz::NeuralProviderFailurePolicy::Fail);
+    std::map<std::string, Tensor> reference;
+    for (bool portable : {true, false}) {
+        cyxwiz::SetNeuralProvidersDisabledForTesting(portable);
+        const cyxwiz::NeuralDispatchTally tally;
+        const std::string name = std::string("cross_B2_Sq128_Sk257_D64_H4_") + (portable ? "arrayfire" : "auto");
+        Tensor y;
+        std::vector<Tensor> dx;
+        auto measured = Measure(name, [&] {
+            y = node.ForwardInputs(inputs);
+            y.GetSemanticArray().eval();
+            dx = node.BackwardInputs(dy);
+            for (const auto& g : dx) g.GetSemanticArray().eval();
+            for (const auto& [key, g] : node.GetGradients()) g.GetSemanticArray().eval();
+        }, batch * sq, iterations);
+        measured["dispatch_including_warmup"] = json::array();
+        for (const auto& e : tally.Entries()) {
+            measured["dispatch_including_warmup"].push_back({
+                {"op", e.op}, {"provider", e.provider_id}, {"ran", e.ran}, {"declined", e.declined},
+                {"failed", e.failed}, {"not_served", e.not_served}, {"reason", e.reason}});
+        }
+        auto outputs = node.GetGradients();
+        Check(outputs.size() == 8 && dx.size() == 3, "cross attention requires all projection and input gradients");
+        outputs.emplace("output", y);
+        outputs.emplace("dQ", dx[0]);
+        outputs.emplace("dK", dx[1]);
+        outputs.emplace("dV", dx[2]);
+        if (portable) {
+            reference = std::move(outputs);
+        } else {
+            for (const auto& [key, output] : outputs) {
+                const auto& expected = reference.at(key);
+                Check(output.Shape() == expected.Shape() && output.NumElements(), "cross attention shape: " + key);
+                const auto* a = output.ReadData<float>();
+                const auto* b = expected.ReadData<float>();
+                double worst = 0.0;
+                const std::string message = "cross attention parity: " + key;
+                for (size_t i = 0; i < output.NumElements(); ++i) {
+                    const double error = std::abs(static_cast<double>(a[i]) - b[i]);
+                    Check(std::isfinite(error) && error <= 2e-4 + 2e-4 * std::abs(b[i]), message);
+                    worst = (std::max)(worst, error);
+                }
+                measured["max_abs_error_vs_arrayfire"][key] = worst;
+            }
+        }
+        results.push_back(std::move(measured));
+    }
+}
 } // namespace
 int main(int argc,char**argv){try{
-    Check(argc==4||(argc==5&&std::string(argv[4])=="large"),"Usage: test_transformer_benchmark cpu|cuda|opencl output.json iterations [large]");
-    const bool large=argc==5;  // tofix68 attention evidence: adds S512/D256 blocks
+    const std::string mode = argc == 5 ? argv[4] : "";
+    Check(argc==4||(argc==5&&(mode=="large"||mode=="cross")),"Usage: test_transformer_benchmark cpu|cuda|opencl output.json iterations [large|cross]");
+    const bool large=mode=="large";  // tofix68 attention evidence: adds S512/D256 blocks
     std::string backend=argv[1];int iterations=std::stoi(argv[3]);Check(iterations>=5&&iterations<=100,"iterations must be 5..100");
     Check(backend=="cpu"||backend=="cuda"||backend=="opencl","backend");
-    auto activation=cyxwiz::Device(backend=="cpu"?cyxwiz::DeviceType::CPU:backend=="cuda"?cyxwiz::DeviceType::CUDA:cyxwiz::DeviceType::OPENCL,0).ActivateExact(true);
+    const auto type = backend=="cpu" ? cyxwiz::DeviceType::CPU : backend=="cuda" ? cyxwiz::DeviceType::CUDA : cyxwiz::DeviceType::OPENCL;
+    const auto& request = cyxwiz::test::ProcessTestDevice();
+    cyxwiz::test::SkipUnlessTestDeviceAllows(type, "select the benchmark backend with CYXWIZ_TEST_ARRAYFIRE_BACKEND");
+    const int index = request.type == type ? request.id : 0;
+    auto activation=cyxwiz::Device(type,index).ActivateExact(true);
     Check(activation.success&&activation.execution_validated,activation.message);
+    cyxwiz::Device::RecordProcessDevice(type, index);
     auto policy=cyxwiz::ExecutionPolicy::Strict;
     const auto context=cyxwiz::CaptureCurrentExecutionDeviceContext(policy);
     cyxwiz::ScopedActiveExecutionDeviceContext active;
     cyxwiz::ScopedExecutionDeviceContext binding(context);
     af::setSeed(52);int major,minor,patch;Check(af_get_version(&major,&minor,&patch)==AF_SUCCESS,"ArrayFire version");
-    json report={{"device",context.Describe()},{"backend",backend},
+    json report={{"device",context.Describe()},{"backend",backend},{"device_index",activation.effective_device_id},
        {"exact_activation",{{"success",activation.success},{"execution_validated",activation.execution_validated},{"message",activation.message}}},
        {"qualification_note","Standalone capture does not load Engine route-qualification evidence; see exact_activation for the executed device probe."},
        {"arrayfire_version",std::to_string(major)+"."+std::to_string(minor)+"."+std::to_string(patch)},
        {"clock","steady_clock, device synchronized"},{"fixture","deterministic sine weights/inputs; no corpus"},
        {"full_training_step",false},{"cases",json::array()}};
-    Blocks(report["cases"],32,16,iterations);Blocks(report["cases"],128,64,iterations);
-    if(large){Blocks(report["cases"],512,256,iterations);}
-    Generation(report["cases"],iterations);
+    if (mode == "cross") {
+        CrossAttention(report["cases"], iterations);
+    } else {
+        Blocks(report["cases"],32,16,iterations);Blocks(report["cases"],128,64,iterations);
+        if(large){Blocks(report["cases"],512,256,iterations);}
+        Generation(report["cases"],iterations);
+    }
     std::ofstream out(argv[2]);Check(out.good(),"output file");out<<report.dump(2)<<'\n';Check(out.good(),"output write");
 }catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

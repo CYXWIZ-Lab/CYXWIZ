@@ -237,7 +237,7 @@ private:
         long long steps = 0;
     };
 
-    void Run();
+    State Run();
     // What a report gives to keep: where the run is, and how its policy is copied
     struct KeepNow {
         int number = 0;  // PPO: the update; SAC, TD3, DQN: the report

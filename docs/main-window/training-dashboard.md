@@ -96,6 +96,18 @@ The first card says what the run is doing, in plain words.
     the **Preference Loss (DPO)** adds the test pairs' margin and reward
     accuracy ("..., margin 1.2500, reward accuracy 75.00%").
 
+### If the training device needs verification
+
+If **Preparation failed** says the selected device needs verification,
+open **Preferences > Devices**. Find the device you want to train on and
+choose **Verify** or **Verify again**. Wait for **Verified**. If you also
+want CPU recovery under the compatibility policy, verify the CPU separately.
+
+When the device was the only blocker, the dashboard clears the failure
+once the selected device is ready. Press **Train** to try again. Verification
+never starts a run on its own. If the message also lists a graph or data
+problem, correct it and use **Compile** to check again.
+
 ## Run details
 
 **Run details**, under the header, holds the codes and figures behind those

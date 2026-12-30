@@ -26,6 +26,8 @@ af::array Scalar(const Tensor& value, const char* what) {
 
 double MetricTotals::Loss(Reduction reduction) const {
     if (reduction == Reduction::Sum) return loss_sum;
+    // Device weights can overflow in Float32 before the weighted loss does.
+    if (!std::isfinite(weight_sum)) return std::numeric_limits<double>::quiet_NaN();
     return weight_sum > 0.0 ? loss_sum / weight_sum : 0.0;
 }
 
@@ -34,7 +36,14 @@ double MetricTotals::Rmse() const {
 }
 
 void MetricAccumulator::AddSums(const af::array& values) {
-    af::array next = has_sums_ ? sums_ + values : values;
+    af::array next = values;
+    if (has_sums_) {
+        // The first regression batch can follow a loss or restored pass
+        // with no error totals yet. Extend the running sum only once.
+        const af::array prior = sums_.elements() == values.elements()
+            ? sums_ : af::join(0, sums_, af::constant(0.0, 2, values.type()));
+        next = prior + values;
+    }
     next.eval();
     sums_ = next;
     has_sums_ = true;
@@ -43,17 +52,19 @@ void MetricAccumulator::AddSums(const af::array& values) {
 void MetricAccumulator::AddLoss(const Tensor& loss, const Tensor* device_weight, float host_weight) {
     try {
         const af::array value = Scalar(loss, "loss");
-        const af::array zero = af::constant(0.0, 1, ComputeType());
-        if (device_weight != nullptr) {
-            const af::array weight = Scalar(*device_weight, "loss weight");
-            AddSums(af::join(0, value * weight, weight, zero, zero));
-        } else {
-            if (!std::isfinite(host_weight) || host_weight < 0.0f) {
-                throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
-            }
-            AddSums(af::join(0, value * static_cast<double>(host_weight), zero, zero, zero));
-            host_weight_sum_ += host_weight;
+        if (!device_weight && (!std::isfinite(host_weight) || host_weight < 0.0f)) {
+            throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
         }
+        const af::array weight = device_weight ? Scalar(*device_weight, "loss weight")
+                                               : af::constant(0.0, 1, value.type());
+        const af::array weighted = device_weight ? value * weight : value * static_cast<double>(host_weight);
+        if (has_sums_ && sums_.elements() == 4) {
+            const af::array zero = af::constant(0.0, 1, value.type());
+            AddSums(af::join(0, weighted, weight, zero, zero));
+        } else {
+            AddSums(af::join(0, weighted, weight));
+        }
+        if (!device_weight) host_weight_sum_ += host_weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::AddLoss", e));
     }
@@ -185,8 +196,14 @@ void MetricAccumulator::Restore(const Totals& totals) {
         const bool keep_host = !DeviceHasDouble() &&
             (std::abs(weight) > (std::numeric_limits<float>::max)() ||
              static_cast<double>(static_cast<float>(weight)) != weight);
-        AddSums(HostValuesToDevice(
-            {totals.loss_sum, keep_host ? 0.0 : weight, totals.absolute_error_sum, totals.squared_error_sum}));
+        const double device_weight = keep_host ? 0.0 : weight;
+        if ((has_sums_ && sums_.elements() == 4) || totals.regression_values != 0 ||
+            totals.absolute_error_sum != 0.0 || totals.squared_error_sum != 0.0) {
+            AddSums(HostValuesToDevice(
+                {totals.loss_sum, device_weight, totals.absolute_error_sum, totals.squared_error_sum}));
+        } else {
+            AddSums(HostValuesToDevice({totals.loss_sum, device_weight}));
+        }
         if (keep_host) host_weight_sum_ += weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Restore", e));
@@ -247,7 +264,7 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Read", e));
     }
-    out.finite = std::isfinite(out.loss_sum);
+    out.finite = std::isfinite(out.loss_sum) && std::isfinite(out.weight_sum);
     return out;
 }
 

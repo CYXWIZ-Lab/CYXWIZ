@@ -35,19 +35,22 @@ constexpr const char* kBar = "Bar";
 // The pretend platform.
 struct FakeWindow { ImVec2 pos, size; };
 std::string g_last_title;
+ImGuiViewport* g_native_focus = nullptr;
+ImVec2 g_button_center;
+int g_pressed = 0;
 FakeWindow* Fake(ImGuiViewport* vp) { return static_cast<FakeWindow*>(vp->PlatformUserData); }
 
 void InstallFakePlatform() {
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
-    pio.Platform_CreateWindow = [](ImGuiViewport* vp) { vp->PlatformUserData = new FakeWindow{vp->Pos, vp->Size}; };
-    pio.Platform_DestroyWindow = [](ImGuiViewport* vp) { delete Fake(vp); vp->PlatformUserData = nullptr; };
+    pio.Platform_CreateWindow = [](ImGuiViewport* vp) { vp->PlatformHandle = vp->PlatformUserData = new FakeWindow{vp->Pos, vp->Size}; };
+    pio.Platform_DestroyWindow = [](ImGuiViewport* vp) { delete Fake(vp); vp->PlatformHandle = vp->PlatformUserData = nullptr; };
     pio.Platform_ShowWindow = [](ImGuiViewport*) {};
     pio.Platform_SetWindowPos = [](ImGuiViewport* vp, ImVec2 pos) { Fake(vp)->pos = pos; };
     pio.Platform_GetWindowPos = [](ImGuiViewport* vp) { return Fake(vp)->pos; };
     pio.Platform_SetWindowSize = [](ImGuiViewport* vp, ImVec2 size) { Fake(vp)->size = size; };
     pio.Platform_GetWindowSize = [](ImGuiViewport* vp) { return Fake(vp)->size; };
-    pio.Platform_SetWindowFocus = [](ImGuiViewport*) {};
-    pio.Platform_GetWindowFocus = [](ImGuiViewport*) { return true; };
+    pio.Platform_SetWindowFocus = [](ImGuiViewport* vp) { g_native_focus = vp; };
+    pio.Platform_GetWindowFocus = [](ImGuiViewport* vp) { return !g_native_focus || vp == g_native_focus; };
     pio.Platform_GetWindowMinimized = [](ImGuiViewport*) { return false; };
     pio.Platform_SetWindowTitle = [](ImGuiViewport*, const char* title) { g_last_title = title; };
     ImGuiPlatformMonitor monitor;
@@ -86,7 +89,10 @@ void Frame(const ImVec2* dashboard_pos = nullptr, const ImVec2* properties_pos =
         Check(ImGui::GetWindowWidth() == main->Size.x, "docked Studio toolbar spans the viewport");
         gui::DockStyle::EndStudioToolbarHost();
     }
-    ImGui::Text("cards");
+    if (ImGui::Button("Runs")) ++g_pressed;
+    g_button_center = ImGui::GetItemRectMin();
+    g_button_center.x += 12;
+    g_button_center.y += 8;
     ImGui::End();
 
     if (properties_pos) ImGui::SetNextWindowPos(*properties_pos, ImGuiCond_Always);
@@ -230,6 +236,38 @@ int main() {
     for (int i = 0; i < 3; ++i) Frame(&inside, nullptr);
     Check(Window(kDashboard)->Viewport != ImGui::GetMainViewport(), "a window that left does not fall back inside");
     Check(Window(kDashboard)->DockNode && Window(kDashboard)->DockNode->IsFloatingNode(), "outside it sits in a floating node (tab strip under the OS title bar)");
+
+    // A restored panel can have logical tab focus while its native window is behind.
+    {
+        auto* detached = Window(kDashboard)->Viewport;
+        ImGui::FocusWindow(Window(kDashboard));
+        g_native_focus = ImGui::GetMainViewport();
+        Check(!gui::SeparateWindowFocused(), "primary window alone owns focus");
+        gui::BringToFront(kDashboard);
+        Frame();
+        Check(g_native_focus == detached && gui::SeparateWindowFocused(), "raise detached native window once");
+        Frame();
+        auto& io = ImGui::GetIO();
+        io.BackendFlags |= ImGuiBackendFlags_HasMouseHoveredViewport;
+        io.AddMouseViewportEvent(ImGui::GetMainViewport()->ID);
+        Frame();
+        // A rapid first click arrives between frames. The backend's normal
+        // hovered-viewport report would be behind the queued release.
+        io.AddMousePosEvent(g_button_center.x, g_button_center.y);
+        gui::QueuePressViewport(detached->PlatformHandle);
+        io.AddMouseButtonEvent(0, true);
+        io.AddMouseButtonEvent(0, false);
+        io.AddMouseViewportEvent(detached->ID);
+        Frame();
+        Check(io.MouseHoveredViewport == detached->ID, "first press belongs to the detached window");
+        Frame();
+        Check(g_pressed == 1, "first click activates the detached button exactly once");
+        gui::QueuePressViewport(ImGui::GetMainViewport()->PlatformHandle);
+        Frame();
+        Check(io.MouseHoveredViewport == ImGui::GetMainViewport()->ID, "return to main viewport");
+        io.BackendFlags &= ~ImGuiBackendFlags_HasMouseHoveredViewport;
+        g_native_focus = nullptr;
+    }
 
     // Dock back: into the main dock space.
     gui::MoveWindowBack(kDashboard);

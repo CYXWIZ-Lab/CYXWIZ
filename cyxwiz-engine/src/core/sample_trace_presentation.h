@@ -1,5 +1,8 @@
 #pragma once
 
+#include "split_group_audit.h"
+#include "split_pair_audit.h"
+#include "split_window_audit.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,6 +26,10 @@ struct Facts {
     std::vector<std::vector<int>> source_parts;
     int64_t indexed = -1, before_split = -1, after_split = -1;
     std::vector<int64_t> excluded_before, excluded_after;
+    // Optional, bounded diagnostics from the same preparation as these roles.
+    PairAudit pairs;
+    GroupAudit groups;
+    WindowAudit windows;
 };
 struct Comparison {
     std::string title, explanation;

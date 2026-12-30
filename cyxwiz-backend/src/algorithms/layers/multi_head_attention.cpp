@@ -195,23 +195,22 @@ void MultiHeadAttentionLayer::SetQKNorm(bool enabled, float eps) {
     grad_k_norm_gamma_ = enabled ? Tensor::Zeros(shape) : Tensor();
 }
 
+void MultiHeadAttentionLayer::ClearForwardState() {
+    cached_query_ = cached_key_ = cached_value_ = Tensor();
+    cached_Q_ = cached_K_ = cached_V_ = Tensor();
+    cached_attn_weights_ = cached_context_ = dropout_mask_ = Tensor();
+    cached_grad_key_ = cached_grad_value_ = Tensor();
+    cached_fused_q_ = cached_fused_k_ = cached_fused_v_ = Tensor();
+    cached_fused_o_ = cached_fused_lse_ = cached_fused_lengths_ = Tensor();
+    cached_fused_ = cached_fused_has_lengths_ = cached_self_attention_ = cached_attention_dropout_ = false;
+}
+
 Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
                                          const Tensor& value, const Tensor* attn_mask) {
-    // The keys' lengths, for this Forward only: taken first, so an
-    // incremental step or a Forward that throws does not leave them for the
-    // next one.
     // A new attempt invalidates the last backward, including when validation
     // fails or decoding switches to the KV cache. Leave the decode cache alone.
-    const auto clear_forward = [this] {
-        cached_query_ = cached_key_ = cached_value_ = Tensor();
-        cached_Q_ = cached_K_ = cached_V_ = Tensor();
-        cached_attn_weights_ = cached_context_ = dropout_mask_ = Tensor();
-        cached_grad_key_ = cached_grad_value_ = Tensor();
-        cached_fused_q_ = cached_fused_k_ = cached_fused_v_ = Tensor();
-        cached_fused_o_ = cached_fused_lse_ = cached_fused_lengths_ = Tensor();
-        cached_fused_ = cached_fused_has_lengths_ = cached_self_attention_ = cached_attention_dropout_ = false;
-    };
-    clear_forward();
+    ClearForwardState();
+    // Consume lengths even if this step is incremental or rejected.
     auto lengths = std::move(key_lengths_);
     if (incremental_) {
         lengths.reset();  // one decoded step reads no padding
@@ -278,10 +277,10 @@ Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
         forward_key_lengths_ = std::move(lengths);
         return ForwardArrayFire(query, key, value, attn_mask);
     } catch (const af::exception& e) {
-        clear_forward();
+        ClearForwardState();
         ThrowAttentionDeviceError("MultiHeadAttentionLayer::Forward", e);
     } catch (...) {
-        clear_forward();
+        ClearForwardState();
         throw;
     }
 }
@@ -370,22 +369,41 @@ void MultiHeadAttentionLayer::ReleaseGradients() {
 }
 
 void MultiHeadAttentionLayer::SetParameters(const std::map<std::string, Tensor>& params) {
-    if (params.count("W_q")) W_q_ = params.at("W_q");
-    if (params.count("W_k")) W_k_ = params.at("W_k");
-    if (params.count("W_v")) W_v_ = params.at("W_v");
-    if (params.count("W_o")) W_o_ = params.at("W_o");
-
+    if (params.empty()) return;
+    // Stage only supplied weights. The layer's tensors already have the
+    // exact projection widths, including reduced K/V heads and singleton axes.
+    // A rejected update must preserve the whole block and its cached prefix.
+    std::vector<std::pair<Tensor*, Tensor>> updates;
+    updates.reserve(std::min<size_t>(params.size(), 10));
+    const auto stage = [&](const char* name, Tensor& destination) {
+        const auto found = params.find(name);
+        if (found == params.end()) return;
+        const auto& value = found->second;
+        if (value.GetDataType() != DataType::Float32 || value.Shape() != destination.Shape()) {
+            throw std::invalid_argument(std::string("MultiHeadAttention invalid Float32 shape or type for ") + name);
+        }
+        updates.emplace_back(&destination, value);
+    };
+    stage("W_q", W_q_);
+    stage("W_k", W_k_);
+    stage("W_v", W_v_);
+    stage("W_o", W_o_);
     if (use_bias_) {
-        if (params.count("b_q")) b_q_ = params.at("b_q");
-        if (params.count("b_k")) b_k_ = params.at("b_k");
-        if (params.count("b_v")) b_v_ = params.at("b_v");
-        if (params.count("b_o")) b_o_ = params.at("b_o");
+        stage("b_q", b_q_);
+        stage("b_k", b_k_);
+        stage("b_v", b_v_);
+        stage("b_o", b_o_);
     }
-
     if (qk_norm_) {
-        if (params.count("q_norm_gamma")) q_norm_gamma_ = params.at("q_norm_gamma");
-        if (params.count("k_norm_gamma")) k_norm_gamma_ = params.at("k_norm_gamma");
+        stage("q_norm_gamma", q_norm_gamma_);
+        stage("k_norm_gamma", k_norm_gamma_);
     }
+    if (updates.empty()) return;
+    if (incremental_ && incremental_offset_ != 0)
+        throw std::logic_error("MultiHeadAttention cannot replace parameters during a KV continuation");
+    for (auto& [destination, value] : updates) *destination = std::move(value);
+    ResetKvCache();
+    ClearForwardState();
 }
 
 } // namespace cyxwiz

@@ -1,6 +1,9 @@
 #include "audio_dataset_batcher.h"
 #include "sample_transform_history.h"
 #include "audio_augmentation.h"
+#include "audio_draw_capture.h"
+#include <cmath>
+#include <sstream>
 #include "audio_clip_policy.h"
 #include "audio_clip_waves.h"
 #include "batch_uploads.h"
@@ -140,6 +143,8 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     draw.augment = train || preprocessing.AugmentsHeldOut();
     draw.round = train ? order_.AugmentationRound() : kHeldOutAugmentationRound;
     AudioClipWaves waves;
+    std::optional<AudioDrawCapture> capture;
+    if (TakeTrace(actual_size)) capture.emplace();
     af::array features = reader_.Scale(
         reader_.ClipFeatures(indices, actual_size, draw, own_frames, sound_part_ || clean_part_ ? &waves : nullptr),
         own_frames);
@@ -178,14 +183,24 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     // Clip numbers in the dataset: test results name the clips with them.
     batch.row_ids.assign(indices, indices + actual_size);
     batch.size = actual_size;
-    if (TakeTrace(actual_size)) try {
+    if (capture) try {
         auto trace=std::make_shared<backward_history::BatchReceipt>();
         trace->rows=batch.row_ids;
+        trace->origin={backward_history::ReaderKind::Audio,GetNumSamples()-order_.Left()};
         const bool reuse=reader_.SetKind()==PreparedAudioKind::Features;
         const auto shape=std::to_string(frames)+" frames x "+std::to_string(reader_.FeatureShape().bins)+" bins";
-        if (!reuse && draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
-            trace->Add("Waveform augmentation","Waveform","Augmentation stage",[](size_t) {
-                return std::string("Waveform stage ran. Individual draws unavailable.");
+        if (!reuse && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
+            trace->Add("Waveform augmentation","Waveform","Augmented waveform",[&](size_t i) {
+                if (!draw.augment) return std::string("Skipped for held-out samples");
+                if (i>=capture->waveform.size()) return std::string("Draw unavailable");
+                const auto& d=capture->waveform[i];
+                std::ostringstream text;
+                if (d.gain_db==0) text<<"No gain";
+                else text<<"Gain "<<d.gain_db<<" dB";
+                if (std::isfinite(d.snr_db)) text<<"   Noise SNR "<<d.snr_db<<" dB";
+                if (std::isfinite(d.recorded_snr_db)) text<<"   Recorded noise SNR "<<d.recorded_snr_db<<" dB";
+                if (d.echo) text<<"   Room echo";
+                return text.str();
             });
         trace->Add("Audio features",reuse?"Prepared features":"Waveforms",shape,[&](size_t i) {
             return std::string(reuse?"Reused":"Computed")+"   Clip "+std::to_string(indices[i])+
@@ -195,9 +210,15 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         if (reader_.Statistics()!="none") trace->Add("Normalize",shape,shape,[&](size_t) {
             return "Statistics   "+reader_.Statistics();
         });
-        if (draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures())
-            trace->Add("Feature masking",shape,shape,[](size_t) {
-                return std::string("Feature masking ran. Individual masks unavailable.");
+        if (preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures())
+            trace->Add("Feature masking",shape,shape,[&](size_t i) {
+                if (!draw.augment) return std::string("Skipped for held-out samples");
+                if (i>=capture->masks.size()) return std::string("Draw unavailable");
+                const auto& masks=capture->masks[i];
+                std::ostringstream text;
+                for (const auto& [a,b]:masks.frames) if (b>a) text<<"Frames "<<a<<"-"<<b-1<<"   ";
+                for (const auto& [a,b]:masks.bins) if (b>a) text<<"Bins "<<a<<"-"<<b-1<<"   ";
+                return text.str().empty()?std::string("No frames or bins masked"):text.str();
             });
         batch.trace=std::move(trace);
     } catch (...) {}

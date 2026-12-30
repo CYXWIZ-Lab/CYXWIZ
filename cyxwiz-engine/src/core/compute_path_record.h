@@ -419,14 +419,19 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
                         row.planned_detail;
         return text + ".";
     }
-    // Only experimental providers are not used: said, and no more than that
-    std::string text = record.OffExpectedPath()
-                           ? "Compute path off the expected path on " + device + " (" +
-                                 std::to_string(record.Deviations()) + " of " + std::to_string(provider_rows) +
-                                 " provider parts):"
-                           : "Compute path on " + device + ", without its experimental provider (" +
-                                 std::to_string(record.Deviations()) + " of " + std::to_string(provider_rows) +
-                                 " provider parts):";
+    // A family can combine layers planned on ArrayFire and layers that
+    // actually used a provider. A plan difference alone cannot prove absence.
+    std::string text;
+    if (record.OffExpectedPath()) {
+        text = "Compute path off the expected path on " + device;
+    } else {
+        const bool used = std::any_of(record.rows.begin(), record.rows.end(), [](const auto& row) {
+            return IsProviderComputePath(row.ran) || row.ran_count > 0;
+        });
+        text = "Compute path on " + device +
+               (used ? ", experimental provider details" : ", without its experimental provider");
+    }
+    text += " (" + std::to_string(record.Deviations()) + " of " + std::to_string(provider_rows) + " provider parts):";
     // Parts that left their path the same way share one entry:
     // "networks, Adam, PPO sample: expected ..., ran ArrayFire: <why>"
     std::vector<std::pair<std::string, std::string>> by_tail;  // names, tail

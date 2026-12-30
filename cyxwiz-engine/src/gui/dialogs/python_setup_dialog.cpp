@@ -68,18 +68,11 @@ pythonsetup::ScanResult RunScan(std::string configured, std::filesystem::path ca
     pythonsetup::ScanResult r;
     r.configured_path = configured;
     r.configured_path_set = !configured.empty();
-    bool configured_listed = false;
-    if (r.configured_path_set) {
-        if (auto info = core::PythonDetector::ValidatePythonInstallation(configured)) {
-            r.configured_ok = core::PythonDetector::MeetsRequirements(*info);
-            r.found.push_back(ToCandidate(*info));
-            configured_listed = true;
-        }
-    }
-    for (const auto& p : core::PythonDetector::FindAllPythonInstallations()) {
-        if (configured_listed && p.executable_path == configured) continue;
-        r.found.push_back(ToCandidate(p));
-    }
+    using Detector = core::PythonDetector;
+    const auto mode = use_cache ? Detector::ScanMode::FirstUsable : Detector::ScanMode::All;
+    const auto discovery = Detector::DiscoverForSetup(configured, mode);
+    r.configured_ok = discovery.configured_ok;
+    for (const auto& python : discovery.found) r.found.push_back(ToCandidate(python));
     r.scanned = true;
     r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (!cache_path.empty()) {
@@ -108,7 +101,8 @@ bool PythonSetupDialog::Poll() {
     auto& config = core::EngineConfig::Instance();
     in_use_.clear();
     if (scan_.configured_ok) {
-        in_use_ = scan_.configured_path;
+        // The configured path may resolve to an alias of this executable.
+        in_use_ = scan_.found.front().path;
     } else {
         for (const auto& c : scan_.found) {
             if (!c.usable) continue;
