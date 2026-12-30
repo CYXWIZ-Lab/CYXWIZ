@@ -124,10 +124,11 @@ reports to. **Change**, on the sign-in, opens the **CyxWiz server** dialog. It
 has the address, four examples you can click (**This PC**
 `http://localhost:8000`, **Another PC**, **No front door**, **CyxWiz**), what
 kind of address it is, and a row each for central and sign-in saying whether it
-answers (asked about half a second after you stop typing). An address that cannot
-be used is refused with the reason. For an `https://` server whose certificate
-comes from a private CA, choose that under **Certificate authority (optional)**;
-the rows then say whether the server answers with it.
+answers (asked about half a second after you stop typing, and again every half
+minute). An address that cannot be used is refused with the reason. For an
+`https://` server whose certificate comes from a private CA, choose that under
+**Certificate authority (optional)**; the rows then say whether the server
+answers with it.
 
 **Use this server** has the node save both, as `network.cyxwiz_server` and
 `network.server_ca_file`, in its settings file and start again with them, which

@@ -37,20 +37,21 @@ int HttpGet(const std::string& url, std::string* body) {
 
 void ServerProbe::Edited() { edited_at_ = Clock::now(); }
 
+void ServerProbe::TakeAnswer() {
+    if (!future_.valid() || future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    reach_ = future_.get();
+    answered_ = probed_;
+    answered_at_ = Clock::now();
+}
+
 void ServerProbe::Update(const std::string& address, bool usable) {
-    if (future_.valid() && future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        reach_ = future_.get();
-        answered_ = probed_;
-    }
+    TakeAnswer();
     if (!usable) return;
     Start(address, {}, address);
 }
 
 void ServerProbe::UpdateSeparate(const std::string& central, const std::string& api_base_url) {
-    if (future_.valid() && future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        reach_ = future_.get();
-        answered_ = probed_;
-    }
+    TakeAnswer();
     proto::ServerEndpoints endpoints;
     endpoints.central = central;
     endpoints.api_base_url = api_base_url;
@@ -58,7 +59,7 @@ void ServerProbe::UpdateSeparate(const std::string& central, const std::string& 
 }
 
 void ServerProbe::Start(const std::string& key, proto::ServerEndpoints endpoints, std::string address) {
-    if (key == probed_ || future_.valid()) return;
+    if (future_.valid() || (key == probed_ && Clock::now() - answered_at_ < fresh_)) return;
     // Probe 600 ms after the last keystroke.
     if (Clock::now() - edited_at_ < std::chrono::milliseconds(600)) return;
     probed_ = key;
@@ -69,10 +70,10 @@ void ServerProbe::Start(const std::string& key, proto::ServerEndpoints endpoints
 }
 
 proto::ServerReach ServerProbe::ReachFor(const std::string& address) const {
-    const bool asking = future_.valid() && address == probed_;
-    if (address == answered_ && !asking) return reach_;
+    // One from before the window was minimised for an hour does not count as of now
+    if (address == answered_ && Clock::now() - answered_at_ < 2 * fresh_) return reach_;
     proto::ServerReach reach;
-    if (asking) {
+    if (future_.valid() && address == probed_) {
         reach.central = reach.gateway = reach.api = proto::ServiceReach::Checking;
     }
     return reach;
