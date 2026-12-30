@@ -707,6 +707,7 @@ set(ENGINE_SOURCES
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/gui/ui_widgets.cpp
+    src/gui/measure_table.cpp
     src/gui/plugin_permission_request.cpp
     src/gui/plugin_ui_kit.cpp
     src/gui/frame_metrics.cpp

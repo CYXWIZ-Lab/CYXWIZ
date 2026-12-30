@@ -411,8 +411,11 @@ private:
     bool loss_window_open_ = false;
     bool accuracy_window_open_ = false;
     bool custom_window_open_ = false;
+    bool scale_window_open_ = false;
     bool show_accuracy_plot_ = true;
     bool show_custom_metrics_ = false;
+    bool show_scale_plot_ = false;
+    bool last_epoch_table_ = false;  // the measure's table: of the last epoch, not the best one
     bool log_loss_scale_ = false;
     bool auto_scale_ = true;
     bool follow_current_epoch_ = false;
@@ -544,7 +547,7 @@ private:
         uint64_t build = ~0ull;
         bool log = false;
     };
-    ChartSlot chart_slots_[3][2];  // [loss, accuracy, custom][card, window]
+    ChartSlot chart_slots_[4][2];  // [loss, accuracy, custom, scale][card, window]
     plot::Series ToPlotSeries(const MetricSeries& full, const MetricSeries& drawn, const std::vector<double>& smooth_x,
                               const std::vector<double>& smooth_y, int colour, bool markers) const;
     plot::Prepared ChartData(int chart) const;
@@ -563,10 +566,15 @@ private:
     void RenderAccuracyPlot(float plot_height);
     void RenderCustomMetricsPlot(float plot_height);
     void RenderKpiCards();
+    // The run's own measure as a table, of the best or the last epoch.
+    void RenderMeasureTable();
+    void RenderScalePlot(float plot_height);
     // What the cards and the insights read (core/training_dashboard_presentation),
     // built once a frame into facts_.
     training_dashboard::RunFacts DashboardFacts() const;
     training_dashboard::RunFacts facts_;
+    void RefreshFacts();
+    training_dashboard::Series scale_curve_;  // of facts_; empty for a run without a scale
     void DrawLossPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawAccuracyPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawCustomMetricsPlot(const ImVec2& size, bool fit, bool in_window = false);

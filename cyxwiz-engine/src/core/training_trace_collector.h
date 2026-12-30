@@ -401,7 +401,7 @@ public:
     void RecordCheckpointSaved(int epoch, const std::string& checkpoint_path, float validation_loss,
                                float validation_accuracy, bool is_best_checkpoint);
     void RecordCheckpointRestored(int epoch, const std::string& checkpoint_path, float validation_loss,
-                                  float validation_accuracy, std::optional<float> best_c_index = {},
+                                  float validation_accuracy, std::optional<float> best_measure = {},
                                   int64_t step = -1);
     void RecordHeldOutTestMetrics(RunScore test, const std::string& active_model_provenance,
                                   const std::string& checkpoint_path);

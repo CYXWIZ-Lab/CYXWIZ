@@ -5,6 +5,7 @@
 // the time words. The panel (gui/panels/training_plot_panel.cpp) draws them;
 // test_training_dashboard_presentation checks them on a real run's numbers.
 
+#include "learned_numbers.h"
 #include "missing_columns.h"
 #include "run_measure.h"
 #include "training_run_comparison_record.h"
@@ -88,6 +89,10 @@ struct RunFacts {
         RunMeasureValue latest_val;
         int best_epoch = 0;
         std::optional<double> best;
+        std::shared_ptr<const RunMeasureTable> best_table;  // the best epoch's
+        // The scale and bias a Paired Embeddings learns, before the first epoch
+        // and after each.
+        std::vector<LearnedNumber> learned;
     };
     std::optional<Measure> measure;
     // The run's training rows show its measure and no accuracy.
@@ -114,6 +119,34 @@ struct Card {
     Tone line3_tone = Tone::Plain;
 };
 std::vector<Card> BuildCards(const RunFacts& facts);
+
+// The table of the run's measure ("Recall of the Validation rows"), of the best
+// epoch or of the last one that validated.
+struct MeasureTableView {
+    std::string title;                // empty: the run has none
+    std::vector<std::string> epochs;  // the switch: "Best epoch, 59", "Last epoch, 60"
+    int epoch = 0;                    // the one of them that is shown
+    std::shared_ptr<const RunMeasureTable> table;
+    std::string about;  // under it
+};
+MeasureTableView BuildMeasureTable(const RunFacts& facts, bool last_epoch);
+
+// What stands beside the curves of the measure's own chart: what luck gives, and
+// the epoch that is the best one so far.
+struct MeasureMarks {
+    std::optional<double> chance;
+    std::string chance_text;  // "chance 14.8 %"
+    std::optional<Point> best;
+    std::string best_text;  // "best, epoch 59: 97.2 %"
+};
+MeasureMarks BuildMeasureMarks(const RunFacts::Measure& measure);
+
+// A learned number before the first epoch (x = 0) and after each; an epoch a
+// checkpoint had no value of is left out.
+Series LearnedCurve(const LearnedNumber& number);
+// The Scale chart's; empty for a run without one.
+Series ScaleCurve(const RunFacts& facts);
+constexpr int kScaleColour = 0, kBiasColour = 5;  // theme series colours no other curve of such a run has
 
 // The dashboard before it has a figure: with no run, how to start one; during
 // a run, what it waits for.

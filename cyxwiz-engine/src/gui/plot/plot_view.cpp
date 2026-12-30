@@ -544,6 +544,7 @@ void PlotView::Draw(ImVec2 size, const Options& o) {
     y_range_ = o.y_range;
     zoom_with_ctrl_ = o.zoom_with_ctrl;
     y_lines_ = o.y_lines;
+    marks_ = o.marks;
     ImGui::PushID(id_.c_str());
     if (o.toolbar) DrawToolbar(o);
     if (o.show_title && has_data_) {
@@ -850,7 +851,7 @@ void PlotView::DrawPlot(ImVec2 size) {
         // legend keeps off the top left then (the line runs along the top
         // when the fit stops at it).
         bool labelled = false;
-        for (const auto& line : y_lines_) labelled = labelled || !line.label.empty();
+        for (const auto& line : y_lines_) labelled = labelled || (!line.label.empty() && !line.label_right);
         const unsigned blocked = labelled ? 1u << static_cast<int>(Corner::NorthWest) : 0u;
         legend_corner_ = kind == Kind::Line || kind == Kind::Scatter
                              ? QuietestCorner(data_.series, blocked, legend_corner_)
@@ -1713,8 +1714,28 @@ void PlotView::DrawPlot(ImVec2 size) {
                 const float text_h = ImGui::GetTextLineHeight();
                 const float above = a.y - text_h - 2.0f;
                 const float y = above < ImPlot::GetPlotPos().y ? a.y + 2.0f : above;
-                dl->AddText(ImVec2(a.x + 6.0f, y), colour, line.label.c_str());
+                const float x = line.label_right ? b.x - ImGui::CalcTextSize(line.label.c_str()).x - 6.0f : a.x + 6.0f;
+                dl->AddText(ImVec2(x, y), colour, line.label.c_str());
             }
+        }
+        ImPlot::PopPlotClipRect();
+    }
+    if (!marks_.empty() && (kind == Kind::Line || kind == Kind::Scatter)) {
+        ImDrawList* dl = ImPlot::GetPlotDrawList();
+        const ImVec2 plot_at = ImPlot::GetPlotPos(), plot_of = ImPlot::GetPlotSize();
+        ImPlot::PushPlotClipRect();
+        for (const auto& mark : marks_) {
+            if (!std::isfinite(mark.x) || !std::isfinite(mark.y) || (log_y_ && mark.y <= 0.0)) continue;
+            const ImVec2 at = ImPlot::PlotToPixels(mark.x, mark.y);
+            dl->AddCircleFilled(at, 4.5f, ui::ToU32(ui::SeriesColour(t, static_cast<size_t>(mark.colour))));
+            if (mark.label.empty()) continue;
+            // Under the dot, over it near the plot's bottom, inside its sides.
+            const ImVec2 text = ImGui::CalcTextSize(mark.label.c_str());
+            const float below = at.y + 9.0f;
+            const float y = below + text.y > plot_at.y + plot_of.y ? at.y - 9.0f - text.y : below;
+            const float right = std::max(plot_at.x + 6.0f, plot_at.x + plot_of.x - text.x - 6.0f);
+            dl->AddText(ImVec2(std::clamp(at.x - text.x * 0.5f, plot_at.x + 6.0f, right), y), ui::ToU32(t.text),
+                        mark.label.c_str());
         }
         ImPlot::PopPlotClipRect();
     }

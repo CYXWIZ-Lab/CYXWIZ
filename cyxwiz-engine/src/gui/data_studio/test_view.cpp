@@ -16,6 +16,7 @@
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../measure_table.h"
 #include "../model_images.h"
 #include "../pair_scores_view.h"
 #include "../../core/test_predictions_metrics.h"
@@ -488,6 +489,14 @@ void TestView::RenderHeader(const TestingMetrics& m) {
 
 void TestView::RenderOverview() {
     const ui::Tokens& t = ui::CurrentTokens();
+    if (view_.measure_table) {
+        {
+            ui::FontScope medium(ui::Font::Medium);
+            ImGui::TextColored(t.text_bright, "%s", view_.measure_table->title.c_str());
+        }
+        ui::MeasureTable("##measure_table", *view_.measure_table);
+        ImGui::Dummy(ImVec2(0.0f, t.space_sm));
+    }
     // The model's own measure: its name, the value and what it is over.
     if (!view_.measure_tiles.empty()) {
         ui::FlowRow tiles;

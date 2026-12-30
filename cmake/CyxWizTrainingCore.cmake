@@ -171,6 +171,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
     ${_cyxwiz_engine_src}/core/concordance_index.cpp
     ${_cyxwiz_engine_src}/core/run_measure.cpp
+    ${_cyxwiz_engine_src}/core/learned_numbers.cpp
+    ${_cyxwiz_engine_src}/core/training_run_scores.cpp
     ${_cyxwiz_engine_src}/core/sound_gain.cpp
     ${_cyxwiz_engine_src}/core/cox_model.cpp
     ${_cyxwiz_engine_src}/core/concordance_collector.cpp

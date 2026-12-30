@@ -160,6 +160,9 @@ weights and the number of samples.
 
 - Cox Loss uses the highest available validation C-index. A batch can
   report loss before there are enough results to calculate concordance.
+- A model of matching pairs uses the highest validation mean recall, and one
+  that takes out noise the highest validation SI-SDR gain. Matching pairs have
+  no recall on their training rows, so those show the loss alone.
 - For classification, read accuracy as a percentage. For regression,
   read MAE and RMSE in the target units. These runs select checkpoints
   by the lowest validation loss.

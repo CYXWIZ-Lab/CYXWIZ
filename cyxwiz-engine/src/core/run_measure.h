@@ -76,6 +76,24 @@ struct RunMeasureFigure {
     std::string name;
     std::string text;
     std::string detail;
+    // One cell of the pass's table: no tile of its own there.
+    bool in_table = false;
+};
+
+// Figures of a pass that read best together: how often each side finds the
+// other among its first 1, 5 and 10 rows.
+struct RunMeasureTable {
+    struct Row {
+        std::string name;
+        std::vector<std::string> cells;  // one a column, in words
+    };
+    std::string title;      // "Recall"
+    std::string row_title;  // over the rows' names: "Its own partner is among the"
+    std::vector<std::string> columns;
+    std::vector<Row> rows;
+    Row chance;           // what a guess gives, shown dimmed; no cells: none
+    std::string about;    // what the numbers are over and how they make the measure's value
+    std::string warning;  // a part of the rows was left out
 };
 
 // A pass's value (Train, Validation or Test).
@@ -88,6 +106,8 @@ struct RunMeasureValue {
     std::string log_extra;  // the end of the epoch's log line: ", batches without an event=0 of 4"
     std::string note;       // why it is not what was asked for, when it is not
     std::vector<RunMeasureFigure> figures;
+    // Shared: a run's live state is copied each batch and each frame.
+    std::shared_ptr<const RunMeasureTable> table;  // null: no table
 
     const RunMeasureFigure* Figure(std::string_view key) const;
     // The figure as a count, 0 without it.

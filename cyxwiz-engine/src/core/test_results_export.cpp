@@ -59,6 +59,12 @@ std::string Shortest(T value) {
 // text ("0.29340887", not the double's "0.2934088706970215").
 std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
 
+// Why the measure is not what was asked for, and what its table leaves out.
+std::string MeasureNote(const RunMeasureValue& value) {
+    const std::string left_out = value.table ? value.table->warning : std::string();
+    return value.note.empty() || left_out.empty() ? value.note + left_out : value.note + " " + left_out;
+}
+
 // The run's own measure (run_measure.h) as summary lines: "C-index,0.718",
 // "C-index (text),...", its named figures and its note.
 void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
@@ -68,7 +74,8 @@ void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
     if (!m.test_measure.text.empty()) out << Field(name + " (text)") << "," << Field(m.test_measure.text) << "\n";
     for (const RunMeasureFigure& figure : m.test_measure.figures)
         if (!figure.name.empty()) out << Field(figure.name) << "," << figure.value << "\n";
-    if (!m.test_measure.note.empty()) out << Field(name + " note") << "," << Field(m.test_measure.note) << "\n";
+    if (const std::string note = MeasureNote(m.test_measure); !note.empty())
+        out << Field(name + " note") << "," << Field(note) << "\n";
 }
 
 // Pair Metrics over every pair: how many pairs of each kind scored in each
@@ -95,7 +102,7 @@ void WriteMeasureJson(nlohmann::json& j, const TestingMetrics& m) {
     j[key + "_text"] = m.test_measure.text;
     for (const RunMeasureFigure& figure : m.test_measure.figures)
         if (!figure.name.empty()) j[key + "_" + figure.key] = figure.value;
-    if (!m.test_measure.note.empty()) j[key + "_note"] = m.test_measure.note;
+    if (const std::string note = MeasureNote(m.test_measure); !note.empty()) j[key + "_note"] = note;
 }
 
 // The same for JSON, whose numbers are doubles: the double nearest that text.

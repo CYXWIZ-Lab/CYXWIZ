@@ -888,9 +888,10 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             CardHeading("Validation summary");
             for (const auto& row:r.epochs) if (row.epoch==view.epoch) {
                 Fact("Loss",row.val_loss ? Number(*row.val_loss) : "Not captured");
-                Fact(RunMetricName(r.Metric()), row.val_metric
-                     ? (ScoreIsPercent(r.Metric()) ? Percent(*row.val_metric) : Number(*row.val_metric))
-                     : row.val_no_pairs ? "No comparable pairs" : "Not captured");
+                Fact(RunMetricName(r.Metric()).c_str(), row.val_metric
+                     ? (ScoreIsPercent(r.Metric()) ? Percent(*row.val_metric) : IsOwnMeasure(r.Metric())
+                        ? ScoreValueText(r.Metric(), *row.val_metric) : Number(*row.val_metric))
+                     : row.val_no_pairs ? NothingMeasuredText(r.Metric()) : "Not captured");
             }
             Note("No individual validation samples saved for this epoch. Record backward history before a supported run.");
             return;

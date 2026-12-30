@@ -417,7 +417,8 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
         const auto& s = *e.reading;
         Field("Scope", e.metric_scope);
         Field("Loss", ScoreNumber(s.loss));
-        Field("Result", ScoreText(trace.scores.kind, s, e.metric_scope == "batch"));
+        if (const auto result = ScoreText(trace.scores.kind, s, e.metric_scope == "batch"); !result.empty())
+            Field("Result", result);
         if (!s.detail.empty()) Field("Breakdown", s.detail);
         if (s.step >= 0) Field("Step", std::to_string(s.step));
         if (s.samples) Field("Samples", std::to_string(s.samples));

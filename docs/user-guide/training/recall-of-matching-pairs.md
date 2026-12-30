@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - losses-and-optimizers.md
   - speech-data.md
@@ -71,10 +71,32 @@ Best so far: epoch 12, val_mean_recall=72.1 %
 ```
 
 - The [Training Dashboard](../../main-window/training-dashboard.md) has the card
-  **Validation mean recall** and the chart **Mean recall (%)**.
-- **Results > Test** shows the mean recall, each of the six with its chance, the
-  chance of the mean, the rows and the different items. The exported CSV and JSON
-  hold the same figures.
+  **Validation mean recall** and, under the cards, the table **Recall of the
+  Validation rows**: the six recalls, with what luck gives in the row **Chance**.
+  **Best epoch** and **Last epoch** switch the table between the two.
+- Its chart **Mean recall (%)** has a dashed line at the chance level and a dot at
+  the best epoch.
+- **Results > Test** shows the mean recall, the same table for the Test rows, then
+  the rows, the different items and the chance of the mean. The exported CSV and
+  JSON hold the same figures.
+- The [Studio Debugger](studio-debugger.md) gives the mean recall beside the loss
+  of the Validation rows, the best saved epoch and the held-out test, also for the
+  runs it saved. The training rows have the loss alone.
+
+## The scale and the bias
+
+**Paired Embeddings** learns one number beside its inputs, the **scale**: it says how
+far apart the scores of a right and a wrong partner are. The Sigmoid form learns a
+second, the **bias**, which it adds to every score.
+
+- The Training Dashboard has a card for each: its value after the last epoch while
+  the run trains, its value at the best epoch when the run has ended, and where it
+  started. The chip **Scale** in **Charts** adds a chart of the scale.
+- **Results > Test** gives the values of the tested model, with the start values
+  the node sets.
+
+A scale that grows says that the model gets surer of its answers. It is held at
+100.
 
 ## The recall and the validation loss
 
@@ -83,9 +105,9 @@ batch size: a model that guesses has a Softmax loss of ln(batch size). Losses of
 two batch sizes do not compare. Recalls do: they are over the whole part whatever
 the batch size.
 
-A [hyperparameter search](hyperparameter-search.md) scores its trials by the
-validation loss, not by the recall. Keep the batch size the same in all trials of
-such a graph.
+A [hyperparameter search](hyperparameter-search.md) of such a graph therefore scores
+its trials by the mean recall unless you choose the loss. By the loss, keep the
+batch size the same in all trials.
 
 ## Limits
 
@@ -94,8 +116,8 @@ such a graph.
 - One row, or rows that all have the same text, have no recall: there is nothing
   to find. The card then says "nothing to find", and such an epoch is never the
   best one.
-- Of more than 32,768 rows only the first 32,768 are compared, and Run Test says
-  so.
+- Of more than 32,768 rows only the first 32,768 are compared, and a line under the
+  table says so.
 - A row for which the model gives a NaN counts as not found.
 
 ## Try it on an example

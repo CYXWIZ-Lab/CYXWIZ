@@ -1963,8 +1963,8 @@ void StudioDebuggerPanel::RenderLastRun() {
     }
     ImGui::Text("Last stage: %s", run.last_stage.c_str());
     if (run.last_train.epoch)
-        ImGui::TextWrapped("Training at epoch %d    Loss %s    %s", run.last_train.epoch,
-                           ScoreNumber(run.last_train.loss).c_str(), ScoreText(run.metric, run.last_train).c_str());
+        ImGui::TextWrapped("Training at epoch %d    %s", run.last_train.epoch,
+                           LossAndScoreText(run.metric, run.last_train).c_str());
     else
         ImGui::TextDisabled("Training metrics not recorded");
     ImGui::Text("Time: %s", run.last_event_time.c_str());
@@ -2684,9 +2684,8 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
     }
     if (selected_event->reading) {
         const auto& s = *selected_event->reading;
-        ImGui::TextWrapped("%s    Loss %s    %s", selected_event->metric_scope.c_str(),
-                           ScoreNumber(s.loss).c_str(), ScoreText(trace.scores.kind, s,
-                           selected_event->metric_scope == "batch").c_str());
+        ImGui::TextWrapped("%s    %s", selected_event->metric_scope.c_str(),
+                           LossAndScoreText(trace.scores.kind, s, selected_event->metric_scope == "batch").c_str());
     }
     ImGui::Text("Host tensors %s (peak this run %s)  Device held %s, in use %s",
                 FormatBytesCompact(selected_event->cpu_allocated_bytes).c_str(),

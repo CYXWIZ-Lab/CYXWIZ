@@ -204,15 +204,17 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Fixed(m.weighted_f1, 4), "weighted F1"}};
         }
     }
-    // The model's own measure: its tiles (the value with its detail, then the
-    // figures that have a name), and what it means or why it is not what was
-    // asked for.
+    // The model's own measure: its table, its tiles (the value with its detail,
+    // then the figures that have a name), and what it means or why it is not what
+    // was asked for. With a table the headline alone has the value.
     if (m.measure) {
-        if (!m.test_measure.detail.empty())
+        v.measure_table = m.test_measure.table;
+        if (!m.test_measure.detail.empty() && !v.measure_table)
             v.measure_tiles.push_back(
                 {m.measure->name, ShortMeasure(m), m.test_measure.detail});
         for (const RunMeasureFigure& figure : m.test_measure.figures)
-            if (!figure.name.empty()) v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
+            if (!figure.name.empty() && !(figure.in_table && v.measure_table))
+                v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
         const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
         if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
     }

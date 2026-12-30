@@ -341,6 +341,9 @@ void CheckCheckpoint() {
     state.runtime.best_val_measure = 0.125f;
     state.runtime.measure_history = {none, none, none};
     state.runtime.val_measure_history = {0.25f, none, 0.125f};
+    state.runtime.best_measure_table = std::make_shared<const RunMeasureTable>(RunMeasureTable{
+        "Recall", "row", {"first 1"}, {{"a -> b", {"50.0 %"}}, {"b -> a", {"25.0 %"}}}, {"Chance", {"10.0 %"}}, "about", "warning"});
+    state.runtime.learned_histories = {{"scale", {14.25f, none, 16.5f, 17.0f}}};
     state.runtime.best = TrainingBestRecord{"best-0001", "run-measure-best-0001", "0", 1, -1.5f};
     std::string error;
     Check(SaveTrainingCheckpoint(dir, CheckpointKind::Resume, model, optimizer, state, error), "it is saved: " + error);
@@ -358,6 +361,16 @@ void CheckCheckpoint() {
                   r.val_measure_history[2] == 0.125f && std::isnan(r.measure_history[0]),
               "and gives it back, an epoch without a value included");
         Check(r.val_loss_history == state.runtime.val_loss_history, "losses below 0 come back");
+        const auto& table = r.best_measure_table;
+        Check(table && table->title == "Recall" && table->row_title == "row" && table->columns == std::vector<std::string>{"first 1"} &&
+                  table->rows.size() == 2 && table->rows[1].name == "b -> a" && table->rows[1].cells[0] == "25.0 %" &&
+                  table->chance.name == "Chance" && table->chance.cells[0] == "10.0 %" && table->about == "about" &&
+                  table->warning == "warning",
+              "the best epoch's table comes back");
+        const auto scale = r.learned_histories.find("scale");
+        Check(r.learned_histories.size() == 1 && scale != r.learned_histories.end() && scale->second.size() == 4 &&
+                  scale->second[0] == 14.25f && std::isnan(scale->second[1]) && scale->second[3] == 17.0f,
+              "and the learned numbers, an epoch without one included");
         // What a checkpoint loaded for testing says of its epoch and its run.
         const CheckpointMetadata& record = opened->Record();
         Check(record.measure == "err" && record.val_measure == 0.125f && record.best_val_measure == 0.125f &&
@@ -370,10 +383,13 @@ void CheckCheckpoint() {
     state.runtime.best_val_measure.reset();
     state.runtime.measure_history.clear();
     state.runtime.val_measure_history.clear();
+    state.runtime.best_measure_table.reset();
+    state.runtime.learned_histories.clear();
     Check(SaveTrainingCheckpoint(dir, CheckpointKind::Best, model, optimizer, state, error), "a plain run: " + error);
     const auto plain = OpenCheckpoint(dir, error);
     Check(plain && plain->Runtime().measure.empty() && !plain->Runtime().best_val_measure &&
-              plain->Record().measure.empty() && !plain->Record().val_measure && plain->Record().best_epoch == 3,
+              plain->Record().measure.empty() && !plain->Record().val_measure && plain->Record().best_epoch == 3 &&
+              !plain->Runtime().best_measure_table && plain->Runtime().learned_histories.empty(),
           "a run without a measure has none in its checkpoint: " + error);
     fs::remove_all(dir, ec);
 }
@@ -648,11 +664,22 @@ void CheckMeanRecall() {
     std::string tiles;
     for (const auto& tile : v.measure_tiles) tiles += tile.name + " " + tile.value + " (" + tile.detail + ") | ";
     Check(v.kind == "matching_pairs" && !v.classification && v.headline == "Test mean recall 83.3 %" &&
-              v.measure_tiles.size() == 10 && Contains(tiles, "Mean recall 83.3 % (4 rows, chance 75.0 %) | ") &&
-              Contains(tiles, "text -> audio, recall@1 50.0 % (chance 25.0 %) | ") &&
-              Contains(tiles, "audio -> text, recall@10 100.0 % (chance 100.0 %) | ") &&
-              Contains(tiles, "Chance 75.0 % (") && Contains(tiles, "Rows 4 (") && Contains(tiles, "Different items 4 ("),
+              tiles == "Rows 4 (searched among each other) | Different items 4 (of these rows) | "
+                       "Chance 75.0 % (the mean recall of a guess) | ",
           "Run Test: " + v.headline + ": " + tiles);
+    const auto row = [](const RunMeasureTable::Row& r) {
+        std::string text = r.name + ":";
+        for (const std::string& cell : r.cells) text += " " + cell;
+        return text;
+    };
+    Check(v.measure_table && v.measure_table == value.table && v.measure_table->title == "Recall" &&
+              v.measure_table->row_title == "Its own partner is among the" &&
+              v.measure_table->columns == std::vector<std::string>{"first 1", "first 5", "first 10"} &&
+              v.measure_table->rows.size() == 2 &&
+              row(v.measure_table->rows[0]) == "text -> audio: 50.0 % 100.0 % 100.0 %" &&
+              row(v.measure_table->rows[1]) == "audio -> text: 50.0 % 100.0 % 100.0 %" &&
+              row(v.measure_table->chance) == "Chance: 25.0 % 100.0 % 100.0 %" && v.measure_table->warning.empty(),
+          "the six recalls stand in a table with what a guess gives");
     Check(Contains(v.note, "Recall@10 of 4 rows is always 100 %."), "and that so few rows say little: " + v.note);
     const fs::path csv = fs::temp_directory_path() / "cyxwiz_mean_recall_test.csv";
     std::string error;
@@ -671,6 +698,9 @@ void CheckMeanRecall() {
     f.measure->latest_val = value;
     f.measure->best_epoch = 2;
     f.measure->best = *value.value;
+    f.measure->best_table = value.table;
+    f.measure->learned = {{"scale", "Scale", "what it does", 1, {14.285f, 20.0f, 25.62f}},
+                          {"bias", "Bias", "what it does", 2, {-10.0f, -9.95f, -9.894f}}};
     const auto cards = td::BuildCards(f);
     const td::Card* val = Find(cards, "##kpi_val_mean_recall");
     Check(val && val->label == "Validation mean recall" && val->value == "83.3 %" && val->direction == 1 &&
@@ -678,6 +708,46 @@ void CheckMeanRecall() {
               Contains(val->tooltip, "the highest validation mean recall"),
           "its card: " + (val ? val->label + " | " + val->value + " | " + val->tooltip : "none"));
     Check(!Find(cards, "##kpi_train_mean_recall") && !Find(cards, "##kpi_acc"), "no card of a Train value or an accuracy");
+    const auto told = [](const td::Card* c) { return c ? c->label + " " + c->value + " | " + c->change + " | " + c->line2 : "none"; };
+    const td::Card *scale = Find(cards, "##kpi_learned_scale"), *bias = Find(cards, "##kpi_learned_bias");
+    Check(told(scale) == "Scale 25.6 | after epoch 2 | started at 14.3" && told(bias) == "Bias -9.89 | after epoch 2 | started at -10" &&
+              val && scale > val && bias > scale,
+          "while it trains, the last epoch's scale and bias after the recall: " + told(scale) + "; " + told(bias));
+
+    // The table of the best epoch and of the last one, and the marks in the chart.
+    td::MeasureTableView table = td::BuildMeasureTable(f, false);
+    Check(table.title == "Recall of the Validation rows" && table.epochs == std::vector<std::string>{"Best epoch, 2", "Last epoch, 2"} &&
+              table.epoch == 0 && table.table == value.table &&
+              table.about == "4 rows, 4 different items. The mean of the six is the mean recall, 83.3 %: it picks the best epoch.",
+          "the Dashboard's table: " + table.title + " | " + table.about);
+    auto last = std::make_shared<RunMeasureTable>(*value.table);
+    f.measure->val.x.push_back(3.0);
+    f.measure->val.y.push_back(0.5);
+    f.measure->latest_val.table = last;
+    table = td::BuildMeasureTable(f, true);
+    Check(table.epoch == 1 && table.epochs.back() == "Last epoch, 3" && table.table == last, "the switch gives the last epoch's");
+    f.measure->best_table = nullptr;
+    table = td::BuildMeasureTable(f, false);
+    Check(table.epoch == 0 && table.epochs == std::vector<std::string>{"Last epoch, 3"} && table.table == last,
+          "without a best epoch's table (an older checkpoint) the last one's stands alone");
+    const td::MeasureMarks marks = td::BuildMeasureMarks(*f.measure);
+    Check(marks.chance && std::fabs(*marks.chance - 75.0) < 1e-9 && marks.chance_text == "chance 75.0 %" && marks.best &&
+              marks.best->x == 2.0 && std::fabs(marks.best->y - 250.0 / 3.0) < 1e-9 && marks.best_text == "best, epoch 2: 83.3 %",
+          "the chart's marks: " + marks.chance_text + "; " + marks.best_text);
+    f.training = false;
+    const auto ended = td::BuildCards(f);
+    scale = Find(ended, "##kpi_learned_scale");
+    f.measure->best_epoch = 1;
+    const auto earlier = td::BuildCards(f);
+    Check(told(scale) == "Scale 25.6 | at the best epoch | started at 14.3" &&
+              told(Find(earlier, "##kpi_learned_scale")) == "Scale 20.0 | at the best epoch | started at 14.3" &&
+              Contains(Find(earlier, "##kpi_learned_scale")->tooltip, "After epoch 2: 25.6\nAt the best epoch, 1: 20.0"),
+          "after the run, the best epoch's: " + told(Find(earlier, "##kpi_learned_scale")));
+    const td::Series curve = td::ScaleCurve(f);
+    Check(curve.x == std::vector<double>{0.0, 1.0, 2.0} && std::fabs(curve.y[0] - 14.285) < 1e-6, "the Scale chart starts before the first epoch");
+    f.measure->learned[0].history[1] = std::numeric_limits<float>::quiet_NaN();
+    Check(td::ScaleCurve(f).x == std::vector<double>{0.0, 2.0} && td::ScaleCurve(td::RunFacts{}).Empty(),
+          "an epoch without a value is left out, and a run without a scale has no curve");
     td::RunFacts done;
     done.last_executed_epoch = 6;
     done.total_epochs = 10;

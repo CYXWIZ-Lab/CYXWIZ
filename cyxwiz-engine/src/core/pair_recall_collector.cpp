@@ -89,8 +89,9 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
                                     std::to_string(items.size()));
     const RunMeasure measure = MeanRecallMeasure();
     RunMeasureValue out;
-    const auto figure = [&out](std::string key, double value, std::string name, std::string text, std::string detail) {
-        out.figures.push_back({std::move(key), value, std::move(name), std::move(text), std::move(detail)});
+    const auto figure = [&out](std::string key, double value, std::string name, std::string text, std::string detail,
+                               bool in_table = false) {
+        out.figures.push_back({std::move(key), value, std::move(name), std::move(text), std::move(detail), in_table});
     };
     std::unordered_map<int32_t, size_t> rows_of;
     for (const int32_t item : items) ++rows_of[item];
@@ -99,8 +100,10 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
         figure("rows", static_cast<double>(n), "Rows", CountText(n), "searched among each other");
         figure("items", static_cast<double>(different), "Different items", CountText(different), "of these rows");
     };
-    if (rows_ > n) AddSentence(note, "Only the first " + CountText(n) + " of " + CountText(rows_) + " rows are compared.");
+    const std::string left_out =
+        rows_ > n ? "Only the first " + CountText(n) + " of " + CountText(rows_) + " rows are compared." : std::string();
     if (different < 2) {
+        if (!left_out.empty()) AddSentence(note, left_out);
         AddSentence(note, n == 0   ? "There is no row."
                           : n == 1 ? "One row has no other to be found among."
                                    : "All " + RowsText(n) + " are the same item, so every answer is right.");
@@ -140,16 +143,28 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
         for (size_t k = 0; k < chance.size(); ++k)
             chance[k] += static_cast<double>(rows) * ChanceOf(n, rows, kFirstRows[k]) / static_cast<double>(n);
 
+    auto table = std::make_shared<RunMeasureTable>();
+    table->title = "Recall";
+    table->row_title = "Its own partner is among the";
+    table->chance.name = "Chance";
+    for (size_t k = 0; k < kFirstRows.size(); ++k) {
+        table->columns.push_back("first " + std::to_string(kFirstRows[k]));
+        table->chance.cells.push_back(MeasureText(measure, chance[k]));
+    }
     size_t found = 0;
+    add_counts();
     for (size_t way = 0; way < 2; ++way) {
         const std::string name = sides[way] + " -> " + sides[1 - way];
         const std::string key = way == 0 ? "a_to_b_at_" : "b_to_a_at_";
+        RunMeasureTable::Row& row = table->rows.emplace_back();
+        row.name = name;
         std::string ranks, recalls;
         for (size_t k = 0; k < kFirstRows.size(); ++k) {
             const double recall = static_cast<double>(searches[way].found[k]) / static_cast<double>(n);
             const std::string first = std::to_string(kFirstRows[k]), text = MeasureText(measure, recall);
             found += searches[way].found[k];
-            figure(key + first, recall, name + ", recall@" + first, text, "chance " + MeasureText(measure, chance[k]));
+            figure(key + first, recall, name + ", recall@" + first, text, "chance " + MeasureText(measure, chance[k]), true);
+            row.cells.push_back(text);
             ranks += (k == 0 ? "" : "/") + first;
             recalls += (k == 0 ? "" : " / ") + text;
         }
@@ -162,7 +177,9 @@ RunMeasureValue PairRecallCollector::Value(const std::vector<int32_t>& items, co
     out.text = MeasureText(measure, *out.value) + " (" + RowsText(n) + ", chance " + MeasureText(measure, luck) + ")";
     out.detail = RowsText(n) + ", chance " + MeasureText(measure, luck);
     figure("chance", luck, "Chance", MeasureText(measure, luck), "the mean recall of a guess");
-    add_counts();
+    table->about = RowsText(n) + ", " + CountText(different) + " different items. The mean of the six is the mean recall, " + MeasureText(measure, *out.value);
+    table->warning = left_out;
+    out.table = std::move(table);
 
     if (n <= kFirstRows.back())
         AddSentence(note, "Recall@" + std::to_string(kFirstRows.back()) + " of " + RowsText(n) + " is always 100 %.");

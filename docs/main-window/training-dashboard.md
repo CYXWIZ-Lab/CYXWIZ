@@ -134,7 +134,10 @@ the accuracy cards, and its curve. For a [Matching Pairs
 Loss](../user-guide/training/losses-and-optimizers.md#matching-pairs) that is
 **Validation mean recall**; hover it for the rows it is over and [what luck
 gives](../user-guide/training/recall-of-matching-pairs.md). The training rows have
-no recall.
+no recall. Beside it stand the **Scale** (and **Bias**) that the model learns, and
+under the cards a table of the recalls of the Validation rows, at the best epoch or
+the last one. The chip **Scale** in **Charts** opens a chart of the scale, and
+**Metrics (CSV)** has a column for each of the two.
 
 A token-window run adds a **Sequence Metrics** card with the latest epoch's
 training and validation figures: **Token Accuracy**, then **Entity F1** for

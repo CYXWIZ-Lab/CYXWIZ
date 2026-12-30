@@ -1222,6 +1222,7 @@ void TrainingManager::TrainingThreadFunc(
         if (measure && measure->judges_run && measure_validated &&
             BecomesBest(*measure, objective_metrics.val_measure.value, objective_metrics.best_val_measure)) {
             objective_metrics.best_val_measure = static_cast<float>(*objective_metrics.val_measure.value);
+            objective_metrics.best_measure_table = objective_metrics.val_measure.table;
             objective_metrics.best_measure_epoch = epoch;
         }
         {
@@ -1369,8 +1370,10 @@ void TrainingManager::TrainingThreadFunc(
                 facts.latest_train = run.train_measure;
                 facts.latest_val = run.val_measure;
                 facts.best_epoch = objective_metrics.best_measure_epoch;
+                facts.best_table = objective_metrics.best_measure_table;
                 if (objective_metrics.best_val_measure)
                     facts.best = static_cast<double>(*objective_metrics.best_val_measure);
+                facts.learned = run.learned;
                 panel->SetMeasureFacts(std::move(facts));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.

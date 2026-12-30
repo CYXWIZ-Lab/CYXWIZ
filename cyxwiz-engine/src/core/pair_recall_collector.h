@@ -30,8 +30,9 @@ namespace cyxwiz {
 
 inline constexpr const char* kMeanRecallKey = "mean_recall";
 
-// The figures of its passes: "a_to_b_at_1" to "b_to_a_at_10", "chance" (the mean
-// recall of a guess), "rows" and "items" (the different ones).
+// The figures of its passes: "rows" and "items" (the different ones),
+// "a_to_b_at_1" to "b_to_a_at_10" (the table's cells) and "chance" (the mean
+// recall of a guess).
 RunMeasure MeanRecallMeasure();
 
 class PairRecallCollector {

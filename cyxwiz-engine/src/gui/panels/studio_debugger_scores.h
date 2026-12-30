@@ -56,7 +56,7 @@ inline uint64_t DrawRunScores(const TrainingRunScores& scores, uint64_t first_ev
         else SameLineIfFits(86.f);
         ImGui::Text("Epoch %d", s.epoch);
         if (wide) ImGui::TableNextColumn();
-        DrawMetricLine("Loss " + ScoreNumber(s.loss) + "    " + ScoreText(kind, s, pending));
+        DrawMetricLine(LossAndScoreText(kind, s, pending));
         if (!s.detail.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", s.detail.c_str());
         if (s.samples) ImGui::TextDisabled("%llu samples", static_cast<unsigned long long>(s.samples));
         if (s.step >= 0) ImGui::TextDisabled("Step %lld", static_cast<long long>(s.step));

@@ -979,9 +979,11 @@ void TrainingExecutor::Train(
         m.test_measure = {};
         m.best_val_measure.reset();
         m.best_measure_epoch = 0;
+        m.best_measure_table.reset();
         m.best_loss_epoch = 0;
         m.measure_history.clear();
         m.val_measure_history.clear();
+        m.learned.clear();
         m.has_validation_metrics = false;
         m.optimizer_step_count = 0;
         m.scheduler_step_count = 0;
@@ -1833,6 +1835,7 @@ void TrainingExecutor::Train(
     resume_model_seed_ = run_model_seed;
     resume_best_val_loss_ = best_val_loss;
     resume_best_val_measure_ = best_val_measure;
+    resume_best_measure_table_.reset();
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
@@ -1961,7 +1964,10 @@ void TrainingExecutor::Train(
         // The measure's own best and values (the plan check matched the
         // losses, so a checkpoint of another measure is not this run's).
         const bool same_measure = measure && restored.measure == measure->key;
-        if (same_measure) best_val_measure = restored.best_val_measure;
+        if (same_measure) {
+            best_val_measure = restored.best_val_measure;
+            resume_best_measure_table_ = restored.best_measure_table;
+        }
         epochs_without_improvement = restored.epochs_without_improvement;
         resume_best_val_loss_ = best_val_loss;
         resume_best_val_measure_ = best_val_measure;
@@ -1978,6 +1984,15 @@ void TrainingExecutor::Train(
         // A run whose first epochs were not order-exact stays so after a resume
         data_order_exact_ = data_order_exact_ && restored.data_order_exact;
         const int best_epoch = BestEpochSoFar(restored);
+        // The scale and bias of the epochs before; an epoch that is not in the
+        // file is a gap in their curves.
+        std::vector<LearnedNumber> learned = LearnedNumbersOf(*model_);
+        for (LearnedNumber& number : learned) {
+            const auto kept = restored.learned_histories.find(number.key);
+            number.history = kept != restored.learned_histories.end() ? kept->second : std::vector<float>{};
+            number.history.resize(static_cast<size_t>(std::max(0, restored.completed_epoch)) + 1,
+                                  std::numeric_limits<float>::quiet_NaN());
+        }
         UpdateMetrics([&](TrainingMetrics& m) {
             m.loss_history = std::move(restored.loss_history);
             m.accuracy_history = std::move(restored.accuracy_history);
@@ -2000,7 +2015,9 @@ void TrainingExecutor::Train(
             if (best_val_measure) {
                 m.best_val_measure = best_val_measure;
                 m.best_measure_epoch = best_epoch;
+                m.best_measure_table = resume_best_measure_table_;
             }
+            m.learned = std::move(learned);
             if (!judge) m.best_loss_epoch = best_epoch;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
@@ -2044,6 +2061,12 @@ void TrainingExecutor::Train(
         round_started_ = true;
     }
 
+    // Where the scale and bias start: as the graph says, or as the weights the
+    // run starts from have them. A resumed run has its epochs' already.
+    UpdateMetrics([start = LearnedNumbersOf(*model_)](TrainingMetrics& m) {
+        if (m.learned.empty()) m.learned = start;
+    });
+
     // Training loop
     const bool regression_metrics = UsesRegressionMetrics(config_);
     // The Validation and Test classes are not in Train: they have the measure
@@ -2054,18 +2077,16 @@ void TrainingExecutor::Train(
         return v.value ? static_cast<float>(*v.value) : std::numeric_limits<float>::quiet_NaN();
     };
     snapshot_run_record_.regression = regression_metrics;
-    const auto metric_kind = measure && measure->key == kCIndexKey ? RunMetric::Concordance
-                             : measured_only ? RunMetric::Unknown
+    const auto metric_kind = measured_only ? ParseRunMetric(measure->key)
                           : regression_metrics ? RunMetric::Regression
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
     training_trace.SetRunMetric(metric_kind);
-    // What made an epoch the best one, for the log: its score, or, for a run
-    // without one, the measure it is judged by or its validation loss.
+    const RunMeasureValue* const no_measure = nullptr;
+    // What made an epoch the best one, for the log: its score, or for parts of
+    // held-out classes, which have no loss, their measure.
     const auto chosen_by = [&](const RunScore& score, const std::optional<float>& value) {
-        if (value && (held_out_classes || (judge && metric_kind == RunMetric::Unknown)))
-            return "val_" + measure->key + "=" + MeasureText(*measure, *value);
-        return metric_kind == RunMetric::Unknown ? "Lowest validation loss " + ScoreNumber(score.loss)
-                                                 : CheckpointText(metric_kind, score);
+        if (value && held_out_classes) return "val_" + measure->key + "=" + MeasureText(*measure, *value);
+        return CheckpointText(metric_kind, score);
     };
     for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
         const int epoch = static_cast<int>(cursor);
@@ -2269,9 +2290,13 @@ void TrainingExecutor::Train(
         const float samples_per_sec =
             pass_seconds > 0.0f ? static_cast<float>(pass_samples) / pass_seconds : 0.0f;
 
+        const std::vector<LearnedNumber> learned_now = LearnedNumbersOf(*model_);
+
         // Update history
         UpdateMetrics([&](TrainingMetrics& m) {
             m.last_executed_epoch = epoch;
+            for (size_t i = 0; i < std::min(m.learned.size(), learned_now.size()); ++i)
+                m.learned[i].history.push_back(learned_now[i].history.front());
             m.epoch_time_seconds = epoch_time;
             m.samples_per_second = samples_per_sec;
             m.loss_history.push_back(m.train_loss);
@@ -2315,12 +2340,10 @@ void TrainingExecutor::Train(
             }
         });
         const RunScore train_score = ReportScore(metric_kind, epoch, current.train_loss, current.train_accuracy,
-            current.train_mae, current.train_rmse, static_cast<float>(current.train_measure.value.value_or(-1.0)),
-            current.train_measure.text);
+            current.train_mae, current.train_rmse, HasTrainScore(metric_kind) ? &current.train_measure : no_measure);
         const RunScore validation_score = validation_has_loss
             ? ReportScore(metric_kind, epoch, current.val_loss, current.val_accuracy, current.val_mae,
-                          current.val_rmse, static_cast<float>(current.val_measure.value.value_or(-1.0)),
-                          current.val_measure.text)
+                          current.val_rmse, &current.val_measure)
             : RunScore{};
         CrashRunRecorder::Instance().UpdateLastExecutedEpoch(epoch, metric_kind, train_score);
         training_trace.RecordEpochMetrics(train_score, validation_score, epoch_time * 1000.0f);
@@ -2430,8 +2453,12 @@ void TrainingExecutor::Train(
             if (improved) {
                 const float recorded_best_val_loss = best_val_loss;
                 const std::optional<float> recorded_best_val_measure = best_val_measure;
+                const auto recorded_best_measure_table = resume_best_measure_table_;
                 if (validation_has_loss) best_val_loss = current.val_loss;
-                if (judge) best_val_measure = val_measured;
+                if (judge) {
+                    best_val_measure = val_measured;
+                    resume_best_measure_table_ = current.val_measure.table;
+                }
                 bool kept = true;
                 epochs_without_improvement = 0;
                 if (save_best_checkpoint) {
@@ -2450,6 +2477,7 @@ void TrainingExecutor::Train(
                         resume_best_val_loss_ = recorded_best_val_loss;
                         best_val_measure = recorded_best_val_measure;
                         resume_best_val_measure_ = recorded_best_val_measure;
+                        resume_best_measure_table_ = recorded_best_measure_table;
                     } else {
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
@@ -2470,6 +2498,7 @@ void TrainingExecutor::Train(
                         if (judge) {
                             m.best_val_measure = val_measured;
                             m.best_measure_epoch = epoch;
+                            m.best_measure_table = resume_best_measure_table_;
                         } else {
                             m.best_loss_epoch = epoch;
                         }
@@ -2790,7 +2819,7 @@ void TrainingExecutor::Train(
             final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
             final_metrics.has_test_metrics = true;
             auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
-                0.f, 0.f, -1.f, {});
+                0.f, 0.f, no_measure);
             test_score.samples = num_test_samples;
             training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
                                                     final_metrics.checkpoint_used);
@@ -2883,8 +2912,7 @@ void TrainingExecutor::Train(
                          num_test_samples);
         } else {
             auto test_score = ReportScore(metric_kind, evaluated_epoch, test_evaluation.loss, test_evaluation.accuracy,
-                test_evaluation.mae, test_evaluation.rmse, static_cast<float>(test_measure.value.value_or(-1.0)),
-                test_measure.text);
+                test_evaluation.mae, test_evaluation.rmse, &test_measure);
             test_score.samples = num_test_samples;
             training_trace.RecordHeldOutTestMetrics(test_score, final_metrics.active_model_provenance,
                                                     final_metrics.checkpoint_used);
@@ -3525,6 +3553,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.best_val_loss_set = std::isfinite(resume_best_val_loss_);
     runtime.best_val_loss = resume_best_val_loss_;
     runtime.best_val_measure = resume_best_val_measure_;
+    runtime.best_measure_table = resume_best_measure_table_;
     runtime.epochs_without_improvement = resume_epochs_without_improvement_;
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
@@ -3554,6 +3583,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
         if (metrics_.measure) runtime.measure = metrics_.measure->key;
         runtime.measure_history = metrics_.measure_history;
         runtime.val_measure_history = metrics_.val_measure_history;
+        for (const LearnedNumber& number : metrics_.learned) runtime.learned_histories[number.key] = number.history;
     }
     if (compute_path_now_) runtime.compute_path_json = compute_path_now_();
     runtime.in_epoch = in_epoch;

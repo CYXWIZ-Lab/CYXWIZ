@@ -573,6 +573,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             } else {
                 measured = ReadPassMeasure(pass, config_, batches.Batcher(), "TestExecutor::ReadTestMeasure",
                                            "the test rows");
+                if (measured) AddLearnedFigures(*model_, config_, *measured);
             }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;

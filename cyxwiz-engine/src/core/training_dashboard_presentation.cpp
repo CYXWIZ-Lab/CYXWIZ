@@ -85,6 +85,34 @@ std::string Best(const Series& s, bool lower_is_better, const char* format) {
     return "best " + Format(format, s.y[best]) + " at epoch " + EpochText(s.x[best]);
 }
 
+// The scale's or bias's card: the last epoch's value while the run trains, the
+// best epoch's once it ended (that is the model it keeps).
+void LearnedCard(std::vector<Card>& cards, const LearnedNumber& number, const RunFacts& facts, int best_epoch,
+                 int colour) {
+    const Series curve = LearnedCurve(number);
+    if (curve.Empty() || curve.x.back() < 1.0) return;  // no epoch yet
+    const auto text = [&number](double value) { return LearnedText(number, value); };
+    const size_t last = curve.Size() - 1;
+    const auto best = std::find(curve.x.begin(), curve.x.end(), static_cast<double>(best_epoch));
+    const bool at_best = !facts.training && best_epoch > 0 && best != curve.x.end();
+    Card card;
+    card.id = "##kpi_learned_" + number.key;
+    card.label = number.name;
+    card.colour = colour;
+    card.tooltip = number.about + "\nAfter epoch " + EpochText(curve.x[last]) + ": " + text(curve.y[last]);
+    if (at_best) {
+        const double value = curve.y[static_cast<size_t>(best - curve.x.begin())];
+        card.value = text(value);
+        card.change = "at the best epoch";
+        card.tooltip += "\nAt the best epoch, " + std::to_string(best_epoch) + ": " + text(value);
+    } else {
+        card.value = text(curve.y[last]);
+        card.change = "after epoch " + EpochText(curve.x[last]);
+    }
+    if (curve.x.front() == 0.0) card.line2 = "started at " + LearnedStartText(curve.y.front());
+    cards.push_back(std::move(card));
+}
+
 // A training card (loss or accuracy): the finished epoch's value; while the
 // next epoch runs, the latest batches as a second figure.
 void TrainingCard(std::vector<Card>& cards, const RunFacts& facts, const Series& epochs,
@@ -257,6 +285,57 @@ std::string FileSafe(const std::string& label) {
     return out.empty() ? "loss" : out;
 }
 
+Series LearnedCurve(const LearnedNumber& number) {
+    Series all;
+    for (size_t i = 0; i < number.history.size(); ++i) {
+        all.x.push_back(static_cast<double>(i));
+        all.y.push_back(number.history[i]);
+    }
+    return Measured(all);
+}
+
+MeasureTableView BuildMeasureTable(const RunFacts& facts, bool last_epoch) {
+    MeasureTableView view;
+    if (!facts.measure || !facts.measure->what) return view;
+    const RunFacts::Measure& m = *facts.measure;
+    std::vector<std::shared_ptr<const RunMeasureTable>> tables;
+    if (m.best_table && m.best_epoch > 0) {
+        tables.push_back(m.best_table);
+        view.epochs.push_back("Best epoch, " + std::to_string(m.best_epoch));
+    }
+    if (m.latest_val.table && !m.val.Empty()) {
+        tables.push_back(m.latest_val.table);
+        view.epochs.push_back("Last epoch, " + EpochText(m.val.x[m.val.Size() - 1]));
+    }
+    if (tables.empty()) return view;
+    view.epoch = last_epoch ? static_cast<int>(tables.size()) - 1 : 0;
+    view.table = tables[static_cast<size_t>(view.epoch)];
+    view.title = view.table->title + " of the Validation rows";
+    view.about = view.table->about + (m.what->judges_run ? ": it picks the best epoch." : ".");
+    return view;
+}
+
+MeasureMarks BuildMeasureMarks(const RunFacts::Measure& m) {
+    MeasureMarks marks;
+    if (!m.what) return marks;
+    if (const RunMeasureFigure* chance = m.latest_val.Figure("chance")) {
+        marks.chance = chance->value * m.what->scale;
+        marks.chance_text = "chance " + MeasureText(*m.what, chance->value);
+    }
+    if (m.best_epoch > 0 && m.best && std::isfinite(*m.best)) {
+        marks.best = Point{static_cast<double>(m.best_epoch), *m.best * m.what->scale};
+        marks.best_text = "best, epoch " + std::to_string(m.best_epoch) + ": " + MeasureText(*m.what, *m.best);
+    }
+    return marks;
+}
+
+Series ScaleCurve(const RunFacts& facts) {
+    if (facts.measure)
+        for (const LearnedNumber& number : facts.measure->learned)
+            if (number.key == "scale") return LearnedCurve(number);
+    return {};
+}
+
 EmptyWords EmptyWordsOf(bool run_under_way) {
     if (run_under_way)
         return {"No figures yet", "They appear with the first batches",
@@ -367,6 +446,8 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
             if (std::isfinite(latest)) Change(Measured(t), !what.higher_is_better, amount, card);
             cards.push_back(std::move(card));
         }
+        for (const LearnedNumber& number : m.learned)
+            LearnedCard(cards, number, facts, m.best_epoch, number.key == "scale" ? kScaleColour : kBiasColour);
         // A Cox Loss batch without an event teaches nothing (TOFIX269 269.1).
         const size_t batches = m.latest_train.Count("batches");
         if (what.key == kCIndexKey && batches > 0) {

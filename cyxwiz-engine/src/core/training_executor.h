@@ -18,6 +18,7 @@
 #include "training_randomness.h"
 #include "training_checkpoint.h"
 #include "run_measure.h"
+#include "learned_numbers.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
@@ -173,6 +174,7 @@ struct TrainingRunLive {
     RunMeasureValue test_measure;
     std::optional<float> best_val_measure;
     int best_measure_epoch = 0;
+    std::shared_ptr<const RunMeasureTable> best_measure_table;  // the best epoch's, when the measure has one
     // The best epoch so far of a run its validation loss judges (every other
     // validated run); 0: none yet.
     int best_loss_epoch = 0;
@@ -231,6 +233,8 @@ struct TrainingRunSeries {
     // when a pass had nothing to measure; empty without a measure.
     std::vector<float> measure_history;
     std::vector<float> val_measure_history;
+    // The scale and bias a Paired Embeddings learns; empty for other models.
+    std::vector<LearnedNumber> learned;
     // Preference Loss (DPO): one entry an epoch (validation: an epoch that
     // validated); empty for any other loss.
     std::vector<float> margin_history;
@@ -722,6 +726,7 @@ private:
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
     std::optional<float> resume_best_val_measure_;  // the best so far of a run its measure judges
+    std::shared_ptr<const RunMeasureTable> resume_best_measure_table_;
     int resume_epochs_without_improvement_ = 0;
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;

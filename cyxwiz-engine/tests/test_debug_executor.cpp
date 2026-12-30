@@ -16,6 +16,7 @@
 #include "../src/core/layer_embedding.h"
 #include "../src/core/unit_weights.h"
 #include "../src/core/dataset_batcher.h"
+#include "../src/core/run_measure.h"
 #include "../src/core/training_snapshots_presentation.h"
 #include "../src/core/where_it_looks_presentation.h"
 #include "../src/core/debug_numerics.h"
@@ -3398,7 +3399,9 @@ void TestTrainingSnapshotsPresentation() {
     ExpectTrue(old.rows[0].val_metric == "not recorded" && old.heading == "Snapshots of train-1", "not recorded");
     TrainingRunRecord risk = record;
     risk.scores.kind = RunMetric::Concordance;
-    risk.scores.best = ReportScore(RunMetric::Concordance, 18, .09f, 0, 0, 0, val[17], "");
+    RunMeasureValue concordance;
+    concordance.value = val[17];
+    risk.scores.best = ReportScore(RunMetric::Concordance, 18, .09f, 0, 0, 0, &concordance);
     risk.scores.restored = risk.scores.best;
     ExpectTrue(ts::SnapshotTableFor(risk.run_id, risk, captures).metric_header == "Validation C-index" &&
                    ts::TrainingRunRow(risk.run_id, risk, captures).detail.find("restored epoch 18") != std::string::npos &&

@@ -28,6 +28,7 @@
 #include "audio_preparation.h"
 #include "checkpoint_manifest.h"
 #include "checkpoint_tokenizer.h"
+#include "run_measure.h"
 #include "label_policy.h"
 #include "metric_totals.h"
 #include "pair_scores.h"
@@ -152,6 +153,7 @@ struct TrainingResumeRuntime {
     // histories.<key> and histories.val_<key>.
     std::string measure;
     std::optional<float> best_val_measure;
+    std::shared_ptr<const RunMeasureTable> best_measure_table;  // that epoch's (early_stopping.best_table)
     int epochs_without_improvement = 0;
     std::int64_t model_seed = -1;      // < 0: unseeded run (resume not exact)
     std::int64_t dataloader_seed = -1;
@@ -175,6 +177,9 @@ struct TrainingResumeRuntime {
     std::vector<float> val_margin_history, val_reward_accuracy_history;
     // The measure's; NaN: an epoch with nothing to measure (null in the file).
     std::vector<float> measure_history, val_measure_history;
+    // The scale and bias a Paired Embeddings learned (learned_numbers.h), by
+    // their key: before the first epoch, then after each.
+    std::map<std::string, std::vector<float>> learned_histories;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };

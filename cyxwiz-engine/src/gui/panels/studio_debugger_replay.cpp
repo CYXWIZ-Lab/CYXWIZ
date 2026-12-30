@@ -77,15 +77,18 @@ bool RmseChoice(const TrainingRunRecord& run) {
 
 int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* trace_tab = nullptr) {
     const auto kind = run.Metric();
-    const char* title = loss ? "Loss" : rmse ? "RMSE" : RunMetricName(kind);
+    const std::string title = loss ? "Loss" : rmse ? "RMSE" : RunMetricName(kind);
     const bool percent = !loss && ScoreIsPercent(kind);
-    const auto metric = [percent](float value) {
+    const RunMeasure* measure = loss || rmse ? nullptr : MeasureOfMetric(kind);
+    const std::string nothing = NothingMeasuredText(kind);
+    const auto metric = [percent, measure](float value) {
+        if (measure) return FineMeasureText(*measure, value);
         char label[48];
         if (percent) std::snprintf(label, sizeof(label), "%.2f%%", value * 100.f);
         else std::snprintf(label, sizeof(label), "%.5g", value);
         return std::string(label);
     };
-    ImGui::PushID(title);
+    ImGui::PushID(title.c_str());
     const auto value = [loss, rmse](const TrainingEpochRecord& row, bool validation) -> std::optional<float> {
         if (!loss && rmse) return validation ? row.val_rmse : row.train_rmse;
         if (validation) return loss ? row.val_loss : row.val_metric;
@@ -107,7 +110,7 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* tr
         }
     }
     if (!any) {
-        ImGui::TextWrapped("%s not recorded", title);
+        ImGui::TextWrapped("%s not recorded", title.c_str());
         ImGui::PopID();
         return 0;
     }
@@ -128,14 +131,15 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* tr
     const float top = p.y + ImGui::GetTextLineHeight() + 12.f;
     const float bottom = p.y + height - 11.f - ImGui::GetTextLineHeight();
     draw->AddRectFilled(p, ImVec2(p.x + width, p.y + height), DebuggerU32(DebuggerPanelBg()), 6.f);
-    draw->AddText(ImVec2(p.x + 9, p.y + 5), DebuggerU32(DebuggerBright()), title);
+    draw->AddText(ImVec2(p.x + 9, p.y + 5), DebuggerU32(DebuggerBright()), title.c_str());
     for (int i = 0; i <= 3; ++i) {
         const float y = top + (bottom - top) * static_cast<float>(i) / 3.f;
         draw->AddLine(ImVec2(p.x + 8 + margin, y), ImVec2(p.x + width - 8, y), ImGui::GetColorU32(ImGuiCol_Text, .09f));
         if (margin > 0.f && high > low) {
-            char tick[32];
+            char tick[64];
             const float v = i == 3 ? low : high - (high-low)*static_cast<float>(i)/3.f;
-            std::snprintf(tick,sizeof tick,percent ? "%.1f%%" : "%.3g",percent ? 100.f*v : v);
+            if (measure) std::snprintf(tick,sizeof tick,"%s",MeasureText(*measure,v).c_str());
+            else std::snprintf(tick,sizeof tick,percent ? "%.1f%%" : "%.3g",percent ? 100.f*v : v);
             if (ImGui::CalcTextSize(tick).x < margin)
                 draw->AddText({p.x+5.f,y-ImGui::GetTextLineHeight()*.5f},DebuggerU32(DebuggerMuted()),tick);
         }
@@ -203,7 +207,7 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* tr
         }
         if (ImGui::BeginPopup("Select series")) {
             const int which = storage->GetInt(choice);
-            ImGui::TextDisabled("%s   Epoch %d", title, which);
+            ImGui::TextDisabled("%s   Epoch %d", title.c_str(), which);
             for (const auto& row : run.epochs) if (row.epoch == which) {
                 for (bool validation : {false, true}) {
                     if (const auto v = value(row, validation)) {
@@ -228,7 +232,7 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* tr
             if (const auto v = value(row, false)) ImGui::Text("Train  %s", metric(*v).c_str());
             if (const auto v = value(row, true)) ImGui::Text("Validation  %s", metric(*v).c_str());
             else ImGui::TextUnformatted(!row.val_loss ? "Validation skipped" :
-                                       row.val_no_pairs ? "No comparable validation pairs" : "Validation metric not recorded");
+                                       row.val_no_pairs ? ("Validation: " + nothing).c_str() : "Validation metric not recorded");
             if (row.epoch == run.scores.restored.epoch) ImGui::TextUnformatted("Restored checkpoint");
         }
         ImGui::EndTooltip();
@@ -236,13 +240,15 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss, bool rmse, int* tr
     for (const auto& row : run.epochs) {
         if (row.epoch != epoch) continue;
         const auto train = value(row, false), val = value(row, true);
-        DrawMetricLine(std::string("Train ") +
-                       (train ? metric(*train) : row.train_no_pairs ? "no comparable pairs" : "not recorded") +
-                       "    Validation " +
-                       (val ? metric(*val) : !row.val_loss ? "skipped" :
-                        row.val_no_pairs ? "no comparable pairs" : "not recorded"));
+        // A measure of a whole part has no Train value.
+        DrawMetricLine((!loss && !HasTrainScore(kind) ? std::string() : "Train " +
+                       (train ? metric(*train) : row.train_no_pairs ? nothing : "not recorded") + "    ") +
+                       "Validation " +
+                       (val ? metric(*val) : !row.val_loss ? "skipped" : row.val_no_pairs ? nothing : "not recorded"));
         if (val && train) {
-            ImGui::TextWrapped("Gap %+.5g%s%s", (*val - *train) * (percent ? 100.f : 1.f), percent ? " pp" : "",
+            const std::string unit = percent ? " pp" : measure && !measure->unit.empty() ? " " + measure->unit : "";
+            const double scale = percent ? 100.0 : measure ? measure->scale : 1.0;
+            ImGui::TextWrapped("Gap %+.5g%s%s", (*val - *train) * scale, unit.c_str(),
                                overlap ? "    Series coincide" : "");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Validation minus training. Accuracy gaps use percentage points.");
         }
@@ -259,8 +265,7 @@ std::string EpochLine(const TrainingEpochRecord& row, RunMetric kind, bool valid
     score.value = validation ? row.val_metric : row.train_metric;
     score.rmse = validation ? row.val_rmse : row.train_rmse;
     score.no_pairs = validation ? row.val_no_pairs : row.train_no_pairs;
-    return std::string(validation ? "Validation" : "Training") + "    Loss " + ScoreNumber(score.loss) +
-           "    " + ScoreText(kind, score);
+    return std::string(validation ? "Validation" : "Training") + "    " + LossAndScoreText(kind, score);
 }
 
 int RecordedResults(const TrainingRunRecord& record, int epoch, bool& original, bool& all, std::string& anchor) {
@@ -310,8 +315,7 @@ int RecordedResults(const TrainingRunRecord& record, int epoch, bool& original, 
                     if (scores.best.epoch == row.epoch) DrawMetricLine(CheckpointText(scores.kind, scores.best));
                     if (scores.restored.epoch == row.epoch) ImGui::TextWrapped("Restored for evaluation");
                     if (scores.test.epoch == row.epoch)
-                        DrawMetricLine("Held-out test    Loss " + ScoreNumber(scores.test.loss) +
-                                       "    " + ScoreText(scores.kind, scores.test));
+                        DrawMetricLine("Held-out test    " + LossAndScoreText(scores.kind, scores.test));
                 }
                 ImGui::EndGroup();
                 if (selected && anchor != key) ImGui::SetScrollHereY(.5f);

@@ -1453,7 +1453,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     const std::string& checkpoint_path,
     float validation_loss,
     float validation_accuracy,
-    std::optional<float> best_c_index,
+    std::optional<float> best_measure,
     int64_t step) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) {
@@ -1476,8 +1476,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     active.loss = validation_loss;
     active.step = step;
     if (ScoreIsPercent(scores_.kind)) active.value = validation_accuracy;
-    if (scores_.kind == RunMetric::Concordance && best_c_index && *best_c_index >= 0.f)
-        active.value = best_c_index;
+    if (IsOwnMeasure(scores_.kind) && best_measure) active.value = best_measure;
     // A resumed run can restore a checkpoint saved before this trace started.
     if (!scores_.best.epoch) {
         scores_.best = active;

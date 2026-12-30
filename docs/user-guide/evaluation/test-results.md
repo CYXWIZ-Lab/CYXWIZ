@@ -77,8 +77,9 @@ shows its **SI-SDR gain** in dB, with **Before the model** and **After the
 model** beside it. No predictions are kept: they are whole sounds.
 
 A model that learned [matching pairs](../training/recall-of-matching-pairs.md)
-shows its **Mean recall**, then recall@1, @5 and @10 from each side to the other,
-each with what luck gives, and the rows they are over.
+shows its **Mean recall**, then a table of recall@1, @5 and @10 from each side to the
+other with what luck gives, the rows they are over, and the **Scale** (and **Bias**)
+the model learned.
 
 ## Sections
 

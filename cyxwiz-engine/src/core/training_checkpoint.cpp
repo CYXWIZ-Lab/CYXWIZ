@@ -358,7 +358,9 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
         j["early_stopping"]["best_val_" + r.measure] = r.best_val_measure ? json(*r.best_val_measure) : json(nullptr);
         j["histories"][r.measure] = MeasuresToJson(r.measure_history);
         j["histories"]["val_" + r.measure] = MeasuresToJson(r.val_measure_history);
+        if (r.best_measure_table) j["early_stopping"]["best_table"] = MeasureTableToJson(*r.best_measure_table);
     }
+    for (const auto& [key, history] : r.learned_histories) j["histories"]["learned"][key] = MeasuresToJson(history);
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -450,6 +452,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     if (const std::string best = "best_val_" + r.measure;
         !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
         r.best_val_measure = early.at(best).get<float>();
+    if (r.best_val_measure && early.contains("best_table"))
+        r.best_measure_table = std::make_shared<const RunMeasureTable>(MeasureTableFromJson(early.at("best_table")));
     r.epochs_without_improvement = CheckpointInt(early, "epochs_without_improvement");
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
@@ -478,6 +482,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         if (h.contains("val_" + r.measure))
             r.val_measure_history = CheckpointMeasures(h.at("val_" + r.measure), r.measure);
     }
+    if (h.contains("learned"))
+        for (const auto& [key, history] : h.at("learned").items()) r.learned_histories[key] = MeasuresFromJson(history);
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;

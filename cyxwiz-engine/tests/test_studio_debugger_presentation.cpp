@@ -5,6 +5,7 @@
 
 #include "../src/core/studio_debugger_presentation.h"
 #include "../src/core/studio_recording.h"
+#include "../src/core/run_measure.h"
 #include "../src/core/training_difference.h"
 #include "../src/core/backward_history.h"
 #include "../src/core/layer_capture_store.h"
@@ -798,7 +799,10 @@ int main() {
             run.epochs[0].log_line = "Epoch one";
             run.epochs[1].val_loss = .05f;
             run.epochs[1].val_no_pairs = true;
-            run.scores.best = ReportScore(run.scores.kind, 1, .1f, 0, 0, 0, .731f, "detail");
+            RunMeasureValue concordance;
+            concordance.value = .731f;
+            concordance.text = "detail";
+            run.scores.best = ReportScore(run.scores.kind, 1, .1f, 0, 0, 0, &concordance);
             run.label_values = {1};
             run.label_shape = {1};
             run.trace.available = true;
