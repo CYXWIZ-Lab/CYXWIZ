@@ -10,7 +10,6 @@
 #include "training_run_scores.h"
 #include "sample_trace_presentation.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

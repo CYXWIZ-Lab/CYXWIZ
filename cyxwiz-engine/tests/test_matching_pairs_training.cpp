@@ -191,13 +191,18 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     };
     Check(none(run.batch_accuracies) && none(run.epoch_accuracies), "the Dashboard is given none, batch or epoch");
 
-    size_t epoch_lines = 0;
+    size_t epoch_lines = 0, saved = 0, restored = 0, unnamed = 0;
     std::string claimed;
     for (const std::string& line : log) {
         const bool epoch = line.rfind("Epoch ", 0) == 0;
         epoch_lines += epoch && Has(line, "val_loss=") && Has(line, "/" + std::to_string(kEpochs) + ": loss=") &&
                        Has(line, ", val_mean_recall=") && Has(line, "(16 rows, chance 33.3 %)") &&
                        Has(line, "text -> audio recall@1/5/10=") && Has(line, "audio -> text recall@1/5/10=");
+        const bool saves = Has(line, "Best validation checkpoint saved at epoch");
+        const bool restores = Has(line, "Restored best checkpoint from epoch");
+        saved += saves;
+        restored += restores;
+        unnamed += (saves || restores) && !Has(line, "(val_mean_recall=");
         const bool figures = epoch || Has(line, "Held-out test metrics") || Has(line, "best");
         if (figures && (Has(line, "acc=") || Has(line, "accuracy") || Has(line, "mae=") || Has(line, ", mean_recall=")))
             claimed += line + "; ";
@@ -205,6 +210,10 @@ void TestNoAccuracy(const std::string& form, const Run& run, const std::vector<s
     Check(epoch_lines == static_cast<size_t>(kEpochs) && claimed.empty(),
           "the log gives each epoch its two losses and Validation's recalls with their chance, and no Train recall (" +
               std::to_string(epoch_lines) + " lines) " + claimed);
+
+    Check(saved > 0 && restored == 1 && unnamed == 0,
+          "a best epoch is saved and restored with the recall that chose it (" + std::to_string(saved) + " saved, " +
+              std::to_string(restored) + " restored, " + std::to_string(unnamed) + " without it)");
 
     size_t claims = cyxwiz::IsAccuracy(run.trace.latest_accuracy) ? 1 : 0;
     for (const auto& event : run.trace.recent_events) claims += cyxwiz::IsAccuracy(event.accuracy);

@@ -2059,6 +2059,14 @@ void TrainingExecutor::Train(
                           : regression_metrics ? RunMetric::Regression
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
     training_trace.SetRunMetric(metric_kind);
+    // What made an epoch the best one, for the log: its score, or, for a run
+    // without one, the measure it is judged by or its validation loss.
+    const auto chosen_by = [&](const RunScore& score, const std::optional<float>& value) {
+        if (value && (held_out_classes || (judge && metric_kind == RunMetric::Unknown)))
+            return "val_" + measure->key + "=" + MeasureText(*measure, *value);
+        return metric_kind == RunMetric::Unknown ? "Lowest validation loss " + ScoreNumber(score.loss)
+                                                 : CheckpointText(metric_kind, score);
+    };
     for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
         const int epoch = static_cast<int>(cursor);
         spdlog::debug("TrainingExecutor: Epoch {} starting", epoch);
@@ -2453,8 +2461,7 @@ void TrainingExecutor::Train(
                         spdlog::info(
                             "TrainingExecutor: Best validation checkpoint saved at epoch {} ({})",
                             epoch,
-                            validation_has_loss ? CheckpointText(metric_kind, validation_score)
-                                                : "val_" + measure->key + "=" + MeasureText(*measure, val_measured));
+                            chosen_by(validation_score, val_measured));
                     }
                 }
                 // Publish the same best epoch that can be restored after the run.
@@ -2738,9 +2745,7 @@ void TrainingExecutor::Train(
                     restored->val_loss,
                     restored->val_accuracy, best_val_measure, restored->global_step);
                 spdlog::info("TrainingExecutor: Restored best checkpoint from epoch {} ({})", restored->epoch,
-                             held_out_classes && best_val_measure
-                                 ? "val_" + measure->key + "=" + MeasureText(*measure, *best_val_measure)
-                                 : CheckpointText(metric_kind, training_trace.Scores().restored));
+                             chosen_by(training_trace.Scores().restored, best_val_measure));
             }
         }
     }
