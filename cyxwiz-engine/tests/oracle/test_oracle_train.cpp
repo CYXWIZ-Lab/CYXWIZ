@@ -1131,8 +1131,9 @@ cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
 // paired_speech_graph_test_util.h, MatchingPairsGraph, with an Embedding of 24, a
 // model for each form of the loss. AdamW excludes nothing from its weight decay,
 // so the learned scale and bias stay out of it by the layer's own rule. The
-// Softmax model starts at the usual scale of CLIP, 1 / 0.07. The Sigmoid model starts at a scale of 99, and at a bias so low that a larger
-// scale always helps: the scale reaches 100 and is held there.
+// Softmax model starts at the usual scale of CLIP, 1 / 0.07. The Sigmoid model
+// starts at a scale of 99, and at a bias so low that a larger scale always helps:
+// the scale reaches 100 and is held there.
 const char* const kSoftmaxPairsModel = "matching_pairs_softmax";
 const char* const kSigmoidPairsModel = "matching_pairs_sigmoid";
 
