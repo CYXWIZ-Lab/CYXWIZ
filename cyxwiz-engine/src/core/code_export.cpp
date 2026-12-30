@@ -29,6 +29,7 @@
 #include "speaker_layers.h"
 #include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
+#include "transformer_configuration_policy.h"
 
 #include <spdlog/spdlog.h>
 
@@ -2129,6 +2130,29 @@ static void AppendTransformerHelpers(std::string& code) {
     code += "        return x + self.weight[:x.size(1)]\n\n";
 }
 
+// The native policy parses decimal integers such as "02". Render the parsed
+// values because Python rejects leading zeroes on nonzero integer literals.
+static std::string PyTorchAttentionLayer(const MLNode& node, const TransformerConfiguration& attention) {
+    const std::string width = std::to_string(attention.model_width);
+    const std::string heads = std::to_string(attention.num_heads);
+    const std::string dropout = GetParamOrAliases(node, {"dropout", "dropout_rate"}, "0.0");
+    const std::string bias = attention.use_bias ? "True" : "False";
+    if (!attention.causal && !attention.qk_norm && attention.position_encoding == "none" &&
+        !attention.num_kv_heads && !attention.sliding_window && attention.attn_logit_softcap == 0.0f) {
+        return "nn.MultiheadAttention(embed_dim=" + width + ", num_heads=" + heads + ", dropout=" + dropout +
+               ", bias=" + bias + ", batch_first=True)";
+    }
+    return "ConfigurableAttention(" + width + ", " + heads + ", dropout=" + dropout + ", bias=" + bias +
+           ", num_kv_heads=" + std::to_string(attention.num_kv_heads) +
+           ", causal=" + (attention.causal ? "True" : "False") +
+           ", qk_norm=" + (attention.qk_norm ? "True" : "False") +
+           ", position_encoding='" + attention.position_encoding + "', rope_base=" +
+           GetParamOrDefault(node, "rope_base", "10000") + ", rope_fraction=" +
+           GetParamOrDefault(node, "rope_fraction", "1.0") +
+           ", sliding_window=" + std::to_string(attention.sliding_window) +
+           ", logit_softcap=" + GetParamOrDefault(node, "attn_logit_softcap", "0") + ")";
+}
+
 std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorted_ids) {
     // Check if this is an RL graph
     if (IsRLGraph(sorted_ids)) {
@@ -2588,6 +2612,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     int layer_idx = 0;
     int embedding_layer_idx = -1;  // for tie_embedding on a TimeDistributed head
     bool plugin_code = false;      // an extension node wrote its own code
+    std::set<int> windowed_attention;
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
@@ -2604,7 +2629,16 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             code += comment;
             continue;
         }
-        std::string layer_code = NodeTypeToPythonLayer(*node);
+        std::string layer_code;
+        if (node->type == NodeType::MultiHeadAttention) {
+            TransformerConfiguration attention;
+            if (const auto error = ResolveTransformerConfiguration(node->type, node->parameters, attention))
+                return BlockedCodegenConfiguration("PyTorch", EffectiveNodeName(*node) + ": " + *error);
+            if (attention.sliding_window > 0) windowed_attention.insert(node_id);
+            layer_code = PyTorchAttentionLayer(*node, attention);
+        } else {
+            layer_code = NodeTypeToPythonLayer(*node);
+        }
         if (!layer_code.empty()) {
             code += "        self.layer" + std::to_string(layer_idx) + " = " + layer_code + "\n";
             modules_.push_back({node->id, "layer" + std::to_string(layer_idx)});
@@ -2860,6 +2894,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     // Rows padded at the end whose recurrent layers read each row's length
     const auto packed = [&](int id) {
+        // Match MultiHeadAttentionModule::Forward even after temporal convolutions.
+        // A causal window never reaches a pad from a real query. Combining it
+        // with a padding mask can leave later padded queries with no key.
+        if (windowed_attention.count(id)) return false;
         if (named) return lengths_input(id) != nullptr || made_lengths_of(id) != nullptr;
         return (options_.token_pad_id || lengths_argument) &&
                std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
@@ -2892,7 +2930,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     const auto reads_with_attention = [&](const std::vector<int>& ids) {
         bool attention = false;
         for (const int id : ids)
-            if (const MLNode* n = FindNodeById(id); n && !after_windows(id))
+            if (const MLNode* n = FindNodeById(id); n && !after_windows(id) && !windowed_attention.count(id))
                 attention = attention || n->type == NodeType::MultiHeadAttention ||
                             n->type == NodeType::TransformerEncoder;
         return attention;
@@ -3261,6 +3299,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== Attention =====
             case NodeType::MultiHeadAttention:
+                // Token-derived lengths have a minimum of one. Supplied and
+                // graph-produced lengths can instead hide every key in a row.
+                if (packed(node->id) && (named || lengths_argument)) {
+                    steps_helpers.attend = true;
+                    code += "        x = attend_steps(self.layer" + std::to_string(layer_idx++) + ", x, " +
+                            key_padding_of(node->id) + ")\n";
+                    break;
+                }
                 code += "        x, _ = self.layer" + std::to_string(layer_idx++) +
                         (packed(node->id) ? "(x, x, x, key_padding_mask=" + key_padding_of(node->id) +
                                                 ")  # self-attention, pad keys hidden\n"
@@ -4960,40 +5006,6 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             // and the exact Studio rate remain explicit without consuming a
             // layer index.
             code = "";
-            break;
-        }
-
-        case NodeType::MultiHeadAttention: {
-            const std::string embed_dim = GetParamOrAliases(
-                node, {"embed_dim", "d_model"}, "512");
-            const std::string num_heads = GetParamOrAliases(
-                node, {"num_heads", "heads"}, "8");
-            const std::string dropout = GetParamOrAliases(
-                node, {"dropout", "dropout_rate"}, "0.0");
-            const std::string use_bias = PythonBoolLiteral(
-                GetParamOrDefault(node, "use_bias", "true"));
-            const std::string causal = PythonBoolLiteral(GetParamOrDefault(node, "causal", "false"));
-            const std::string qk_norm = PythonBoolLiteral(GetParamOrDefault(node, "qk_norm", "false"));
-            const std::string position = GetParamOrDefault(node, "position_encoding", "none");
-            const std::string kv_heads = GetParamOrDefault(node, "num_kv_heads", "0");
-            const std::string window = GetParamOrDefault(node, "sliding_window", "0");
-            const std::string softcap = GetParamOrDefault(node, "attn_logit_softcap", "0");
-            const bool plain = causal == "False" && qk_norm == "False" && position == "none" &&
-                               std::strtod(kv_heads.c_str(), nullptr) == 0.0 &&
-                               std::strtod(window.c_str(), nullptr) == 0.0 &&
-                               std::strtod(softcap.c_str(), nullptr) == 0.0;
-            if (plain) {
-                code = "nn.MultiheadAttention(embed_dim=" + embed_dim +
-                       ", num_heads=" + num_heads + ", dropout=" + dropout +
-                       ", bias=" + use_bias + ", batch_first=True)";
-            } else {
-                code = "ConfigurableAttention(" + embed_dim + ", " + num_heads + ", dropout=" + dropout +
-                       ", bias=" + use_bias + ", num_kv_heads=" + kv_heads + ", causal=" + causal +
-                       ", qk_norm=" + qk_norm + ", position_encoding='" + position + "', rope_base=" +
-                       GetParamOrDefault(node, "rope_base", "10000") + ", rope_fraction=" +
-                       GetParamOrDefault(node, "rope_fraction", "1.0") + ", sliding_window=" + window +
-                       ", logit_softcap=" + softcap + ")";
-            }
             break;
         }
 

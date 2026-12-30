@@ -2425,8 +2425,9 @@ set_target_properties(test_bpe_piece_policy_operator PROPERTIES RUNTIME_OUTPUT_D
 # ===== Test: Computation Truth - TF-IDF + Loss Parity =====
 add_executable(test_computation_truth_tfidf_loss
     tests/computation_truth/test_computation_truth_tfidf_loss.cpp
+    src/core/node_executors/tfidf_vectorizer_operator.cpp
+    src/core/node_executors/text_feature_matrix.cpp
 )
-target_link_libraries(test_computation_truth_tfidf_loss PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_computation_truth_tfidf_loss PRIVATE cyxwiz-training-core)
 
 target_include_directories(test_computation_truth_tfidf_loss PRIVATE
@@ -8783,8 +8784,9 @@ add_test(NAME learning_rate_range_pytorch_parity COMMAND test_learning_rate_rang
 # ===== Test: training health statistics vs numpy / PyTorch (TOFIX129 D11) =====
 add_executable(test_training_health
     tests/test_training_health.cpp
+    src/core/training_health_presentation.cpp
+    src/core/compiled_node_presentation.cpp
 )
-target_link_libraries(test_training_health PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_training_health)
 target_compile_definitions(test_training_health PRIVATE
     CYXWIZ_TRAINING_HEALTH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/training_health_pytorch.json"

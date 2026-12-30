@@ -16,6 +16,9 @@
 #include "../src/core/training_health.h"
 #include "../src/core/training_health_presentation.h"
 #include "oracle/training_oracle_test.h"
+#include "algorithms/arrayfire_backend_utils.h"
+
+#include <arrayfire.h>
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/sequential.h>
@@ -244,6 +247,61 @@ void CheckNormRange() {
     }
 }
 
+struct ReportReads {
+    size_t histograms = 0, stats = 0, relus = 0;
+    uint64_t bytes = 0;
+};
+thread_local ReportReads report_reads;
+
+void ObserveReport(const cyxwiz::ArrayFireHostSyncEvent& read) {
+    if (read.attribution_operation == "TrainingHealth::EpochWeights") {
+        if (read.tensor_dtype == "uint32") ++report_reads.histograms;
+        else ++report_reads.stats;
+    } else if (read.attribution_operation == "TrainingHealth::DeadUnits" && read.tensor_dtype == "uint32") {
+        ++report_reads.relus;
+    } else {
+        return;
+    }
+    report_reads.bytes += read.bytes;
+}
+
+// Exercise more than four layers and a partial group. Layer order and the
+// integer type at the synchronization boundary are both part of the check.
+void CheckCompactReport() {
+    constexpr size_t layers = 9;
+    cyxwiz::TrainingHealthRecorder recorder;
+    const cyxwiz::ReLUModule relu;
+    std::map<std::string, cyxwiz::Tensor> weights;
+    for (size_t i = 0; i < layers; ++i) {
+        std::vector<float> values(layers, 1.0f);
+        std::fill_n(values.begin(), i, 0.0f);
+        cyxwiz::Tensor tensor({1, layers}, values.data());
+        weights.emplace("layer" + std::to_string(i) + ".weight", tensor);
+        recorder.OnValidationOutput(i, relu, tensor);
+    }
+    report_reads = {};
+    cyxwiz::EpochHealth health;
+    {
+        const cyxwiz::ScopedArrayFireHostSyncObserver observe(ObserveReport);
+        health = recorder.EndEpoch(1, weights);
+    }
+    Check(health.weights.size() == layers && health.relus.size() == layers, "all report records returned");
+    for (const auto& w : health.weights) {
+        Check(w.layer < layers && w.histogram.size() == cyxwiz::kHealthHistogramBins &&
+                  w.histogram.front() == static_cast<long long>(w.layer ? w.layer : layers) &&
+                  w.histogram.back() == static_cast<long long>(w.layer ? layers - w.layer : 0) &&
+                  Near(w.norm, std::sqrt(static_cast<double>(layers - w.layer))) && w.mean_gradient_norm == 0,
+              "histogram and norm match " + w.parameter);
+    }
+    for (const auto& r : health.relus)
+        Check(r.units == layers && r.dead == static_cast<long long>(r.layer), "exact dead units match ReLU layer");
+    const size_t real_bytes = af::isDoubleAvailable(af::getDevice()) ? sizeof(double) : sizeof(float);
+    Check(report_reads.histograms == 1 && report_reads.stats == 1 && report_reads.relus == 1,
+          "three named reads with integer histogram and ReLU counts");
+    Check(report_reads.bytes == layers * (4 * real_bytes + (cyxwiz::kHealthHistogramBins + 1) * sizeof(uint32_t)),
+          "report transfers only the four real statistics and exact counters per layer");
+}
+
 // A model of many weight tensors, sampled more than once. On a GPU that takes
 // 1024 bytes of kernel parameters the second sample was refused when sixteen
 // weights went into one launch (a small language model's run stopped at its
@@ -445,6 +503,7 @@ int main(int, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_training_health")) return 1;
     CheckNormRange();
     CheckManyWeights();
+    CheckCompactReport();
     CheckPartialGradients();
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "the fixture opens");

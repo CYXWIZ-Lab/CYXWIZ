@@ -1,6 +1,7 @@
 #include "cyxwiz/losses/classification.h"
 #include "cyxwiz/training_trace.h"
 #include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
 #include "../arrayfire_host_materialization.h"
 #include "loss_utils.h"
 
@@ -529,12 +530,19 @@ af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const Class
 }
 
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
-                                     bool mean, const Loss* traced = nullptr) {
+                                     bool mean, const CrossEntropyLoss* owner = nullptr) {
     const af::array per_position = ClassIndexCrossEntropyPerPosition(logits, prepared);
+    // Rank-two CE keeps the log denominator for backward. Both it and the
+    // row loss are Float32 [batch] columns. Evaluate their shared logarithm
+    // once, before the sum consumes the row loss. Angular margin has no
+    // cached CE state, and a trace owns its existing row evaluation order.
+    const bool cache_rows = owner && prepared.class_axis == 1;
+    if (cache_rows && !loss_trace) EvalArrays(per_position, prepared.log_sum_exp);
     const af::array total = af::sum(per_position);
     af::array result = mean ? total / prepared.denominator : total;
-    if (traced) loss_trace->OnCrossEntropy(traced, per_position, prepared.valid, prepared.valid,
-                                           mean ? &prepared.denominator : nullptr, result, 0.f);
+    if (cache_rows && loss_trace)
+        loss_trace->OnCrossEntropy(owner, per_position, prepared.valid, prepared.valid,
+                                   mean ? &prepared.denominator : nullptr, result, 0.f);
     return result;
 }
 
@@ -640,10 +648,9 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
                                                        predictions.Shape().size() == 2 && logits.elements() <= 4096);
             auto prepared = PrepareClassIndexCrossEntropy(
                 logits, target_ids, predictions.Shape().size(), ignore_index_, count);
-            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean,
-                loss_trace && predictions.Shape().size()==2 ? this : nullptr);
-            // One eval per array: af::eval of several arrays requires equal
-            // shapes ("Invalid input size" on every backend).
+            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean, this);
+            // Other ranks and tracing still need their cached logarithm
+            // materialized. The scalar loss and target IDs differ in shape/type.
             loss.eval();
             prepared.log_sum_exp.eval();
             prepared.linear_target.eval();

@@ -406,11 +406,9 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
             sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
-            sums.AddCounts(BuildClassificationDecisionScalar(
-                               predictions, *step.targets, step.size, config_.output_size,
-                               ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                               ignore_index_, config_.pair_decision_threshold)
-                               .counts.GetSemanticArray());
+            sums.AddClassification(predictions, *step.targets, step.size, config_.output_size,
+                                   ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
+                                   ignore_index_, config_.pair_decision_threshold);
         }
     } else if (step.kind == StepKind::NextToken) {
         language_model_ = true;

@@ -17,6 +17,7 @@
 #include <cyxwiz/scheduler.h>
 #include <cmath>
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 #include <random>
 #include <algorithm>
 #include <cctype>
@@ -1820,6 +1821,85 @@ void CheckFocalExport(bool dump) {
     Check(!Contains(generate(Mlp()), "class FocalLoss("), "graphs without Focal Loss omit its helper");
 }
 
+// The exported graph's own call site decides whether to pass a padding
+// mask. verify_exported_attention_masks.py runs these exact models.
+void CheckAttentionMasks(bool dump) {
+    Graph graph;
+    const int data = graph.Add(gui::NodeType::DataInput, "Steps", {{"shape", "[5, 16]"}});
+    const int attention = graph.Add(gui::NodeType::MultiHeadAttention, "Attention",
+                                    {{"embed_dim", "16"}, {"num_heads", "4"}, {"dropout", "0.0"}});
+    graph.Connect(data, attention);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.lengths_argument = true;
+    options.packed_layer_nodes = {attention};
+    auto& params = graph.nodes.back().parameters;
+    const auto export_model = [&] {
+        return cyxwiz::ExportGraphCode(graph.nodes, graph.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    };
+    Graph transformed;
+    const int tokens = transformed.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[13]"}});
+    const int embedding = transformed.Add(gui::NodeType::Embedding, "Embedding",
+                                          {{"num_embeddings", "20"}, {"embedding_dim", "16"}});
+    const int conv = transformed.Add(gui::NodeType::Conv1D, "Conv",
+                                     {{"filters", "16"}, {"kernel_size", "5"}, {"stride", "2"}, {"padding", "valid"}});
+    const int reader = transformed.Add(gui::NodeType::MultiHeadAttention, "Reader");
+    transformed.Connect(tokens, embedding);
+    transformed.Connect(embedding, conv);
+    transformed.Connect(conv, reader);
+    cyxwiz::CodeExportOptions text;
+    text.timestamp = false;
+    text.token_pad_id = 0;
+    text.packed_layer_nodes = {conv, reader};
+
+    for (const int kv : {0, 4, 2, 1}) {
+        params["use_bias"] = kv == 1 ? "false" : "true";
+        for (const int mode : {0, 1, 2}) {
+            params["causal"] = mode ? "true" : "false";
+            const bool leading_zeroes = kv == 2 && mode == 2;
+            params["embed_dim"] = leading_zeroes ? "016" : "16";
+            params["num_heads"] = leading_zeroes ? "04" : "4";
+            params["num_kv_heads"] = leading_zeroes ? "02" : std::to_string(kv);
+            params["sliding_window"] = mode == 2 ? (leading_zeroes ? "02" : "2") : "0";
+            const std::string name = "attention_" + std::to_string(kv) + "_" + std::to_string(mode);
+            const std::string code = export_model();
+            if (leading_zeroes)
+                Check(Contains(code, "ConfigurableAttention(16, 4,") && Contains(code, "num_kv_heads=2,") &&
+                          Contains(code, "sliding_window=2,"),
+                      "validated decimal dimensions and window are valid Python literals");
+            if (mode == 2) {
+                Check(Contains(code, "sliding_window=2") && Contains(code, "x, _ = self.layer0(x, x, x)") &&
+                          !Contains(code, "key_padding = ") && !Contains(code, "def attend_steps"),
+                      name + " uses its causal window alone, including on padded queries");
+            } else {
+                Check(Contains(code, "key_padding = torch.arange(steps") &&
+                          Contains(code, "x = attend_steps(self.layer0, x, key_padding)") &&
+                          Contains(code, "none = hidden.all(dim=1)"),
+                      name + " supports empty rows as well as partial padding");
+            }
+            if (dump) std::cout << "BEGIN " << name << "\n" << code << "\nEND " << name << "\n" << std::flush;
+            transformed.nodes.back().parameters = params;
+            const auto after = cyxwiz::ExportGraphCode(transformed.nodes, transformed.links,
+                                                        cyxwiz::CodeFramework::PyTorch, text).code;
+            Check(Contains(after, "steps_after(lengths, -3, 2, 5)") &&
+                      Contains(after, mode == 2 ? "x, _ = self.layer2(x, x, x)" : "x = attend_steps(self.layer2, x, "),
+                  name + " applies the same attention policy after a stride-two convolution");
+            if (dump)
+                std::cout << "BEGIN conv_" << name << "\n" << after << "\nEND conv_" << name << "\n" << std::flush;
+        }
+    }
+    params["causal"] = "false";
+    Check(Contains(export_model(), "sliding_window need causal=true"), "noncausal windows cannot ignore pad keys");
+    params["causal"] = "true";
+    params["sliding_window"] = "2bad";
+    Check(Contains(export_model(), "sliding_window must be a non-negative integer"),
+          "a partial window value cannot switch the graph to unmasked attention");
+    params["sliding_window"] = "0";
+    params["num_kv_heads"] = "3";
+    Check(Contains(export_model(), "num_kv_heads must divide num_heads"),
+          "incompatible grouped heads fail at export");
+}
+
 // Conv1D and the 1-D pools on sequence paths (TOFIX251 251.20a): the steps stay
 // batch-first and each reader works out its rows' own steps from the tokens'
 // lengths by its own branch's rule, with a row that has none handled. The
@@ -1886,6 +1966,15 @@ void CheckConv1DOnPaths() {
     Check(Contains(code, "x = encode_steps(self.layer") && Contains(code, "x = attend_steps(self.layer") &&
               Contains(code, "none = hidden.all(dim=1)") && !Contains(code, "key_padding = "),
           "the attention layers hide the steps after the windows, a row with none apart");
+    for (auto& node : g.nodes) {
+        if (node.id != attention) continue;
+        node.parameters["causal"] = "true";
+        node.parameters["sliding_window"] = "2";
+    }
+    const auto windowed = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(Contains(windowed, "x = encode_steps(self.layer") && Contains(windowed, "(x, x, x)  # self-attention") &&
+              !Contains(windowed, "x = attend_steps(self.layer"),
+          "after a convolution, only the windowed attention omits the padding mask");
     Check(Contains(code, "real = ~past_steps(x, " + fours + ")") && Contains(code, "index_put((real,), self.layer"),
           "Batch Norm over the branch's own real steps");
 
@@ -3158,6 +3247,12 @@ void CheckSpeakerExport(bool dump = false) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-attention-masks") {
+        // Keep compiler diagnostics out of the Python source on redirected stdout.
+        spdlog::set_level(spdlog::level::off);
+        CheckAttentionMasks(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-speaker-margin") {
         CheckSpeakerExport(true);
         return 0;
@@ -3247,6 +3342,7 @@ int main(int argc, char** argv) {
         CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
+        CheckAttentionMasks(false);
         CheckConv1DSection();
         CheckConv1DOnPaths();
         CheckSplitAndChainOnlyExports();

@@ -188,9 +188,16 @@ int main() {
         const auto check = [&](const cyxwiz::Tensor& labels, int ignore, size_t correct, size_t total) {
             g_host_reads = 0;
             const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+            const size_t device_counts = labels.HasCurrentHostData() ? 1 : 2;
+            cyxwiz::MetricAccumulator sums;
+            sums.AddClassification(scores, labels, 4, 2, cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
             const auto decision = cyxwiz::BuildClassificationDecisionScalar(
                 scores, labels, 4, 2, cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
             Check(g_host_reads == 0, "classification must not download device labels or scores");
+            const auto totals = sums.Read("test", "test");
+            Check(g_host_reads == 1 && g_last_read_bytes == device_counts * sizeof(int64_t) &&
+                      totals.correct == correct && totals.total == total,
+                  "a pass reads only the missing decision counts");
             const auto counts = cyxwiz::ReadClassificationDecisionScalar(decision);
             Check(counts.correct == correct && counts.total == total, "classification must count current labels");
         };
@@ -211,6 +218,100 @@ int main() {
             labels.SetFromSemanticArray(all_ignored.GetSemanticArray(), {4});
             check(labels, ignore, 0, 0);
         }
+    }
+    // Known denominators stay on the host. Partial, complete and validated
+    // device counts may follow each other, including after a checkpoint.
+    {
+        constexpr auto mode = cyxwiz::ClassificationDecisionMode::MulticlassScores;
+        const auto scores = Values({2, 2, 0, 1, 1, 0, 0, 1}, {4, 2});
+        const int32_t ids[] = {0, 1, -100, 0};
+        const cyxwiz::Tensor labels({4}, ids, cyxwiz::DataType::Int32);
+        const auto device = cyxwiz::Tensor::FromSemanticArray(labels.GetSemanticArray(), {4});
+        Check(labels.HasCurrentHostData() && !device.HasCurrentHostData(), "fixture needs both label residencies");
+        cyxwiz::MetricAccumulator sums;
+        g_host_reads = 0;
+        const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+        sums.AddClassification(scores, labels, 4, 2, mode, -100);  // 2/3
+        sums.AddClassification(scores, device, 4, 2, mode);         // 2/4
+        Check(g_host_reads == 0, "a device target without masking has a known count");
+        const auto saved = sums.Read("test", "test");
+        Check(saved.correct == 4 && saved.total == 7 && g_host_reads == 1 && g_last_read_bytes == sizeof(int64_t),
+              "known batch totals need one exact device counter");
+        cyxwiz::MetricAccumulator restored;
+        restored.Restore(saved);
+        for (auto* pass : {&sums, &restored}) {
+            pass->AddClassification(scores, device, 4, 2, mode, -100);  // 2/3
+            pass->AddClassification(scores, labels, 4, 2, mode, 1);      // 1/3
+            pass->AddCounts(Counts({1, 2, 0, 0}));
+            pass->AddClassification(scores, labels, 4, 2, mode, -100);   // 2/3
+            const auto totals = pass->Read("test", "test");
+            Check(totals.correct == 10 && totals.total == 18 && g_last_read_bytes == 4 * sizeof(int64_t),
+                  "mixed decision widths and restored totals add without scalar broadcasting");
+        }
+        cyxwiz::MetricAccumulator invalid;
+        invalid.AddClassification(scores, labels, 4, 2, mode, -100);
+        invalid.AddCounts(Counts({0, 1, 0, 1}));
+        bool refused = false;
+        try {
+            (void)invalid.Read("test", "test");
+        } catch (const std::runtime_error& e) {
+            refused = std::string(e.what()).find("NaN or infinite") != std::string::npos;
+        }
+        Check(refused, "a known total cannot hide a non-finite token counter");
+
+        cyxwiz::MetricAccumulator full;
+        full.AddHostCounts(0, (std::numeric_limits<uint64_t>::max)());
+        refused = false;
+        try {
+            full.AddClassification(scores, labels, 4, 2, mode, -100);
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused && full.Read("test", "test").correct == 0, "a host count overflow cannot partly add a batch");
+        full.AddClassification(scores, device, 4, 2, mode, -100);
+        refused = false;
+        try {
+            (void)full.Read("test", "test");
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, "an overflowing combined total cannot wrap at report time");
+        refused = false;
+        try {
+            const auto rows = static_cast<size_t>((std::numeric_limits<dim_t>::max)()) / 2 + 1;
+            sums.AddClassification(scores, labels, rows, 2, mode);
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, "a row count exceeding the ArrayFire shape limit is rejected before reshape");
+    }
+    // A known denominator also applies to dense and binary targets. A
+    // masked integer batch over the host scan bound stays on-device.
+    {
+        using Mode = cyxwiz::ClassificationDecisionMode;
+        cyxwiz::MetricAccumulator sums;
+        const auto scores = Values({0, 1, 0, 0}, {2, 2});
+        const auto dense = Values({0, 1, 0, 1}, {2, 2});
+        const auto truth = Values({1, 0}, {2, 1});
+        g_host_reads = 0;
+        const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+        sums.AddClassification(scores, dense, 2, 2, Mode::MulticlassScores, 1);
+        sums.AddClassification(Values({0, -1}, {2, 1}), truth, 2, 1, Mode::BinaryLogit);
+        sums.AddClassification(Values({0.5f, 0.6f}, {2, 1}), truth, 2, 1, Mode::BinaryProbability);
+        const auto totals = sums.Read("test", "test");
+        Check(totals.correct == 4 && totals.total == 6 && g_host_reads == 1 && g_last_read_bytes == sizeof(int64_t),
+              "dense and binary targets preserve thresholds and count every row");
+        constexpr size_t rows = 4097;
+        std::vector<int32_t> ids(rows, 0);
+        ids.back() = -100;
+        const cyxwiz::Tensor labels({rows}, ids.data(), cyxwiz::DataType::Int32);
+        cyxwiz::MetricAccumulator masked;
+        masked.AddClassification(Values(std::vector<float>(rows * 2, 1.0f), {rows, 2}), labels, rows, 2,
+                                 Mode::MulticlassScores, -100);
+        const auto large = masked.Read("test", "test");
+        Check(large.correct == rows - 1 && large.total == rows - 1 && g_host_reads == 2 &&
+                  g_last_read_bytes == 2 * sizeof(int64_t),
+              "large masked batches keep both decision counters on the device");
     }
     // Decision counts, as [correct, total] or with the two refusal counts
     {
