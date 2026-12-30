@@ -129,6 +129,19 @@ int main() {
     }
 
     {
+        // Paired Embeddings: the bias is the Sigmoid form's, which a new node has.
+        auto pairs = MakeNode(105, gui::NodeType::PairedEmbeddings, "Paired Embeddings");
+        cyxwiz::ParameterDefinition bias;
+        bias.name = "start_bias";
+        const auto hidden = [&] { return gui::properties_rules::ShouldHideGenericParameter(pairs, bias); };
+        Check(!hidden(), "Paired Embeddings without a form set shows the Start bias");
+        pairs.parameters["form"] = "softmax";
+        Check(hidden(), "in the Softmax form it has none");
+        pairs.parameters["form"] = "sigmoid";
+        Check(!hidden(), "in the Sigmoid form it has one");
+    }
+
+    {
         // Advanced Augment shows only the chosen method's fields (TOFIX178 1.6b).
         auto augment = MakeNode(103, gui::NodeType::AdvancedAugment, "Advanced Augment");
         const auto hidden = [&](const char* name) {
