@@ -34,10 +34,14 @@ std::string ReputationCost(const std::string& act, bool surely) {
 // The server hears no more of such a node, and a job needs no server to go on
 std::string CostOfLeaving() { return "A job that runs goes on to the end, and the reservation ends early. " + ReputationCost(); }
 
-std::string AskBeforeStop(const NodeStatus& node, std::optional<StartEntry::When> starts) {
+std::string AskBeforeStop(const NodeStatus& node, std::optional<StartEntry::When> starts, int models) {
     std::string words = node.state == NodeState::Training
                             ? kSomebody + kThatEnds + ReputationCost() + Instead(node)
                             : "Nobody can reserve this machine until the node is started again.";
+    if (models > 0) {
+        words += models == 1 ? " The model that it serves stops answering your programs."
+                             : " The " + std::to_string(models) + " models that it serves stop answering your programs.";
+    }
     if (!starts) words += " It runs on another computer, and only that one can start it again.";
     else if (*starts != StartEntry::When::ByHand) words += " The node also starts by itself " + StartsWhen(*starts) + ".";
     return words;
@@ -69,6 +73,11 @@ std::string AskBeforeLendingNothing(const NodeStatus& node) {
 
 std::string AskBeforeStopJob(const std::string& job) {
     return job + " ends now. The person who sent it is told that you stopped it. " + ReputationCost("Stopping somebody's job");
+}
+
+std::string AskBeforeStopModel(const std::string& model) {
+    return model + " stops answering your programs, and its memory is free again. Its file stays; to serve it again, deploy it "
+                   "from the Engine.";
 }
 
 }  // namespace cyxwiz::servernode::core

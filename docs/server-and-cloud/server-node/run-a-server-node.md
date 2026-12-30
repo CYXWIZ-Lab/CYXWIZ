@@ -126,7 +126,7 @@ server address and its own copy of the secret file.
 | `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
 | `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon, and so does a settings file that cannot be read. |
 | `--ipc-address=ADDR` | `localhost:50054` | Where the window and the commands connect. It does not check who asks, so [keep it on this machine](../../security/server-node-hardening.md#harden-the-node-now) |
-| `--http-port=PORT` | `8082` | The HTTP API for deployed models, on this machine only unless `network.http_api_address` says otherwise |
+| `--http-port=PORT` | `8082` | The [HTTP API](http-api.md) for the models it serves, on this machine only unless `network.http_api_address` says otherwise |
 | `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |
 | `--help` | | Print the options |
@@ -138,7 +138,7 @@ file keys on [Server node settings](settings.md).
 
 `cyxwiz-server-gui` shows and controls the node that runs on this machine. You
 can close it at any time: the node goes on in the background, and the window
-shows it again when you open it. The navigation at the left has five pages, and
+shows it again when you open it. The navigation at the left has six pages, and
 at its foot how the node is doing and what the machine is called, or **Start**
 while no node runs.
 
@@ -147,6 +147,7 @@ while no node runs.
 | **Overview** | How the node is doing, with the buttons for what you can do now; the running job with its time left and the curve of its loss; what you lend; how busy the machine is; the last three jobs |
 | **Devices** | Each device with its check, and how much of it you lend. See [What you lend](settings.md#what-you-lend). Under it what the machine has and how busy it is |
 | **Jobs** | The running job, with **Stop this job**, and every job the node remembers |
+| **Models** | The models that [your own programs](serve-models.md) can ask: their address, a command to try each, the memory they share with the jobs, and **Stop** |
 | **Logs** | The node's log, from the level you choose, with a search |
 | **Settings** | See [The window's settings](settings.md#the-windows-settings) |
 
@@ -345,9 +346,9 @@ stopped this job".
 | A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
 | `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |
-| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend, or its route is not verified. |
+| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend and your [served models](serve-models.md) leave free, or its route is not verified. |
 | **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
-| A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
+| A model on the **Models** page could not be loaded | The page says why; [Serve your models from a server node](serve-models.md#if-something-goes-wrong) says what to do. |
 | The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
 | Nobody reaches the node when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
 | The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |

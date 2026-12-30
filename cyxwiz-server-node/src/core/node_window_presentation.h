@@ -49,6 +49,7 @@ struct NodeAnswers {
     cyxwiz::daemon::GetStatusResponse status;
     std::optional<cyxwiz::daemon::GetDevicesResponse> devices;  // empty: not known yet
     std::optional<std::vector<NodeJob>> jobs;                   // the newest first, also ended ones
+    std::optional<cyxwiz::daemon::ListModelsResponse> models;   // that it serves
     std::optional<NodeAction> doing;  // what the owner asked for and is not done yet
     std::string refusal;              // why the last thing was not done
     std::string sign_out_problem;     // what the last sign-out left; it stays through a restart
@@ -124,6 +125,7 @@ struct NodeWindow {
     std::string machine;       // its name; can be empty
     std::string devices_mark;  // in the navigation; empty: none
     std::string jobs_mark;
+    std::string models_mark;
 
     std::optional<CheckNow> check;
     std::vector<JobNow> jobs;
@@ -138,6 +140,39 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now);
 // What was not done, or only in part. Every page on which the owner can ask for
 // something shows it.
 std::vector<WindowNotice> NotDone(const NodeAnswers& answers);
+
+// ---- The page of the models that the owner's own programs ask
+
+struct ModelCard {
+    std::string id, name;
+    WindowTone tone = WindowTone::Good;
+    std::string state;    // "answers since 09:12"
+    std::string problem;  // why it could not be loaded; empty: it could
+    std::vector<std::pair<std::string, std::string>> facts;  // "Runs on", "Intel Iris Xe Graphics"
+    std::string memory_hint;
+    std::string example;  // a command that asks it once; empty: it does not answer now
+};
+
+// The memory that models and jobs share, of one device
+struct SharedMemory {
+    struct Part {
+        std::string words;  // "Your models 412 MB"
+        float fraction = 0.0f;
+    };
+    std::string device;  // "Intel Iris Xe Graphics, 6,048 MB"
+    Part models, jobs, free;  // `jobs` without words: none has a part
+};
+
+struct ModelsPage {
+    std::string text;     // under the title
+    std::string address;  // for programs; empty: no model is served
+    std::vector<ModelCard> models;
+    std::vector<SharedMemory> memory;
+    std::string empty;    // what to know while there is none; empty: there is one
+    bool switched_off = false;
+};
+// `windows`: the system whose terminal the examples are for
+ModelsPage ShowModels(const cyxwiz::daemon::ListModelsResponse& models, bool windows, std::int64_t now);
 
 // ---- The sign-in card. The node signs itself in; the window only asks it to.
 

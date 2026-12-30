@@ -1,5 +1,6 @@
 // What the node's window shows in each state, from what a node really answers: a
 // laptop with an Intel Iris Xe and an i5-1135G7.
+#include "core/model_words.h"
 #include "core/node_questions.h"
 #include "core/node_status.h"
 #include "core/node_window_presentation.h"
@@ -630,10 +631,10 @@ TEST_CASE("Nobody loses a job, a reservation or a sign-in without a question", "
     CHECK(AskBeforeOtherServer(status(), "cloud.example.com") ==
           "The node signs out of cloud.example.com and starts again. Then you sign in at the new server.");
     CHECK_FALSE(Says(AskBeforeSignOut(status()), "reputation"));
-    CHECK(AskBeforeStop(status(), When::ByHand) == "Nobody can reserve this machine until the node is started again.");
+    CHECK(AskBeforeStop(status(), When::ByHand, 0) == "Nobody can reserve this machine until the node is started again.");
 
     const auto lost = [&] {
-        const auto stop = AskBeforeStop(status(), When::ByHand);
+        const auto stop = AskBeforeStop(status(), When::ByHand, 0);
         const auto server = AskBeforeOtherServer(status(), "cloud.example.com");
         CHECK(Says(stop, "the person who sent the job is told"));
         CHECK(Says(server, "signs out of cloud.example.com"));
@@ -674,10 +675,10 @@ TEST_CASE("Who stops the node hears how it comes back", "[window]") {
     for (const int jobs : {0, 1}) {
         facts.jobs = jobs;
         const auto node = StatusOf(facts, kNow);
-        CHECK_FALSE(Says(AskBeforeStop(node, When::ByHand), "by itself"));
-        CHECK(Says(AskBeforeStop(node, When::WithComputer), "The node also starts by itself with the computer."));
-        CHECK(Says(AskBeforeStop(node, When::AtSignIn), "The node also starts by itself when you sign in"));
-        CHECK(Says(AskBeforeStop(node, {}), "only that one can start it again"));
+        CHECK_FALSE(Says(AskBeforeStop(node, When::ByHand, 0), "by itself"));
+        CHECK(Says(AskBeforeStop(node, When::WithComputer, 0), "The node also starts by itself with the computer."));
+        CHECK(Says(AskBeforeStop(node, When::AtSignIn, 0), "The node also starts by itself when you sign in"));
+        CHECK(Says(AskBeforeStop(node, {}, 0), "only that one can start it again"));
     }
 }
 
@@ -739,4 +740,180 @@ TEST_CASE("What is known of the server reads the same everywhere", "[words]") {
     CHECK(ServerWords(status) == "cloud.example.com, does not answer");
     status.mutable_node()->set_state(daemon::NODE_STATE_CONNECTING);
     CHECK(ServerWords(status) == "cloud.example.com, has not answered yet");
+}
+
+// ---- the models of the owner's own programs
+
+namespace {
+
+constexpr std::uint64_t kMegabyte = 1024ull * 1024;
+
+daemon::ServedModel& Flowers(daemon::ListModelsResponse& served) {
+    auto& model = *served.add_models();
+    model.set_id("model-1");
+    model.set_name("Flowers, image classifier");
+    model.set_state(daemon::MODEL_STATE_ANSWERS);
+    model.set_format("cyxmodel");
+    model.set_runs_on("Intel Iris Xe Graphics");
+    model.set_memory_bytes(412 * kMegabyte);
+    model.set_since(kNow - 11 * 3600 - 46 * 60);
+    model.set_requests(1284);
+    model.set_last_request(kNow - 120);
+    model.set_average_ms(8.34);
+    model.set_rows_at_once(16);
+    auto& input = *model.add_inputs();
+    input.set_name("input");
+    input.add_shape(1);
+    input.add_shape(2);
+    return model;
+}
+
+daemon::ListModelsResponse Serving() {
+    daemon::ListModelsResponse served;
+    served.set_serving(true);
+    served.set_address("http://localhost:8082/v1/predict");
+    served.set_only_this_machine(true);
+    return served;
+}
+
+}  // namespace
+
+TEST_CASE("What the node serves, and the memory that models and jobs share", "[models]") {
+    auto served = Serving();
+    auto& flowers = Flowers(served);
+    auto& houses = *served.add_models();
+    houses.set_id("model-2");
+    houses.set_name("House prices");
+    houses.set_state(daemon::MODEL_STATE_FAILED);
+    houses.set_problem("It uses a plugin node that this node does not have. Serve it from the Engine instead.");
+    auto& room = *served.add_rooms();
+    room.set_device("Intel Iris Xe Graphics");
+    room.set_lent_bytes(6048 * kMegabyte);
+    room.set_models_bytes(412 * kMegabyte);
+    room.set_jobs_bytes(2900 * kMegabyte);
+    room.set_jobs(1);
+
+    auto page = ShowModels(served, true, kNow);
+    CHECK(page.text == "Programs on this computer can ask these models. Other computers cannot.");
+    CHECK(page.address == "http://localhost:8082/v1/predict");
+    CHECK(page.empty.empty());
+    REQUIRE(page.models.size() == 2);
+    const auto& one = page.models[0];
+    CHECK(one.name == "Flowers, image classifier");
+    CHECK(one.tone == WindowTone::Good);
+    CHECK(one.state == "answers since 09:12");
+    CHECK(one.problem.empty());
+    CHECK(one.facts == std::vector<std::pair<std::string, std::string>>{{"Format", "CyxWiz model"},
+                                                                        {"Runs on", "Intel Iris Xe Graphics"},
+                                                                        {"Memory", "about 412 MB"},
+                                                                        {"Requests", "1,284, the last one 2 min ago"},
+                                                                        {"Time for one", "8.3 ms on average"}});
+    CHECK(one.memory_hint == "Reckoned: the model itself, and what a request needs besides, of up to 16 rows at once.");
+    CHECK_FALSE(one.example.empty());
+    const auto& other = page.models[1];
+    CHECK(other.tone == WindowTone::Bad);
+    CHECK(other.state == "could not be loaded");
+    CHECK(other.problem == houses.problem());
+    CHECK(other.facts.empty());
+    CHECK(other.example.empty());
+
+    REQUIRE(page.memory.size() == 1);
+    const auto& shared = page.memory[0];
+    CHECK(shared.device == "Intel Iris Xe Graphics, 6,048 MB");
+    CHECK(shared.models.words == "Your models 412 MB");
+    CHECK(shared.jobs.words == "The job that trains 2,900 MB");
+    CHECK(shared.free.words == "Free 2,736 MB");
+    CHECK(std::abs(shared.models.fraction + shared.jobs.fraction + shared.free.fraction - 1.0f) < 0.001f);
+
+    room.set_jobs(2);
+    CHECK(ShowModels(served, true, kNow).memory[0].jobs.words == "The 2 jobs 2,900 MB");
+    room.set_jobs(0);
+    room.set_jobs_bytes(0);
+    CHECK(ShowModels(served, true, kNow).memory[0].jobs.words.empty());
+
+    // One that nobody asked yet, one that loads, and an address that others reach
+    flowers.set_requests(0);
+    page = ShowModels(served, true, kNow);
+    CHECK(page.models[0].facts.back() == std::pair<std::string, std::string>{"Requests", "none yet"});
+    flowers.set_state(daemon::MODEL_STATE_LOADING);
+    served.set_only_this_machine(false);
+    page = ShowModels(served, true, kNow);
+    CHECK(page.models[0].state == "loads");
+    CHECK(page.models[0].tone == WindowTone::Waiting);
+    CHECK(page.models[0].example.empty());
+    CHECK_FALSE(Says(page.text, "Other computers cannot"));
+}
+
+TEST_CASE("No model is served", "[models]") {
+    auto page = ShowModels(Serving(), true, kNow);
+    CHECK(page.text == "No model is served here.");
+    CHECK(page.address.empty());
+    CHECK(page.models.empty());
+    CHECK(page.memory.empty());
+    CHECK(page.empty ==
+          "The node can train for others at the same time. Only programs on this computer can ask your models.");
+    CHECK_FALSE(page.switched_off);
+
+    page = ShowModels({}, true, kNow);
+    CHECK(page.switched_off);
+    CHECK(page.text == "Serving models is switched off in the settings.");
+}
+
+TEST_CASE("The example is a command that works as it is", "[models]") {
+    auto served = Serving();
+    auto& model = Flowers(served);
+    model.set_name("Ada's model");
+    const std::string address = served.address();
+    const std::string json = " -Method Post -ContentType 'application/json; charset=utf-8' -Body ";
+    CHECK(ExampleCommand(model, address, true) ==
+          "Invoke-RestMethod " + address + json + R"('{"model": "Ada''s model", "input": [[0,0]]}')");
+    CHECK(ExampleCommand(model, address, false) ==
+          "curl -s " + address + R"( -H 'Content-Type: application/json' -d '{"model": "Ada'\''s model", "input": [[0,0]]}')");
+
+    // A picture is not written out: the shell makes it
+    model.set_name("Flowers");
+    auto& input = *model.mutable_inputs(0);
+    input.clear_shape();
+    for (const int size : {1, 224, 224, 3}) input.add_shape(size);
+    CHECK(ExampleCommand(model, address, true) ==
+          "Invoke-RestMethod " + address + json +
+              R"(('{"model": "Flowers", "input": [' + '0,' * 150527 + '0' + '], "shape": [1,224,224,3]}'))");
+    CHECK(ExampleCommand(model, address, false) ==
+          R"({ printf %s '{"model": "Flowers", "input": ['; yes 0 | head -n 150528 | paste -sd , -; )"
+          R"(printf %s '], "shape": [1,224,224,3]}'; } | curl -s )" +
+              address + " -H 'Content-Type: application/json' -d @-");
+
+    // Two inputs, by their names
+    auto& mask = *model.add_inputs();
+    mask.set_name("mask");
+    mask.set_example(1);
+    mask.add_shape(1);
+    mask.add_shape(3);
+    CHECK(Says(ExampleCommand(model, address, true), R"("inputs": {"input": {"values": [' + '0,' * 150527 + '0' + '], )"
+                                                     R"("shape": [1,224,224,3]}, "mask": [[1,1,1]]}}')"));
+
+    // A language model reads a text
+    model.clear_inputs();
+    model.add_inputs()->set_name("prompt");
+    CHECK(ExampleCommand(model, address, false) ==
+          "curl -s http://localhost:8082/v1/completions -H 'Content-Type: application/json' -d "
+          R"('{"model": "Flowers", "prompt": "Once upon a time", "max_tokens": 32}')");
+    model.set_state(daemon::MODEL_STATE_FAILED);
+    CHECK(ExampleCommand(model, address, false).empty());
+}
+
+TEST_CASE("Who stops the node hears that its models stop answering, at no cost", "[models][window]") {
+    auto facts = Working();
+    const auto node = StatusOf(facts, kNow);
+    const auto words = AskBeforeStop(node, StartEntry::When::ByHand, 2);
+    CHECK(words == "Nobody can reserve this machine until the node is started again. The 2 models that it serves stop answering "
+                   "your programs.");
+    CHECK(Says(AskBeforeStop(node, StartEntry::When::ByHand, 1), "The model that it serves stops answering your programs."));
+    CHECK_FALSE(Says(AskBeforeStop(node, StartEntry::When::ByHand, 0), "model"));
+    CHECK_FALSE(Says(AskBeforeStopModel("Flowers"), "reputation"));
+
+    auto answers = Laptop(facts);
+    CHECK(ShowNode(answers, kNow).models_mark.empty());
+    answers.status.set_active_deployments(2);
+    CHECK(ShowNode(answers, kNow).models_mark == "2");
 }

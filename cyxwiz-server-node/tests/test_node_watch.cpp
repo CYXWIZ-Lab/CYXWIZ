@@ -69,6 +69,11 @@ struct FakeNode final : daemon::DaemonService::Service {
         if (request->include_completed()) response->add_jobs()->set_id("one");
         return grpc::Status::OK;
     }
+    grpc::Status ListModels(grpc::ServerContext*, const daemon::ListModelsRequest*, daemon::ListModelsResponse* response) override {
+        ++models;
+        response->set_serving(true);
+        return grpc::Status::OK;
+    }
     grpc::Status SetOffline(grpc::ServerContext* context, const daemon::SetOfflineRequest* request, daemon::SetOfflineResponse* response) override {
         Wait(context, slow_offline.load());
         if (!refusal.empty()) {
@@ -141,7 +146,7 @@ struct FakeNode final : daemon::DaemonService::Service {
 
     int port = 0;
     std::unique_ptr<grpc::Server> server;
-    std::atomic<int> statuses{0}, devices{0}, jobs{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
+    std::atomic<int> statuses{0}, devices{0}, jobs{0}, models{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
     std::atomic<std::int64_t> uptime{100};
     std::atomic<bool> offline{false}, signed_out{false}, allowed{false}, no_codes{false}, ends{false};
     std::atomic<std::chrono::milliseconds> slow{0ms}, slow_offline{0ms};
@@ -213,7 +218,8 @@ TEST_CASE("The window sees a node come and go", "[node_watch]") {
     node.emplace(port);
     window.needs.devices = true;
     window.needs.jobs = ipc::NodeWatch::Jobs::Last;
-    REQUIRE(window.Until([&] { return window.watch->Answers().devices && window.watch->Answers().jobs; }));
+    window.needs.models = true;
+    REQUIRE(window.Until([&] { return window.watch->Answers().devices && window.watch->Answers().jobs && window.watch->Answers().models; }));
     CHECK(window.watch->Meetings() == 1);
     CHECK(window.watch->Answers().jobs->size() == 1);
 
@@ -221,6 +227,7 @@ TEST_CASE("The window sees a node come and go", "[node_watch]") {
     REQUIRE(window.Until([&] { return window.watch->Answers().node == Node::None; }));
     CHECK_FALSE(window.watch->Answers().devices);  // another node may have others
     CHECK_FALSE(window.watch->Answers().jobs);
+    CHECK_FALSE(window.watch->Answers().models);
 }
 
 TEST_CASE("Only what the page shows is asked, and nothing for a window that nobody sees", "[node_watch]") {
@@ -228,7 +235,7 @@ TEST_CASE("Only what the page shows is asked, and nothing for a window that nobo
     Window window(node.Address());
     REQUIRE(window.Until([&] { return window.watch->Runs(); }));
     window.For(200ms);
-    CHECK(node.devices + node.jobs == 0);
+    CHECK(node.devices + node.jobs + node.models == 0);
 
     window.needs.jobs = ipc::NodeWatch::Jobs::Last;
     REQUIRE(window.Until([&] { return window.watch->Answers().jobs.has_value(); }));
@@ -239,12 +246,16 @@ TEST_CASE("Only what the page shows is asked, and nothing for a window that nobo
     window.needs.jobs = ipc::NodeWatch::Jobs::All;
     REQUIRE(window.Until([&] { return node.jobs > before; }, 1s));
     CHECK(node.jobs_limit == 0);
+    CHECK_FALSE(window.watch->Answers().models);
+    window.needs.models = true;
+    REQUIRE(window.Until([&] { return window.watch->Answers().models && window.watch->Answers().models->serving(); }, 1s));
 
     window.needs.visible = false;
     window.For(200ms);  // what was asked before
-    const int statuses = node.statuses, jobs = node.jobs;
+    const int statuses = node.statuses, jobs = node.jobs, models = node.models;
     window.For(3500ms);
     CHECK(node.statuses == statuses);
+    CHECK(node.models == models);
     CHECK(node.jobs == jobs);
 
     window.needs.visible = true;

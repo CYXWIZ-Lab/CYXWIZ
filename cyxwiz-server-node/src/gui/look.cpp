@@ -229,6 +229,11 @@ void Gap(float length) {
     ImGui::PopStyleVar();
 }
 
+void Middle(Face face, float height) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos({at.x, at.y + std::floor((height - LineOf(face)) * 0.5f)});
+}
+
 void At(float x, float left) {
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos({left + x, ImGui::GetCursorScreenPos().y});
@@ -323,6 +328,46 @@ float CheckBoxHeight() { return ImGui::GetFontSize() + 2.0f * Px(3.0f); }
 
 float CheckBoxWidth(const char* label) {
     return CheckBoxHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
+}
+
+namespace {
+float g_setting_left = 0.0f, g_setting_bottom = 0.0f;
+}
+
+void BeginSetting(const char* name, const std::string& meaning, float width, float height) {
+    const auto& t = ui::CurrentTokens();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float room = ImGui::GetContentRegionAvail().x, words = room - width - Px(20.0f);
+    ImGui::BeginGroup();
+    SayIn(words, Face::Body, t.text, name);
+    Paragraph(Face::Body, t.text_dim, meaning, words);
+    ImGui::EndGroup();
+    g_setting_left = at.x;
+    g_setting_bottom = std::max(ImGui::GetCursorScreenPos().y, at.y + height);
+    ImGui::SetCursorScreenPos({at.x + room - width, at.y + std::floor((g_setting_bottom - at.y - height) * 0.5f)});
+}
+
+void EndSetting() {
+    ImGui::SetCursorScreenPos({g_setting_left, g_setting_bottom});
+    ImGui::Dummy({0.0f, 0.0f});
+}
+
+ImVec2 SwitchSize() { return {Px(34.0f), Px(20.0f)}; }
+
+bool Switch(const char* id, bool* on) {
+    const auto& t = ui::CurrentTokens();
+    const ImVec2 at = ImGui::GetCursorScreenPos(), size = SwitchSize();
+    const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+    if (pressed) *on = !*on;
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const ImVec4 off = ui::Mix(CurrentSurfaces().card, t.text, hovered ? 0.30f : 0.24f);
+    const ImVec4 ground = !*on ? off : hovered ? t.accent_hover : t.accent;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float radius = size.y * 0.5f;
+    draw->AddRectFilled(at, {at.x + size.x, at.y + size.y}, ImGui::GetColorU32(ground), radius);
+    draw->AddCircleFilled({*on ? at.x + size.x - radius : at.x + radius, at.y + radius}, radius - Px(3.0f), ImGui::GetColorU32(t.on_accent));
+    return pressed;
 }
 
 }  // namespace cyxwiz::servernode::gui

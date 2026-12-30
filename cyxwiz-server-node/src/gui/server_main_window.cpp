@@ -19,7 +19,7 @@ namespace ui = cyxwiz::ui;
 using core::NodeAction;
 
 ServerMainWindow::ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings)
-    : node_(node), settings_(settings), sign_in_(node), allocation_(node), jobs_(node), logs_(node), settings_page_(node) {
+    : node_(node), settings_(settings), sign_in_(node), allocation_(node), jobs_(node), models_(node), logs_(node), settings_page_(node) {
     if (const auto logo = FindResourceFile("node_mark.png"); !logo.empty()) LoadTexture(logo, logo_);
 }
 
@@ -29,6 +29,7 @@ void ServerMainWindow::Update(bool visible) {
     needs.visible = visible;
     needs.devices = !card_shown_ && (page_ == Page::Overview || page_ == Page::Devices);
     needs.jobs = card_shown_ ? Jobs::None : page_ == Page::Overview ? Jobs::Last : page_ == Page::Jobs ? Jobs::All : Jobs::None;
+    needs.models = !card_shown_ && page_ == Page::Models;
     node_.Update(needs);
     if (meeting_ == node_.Meetings()) return;
     meeting_ = node_.Meetings();
@@ -89,6 +90,7 @@ void ServerMainWindow::Navigation(const core::NodeWindow& node) {
         {Page::Overview, ICON_FA_GAUGE, "Overview", "", {}},
         {Page::Devices, ICON_FA_MICROCHIP, "Devices", node.devices_mark, t.warning},
         {Page::Jobs, ICON_FA_LIST_CHECK, "Jobs", node.jobs_mark, t.running},
+        {Page::Models, ICON_FA_CUBE, "Models", node.models_mark, t.running},
         {Page::Logs, ICON_FA_FILE_LINES, "Logs", "", {}},
         {Page::Settings, ICON_FA_GEAR, "Settings", "", {}},
     };
@@ -164,6 +166,10 @@ void ServerMainWindow::Contents(const core::NodeWindow& node) {
         return;
     }
     if (page_ == Page::Jobs) return jobs_.Render();
+    if (page_ == Page::Models) {
+        if (models_.Render()) page_ = Page::Settings;
+        return;
+    }
     if (page_ == Page::Logs) return logs_.Render();
     allocation_.Render();
     Gap(24.0f);

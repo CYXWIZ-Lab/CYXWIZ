@@ -851,7 +851,9 @@ int main(int argc, char** argv) {
         choices.go_offline = [&](bool offline) {
             if (const auto problem = daemon_service->GoOffline(offline); !problem.empty()) throw std::runtime_error(problem);
         };
-        choices.before_exit = [](const core::NodeStatus& node) { return core::AskBeforeStop(node, core::StartsByItself()); };
+        choices.before_exit = [&](const core::NodeStatus& node) {
+            return core::AskBeforeStop(node, core::StartsByItself(), static_cast<int>(deployment_manager->Answering()));
+        };
         choices.exit = [&] {
             spdlog::info("Exit was chosen at the node's icon");
             core::CloseNodeWindow(daemon_config.ipc_address);

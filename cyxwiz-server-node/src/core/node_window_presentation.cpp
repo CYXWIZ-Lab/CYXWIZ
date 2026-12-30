@@ -1,5 +1,6 @@
 #include "core/node_window_presentation.h"
 
+#include "core/model_words.h"
 #include "core/node_status.h"
 #include "core/node_words.h"
 #include "ipc/job_messages.h"
@@ -220,6 +221,61 @@ EndedJob ShowEndedJob(const NodeJob& job, std::int64_t now) {
                                              : WindowTone::Bad};
 }
 
+ModelsPage ShowModels(const pb::ListModelsResponse& served, bool windows, std::int64_t now) {
+    ModelsPage page;
+    page.switched_off = !served.serving();
+    for (const auto& model : served.models()) {
+        ModelCard card{model.id(), model.name()};
+        card.state = StateWords(model, now);
+        if (model.state() == pb::MODEL_STATE_FAILED) {
+            card.tone = WindowTone::Bad;
+            card.problem = model.problem();
+        } else {
+            card.tone = model.state() == pb::MODEL_STATE_ANSWERS ? WindowTone::Good : WindowTone::Waiting;
+            card.facts.push_back({"Format", FormatWords(model)});
+            if (!model.runs_on().empty()) card.facts.push_back({"Runs on", model.runs_on()});
+        }
+        if (model.state() == pb::MODEL_STATE_ANSWERS) {
+            card.facts.push_back({"Memory", MemoryWords(model)});
+            card.memory_hint = "Reckoned: the model itself, and what a request needs besides" +
+                               (model.rows_at_once() > 0 ? ", of up to " + Grouped(model.rows_at_once()) +
+                                                               (model.rows_at_once() == 1 ? " row." : " rows at once.")
+                                                         : ".");
+            card.facts.push_back({"Requests", RequestWords(model, now)});
+            if (model.requests() > 0) card.facts.push_back({"Time for one", TimeWords(model) + " on average"});
+            card.example = ExampleCommand(model, served.address(), windows);
+        }
+        page.models.push_back(std::move(card));
+    }
+    if (page.models.empty()) {
+        page.text = page.switched_off ? "Serving models is switched off in the settings." : "No model is served here.";
+        page.empty = served.only_this_machine()
+                         ? "The node can train for others at the same time. Only programs on this computer can ask your models."
+                         : "The node can train for others at the same time.";
+        return page;
+    }
+    page.address = served.address();
+    page.text = served.only_this_machine() ? "Programs on this computer can ask these models. Other computers cannot."
+                                           : "Programs on this computer can ask these models, and other computers can too: "
+                                             "the node's settings file opens the address to your network.";
+    for (const auto& room : served.rooms()) {
+        const auto lent = static_cast<double>(room.lent_bytes());
+        const auto part = [&](const std::string& what, std::uint64_t bytes) {
+            return SharedMemory::Part{what + " " + MegabyteWords(bytes),
+                                      std::clamp(static_cast<float>(static_cast<double>(bytes) / lent), 0.0f, 1.0f)};
+        };
+        const auto taken = room.models_bytes() + room.jobs_bytes();
+        SharedMemory shared{room.device() + ", " + MegabyteWords(room.lent_bytes())};
+        shared.models = part("Your models", room.models_bytes());
+        if (room.jobs() > 0) {
+            shared.jobs = part(room.jobs() == 1 ? "The job that trains" : "The " + std::to_string(room.jobs()) + " jobs", room.jobs_bytes());
+        }
+        shared.free = part("Free", room.lent_bytes() > taken ? room.lent_bytes() - taken : 0);
+        page.memory.push_back(std::move(shared));
+    }
+    return page;
+}
+
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     NodeWindow window;
     const auto finish = [&] {
@@ -298,6 +354,7 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     }
     window.jobs_known = answers.jobs.has_value();
     if (status.active_jobs() > 0) window.jobs_mark = std::to_string(status.active_jobs());
+    if (status.active_deployments() > 0) window.models_mark = std::to_string(status.active_deployments());
     if (node.step == NodeStep::CheckDevices || node.step == NodeStep::CheckOrChoose) window.devices_mark = "!";
     window.actions = ActionsOf(node);
 

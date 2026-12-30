@@ -47,6 +47,7 @@ public:
         bool visible = true;  // false: the window is minimised, and nothing is asked
         bool devices = false;
         Jobs jobs = Jobs::None;
+        bool models = false;
     };
     // Once a frame: takes in what came, and asks for what is due
     void Update(const Needs& needs);
@@ -59,7 +60,7 @@ public:
     // Looks again whether the node starts by itself; Answers() has it soon
     void LookHowItStarts();
     // Something changed: what is shown is asked for again
-    void AskAll() { status_.next = devices_.next = jobs_.next = {}; }
+    void AskAll() { status_.next = devices_.next = jobs_.next = models_.next = {}; }
 
     // What a button of the window asks the node for. Its end is in Answers().
     void Do(core::NodeAction action);
@@ -122,6 +123,7 @@ private:
     void AskStatus();
     void AskDevices();
     void AskJobs(Jobs which);
+    void AskModels();
     void Begin(core::NodeAction action);
     void End(std::string refusal);
     void StartNode();
@@ -139,7 +141,7 @@ private:
 
     core::NodeAnswers answers_;
     int meetings_ = 0;
-    Due status_, devices_, jobs_;
+    Due status_, devices_, jobs_, models_;
     int done_at_ = 0;       // the status question whose answer ends `doing`; 0: not yet
     int status_asked_ = 0;  // how many
     Jobs jobs_known_ = Jobs::None;

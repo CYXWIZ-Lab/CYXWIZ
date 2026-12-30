@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - install.md
   - run-a-server-node.md
@@ -19,8 +19,8 @@ related:
 
 A server node lends a machine's compute to CyxWiz. It registers with the
 central server under your account; a user who reserves it in the Engine then
-sends training jobs straight to it, peer to peer. A node can also serve
-deployed models over HTTP.
+sends training jobs straight to it, peer to peer. A node can also
+[serve your own models](serve-models.md) to programs on its computer.
 
 > **Experimental.** Server nodes are not in the release packages: you build
 > them from source. Their network services are not all authenticated and
@@ -69,6 +69,7 @@ flowchart LR
 - [Server node commands](commands.md)
 - [Sign in to a server node](sign-in.md)
 - [Server node settings](settings.md)
+- [Serve your models from a server node](serve-models.md)
 - [Server node HTTP API](http-api.md)
 - [Datasets from CyxCloud on a node](cloud-datasets.md)
 - [Temperature and power on macOS](macos-sensors.md)

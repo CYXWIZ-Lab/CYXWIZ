@@ -92,6 +92,7 @@ set(IPC_CLIENT_SOURCES
 set(NODE_COMMAND_SOURCES
     src/cli/node_commands.cpp
     src/core/config_manager.cpp
+    src/core/model_words.cpp
     src/core/node_jobs.cpp
     src/core/node_questions.cpp
     src/core/node_status.cpp
@@ -162,6 +163,7 @@ set(GUI_CLIENT_SOURCES
 set(GUI_SOURCES "")
 if(CYXWIZ_BUILD_GUI)
     set(GUI_SOURCES
+        src/core/model_words.cpp
         src/core/node_window_presentation.cpp
         src/core/node_words.cpp
         src/core/sign_in_presentation.cpp
@@ -179,6 +181,7 @@ if(CYXWIZ_BUILD_GUI)
         src/gui/panels/hardware_panel.cpp
         src/gui/panels/job_monitor_panel.cpp
         src/gui/panels/logs_panel.cpp
+        src/gui/panels/models_panel.cpp
         src/gui/panels/settings_panel.cpp
         src/gui/panels/settings_network.cpp
         src/gui/server_probe.cpp
@@ -671,6 +674,7 @@ if(CYXWIZ_BUILD_TESTS)
     # What the node's window shows, state by state, made of the node's answers
     add_executable(test_node_window_presentation
         tests/test_node_window_presentation.cpp
+        src/core/model_words.cpp
         src/core/node_jobs.cpp
         src/core/node_questions.cpp
         src/core/node_status.cpp
@@ -687,6 +691,7 @@ if(CYXWIZ_BUILD_TESTS)
     # How the window asks its node, against a node that answers what the test says
     add_executable(test_node_watch
         tests/test_node_watch.cpp
+        src/core/model_words.cpp
         src/core/node_jobs.cpp
         src/core/node_status.cpp
         src/core/node_window_presentation.cpp

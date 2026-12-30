@@ -8,6 +8,7 @@
 #include "gui/panels/allocation_panel.h"
 #include "gui/panels/job_monitor_panel.h"
 #include "gui/panels/logs_panel.h"
+#include "gui/panels/models_panel.h"
 #include "gui/panels/settings_panel.h"
 #include "gui/sign_in_page.h"
 #include "gui/texture.h"
@@ -26,7 +27,7 @@ public:
     void Draw();
 
 private:
-    enum class Page { Overview, Devices, Jobs, Logs, Settings };
+    enum class Page { Overview, Devices, Jobs, Models, Logs, Settings };
     void Navigation(const core::NodeWindow& node);
     void Contents(const core::NodeWindow& node);
     void Do(core::NodeAction action);
@@ -43,6 +44,7 @@ private:
     OverviewPage overview_;
     AllocationPanel allocation_;
     JobMonitorPanel jobs_;
+    ModelsPanel models_;
     LogsPanel logs_;
     SettingsPanel settings_page_;
 };

@@ -145,6 +145,7 @@ void NodeWatch::Update(const Needs& needs) {
     if (needs.devices && due(devices_)) AskDevices();
     if (needs.jobs == Jobs::All && jobs_known_ == Jobs::Last) jobs_.next = {};
     if (needs.jobs != Jobs::None && due(jobs_)) AskJobs(needs.jobs);
+    if (needs.models && due(models_)) AskModels();
 }
 
 void NodeWatch::AskStatus() {
@@ -167,10 +168,10 @@ void NodeWatch::AskStatus() {
                     ++meetings_;
                     answers_.refusal.clear();
                     if (response.node().state() != pb::NODE_STATE_SIGNED_OUT) answers_.sign_out_problem.clear();
-                    devices_.next = jobs_.next = {};
+                    devices_.next = jobs_.next = models_.next = {};
                 }
                 // A new state is shown with what belongs to it: the check's step, the job
-                if (response.node().state() != state || response.active_jobs() != jobs) devices_.next = jobs_.next = {};
+                if (response.node().state() != state || response.active_jobs() != jobs) devices_.next = jobs_.next = models_.next = {};
                 if (answers_.doing == NodeAction::StartNode) answers_.doing.reset();
             } else if (status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED &&
                        channel_->GetState(false) == GRPC_CHANNEL_READY) {
@@ -181,6 +182,7 @@ void NodeWatch::AskStatus() {
                 answers_.answered_at = 0;
                 answers_.devices.reset();
                 answers_.jobs.reset();
+                answers_.models.reset();
                 jobs_known_ = Jobs::None;
             }
             if (done_at_ > 0 && number >= done_at_) {
@@ -212,6 +214,15 @@ void NodeWatch::AskJobs(Jobs which) {
             std::vector<core::NodeJob> jobs;
             for (const auto& job : response.jobs()) jobs.push_back(ReadJobInfo(job));
             answers_.jobs = std::move(jobs);
+        });
+}
+
+void NodeWatch::AskModels() {
+    models_.asked = true;
+    Ask(&Methods::ListModels, pb::ListModelsRequest(), kListLimit,
+        [this](const grpc::Status& status, const pb::ListModelsResponse& response) {
+            models_ = {false, Clock::now() + 1s};
+            if (status.ok()) answers_.models = response;
         });
 }
 

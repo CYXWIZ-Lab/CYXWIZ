@@ -61,7 +61,9 @@ Server nodes:
 - [Sign in to a server node](server-node/sign-in.md)
 - [Server node settings](server-node/settings.md): the GUI's pages and the
   `server_config.yaml` keys.
-- [Server node HTTP API](server-node/http-api.md): serving deployed models.
+- [Serve your models from a server node](server-node/serve-models.md): your own
+  programs ask models that you trained.
+- [Server node HTTP API](server-node/http-api.md): the requests and the answers.
 - [Datasets from CyxCloud on a node](server-node/cloud-datasets.md)
 - [Temperature and power on macOS](server-node/macos-sensors.md)
 

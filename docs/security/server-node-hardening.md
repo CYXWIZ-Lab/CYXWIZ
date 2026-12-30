@@ -75,15 +75,14 @@ State these to anyone who sends jobs to your node:
 - **The deployment service (50056) and inference services (50057, 8082) do
   not check who is calling.** They answer this machine only, unless
   you set their address to a network; the daemon's log then warns at start.
-- **The REST API checks no API key**, and it answers requests from any web
-  origin (`Access-Control-Allow-Origin: *`). `deployment.enabled: false` keeps
-  it, model deployment and inference closed.
+- **The REST API checks no API key.** It refuses requests that a web page
+  makes in a browser on this machine. `deployment.enabled: false` keeps it, model
+  deployment and inference closed.
 - **The node's own ports have no TLS**, so jobs, data and tokens to and from
   the node travel unencrypted.
 - **No sandbox.** Jobs run inside the daemon's process with the daemon's
   user rights. Jobs are graph descriptions and data, not code: a node cannot
-  run C++ plugin or Python nodes from a job ("the Server Node cannot run
-  extension nodes yet").
+  run C++ plugin or Python nodes from a job.
 
 ## Harden the node now
 

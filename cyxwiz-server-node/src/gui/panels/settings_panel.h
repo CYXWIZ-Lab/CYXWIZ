@@ -23,6 +23,7 @@ private:
     void AddressFields();
     void SeparateAddresses();
     void Training();
+    void Models();
     void Account();
     void ItsProgram();
     void Appearance(core::WindowSettings& window);

@@ -1,6 +1,7 @@
 // cyxwiz-node: what each command asks the node, what it prints, and the code it
 // ends with, against a node that answers what the case says.
 #include "cli/node_commands.h"
+#include "core/node_status.h"
 #include "core/start_by_hand.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -35,7 +36,8 @@ struct Node final : daemon::DaemonService::Service {
     daemon::SignInRequest sign_in;
     daemon::ListJobsRequest jobs_asked;
     daemon::GetLogsRequest log_asked;
-    std::string stopped_job;
+    std::string stopped_job, stopped_model;
+    daemon::ListModelsResponse models;
     std::vector<daemon::SignInWithCodeUpdate> code_way;  // what it says to a sign-in with a code
     int left = 0, signed_out = 0, check_stopped = 0;
     std::atomic<bool> gone{false};
@@ -151,6 +153,15 @@ struct Node final : daemon::DaemonService::Service {
     }
     grpc::Status CancelJob(grpc::ServerContext*, const daemon::CancelJobRequest* in, daemon::CancelJobResponse* out) override {
         stopped_job = in->job_id();
+        return Answer(out);
+    }
+    grpc::Status ListModels(grpc::ServerContext*, const daemon::ListModelsRequest*, daemon::ListModelsResponse* out) override {
+        *out = models;
+        return grpc::Status::OK;
+    }
+    grpc::Status StopModel(grpc::ServerContext*, const daemon::StopModelRequest* in, daemon::StopModelResponse* out) override {
+        stopped_model = in->model();
+        out->set_memory_bytes(412ull << 20);
         return Answer(out);
     }
     grpc::Status GetLogs(grpc::ServerContext*, const daemon::GetLogsRequest* in, daemon::GetLogsResponse* out) override {
@@ -413,6 +424,55 @@ TEST_CASE("jobs says how each one ended, and why", "[commands]") {
     Has(shown.out, "job-3             -        Failed: It needs 9.2 GB, you lend 5.9 GB.\n");
     node.jobs.Clear();
     CHECK(Ran(&node, {"jobs"}).out == "No job yet.\n");
+}
+
+TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
+    Node node;
+    Has(Ran(&node, {"models"}).out, "This node serves no models: that is switched off in its settings.");
+    node.models.set_serving(true);
+    Has(Ran(&node, {"models"}).out, "Deploy > Deploy to Server Node");
+
+    node.models.set_address("http://localhost:8082/v1/predict");
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    auto& flowers = *node.models.add_models();
+    flowers.set_id("model-1");
+    flowers.set_name("Flowers, image classifier");
+    flowers.set_state(daemon::MODEL_STATE_ANSWERS);
+    flowers.set_since(now);
+    flowers.set_runs_on("Intel Iris Xe Graphics");
+    flowers.set_memory_bytes(412ull << 20);
+    flowers.set_requests(1284);
+    flowers.set_last_request(now - 120);
+    flowers.set_average_ms(8.3);
+    auto& houses = *node.models.add_models();
+    houses.set_name("House prices");
+    houses.set_state(daemon::MODEL_STATE_FAILED);
+    houses.set_problem("It uses a plugin node that this node does not have. Serve it from the Engine instead.");
+
+    const auto list = Ran(&node, {"models"});
+    CHECK(list.code == cli::kDone);
+    Has(list.out, "  Model                       State                 Runs on                  Memory         Requests   Time\n");
+    Has(list.out, "  Flowers, image classifier   answers since " + core::ClockTime(now, now) +
+                      "   Intel Iris Xe Graphics   about 412 MB   1,284      8.3 ms\n");
+    // The reason runs on, and no column gets wider by it
+    Has(list.out, "  House prices                not loaded            It uses a plugin node that this node does not have. Serve it "
+                  "from the Engine instead.\n");
+    Has(list.out, "Address for programs on this computer: http://localhost:8082/v1/predict\n");
+    const auto all = nlohmann::json::parse(Ran(&node, {"models", "--json"}).out);
+    CHECK(all["models"][0]["requests"] == "1284");
+
+    const auto stopped = Ran(&node, {"models", "stop", "Flowers, image classifier"});
+    CHECK(stopped.code == cli::kDone);
+    CHECK(node.stopped_model == "Flowers, image classifier");
+    CHECK(stopped.out == "Stopped. Its 412 MB are free again.\n");
+    Ran(&node, {"models", "stop", "House", "prices"});  // a name without its quotes
+    CHECK(node.stopped_model == "House prices");
+    node.refusal = "No model \"x\" is served here.";
+    const auto refused = Ran(&node, {"models", "stop", "x"});
+    CHECK(refused.code == cli::kRefused);
+    Has(refused.err, "No model \"x\" is served here.");
+    CHECK(Ran(&node, {"models", "stop"}).code == cli::kWrongUse);
+    CHECK(Ran(&node, {"models", "start"}).code == cli::kWrongUse);
 }
 
 TEST_CASE("logs prints the last lines, and follows until Ctrl+C", "[commands]") {

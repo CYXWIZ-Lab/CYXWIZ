@@ -7,12 +7,13 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - run-a-server-node.md
   - start-with-the-computer.md
   - settings.md
   - sign-in.md
+  - serve-models.md
 ---
 
 `cyxwiz-node` shows and controls the server node that runs on this machine. It
@@ -61,6 +62,8 @@ The node remembers all of it: after a restart it goes online by itself.
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID] --now` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. Without `--now` it only says that this [lowers the machine's reputation score](run-a-server-node.md#leaving-a-reservation-early). |
 | `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C). |
+| `models` | The [models that the node serves](serve-models.md) to programs on this computer: since when each answers, where it runs, its memory, its requests and the mean time of one; or why it could not be loaded. Then the address that programs call. |
+| `models stop NAME` | Takes a model out of the memory. `NAME` is the one in the list, or its id. Its file stays. |
 | `sign-in` | Shows an address and a code, and waits until you have entered the code there and allowed the machine. See [Sign in with a code](sign-in.md#sign-in-with-a-code). Your account then lists the machine under [Devices](sign-in.md#your-machines-on-the-website). It works without a terminal, and with `--node` for another machine: nothing secret passes through it. |
 | `sign-in --password` | Asks for the email and password instead. The password does not show, and it cannot be given on the command line, where every user of the machine could read it. Only on the node's own machine. |
 | `sign-out` | Signs the node out, and takes the machine out of the central server's list and off your account's **Devices** page. While somebody uses the machine it refuses; `--now` does it all the same. |

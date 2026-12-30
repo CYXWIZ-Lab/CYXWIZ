@@ -7,9 +7,10 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - run-a-server-node.md
+  - serve-models.md
   - sign-in.md
   - ../server-address.md
   - ../ports.md
@@ -39,8 +40,9 @@ click **Apply**:
   A graphics driver can count more memory for a card than jobs can use of it;
   then the lower number counts, and the node shows that one everywhere. A job
   that needs more is refused before it starts, and the Engine shows why. Jobs share the amount
-  from the moment the node takes them, also while their data still arrives. It
-  is a check before the start: a job that turns out to need more than it said
+  from the moment the node takes them, also while their data still arrives, and
+  [models that you serve](serve-models.md#the-memory-of-models-and-jobs) have their
+  part of it. It is a check before the start: a job that turns out to need more than it said
   is not stopped.
 - **Threads.** The node and the jobs it trains keep to the number of the
   processor's threads that you lend, on Windows and Linux; see
@@ -85,15 +87,25 @@ its id, with the region "unknown".
 - **Separate addresses, for development**: **Central server** and **Accounts
   service**, used only while the address is empty.
 
-**Jobs**: **Take training jobs**, **Jobs at once**, and the port of the
-[HTTP API](http-api.md) for the models this machine serves. The node follows the
-first two as soon as you save. A job that runs goes on when you turn jobs off;
+**Jobs**: **Take training jobs** and **Jobs at once**. The node follows them as soon
+as you save. A job that runs goes on when you turn jobs off;
 only new ones are refused, and the Engine shows why. Jobs that run together share
 the device, so one job at a time is the safe choice for a single graphics card. A
 reservation keeps its place between two of its jobs.
 
-The name, the region, the addresses, the CA and the port count from the node's
-next start. The page says so and offers **Restart the node**. It asks first while
+**Models**, for [your own programs](serve-models.md):
+
+- **Serve models**: whether the node answers programs on this computer with models that
+  you deploy from the Engine. Off, every model leaves the memory; on again, the node
+  loads them again.
+- **Memory for models, at most**: how much of the memory you lend all models together may
+  have. 0 is a quarter of what you lend of the device that jobs train on, in whole
+  hundreds of MB; the field shows that number. Models that are loaded stay when you lower it.
+- **Serve them again after a restart**: off, the node forgets its models when it ends.
+- **Port** of the [HTTP API](http-api.md).
+
+The first three count as soon as you save. The name, the region, the addresses, the CA
+and the port count from the node's next start. The page says so and offers **Restart the node**. It asks first while
 somebody uses the machine: a restart ends a job and the part in a training group,
 and it can [end a reservation early](run-a-server-node.md#leaving-a-reservation-early).
 
@@ -140,6 +152,8 @@ training:
   max_concurrent_jobs: 2
 deployment:
   enabled: true
+  memory_for_models_mb: 0                     # 0: a quarter of what you lend
+  again_after_restart: true
 logging:
   level: info
   file: ""                                    # empty: the "Log" row below
@@ -155,7 +169,9 @@ logging:
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
-| `deployment.enabled` | `true` | `false`: model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
+| `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
+| `deployment.memory_for_models_mb` | `0` | The most memory that all [served models](serve-models.md#the-memory-of-models-and-jobs) together may have, in MB. `0`: a quarter of what you lend |
+| `deployment.again_after_restart` | `true` | `false`: the node does not load its models again after a restart |
 | `logging.level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `off` |
 | `logging.file` | empty | The daemon's log file, relative to this file's folder. At 10 MB a new one is started; the last five are kept |
 
@@ -174,7 +190,7 @@ section, which never had an effect.
 
 | What | Where |
 | --- | --- |
-| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend and whether it takes part | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend, whether it takes part, and the models it serves with the place of their files | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
 | The window's appearance, and which note it has shown | `window.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
 | The log of the window, and of the terminal interface | `logs/server-node-window.log` and `logs/server-node-terminal.log` in the same folder |

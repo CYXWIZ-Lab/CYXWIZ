@@ -1,5 +1,6 @@
 #include "cli/node_commands.h"
 
+#include "core/model_words.h"
 #include "core/node_questions.h"
 #include "core/node_status.h"
 #include "core/node_words.h"
@@ -39,6 +40,7 @@ How it is doing
   devices                     This machine's devices: checked, how fast, lent
   jobs [--last N]             The jobs it has and had, and why one ended
   logs [--last N] [--level warning] [--follow]
+  models                      The models it serves to your own programs, and their address
 
 Whose it is
   sign-in                     Shows a code. Enter it on the website, on any device, and
@@ -59,6 +61,7 @@ What it lends
 
 What it does
   stop-job [ID] [--now]       Stops the job that runs, only if you add --now
+  models stop NAME            Takes a model out of the memory; nobody can ask it any more
   stop [--now]                Stops the node; while somebody uses it only if you add --now
   service [on | off]          Starts the node with this computer, or no more. Alone it
                               says how that is
@@ -89,7 +92,7 @@ const std::vector<Command> kCommands = {
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
     {"offline", {}}, {"online", {}},    {"check-devices", {"--stop"}},
     {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {"--now"}},
-    {"stop", {"--now"}}, {"service", {}}};
+    {"stop", {"--now"}}, {"service", {}}, {"models", {}}};
 
 // A mistake of the person who typed: said once, with exit code 2
 struct WrongUse {
@@ -171,12 +174,12 @@ std::string Padded(const std::string& text, size_t width) {
     return shown < width ? text + std::string(width - shown, ' ') : text;
 }
 
-// Columns as wide as their longest entry
+// Columns as wide as their longest entry. The last of a row runs on.
 void PrintTable(std::ostream& out, const std::vector<std::vector<std::string>>& rows) {
     std::vector<size_t> widths;
     for (const auto& row : rows) {
         widths.resize(std::max(widths.size(), row.size()));
-        for (size_t c = 0; c < row.size(); ++c) widths[c] = std::max(widths[c], Padded(row[c], 0).size());
+        for (size_t c = 0; c + 1 < row.size(); ++c) widths[c] = std::max(widths[c], Padded(row[c], 0).size());
     }
     for (const auto& row : rows) {
         std::string line = " ";
@@ -376,6 +379,49 @@ public:
                             Outcome(job)});
         }
         PrintTable(out_, rows);
+    }
+
+    void Models() {
+        const auto& words = options_.words;
+        if (!words.empty()) {
+            if (words.front() != "stop") throw WrongUse{"models takes stop NAME, or nothing."};
+            std::string name;
+            for (size_t i = 1; i < words.size(); ++i) name += (i > 1 ? " " : "") + words[i];
+            if (name.empty()) throw WrongUse{"Which model? See: cyxwiz-node models"};
+            return StopModel(name);
+        }
+        const auto answer = Call(&Stub::ListModels, pb::ListModelsRequest());
+        if (options_.json) return Json(answer);
+        if (!answer.serving()) {
+            out_ << "This node serves no models: that is switched off in its settings.\n";
+            return;
+        }
+        if (answer.models().empty()) {
+            out_ << "No model is served here. In the CyxWiz Engine on this computer: Deploy > Deploy to Server Node\n";
+            return;
+        }
+        std::vector<std::vector<std::string>> rows{{"Model", "State", "Runs on", "Memory", "Requests", "Time"}};
+        const auto now = Now();
+        for (const auto& model : answer.models()) {
+            if (model.state() == pb::MODEL_STATE_FAILED) {
+                rows.push_back({model.name(), "not loaded", model.problem()});
+            } else {
+                rows.push_back({model.name(), core::StateWords(model, now), model.runs_on(), core::MemoryWords(model),
+                                Grouped(model.requests()), core::TimeWords(model)});
+            }
+        }
+        PrintTable(out_, rows);
+        out_ << "  Address for programs on this computer: " << answer.address() << "\n";
+    }
+
+    void StopModel(const std::string& name) {
+        pb::StopModelRequest request;
+        request.set_model(name);
+        const auto answer = Call(&Stub::StopModel, request, 60);  // the request it answers now comes first
+        if (!answer.success()) throw Refused{answer.error_message()};
+        if (options_.json) return Json(answer);
+        out_ << "Stopped." << (answer.memory_bytes() > 0 ? " Its " + core::MegabyteWords(answer.memory_bytes()) + " are free again." : "")
+             << "\n";
     }
 
     void Logs() {
@@ -807,6 +853,7 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         else if (command == "sign-out") commands.SignOut();
         else if (command == "stop-job") commands.StopJob();
         else if (command == "service") commands.Service();
+        else if (command == "models") commands.Models();
         else commands.Stop();
         return kDone;
     } catch (const WrongUse& mistake) {

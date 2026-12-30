@@ -4,6 +4,7 @@
 #include "core/node_options.h"
 #include "core/node_questions.h"
 #include "core/node_status.h"
+#include "core/node_words.h"
 #include "core/sign_in_presentation.h"
 #include "gui/look.h"
 #include "gui/ui_buttons.h"
@@ -82,6 +83,7 @@ void SettingsPanel::Render(core::WindowSettings& window) {
         General();
         Server();
         Training();
+        Models();
         ImGui::EndDisabled();
         Account();
     } else if (!said_.empty()) {
@@ -132,15 +134,52 @@ void SettingsPanel::Training() {
     Gap(5.0f);
     int jobs = edited_.max_concurrent_jobs();
     if (ui::NumberField("##jobs", &jobs, 1, 64, 0, Px(104.0f), "They share what you lend.")) edited_.set_max_concurrent_jobs(jobs);
+    EndCard();
+}
+
+void SettingsPanel::Models() {
+    const auto& t = ui::CurrentTokens();
+    Gap(18.0f);
+    BeginCard("##models", Room());
+    Say(Face::Title, t.text_bright, "Models");
     Gap(12.0f);
-    Say(Face::Body, t.text, "Port of the models this machine serves");
-    Gap(5.0f);
+    const ImVec2 size = SwitchSize();
+    BeginSetting("Serve models", "Programs on this computer can ask models that you deploy from the Engine.", size.x, size.y);
+    bool on = edited_.serve_models();
+    if (Switch("##serve", &on)) edited_.set_serve_models(on);
+    EndSetting();
+
+    Gap(14.0f);
+    const float number = Px(104.0f), unit = WidthOf(Face::Body, "MB");
+    BeginSetting("Memory for models, at most", "Part of the memory you lend. The rest stays for jobs, whatever you serve.",
+                 number + Px(8.0f) + unit, ImGui::GetFrameHeight());
+    const auto usual = static_cast<int>(edited_.usual_memory_for_models_mb());
+    int memory = edited_.memory_for_models_mb() > 0 ? static_cast<int>(edited_.memory_for_models_mb()) : usual;
+    const std::string hint = "All models together. 0: a quarter of what you lend" +
+                             (usual > 0 ? ", now " + core::Grouped(static_cast<std::uint64_t>(usual)) + " MB" : std::string());
+    if (ui::NumberField("##memory", &memory, 0, 1024 * 1024, 0, number, hint.c_str())) {
+        edited_.set_memory_for_models_mb(memory == usual ? 0 : static_cast<std::uint64_t>(memory));
+    }
+    ImGui::SameLine(0.0f, Px(8.0f));
+    Middle(Face::Body, ImGui::GetFrameHeight());
+    Say(Face::Body, t.text_dim, "MB");
+    EndSetting();
+
+    Gap(14.0f);
+    BeginSetting("Serve them again after a restart", "The node loads them by itself when it comes back.", size.x, size.y);
+    on = edited_.serve_models_again();
+    if (Switch("##again", &on)) edited_.set_serve_models_again(on);
+    EndSetting();
+
+    Gap(14.0f);
+    BeginSetting("Port", "Programs ask a model at this port of this computer.", number, ImGui::GetFrameHeight());
     const auto options = core::OptionsOf(node_.Answers().status.started().arguments());
     const std::string decided = core::PortDecidedBy(options);
     int port = decided.empty() ? edited_.http_api_port() : options.http_port;
     ImGui::BeginDisabled(!decided.empty());
-    if (ui::NumberField("##port", &port, 1, 65535, 0, Px(104.0f), "Programs ask a deployed model at this port.")) edited_.set_http_api_port(port);
+    if (ui::NumberField("##port", &port, 1, 65535, 0, number)) edited_.set_http_api_port(port);
     ImGui::EndDisabled();
+    EndSetting();
     if (!decided.empty()) {
         Gap(6.0f);
         Paragraph(Face::Small, t.text_dim, decided);
@@ -213,6 +252,11 @@ void SettingsPanel::Save() {
             if (now.server_ca_file() != was.server_ca_file()) settings.set_server_ca_file(now.server_ca_file());
             if (now.auth_api_url() != was.auth_api_url()) settings.set_auth_api_url(now.auth_api_url());
             if (now.http_api_port() != was.http_api_port()) settings.set_http_api_port(now.http_api_port());
+            if (now.serve_models() != was.serve_models()) settings.set_serve_models(now.serve_models());
+            if (now.memory_for_models_mb() != was.memory_for_models_mb()) {
+                settings.set_memory_for_models_mb(now.memory_for_models_mb());
+            }
+            if (now.serve_models_again() != was.serve_models_again()) settings.set_serve_models_again(now.serve_models_again());
         },
         [this, leaves](const std::string& refusal, bool restart) {
             saving_ = false;
@@ -267,7 +311,7 @@ void SettingsPanel::ItsProgram() {
     }
     const auto status = ipc::ReadNodeStatus(answers.status.node());
     const auto starts = answers.startable ? std::optional(answers.starts) : std::nullopt;
-    if (Agreed(kStopDialog, core::AskBeforeStop(status, starts), "Stop the node", status.state == core::NodeState::Training)) {
+    if (Agreed(kStopDialog, core::AskBeforeStop(status, starts, answers.status.active_deployments()), "Stop the node", status.state == core::NodeState::Training)) {
         node_.Do(core::NodeAction::StopNode);
     }
     EndCard();

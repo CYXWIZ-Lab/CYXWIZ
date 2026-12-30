@@ -48,6 +48,8 @@ float LineOf(Face face);
 // A round mark in the line of `face`
 void Mark(const ImVec4& colour, float size, Face face);
 void Gap(float length);  // downwards
+// The next line of text goes into the middle of what is `height` points high and begins here
+void Middle(Face face, float height);
 // The next item on this line, `x` points from `left` on the screen
 void At(float x, float left);
 // A bar of the whole width, or of `width` points
@@ -78,5 +80,12 @@ bool EditLine(const char* id, std::string* text, float width, const char* hint =
 bool CheckBox(const char* label, bool* on);
 float CheckBoxWidth(const char* label);
 float CheckBoxHeight();
+
+// One setting of a card: its name and what it means at the left, and the cursor where
+// its control of `width` by `height` points goes, at the right. EndSetting goes below it.
+void BeginSetting(const char* name, const std::string& meaning, float width, float height);
+void EndSetting();
+bool Switch(const char* id, bool* on);
+ImVec2 SwitchSize();
 
 }  // namespace cyxwiz::servernode::gui
