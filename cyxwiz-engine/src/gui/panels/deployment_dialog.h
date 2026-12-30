@@ -8,8 +8,10 @@
 #include "../../inference/local_inference_server.h"
 #include <functional>
 #include <string>
+#include <functional>
 #include <memory>
 #include <future>
+#include <mutex>
 #include <chrono>
 #include <vector>
 
@@ -58,13 +60,14 @@ public:
     // Pre-fill model path
     void SetModelPath(const std::string& path);
 
-    // Access to embedded server (for status display in main window)
-    LocalInferenceServer* GetEmbeddedServer() { return embedded_server_.get(); }
-
-    // Check if any deployment is active
-    bool HasActiveDeployment() const;
-
 private:
+    // What can take long runs off the UI thread, one thing at a time. Its work returns what the
+    // dialog shows of it then, which Render does on the UI thread.
+    enum class Doing { Nothing, Loading, Deploying, Stopping };
+    using Show = std::function<void()>;
+    void Begin(Doing what, std::function<Show()> work);
+    void Finish(std::future<Show>& work);
+
     // Render sections
     void RenderModeSelector();
     void RenderModelSection();
@@ -126,18 +129,24 @@ private:
     // Embedded server instance
     std::unique_ptr<LocalInferenceServer> embedded_server_;
 
-    // Server Node client
-    std::unique_ptr<network::DeploymentClient> deployment_client_;
+    // Of the served model. The server's own strings change while it loads or stops.
+    std::string embedded_name_;
+    std::string embedded_endpoint_;
+
+    // Server Node client. Whoever asks the node holds it, so that disconnecting waits for nobody.
+    std::shared_ptr<network::DeploymentClient> deployment_client_;
+    std::mutex node_calls_;  // the client takes one call at a time
 
     // Server Node deployments
     std::vector<network::DeploymentSummary> server_deployments_;
-    std::string active_server_deployment_id_;
 
     // Status
     std::string status_message_;
     std::string error_message_;
-    // Only the UI thread publishes deployment status.
-    std::future<network::DeploymentResult> deployment_;
+    Doing doing_ = Doing::Nothing;
+    std::string stopping_id_;  // the node's deployment that is being stopped; empty: the embedded server
+    std::future<Show> work_;
+    std::future<Show> listing_;  // the node's deployments, asked for now and then
 
     // Polling control for Server Node deployments
     std::chrono::steady_clock::time_point last_refresh_time_;

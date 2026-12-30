@@ -12,12 +12,9 @@
 #include <algorithm>
 #include <cctype>
 #include <spdlog/spdlog.h>
-#include <filesystem>
 #include <cstring>
 
 namespace cyxwiz {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -31,7 +28,7 @@ bool OnThisComputer(const std::string& address) {
 DeploymentDialog::DeploymentDialog()
     : Panel("Deployment", true) {
     embedded_server_ = std::make_unique<LocalInferenceServer>();
-    deployment_client_ = std::make_unique<network::DeploymentClient>();
+    deployment_client_ = std::make_shared<network::DeploymentClient>();
     central_server_client_ = std::make_unique<network::GRPCClient>();
 
     // Load server addresses from config
@@ -41,6 +38,10 @@ DeploymentDialog::DeploymentDialog()
 }
 
 DeploymentDialog::~DeploymentDialog() {
+    // What still runs uses the server and the node's client
+    if (work_.valid()) work_.wait();
+    if (listing_.valid()) listing_.wait();
+
     // Stop any running embedded server
     if (embedded_server_ && embedded_server_->IsRunning()) {
         embedded_server_->Stop();
@@ -50,19 +51,37 @@ DeploymentDialog::~DeploymentDialog() {
     if (central_server_client_ && central_server_client_->IsConnected()) {
         central_server_client_->Disconnect();
     }
+}
 
-    if (deployment_.valid()) deployment_.wait();
+void DeploymentDialog::Begin(Doing what, std::function<Show()> work) {
+    if (work_.valid()) return;
+    error_message_.clear();
+    status_message_.clear();
+    try {
+        work_ = std::async(std::launch::async, std::move(work));
+        doing_ = what;
+    } catch (const std::exception& error) {
+        error_message_ = error.what();
+    }
+}
+
+void DeploymentDialog::Finish(std::future<Show>& work) {
+    if (!work.valid() || work.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        const auto show = work.get();
+        show();
+    } catch (const std::exception& error) {
+        error_message_ = error.what();
+    }
 }
 
 void DeploymentDialog::Open() {
     is_open_ = true;
-    error_message_.clear();
-    status_message_.clear();
-
-    // Refresh server node deployments if connected
-    if (!deployment_.valid() && deployment_client_ && deployment_client_->IsConnected()) {
-        deployment_client_->ListDeployments(server_deployments_);
+    if (!work_.valid()) {
+        error_message_.clear();
+        status_message_.clear();
     }
+    last_refresh_time_ = {};  // ask the node again
 }
 
 void DeploymentDialog::OpenEmbedded(const std::string& model_path) {
@@ -86,31 +105,10 @@ void DeploymentDialog::SetModelPath(const std::string& path) {
     selection_.Select(path);
 }
 
-bool DeploymentDialog::HasActiveDeployment() const {
-    if (embedded_server_ && embedded_server_->IsRunning()) {
-        return true;
-    }
-    if (!active_server_deployment_id_.empty()) {
-        return true;
-    }
-    return false;
-}
-
 void DeploymentDialog::Render() {
-    if (deployment_.valid() && deployment_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        try {
-            const auto result = deployment_.get();
-            if (result.success) {
-                active_server_deployment_id_ = result.deployment_id;
-                status_message_ = "The node loads it. Its address: " + result.endpoint_url;
-                last_refresh_time_ = {};
-            } else {
-                error_message_ = "Deployment failed: " + result.error_message;
-            }
-        } catch (const std::exception& error) {
-            error_message_ = std::string("Deployment failed: ") + error.what();
-        }
-    }
+    Finish(listing_);
+    Finish(work_);
+    if (!work_.valid()) doing_ = Doing::Nothing;
     if (!is_open_) return;
 
     // Taller window when GGUF options are shown
@@ -265,7 +263,7 @@ void DeploymentDialog::RenderServerNodeConfig() {
     ImGui::Spacing();
 
     const bool connected = deployment_client_->IsConnected();
-    ImGui::BeginDisabled(deployment_.valid());
+    ImGui::BeginDisabled(work_.valid());
     ImGui::BeginDisabled(connected);
     ImGui::SetNextItemWidth(300);
     ImGui::InputText("##NodeAddress", server_address_, sizeof(server_address_));
@@ -424,7 +422,7 @@ void DeploymentDialog::RenderGGUFConfig() {
 }
 
 void DeploymentDialog::RenderDeployButton() {
-    const bool is_deploying = deployment_.valid();
+    const bool busy = work_.valid();
 
     // Determine if we can deploy
     bool can_deploy = false;
@@ -432,14 +430,14 @@ void DeploymentDialog::RenderDeployButton() {
 
     if (mode_ == DeploymentMode::Embedded) {
         bool server_running = embedded_server_ && embedded_server_->IsRunning();
-        can_deploy = model_valid && !server_running && !is_deploying;
+        can_deploy = model_valid && !server_running && !busy;
     } else {
         bool is_connected = deployment_client_ && deployment_client_->IsConnected();
-        can_deploy = model_valid && is_connected && !is_deploying;
+        can_deploy = model_valid && is_connected && !busy;
     }
 
     // Deploy button
-    if (!can_deploy || is_deploying) {
+    if (!can_deploy) {
         ImGui::BeginDisabled();
     }
 
@@ -452,13 +450,13 @@ void DeploymentDialog::RenderDeployButton() {
         }
     }
 
-    if (!can_deploy || is_deploying) {
+    if (!can_deploy) {
         ImGui::EndDisabled();
     }
 
-    if (is_deploying) {
+    if (doing_ == Doing::Loading || doing_ == Doing::Deploying) {
         ImGui::SameLine();
-        ImGui::Text("%s Deploying...", ICON_FA_SPINNER);
+        ImGui::Text("%s %s", ICON_FA_SPINNER, doing_ == Doing::Loading ? "Loading..." : "Deploying...");
     }
 
     ImGui::Spacing();
@@ -472,32 +470,36 @@ void DeploymentDialog::RenderActiveDeployments() {
     bool has_deployments = false;
 
     // Embedded server
-    if (embedded_server_ && embedded_server_->IsRunning()) {
+    const bool embedded_stops = doing_ == Doing::Stopping && stopping_id_.empty();
+    if (embedded_stops || (doing_ != Doing::Loading && embedded_server_->IsRunning())) {
         has_deployments = true;
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::Mix(t.bg_window, t.running, 0.12f));
         ImGui::BeginChild("EmbeddedDeployment", ImVec2(0, 80), true);
 
-        ImGui::Text("%s %s", ICON_FA_MICROCHIP, embedded_server_->GetModelName().c_str());
+        ImGui::Text("%s %s", ICON_FA_MICROCHIP, embedded_name_.c_str());
         ImGui::SameLine(ImGui::GetWindowWidth() - 80);
+        ImGui::BeginDisabled(work_.valid());
         if (ImGui::SmallButton(ICON_FA_STOP " Stop")) {
             StopEmbeddedDeployment();
         }
+        ImGui::EndDisabled();
 
-        ImGui::TextColored(t.running, "%s Running", ICON_FA_CIRCLE);
+        ImGui::TextColored(embedded_stops ? t.pending : t.running, "%s %s", ICON_FA_CIRCLE,
+                           embedded_stops ? "Stopping" : "Running");
         ImGui::SameLine();
         ImGui::TextDisabled("| Port: %d", embedded_server_->GetPort());
         ImGui::SameLine();
         ImGui::TextDisabled("| Requests: %llu", (unsigned long long)embedded_server_->GetRequestCount());
 
-        ImGui::TextDisabled("Endpoint: %s", embedded_server_->GetEndpointUrl().c_str());
+        ImGui::TextDisabled("Endpoint: %s", embedded_endpoint_.c_str());
 
         ImGui::EndChild();
         ImGui::PopStyleColor();
     }
 
     // Server Node deployments
-    if (mode_ == DeploymentMode::ServerNode && !deployment_.valid() && deployment_client_ && deployment_client_->IsConnected()) {
+    if (mode_ == DeploymentMode::ServerNode && deployment_client_->IsConnected()) {
         // Throttled refresh - only poll every refresh_interval_seconds_
         auto now = std::chrono::steady_clock::now();
         float elapsed = std::chrono::duration<float>(now - last_refresh_time_).count();
@@ -508,9 +510,18 @@ void DeploymentDialog::RenderActiveDeployments() {
         });
         const float interval = last_refresh_failed_ ? refresh_interval_seconds_ * 5.0f : one_loads ? 1.0f : refresh_interval_seconds_;
 
-        if (elapsed >= interval) {
+        if (elapsed >= interval && !listing_.valid()) {
             last_refresh_time_ = now;
-            last_refresh_failed_ = !deployment_client_->ListDeployments(server_deployments_);
+            listing_ = std::async(std::launch::async, [this, client = deployment_client_]() -> Show {
+                std::vector<network::DeploymentSummary> list;
+                std::lock_guard<std::mutex> lock(node_calls_);
+                const bool listed = client->ListDeployments(list);
+                return [this, client, listed, list = std::move(list)]() {
+                    if (client != deployment_client_) return;  // of a node that was left
+                    last_refresh_failed_ = !listed;
+                    server_deployments_ = list;
+                };
+            });
         }
 
         for (const auto& deploy : server_deployments_) {
@@ -523,17 +534,21 @@ void DeploymentDialog::RenderActiveDeployments() {
             ImGui::Text("%s %s", ICON_FA_SERVER, deploy.model_name.c_str());
 
             const bool failed = deploy.status == cyxwiz::protocol::DEPLOYMENT_STATUS_FAILED;
+            const bool stops = doing_ == Doing::Stopping && stopping_id_ == deploy.id;
             ImGui::SameLine(ImGui::GetWindowWidth() - 80);
+            ImGui::BeginDisabled(work_.valid());
             if (ImGui::SmallButton(failed ? ICON_FA_TRASH " Remove" : ICON_FA_STOP " Stop")) {
                 StopServerNodeDeployment(deploy.id);
             }
+            ImGui::EndDisabled();
 
             if (failed) {
                 ImGui::TextColored(t.error, "%s Could not be loaded", ICON_FA_CIRCLE);
                 ImGui::TextWrapped("%s", deploy.status_message.c_str());
             } else {
                 const bool loads = deploy.status == cyxwiz::protocol::DEPLOYMENT_STATUS_LOADING;
-                ImGui::TextColored(loads ? t.pending : t.running, "%s %s", ICON_FA_CIRCLE, loads ? "Loading" : "Running");
+                ImGui::TextColored(loads || stops ? t.pending : t.running, "%s %s", ICON_FA_CIRCLE,
+                                   stops ? "Stopping" : loads ? "Loading" : "Running");
                 ImGui::SameLine();
                 ImGui::TextDisabled("| Requests: %llu", (unsigned long long)deploy.request_count);
                 ImGui::TextDisabled("Endpoint: %s", deploy.endpoint_url.c_str());
@@ -564,81 +579,72 @@ void DeploymentDialog::RenderStatusMessages() {
 }
 
 void DeploymentDialog::StartEmbeddedDeployment() {
-    error_message_.clear();
-    status_message_.clear();
-
-    std::error_code ec;
-    if (!fs::exists(PathFromText(selection_.path), ec)) {
-        error_message_ = "Model file not found";
-        return;
-    }
-
     spdlog::info("Starting embedded deployment: {} on port {}", selection_.path, embedded_port_);
-
-    // Load model
-    if (!embedded_server_->LoadModel(selection_.path)) {
-        error_message_ = "Failed to load model: " + embedded_server_->GetLastError();
-        spdlog::error("{}", error_message_);
-        return;
-    }
-
-    // Start server
-    if (!embedded_server_->Start(embedded_port_)) {
-        error_message_ = "Failed to start server: " + embedded_server_->GetLastError();
-        spdlog::error("{}", error_message_);
-        return;
-    }
-
-    status_message_ = "Server started on port " + std::to_string(embedded_port_);
-    spdlog::info("{}", status_message_);
+    Begin(Doing::Loading, [this, path = selection_.path, port = embedded_port_]() -> Show {
+        std::string problem;
+        if (!embedded_server_->LoadModel(path)) {
+            problem = "Failed to load model: " + embedded_server_->GetLastError();
+        } else if (!embedded_server_->Start(port)) {
+            problem = "Failed to start server: " + embedded_server_->GetLastError();
+            embedded_server_->UnloadModel();
+        }
+        if (!problem.empty()) {
+            spdlog::error("{}", problem);
+            return [this, problem] { error_message_ = problem; };
+        }
+        spdlog::info("Server started on port {}", port);
+        return [this, port, name = embedded_server_->GetModelName(), endpoint = embedded_server_->GetEndpointUrl()] {
+            embedded_name_ = name;
+            embedded_endpoint_ = endpoint;
+            status_message_ = "Server started on port " + std::to_string(port);
+        };
+    });
 }
 
 void DeploymentDialog::StopEmbeddedDeployment() {
-    if (embedded_server_ && embedded_server_->IsRunning()) {
-        embedded_server_->Stop();
+    stopping_id_.clear();
+    Begin(Doing::Stopping, [this]() -> Show {
+        embedded_server_->Stop();  // the requests that it has are answered first
         embedded_server_->UnloadModel();
-        status_message_ = "Embedded server stopped";
-        spdlog::info("{}", status_message_);
-    }
+        spdlog::info("Embedded server stopped");
+        return [this] { status_message_ = "Embedded server stopped"; };
+    });
 }
 
 void DeploymentDialog::StartServerNodeDeployment() {
-    error_message_.clear();
-    status_message_.clear();
-
-    if (!deployment_client_ || !deployment_client_->IsConnected()) {
-        error_message_ = "Not connected to Server Node";
-        return;
-    }
-
     network::DeploymentConfig config;
     config.model_path = selection_.path;
     config.gpu_layers = n_gpu_layers_;
     config.context_size = context_size_;
-    try {
-        deployment_ = std::async(std::launch::async, [client = deployment_client_.get(), config = std::move(config)] {
-            return client->Deploy(config);
-        });
-    } catch (const std::exception& error) {
-        error_message_ = std::string("Deployment failed: ") + error.what();
-    }
+    Begin(Doing::Deploying, [this, client = deployment_client_, config = std::move(config)]() -> Show {
+        std::lock_guard<std::mutex> lock(node_calls_);
+        const auto result = client->Deploy(config);
+        return [this, result] {
+            if (result.success) {
+                status_message_ = "The node loads it. Its address: " + result.endpoint_url;
+                last_refresh_time_ = {};
+            } else {
+                error_message_ = "Deployment failed: " + result.error_message;
+            }
+        };
+    });
 }
 
 void DeploymentDialog::StopServerNodeDeployment(const std::string& deployment_id) {
-    if (!deployment_client_ || !deployment_client_->IsConnected()) {
-        error_message_ = "Not connected to Server Node";
-        return;
-    }
-
-    if (deployment_client_->StopDeployment(deployment_id)) {
-        status_message_ = "The node serves it no more";
-        last_refresh_time_ = {};
-        if (active_server_deployment_id_ == deployment_id) {
-            active_server_deployment_id_.clear();
-        }
-    } else {
-        error_message_ = "Failed to stop: " + deployment_client_->GetLastError();
-    }
+    stopping_id_ = deployment_id;
+    Begin(Doing::Stopping, [this, client = deployment_client_, deployment_id]() -> Show {
+        std::lock_guard<std::mutex> lock(node_calls_);
+        const std::string problem = client->StopDeployment(deployment_id) ? "" : client->GetLastError();
+        return [this, deployment_id, problem] {
+            if (problem.empty()) {
+                std::erase_if(server_deployments_, [&](const auto& deploy) { return deploy.id == deployment_id; });
+                status_message_ = "The node serves it no more";
+                last_refresh_time_ = {};
+            } else {
+                error_message_ = "Failed to stop: " + problem;
+            }
+        };
+    });
 }
 
 void DeploymentDialog::ConnectToServerNode() {
@@ -668,9 +674,8 @@ void DeploymentDialog::ConnectToServerNode() {
 }
 
 void DeploymentDialog::DisconnectFromServerNode() {
-    deployment_client_->Disconnect();
+    deployment_client_ = std::make_shared<network::DeploymentClient>();
     server_deployments_.clear();
-    active_server_deployment_id_.clear();
     status_message_ = "Disconnected from Server Node";
 }
 
