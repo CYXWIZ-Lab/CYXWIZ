@@ -3479,8 +3479,10 @@ void MainWindow::UpdateLiveCompile() {
     // A Data Pipeline can also carry a trainable model. Use the editor's
     // extension-aware check and keep training colours off pipeline pins.
     const bool pipeline = node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline;
-    const bool inspect = !pipeline || (studio_debugger_panel_ && studio_debugger_panel_->IsVisible() &&
-                                       node_editor_->IsGraphValid());
+    // There it runs only for an open panel that trains the graph.
+    const bool wanted = (studio_debugger_panel_ && studio_debugger_panel_->IsVisible()) ||
+                        (hyperparam_search_panel_ && hyperparam_search_panel_->IsVisible());
+    const bool inspect = !pipeline || (wanted && node_editor_->IsGraphValid());
     if (studio_debugger_panel_) studio_debugger_panel_->SetLiveCompile(inspect ? live_compile_.get() : nullptr);
     if (!inspect) return;
     // Counting parameters builds the model once; not while training uses

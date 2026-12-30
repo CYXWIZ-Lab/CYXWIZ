@@ -25,7 +25,9 @@ they are.
 
 ## Before you start
 
-- The graph compiles (**Compile**, F7) and its Data Input is loaded.
+- The graph has no errors and its Data Input is loaded. The open window
+  checks the graph itself, in every mode of the Studio bar, and shows
+  **Compiled**.
 - Train, a cross-validation or a learning curve is not running: a search
   does not start while one of them runs, and Train waits while a search
   runs.
