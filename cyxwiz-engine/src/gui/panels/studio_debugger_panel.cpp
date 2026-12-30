@@ -691,7 +691,7 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     parked_latest_.reset();
     selection_error_.clear();
     current_run_id_ = session_.run_id;
-    history_loaded_ = false;
+    InvalidateHistory();
     RequestRunHistoryRefresh();
     RestoreRunView();
     has_session_ = true;
@@ -885,11 +885,11 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
         [state, training, recent, project](LambdaTask&) {
             auto history = DebugRunStore::ListRecent(8, project);
             for (const auto& id : ListRunsWithLayerCaptures(true)) {
-                const auto record = LoadTrainingRunRecord(id);
+                const auto record = LoadTrainingRunRecord(id, CaptureRead::History);
                 const auto origin = record ? StudioRecording::Decode(record->studio_graph).project : std::string{};
                 if (!project.empty() && origin != project)
                     continue;
-                const auto captures = ListLayerCaptureInfo(id);
+                const auto captures = ListLayerCaptureInfo(id, CaptureRead::History);
                 if (!record && std::none_of(captures.begin(), captures.end(), [](const auto& c) { return c.epoch > 0; })) continue;
                 auto row = training_snapshots::TrainingRunRow(id, record, captures);
                 row.project = origin;
@@ -909,10 +909,12 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
             state->history = std::move(history);
         },
         nullptr,
-        [this, state, training, recent, project](bool ok, const std::string& error) {
+        [this, state, training, recent, project, revision = history_revision_](bool ok, const std::string& error) {
             history_refresh_in_progress_ = false;
-            if (project != RunScope()) {
-                RequestRunHistoryRefresh();
+            // An earlier scan cannot satisfy a later save, reset or project switch.
+            if (revision != history_revision_ || project != RunScope()) {
+                history_loaded_ = false;
+                if (!RecordingBusy()) RequestRunHistoryRefresh();
                 return;
             }
             history_loaded_ = true;
@@ -1030,7 +1032,7 @@ void StudioDebuggerPanel::Clear() {
     current_run_id_.clear();
     pending_load_state_.reset();
     selection_error_.clear();
-    history_loaded_ = false;
+    InvalidateHistory();
     SelectGraphNode(-1);
     run_comparison_trace_.reset();
     run_comparison_baseline_id_.clear();
@@ -1400,13 +1402,13 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
                 selection_error_ = run_status_message_ = "That saved run could not be loaded.";
                 return;
             }
+            auto history = std::move(session_.run_history);
             if (!current_run_id_.empty() && session_.run_id == current_run_id_) {
                 parked_latest_ = std::move(session_);
             }
             session_ = std::move(*state->result);
+            session_.run_history = std::move(history);
             RestoreRunView();
-            history_loaded_ = false;
-            RequestRunHistoryRefresh();
             has_session_ = true;
             selected_trace_index_ = -1;
             run_comparison_trace_.reset();
@@ -1660,7 +1662,7 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
     const bool training_active = TrainingManager::Instance().IsTrainingActive() || TrainingActivity::RLActive();
     if (training_active != trace_was_active_) {
-        if (!training_active) history_loaded_ = false;
+        if (!training_active) InvalidateHistory();
         training_trace_revision_ = 0;
         trace_was_active_ = training_active;
     }

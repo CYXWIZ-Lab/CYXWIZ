@@ -34,6 +34,8 @@
 
 #include "environment_api.h"
 #include "environment_state_api.h"
+#include "environment_world_api.h"
+#include "interfaces/i_environment_batch_world.h"
 #include "environment_text.h"
 #include "interfaces/i_environment_batch_state.h"
 #include "interfaces/i_environment_evaluation_provider.h"
@@ -98,6 +100,13 @@ public:
     }
 
     explicit Batch(IEnvironmentBatch* batch) : batch_(batch), state_(StateOf(batch)) {
+#ifdef __cpp_rtti
+        if (auto* source = dynamic_cast<IEnvironmentBatchWorld*>(batch)) {
+            const auto text = source->TrainingWorld();
+            if (!text.empty() && text.size() <= CYXWIZ_ENVIRONMENT_WORLD_LIMIT)
+                world_ = {sizeof(CyxwizEnvironmentWorld), text.data(), text.size()};
+        }
+#endif
         table_ = {sizeof(CyxwizEnvironmentBatch), this, batch->Count(), batch->ObservationSize(), batch->ActionSize(),
                   batch->RewardTermCount(), batch->EndingCount(), 0, &Reset, &Step, &Restart, &ReadQuantities, &Ask,
                   &Extension, &Release};
@@ -188,6 +197,8 @@ private:
         });
     }
     static const void* Extension(void* self, const char* name) {
+        if (name && std::string_view(name) == CYXWIZ_ENVIRONMENT_WORLD_NAME)
+            return Of(self).world_.data ? &Of(self).world_ : nullptr;
         static const CyxwizEnvironmentState state{sizeof(CyxwizEnvironmentState), &SaveState, &RestoreState};
         return Of(self).state_ && name && std::string_view(name) == CYXWIZ_ENVIRONMENT_STATE_NAME ? &state : nullptr;
     }
@@ -201,6 +212,7 @@ private:
 
     IEnvironmentBatch* batch_;
     IEnvironmentBatchState* state_;  // null: it does not save its copies
+    CyxwizEnvironmentWorld world_{};
     CyxwizEnvironmentBatch table_{};
 };
 

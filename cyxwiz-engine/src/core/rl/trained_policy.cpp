@@ -767,6 +767,8 @@ bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot,
             {"mean_return", std::isfinite(record.mean_return) ? json(record.mean_return) : json(nullptr)},
             {"networks", networks},
         };
+        if (!record.reference_json.empty()) policy_json["reference"] = json::parse(record.reference_json);
+        if (!record.training_world.empty()) policy_json["training_world"] = record.training_world;
         if (!record.compute_path_json.empty()) {
             const json path_record = json::parse(record.compute_path_json, nullptr, false);
             if (!path_record.is_discarded()) policy_json["compute_path"] = path_record;
@@ -856,6 +858,8 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
     record.updates = &p.updates;
     record.reports = &p.reports;
     record.compute_path_json = p.compute_path_json;
+    record.reference_json = p.reference_json;
+    record.training_world = p.training_world;
     record.steps = p.steps;
     record.mean_return = p.mean_return;
     return WritePolicyFile(record, snapshot, path, error);
@@ -1034,6 +1038,8 @@ std::unique_ptr<TrainedPolicy> LoadPolicy(const std::filesystem::path& path,
         for (const auto& r : pj.value("reports", json::array())) out->reports.push_back(ReportFromJson(r));
         if (pj.contains("compute_path") && pj["compute_path"].is_object())
             out->compute_path_json = pj["compute_path"].dump();
+        if (pj.contains("reference") && pj["reference"].is_object()) out->reference_json = pj["reference"].dump();
+        out->training_world = pj.value("training_world", std::string{});
         out->steps = pj.value("steps", int64_t{0});
         out->mean_return = pj.contains("mean_return") && pj["mean_return"].is_number()
                                ? pj["mean_return"].get<float>()

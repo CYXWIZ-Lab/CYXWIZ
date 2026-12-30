@@ -1,5 +1,6 @@
 // MetricAccumulator (TOFIX242 2.2a): a pass's loss and metrics summed on the
 // device and read once, against the same sums worked by hand.
+#include "../src/core/classification_decision.h"
 #include "../src/core/metric_accumulator.h"
 #include "computation_truth/test_device_selection.h"
 
@@ -66,17 +67,49 @@ int main() {
     if (!cyxwiz::test::ReadRequestedTestDevice(request)) return 1;
     const cyxwiz::test::RequestedTestDevice cpu{cyxwiz::DeviceType::CPU, 0, "cpu"};
     if (!cyxwiz::test::ActivateTestDevice(request.value_or(cpu))) return 1;
+    const size_t sum_bytes = af::isDoubleAvailable(af::getDevice()) ? sizeof(double) : sizeof(float);
 
     // A Mean loss weighted by its device denominator: (2 * 1 + 4 * 3) / (1 + 3)
     {
         cyxwiz::MetricAccumulator sums;
         const auto w1 = Scalar(1.0f), w3 = Scalar(3.0f);
+        g_host_reads = 0;
+        const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
         sums.AddLoss(Scalar(2.0f), &w1, 0.0f);
         sums.AddLoss(Scalar(4.0f), &w3, 0.0f);
+        Check(g_host_reads == 0, "loss totals stay on the device until a report");
         const auto totals = sums.Read("test", "test");
+        Check(g_host_reads == 1 && g_last_read_bytes == 2 * sum_bytes,
+              "a loss-only report reads just weighted loss and weight");
         Check(Near(totals.Loss(cyxwiz::Reduction::Mean), 3.5) && Near(totals.weight_sum, 4.0) && totals.finite &&
                   totals.batches == 2,
               "a Mean loss is the device-weighted mean (" + std::to_string(totals.Loss(cyxwiz::Reduction::Mean)) + ")");
+
+        cyxwiz::MetricAccumulator resumed;
+        resumed.Restore(totals);
+        Check(resumed.Read("test", "test").loss_sum == 14.0 && g_last_read_bytes == 2 * sum_bytes,
+              "a restored loss-only report retains two sums");
+        // The first regression batch extends the sums. Both host and device
+        // weights must keep those error terms intact on later batches.
+        resumed.AddRegression(Values({3, 4}, {1, 2}), Values({1, 5}, {1, 2}), 1, 2, {});
+        resumed.AddLoss(Scalar(3.0f), nullptr, 2.0f);
+        const auto mixed = resumed.Read("test", "test");
+        Check(g_last_read_bytes == 4 * sum_bytes && mixed.loss_sum == 20.0 && mixed.weight_sum == 6.0 &&
+                  mixed.absolute_error_sum == 3.0 && mixed.squared_error_sum == 5.0 && mixed.regression_values == 2,
+              "adding regression preserves loss totals and records both errors");
+        cyxwiz::MetricAccumulator restored;
+        restored.Restore(mixed);
+        restored.AddLoss(Scalar(4.0f), &w1, 0.0f);
+        const auto continued = restored.Read("test", "test");
+        Check(g_last_read_bytes == 4 * sum_bytes && continued.loss_sum == 24.0 && continued.weight_sum == 7.0 &&
+                  continued.absolute_error_sum == 3.0 && continued.squared_error_sum == 5.0 &&
+                  continued.regression_values == 2,
+              "a restored regression pass keeps all four sums");
+        restored.Restore(totals);
+        const auto merged = restored.Read("test", "test");
+        Check(g_last_read_bytes == 4 * sum_bytes && merged.loss_sum == 38.0 && merged.weight_sum == 11.0 &&
+                  merged.absolute_error_sum == 3.0 && merged.squared_error_sum == 5.0 && merged.regression_values == 2,
+              "restoring loss-only totals into a regression pass preserves errors");
     }
     // Two equally sized batches with different numbers of valid NLL
     // targets. A row-weighted mean would report 3 instead of 3.5.
@@ -125,6 +158,59 @@ int main() {
         cyxwiz::MetricAccumulator infinite;
         infinite.AddLoss(Scalar(std::numeric_limits<float>::infinity()), nullptr, 1.0f);
         Check(!infinite.Read("test", "test").finite, "an infinite loss makes the pass not finite");
+    }
+    // An overflowing device weight can leave the numerator finite. Reporting
+    // a perfect zero loss in that case would hide an invalid training pass.
+    {
+        cyxwiz::MetricAccumulator sums;
+        const auto heavy = Scalar(2.0e38f);
+        sums.AddLoss(Scalar(0.25f), &heavy, 0.0f);
+        sums.AddLoss(Scalar(0.25f), &heavy, 0.0f);
+        auto totals = sums.Read("test", "test");
+        if (sum_bytes == sizeof(double)) {
+            Check(totals.finite && Near(totals.Loss(cyxwiz::Reduction::Mean), 0.25),
+                  "wide totals retain the weighted mean");
+        } else {
+            Check(!totals.finite && !std::isfinite(totals.Loss(cyxwiz::Reduction::Mean)),
+                  "overflowing device weights invalidate the mean");
+        }
+        totals.weight_sum = std::numeric_limits<double>::infinity();
+        cyxwiz::MetricAccumulator restored;
+        restored.Restore(totals);
+        const auto invalid = restored.Read("test", "test");
+        Check(!invalid.finite && !std::isfinite(invalid.Loss(cyxwiz::Reduction::Mean)),
+              "an invalid restored denominator cannot produce a finite mean");
+    }
+    // Accuracy ignores its own sentinel and counts labels without a loss
+    // denominator. Keep Int64 comparisons intact on both residency paths.
+    {
+        const auto scores = Values({2, 2, 0, 1, 1, 0, 0, 1}, {4, 2});  // winners 0, 1, 0, 1
+        const auto check = [&](const cyxwiz::Tensor& labels, int ignore, size_t correct, size_t total) {
+            g_host_reads = 0;
+            const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+            const auto decision = cyxwiz::BuildClassificationDecisionScalar(
+                scores, labels, 4, 2, cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
+            Check(g_host_reads == 0, "classification must not download device labels or scores");
+            const auto counts = cyxwiz::ReadClassificationDecisionScalar(decision);
+            Check(counts.correct == correct && counts.total == total, "classification must count current labels");
+        };
+        const int32_t ids[] = {0, 1, -100, 0};
+        cyxwiz::Tensor labels({4}, ids, cyxwiz::DataType::Int32);
+        check(labels, -100, 2, 3);
+        labels.MutableData<int32_t>()[2] = 1;
+        check(labels, 1, 1, 2);
+        const int64_t wide[] = {int64_t{1} << 32, (int64_t{1} << 32) - 100, 0, -100};
+        const cyxwiz::Tensor host({4}, wide, cyxwiz::DataType::Int64);
+        check(host, -100, 1, 3);
+        labels.SetFromSemanticArray(host.GetSemanticArray(), {4});
+        check(labels, -100, 1, 3);
+        for (const int32_t ignore : {-100, 1}) {
+            const int32_t ignored[] = {ignore, ignore, ignore, ignore};
+            const cyxwiz::Tensor all_ignored({4}, ignored, cyxwiz::DataType::Int32);
+            check(all_ignored, ignore, 0, 0);
+            labels.SetFromSemanticArray(all_ignored.GetSemanticArray(), {4});
+            check(labels, ignore, 0, 0);
+        }
     }
     // Decision counts, as [correct, total] or with the two refusal counts
     {

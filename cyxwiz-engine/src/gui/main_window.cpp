@@ -1315,8 +1315,18 @@ MainWindow::MainWindow()
                     return input;
                 }
                 cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
-                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config);
-                if (!input->recipe) input->error = input->recipe.error;
+                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
+                    cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+                const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
+                const auto canvas = feeder < 0 ? std::string{} : node_editor_->CurrentRunResult(feeder).value_or(std::string{});
+                const auto root = project.GetProjectRoot();
+                const auto cache = GraphMaterializationCacheConfig(root);
+                input->prepare = [nodes, links, feeder, canvas, root, cache](cyxwiz::StudioRestart& attempt) {
+                    cyxwiz::PreparedDataKey key;
+                    if (feeder >= 0)
+                        key = cyxwiz::ComputePreparedDataKey(nodes, links, feeder, cyxwiz::DataRegistry::Instance(), root);
+                    BindRestartReaders(attempt, key, cache, canvas);
+                };
             } catch (const std::exception& e) { input->error = e.what(); }
             return input;
         };
@@ -2027,9 +2037,19 @@ MainWindow::MainWindow()
         }
     });
 
-    // Set up Compute Device selection callback (Preferences -> Device tab)
+    // Verification can concern a different device. Only retire a device-only
+    // refusal once the route that Train would actually request is authorized.
+    const auto recheck_training_device = [this] {
+        if (!training_plot_panel_) return;
+        const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
+        if (route.route_available && !route.route_unresolved && route.authorized &&
+            training_plot_panel_->ClearVerifiedDeviceFailure()) {
+            spdlog::info("Training device verified: {}. Choose Train to retry.", route.route_name);
+        }
+    };
+    toolbar_->SetDeviceEvidenceAppliedCallback(recheck_training_device);
     toolbar_->SetComputeDeviceChangedCallback(
-        [](cyxwiz::DeviceType type,
+        [recheck_training_device](cyxwiz::DeviceType type,
            int device_id,
            const std::string& physical_fingerprint,
            std::string& error) {
@@ -2062,6 +2082,7 @@ MainWindow::MainWindow()
                 "Committed compute device for next training run: backend={} device={}",
                 cyxwiz::ExecutionDeviceSelectionBackendName(type),
                 device_id);
+            recheck_training_device();
             return true;
         });
 
@@ -3343,7 +3364,10 @@ static void FitBrowserTabs(ImGuiDockNode* root, float width) {
     bool nodes = false, assets = false;
     for (auto* window : left->Windows) {
         if (window->ID == ImHashStr("Nodes")) nodes = true;
-        if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        else if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        // A custom tab group owns its saved splitter position. ImGui can
+        // scroll its tab bar when the user prefers a narrow dock.
+        else if (window->ID != ImHashStr("Graph outline") && window->ID != ImHashStr("Pattern Browser")) return;
         needed += ImGui::TabItemCalcSize(window).x;
     }
     if (!nodes || !assets) return;
@@ -4825,13 +4849,15 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
 
         // Loading a Data Input or running its pipeline can put the dashboard
         // into Preparing before these checks. A refusal has no worker to end it.
-        const auto blocked = [this](std::string reason = {}) {
+        bool device_only_blocker = false;
+        const auto blocked = [this, &device_only_blocker](std::string reason = {}) {
             if (training_plot_panel_ && training_plot_panel_->IsPreparing() &&
                 !cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
                 const auto error = std::find_if(compile_result_issues_.begin(), compile_result_issues_.end(),
                     [](const auto& issue) { return issue.level == cyxwiz::IssueLevel::Error && !issue.message.empty(); });
                 training_plot_panel_->SetPreparationFailed(error != compile_result_issues_.end() ? error->message :
-                    reason.empty() ? "Training blocked. See the compile report." : reason);
+                    reason.empty() ? "Training blocked. See the compile report." : reason,
+                    device_only_blocker);
             }
             ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, std::move(reason));
         };
@@ -4843,10 +4869,13 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // start training and trigger the popup with a "blocked" header
         // instead of silently logging.
         cyxwiz::TrainingConfiguration config;
-        BuildCompileResult(nodes, links, &config);
+        BuildCompileResult(nodes, links, &config, &device_only_blocker);
         if (!compile_result_success_) {
             blocked();
-            spdlog::error("StartTrainingFromGraph: blocked - graph has errors");
+            for (const auto& issue : compile_result_issues_) {
+                if (issue.level == cyxwiz::IssueLevel::Error)
+                    spdlog::error("StartTrainingFromGraph: blocked [{}] {}", issue.error_code, issue.message);
+            }
             return;
         }
 
@@ -6650,7 +6679,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
 
 void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
                                     const std::vector<NodeLink>& links,
-                                    cyxwiz::TrainingConfiguration* accepted) {
+                                    cyxwiz::TrainingConfiguration* accepted,
+                                    bool* device_only_blocker) {
+    if (device_only_blocker) *device_only_blocker = false;
+    bool refused_device = false;
     spdlog::info("BuildCompileResult: compiling {} nodes, {} links", nodes.size(), links.size());
 
     compile_result_issues_.clear();
@@ -6718,7 +6750,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         if (config.is_valid && !config.rl) {
             const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
             for (auto& issue : gui::CheckGraphLaunchReadiness(
-                     nodes, config, cyxwiz::DataRegistry::Instance(), &route)) {
+                     nodes, config, cyxwiz::DataRegistry::Instance(), &route, &refused_device)) {
                 if (issue.level == cyxwiz::IssueLevel::Error) compile_result_success_ = false;
                 compile_result_issues_.push_back(std::move(issue));
             }
@@ -6835,11 +6867,14 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
-        spdlog::info("BuildCompileResult: {} - {} layers, {} errors / {} warnings",
-                     config.is_valid ? "valid" : "INVALID",
-                     config.layers.size(),
-                     config.CountIssues(cyxwiz::IssueLevel::Error),
-                     config.CountIssues(cyxwiz::IssueLevel::Warning));
+        const auto count = [&](cyxwiz::IssueLevel level) {
+            return std::count_if(compile_result_issues_.begin(), compile_result_issues_.end(),
+                                 [level](const auto& issue) { return issue.level == level; });
+        };
+        const auto errors = count(cyxwiz::IssueLevel::Error);
+        spdlog::info("BuildCompileResult: {} - layers={}, errors={}, warnings={}",
+                     compile_result_success_ ? "valid" : config.is_valid ? "launch blocked" : "INVALID",
+                     config.layers.size(), errors, count(cyxwiz::IssueLevel::Warning));
 
         // Populate pin state on the node editor so pins turn green
         // (compile passed) or red filled (compile failed) after compile.
@@ -6854,6 +6889,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             }
         }
         if (accepted && compile_result_success_) *accepted = std::move(config);
+        if (device_only_blocker) *device_only_blocker = refused_device && errors == 1;
     } catch (const std::exception& e) {
         compile_result_success_ = false;
         cyxwiz::ValidationIssue exc_issue;
@@ -7008,10 +7044,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // As Train's preflight: supplied Test rows the pipeline run joined to the
     // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
     // input without its own Label column reads the training label.
-    cyxwiz::MarkJoinedSuppliedRoles(config.dataset_roles);
-    for (auto* role : {&config.dataset_roles.dev, &config.dataset_roles.test}) {
-        if (role->IsSupplied() && role->label_column.empty()) role->label_column = label_column;
-    }
+    cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
     spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
                  config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"

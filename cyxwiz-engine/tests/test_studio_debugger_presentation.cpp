@@ -777,8 +777,14 @@ int main() {
             TrainingRunRecord legacy;
             legacy.run_id = "untyped";
             legacy.epochs = {{1, 1.25f, 0.f, .99f, 0.f}};
+            legacy.trace.available = true;
+            legacy.trace.assigned = {1, 1, 1};
+            legacy.trace.groups = {"Whole classes", 3, 3, 1, 0, {0, 0, 0}, {}, {{3, 0, 0}}};
+            legacy.trace.windows = {3, 4, 1, 0, {{0, 4, 5, 0}, {1, 6, 7, 0}, {2, 8, 9, 0}}};
             Check(SaveTrainingRunRecord(legacy), "save untyped metrics");
             const auto old = LoadTrainingRunRecord(legacy.run_id);
+            Check(old && old->trace.available && !old->trace.groups.Valid() && !old->trace.windows.total &&
+                  !old->trace.pairs.Available(), "contradictory assignments drop only optional evidence");
             Check(old && old->Metric() == RunMetric::Unknown && !old->epochs.front().train_metric &&
                   !old->epochs.front().val_metric && old->epochs.front().val_loss == .99f,
                   "ambiguous untyped zero keeps loss without inventing a score");
@@ -813,7 +819,17 @@ int main() {
             run.trace.after_split = 1;
             run.trace.excluded_before = {11};
             run.trace.excluded_after = {7};
+            run.trace.assigned = {1, 1, 1};
+            run.trace.pairs.validation.kind = sample_trace::PairCheck::IdentifierClear;
+            run.trace.pairs.test.kind = sample_trace::PairCheck::ExactLimit;
+            run.trace.groups = {"Manifest groups", 3, 3, 2, 1, {1, 0, 0}, {.5, .25, .25}, {{1, 1, 0}, {0, 0, 1}}};
+            run.trace.windows = {3, 4, 1, 0, {{0, 4, 6, 0}, {1, 5, 7, 1}, {2, 8, 10, 2}}};
             Check(SaveTrainingRunRecord(run), "save numerical difference run");
+            const auto summary = LoadTrainingRunRecord(id, CaptureRead::History);
+            Check(summary && summary->epochs.size() == run.epochs.size() &&
+                  summary->studio_graph == run.studio_graph && summary->scores.best.value == .731f &&
+                  summary->trace.dataset.empty() && summary->label_values.empty(),
+                  "history keeps identity and scores without restoring samples or traces");
             const auto restored = LoadTrainingRunRecord(id);
             Check(restored && restored->Metric() == RunMetric::Concordance &&
                   restored->scores.best.value == .731f && restored->epochs[0].train_metric == 0.f &&
@@ -827,6 +843,11 @@ int main() {
                   restored->trace.excluded_before == run.trace.excluded_before &&
                   restored->trace.excluded_after == run.trace.excluded_after,
                   "preserve split sources and exclusions across restart");
+            Check(restored && restored->trace.groups.Complete() && restored->trace.groups.shared == 1 &&
+                  restored->trace.windows.Complete() && sample_trace::WindowPairs(restored->trace.windows).size() == 1 &&
+                  sample_trace::PairVerified(restored->trace.pairs.validation) &&
+                  restored->trace.pairs.test.kind == sample_trace::PairCheck::ExactLimit,
+                  "role checks, anonymous groups and target overlaps survive restart");
             for (int epoch : {1, 2}) {
                 std::vector<CapturedLayer> layers;
                 for (size_t call : {0, 1, 2}) {
@@ -857,6 +878,14 @@ int main() {
         save(q.a, 1, false);
         save(q.b, 1, true);
         {
+            const auto labels = ListLayerCaptureInfo(q.a, CaptureRead::History);
+            const auto full = ListLayerCaptureInfo(q.a);
+            Check(labels.size() == 2 && full.size() == labels.size(), "history lists every epoch");
+            for (size_t i = 0; i < full.size(); ++i)
+                Check(labels[i].label == full[i].label && labels[i].epoch == full[i].epoch &&
+                      labels[i].bytes == 0 && full[i].bytes > 0, "only opened captures measure disk usage");
+        }
+        {
             namespace bh = cyxwiz::backward_history;
             auto pins = q;
             pins.kind = diff::Kind::History;
@@ -875,7 +904,10 @@ int main() {
             e.input = true;
             a.events.push_back(e);
             bh::Save(a);
-            Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
+            const auto standalone = diff::Compare(pins);
+            Check(standalone.observed_only, "B without history permits A inspection only");
+            Check(standalone.rows.at(0).output == "Output slot 1" && standalone.rows.at(1).output == "Input slot 1",
+                  "legacy slot zero must never look like a directed canvas pin");
             const auto legacy = bh::Load(a.run, 1);
             Check(legacy && !legacy->columns && legacy->scores.empty(), "old pin capture has no inferred scores");
             Check(legacy->losses.empty() && legacy->transforms.empty(),"older batches have no inferred details");
@@ -905,6 +937,8 @@ int main() {
             Check(!bh::CheckBranch(fork,2,0,{0,1})->matches,"mismatched sum fails");
             fork.truncated=true;
             Check(!bh::CheckBranch(fork,2,0,{0,1}),"truncated pass has no branch verdict");
+            a.events[0].pin = 12;
+            a.events[1].pin = 11;
             a.columns = 2;
             a.scores = {-1.f, 2.f, 3.f, 4.f};
             a.targets = {1.f, 0.f};
@@ -918,6 +952,8 @@ int main() {
             b.events[0].values[9] = .75f;
             bh::Save(b);
             auto paired = diff::Compare(pins);
+            Check(paired.rows.at(0).output == "OUT 12" && paired.rows.at(1).output == "IN 11",
+                  "backward history uses the live directed pin IDs even for the first slot");
             Check(paired.reordered && !paired.blocked && paired.partial == 2 && paired.hits == 1 &&
                   paired.first.row == 1 && paired.first.offset == 9 && paired.rows[1].other_order == 1,
                   "order differs but identity and partial coverage survive");

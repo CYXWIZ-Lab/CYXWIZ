@@ -6,6 +6,7 @@
 #include <cstdint>
 
 namespace cyxwiz {
+namespace update_history { struct Step; class BranchCollector; }
 struct BuiltModuleProvenance;
 struct StudioRecording;
 class RunObjective;
@@ -50,6 +51,7 @@ struct Pass {
     size_t columns = 0;
     std::vector<RowLoss> losses;
     std::vector<TransformStep> transforms;
+    BatchOrigin origin;
 };
 
 // Validation is forward only. It never fills backward events or fixed-evaluation samples.
@@ -71,6 +73,7 @@ struct ValidationBatch {
         std::vector<float> targets, predictions, probabilities;
     };
     std::vector<Input> inputs;
+    BatchOrigin origin;
 };
 struct Validation {
     std::string run;
@@ -104,7 +107,8 @@ std::optional<size_t> MapIndex(const Pass& pass, size_t from, size_t to, size_t 
 class Recorder final : public BackwardObserver {
 public:
     Recorder(IExecutableModel& model, const std::vector<BuiltModuleProvenance>& modules,
-             const RunObjective& objective, const StudioRecording& graph, Pass pass);
+             const RunObjective& objective, const StudioRecording& graph, Pass pass,
+             update_history::Step* update = nullptr);
     ~Recorder() override;
     Recorder(const Recorder&) = delete;
     Recorder& operator=(const Recorder&) = delete;
@@ -123,6 +127,7 @@ private:
     const StudioRecording& graph_;
     Pass pass_;
     BackwardObserver* prior_;
+    std::unique_ptr<update_history::BranchCollector> branches_;
 };
 // Scope the observer to just the ordinary objective forward on this thread.
 class LossCapture final : public LossTrace {

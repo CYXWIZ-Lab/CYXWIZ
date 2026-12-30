@@ -67,6 +67,9 @@ struct TrainedPolicy {
     // with the saved policy as its provenance; empty when not recorded (a
     // policy saved before the record existed).
     std::string compute_path_json;
+    // Saved only for this snapshot. Resuming training must not reuse its scores.
+    std::string reference_json;
+    std::string training_world;
     // Steps trained and the last mean return of 100 episodes
     int64_t steps = 0;
     float mean_return = std::numeric_limits<float>::quiet_NaN();
@@ -204,6 +207,8 @@ struct PolicyRecord {
     const std::vector<PpoUpdateMetrics>* updates = nullptr;         // PPO's run so far
     const std::vector<OffPolicyUpdateMetrics>* reports = nullptr;   // SAC's, TD3's or DQN's
     std::string compute_path_json;  // TrainedPolicy::compute_path_json
+    std::string reference_json;
+    std::string training_world;
     int64_t steps = 0;
     float mean_return = std::numeric_limits<float>::quiet_NaN();
 };

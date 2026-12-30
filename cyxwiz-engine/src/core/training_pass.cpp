@@ -651,6 +651,8 @@ std::string ObjectivePass::NonFiniteWords(std::string_view one_loss) const {
         if (parts_[i]->totals.finite) continue;
         const std::string loss =
             parts_.size() == 1 ? std::string(one_loss) : "the '" + objective_.At(i).label + "' loss";
+        if (!std::isfinite(parts_[i]->totals.weight_sum))
+            return loss + " has a non-finite sum of loss weights";
         return loss + " became " + (std::isnan(parts_[i]->totals.loss_sum) ? "NaN" : "infinite");
     }
     return {};

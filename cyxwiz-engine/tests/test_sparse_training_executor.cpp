@@ -3,6 +3,7 @@
 #include "core/debug_run_paths.h"
 #include "core/training_batcher_setup.h"
 #include "core/training_executor.h"
+#include "core/studio_live_debug.h"
 #include "core/training_trace_collector.h"
 #include "route_qualification_test_fixture.h"
 
@@ -74,6 +75,7 @@ cyxwiz::TrainingConfiguration MakeConfig(
     cyxwiz::CompiledLayer dense;
     dense.type = gui::NodeType::Dense;
     dense.units = 2;
+    dense.node_id = 17;
     config.layers.push_back(dense);
     return config;
 }
@@ -99,6 +101,11 @@ int main() {
           "sparse Train/Dev/Test lifecycle must resolve every batcher");
 
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(resolved)));
+    cyxwiz::LiveMarker marker;
+    marker.graph.nodes = {{17, int(gui::NodeType::Dense), "Sparse projection", {{0,21,0},{1,22,0}}}};
+    marker.watches = {{17,0,false,{2},22},{17,0,true,{2},21,true}};
+    auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
+    executor.SetStudioDebug({}, live);
     cyxwiz::TrainingMetrics final_metrics;
     bool completed = false;
     int batch_callbacks = 0;
@@ -114,6 +121,11 @@ int main() {
 
     Check(completed && final_metrics.terminal_status == "completed",
           "sparse training lifecycle must complete");
+    const auto coverage = live->Read();
+    Check(!live->Armed() && coverage.calls.empty() && coverage.pins.size() == 2 &&
+          coverage.pins[0].status == cyxwiz::PinStatus::Unsupported &&
+          coverage.pins[1].status == cyxwiz::PinStatus::Unsupported,
+          "actual sparse ingress cannot support a live stop or prove a skipped gradient");
     Check(batch_callbacks == 1 && final_metrics.optimizer_step_count == 1,
           "sparse training lifecycle must execute and update one Train batch");
     Check(final_metrics.has_validation_metrics &&

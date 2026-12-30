@@ -98,6 +98,8 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/plugin_ui.h
     plugin/environment_api.h
     plugin/environment_state_api.h
+    plugin/environment_world_api.h
+    plugin/interfaces/i_environment_batch_world.h
     plugin/environment_plugin.h
     plugin/environment_text.h
     plugin/interfaces/arrow_c_stream.h
@@ -375,6 +377,8 @@ set(ENGINE_SOURCES
     src/core/studio_compare_presentation.cpp
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
+    src/core/studio_visuals_presentation.cpp
+    src/core/studio_result_trace.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_preparation.cpp
     src/core/debug_numerics.cpp
@@ -852,10 +856,16 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_preparation.cpp
     src/gui/panels/studio_debugger_run_view.cpp
     src/gui/panels/studio_debugger_runtime.cpp
+    src/gui/panels/studio_debugger_health.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp
+    src/gui/panels/studio_debugger_visuals.cpp
+    src/gui/panels/studio_debugger_trace.cpp
     src/gui/panels/studio_debugger_live.cpp
+    src/gui/panels/studio_debugger_rolling.cpp
     src/gui/panels/studio_debugger_optimizer.cpp
+    src/gui/panels/studio_debugger_update.cpp
+    src/core/studio_update_presentation.cpp
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
@@ -4463,6 +4473,16 @@ set_target_properties(test_round_update_codec PROPERTIES
 )
 
 # ===== Test: Graph Executable Model =====
+add_executable(test_studio_health_presentation tests/test_studio_health_presentation.cpp)
+target_include_directories(test_studio_health_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_studio_health_presentation PRIVATE cyxwiz-training-core imgui::imgui
+    spdlog::spdlog fmt::fmt cyxwiz-backend)
+if(WIN32)
+    target_compile_definitions(test_studio_health_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_studio_health_presentation PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 add_executable(test_graph_executable_model
     tests/test_graph_executable_model.cpp
 )
@@ -6435,6 +6455,15 @@ add_executable(test_training_executor_arrow_parquet
 )
 target_link_libraries(test_training_executor_arrow_parquet PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_training_executor_arrow_parquet)
+add_executable(test_studio_update_capture tests/test_studio_update_capture.cpp)
+configure_training_executor_harness(test_studio_update_capture)
+add_test(NAME studio_rolling_training COMMAND test_studio_update_capture --rolling)
+add_executable(test_studio_rolling_capture tests/test_studio_rolling_capture.cpp)
+configure_training_executor_harness(test_studio_rolling_capture)
+add_test(NAME studio_rolling_capture COMMAND test_studio_rolling_capture)
+add_executable(test_update_history tests/test_update_history.cpp)
+configure_training_executor_harness(test_update_history)
+add_test(NAME studio_update_history COMMAND test_update_history)
 target_sources(test_training_executor_arrow_parquet PRIVATE tests/test_training_randomness.cpp)
 target_sources(test_training_executor_arrow_parquet PRIVATE
     tests/test_training_spatial_ingress.cpp)
@@ -6511,7 +6540,7 @@ configure_training_executor_harness(test_training_scheduler_lifecycle)
 add_executable(test_training_manager_session
     tests/test_training_manager_session.cpp
 )
-target_link_libraries(test_training_manager_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_training_manager_session PRIVATE cyxwiz-engine-lib SndFile::sndfile)
 configure_training_executor_harness(test_training_manager_session)
 target_link_libraries(test_training_manager_session PRIVATE
     cyxwiz-implot3d
@@ -6994,6 +7023,19 @@ add_executable(test_studio_compare_presentation
 add_executable(test_studio_debugger_presentation
     tests/test_studio_debugger_presentation.cpp
 )
+add_executable(test_studio_visuals_presentation tests/test_studio_visuals_presentation.cpp)
+target_include_directories(test_studio_visuals_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_studio_visuals_presentation PRIVATE cyxwiz-engine-lib cyxwiz-backend
+    imgui::imgui nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+set_target_properties(test_studio_visuals_presentation PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME studio_visuals_presentation COMMAND test_studio_visuals_presentation)
+add_executable(test_studio_result_trace tests/test_studio_result_trace.cpp)
+target_include_directories(test_studio_result_trace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_studio_result_trace PRIVATE cyxwiz-engine-lib cyxwiz-backend
+    imgui::imgui nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+set_target_properties(test_studio_result_trace PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME studio_result_trace COMMAND test_studio_result_trace)
 target_link_libraries(test_studio_debugger_presentation PRIVATE cyxwiz-engine-lib)
 
 target_include_directories(test_studio_debugger_presentation PRIVATE
@@ -11066,6 +11108,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_metric_graph_training
     test_training_health
     test_regularization_node_training
+    test_studio_update_capture
+    test_studio_rolling_capture
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job

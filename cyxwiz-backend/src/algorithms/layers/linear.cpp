@@ -14,6 +14,8 @@
 
 #include <arrayfire.h>
 #include "../arrayfire_matmul.h"
+#include "../arrayfire_indexed.h"
+#include <algorithm>
 
 namespace cyxwiz {
 namespace {
@@ -217,6 +219,43 @@ struct LinearLayer::SparseCsrDevice {
 };
 
 namespace {
+
+// Transposed sparse multiplication can scatter into the same gradient
+// from several CUDA blocks. Reduce by feature in a fixed row order instead,
+// using the CSR already uploaded for the forward pass.
+af::array CudaSparseWeightGradient(const af::array& matrix, const af::array& grad) {
+    const auto coo = af::sparseConvertTo(matrix, AF_STORAGE_COO);
+    af::array rows = af::sparseGetRowIdx(coo);
+    af::array features = af::sparseGetColIdx(coo);
+    af::array values = af::sparseGetValues(coo);
+    const dim_t count = values.elements();
+    const dim_t outputs = grad.dims(1);
+    if (count > 1) {
+        af::array sorted, order;
+        const auto key = features.as(u64) * static_cast<unsigned long long>(matrix.dims(0)) + rows.as(u64);
+        SortWithIndex(sorted, order, key);
+        features = af::lookup(features, order, 0);
+        rows = af::lookup(rows, order, 0);
+        values = af::lookup(values, order, 0);
+    }
+    // Bound the gathered contribution matrix even with a wide output.
+    const dim_t width = (std::max)(dim_t{1}, dim_t{1 << 20} / count);
+    af::array result = af::constant(0.0f, matrix.dims(1), outputs, f32);
+    for (dim_t first = 0; first < outputs; first += width) {
+        const dim_t n = (std::min)(width, outputs - first);
+        const af::seq part(static_cast<double>(first), static_cast<double>(first + n - 1));
+        const af::array dy = af::lookup(grad(af::span, part), rows, 0);
+        const af::array products = dy * af::tile(values, 1, static_cast<unsigned>(n));
+        if (count == 1) {
+            result(features, part) = products;
+        } else {
+            af::array unique, sums;
+            af::sumByKey(unique, sums, features, products, 0);
+            result(unique, part) = sums;
+        }
+    }
+    return af::transpose(result);
+}
 
 bool SameCsrView(const LinearSparseCsrBatchView& a, const LinearSparseCsrBatchView& b) {
     return a.rows == b.rows && a.columns == b.columns && a.nnz == b.nnz && a.row_offsets == b.row_offsets &&
@@ -435,6 +474,8 @@ void LinearLayer::BackwardSparseCsr(
                 static_cast<dim_t>(out_features_),
                 static_cast<dim_t>(in_features_),
                 f32);
+        } else if (af::getActiveBackend() == AF_BACKEND_CUDA) {
+            weight_grad_gpu = CudaSparseWeightGradient(SparseCsrFor(input, true).matrix, grad_gpu);
         } else {
             const af::array& sparse_input = SparseCsrFor(input, true).matrix;
             af::array feature_by_output = cyxwiz::DeviceMatMul(

@@ -23,7 +23,7 @@ public:
     // Grouped-query attention (GQA; multi-query when num_kv_heads == 1):
     // W_k/W_v are [num_kv_heads * head_dim, embed_dim] and each key/value head
     // serves num_heads / num_kv_heads consecutive query heads. num_kv_heads
-    // must divide num_heads. ArrayFire path only when num_kv_heads < num_heads.
+    // must divide num_heads. Fused providers receive the compact K/V heads.
     MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout,
                             bool use_bias, int num_kv_heads);
 
@@ -61,7 +61,8 @@ public:
     // Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX
     // half-split convention): Q and K of every head are rotated by
     // position * base^(-2i/head_dim) before the scores. Positions start at 0
-    // for both query and key. Requires an even head_dim and the ArrayFire path.
+    // for a full sequence. The incremental path uses absolute positions.
+    // Full-width rotation requires an even head_dim.
     // fraction < 1 rotates only the first round_down_even(fraction * head_dim)
     // features of each head (partial RoPE, GPT-NeoX rotary_pct); the
     // frequencies then use that rotary width.
@@ -107,7 +108,7 @@ public:
     // QK normalization (OLMo 2 / Gemma 3 / Qwen3): each head's query and key
     // vectors are RMS-normalized over head_dim and scaled by learned gammas
     // (q_norm_gamma, k_norm_gamma: [head_dim], shared across heads, init 1)
-    // after projection and before RoPE. ArrayFire path only.
+    // after projection and before RoPE on either attention route.
     void SetQKNorm(bool enabled, float eps = 1e-5f);
     bool UsesQKNorm() const { return qk_norm_; }
     float GetQKNormEps() const { return qk_norm_eps_; }
@@ -153,6 +154,7 @@ private:
     std::shared_ptr<const SequenceLengths> forward_key_lengths_;
 
     void InitializeWeights();
+    void ClearForwardState();
     Tensor ForwardArrayFire(const Tensor& query, const Tensor& key,
                             const Tensor& value, const Tensor* attn_mask);
     Tensor BackwardArrayFire(const Tensor& grad_output);

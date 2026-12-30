@@ -1,6 +1,7 @@
 #include "rl_training_run.h"
 
 #include "engine_terms.h"
+#include "evaluation_report.h"
 
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../path_text.h"
@@ -152,7 +153,16 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
     learning_ = false;
     state_ = State::Running;
     try {
-        worker_ = std::thread([this, activity = std::move(activity)] { Run(); });
+        worker_ = std::thread([this, activity = std::move(activity)]() mutable {
+            State result;
+            {
+                // Polling clients can start the next run as soon as this one
+                // ends. Release the device and process claim before publishing.
+                const TrainingActivity claim(std::move(activity));
+                result = Run();
+            }
+            state_ = result;
+        });
     } catch (const std::exception& e) {
         state_ = State::Failed;
         error = e.what();
@@ -835,6 +845,7 @@ std::shared_ptr<TrainedPolicy> RLTrainingRun::BestToPlay(const TrainedPolicy& la
     best->steps = kept->steps;
     best->mean_return = kept->mean_return;
     best->compute_path_json = last.compute_path_json;
+    best->training_world = last.training_world;
     return best;
 }
 
@@ -847,7 +858,8 @@ bool RLTrainingRun::CompareBestAndLast(const std::shared_ptr<TrainedPolicy>& bes
     EvaluationSpec spec;
     spec.environment_key = c.environment_key;
     spec.environment_settings = c.environment_settings;
-    spec.players = {{"Best", EvaluationPlayer::Kind::Policy, best}, {"Last", EvaluationPlayer::Kind::Policy, last}};
+    if (best) spec.players.push_back({"Best", EvaluationPlayer::Kind::Policy, best});
+    spec.players.push_back({"Last", EvaluationPlayer::Kind::Policy, last});
     // The task as trained, on starts of its own: the same for both, and not the ones the run began with
     EvaluationCondition as_trained;
     as_trained.name = "As trained";
@@ -859,9 +871,11 @@ bool RLTrainingRun::CompareBestAndLast(const std::shared_ptr<TrainedPolicy>& bes
     spec.episodes = starts;
 
     BestOrLast result;
-    result.total = 2 * starts;
-    result.best.update = best->IsOffPolicy() ? best->reports.back().report : best->updates.back().update;
-    result.best.steps = best->steps;
+    result.total = static_cast<int>(spec.players.size()) * starts;
+    if (best) {
+        result.best.update = best->IsOffPolicy() ? best->reports.back().report : best->updates.back().update;
+        result.best.steps = best->steps;
+    }
     result.last.update = last->IsOffPolicy() ? last->reports.back().report : last->updates.back().update;
     result.last.steps = last->steps;
     std::stop_token stop;
@@ -872,14 +886,38 @@ bool RLTrainingRun::CompareBestAndLast(const std::shared_ptr<TrainedPolicy>& bes
         stop = compare_stop_.get_token();
     }
     comparing_ = true;
-    spdlog::info("{}: the best policy (update {}) and the last one (update {}) play the same {} starts", learner,
-                 result.best.update, result.last.update, starts);
+    spdlog::info("{}: evaluating {} policies on {} fixed starts", learner, spec.players.size(), starts);
     const EvaluationOutcome outcome =
         RunPolicyEvaluation(spec, stop, {}, [this, starts](size_t player, size_t, int episodes) {
             std::lock_guard<std::mutex> lock(mutex_);
             compared_.played = static_cast<int>(player) * starts + episodes;
         });
     comparing_ = false;
+    // Keep each report with the exact network that produced it, even if the
+    // user later switches between best and last. Never publish a partial run.
+    if (outcome.state == EvaluationOutcome::State::Finished && outcome.results.size() == spec.players.size()) {
+        EvaluationRecord reference;
+        reference.spec = spec;
+        plugin::PluginEnvironmentRegistry::Evaluation suggested;
+        std::string reason;
+        if (plugin::PluginEnvironmentRegistry::Instance().DescribeEvaluation(
+                spec.environment_key, spec.environment_settings, suggested, reason) && suggested.described)
+            reference.goals = suggested.evaluation.goals;
+        for (size_t i = 0; i < spec.players.size(); ++i) {
+            const auto& results = outcome.results[i];
+            if (results.size() != 1 || results.front().episodes.size() != static_cast<size_t>(starts)) continue;
+            reference.spec.players = {spec.players[i]};
+            reference.results = {results};
+            (i == 0 && best ? best : last)->reference_json = EvaluationJson(reference);
+        }
+    }
+    if (!best) {
+        if (outcome.state == EvaluationOutcome::State::Failed)
+            spdlog::warn("{}: fixed starts unavailable: {}", learner, outcome.message);
+        std::lock_guard<std::mutex> lock(mutex_);
+        compared_ = {};  // No best-versus-last decision to display.
+        return false;
+    }
     if (outcome.state == EvaluationOutcome::State::Finished && outcome.results.size() == 2 &&
         outcome.results[0].size() == 1 && outcome.results[1].size() == 1) {
         const EvaluatedCondition& of_best = outcome.results[0][0];
@@ -1185,7 +1223,7 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
     return ok;
 }
 
-void RLTrainingRun::Run() {
+RLTrainingRun::State RLTrainingRun::Run() {
     const auto& c = *config_;
     const bool off_policy = IsOffPolicy(c.algorithm);
     const char* learner = Learner();
@@ -1196,7 +1234,7 @@ void RLTrainingRun::Run() {
         EndKeeping("failed", why);  // before the state says so: the run's folder is free when it does
         std::lock_guard<std::mutex> lock(mutex_);
         message_ = why;
-        state_ = State::Failed;
+        return State::Failed;
     };
     try {
         // The device: the user's route under the session's execution policy, as supervised
@@ -1225,8 +1263,7 @@ void RLTrainingRun::Run() {
         if (lease.cancelled) {
             std::lock_guard<std::mutex> lock(mutex_);
             message_ = "Stopped while waiting for the GPU";
-            state_ = State::Stopped;
-            return;
+            return State::Stopped;
         }
         if (!lease.error.empty()) spdlog::warn("{}: {}; the run goes on without it", learner, lease.error);
         const ScopedActiveExecutionDeviceContext active_device_scope;
@@ -1355,7 +1392,10 @@ void RLTrainingRun::Run() {
             }
             return fail(error);
         }
-        if (trained) trained->compute_path_json = ComputePathRecordJson(ComputeRecord()).dump();
+        if (trained) {
+            trained->compute_path_json = ComputePathRecordJson(ComputeRecord()).dump();
+            trained->training_world = batch->TrainingWorld();
+        }
         const bool stopped = stop_requested_;
         TrainingTraceCollector::Instance().FinishRun(stopped ? "stopped" : "completed");
         traced = false;
@@ -1366,13 +1406,8 @@ void RLTrainingRun::Run() {
         // play, and a run that ended by itself plays them on the same starts
         // and keeps the better one
         std::shared_ptr<TrainedPolicy> best = trained ? BestToPlay(*trained) : nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            last_trained_ = trained;
-            best_trained_ = best;
-        }
         bool keeps_best = false;
-        if (best && !stopped && c.keeping.compare_starts > 0) {
+        if (trained && !stopped && c.keeping.compare_starts > 0) {
             batch.reset();  // the training's copies leave before the comparison makes its own
             try {
                 keeps_best = CompareBestAndLast(best, trained);
@@ -1389,17 +1424,18 @@ void RLTrainingRun::Run() {
         // A run with two policies says in its folder which one it kept
         if (best) NoteRunKept(RunFolder(), ended_at_, keeps_best ? "best" : "last");
         std::lock_guard<std::mutex> lock(mutex_);
+        last_trained_ = trained;
+        best_trained_ = best;
         trained_ = keeps_best ? std::move(best) : std::move(trained);
         if (stopped) {
             message_ = "Stopped";
-            state_ = State::Stopped;
         } else {
             message_ = "Finished";
-            state_ = State::Finished;
         }
         spdlog::info("{}: {}", learner, message_);
+        return stopped ? State::Stopped : State::Finished;
     } catch (const std::exception& e) {
-        fail(std::string(learner) + " training failed: " + e.what());
+        return fail(std::string(learner) + " training failed: " + e.what());
     }
 }
 

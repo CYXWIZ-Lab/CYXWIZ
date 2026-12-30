@@ -544,12 +544,13 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
     tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
     af::dim4 position_dims = logits.dims();
     position_dims[prepared.class_axis] = 1;
-    // Same guard as the general path: an all-ignored batch divides by 1.
-    const af::array scale = mean
-        ? 1.0f / (prepared.denominator + (prepared.denominator == 0.0f).as(f32))
-        : af::constant(1.0f, 1, f32);
-    const af::array position_scale = af::moddims(prepared.valid, position_dims) *
-                                     af::tile(scale, position_dims);
+    const auto make_position_scale = [&]() -> af::array {
+        // Same guard as the general path: an all-ignored batch divides by 1.
+        const af::array scale = mean
+            ? 1.0f / (prepared.denominator + (prepared.denominator == 0.0f).as(f32))
+            : af::constant(1.0f, 1, f32);
+        return af::moddims(prepared.valid, position_dims) * af::tile(scale, position_dims);
+    };
     const af::array shifted = logits - af::tile(prepared.row_max, tile_dims);
     af::array probability = af::exp(shifted - af::tile(prepared.log_sum_exp, tile_dims));
     if (!prepared.all_valid) {
@@ -563,8 +564,15 @@ af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassInd
         af::getActiveBackend() == AF_BACKEND_OPENCL) {
         const af::array offsets = af::moddims(af::range(af::dim4(logits.elements()), 0, s32), logits.dims());
         const af::array target = offsets == af::tile(prepared.linear_target, tile_dims);
-        return (probability - target.as(f32)) * af::tile(position_scale, tile_dims);
+        const af::array delta = probability - target.as(f32);
+        if (prepared.all_valid) {
+            // Validation proved that every row contributes. The positive
+            // batch size is exact in Float32 here, and needs no device read.
+            return mean ? delta * (1.0f / static_cast<float>(logits.dims(0))) : delta;
+        }
+        return delta * af::tile(make_position_scale(), tile_dims);
     }
+    const af::array position_scale = make_position_scale();
     af::array gradient = probability * af::tile(position_scale, tile_dims);
     af::array flat_gradient = af::flat(gradient);
     af::array selected = flat_gradient(prepared.linear_target) - af::flat(position_scale);
