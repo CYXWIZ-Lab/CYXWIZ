@@ -95,6 +95,7 @@ public:
     // until a Reset returned true (the view's calls and Stats still reach
     // the plugin).
     static constexpr uint64_t kMaxStateBytes = uint64_t{1} << 30;
+    const std::string& TrainingWorld() const { return training_world_; }
     bool CanSaveState() const { return state_.save != nullptr && !terms_; }
     bool SaveState(std::vector<uint8_t>& state, std::string& error);
     bool RestoreState(const std::vector<uint8_t>& state, std::string& error);
@@ -121,6 +122,7 @@ private:
     bool started_ = false;  // a Reset or a RestoreState returned true
     bool lost_ = false;     // a RestoreState was refused: the copies wait for a Reset
     std::unique_ptr<rl::EngineTermRun> terms_;  // null: the task has no Python terms
+    std::string training_world_;
     CyxwizEnvironmentState state_{};            // save null: the plugin does not offer its copies' state
     const CyxwizEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch

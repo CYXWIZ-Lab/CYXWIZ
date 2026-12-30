@@ -98,7 +98,8 @@ std::atomic<int> g_live{0};  // the batches there are now
 // of its lane and comes one closer a step. At the end its episode ends
 // ("arrived") and the next one starts a step longer, or at 3 after 6. The
 // kept ones save their copies: the steps the batch has made, and each lane.
-class LaneBatch final : public plugin::IEnvironmentBatch, public plugin::IEnvironmentBatchState {
+class LaneBatch final : public plugin::IEnvironmentBatch, public plugin::IEnvironmentBatchState,
+                        public plugin::IEnvironmentBatchWorld {
 public:
     LaneBatch(int count, bool choice, bool kept)
         : number_(++g_script.batches), choice_(choice), kept_(kept), left_(static_cast<size_t>(count)),
@@ -111,6 +112,7 @@ public:
     int ActionSize() const override { return 1; }
     int EndingCount() const override { return 1; }
     std::string LastError() const override { return error_; }
+    std::string_view TrainingWorld() const noexcept override { return "lane-fixture-v1"; }
     bool CanSaveState() const override { return kept_ && !g_script.forgot_copies; }
     bool SaveState(std::vector<uint8_t>& state) override {
         ++g_script.saves;
@@ -334,6 +336,7 @@ Run::State Train(Run& run, const Graph& g, const Run::Storage& storage) {
         return Run::State::Failed;
     }
     while (run.Active()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    Check(!Run::AnyActive(), "a terminal state releases the process training claim");
     return run.GetState();
 }
 
@@ -1534,10 +1537,12 @@ void CheckBestPolicy(const fs::path& root) {
         };
         const bool one = Ends(run, g, {root / "one", {}}, Run::State::Finished,
                               "the run whose last policy is its best one finishes") &&
-                         run.BestSoFar().update == 10 && run.Compared().state == Compared::None && g_script.batches == 1 &&
+                         run.BestSoFar().update == 10 && run.Compared().state == Compared::None && g_script.batches == 2 &&
+                         run.Trained() && run.Trained()->training_world == "lane-fixture-v1" &&
+                         run.Trained()->reference_json.find("initial_observation_sha256") != std::string::npos &&
                          !run.KeepBest(true) && Reports(run.Trained()) == 10 && !run.Policies().two &&
                          kept("one") == "finished:";
-        Check(one, "a run whose last policy is its best one compares nothing, and its folder names no choice (" +
+        Check(one, "a single policy records fixed starts without a best-versus-last decision (" +
                        kept("one") + ")");
         g_script = {};
         g_script.pay = RisesThenFalls;
@@ -1545,7 +1550,7 @@ void CheckBestPolicy(const fs::path& root) {
         const bool two = Ends(none, PpoGraph(), {root / "two", {}}, Run::State::Finished,
                               "the run that asks for no comparison finishes") &&
                          none.BestSoFar().update == 6 && none.Compared().state == Compared::None && g_script.batches == 1 &&
-                         Reports(none.Trained()) == 10 && kept("two") == "finished:last" && none.Policies().two &&
+                         Reports(none.Trained()) == 10 && none.Trained()->reference_json.empty() && kept("two") == "finished:last" && none.Policies().two &&
                          !none.Policies().keeps_best && none.Policies().best.update == 6 && none.KeepBest(true) &&
                          Reports(none.Trained()) == 6 && none.Policies().keeps_best && kept("two") == "finished:best";
         Check(two, "with no starts to compare on the last policy is kept, and the best one can be taken (" + kept("two") +
