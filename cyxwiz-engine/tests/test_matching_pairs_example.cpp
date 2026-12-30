@@ -32,6 +32,8 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_document.h"
+#include "../src/core/model_exporter.h"
+#include "../src/core/model_importer.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/pair_recall_collector.h"
 #include "../src/core/sample_split.h"
@@ -42,6 +44,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -287,6 +290,24 @@ void TestLengthCue(const Example& example, const cyxwiz::TrainingConfiguration& 
     Check(same, "length finds what the README says: " + words + ", mean " + Percent(Mean(cue)) + " %");
 }
 
+// The trained graph as a package, opened by an Engine that has not loaded the
+// recordings: nothing says there how long a text or a recording is.
+void TestPackage(const Example& example, const runs::Run& run, const std::string& form, const fs::path& folder) {
+    const fs::path package = folder / "model.cyxmodel";
+    const auto exported = cyxwiz::ModelExporter{}.ExportCyxModel(*run.model, nullptr, &run.metrics,
+                                                                 cyxwiz::test::ReadText(GraphOf(form)), package.string(),
+                                                                 cyxwiz::ExportOptions{});
+    const std::string& dataset = run.trained->config.dataset_name;
+    std::shared_ptr<cyxwiz::IExecutableModel> opened;
+    Check(cyxwiz::DataRegistry::Instance().IsAudioDataset(dataset), "the recordings are loaded as '" + dataset + "'");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(dataset);
+    const auto result = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), opened, cyxwiz::ImportOptions{});
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(dataset, example.recordings);
+    Check(exported.success && result.success && opened && runs::WeightsOf(*opened) == run.weights,
+          "a package of it opens without its recordings, every weight as trained " + exported.error_message +
+              result.error_message);
+}
+
 void TestShortRun(const Example& example, cyxwiz::TrainingConfiguration config, const std::string& form,
                   const fs::path& folder) {
     std::puts(("a short run, " + form).c_str());
@@ -310,6 +331,7 @@ void TestShortRun(const Example& example, cyxwiz::TrainingConfiguration config, 
               run.metrics.best_measure_epoch >= 1 && test.value && test.Count("rows") == 36 && test.Count("items") == 36,
           "the best epoch goes by the mean recall, and Test has one over 36 different texts: " + test.text);
     Check(chance && std::fabs(chance->value - 16.0 / 108.0) < 1e-6, "luck gives 14.8 % there");
+    TestPackage(example, run, form, folder);
 }
 
 void RunChecks(const fs::path& work) {
