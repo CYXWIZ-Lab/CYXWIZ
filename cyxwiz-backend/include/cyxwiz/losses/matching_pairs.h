@@ -45,8 +45,9 @@ enum class MatchingPairsForm {
  * row has no wrong answer: Softmax gives 0 with gradient 0, Sigmoid only pulls
  * the pair together.
  *
- * It keeps the N x N scores while it runs, so its memory grows with the square
- * of the batch.
+ * It holds the N x N scores, from Forward until the next Backward or Forward, so
+ * its memory grows with the square of the batch. Backward uses those of the last
+ * Forward when it is given the same predictions, targets and lengths.
  */
 class CYXWIZ_API MatchingPairsLoss : public Loss, public SequenceLengthReader {
 public:
@@ -65,8 +66,11 @@ public:
     MatchingPairsForm Form() const { return form_; }
 
 private:
+    struct ForwardPass;
+
     MatchingPairsForm form_;
     std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<ForwardPass> forward_;
 };
 
 }  // namespace cyxwiz

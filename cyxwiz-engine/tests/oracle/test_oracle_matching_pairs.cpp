@@ -29,6 +29,8 @@
 #include <cyxwiz/layers/paired_embeddings.h>
 #include <cyxwiz/optimizers/sgd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <map>
 #include <memory>
 
@@ -288,6 +290,54 @@ void CheckSlope() {
     }
 }
 
+// Backward takes Forward's scores for the batch Forward was given, and for no other.
+void CheckKeptScores() {
+    std::cout << "What Backward keeps of Forward\n";
+    const Tensor pairs = SomePairs(6, 71), others = SomePairs(6, 75);
+    const Tensor items = OneToEach(6), repeated = Ids({6}, {4, 4, 2, 9, 0, 1});
+    const Tensor texts = Ids({6, 2}, {7, 8, 7, 9, 5, 5, 6, 5, 4, 5, 3, 5});
+    const auto lengths = LengthsOf({1, 1, 2, 2, 2, 2}, 2);  // rows 0 and 1 are the same text now
+    for (const MatchingPairsForm form : kForms) {
+        const auto alone = [form](const Tensor& of, const Tensor& which) {
+            return HostOf(MatchingPairsLoss(form).Backward(of, which));
+        };
+        MatchingPairsLoss loss(form);
+        const auto after_forward = [&](const Tensor& of, const Tensor& which) {
+            loss.Forward(pairs, items);
+            return HostOf(loss.Backward(of, which));
+        };
+        Expect(after_forward(pairs, items) == alone(pairs, items), Named(form) + ": the same batch, the same gradient");
+        Expect(after_forward(others, items) == alone(others, items) && alone(others, items) != alone(pairs, items),
+               Named(form) + ": other predictions are scored anew");
+        Expect(after_forward(pairs, repeated) == alone(pairs, repeated) && alone(pairs, repeated) != alone(pairs, items),
+               Named(form) + ": other items are compared anew");
+        loss.SetSequenceLengths(lengths);
+        loss.Forward(pairs, texts);
+        const std::vector<float> with_lengths = HostOf(loss.Backward(pairs, texts));
+        loss.Forward(pairs, texts);
+        loss.SetSequenceLengths(nullptr);
+        Expect(HostOf(loss.Backward(pairs, texts)) == alone(pairs, texts) && alone(pairs, texts) != with_lengths,
+               Named(form) + ": other lengths are compared anew");
+    }
+    // To read, not a check: how long a PC takes depends on what else it does.
+    const size_t rows = 1024, numbers = 256, length = 64;
+    const Tensor large = FloatTensor({rows, 2, numbers}, Drawn(rows * 2 * numbers, 79));
+    const Tensor long_texts = Ids({rows, length}, std::vector<int64_t>(rows * length, 1));
+    MatchingPairsLoss loss;
+    double after = 1e9, alone = 1e9;
+    for (int turn = 0; turn < 4; ++turn)
+        for (const bool forward : {true, false}) {
+            if (forward) loss.Forward(large, long_texts);
+            af::sync();
+            const auto start = std::chrono::steady_clock::now();
+            loss.Backward(large, long_texts);
+            af::sync();
+            double& best = forward ? after : alone;
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+    std::printf("  Backward of 1,024 texts of 64 numbers: %.1f ms after Forward, %.1f ms alone\n", after, alone);
+}
+
 int host_copies = 0;
 
 void CheckNoHostCopy() {
@@ -376,6 +426,7 @@ int main() {
         CheckSameItem();
         CheckLayerRules();
         CheckSlope();
+        CheckKeptScores();
         CheckNoHostCopy();
         CheckRefusals();
     });

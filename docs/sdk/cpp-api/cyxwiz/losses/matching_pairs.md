@@ -43,7 +43,7 @@ The loss of row i, j running over the rows that are not left out:
 
 Reduction: Mean is the mean over the rows, Sum their sum, None each row's loss, [N]. A model that guesses has a Softmax loss of ln N. A batch of one row has no wrong answer: Softmax gives 0 with gradient 0, Sigmoid only pulls the pair together.
 
-It keeps the N x N scores while it runs, so its memory grows with the square of the batch.
+It holds the N x N scores, from Forward until the next Backward or Forward, so its memory grows with the square of the batch. Backward uses those of the last Forward when it is given the same predictions, targets and lengths.
 
 - `explicit MatchingPairsLoss(MatchingPairsForm form = MatchingPairsForm::Softmax, Reduction reduction = Reduction::Mean)`
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`: Throw std::invalid_argument for predictions, targets or lengths of another type or shape than above.

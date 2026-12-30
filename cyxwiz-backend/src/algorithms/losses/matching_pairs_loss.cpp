@@ -90,9 +90,7 @@ struct Scores {
     af::array left_out;  // [N, N] b8: another row of the same item
 };
 
-Scores Score(const Tensor& predictions, const Tensor& items, const SequenceLengths* lengths) {
-    CheckInputs(predictions, items, lengths);
-    const af::array pairs = predictions.GetSemanticArray();
+Scores Score(const af::array& pairs, const Tensor& items, const SequenceLengths* lengths) {
     Scores out;
     out.p = PairSide(pairs, 0);
     out.q = PairSide(pairs, 1);
@@ -123,9 +121,22 @@ af::array Against(const Scores& s) { return af::select(s.partner, -s.scores, s.s
 
 }  // namespace
 
+// What Forward worked out, and from what: the arrays held here keep their
+// buffers from being given to others.
+struct MatchingPairsLoss::ForwardPass {
+    af::array predictions, items;
+    std::shared_ptr<const SequenceLengths> lengths;
+    Scores scores;
+};
+
 Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targets) {
+    forward_.reset();
+    CheckInputs(predictions, targets, lengths_.get());
     try {
-        const Scores s = Score(predictions, targets, lengths_.get());
+        const af::array pairs = predictions.GetSemanticArray();
+        forward_ = std::make_shared<ForwardPass>(
+            ForwardPass{pairs, targets.GetSemanticArray(), lengths_, Score(pairs, targets, lengths_.get())});
+        const Scores& s = forward_->scores;
         af::array per_row;
         if (form_ == MatchingPairsForm::Softmax) {
             const af::array choices = Choices(s);
@@ -145,8 +156,14 @@ Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targe
 }
 
 Tensor MatchingPairsLoss::Backward(const Tensor& predictions, const Tensor& targets) {
+    CheckInputs(predictions, targets, lengths_.get());
     try {
-        const Scores s = Score(predictions, targets, lengths_.get());
+        const af::array pairs = predictions.GetSemanticArray();
+        const auto forward = std::move(forward_);
+        const bool reuse = forward && forward->lengths == lengths_ &&
+                           loss_detail::SameDeviceBuffer(forward->predictions, pairs) &&
+                           loss_detail::SameDeviceBuffer(forward->items, targets.GetSemanticArray());
+        const Scores s = reuse ? forward->scores : Score(pairs, targets, lengths_.get());
         af::array to_scores;
         if (form_ == MatchingPairsForm::Softmax) {
             const af::array choices = Choices(s);

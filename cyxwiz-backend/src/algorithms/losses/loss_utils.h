@@ -29,5 +29,15 @@ void TraceRows(const Loss* owner, const char* kind, const af::array& terms,
 af::array StableSoftmax(const af::array& x, int axis = 0);
 af::array SignLike(const af::array& x);
 
+// The same device buffer (not just equal values): Backward reuses what Forward
+// worked out only for the arrays it was computed from. The cache holds those
+// arrays, so their buffers cannot be recycled meanwhile.
+inline bool SameDeviceBuffer(const af::array& a, const af::array& b) {
+    // Views can have the same backing allocation and shape while addressing
+    // different rows. Include the view's starting element and layout.
+    return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b) &&
+           af::getOffset(a) == af::getOffset(b) && af::getStrides(a) == af::getStrides(b);
+}
+
 } // namespace loss_detail
 } // namespace cyxwiz

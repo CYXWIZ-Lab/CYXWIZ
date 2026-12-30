@@ -511,16 +511,6 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
     return prepared;
 }
 
-// The same device buffer (not just equal values): Backward reuses Forward's
-// log-sum-exp only for the logits and targets it was computed from. The
-// cache holds both arrays, so their buffers cannot be recycled meanwhile.
-bool SameDeviceBuffer(const af::array& a, const af::array& b) {
-    // Views can have the same backing allocation and shape while addressing
-    // different rows. Include the view's starting element and layout.
-    return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b) &&
-           af::getOffset(a) == af::getOffset(b) && af::getStrides(a) == af::getStrides(b);
-}
-
 // Each position's loss, 0 where it is ignored: a column, in the targets' order.
 af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const ClassIndexCrossEntropy& prepared) {
     const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
