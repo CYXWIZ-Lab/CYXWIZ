@@ -1289,6 +1289,7 @@ add_library(cyxwiz-rl-run STATIC
     src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
     src/core/rl_keeping_presentation.cpp  # what the screens say about what a run keeps of itself
     src/core/formats/cyxmodel_format.cpp
+    src/core/formats/package_needs.cpp  # what a package needs from the version that opens it
     src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
     src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model

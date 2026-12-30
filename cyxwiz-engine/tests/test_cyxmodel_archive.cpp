@@ -1,6 +1,8 @@
 #include "../src/core/formats/cyxmodel_archive.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/formats/half_precision.h"
+#include "../src/core/formats/package_needs.h"
+#include "../src/core/graph_model.h"
 #include "../src/core/model_converter.h"
 #include <cyxwiz/utilities.h>
 #include <algorithm>
@@ -256,6 +258,114 @@ int main(int argc,char** argv) {
             more=contents; more.tensors.front().shape={1,2};
             Check(!format.ReadWeights(file.string(),more,take) && format.GetLastError().find("mismatch: a")!=std::string::npos,
                   "a weight of another shape than the package says");
+        }
+        // What a package needs from the version that opens it: written from its graph and weights, checked before it is built
+        {
+            using Json=nlohmann::json;
+            const int dense=static_cast<int>(gui::NodeType::Dense), norm=static_cast<int>(gui::NodeType::LayerNorm);
+            const auto node=[](int type,const std::map<std::string,std::string>& settings) {
+                Json made; made["type"]=type; made["name"]="n"; made["parameters"]=settings; return made;
+            };
+            const auto graph_of=[&](size_t copies) {
+                Json nodes=Json::array();
+                for(size_t i=0;i<copies;++i) {
+                    nodes.push_back(node(dense,{{"units","8"},{"use_bias","false"}}));
+                    nodes.push_back(node(norm,{{"norm_type","rms_norm"},{"elementwise_affine","true"},{"not_a_setting","1"}}));
+                }
+                Json made; made["nodes"]=nodes; return made.dump();
+            };
+            const auto needs_of=[&](const fs::path& file,const std::string& with_graph) {
+                Check(format.Create(file.string(),manifest,with_graph,config,nullptr,weights,shapes,nullptr,{},&dtypes),format.GetLastError());
+                return Json::parse(CyxModelArchive::Read(file).at("manifest.json")).at("needs");
+            };
+            const auto file=root/"needs.cyxmodel";
+            const Json needs=needs_of(file,graph_of(1));
+            const auto has=[&](const Json& wanted) {
+                return std::any_of(needs.begin(),needs.end(),[&](Json entry) { entry.erase("name"); return entry==wanted; });
+            };
+            const auto name_of=[&](const Json& wanted) {
+                for(Json entry:needs) { const std::string name=entry.value("name",""); entry.erase("name"); if(entry==wanted) return name; }
+                return std::string();
+            };
+            Check(has({{"node",dense}}) && has({{"node",norm}}),"the package lists its nodes: "+needs.dump());
+            Check(has({{"node",dense},{"setting","use_bias"}}) && has({{"node",dense},{"setting","units"}}),"and their settings that are not at their default");
+            Check(has({{"node",norm},{"setting","norm_type"},{"value","rms_norm"}}),"and a choice with its value");
+            Check(name_of({{"node",norm},{"setting","norm_type"},{"value","rms_norm"}}).find("Normalization = RMS norm")!=std::string::npos &&
+                  name_of({{"node",dense},{"setting","use_bias"}}).find(": Bias")!=std::string::npos,
+                  "each with the words a user knows: "+name_of({{"node",norm},{"setting","norm_type"},{"value","rms_norm"}}));
+            Check(!has({{"node",norm},{"setting","elementwise_affine"}}) && !has({{"node",norm},{"setting","not_a_setting"}}),
+                  "a setting at its default, and a key that is no setting, add nothing");
+            for(const TensorDType type:{TensorDType::Float32,TensorDType::Float64,TensorDType::Int32,TensorDType::Int64,TensorDType::UInt8})
+                Check(has({{"weights",static_cast<int>(type)}}),"and the types its weights are stored in");
+            Check(needs_of(root/"needs30.cyxmodel",graph_of(30))==needs,"thirty equal blocks need what one needs");
+            Check(formats::MissingPackageNeeds(needs).empty(),"this version has all of it");
+            Check(format.Extract(file.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes),format.GetLastError());
+
+            // A package that needs something this version does not have is refused, with its name
+            const auto assets=CyxModelArchive::Read(file);
+            const auto refused=[&](const Json& changed_needs,const std::string& word) {
+                auto changed=assets;
+                Json changed_manifest=Json::parse(assets.at("manifest.json"));
+                changed_manifest["needs"]=changed_needs;
+                const std::string text=changed_manifest.dump();
+                changed["manifest.json"]=std::vector<uint8_t>(text.begin(),text.end());
+                const auto other=root/"needs_more.cyxmodel";
+                fs::remove(other);
+                CyxModelArchive::WriteBinary(other,changed);
+                const bool opened=format.Extract(other.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes);
+                const std::string said=format.GetLastError();
+                const auto probe=format.Probe(other.string());
+                Check(!opened && said.find(word)!=std::string::npos && said.find("newer version")!=std::string::npos &&
+                      !probe.valid && probe.error_message==said,
+                      "refused with \""+word+"\": "+said+" | "+probe.error_message);
+            };
+            const auto with=[&](Json entry) { Json more=needs; more.push_back(std::move(entry)); return more; };
+            refused(with({{"node",1000000},{"name","A new node"}}),"A new node");
+            refused(with({{"node",dense},{"setting","a_new_setting"},{"name","Dense: A new setting"}}),"Dense: A new setting");
+            refused(with({{"node",norm},{"setting","norm_type"},{"value","a_new_norm"},{"name","Normalization = A new norm"}}),"Normalization = A new norm");
+            refused(with({{"weights",99},{"name","Float8 weights"}}),"Float8 weights");
+            refused(with({{"weights",static_cast<int>(TensorDType::Int4)},{"name","Int4 weights"}}),"Int4 weights");
+            refused(with({{"device","x"},{"node",dense},{"name","A new kind of need"}}),"A new kind of need");
+            refused(with({{"name","Nothing asked"}}),"Nothing asked");
+            refused(with("words"),"a part without a name");
+            refused(Json::object(),"a list of needs in a form this version does not read");
+            refused(with({{"node",1000001},{"name",std::string(500,'x')+"\n"}}),std::string(80,'x')+"....");
+            Json many=needs;
+            for(int i=0;i<8;++i) many.push_back({{"node",1000000+i},{"name","New node "+std::to_string(i)}});
+            refused(many,"New node 5; and 2 more");
+            // A value for a setting that takes any text is no choice to refuse
+            Check(formats::MissingPackageNeeds(Json::array({{{"node",dense},{"setting","units"},{"value","12345"},{"name","x"}}})).empty(),
+                  "a setting that takes any text takes any value");
+
+            // A choice this version does not offer (an earlier spelling) is listed as the setting alone: a version
+            // never writes a list it refuses itself
+            const Json spelled=needs_of(root/"needs_spelled.cyxmodel",Json({{"nodes",Json::array({node(norm,{{"norm_type","an_earlier_spelling"}})})}}).dump());
+            Check(std::any_of(spelled.begin(),spelled.end(),[&](Json entry) { entry.erase("name"); return entry==Json({{"node",norm},{"setting","norm_type"}}); }) &&
+                  formats::MissingPackageNeeds(spelled).empty() &&
+                  format.Extract((root/"needs_spelled.cyxmodel").string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes),
+                  "a choice this version does not offer is listed without its value, and the package opens: "+spelled.dump());
+            for(int type=-2;type<40;++type)
+                Check(formats::ReadsWeightType(type)==(type==static_cast<int>(TensorDType::Float32) || type==static_cast<int>(TensorDType::Float64) ||
+                          type==static_cast<int>(TensorDType::Int32) || type==static_cast<int>(TensorDType::Int64) || type==static_cast<int>(TensorDType::UInt8) ||
+                          type==static_cast<int>(TensorDType::Float16) || type==static_cast<int>(TensorDType::BFloat16)),
+                      "the weight types this version reads: "+std::to_string(type));
+
+            // A package of an earlier version says nothing about its needs, and opens
+            auto earlier=assets;
+            Json earlier_manifest=Json::parse(assets.at("manifest.json"));
+            earlier_manifest.erase("needs");
+            const std::string earlier_text=earlier_manifest.dump();
+            earlier["manifest.json"]=std::vector<uint8_t>(earlier_text.begin(),earlier_text.end());
+            const auto old=root/"needs_none.cyxmodel";
+            CyxModelArchive::WriteBinary(old,earlier);
+            Check(format.Extract(old.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes) && format.Probe(old.string()).valid,
+                  "a package without needs opens as before: "+format.GetLastError());
+            // Without its graph a package needs only its weights' types
+            ExportOptions no_graph; no_graph.include_graph=false;
+            Check(format.Create(file.string(),manifest,graph_of(1),config,nullptr,weights,shapes,nullptr,no_graph,&dtypes),format.GetLastError());
+            const Json bare=Json::parse(CyxModelArchive::Read(file).at("manifest.json")).at("needs");
+            Check(bare.size()==5 && std::all_of(bare.begin(),bare.end(),[](const Json& entry){ return entry.contains("weights"); }),
+                  "without a graph only the weights' types: "+bare.dump());
         }
         const auto before_compress=Bytes(typed);
         options.compress=true;

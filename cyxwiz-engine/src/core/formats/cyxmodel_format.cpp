@@ -1,6 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
 #include "half_precision.h"
+#include "package_needs.h"
 #include "../measure_history_json.h"
 #include "../path_text.h"
 #include <cyxwiz/tokenizer.h>
@@ -377,15 +378,19 @@ WeightsManifest CyxModelFormat::JsonToWeightsManifest(const nlohmann::json& j) {
 
 // Binary tensor serialization with header
 namespace {
-size_t TensorPayloadBytes(const std::vector<int64_t>& shape, TensorDType dtype) {
-    size_t bytes=0;
+// The bytes of one value of a type a package stores; 0 for a type it does not store
+size_t StoredValueBytes(TensorDType dtype) {
     switch(dtype) {
-        case TensorDType::Float32: case TensorDType::Int32: bytes=4; break;
-        case TensorDType::Float64: case TensorDType::Int64: bytes=8; break;
-        case TensorDType::UInt8: bytes=1; break;
-        case TensorDType::Float16: case TensorDType::BFloat16: bytes=2; break;
-        default: throw std::runtime_error("Unsupported native tensor dtype");
+        case TensorDType::Float32: case TensorDType::Int32: return 4;
+        case TensorDType::Float64: case TensorDType::Int64: return 8;
+        case TensorDType::UInt8: return 1;
+        case TensorDType::Float16: case TensorDType::BFloat16: return 2;
+        default: return 0;
     }
+}
+size_t TensorPayloadBytes(const std::vector<int64_t>& shape, TensorDType dtype) {
+    size_t bytes=StoredValueBytes(dtype);
+    if(bytes==0) throw std::runtime_error("Unsupported native tensor dtype");
     if (shape.size()>8) throw std::runtime_error("Unsupported tensor rank");
     for (const auto dim : shape) {
         if (dim<0 || (dim>0 && bytes>std::numeric_limits<size_t>::max()/static_cast<size_t>(dim)))
@@ -394,6 +399,11 @@ size_t TensorPayloadBytes(const std::vector<int64_t>& shape, TensorDType dtype) 
     }
     return bytes;
 }
+}
+
+// Declared in package_needs.h, answered here by the rule the weights are read with
+bool ReadsWeightType(int dtype) {
+    return StoredValueBytes(static_cast<TensorDType>(dtype)) != 0;
 }
 
 std::vector<uint8_t> CyxModelFormat::SerializeTensorWithHeader(
@@ -521,10 +531,8 @@ bool CyxModelFormat::Create(
 ) {
     std::map<std::string, std::vector<uint8_t>> files;
 
-    // Create manifest.json
+    // manifest.json is written below, once the weights' types are known
     nlohmann::json manifest_json = ManifestToJson(manifest);
-    std::string manifest_str = manifest_json.dump(4);
-    files["manifest.json"] = std::vector<uint8_t>(manifest_str.begin(), manifest_str.end());
 
     // Create graph.cyxgraph
     if (!graph_json.empty() && options.include_graph) {
@@ -592,6 +600,14 @@ bool CyxModelFormat::Create(
     nlohmann::json weights_manifest_json = WeightsManifestToJson(weights_manifest);
     std::string weights_manifest_str = weights_manifest_json.dump(4);
     files["weights/manifest.json"] = std::vector<uint8_t>(weights_manifest_str.begin(), weights_manifest_str.end());
+
+    // What the package needs from the version that opens it: the nodes and
+    // settings of its graph and the types its weights are stored in.
+    std::set<TensorDType> stored_types;
+    for (const auto& meta : weights_manifest.tensors) stored_types.insert(meta.dtype);
+    manifest_json["needs"] = PackageNeeds(options.include_graph ? graph_json : std::string(), stored_types);
+    const std::string manifest_str = manifest_json.dump(4);
+    files["manifest.json"] = std::vector<uint8_t>(manifest_str.begin(), manifest_str.end());
 
     // Create optimizer directory (optional)
     if (optimizer_state && options.include_optimizer_state && !optimizer_state->empty()) {
@@ -893,7 +909,14 @@ bool CyxModelFormat::ParseContents(
         return false;
     }
     std::string manifest_str(manifest_it->second.begin(), manifest_it->second.end());
-    manifest = JsonToManifest(nlohmann::json::parse(manifest_str));
+    const nlohmann::json manifest_json = nlohmann::json::parse(manifest_str);
+    try {
+        RequirePackageNeeds(manifest_json);
+    } catch (const std::runtime_error& reason) {
+        last_error_ = reason.what();
+        return false;
+    }
+    manifest = JsonToManifest(manifest_json);
 
     // Parse graph.cyxgraph
     auto graph_it = files.find("graph.cyxgraph");
@@ -980,6 +1003,13 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
     const auto& manifest_bytes = files.at("manifest.json");
     try {
         nlohmann::json j = nlohmann::json::parse(manifest_bytes.begin(),manifest_bytes.end());
+        try {
+            RequirePackageNeeds(j);
+        } catch (const std::runtime_error& reason) {  // the manifest is read; the package asks for more than this version has
+            result.valid = false;
+            result.error_message = reason.what();
+            return result;
+        }
         ModelManifest manifest = JsonToManifest(j);
 
         result.valid = true;

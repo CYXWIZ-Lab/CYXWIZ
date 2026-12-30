@@ -4,6 +4,7 @@
 // Fixture: tests/computation_truth/reference/generate_published_lm_fixture.py.
 #include "oracle/oracle_test.h"
 
+#include "core/formats/cyxmodel_archive.h"
 #include "core/graph_document.h"
 #include "core/language_model_chat.h"
 #include "core/language_model_loader.h"
@@ -349,6 +350,15 @@ void CheckImport(const fs::path& fixture) {
     cyxwiz::ModelImporter().ProbeFile(package.string(), &graph);
     Check(NodeSettings(graph, gui::NodeType::DataLoader)["initialize_from_weights_file"].find("model.safetensors") != std::string::npos,
           "its graph trains from the published weights");
+    // The package says what it needs of the version that opens it: the norm these models use is a choice of a node
+    // that older versions have, so only the choice tells them apart
+    const auto needs = nlohmann::json::parse(cyxwiz::formats::CyxModelArchive::Read(package).at("manifest.json")).value("needs", nlohmann::json());
+    const auto needs_one = [&](const auto& wanted) { return needs.is_array() && std::any_of(needs.begin(), needs.end(), wanted); };
+    Check(needs_one([](const nlohmann::json& need) {
+              return need.value("node", -1) == static_cast<int>(gui::NodeType::LayerNorm) && need.value("setting", "") == "norm_type" &&
+                     need.value("value", "") == "rms_norm" && need.value("name", "") == "LayerNorm: Normalization = RMS norm";
+          }) && needs_one([](const nlohmann::json& need) { return need.contains("weights"); }),
+          "the package lists the norm it needs, and its weights' type: " + needs.dump());
     for (const auto& entry : fs::directory_iterator(folder.path)) fs::remove_all(entry.path());
     cyxwiz::LanguageModelLoadRequest request;
     request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;

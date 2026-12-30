@@ -54,6 +54,30 @@ Weights are stored in Float32, the type the Engine computes in. A model whose
 values all fit 16 bits exactly, as an imported one's do, is stored in 16 bits
 and takes half the space. Versions before 1.0.8 cannot open such a package.
 
+### What a package needs
+
+A newer CyxWiz can save a package that uses a node, a setting or a choice an
+older one does not have. An older version that ignored the part it does not
+know would build another model. So `manifest.json` carries a list, `needs`,
+made from the package's own graph and weights when it is saved:
+
+- every node type in the graph;
+- every setting of a node that changes what the model computes and is not at
+  its default, with its value when the setting is a choice;
+- every type the weights are stored in.
+
+Before CyxWiz builds anything from a package, it looks each entry up in its
+own list of nodes and settings. When one is missing it refuses the package and
+names what is missing:
+
+> This package uses parts this version of CyxWiz does not have: LayerNorm:
+> Normalization = RMS norm. It was probably saved by a newer version. Update
+> CyxWiz to open it.
+
+A package saved before version 1.0.8 has no such list and opens as it always
+did. Two limits: versions before 1.0.8 do not look at the list, and it sees a
+setting's name and choice, not a change in what an existing setting means.
+
 The assets depend on the model:
 
 - a text model's **tokenizer** (its configuration, vocabulary, and a
