@@ -5,7 +5,6 @@
 #include "inference.grpc.pb.h"
 #include <memory>
 #include <string>
-#include <atomic>
 
 namespace cyxwiz::servernode {
 
@@ -14,7 +13,7 @@ class DeploymentManager;
 // gRPC InferenceService implementation
 class InferenceServiceImpl final : public protocol::InferenceService::Service {
 public:
-    explicit InferenceServiceImpl(DeploymentManager* manager);
+    explicit InferenceServiceImpl(DeploymentManager& models) : models_(models) {}
     ~InferenceServiceImpl() override = default;
 
     // Run inference on a deployed model
@@ -30,14 +29,14 @@ public:
         protocol::GetModelInfoResponse* response) override;
 
 private:
-    DeploymentManager* manager_;
+    DeploymentManager& models_;
 };
 
 // Server wrapper for easy lifecycle management
 class InferenceServer {
 public:
-    InferenceServer(const std::string& address, DeploymentManager* manager);
-    ~InferenceServer();
+    InferenceServer(std::string address, DeploymentManager& models) : address_(std::move(address)), models_(models) {}
+    ~InferenceServer() { Stop(); }
 
     // Start the gRPC server (non-blocking)
     bool Start();
@@ -45,18 +44,15 @@ public:
     // Stop the server
     void Stop();
 
-    // Check if running
-    bool IsRunning() const { return running_; }
-
-    // Get address
-    const std::string& GetAddress() const { return address_; }
+    // The one it listens on, once started: ":0" takes a free one
+    int GetPort() const { return port_; }
 
 private:
-    std::string address_;
-    DeploymentManager* manager_;
+    const std::string address_;
+    int port_ = 0;
+    DeploymentManager& models_;
     std::unique_ptr<InferenceServiceImpl> service_;
     std::unique_ptr<grpc::Server> server_;
-    std::atomic<bool> running_{false};
 };
 
 } // namespace cyxwiz::servernode

@@ -12,6 +12,7 @@
 
 #include "core/execution_device_preferences.h"
 #include "core/lent_devices.h"
+#include "core/route_qualification_snapshot.h"
 
 #include <cyxwiz/device.h>
 
@@ -36,6 +37,14 @@ inline std::optional<ProcessDeviceSelection> NodeJobRoute() {
         return own;
     }
     return ProcessDeviceSelection{lent->front().type, lent->front().device_id};
+}
+
+// Whether this machine's check knows that jobs train right on this path
+inline bool JobRouteVerified(const ProcessDeviceSelection& route) {
+    const auto snapshot = GetRouteQualificationSnapshot();
+    return snapshot && std::any_of(snapshot->routes.begin(), snapshot->routes.end(), [&](const auto& known) {
+        return known.certified && known.type == route.type && known.device_id == route.device_id;
+    });
 }
 
 }  // namespace cyxwiz::servernode

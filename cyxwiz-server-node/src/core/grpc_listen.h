@@ -38,8 +38,12 @@ inline int PortOf(const std::string& address) {
 // Whether a listening address ("127.0.0.1:50056", "localhost", "[::1]:8082")
 // answers this machine only.
 inline bool OnlyThisMachine(const std::string& address) {
-    const auto starts = [&](const char* text) { return address.rfind(text, 0) == 0; };
-    return starts("127.") || address == "localhost" || starts("localhost:") || address == "::1" || starts("[::1]");
+    if (address == "::1") return true;
+    const auto colon = address.rfind(':');
+    const auto host = colon == std::string::npos || address.back() == ']' ? address : address.substr(0, colon);
+    if (host == "localhost" || host == "[::1]") return true;
+    // 127.0.0.0/8, and not a name that only begins like it
+    return host.rfind("127.", 0) == 0 && host.find_first_not_of("0123456789.") == std::string::npos;
 }
 
 }  // namespace cyxwiz::servernode::core

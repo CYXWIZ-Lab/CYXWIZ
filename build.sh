@@ -259,7 +259,7 @@ echo ""
 
 BUILD_TARGET_ARGS=()
 if [[ "$BUILD_TARGET" == "server-node" ]]; then
-    BUILD_TARGET_ARGS=(--target cyxwiz-server-daemon cyxwiz-server-gui)
+    BUILD_TARGET_ARGS=(--target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node)
 elif [[ "$BUILD_TARGET" == "engine" ]]; then
     BUILD_TARGET_ARGS=(--target cyxwiz-engine)
 fi
@@ -307,6 +307,8 @@ if [[ "$BUILD_TARGET" == "all" ]]; then
         echo "  Server daemon:  $BUILD_DIR/bin/cyxwiz-server-daemon"
     [ -f "$BUILD_DIR/bin/cyxwiz-server-gui" ] && \
         echo "  Server GUI:     $BUILD_DIR/bin/cyxwiz-server-gui"
+    [ -f "$BUILD_DIR/bin/cyxwiz-node" ] && \
+        echo "  Node commands:  $BUILD_DIR/bin/cyxwiz-node"
 elif [[ "$BUILD_TARGET" == "engine" ]]; then
     echo "Executable:"
     [ -f "$BUILD_DIR/bin/cyxwiz-engine" ] && \
@@ -317,6 +319,8 @@ elif [[ "$BUILD_TARGET" == "server-node" ]]; then
         echo "  Server daemon:  $BUILD_DIR/bin/cyxwiz-server-daemon"
     [ -f "$BUILD_DIR/bin/cyxwiz-server-gui" ] && \
         echo "  Server GUI:     $BUILD_DIR/bin/cyxwiz-server-gui"
+    [ -f "$BUILD_DIR/bin/cyxwiz-node" ] && \
+        echo "  Node commands:  $BUILD_DIR/bin/cyxwiz-node"
 fi
 
 echo ""
@@ -325,11 +329,13 @@ if [[ "$BUILD_TARGET" == "all" ]]; then
     echo "  - Run the Engine:         ./$BUILD_DIR/bin/cyxwiz-engine"
     echo "  - Run the Server GUI:     ./$BUILD_DIR/bin/cyxwiz-server-gui"
     echo "  - Run the daemon:         ./$BUILD_DIR/bin/cyxwiz-server-daemon"
+    echo "  - Its commands:           ./$BUILD_DIR/bin/cyxwiz-node help"
 elif [[ "$BUILD_TARGET" == "engine" ]]; then
     echo "  - Run the Engine:         ./$BUILD_DIR/bin/cyxwiz-engine"
 elif [[ "$BUILD_TARGET" == "server-node" ]]; then
     echo "  - Run the Server GUI:     ./$BUILD_DIR/bin/cyxwiz-server-gui"
     echo "  - Run the daemon:         ./$BUILD_DIR/bin/cyxwiz-server-daemon"
+    echo "  - Its commands:           ./$BUILD_DIR/bin/cyxwiz-node help"
 fi
 
 echo ""

@@ -3,7 +3,9 @@
 #include "node_metadata_registry.h"
 #include "error_codes.h"
 #include "model_graph_compile.h"
+#include "path_text.h"
 #include "sequence_pool_layers.h"
+#include "spatial_sequential_head.h"
 #include "model_builder.h"
 #include "weight_file.h"
 #include <cyxwiz/sequential.h>
@@ -147,18 +149,21 @@ static std::string WhatItsDataSetSays(const TrainingConfiguration& config) {
 // Helper: Build model architecture from graph JSON
 static bool BuildModelFromGraph(
     const std::string& graph_json,
+    const std::vector<int64_t>& trained_shape,
     SequentialModel& model,
     std::string& error_message,
     std::vector<std::string>& warnings,
-    std::string& data_set_says
+    std::string& data_set_says,
+    std::vector<size_t>& picture_shape
 ) {
     TrainingConfiguration config;
-    if (!CompileModelGraph(graph_json, config, error_message)) {
+    if (!CompileModelGraph(graph_json, config, error_message, trained_shape)) {
         error_message += WhatItsDataSetSays(config);
         return false;
     }
     data_set_says = WhatItsDataSetSays(config);
     warnings = ExtensionWarnings(config);
+    if (UsesSpatialSequentialInput(config)) picture_shape = config.input_shape;
     if (config.RunsOnGraphRuntime()) {
         error_message = "the package holds a graph with branches; it loads as a graph model "
                         "(ModelImporter::ImportExecutableModel), not as a layer stack";
@@ -182,7 +187,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
     ProbeResult result;
 
     // Check file exists
-    if (!std::filesystem::exists(input_path)) {
+    if (!std::filesystem::exists(PathFromText(input_path))) {
         result.valid = false;
         result.error_message = errors::FormatError(
             errors::File::NotFound,
@@ -202,24 +207,24 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
     }
 
     // Get file size
-    if (std::filesystem::is_directory(input_path)) {
+    if (std::filesystem::is_directory(PathFromText(input_path))) {
         // Directory-based .cyxmodel
         size_t total_size = 0;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path)) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(PathFromText(input_path))) {
             if (entry.is_regular_file()) {
                 total_size += entry.file_size();
             }
         }
         result.file_size = total_size;
     } else {
-        result.file_size = std::filesystem::file_size(input_path);
+        result.file_size = std::filesystem::file_size(PathFromText(input_path));
     }
 
     // Format-specific probing
     switch (result.format) {
         case ModelFormat::CyxModel: {
-            if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(input_path)) {
-                std::ifstream file(input_path, std::ios::binary);
+            if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(PathFromText(input_path))) {
+                std::ifstream file(PathFromText(input_path), std::ios::binary);
                 CyxwHeader header;
                 std::string error;
                 if (!file || !ReadCyxwHeader(file, header, error)) {
@@ -232,7 +237,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
                 }
 
                 result.format = ModelFormat::CyxModel;
-                result.file_size = std::filesystem::file_size(input_path);
+                result.file_size = std::filesystem::file_size(PathFromText(input_path));
                 result.format_version =
                     "CYXW v" + std::to_string(header.version);
                 result.num_layers = static_cast<int>(std::min<size_t>(
@@ -303,7 +308,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
 
         case ModelFormat::Safetensors: {
             // Read safetensors header
-            std::ifstream file(input_path, std::ios::binary);
+            std::ifstream file(PathFromText(input_path), std::ios::binary);
             if (!file) {
                 result.valid = false;
                 result.error_message = errors::FormatError(
@@ -449,7 +454,7 @@ ImportResult ModelImporter::ImportCyxModelBinary(
     if (progress_cb) progress_cb(0, 5, "Reading binary .cyxmodel file...");
 
     try {
-        std::ifstream file(input_path, std::ios::binary);
+        std::ifstream file(PathFromText(input_path), std::ios::binary);
         if (!file) {
             result.error_message = "Failed to open file: " + input_path;
             return result;
@@ -589,7 +594,7 @@ ImportResult ModelImporter::ImportCyxModel(
 ) {
     if (serving) *serving = {};
     // Check if this is binary format
-    if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(input_path)) {
+    if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(PathFromText(input_path))) {
         spdlog::info("Detected binary CYXW format: {}", input_path);
         return ImportCyxModelBinary(input_path, model, options, progress_cb);
     }
@@ -643,7 +648,9 @@ ImportResult ModelImporter::ImportCyxModel(
         if (!graph_json.empty()) {
             std::string build_error;
             std::vector<std::string> extension_warnings;
-            if (!BuildModelFromGraph(graph_json, model, build_error, extension_warnings, data_set_says)) {
+            std::vector<size_t> picture_shape;
+            if (!BuildModelFromGraph(graph_json, config.input_shape, model, build_error, extension_warnings, data_set_says,
+                                     picture_shape)) {
                 // A saved architecture is authoritative. Shape guessing can replace
                 // a transformer with unrelated Dense layers and obscure the cause.
                 result.success = false;
@@ -653,6 +660,7 @@ ImportResult ModelImporter::ImportCyxModel(
                 return result;
             } else {
                 model_built = true;
+                if (serving) serving->picture_shape = std::move(picture_shape);
                 result.warnings.insert(result.warnings.end(), extension_warnings.begin(),
                                        extension_warnings.end());
             }
@@ -661,7 +669,7 @@ ImportResult ModelImporter::ImportCyxModel(
             result.warnings.push_back("No graph data - model architecture not available");
         }
 
-        if (!model_built && formats::CyxModelArchive::IsV3(input_path)) {
+        if (!model_built && formats::CyxModelArchive::IsV3(PathFromText(input_path))) {
             result.success=false;
             result.error_message="CYXW v3 model import requires a saved graph; weights-only packages cannot reconstruct architecture";
             last_error_=result.error_message;
@@ -794,7 +802,7 @@ ImportResult ModelImporter::ImportExecutableModel(
     };
     if (progress_cb) progress_cb(0, 4, "Reading .cyxmodel file...");
     try {
-        if (!formats::CyxModelArchive::IsV3(input_path))
+        if (!formats::CyxModelArchive::IsV3(PathFromText(input_path)))
             return fail("a model with its graph is read from a CyxWiz package (CYXW v3); '" + input_path +
                         "' is not one");
         formats::CyxModelFormat cyxmodel;
@@ -812,7 +820,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         if (progress_cb) progress_cb(1, 4, "Building model from its graph...");
         TrainingConfiguration config;
         std::string build_error;
-        if (!CompileModelGraph(graph_json, config, build_error))
+        if (!CompileModelGraph(graph_json, config, build_error, trained.input_shape))
             return fail("Could not build model from graph: " + build_error + WhatItsDataSetSays(config));
         for (auto& warning : ExtensionWarnings(config)) result.warnings.push_back(std::move(warning));
         auto built = BuildExecutableFromConfig(config);
@@ -1063,7 +1071,7 @@ bool ModelImporter::IsFormatSupported(ModelFormat format) {
 }
 
 ModelFormat ModelImporter::DetectFormat(const std::string& path) {
-    std::filesystem::path p(path);
+    const std::filesystem::path p = PathFromText(path);
 
     // Check if it's a directory (directory-based .cyxmodel)
     if (std::filesystem::is_directory(p)) {
@@ -1083,7 +1091,7 @@ ModelFormat ModelImporter::DetectFormat(const std::string& path) {
     }
 
     // Try magic bytes detection
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(PathFromText(path), std::ios::binary);
     if (!file) {
         return ModelFormat::Unknown;
     }
@@ -1111,9 +1119,9 @@ ModelFormat ModelImporter::DetectFormat(const std::string& path) {
 
 // Check if a file is binary CYXW format
 static bool IsCyxwBinaryFormat(const std::string& path) {
-    if (std::filesystem::is_directory(path)) return false;
+    if (std::filesystem::is_directory(PathFromText(path))) return false;
 
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(PathFromText(path), std::ios::binary);
     if (!file) return false;
 
     uint32_t magic;

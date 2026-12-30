@@ -1,12 +1,16 @@
-#include "auth/token_refresh.h"
+#include "auth/account_service.h"
 #include "common/server_address.h"
 #include "core/jwt_expiry.h"
 #include "node_client.h"
 #include "core/backend_manager.h"
 #include "core/grpc_listen.h"
+#include "job_limits.h"
+#include "node_group_state.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <thread>
 
@@ -57,13 +61,24 @@ namespace servernode {
 // HardwareDetector Implementation
 // ============================================================================
 
+namespace {
+
+// Whether somebody new can have this machine now. The central server offers no
+// node that says no; who has it reserved keeps it.
+bool TakesNewJobs() {
+    const auto& limits = JobLimits();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
+}
+
+}  // namespace
+
 protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_id) {
     protocol::NodeInfo info;
 
     // Basic identification
     info.set_node_id(node_id);
     const auto& settings = core::BackendManager::Instance().GetConfig();
-    info.set_name(settings.node_name.empty() ? "CyxWiz-Node-" + node_id.substr(0, 8) : settings.node_name);
+    info.set_name(settings.node_name);
 
     auto* version = info.mutable_version();
     // Parse version string (e.g., "0.1.0") or use defaults
@@ -85,7 +100,6 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     // DetectDevices(&info);
 
     // Network
-    info.set_ip_address(GetLocalIPAddress());
     info.set_port(core::PortOf(settings.p2p_address));
     info.set_region(settings.region.empty() ? "unknown" : settings.region);
 
@@ -100,7 +114,7 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.set_staked_amount(0.0);
 
     // Status
-    info.set_is_online(true);
+    info.set_is_online(TakesNewJobs());
     info.set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()
@@ -176,14 +190,6 @@ void HardwareDetector::FillMeasuredCapability(protocol::NodeInfo* info) {
     }
     FillEnvironmentFingerprint(capability.environment, info->mutable_environment());
     info->set_compute_score(score);
-    if (score > 0.0) {
-        spdlog::info("Measured capability: {:.0f} tokens/s on {} ({} verified route(s))", score,
-                     ExecutionDeviceSelectionBackendName(job_route->type) + ":" + std::to_string(job_route->device_id),
-                     info->routes_size());
-    } else {
-        spdlog::warn("No current training benchmark for the path jobs take; compute_score 0 "
-                     "(run cyxwiz-server-daemon --benchmark)");
-    }
 }
 
 int HardwareDetector::GetCPUCores() {
@@ -323,62 +329,34 @@ void HardwareDetector::DetectDevices(protocol::NodeInfo* node_info) {
     */
 }
 
-std::string HardwareDetector::GetLocalIPAddress() {
+std::vector<std::string> HardwareDetector::GetLocalAddresses() {
+    std::vector<std::string> addresses;
+    const auto add = [&addresses](const sockaddr* address) {
+        char text[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr, text, sizeof(text));
+        if (std::strncmp(text, "127.", 4) != 0) addresses.push_back(text);
+    };
 #ifdef _WIN32
-    // Windows implementation
     char hostname[256];
-    if (gethostname(hostname, sizeof(hostname)) == SOCKET_ERROR) {
-        return "127.0.0.1";
-    }
-
-    struct addrinfo hints, *result;
-    ZeroMemory(&hints, sizeof(hints));
-    hints.ai_family = AF_INET;  // IPv4
+    addrinfo hints{}, *found = nullptr;
+    hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
-
-    if (getaddrinfo(hostname, NULL, &hints, &result) != 0) {
-        return "127.0.0.1";
+    if (gethostname(hostname, sizeof(hostname)) == SOCKET_ERROR || getaddrinfo(hostname, nullptr, &hints, &found) != 0) {
+        return addresses;
     }
-
-    struct sockaddr_in* addr = (struct sockaddr_in*)result->ai_addr;
-    char ip_str[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &addr->sin_addr, ip_str, INET_ADDRSTRLEN);
-
-    std::string ip(ip_str);
-    freeaddrinfo(result);
-    return ip;
+    for (const auto* entry = found; entry; entry = entry->ai_next) add(entry->ai_addr);
+    freeaddrinfo(found);
 #else
-    // Linux/Unix implementation
-    struct ifaddrs *ifAddrStruct = nullptr;
-    struct ifaddrs *ifa = nullptr;
-    void *tmpAddrPtr = nullptr;
-
-    getifaddrs(&ifAddrStruct);
-
-    for (ifa = ifAddrStruct; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr) {
-            continue;
-        }
-
-        if (ifa->ifa_addr->sa_family == AF_INET) {
-            // IPv4 Address
-            tmpAddrPtr = &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr;
-            char addressBuffer[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, tmpAddrPtr, addressBuffer, INET_ADDRSTRLEN);
-
-            // Skip loopback
-            std::string addr(addressBuffer);
-            if (addr != "127.0.0.1" && ifa->ifa_name[0] != 'l') {  // Skip "lo" interface
-                if (ifAddrStruct != nullptr) freeifaddrs(ifAddrStruct);
-                return addr;
-            }
-        }
+    ifaddrs* found = nullptr;
+    if (getifaddrs(&found) != 0) return addresses;
+    for (const auto* entry = found; entry; entry = entry->ifa_next) {
+        // Skips the loopback interface, "lo"
+        if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_INET && entry->ifa_name[0] != 'l') add(entry->ifa_addr);
     }
-
-    if (ifAddrStruct != nullptr) freeifaddrs(ifAddrStruct);
-    return "127.0.0.1";
+    freeifaddrs(found);
 #endif
+    return addresses;
 }
 
 // ============================================================================
@@ -394,7 +372,11 @@ NodeClient::NodeClient(const std::string& central_server_address, const std::str
     spdlog::info("NodeClient created for Central Server: {}", central_server_address);
 
     // Create gRPC channel
-    channel_ = cyxwiz::protocol::CreateServerChannel(central_server_address);
+    grpc::ChannelArguments arguments;
+    // By default gRPC waits up to two minutes between attempts: too long for a
+    // node that says it tries again every few seconds
+    arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 10'000);
+    channel_ = cyxwiz::protocol::CreateServerChannel(central_server_address, arguments);
     stub_ = protocol::NodeService::NewStub(channel_);
     job_status_stub_ = protocol::JobStatusService::NewStub(channel_);
     reservation_stub_ = protocol::JobReservationService::NewStub(channel_);
@@ -415,68 +397,142 @@ NodeClient::~NodeClient() {
     StopHeartbeat();
 }
 
-bool NodeClient::Register() {
-    spdlog::info("Registering node {} with Central Server...", node_id_);
+void NodeClient::SetAuthToken(const std::string& token) {
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        TakeToken(token);
+    }
+    Keep();
+    BeatNow();
+}
 
-    // Detect hardware capabilities
-    auto node_info = HardwareDetector::DetectHardwareInfo(node_id_);
-
-    // Create registration request
-    protocol::RegisterNodeRequest request;
-    *request.mutable_info() = node_info;
-    request.set_authentication_token(CurrentToken());  // JWT from user login
-    request.set_public_key("");            // TODO: Implement crypto
-
-    // Send registration request
-    protocol::RegisterNodeResponse response;
-    grpc::ClientContext context;
-
-    // Set timeout
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(10);
-    context.set_deadline(deadline);
-
-    // Add auth header to gRPC metadata
-    AddAuthMetadata(context);
-
-    grpc::Status status = stub_->RegisterNode(&context, request, &response);
-
-    if (status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            {
-                std::lock_guard<std::mutex> lock(node_id_mutex_);
-                node_id_ = response.node_id();
-            }
-            session_token_ = response.session_token();
-            is_registered_ = true;
-
-            spdlog::info("Node registered successfully!");
-            spdlog::info("  Node ID: {}", node_id_);
-            spdlog::info("  Session token: received ({} characters)", session_token_.size());
-            return true;
-        } else {
-            spdlog::error("Registration failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
-            return false;
-        }
-    } else {
-        spdlog::error("gRPC error during registration: {} (code: {})",
-                     status.error_message(), static_cast<int>(status.error_code()));
-        return false;
+void NodeClient::TakeToken(const std::string& token) {
+    auth_token_ = token;
+    needs_sign_in_ = false;
+    refresh_after_ = 0;
+    const auto state = Link().state;
+    if (state == core::ServerLink::State::SignInNeeded || state == core::ServerLink::State::NoSignInService) {
+        StoreLink(takes_part_ ? core::ServerLink::State::Connecting : core::ServerLink::State::NotJoined);
     }
 }
 
-bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
-    spdlog::info("Registering node {} with {} device allocations...", node_id_, allocations.size());
-
-    // Count enabled devices
-    int enabled_count = 0;
-    for (const auto& alloc : allocations) {
-        if (alloc.is_enabled) enabled_count++;
+void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
+    const auto known = memory.Get();
+    if (!known.node_id.empty()) {
+        std::lock_guard<std::mutex> lock(node_id_mutex_);
+        node_id_ = known.node_id;
     }
-    spdlog::info("  Enabled devices: {}", enabled_count);
+    if (!known.sign_in.empty()) {
+        SetAuthToken(known.sign_in);
+    } else if (!known.signed_out.empty()) {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        needs_sign_in_ = true;
+        StoreLink(core::ServerLink::State::SignInNeeded, known.signed_out);
+    }
+    memory_ = &memory;
+}
+
+void NodeClient::Keep(const MachineKey* signed_in) {
+    if (!memory_) return;
+    // Read inside, so that of two threads the last to write has the latest
+    memory_->Change([this, signed_in](core::NodeMemory& memory) {
+        if (is_registered_) memory.node_id = GetNodeId();
+        memory.sign_in = CurrentToken();
+        if (const auto account = cyxwiz::JwtSubject(memory.sign_in); signed_in && !signed_in->key.empty()) {
+            memory.machine_id = signed_in->id;
+            memory.machine_key = signed_in->key;
+            memory.machine_account = account;
+        } else if (signed_in && memory.machine_account == account) {
+            memory.machine_key.clear();
+        }
+        if (!NeedsSignIn()) memory.signed_out.clear();
+    });
+}
+
+void NodeClient::Wish(bool takes_part) {
+    if (!memory_) return;
+    memory_->Change([&](core::NodeMemory& memory) {
+        memory.takes_part = takes_part;
+        if (!takes_part) memory.offline_since = 0;
+    });
+}
+
+void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    if (!needs_sign_in_) StoreLink(state, reason);
+}
+
+void NodeClient::StoreLink(core::ServerLink::State state, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(link_mutex_);
+    if (link_.state != state) link_.since = static_cast<std::int64_t>(std::time(nullptr));
+    link_.state = state;
+    link_.reason = reason;
+}
+
+void NodeClient::BeatNow() {
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_due_mutex_);
+        heartbeat_due_now_ = true;
+    }
+    heartbeat_due_.notify_all();
+}
+
+void NodeClient::AskNow(std::chrono::seconds limit) {
+    // After failures the channel waits before it dials again, and until then a call
+    // fails without having asked anybody
+    grpc::experimental::ChannelResetConnectionBackoff(channel_.get());
+    channel_->WaitForConnected(std::chrono::system_clock::now() + std::min(limit, std::chrono::seconds(5)));
+    std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
+    const auto next = rounds_begun_ + 1;  // one that runs already can have an older answer
+    heartbeat_due_now_ = true;
+    heartbeat_due_.notify_all();
+    heartbeat_due_.wait_for(lock, limit, [&] { return should_stop_heartbeat_ || rounds_done_ >= next; });
+}
+
+bool NodeClient::OffersJobs() const {
+    return takes_part_ && Link().state == core::ServerLink::State::Connected && TakesNewJobs() && !NodeInGroup();
+}
+
+void NodeClient::OfferDevices(const std::vector<DeviceAllocation>& allocations) {
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        if (takes_part_ && is_registered_ && devices_ == allocations) return;
+        devices_ = allocations;
+        must_register_ = true;
+        takes_part_ = true;
+        if (!is_registered_) SetLink(core::ServerLink::State::Connecting);
+    }
+    Wish(true);
+    BeatNow();
+}
+
+bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
+    bool registered = false;
+    const bool signed_in = cyxwiz::JwtExpiry(CurrentToken()) > static_cast<long long>(std::time(nullptr));
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        devices_ = allocations;
+        must_register_ = true;
+        takes_part_ = true;
+        // Without a sign-in that counts, or in a group, the loop does it afterwards
+        registered = signed_in && !NodeInGroup() && Register(refusal);
+    }
+    Keep();
+    Wish(true);
+    BeatNow();
+    return registered;
+}
+
+bool NodeClient::Register(std::string* refusal) {
+    // It is tried again and again while the server is away: only what comes of it
+    // goes into the log
+    const auto& allocations = devices_;
 
     // Detect basic hardware capabilities (without device detection)
-    auto node_info = HardwareDetector::DetectHardwareInfo(node_id_);
+    auto node_info = HardwareDetector::DetectHardwareInfo(GetNodeId());
+
+    const auto addresses = local_addresses_();
+    node_info.set_ip_address(addresses.empty() ? "127.0.0.1" : addresses.front());
 
     // Clear any default devices and add only user-enabled devices from allocations
     node_info.clear_devices();
@@ -486,12 +542,8 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
     // and copy the message instead of using add_devices() return value
     for (const auto& alloc : allocations) {
         if (!alloc.is_enabled) {
-            spdlog::debug("  Skipping disabled device: {} (id={})", alloc.device_name, alloc.device_id);
             continue;
         }
-
-        spdlog::info("  Adding device: {} (type={}, vram_alloc={}MB, cores={})",
-                     alloc.device_name, alloc.device_type, alloc.vram_allocated_mb, alloc.cores_allocated);
 
         // Create device capability locally to avoid arena allocation issues
         protocol::DeviceCaps device;
@@ -529,8 +581,6 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
         *node_info.mutable_devices()->Add() = std::move(device);
     }
 
-    spdlog::info("  Total devices in registration: {}", node_info.devices_size());
-
     // Create registration request
     protocol::RegisterNodeRequest request;
     *request.mutable_info() = node_info;
@@ -546,6 +596,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
     context.set_deadline(deadline);
 
     // Add auth header to gRPC metadata
+    const std::string token = CurrentToken();
     AddAuthMetadata(context);
 
     grpc::Status status = stub_->RegisterNode(&context, request, &response);
@@ -557,63 +608,108 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
                 node_id_ = response.node_id();
             }
             session_token_ = response.session_token();
+            registered_address_ = node_info.ip_address();
             is_registered_ = true;
+            must_register_ = false;
+            SetLink(core::ServerLink::State::Connected);
 
-            spdlog::info("Node registered successfully with device allocations!");
-            spdlog::info("  Node ID: {}", node_id_);
-            spdlog::info("  Session token: received ({} characters)", session_token_.size());
+            spdlog::info("Registered as {} with {} device(s)", GetNodeId(), node_info.devices_size());
+            for (const auto& device : node_info.devices()) {
+                const auto lent = device.memory_available() / (1024 * 1024);
+                spdlog::info("  {}{}", device.device_name(), lent > 0 ? ": " + std::to_string(lent) + " MB lent" : "");
+            }
+            if (node_info.compute_score() > 0.0) {
+                spdlog::info("  Measured: {:.0f} tokens/s", node_info.compute_score());
+            } else {
+                spdlog::warn("No current training benchmark for the path jobs take; others see no speed for this "
+                             "machine (run cyxwiz-node check-devices)");
+            }
             return true;
         } else {
             const std::string reason = response.has_error() ? response.error().message() : "Unknown error";
-            spdlog::error("Registration with allocations failed: {}", reason);
+            SetLink(core::ServerLink::State::Refused, reason);
             if (refusal) *refusal = reason;
             return false;
         }
     } else {
-        spdlog::error("gRPC error during registration with allocations: {} (code: {})",
-                     status.error_message(), static_cast<int>(status.error_code()));
-        if (refusal && status.error_code() != grpc::StatusCode::UNAVAILABLE &&
-            status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED) {
-            *refusal = status.error_message();
+        const bool answered = status.error_code() != grpc::StatusCode::UNAVAILABLE &&
+                              status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED;
+        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
+            SignInRefused(token, status.error_message());
+        } else {
+            SetLink(answered ? core::ServerLink::State::Refused : core::ServerLink::State::NotAnswering,
+                    status.error_message());
         }
+        if (refusal && answered) *refusal = status.error_message();
         return false;
     }
 }
 
-bool NodeClient::StartHeartbeat(int interval_seconds) {
+void NodeClient::StartHeartbeat(int interval_seconds) {
     std::lock_guard<std::mutex> lock(heartbeat_mutex_);
-    if (!is_registered_) {
-        spdlog::error("Cannot start heartbeat: node not registered");
-        return false;
-    }
-    if (heartbeat_thread_.joinable()) return true;  // running already
-
+    if (heartbeat_thread_.joinable()) return;  // running already
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
-
+    reports_over_ = false;
     heartbeat_thread_ = std::thread([this]() { HeartbeatLoop(); });
-
-    spdlog::info("Heartbeat started (interval: {}s)", interval_seconds);
-    return true;
+    report_thread_ = std::thread([this]() { ReportLoop(); });
 }
 
 void NodeClient::StopHeartbeat() {
     std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     should_stop_heartbeat_ = true;
-    if (heartbeat_thread_.joinable()) {
-        heartbeat_thread_.join();
+    if (!heartbeat_thread_.joinable()) return;
+    BeatNow();
+    heartbeat_thread_.join();
+    {
+        // What it still has to say goes out now, unless the server is away
+        std::unique_lock<std::mutex> reports(reports_mutex_);
+        reports_over_ = true;
+        server_answered_ = Link().state == core::ServerLink::State::Connected;
+        reports_due_.notify_all();
+        reports_due_.wait_for(reports, std::chrono::seconds(5), [this] { return reports_.empty() || !server_answered_; });
+        server_answered_ = false;
+        if (sending_) sending_->TryCancel();
     }
-    spdlog::info("Heartbeat stopped");
+    report_thread_.join();
+    std::lock_guard<std::mutex> round(round_mutex_);
+    SayGoodbye();
+}
+
+void NodeClient::SayGoodbye() {
+    if (is_registered_ && Link().state == core::ServerLink::State::Connected) SendHeartbeat(true);
 }
 
 void NodeClient::Disconnect() {
-    StopHeartbeat();
-    is_registered_ = false;
-    session_token_.clear();
-    spdlog::info("NodeClient disconnected from Central Server");
+    const bool took_part = takes_part_.exchange(false);  // a round that has not started yet does not
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        SayGoodbye();
+        is_registered_ = false;
+        reserved_until_ = 0;
+        must_register_ = false;
+        session_token_.clear();
+        SetLink(core::ServerLink::State::NotJoined);
+    }
+    JobLimits().offline_since = 0;
+    Wish(false);
+    if (took_part) spdlog::info("This node takes no part any more");
 }
 
-bool NodeClient::SendHeartbeat() {
+bool NodeClient::SignOut() {
+    Disconnect();
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        auth_token_.clear();
+        needs_sign_in_ = false;
+        StoreLink(core::ServerLink::State::NotJoined);
+    }
+    Keep();
+    spdlog::info("Signed out");
+    return !memory_ || memory_->Saved(std::chrono::seconds(3));
+}
+
+bool NodeClient::SendHeartbeat(bool leaving) {
     if (!is_registered_) {
         return false;
     }
@@ -624,7 +720,7 @@ bool NodeClient::SendHeartbeat() {
     // Add current status
     auto* current_status = request.mutable_current_status();
     current_status->set_node_id(GetNodeId());
-    current_status->set_is_online(true);
+    current_status->set_is_online(!leaving && TakesNewJobs());
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
@@ -650,21 +746,34 @@ bool NodeClient::SendHeartbeat() {
 
     grpc::Status status = stub_->Heartbeat(&context, request, &response);
 
-    if (status.ok() && response.status() == protocol::STATUS_SUCCESS) {
-        spdlog::debug("Heartbeat sent successfully");
-        {
-            std::lock_guard<std::mutex> lock(token_mutex_);
-            if (auth_token_ == token) needs_sign_in_ = false;
-        }
-        return response.keep_alive();
-    } else {
-        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
-            SignInRefused(token, status.error_message());
-        } else {
-            spdlog::warn("Heartbeat failed: {}", status.error_message());
-        }
-        return false;
+    if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
+        reserved_until_ = response.reserved_until();
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ == token) needs_sign_in_ = false;
+        if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);
+        return true;
     }
+    switch (status.error_code()) {
+        case grpc::StatusCode::UNAUTHENTICATED:
+            SignInRefused(token, status.error_message());
+            break;
+        case grpc::StatusCode::OK:
+            SetLink(core::ServerLink::State::Refused,
+                    response.has_error() ? response.error().message() : "It does not keep this node.");
+            break;
+        case grpc::StatusCode::NOT_FOUND:  // it has lost its list of nodes
+            must_register_ = true;
+            [[fallthrough]];
+        case grpc::StatusCode::PERMISSION_DENIED:
+        case grpc::StatusCode::INVALID_ARGUMENT:
+        case grpc::StatusCode::FAILED_PRECONDITION:
+        case grpc::StatusCode::UNIMPLEMENTED:
+            SetLink(core::ServerLink::State::Refused, status.error_message());
+            break;
+        default:  // away, too slow, or in trouble itself: that passes
+            SetLink(core::ServerLink::State::NotAnswering, status.error_message());
+    }
+    return false;
 }
 
 void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
@@ -672,22 +781,66 @@ void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
     active_jobs_ = job_ids;
 }
 
-bool NodeClient::SignIn(const std::string& token) {
+bool NodeClient::KeepsItsAccount() const {
+    return takes_part_ && !NeedsSignIn() && Link().state != core::ServerLink::State::Refused;
+}
+
+bool NodeClient::SignIn(const std::string& token, const MachineKey& machine) {
     const std::string current = CurrentToken();
-    if (cyxwiz::JwtSubject(token) == cyxwiz::JwtSubject(current)) {
+    // Signed out by the service, the node still knows whose it was
+    const std::string account = current.empty() && memory_ ? memory_->Get().machine_account : cyxwiz::JwtSubject(current);
+    if (cyxwiz::JwtSubject(token) == account) {
         // The app keeps its own copy; the one this node renewed may last longer.
-        if (!NeedsSignIn() && cyxwiz::JwtExpiry(token) < cyxwiz::JwtExpiry(current)) return true;
-    } else if (is_registered_) {
-        if (!NeedsSignIn()) {
+        if (machine.key.empty() && !NeedsSignIn() && cyxwiz::JwtExpiry(token) <= cyxwiz::JwtExpiry(current)) return true;
+    } else {
+        if (KeepsItsAccount()) {
             spdlog::warn("Another account signed in; this node stays with the account it is registered under");
             return false;
         }
-        spdlog::info("Another account signed in; the node leaves the account whose sign-in ran out");
-        Disconnect();
+        if (takes_part_) spdlog::info("Another account signed in; the node leaves the account it could not work for");
+        Disconnect();  // also when only the file says that it took part
     }
-    SetAuthToken(token);
-    spdlog::info("Signed in{}", is_registered_ ? "; the node goes back online" : "");
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        TakeToken(token);
+    }
+    Keep(&machine);
+    BeatNow();
+    spdlog::info("Signed in{}", takes_part_ ? "; the node goes online" : "");
     return true;
+}
+
+void NodeClient::SignInRenewed(const std::string& token, const std::string& renewed) {
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ != token) return;
+        TakeToken(renewed);
+    }
+    Keep();
+}
+
+void NodeClient::SignInEnded(const std::string& token, const std::string& reason) {
+    {
+        std::lock_guard<std::mutex> round(round_mutex_);
+        if (CurrentToken() != token) return;  // the owner signed in meanwhile
+        SayGoodbye();  // the central server still takes it
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ != token) return;
+        auth_token_.clear();
+        needs_sign_in_ = true;
+        StoreLink(core::ServerLink::State::SignInNeeded, reason);
+    }
+    if (memory_) {
+        memory_->Change([&](core::NodeMemory& memory) {
+            if (!NeedsSignIn() || HasAuthToken()) return;  // the owner was quicker
+            memory.sign_in.clear();
+            memory.machine_key.clear();
+            memory.machine_account = cyxwiz::JwtSubject(token);
+            memory.signed_out = reason;
+        });
+    }
+    spdlog::error("The accounts service ended this node's sign-in ({}). Nobody can reserve this machine until you sign in again.",
+                  reason);
 }
 
 void NodeClient::SignInRefused(const std::string& token, const std::string& reason) {
@@ -696,87 +849,133 @@ void NodeClient::SignInRefused(const std::string& token, const std::string& reas
         // An answer to a token the owner has replaced since, or said already.
         if (auth_token_ != token || needs_sign_in_) return;
         needs_sign_in_ = true;
+        StoreLink(core::ServerLink::State::SignInNeeded, reason);
     }
-    spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again in the Server Node app.",
-                  reason);
+    spdlog::error("The sign-in is no longer valid ({}). Nobody can reserve this machine until you sign in again.",
+                  reason.empty() ? "it ran out" : reason);
 }
 
 bool NodeClient::RefreshAuthTokenIfDue() {
     const std::string token = CurrentToken();
     if (token.empty()) return false;
     const long long now = static_cast<long long>(std::time(nullptr));
-    const long long left = cyxwiz::JwtExpiry(token) - now;
-    if (left >= cyxwiz::kJwtRefreshBeforeSeconds) return true;
-    if (left <= 0 && NeedsSignIn()) return false;  // only a new sign-in helps
-
-    if (const auto fresh = auth::RefreshTokenWithApi(auth_api_url_, token)) {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        if (auth_token_ != token) return true;  // the owner signed in meanwhile
-        auth_token_ = *fresh;
-        needs_sign_in_ = false;
-        spdlog::info("Sign-in token refreshed ({} min were left)", left / 60);
-        return true;
-    }
-    if (left <= 0) {
-        SignInRefused(token, "it ran out and could not be renewed");
+    const long long end = cyxwiz::JwtExpiry(token);
+    const long long left = end - now;
+    // In the second half of its life, so that a machine that was off for the
+    // night still finds a sign-in that counts
+    const long long issued = cyxwiz::JwtTime(token, "iat");
+    const long long half_life = issued > 0 ? (end - issued) / 2 : 0;
+    if (left >= std::max(cyxwiz::kJwtRefreshBeforeSeconds, half_life)) return true;
+    const auto known = memory_ ? memory_->Get() : core::NodeMemory{};
+    const bool by_key = !known.machine_key.empty() && known.machine_account == cyxwiz::JwtSubject(token);
+    if (left <= 0 && !by_key) {
+        SignInRefused(token, {});  // the service renews none that ran out
         return false;
     }
-    return true;  // still valid; try again on the next heartbeat
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (left > 0 && now < refresh_after_) return true;
+    }
+
+    const auto answer = by_key ? auth::RenewByKey(auth_api_url_, known.machine_key) : auth::RenewByToken(auth_api_url_, token);
+    if (answer.Done()) {
+        SignInRenewed(token, answer.token);
+        spdlog::info("Sign-in renewed{}", left > 0 ? " (" + std::to_string(left / 60) + " min were left)" : "; it had run out");
+        return true;
+    }
+    if (answer.Refused()) {
+        SignInEnded(token, answer.error);
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    if (auth_token_ != token) return true;
+    if (left <= 0) {  // no lost sign-in: the key brings a new one once the service answers
+        needs_sign_in_ = false;
+        StoreLink(core::ServerLink::State::NoSignInService, answer.error);
+        return false;
+    }
+    spdlog::warn("The sign-in could not be renewed yet; {}: {}", auth_api_url_, answer.error);
+    refresh_after_ = now + std::clamp(left / 20, 10LL, 600LL);  // still valid: no hurry
+    return true;
+}
+
+bool NodeClient::HasMoved() const {
+    const auto addresses = local_addresses_();
+    // It has several when a VPN or a second network is on: the old one still counts
+    // then. Without a network it stays where it was.
+    return !addresses.empty() && std::find(addresses.begin(), addresses.end(), registered_address_) == addresses.end();
+}
+
+bool NodeClient::Report() {
+    if (is_registered_ && HasMoved()) must_register_ = true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (must_register_ && !Register(nullptr)) return false;
+        if (SendHeartbeat()) return true;
+        if (!must_register_) return false;
+    }
+    return false;  // it registers the node and does not know it
 }
 
 void NodeClient::HeartbeatLoop() {
-    spdlog::debug("Heartbeat loop started");
-
-    bool was_connected = true;  // Track previous connection state
-    int consecutive_failures = 0;
-
-    while (!should_stop_heartbeat_) {
-        const bool worth_sending = RefreshAuthTokenIfDue() || !HasAuthToken();
-        bool heartbeat_success = worth_sending && SendHeartbeat();
-
-        if (!heartbeat_success) {
-            consecutive_failures++;
-
-            // First failure - connection lost
-            if (was_connected) {
-                spdlog::error("Connection to Central Server lost!");
-                spdlog::warn("Attempting to reconnect...");
-                was_connected = false;
-
-                // Notify listeners that connection was lost
-                if (connection_lost_callback_) {
-                    spdlog::info("Notifying listeners of connection loss...");
-                    connection_lost_callback_();
-                }
-            } else {
-                // Subsequent failures - only log periodically to avoid spam
-                if (consecutive_failures % 6 == 0 && !NeedsSignIn()) {  // Every minute (6 x 10s)
-                    spdlog::warn("Still attempting to reconnect to Central Server... ({} attempts)", consecutive_failures);
-                }
-            }
-        } else {
-            // Heartbeat succeeded
-            if (!was_connected) {
-                // Connection restored!
-                spdlog::info("========================================");
-                spdlog::info("Connection to Central Server RESTORED!");
-                spdlog::info("  Node ID: {}", node_id_);
-                spdlog::info("  Server: {}", central_server_address_);
-                spdlog::info("  After {} failed attempts", consecutive_failures);
-                spdlog::info("========================================");
-                was_connected = true;
-                consecutive_failures = 0;
-            }
-        }
-
-        // Sleep for interval
-        for (int i = 0; i < heartbeat_interval_seconds_; ++i) {
-            if (should_stop_heartbeat_) break;
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
+    using Link = core::ServerLink::State;
+    const std::string server = core::ServerName(central_server_address_);
+    const auto interval = std::chrono::seconds(heartbeat_interval_seconds_);
+    constexpr std::chrono::seconds kAfterRefusal{60};
+    bool online = false;
+    core::SaidOnce said;
+    const auto begin = [this] {  // heartbeat_due_mutex_
+        heartbeat_due_now_ = false;
+        ++rounds_begun_;
+    };
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_due_mutex_);
+        begin();  // one that was due comes now
     }
 
-    spdlog::debug("Heartbeat loop stopped");
+    while (!should_stop_heartbeat_) {
+        const bool worth_sending = RefreshAuthTokenIfDue();
+        bool answered = false;
+        if (std::lock_guard<std::mutex> round(round_mutex_); takes_part_ && worth_sending && !NodeInGroup()) {
+            answered = Report();
+        }
+        if (answered) {
+            Keep();  // the id, when it registered
+            {
+                std::lock_guard<std::mutex> lock(reports_mutex_);
+                server_answered_ = true;
+            }
+            reports_due_.notify_all();
+        }
+
+        auto pause = interval;
+        if (answered) {
+            if (!online) spdlog::info("{} answers; this node is online", server);
+            online = true;
+            said.Over();
+        } else {
+            online = false;
+            const auto link = this->Link();
+            const auto now = static_cast<std::int64_t>(std::time(nullptr));
+            if (link.state == Link::NotAnswering && !NodeInGroup() && said.Say("away", now)) {
+                spdlog::warn("{} does not answer ({}). Trying again every {} seconds", server, link.reason,
+                             heartbeat_interval_seconds_);
+            } else if (link.state == Link::NoSignInService && said.Say("no sign-in service", now)) {
+                spdlog::warn("The sign-in ran out, and {} does not renew it ({}). Trying again every {} seconds",
+                             auth_api_url_, link.reason, heartbeat_interval_seconds_);
+            } else if (link.state == Link::Refused) {
+                if (said.Say(link.reason, now)) spdlog::error("{} refused this node: {}", server, link.reason);
+                pause = std::max(interval, kAfterRefusal);
+            } else if (link.state == Link::SignInNeeded) {  // that was said already; a new sign-in wakes this
+                pause = std::max(interval, kAfterRefusal);
+            }
+        }
+
+        std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
+        rounds_done_ = rounds_begun_;
+        heartbeat_due_.notify_all();  // who waits for this round
+        heartbeat_due_.wait_for(lock, pause, [this] { return heartbeat_due_now_; });
+        begin();
+    }
 }
 
 // ============================================================================
@@ -912,133 +1111,116 @@ bool NodeClient::ReportJobResult(
 // Reservation-Based Payment System Implementation
 // ============================================================================
 
-bool NodeClient::ReportJobCompleteFromNode(
-    const std::string& reservation_id,
-    const std::string& job_id,
-    bool success,
-    const std::string& model_hash,
-    const std::map<std::string, double>& final_metrics,
-    int64_t training_time_seconds,
-    int32_t epochs_completed,
-    const protocol::JobTiming* timing,
-    const protocol::EnvironmentFingerprint* environment)
-{
-    if (!is_registered_) {
-        spdlog::error("Cannot report job complete: node not registered");
-        return false;
+namespace {
+
+// The central server forgets a reservation this long after its end
+constexpr std::int64_t kReservationKnownSeconds = 24 * 3600;
+
+}  // namespace
+
+void NodeClient::ReportJobEnd(protocol::ReportJobCompleteFromNodeRequest report, std::int64_t reservation_ends) {
+    KeepReport({std::move(report), reservation_ends + kReservationKnownSeconds});
+}
+
+void NodeClient::ReportReservationEnd(protocol::ReportReservationEndFromNodeRequest report, std::int64_t reservation_ends) {
+    KeepReport({std::move(report), reservation_ends + kReservationKnownSeconds});
+}
+
+void NodeClient::KeepReport(EndReport report) {
+    {
+        std::lock_guard<std::mutex> lock(reports_mutex_);
+        reports_.push_back(std::move(report));
+        server_answered_ = false;  // it can be away since the last heartbeat
     }
+    BeatNow();
+}
 
-    spdlog::info("Reporting job {} completion to Central Server (reputation only)", job_id);
-    spdlog::info("  Reservation: {}", reservation_id);
-    spdlog::info("  Success: {}", success);
-    spdlog::info("  Training time: {}s", training_time_seconds);
-    spdlog::info("  Epochs completed: {}", epochs_completed);
-
-    // Build request
-    protocol::ReportJobCompleteFromNodeRequest request;
-    request.set_reservation_id(reservation_id);
-    request.set_job_id(job_id);
-    request.set_node_id(GetNodeId());
-    request.set_success(success);
-    request.set_model_hash(model_hash);
-    request.set_training_time_seconds(training_time_seconds);
-    request.set_epochs_completed(epochs_completed);
-
-    // Add final metrics
-    auto* metrics_map = request.mutable_final_metrics();
-    for (const auto& [key, value] : final_metrics) {
-        (*metrics_map)[key] = value;
-    }
-
-    // Send request
-    protocol::ReportJobCompleteFromNodeResponse response;
-    grpc::ClientContext context;
-
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(30);
-    context.set_deadline(deadline);
-    AddAuthMetadata(context);
-
-    if (timing) *request.mutable_timing() = *timing;
-    if (environment) *request.mutable_environment() = *environment;
-    grpc::Status grpc_status = reservation_stub_->ReportJobCompleteFromNode(&context, request, &response);
-
-    if (grpc_status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            spdlog::info("Job completion reported successfully (reputation only)");
-            spdlog::info("  New reputation: {:.1f}", response.new_reputation());
-            spdlog::info("  Reputation change: {:+.1f}", response.reputation_change());
-            spdlog::info("  Jobs in reservation: {}", response.jobs_in_reservation());
-            spdlog::info("  {}", response.message());
-            return true;
-        } else {
-            spdlog::error("Job completion reporting failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
-            return false;
+void NodeClient::ReportLoop() {
+    std::unique_lock<std::mutex> lock(reports_mutex_);
+    while (true) {
+        reports_due_.wait(lock, [this] { return reports_over_ || (server_answered_ && !reports_.empty()); });
+        while (server_answered_ && !reports_.empty()) {
+            grpc::ClientContext context;
+            sending_ = &context;
+            EndReport next = reports_.front();
+            lock.unlock();
+            const bool done = Send(std::move(next), context);
+            lock.lock();
+            sending_ = nullptr;
+            if (done) {
+                reports_.pop_front();
+            } else {
+                server_answered_ = false;  // again after the next heartbeat
+            }
         }
-    } else {
-        spdlog::error("gRPC error during job completion reporting: {} (code: {})",
-                     grpc_status.error_message(), static_cast<int>(grpc_status.error_code()));
-        return false;
+        reports_due_.notify_all();  // StopHeartbeat waits for the last
+        if (reports_over_) {
+            if (!reports_.empty()) {
+                spdlog::warn("The node ends, and the central server has not heard of the end of {} jobs or reservations",
+                             reports_.size());
+            }
+            return;
+        }
     }
 }
 
-bool NodeClient::ReportReservationEndFromNode(
-    const std::string& reservation_id,
-    int32_t jobs_completed,
-    int64_t total_compute_time,
-    bool node_available)
-{
-    if (!is_registered_) {
-        spdlog::error("Cannot report reservation end: node not registered");
-        return false;
+bool NodeClient::Send(EndReport report, grpc::ClientContext& context) {
+    auto* job = std::get_if<protocol::ReportJobCompleteFromNodeRequest>(&report.request);
+    auto* reservation = std::get_if<protocol::ReportReservationEndFromNodeRequest>(&report.request);
+    const std::string what = job ? "job " + job->job_id() : "reservation " + reservation->reservation_id();
+    if (std::time(nullptr) > report.until) {
+        spdlog::warn("The central server was away for so long that it no longer knows {}; its end is not reported", what);
+        return true;
     }
+    if (!is_registered_ || channel_->GetState(true) != GRPC_CHANNEL_READY) return false;
 
-    spdlog::info("========================================");
-    spdlog::info("[PAYMENT] Reporting reservation {} end to Central Server", reservation_id);
-    spdlog::info("  Jobs completed: {}", jobs_completed);
-    spdlog::info("  Total compute time: {}s", total_compute_time);
-    spdlog::info("  Node available: {}", node_available);
-    spdlog::info("========================================");
-
-    // Build request
-    protocol::ReportReservationEndFromNodeRequest request;
-    request.set_reservation_id(reservation_id);
-    request.set_node_id(GetNodeId());
-    request.set_jobs_completed(jobs_completed);
-    request.set_total_compute_time(total_compute_time);
-    request.set_node_available(node_available);
-
-    // Send request
-    protocol::ReportReservationEndFromNodeResponse response;
-    grpc::ClientContext context;
-
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(60);  // Longer timeout for payment
-    context.set_deadline(deadline);
     AddAuthMetadata(context);
-
-    grpc::Status grpc_status = reservation_stub_->ReportReservationEndFromNode(&context, request, &response);
-
-    if (grpc_status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            if (response.payment_released()) {
-                spdlog::info("========================================");
-                spdlog::info("[PAYMENT] Payment released successfully!");
-                spdlog::info("  Amount received: {}", response.amount_received());
-                spdlog::info("========================================");
-            } else {
-                spdlog::info("Reservation end reported. Waiting for engine confirmation.");
-                spdlog::info("  {}", response.message());
-            }
-            return true;
-        } else {
-            spdlog::error("Reservation end reporting failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
-            return false;
+    // Longer for the reservation: the server pays for it before it answers
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(job ? 30 : 60));
+    grpc::Status status;
+    bool taken = false;
+    std::string refusal;
+    const auto read = [&](const auto& response) {
+        taken = status.ok() && response.status() == protocol::STATUS_SUCCESS;
+        refusal = !status.ok() ? status.error_message() : response.has_error() ? response.error().message() : "no reason given";
+    };
+    if (job) {
+        job->set_node_id(GetNodeId());
+        protocol::ReportJobCompleteFromNodeResponse response;
+        status = reservation_stub_->ReportJobCompleteFromNode(&context, *job, &response);
+        read(response);
+        if (taken) {
+            spdlog::info("The central server knows how {} ended ({}); this node's score is {:.1f} ({:+.1f})", what,
+                         protocol::JobEnd_Name(job->end()), response.new_reputation(), response.reputation_change());
         }
     } else {
-        spdlog::error("gRPC error during reservation end reporting: {} (code: {})",
-                     grpc_status.error_message(), static_cast<int>(grpc_status.error_code()));
-        return false;
+        reservation->set_node_id(GetNodeId());
+        protocol::ReportReservationEndFromNodeResponse response;
+        status = reservation_stub_->ReportReservationEndFromNode(&context, *reservation, &response);
+        read(response);
+        if (taken) {
+            spdlog::info("The central server knows that {} is over; {}", what,
+                         response.payment_released() ? "its payment is released" : "its payment waits for the Engine");
+            if (!TakesNewJobs()) BeatNow();  // the server offers this node again now, and must not
+        }
+    }
+    if (taken) return true;
+
+    switch (status.error_code()) {
+        case grpc::StatusCode::UNAUTHENTICATED:     // the sign-in is renewed, or the owner signs in again
+        case grpc::StatusCode::RESOURCE_EXHAUSTED:  // too many calls at once
+            return false;
+        case grpc::StatusCode::UNAVAILABLE:
+        case grpc::StatusCode::DEADLINE_EXCEEDED:
+        case grpc::StatusCode::CANCELLED:
+        case grpc::StatusCode::INTERNAL:
+        case grpc::StatusCode::UNKNOWN:
+            spdlog::warn("The central server gave no answer to the end of {} ({}). It can have counted it, so it is not "
+                         "sent again", what, refusal);
+            return true;
+        default:  // of a reservation, as a rule: it was extended, and its Engine was away with the news
+            spdlog::warn("The central server did not take the end of {}: {}", what, refusal);
+            return true;
     }
 }
 

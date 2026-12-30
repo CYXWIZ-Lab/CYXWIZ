@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: deployment
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - export-a-model.md
   - ../evaluation/language-model-generation.md
@@ -16,7 +16,9 @@ related:
 
 Use this when you want to call a trained model from a script or another
 program on the same computer, without a server node or an account. The
-Engine runs the server in its own process; it stops when the Engine quits.
+Engine runs the server in its own process; it stops when the Engine quits. To
+have a model answer all the time, [serve it from a server
+node](../../server-and-cloud/server-node/serve-models.md) on this computer.
 
 ## Before you start
 
@@ -30,8 +32,7 @@ Engine runs the server in its own process; it stops when the Engine quits.
 ## Steps
 
 1. Choose **Deploy > Model Serving**. The **Deploy Model** window opens with
-   **Embedded** selected. You do not need to be signed in; only the
-   **Server Node** tab of this window asks for a login.
+   **Embedded** selected. You do not need to be signed in.
 2. Check **Model**. The Engine remembers the last package you exported or
    selected in this session. Otherwise it suggests the newest `.cyxmodel`
    in the current project's `exports` folder. That suggestion refreshes
@@ -41,7 +42,8 @@ Engine runs the server in its own process; it stops when the Engine quits.
    older Engines wrote. The line under the field says **Binary format** and
    the size when the path is a readable file, or **Path not found**.
 3. Set **Port** (1024 to 65535).
-4. Click **Start Server**. The package is loaded into memory and the server
+4. Click **Start Server**. The package is loaded into memory (**Loading...**; the
+   Engine stays usable meanwhile) and the server
    starts: **Server started on port 8080**. **Active Deployments** then
    lists the model as **Running** with its port, the number of requests
    served and the predict endpoint, for example
@@ -53,10 +55,63 @@ Engine runs the server in its own process; it stops when the Engine quits.
    | --- | --- |
    | `GET /health` | Says the server is up. |
    | `GET /v1/model` | Describes the loaded package: name, layers, and under `language_model_contract` whether it can generate text (`compatible`), its `eos_token_id`, `max_sequence_length` and the vocabulary size. |
-   | `POST /v1/predict` | Runs the model on a tensor given as `input` with its `shape`. |
-   | `POST /v1/generate` | Continues a text prompt with a language model (below). |
+   | `POST /v1/predict` | Runs the model on the numbers, the text or the token ids in `input` ([below](#ask-for-a-prediction)). |
+   | `POST /v1/embeddings` | Gives the embedding of each row of `input` ([below](#compare-with-embeddings)). |
+   | `POST /v1/pair-score` | Compares each row of `input_a` with the same row of `input_b` ([below](#compare-with-embeddings)). |
+   | `POST /v1/generate` | Continues a text prompt with a language model ([below](#generate-text)). |
 
-6. To stop, click **Stop** in **Active Deployments**, or quit the Engine.
+6. To stop, click **Stop** in **Active Deployments**, or quit the Engine. The model
+   leaves the memory once the requests that it works on are answered.
+
+`/health` and `/v1/model` answer at once, also while the model works on a request. The
+model itself answers one request after the other.
+
+## Who can ask
+
+Programs on this computer: the server listens on `localhost` (`127.0.0.1` and `::1`), so
+other computers and phones cannot reach it. No key is checked. A request that a web page
+makes in your browser is refused with 403 and the code `not_a_program`: one with an
+`Origin` header, or one that calls this computer by another name than `localhost`,
+`127.0.0.1` or `[::1]`.
+
+To ask from another computer that you can sign in to this one from, let SSH carry the
+port: run `ssh -L 8080:localhost:8080 you@this-computer` there, and ask
+`http://localhost:8080` on that computer.
+
+## Ask for a prediction
+
+```bash
+curl -s http://localhost:8080/v1/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"input": [[5.1, 3.5, 1.4, 0.2], [4.9, 3.0, 1.4, 0.2]]}'
+```
+
+| `input` | What the model gets |
+| --- | --- |
+| Lists in lists | A batch in the shape they are nested in: two rows of four above. All lists of one depth have the same length. |
+| One flat list | One row. With `shape` beside it, the same numbers in that shape: `"shape": [2, 4]`. |
+| A text | The text, through the tokenizer of the package. |
+| `{"word_ids": [[...]]}` | Token ids for a sequence model, with `pos_ids`, `attention_mask` and `sequence_lengths` where the model has them. |
+
+A model that begins with an image layer (Conv2D, for example) takes pictures as
+`[pictures, height, width, channels]`, or each picture as one row with its numbers in that
+order. Prepare them as the graph did in training: the same size, and scaled the same way.
+[`examples/python/cats_dogs_embedded_inference.py`](../../../examples/python/cats_dogs_embedded_inference.py)
+does this for one image file.
+
+The answer holds `output` (the values flat, in the order of `shape`), `shape`,
+`latency_ms`, and for a package with a kept decision also `probabilities` and
+`predicted`. The numbers are the 32-bit floats of the model, each with the digits it needs.
+Numbers in a wrong shape are refused with `invalid_input` and what the model takes.
+
+## Compare with embeddings
+
+`POST /v1/embeddings` takes `input` as numbers, as above, and gives `records` with the
+`embedding` of each row. `POST /v1/pair-score` takes `input_a` and `input_b` with the same
+number of rows, and gives `records` with the `score` and the `distance` of each pair.
+`score_mode` chooses the score: `euclidean_distance`, `negative_euclidean_distance` or
+`cosine_similarity`; left out, it is the one that the model was exported with. `same` says
+whether a pair is on the near side of the model's own threshold, when it has one.
 
 The server answers at full speed with the Engine's window covered or
 minimised, on macOS too. It does not keep the computer awake.
@@ -103,9 +158,19 @@ padding token scores exactly 0 at every position, above every real token
 wherever the model is unsure of them all. To see what the model itself would
 write, send `"blocked_token_ids": []`; the end token cannot be blocked.
 
-The prompt is tokenized with the package's tokenizer and must fit the
-tokenizer's maximum length (`max_sequence_length` in `/v1/model`); a longer
-prompt is refused with `invalid_prompt`.
+The prompt is tokenized with the package's tokenizer. The prompt and the new
+text together fit the tokenizer's maximum length (`max_sequence_length` in
+`/v1/model`): the text ends there with the stop reason `max_tokens`, also when
+`max_new_tokens` is larger. A prompt that leaves no room for a new token is
+refused with `invalid_prompt`.
+
+A chat sends its whole text again with each message. When a prompt begins with
+all that the server read and wrote for the request before, the server reads only what is
+new, so the answer comes sooner; it is the answer that the whole prompt gives.
+What it read stays in memory until another prompt comes or the server stops.
+
+A program that ends its connection ends its text too: the next request does not
+wait for it.
 
 ## If something goes wrong
 
@@ -119,16 +184,24 @@ prompt is refused with `invalid_prompt`.
   such as a Flatten, is sized by how long a recording is. Load that data set
   (open its Data Input and click **Apply**), then start the server again. See
   [The CyxWiz package](../../concepts/model-formats.md#the-cyxwiz-package).
-- **Failed to start server: Could not create server listener**: the port is
-  in use. Pick another port.
+- **Failed to start server: The server cannot listen on port ...**: another program uses
+  the port. Pick another one.
+- A program gets 403 with `not_a_program`: a web page asked, or the program calls this
+  computer by another name than `localhost` ([Who can ask](#who-can-ask)).
 - `/v1/generate` answers `generation_contract_error` with "package is
   missing tokenizer/config.json": the package has no tokenizer. Export again
   from a graph whose Text Tokenizer node has a vocabulary file on disk.
-- `/v1/generate` answers `invalid_prompt`: the prompt has more tokens than
-  the tokenizer's maximum length. Shorten it.
+- `/v1/generate` answers `generation_contract_error` with "model output vocab size
+  is smaller than tokenizer vocabulary": the model gives no scores for some tokens of
+  its tokenizer. Train it with the vocabulary that you export.
+- `/v1/generate` answers `invalid_prompt`: the prompt has as many tokens as
+  the tokenizer's maximum length, or more. Shorten it.
+- `/v1/predict` answers `invalid_input` with "the model takes [N, ...]": the numbers do
+  not make up pictures of the size that the model trained on.
 
 ## Related
 
 - [Export a model](export-a-model.md)
+- [Serve your models from a server node](../../server-and-cloud/server-node/serve-models.md)
 - [Server node HTTP API](../../server-and-cloud/server-node/http-api.md)
 - [Generate text from a language model](../evaluation/language-model-generation.md)

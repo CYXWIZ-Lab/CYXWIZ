@@ -1,13 +1,12 @@
-// openai_api_server.h - HTTP REST API server for model inference
+// openai_api_server.h - HTTP API through which the owner's programs ask the served models
 #pragma once
 
-#include <string>
-#include <memory>
-#include <thread>
 #include <atomic>
-#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
 
-// Forward declare httplib types to avoid including in header
 namespace httplib {
 class Server;
 }
@@ -16,48 +15,32 @@ namespace cyxwiz::servernode {
 
 class DeploymentManager;
 
-// HTTP REST API server providing inference endpoints
 class OpenAIAPIServer {
 public:
     // `address`: "127.0.0.1" answers this machine only, "0.0.0.0" every network.
-    OpenAIAPIServer(std::string address, int port, DeploymentManager* deployment_manager = nullptr);
+    // Port 0 takes a free one.
+    OpenAIAPIServer(std::string address, int port, DeploymentManager& models);
     ~OpenAIAPIServer();
 
-    // Start the HTTP server (non-blocking, runs in a thread)
+    // Runs in threads of its own. False: the port is not free.
     bool Start();
-
-    // Stop the HTTP server
     void Stop();
 
-    // Check if server is running
-    bool IsRunning() const;
-
-    // Get the port
-    int GetPort() const { return port_; }
-
-    // Set deployment manager (can be set after construction)
-    void SetDeploymentManager(DeploymentManager* manager);
+    int GetPort() const { return port_; }  // the one it listens on, once started
 
 private:
-    // Register all routes
-    void RegisterRoutes();
+    struct Listener {
+        std::unique_ptr<httplib::Server> server;
+        std::thread thread;
+    };
 
-    // Health check endpoint
-    void HandleHealth();
+    bool Listen(const std::string& address);
+    void RegisterRoutes(httplib::Server& server);
 
-    // List deployed models
-    void HandleModels();
-
-    // Run inference prediction
-    void HandlePredict();
-
-private:
-    std::string address_;
+    const std::string address_;
     int port_;
-    DeploymentManager* deployment_manager_;
-    std::unique_ptr<httplib::Server> server_;
-    std::thread server_thread_;
-    std::atomic<bool> running_{false};
+    DeploymentManager& models_;
+    std::vector<Listener> listeners_;
 };
 
 } // namespace cyxwiz::servernode

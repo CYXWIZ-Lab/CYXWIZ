@@ -1,113 +1,60 @@
-// metrics_collector.h - System metrics collection (CPU, GPU, RAM, Network)
+// metrics_collector.h - What this machine does right now: its processor, memory and graphics cards
 #pragma once
 
-#include "core/state_manager.h"
-#include <thread>
-#include <atomic>
-#include <deque>
-#include <mutex>
+#include "core/system_metrics.h"
+
 #include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace cyxwiz::servernode::core {
 
-enum class MetricType {
-    CPU,
-    GPU,
-    RAM,
-    VRAM,
-    NetworkIn,
-    NetworkOut,
-    Temperature,
-    Power
-};
-
+// Measures each second while somebody asks for the figures or the node is busy,
+// and otherwise not at all: that costs a computer on its battery, and wakes a
+// graphics card that sleeps.
 class MetricsCollector {
 public:
     MetricsCollector();
     ~MetricsCollector();
 
-    // Start/stop background collection
-    void StartCollection(int interval_ms = 1000);
+    void StartCollection();
     void StopCollection();
-    bool IsCollecting() const { return running_.load(); }
 
-    // Get current snapshot
-    SystemMetrics GetCurrentMetrics() const;
+    // Then it also measures while nobody asks. A job that did after a pause would
+    // wait for the figures, and they would show a card that waits.
+    void MeasureWhile(std::function<bool()> busy);
 
-    // Get history (for graphs)
-    std::vector<float> GetHistory(MetricType type, int samples) const;
+    // The figures of the last second. After a pause they are measured now, which
+    // takes a third of a second.
+    SystemMetrics GetCurrentMetrics();
 
-    // Set collection interval
-    void SetInterval(int interval_ms);
+    // The graphics cards of this computer and their memory. Measures nothing.
+    std::vector<GPUMetrics> Cards();
 
-    // Get max history size
-    static constexpr int MAX_HISTORY_SIZE = 300;  // 5 minutes at 1 second intervals
-
-    // Multi-GPU support
-    int GetGPUCount() const { return nvml_device_count_; }
-    std::vector<GPUMetrics> GetPerGPUMetrics();
+    // How often it measured, for tests
+    int Measured() const;
 
 private:
     void CollectionLoop();
-    void CollectAllGPUMetrics(SystemMetrics& metrics);
-
-    // Platform-specific collection
-    float CollectCPUUsage();
-    float CollectGPUUsage();
-    size_t CollectRAMUsed();
-    size_t CollectRAMTotal();
-    size_t CollectVRAMUsed();
-    size_t CollectVRAMTotal();
-    float CollectNetworkIn();
-    float CollectNetworkOut();
-    float CollectTemperature();
-    float CollectPowerUsage();
-
-    // macOS GPU utilization monitoring
-#ifdef __APPLE__
-    float GetMacOSGPUUtilization(int device_id);
-#endif
+    SystemMetrics Measure();
 
     std::thread collection_thread_;
-    std::atomic<bool> running_{false};
-    std::atomic<int> interval_ms_{1000};
-
     mutable std::mutex mutex_;
+    std::condition_variable wake_;   // for the thread: somebody asks, or it ends
+    std::condition_variable fresh_;  // for who asks: there are new figures
+    bool running_ = false;
+    std::function<bool()> busy_;
+    std::chrono::steady_clock::time_point asked_, measured_at_;
+    int measured_ = 0;
     SystemMetrics current_metrics_;
 
-    // History buffers
-    std::deque<float> cpu_history_;
-    std::deque<float> gpu_history_;
-    std::deque<float> ram_history_;
-    std::deque<float> vram_history_;
-    std::deque<float> net_in_history_;
-    std::deque<float> net_out_history_;
-
-    // For calculating rates
-    std::chrono::steady_clock::time_point last_sample_time_;
-    uint64_t last_net_bytes_in_ = 0;
-    uint64_t last_net_bytes_out_ = 0;
-
-#ifdef _WIN32
-    // Windows-specific handles
-    void* cpu_query_ = nullptr;
-    void* cpu_counter_ = nullptr;
-#else
-    // Linux-specific state
-    long last_cpu_idle_ = 0;
-    long last_cpu_total_ = 0;
-#endif
-
-    // NVML for GPU metrics (NVIDIA only)
-    bool nvml_initialized_ = false;
-    std::vector<void*> nvml_devices_;  // nvmlDevice_t handles for all NVIDIA GPUs
-    std::vector<std::string> nvml_device_names_;  // Device names
-    int nvml_device_count_ = 0;
-    int nvidia_gpu_count_ = 0;  // Number of NVIDIA GPUs
-
-    // ADL for GPU metrics (AMD only)
-    bool adl_initialized_ = false;
-    int amd_gpu_count_ = 0;  // Number of AMD GPUs
+    // What each system asks its figures with
+    struct Sources;
+    std::unique_ptr<Sources> sources_;
 };
 
 } // namespace cyxwiz::servernode::core

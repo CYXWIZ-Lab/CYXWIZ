@@ -261,12 +261,24 @@ Tokens BuildTokens(const ImGuiStyle& style) {
     return t;
 }
 
+namespace {
+float g_screen_scale = 1.0f;
+}  // namespace
+
+void SetScreenScale(float scale) { g_screen_scale = scale; }
+
 const Tokens& CurrentTokens() {
     static Tokens tokens;
     static int built_frame = -1;
     const int frame = ImGui::GetFrameCount();
     if (frame != built_frame) {
         tokens = BuildTokens(ImGui::GetStyle());
+        for (float* length : {&tokens.space_xs, &tokens.space_sm, &tokens.space_md, &tokens.space_lg, &tokens.space_xl,
+                              &tokens.rounding_button, &tokens.rounding_field, &tokens.rounding_card, &tokens.rounding_chip,
+                              &tokens.button_padding.x, &tokens.button_padding.y, &tokens.button_padding_small.x,
+                              &tokens.button_padding_small.y, &tokens.card_padding.x, &tokens.card_padding.y}) {
+            *length *= g_screen_scale;
+        }
         built_frame = frame;
     }
     return tokens;

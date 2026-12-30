@@ -48,6 +48,9 @@ struct LanguageModelGenerationConfig {
     float repetition_penalty = 1.0f;
     // Called after each new token, before the stop checks (streaming).
     std::function<void(const LanguageModelGenerationStep&)> on_step;
+    // Keeps each token's step, with the probability of every candidate, in the result. A caller
+    // that wants the tokens alone sets this off: the same ones are chosen, without that work.
+    bool keep_steps = true;
     // Keeps candidates whose probability is at least min_p times the most
     // likely one's (after temperature and top-k); 0 = off.
     float min_p = 0.0f;

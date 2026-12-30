@@ -188,6 +188,14 @@ How a build says which providers it made, the registry of record, the
 placement record, the provider checks of Verify and the test switches are in
 [The compute path standard](compute-path-standard.md).
 
+## No windows from ArrayFire
+
+With a graphics card, ArrayFire opens a hidden window for its own drawing
+functions. CyxWiz uses none of them, so `cyxwiz-backend` sets
+`AF_DISABLE_GRAPHICS` to 1 when it is loaded, unless the variable is set. The
+window belongs to a thread that computes and does not answer Windows, which
+then ends the program at a shutdown before it has saved.
+
 ## Memory kept for reuse
 
 ArrayFire keeps the buffers of arrays that are gone and gives them to later

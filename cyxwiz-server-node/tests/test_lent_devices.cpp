@@ -2,7 +2,6 @@
 // only on a lent device, with the memory the owner gives.
 #include "core/lent_devices.h"
 
-#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 using namespace cyxwiz::servernode::core;
@@ -139,8 +138,8 @@ TEST_CASE("Cards that a name does not tell apart", "[lent]") {
 TEST_CASE("A choice that cannot work is refused with its reason", "[lent]") {
     CHECK(ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", false), Processor(false)}, kLaptop).refusal.find("No device is chosen") == 0);
     CHECK(ResolveLentDevices({}, kLaptop).refusal.find("No device is chosen") == 0);
-    CHECK(ResolveLentDevices({Processor(true)}, {}).refusal.find("--verify-devices") != std::string::npos);
-    CHECK(ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", true, 4096, 0)}, kLaptop).refusal.find("Lend some of the memory") == 0);
+    CHECK(ResolveLentDevices({Processor(true)}, {}).next_step == "Check the devices, or do not lend it.");
+    CHECK(ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", true, 4096, 0)}, kLaptop).refusal == "None of the memory of Intel(R) Iris(R) Xe Graphics is lent.");
 
     // One lent device without a checked path refuses the whole choice
     auto routes = kTwoCards;
@@ -173,17 +172,20 @@ TEST_CASE("A path that stops the training benchmark takes no job", "[lent]") {
     CHECK(PathsForJobs(machine)[2].certified);
 }
 
-TEST_CASE("The owner's share is of the device's real memory", "[lent]") {
-    // Windows shows a shared-memory card with another total than its driver
+TEST_CASE("The memory that is lent is the limit, as far as the path has it", "[lent]") {
+    // Windows counts another total for a shared-memory card than its driver
     constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
     SetNodeDeviceMemory({{DeviceType::OPENCL, 0, 8 * kGigabyte}});
     CHECK(LentDeviceBytes(DeviceType::OPENCL, 0) == 8 * kGigabyte);  // nothing chosen yet
 
-    const auto choice = ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", true, 16000, 4000)}, kLaptop);
-    REQUIRE(choice.refusal == "");
-    CHECK(choice.paths.front().memory_share == Catch::Approx(0.25));
-    SetLentPaths(choice.paths);
-    CHECK(LentDeviceBytes(DeviceType::OPENCL, 0) == 2 * kGigabyte);
+    const auto lend = [](std::uint64_t memory_mb) {
+        const auto choice = ResolveLentDevices({Card("Intel(R) Iris(R) Xe Graphics", true, 16000, memory_mb)}, kLaptop);
+        REQUIRE(choice.refusal == "");
+        SetLentPaths(choice.paths);
+        return LentDeviceBytes(DeviceType::OPENCL, 0);
+    };
+    CHECK(lend(4096) == 4 * kGigabyte);
+    CHECK(lend(16000) == 8 * kGigabyte);
     CHECK(NodeDeviceBytes(DeviceType::OPENCL, 0) == 8 * kGigabyte);
     CHECK(LentDeviceBytes(DeviceType::CUDA, 0) == 0);  // not known
     SetLentPaths({});

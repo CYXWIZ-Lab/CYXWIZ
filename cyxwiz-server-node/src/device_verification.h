@@ -4,11 +4,17 @@
 // train correctly, without the Engine or installer window. The same checks and
 // the same saved evidence as Preferences > Devices > Verify all.
 
+#include <cyxwiz/device_type.h>
+
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
+#include <string>
 
 namespace cyxwiz::servernode {
+
+// "Intel(R) Iris(R) Xe Graphics (OpenCL)" of a device as the compute libraries name it
+std::string DeviceTitle(cyxwiz::DeviceType type, const std::string& name);
 
 // program_dir: the folder with the probe (cyxwiz-route-probe). Replaces the
 // saved evidence. 0: at least one device passed. 1: none did. 2: the devices

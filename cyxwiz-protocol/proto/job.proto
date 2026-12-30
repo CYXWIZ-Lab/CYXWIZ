@@ -55,6 +55,10 @@ message JobConfig {
   // Any training/validation input of the graph not listed here is shipped
   // by the Engine over the training stream as before.
   repeated CloudDatasetSource cloud_datasets = 16;
+
+  // What the sender calls the job, for the node's list: the graph's file name
+  // without its folder and ending. Can be empty.
+  string name = 17;
 }
 
 // One dataset of a job that lives in CyxCloud: the node streams the file

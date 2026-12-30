@@ -26,14 +26,14 @@ void Reject(Function&& function, const std::string& message) {
 }
 
 void TestRows() {
-    auto parsed = cyxwiz::ParseNumericInferenceRows(json::array({1, 2.5, -3}));
+    auto parsed = cyxwiz::ParseNumericInferenceInput(json::array({1, 2.5, -3}));
     Check(parsed.shape == std::vector<size_t>({1, 3}), "1D input is a single row");
     Check(parsed.data == std::vector<float>({1, 2.5f, -3}), "1D values are preserved");
-    parsed = cyxwiz::ParseNumericInferenceRows(json{{1, 2}, {3, 4}});
+    parsed = cyxwiz::ParseNumericInferenceInput(json{{1, 2}, {3, 4}});
     Check(parsed.shape == std::vector<size_t>({2, 2}), "2D input preserves rows");
     Check(parsed.data == std::vector<float>({1, 2, 3, 4}), "2D input is row-major");
     const int64_t large_integer = (int64_t{1} << 60) + (int64_t{1} << 36) + 1;
-    parsed = cyxwiz::ParseNumericInferenceRows(json::array({large_integer}));
+    parsed = cyxwiz::ParseNumericInferenceInput(json::array({large_integer}));
     Check(parsed.data.front() == static_cast<float>(large_integer),
           "large integer conversion preserves direct Float32 rounding");
 
@@ -45,23 +45,29 @@ void TestRows() {
         json{{1, 2}, {3}}, json::array({1, json::array({2})}),
         json::array({json::array({1}), 2}), json::array({true}),
         json::array({"2"}), json::array({nullptr}),
-        json::array({json::array({json::array({1})})}),
+        json{{{1, 2}, {3, 4}}, {{5, 6}}}, json{{{1, 2}, {3}}}, json::array({json{{1, 2}}, json{1, 2}}),
+        json::array({json{1, 2}, json{{1}, {2}}}),
         json::array({std::numeric_limits<double>::infinity()}),
         json::array({std::numeric_limits<double>::quiet_NaN()}),
         json::array({std::numeric_limits<double>::max()})};
     for (size_t i = 0; i < invalid.size(); ++i) {
-        Reject([&] { (void)cyxwiz::ParseNumericInferenceRows(invalid[i]); },
+        Reject([&] { (void)cyxwiz::ParseNumericInferenceInput(invalid[i]); },
                "invalid numeric row case " + std::to_string(i));
     }
 }
 
-void TestLegacyShape() {
-    auto parsed = cyxwiz::ParseLegacyNumericInferenceInput({{"input", {{1, 2}, {3, 4}}}});
-    Check(parsed.shape == std::vector<size_t>({1, 4}), "legacy default remains flattened");
-    parsed = cyxwiz::ParseLegacyNumericInferenceInput(
-        {{"input", {{1, 2}, {3, 4}}}, {"shape", {2, 1, 2}}});
-    Check(parsed.shape == std::vector<size_t>({2, 1, 2}), "explicit valid shape is preserved");
-    Check(parsed.data == std::vector<float>({1, 2, 3, 4}), "legacy nested values are preserved");
+void TestShape() {
+    auto parsed = cyxwiz::ParseNumericInferenceInput(json{{{1, 2}, {3, 4}, {5, 6}}});
+    Check(parsed.shape == std::vector<size_t>({1, 3, 2}), "lists in lists keep their shape");
+    Check(parsed.data == std::vector<float>({1, 2, 3, 4, 5, 6}), "and their order");
+    const auto with = [](const json& input, const json& shape) {
+        return cyxwiz::ParseNumericInferenceInput(input, "input", &shape);
+    };
+    parsed = with({{1, 2}, {3, 4}}, {2, 1, 2});
+    Check(parsed.shape == std::vector<size_t>({2, 1, 2}), "the shape beside the input counts");
+    Check(parsed.data == std::vector<float>({1, 2, 3, 4}), "nested values keep their order");
+    parsed = with({1, 2, 3, 4}, {2, 2});
+    Check(parsed.shape == std::vector<size_t>({2, 2}), "a flat list with a shape");
 
     const json input = {1, 2, 3, 4};
     const std::vector<json> invalid_shapes = {
@@ -69,33 +75,24 @@ void TestLegacyShape() {
         json::array({0, 4}), json::array({-1, 4}), json::array({2.0, 2}),
         json::array({true, 4}), json::array({"2", 2}), json::array({2, 3}),
         json::array({1, 3}), json::array({std::numeric_limits<uint64_t>::max(), 2}),
-        json::array({std::numeric_limits<int64_t>::max(), 2})};
+        json::array({std::numeric_limits<int64_t>::max(), 2}), json::array({1, 1, 1, 1, 1, 1, 1, 1, 4})};
     for (size_t i = 0; i < invalid_shapes.size(); ++i) {
-        Reject([&] {
-            (void)cyxwiz::ParseLegacyNumericInferenceInput({{"input", input}, {"shape", invalid_shapes[i]}});
-        }, "invalid shape case " + std::to_string(i));
+        Reject([&] { (void)with(input, invalid_shapes[i]); }, "invalid shape case " + std::to_string(i));
     }
-    Reject([] { (void)cyxwiz::ParseLegacyNumericInferenceInput(json::object()); }, "missing input");
-    Reject([] { (void)cyxwiz::ParseLegacyNumericInferenceInput({{"input", {1, "ignored"}}}); },
-           "nonnumeric leaves must not disappear");
-    Reject([] { (void)cyxwiz::ParseLegacyNumericInferenceInput({{"input", json::array()}}); },
-           "empty input");
-    Reject([] {
-        (void)cyxwiz::ParseLegacyNumericInferenceInput({{"input", json::array({json::array(), 1})}});
-    }, "empty nested arrays");
 
-    json nested = json::array({2});
-    for (int i = 0; i < 128; ++i) nested = json::array({std::move(nested)});
-    parsed = cyxwiz::ParseLegacyNumericInferenceInput({{"input", nested}});
-    Check(parsed.data == std::vector<float>({2}) && parsed.shape == std::vector<size_t>({1, 1}),
-          "nested ingress is flattened without recursive parsing");
+    // As deep as a shape can be, and no deeper: a request must not take the stack
+    json nested = 2;
+    for (int i = 0; i < 8; ++i) nested = json::array({std::move(nested)});
+    Check(cyxwiz::ParseNumericInferenceInput(nested).shape == std::vector<size_t>(8, 1), "eight dimensions");
+    for (int i = 0; i < 100; ++i) nested = json::array({std::move(nested)});
+    Reject([&] { (void)cyxwiz::ParseNumericInferenceInput(nested); }, "more dimensions than a tensor has");
 }
 }  // namespace
 
 int main() {
     try {
         TestRows();
-        TestLegacyShape();
+        TestShape();
         std::cout << "Numeric inference input: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {

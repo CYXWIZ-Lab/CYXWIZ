@@ -10,6 +10,7 @@
 #include "group_worker.h"
 #include "fake_cloud_gateway.h"
 
+#include "core/debug_run_paths.h"
 #include "core/execution_device_preferences.h"
 #include "core/sha256_digest.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
@@ -327,6 +328,8 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
 #else
     setenv("CYXWIZ_NODE_DATA_DIR", node_data.string().c_str(), 1);
 #endif
+    // Not among the runs of this computer's Engine
+    const cyxwiz::ScopedDebugRunRootOverrideForTesting runs(work / "runs");
     ScriptedCoordinator coordinator(cyxwiz::test::LoadTokenWindowGraph(root).dump(), first.string(), second.string(),
                                     3);
     int port = 0;
@@ -456,7 +459,9 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         REQUIRE(coordinator.updates.size() == 3);
         CHECK(coordinator.updates[1].header.samples() == 6);
         CHECK(coordinator.updates[2].header.samples() == 6);
-        CHECK_FALSE(fs::exists(node_data / "groups" / "scripted-group"));
+        CHECK_FALSE(fs::exists(node_data / "cyxwiz-node" / "groups" / "scripted-group"));
+        CHECK(fs::exists(node_data / "cyxwiz-node" / "groups"));
+        CHECK_FALSE(fs::exists(node_data / "groups"));  // beside the node's own folder: the owner's
     }
 
     SECTION("a part from CyxCloud that is not the file the job names ends the worker") {

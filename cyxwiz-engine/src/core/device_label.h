@@ -13,6 +13,8 @@ inline const char* DeviceTypeLabel(DeviceType type) {
         case DeviceType::CPU: return "CPU";
         case DeviceType::CUDA: return "CUDA";
         case DeviceType::OPENCL: return "OpenCL";
+        case DeviceType::ONEAPI: return "oneAPI";
+        case DeviceType::METAL: return "Metal";
         default: return "Device";
     }
 }

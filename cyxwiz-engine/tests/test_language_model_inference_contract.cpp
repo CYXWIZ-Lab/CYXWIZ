@@ -241,6 +241,9 @@ void TestPromptContract() {
         cyxwiz::ValidateLanguageModelPromptIds({1, 2, 3}, 2);
     Check(!too_long.compatible,
           "prompt longer than tokenizer max sequence length should fail");
+    Check(!cyxwiz::ValidateLanguageModelPromptIds({1, 2, 3}, 3).compatible &&
+              cyxwiz::ValidateLanguageModelPromptIds({1, 2}, 3).compatible,
+          "a prompt must leave room for one token");
 }
 
 void TestRuntimeOutputContractAcceptsCompatibleVocab() {

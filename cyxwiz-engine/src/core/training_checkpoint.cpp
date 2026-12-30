@@ -1345,8 +1345,8 @@ std::string DataFilesManifestJson(const std::map<std::string, std::string>& file
     json out = json::object();
     for (const auto& [name, path] : files) {
         std::error_code size_error, time_error;
-        const auto bytes = fs::file_size(path, size_error);
-        const auto written = fs::last_write_time(path, time_error);
+        const auto bytes = fs::file_size(PathFromText(path), size_error);
+        const auto written = fs::last_write_time(PathFromText(path), time_error);
         std::int64_t modified_ns = -1;  // the file cannot be read: its size and time compare as unknown
         if (!time_error) {
             // The file clock's own count, in nanoseconds: it is only compared

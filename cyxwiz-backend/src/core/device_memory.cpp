@@ -17,20 +17,28 @@
 namespace cyxwiz {
 namespace {
 
+// ArrayFire reads its variables when a backend is first used, after this library
+// is loaded. One set by the user stays.
+bool SetForArrayFire(const char* name, const char* value) {
+    if (std::getenv(name)) return false;
+#ifdef _WIN32
+    return _putenv_s(name, value) == 0;
+#else
+    return setenv(name, value, 0) == 0;
+#endif
+}
+
 // ArrayFire frees every unused buffer at each allocation while it holds more
 // than AF_MAX_BUFFERS of them, 1000 by default. A model of 200 parameter arrays
 // with Adam holds 1100 all the time: nothing is ever reused, and a training step
 // takes about twice as long. The bytes are what matters, and
-// BoundKeptDeviceMemory bounds those. ArrayFire reads the variable when a
-// backend is first used, after this library is loaded; one set by the user stays.
-const bool g_buffer_count_raised = [] {
-    if (std::getenv("AF_MAX_BUFFERS")) return false;
-#ifdef _WIN32
-    return _putenv_s("AF_MAX_BUFFERS", "20000") == 0;
-#else
-    return setenv("AF_MAX_BUFFERS", "20000", 0) == 0;
-#endif
-}();
+// BoundKeptDeviceMemory bounds those.
+const bool g_buffer_count_raised = SetForArrayFire("AF_MAX_BUFFERS", "20000");
+
+// With a graphics card ArrayFire opens a hidden window for its own drawing, which
+// nothing here uses. A thread that computes does not answer for it, and Windows
+// ends a program that does not answer at a shutdown, before it has saved.
+const bool g_no_window = SetForArrayFire("AF_DISABLE_GRAPHICS", "1");
 
 // The memory of the calling thread's device, 0 when not known; asked once per device.
 std::uint64_t DeviceBytes() {

@@ -76,8 +76,6 @@ add_executable(cyxwiz-tests
     unit/test_sequence_batcher.cpp
     unit/test_pipeline_runtime_capabilities.cpp
     unit/test_gui_tensor_shape_inference.cpp
-    ../cyxwiz-engine/src/core/formats/cyxmodel_format.cpp
-    ../cyxwiz-engine/src/core/formats/cyxmodel_archive.cpp
     ../cyxwiz-engine/src/core/language_model_training.cpp
     ../cyxwiz-engine/src/gui/tensor_shape_inference_contract.cpp
     ../cyxwiz-engine/src/core/route_qualification_service.cpp

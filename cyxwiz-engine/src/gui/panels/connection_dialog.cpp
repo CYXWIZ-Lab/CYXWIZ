@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include "network/cloud_job_datasets.h"
 
 // Undefine Windows macros that conflict with protobuf STATUS_* enums
@@ -721,6 +722,13 @@ void ConnectionDialog::ConnectToReservedNode() {
     }
 }
 
+// What the node's owner sees of the job in its list.
+std::string ConnectionDialog::JobName() const {
+    if (!node_editor_) return {};
+    const auto name = std::filesystem::path(node_editor_->GetCurrentFilePath()).stem().u8string();
+    return {name.begin(), name.end()};  // a message's text is UTF-8
+}
+
 void ConnectionDialog::StartP2PTraining() {
     spdlog::info("[DEBUG] StartP2PTraining called (INITIAL training, not new job)");
     spdlog::info("  IsConnected: {}", p2p_client_ ? p2p_client_->IsConnected() : false);
@@ -759,6 +767,7 @@ void ConnectionDialog::StartP2PTraining() {
     config.set_job_id(active_reservation_.job_id);
     config.set_job_type(cyxwiz::protocol::JOB_TYPE_TRAINING);
     config.set_priority(cyxwiz::protocol::PRIORITY_NORMAL);
+    config.set_name(JobName());
     config.set_model_definition(graph_json);
     config.set_dataset_uri(dataset_uri_);
     // The graph's Data Loader node owns these; the job carries the same
@@ -985,6 +994,7 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     config.set_job_id(new_job_id);
     config.set_job_type(cyxwiz::protocol::JOB_TYPE_TRAINING);
     config.set_priority(cyxwiz::protocol::PRIORITY_NORMAL);
+    config.set_name(JobName());
     config.set_model_definition(graph_json);
     config.set_dataset_uri(dataset_uri_);
     config.set_batch_size(loop.batch_size);

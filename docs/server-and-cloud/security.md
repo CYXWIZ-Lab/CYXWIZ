@@ -28,6 +28,14 @@ machines and networks you control, for people you trust.
   expired token. The session ends at the reservation's end time on the
   node's own clock: the node checkpoints and stops a running job, and an
   extension only moves that time when a new signed token says so.
+- **A job and its model belong to one reservation.** Only the Engine that
+  holds the reservation can follow the job and download the model it trained.
+- **The files of the node's computer stay out of a job.** A job trains only on
+  data that the Engine sends or that CyxCloud delivers for it. A graph that
+  names any other file to read or write is refused.
+- **Nothing stays for good.** The node deletes a job's data when the job ends,
+  its model when the reservation's token has run out (five minutes after the
+  reservation), and the checkpoints of an unfinished job after seven days.
 - **The P2P secret** is read only from a file kept to its owner; the daemon
   refuses a secret on the command line or in the config file.
 - **No user code runs on a node.** A graph arrives as node types and
@@ -47,10 +55,9 @@ machines and networks you control, for people you trust.
 
 | Gap | What it means for you |
 | --- | --- |
-| **Job assignments are not authenticated.** The node service (port 50055) accepts a job from any caller, whatever node id it names. | Anyone who can reach port 50055 can queue a training job that names data on the node's disk. Allow 50055 only from the central server. |
-| **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
-| **No sandbox.** A job runs inside the daemon process, with its user's rights, files and network. The Docker sandbox code is not used. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
-| **TLS only on the node service.** `--tls` and **Serve this node's API over TLS** cover port 50055 only; the P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
+| **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. The HTTP API refuses requests that a web page makes. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
+| **No sandbox.** A job runs inside the daemon process, with its user's rights and network. The Docker sandbox code is not used. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
+| **No TLS on the node's own ports.** The P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
 | **No limits on what a job asks for** beyond the admission check (memory, verified device). | A large or malformed graph can tie up the node until the reservation ends. |
 | **CyxCloud storage nodes**: their shard port is plain on the network; the shared secret that guards it travels in clear. | Keep storage nodes and the gateway on a private network. See [CyxCloud architecture](cyxcloud/architecture.md#who-a-node-is). |
 | **Payments are not live.** Reservations show a price but nothing is charged or paid. | Do not offer a node to strangers expecting to be paid. |
@@ -60,8 +67,7 @@ machines and networks you control, for people you trust.
 1. Use a machine (or a virtual machine) that holds nothing private.
 2. Create an ordinary user for the daemon and start it as that user.
 3. In the firewall, allow 50052 from the machines whose Engines will train
-   here and 50055 from the central server. The other ports answer this
-   machine only. See [Ports](ports.md).
+   here. The other ports answer this machine only. See [Ports](ports.md).
 4. Keep the P2P secret file readable by that user only.
 5. Prefer a private network or a VPN between the Engine, the node and the
    server side, and an `https://` server address.

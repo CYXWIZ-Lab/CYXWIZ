@@ -21,9 +21,8 @@ of these limits.
 
 ## Safety
 
-- **Not for strangers yet.** A server node accepts job assignments on its
-  node service without checking who sent them, and it runs every job inside
-  its own process with no sandbox. Use remote training only between
+- **Not for strangers yet.** A server node runs every job inside its own
+  process with no sandbox. Use remote training only between
   machines and people you trust, on a network you control. The operator's
   view is in [Security notes](../server-and-cloud/security.md).
 - What *is* checked: the Engine's connection to a node carries a token the
@@ -49,6 +48,10 @@ cannot run every node:
   and every node the Engine runs through its data preparation pipeline.
   Prepare the data in the Engine (for example in Data Studio), save the
   result as a Parquet or Arrow file, and train from that.
+- **Other files are refused** ("'...' uses a file"): a node gets a job's
+  datasets and nothing else, so word vectors, starting weights, a checkpoint
+  to start from or an Embedding Output file need this computer. So does
+  training with Preference Loss (DPO), which starts from a checkpoint.
 - Image transforms (resize, crops, flips, augmentation) do run on the node.
 - **Extension nodes are refused** ("This graph uses extension node ...
   Remote nodes do not run extension nodes yet"): C++ plugin nodes and Python
