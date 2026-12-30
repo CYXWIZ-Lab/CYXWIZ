@@ -19,6 +19,7 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
+#include "../src/core/code_export.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
 #include "../src/core/rl_check_presentation.h"
@@ -425,6 +426,10 @@ void CheckTd3Reference() {
           "TD3: the pendulum's reference at the node's defaults, the seeds' mean");
     auto cheetah = defaults;
     cheetah.learning_starts = 10000;
+    auto ramp = defaults;
+    ramp.actor_warmup_updates = 64;
+    Check(!cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, ramp),
+          "a warmed-up actor does not match a constant-rate reference");
     Check(!cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, defaults).has_value() &&
               cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
           "TD3: HalfCheetah's reference is RL Zoo's settings'");
@@ -862,7 +867,8 @@ void CheckTd3() {
         const auto& c = rl.td3;
         Check(c.total_timesteps == 1000000 && c.buffer_size == 1000000 && c.learning_starts == 100 &&
                   c.batch_size == 256 && c.learning_rate == 1e-3f && c.gamma == 0.99f && c.tau == 0.005f &&
-                  c.train_freq == 1 && c.gradient_steps == 1 && c.policy_delay == 2 && c.action_noise &&
+                  c.train_freq == 1 && c.gradient_steps == 1 && c.policy_delay == 2 && c.actor_warmup_updates == 0 &&
+                  c.action_noise &&
                   c.action_noise_std == 0.1f && c.target_policy_noise == 0.2f && c.target_noise_clip == 0.5f &&
                   !c.normalize_observations && std::isnan(c.target_return),
               "TD3's defaults are Stable-Baselines3's, with RL Zoo's Gaussian noise 0.1");
@@ -905,13 +911,28 @@ void CheckTd3() {
         g.At(id.ppo).parameters["action_noise"] = "none";
         g.At(id.ppo).parameters["action_noise_std"] = "0";  // moot without noise
         g.At(id.ppo).parameters["policy_delay"] = "3";
+        for (const char* value : {"-1", "1.5", "1e30"}) {
+            g.At(id.ppo).parameters["actor_warmup_updates"] = value;
+            Check(!Compile(g).is_valid, "invalid TD3 actor warm-up rejected");
+        }
+        g.At(id.ppo).parameters["actor_warmup_updates"] = "0";
+        const auto export_td3 = [&]() {
+            return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;
+        };
+        Check(export_td3().find("warm_up_actor") == std::string::npos, "constant actor rate needs no hook");
+        g.At(id.ppo).parameters["actor_warmup_updates"] = "64";
+        const auto script = export_td3();
+        const auto hook = script.find("model.actor.optimizer.register_step_pre_hook");
+        Check(script.find("actor_warmup_updates = 64") != std::string::npos &&
+                  hook != std::string::npos && hook < script.find("model.learn("),
+              "TD3 Python export applies warm-up only to the actor before learning");
         g.At(id.ppo).parameters["target_policy_noise"] = "0.1";
         g.At(id.ppo).parameters["target_noise_clip"] = "0.3";
         g.At(id.ppo).parameters["stop_at_return"] = "true";
         g.At(id.ppo).parameters["target_return"] = "950";
         const auto typed = Compile(g);
         Check(typed.rl && !typed.rl->td3.action_noise && typed.rl->td3.policy_delay == 3 &&
-                  typed.rl->td3.target_policy_noise == 0.1f && typed.rl->td3.target_noise_clip == 0.3f &&
+                  typed.rl->td3.actor_warmup_updates == 64 && typed.rl->td3.target_policy_noise == 0.1f && typed.rl->td3.target_noise_clip == 0.3f &&
                   typed.rl->td3.target_return == 950.0f,
               "no noise, a policy delay, the target smoothing and a target return are read:" + Issues(typed));
     }

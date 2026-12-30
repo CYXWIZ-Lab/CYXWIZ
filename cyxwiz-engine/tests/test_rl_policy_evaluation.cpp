@@ -202,6 +202,11 @@ void CheckEpisodes() {
         }
         ends = ends && played.endings == std::vector<std::string>{"arrived", "fell"};
     }
+    for (size_t i = 0; i < 7; ++i) {
+        const auto& initial = outcome.results[0][0].episodes[i].initial_observation_sha256;
+        Check(initial.size() == 64 && initial == outcome.results[1][0].episodes[i].initial_observation_sha256,
+              "the reset observation matches across players");
+    }
     Check(returns, "an episode keeps its own return and length, not what its copy did after");
     Check(ends, "and how it ended: by the condition's ending, or at the step limit");
     Check(g_script.seeds == std::vector<uint64_t>{103, 205, 103, 205}, "every player starts from the condition's seed");

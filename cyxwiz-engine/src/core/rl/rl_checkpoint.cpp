@@ -216,7 +216,7 @@ void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& ma
             const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, gamma, tau,
                          train_freq, gradient_steps, policy_delay, action_noise, action_noise_std,
                          target_policy_noise, target_noise_clip, seed, normalize_observations, target_return,
-                         report_every] = config.td3;
+                         report_every, actor_warmup_updates] = config.td3;
             settings = {CYXWIZ_PLAN(buffer_size),        CYXWIZ_PLAN(learning_starts),
                         CYXWIZ_PLAN(batch_size),         CYXWIZ_PLAN(learning_rate),
                         CYXWIZ_PLAN(gamma),              CYXWIZ_PLAN(tau),
@@ -225,6 +225,8 @@ void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& ma
                         CYXWIZ_PLAN(action_noise_std),   CYXWIZ_PLAN(target_policy_noise),
                         CYXWIZ_PLAN(target_noise_clip),  CYXWIZ_PLAN(seed),
                         CYXWIZ_PLAN(normalize_observations)};
+            // Keep the original plan for checkpoints saved before warm-up existed.
+            if (actor_warmup_updates != 0) settings["actor_warmup_updates"] = actor_warmup_updates;
             may_change = {CYXWIZ_PLAN(total_timesteps), CYXWIZ_PLAN(target_return), CYXWIZ_PLAN(report_every)};
             return;
         }

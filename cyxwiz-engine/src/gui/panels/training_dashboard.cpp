@@ -318,6 +318,7 @@ void TrainingDashboardPanel::AddOffPolicyReport(const rl::OffPolicyUpdateMetrics
     u.reached_target = m.reached_target;
     u.gradient_steps = static_cast<long long>(m.updates);
     u.averaged = since > 0 ? since : 0;
+    u.policy_health = m.policy_health;
     if (since > 0) {
         u.critic_loss = m.critic_loss;
         if (!dqn) u.actor_loss = m.actor_loss;

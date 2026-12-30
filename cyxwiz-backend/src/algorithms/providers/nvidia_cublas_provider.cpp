@@ -794,19 +794,20 @@ __device__ float mlp_dact(int a, float z, float slope, float alpha) {
 }
 
 // Y (and Z, the pre-activations, when z is given) of network blockIdx.y for
-// MLP_RB rows per block. Shared memory: 2 * MLP_RB * maxw floats.
-extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict__ x, int rows, int maxw) {
+// RowsPerBlock rows per block. Shared memory: 2 * RowsPerBlock * maxw floats.
+template<int RowsPerBlock>
+__device__ __forceinline__ void mlp_forward(const MlpNets& P, const float* __restrict__ x, int rows, int maxw) {
   const MlpShape& s = P.s[blockIdx.y];
   const MlpWeights& p = P.p[blockIdx.y];
   float* __restrict__ y = P.y[blockIdx.y];
   float* __restrict__ z = P.z[blockIdx.y];
   extern __shared__ float sh[];
   float* cur = sh;
-  float* nxt = sh + MLP_RB * maxw;
-  const int r0 = blockIdx.x * MLP_RB;
-  const int nr = min(MLP_RB, rows - r0);
+  float* nxt = sh + RowsPerBlock * maxw;
+  const int r0 = blockIdx.x * RowsPerBlock;
+  const int nr = min(RowsPerBlock, rows - r0);
   const int w0 = s.widths[0];
-  for (int k = threadIdx.x; k < MLP_RB * w0; k += blockDim.x) {
+  for (int k = threadIdx.x; k < RowsPerBlock * w0; k += blockDim.x) {
     const int rb = k / w0, i = k - rb * w0;
     cur[rb * maxw + i] = rb < nr ? x[(r0 + rb) + (size_t)i * rows] : 0.0f;
   }
@@ -817,25 +818,34 @@ extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict
     const float* __restrict__ B = p.b[l];
     for (int u = threadIdx.x; u < wout; u += blockDim.x) {
       const float bias = B ? B[u] : 0.0f;
-      float acc[MLP_RB];
-      for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] = bias;
+      float acc[RowsPerBlock];
+      for (int rb = 0; rb < RowsPerBlock; ++rb) acc[rb] = bias;
       for (int i = 0; i < win; ++i) {
         const float wv = W[u + (size_t)i * wout];
-        for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] += cur[rb * maxw + i] * wv;
+        for (int rb = 0; rb < RowsPerBlock; ++rb) acc[rb] += cur[rb * maxw + i] * wv;
       }
-      for (int rb = 0; rb < MLP_RB; ++rb) {
+      for (int rb = 0; rb < RowsPerBlock; ++rb) {
         float a = 0.0f;
         if (rb < nr) {
           if (z) z[(r0 + rb) + (size_t)(s.zoff[l] + u) * rows] = acc[rb];
           a = mlp_act(s.acts[l], acc[rb], s.slope, s.alpha);
           if (l + 1 == s.layers) y[(r0 + rb) + (size_t)u * rows] = a;
         }
-        nxt[rb * maxw + u] = a;
+        if (l + 1 < s.layers) nxt[rb * maxw + u] = a;
       }
     }
+    if (l + 1 == s.layers) return;  // no shared activation to consume after the output
     __syncthreads();
     float* t = cur; cur = nxt; nxt = t;
   }
+}
+
+
+extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict__ x, int rows, int maxw) {
+  // A block per row avoids computing padding on single observations. All
+  // threads in a block take the same path, including its barriers.
+  if (gridDim.x == (unsigned)rows) mlp_forward<1>(P, x, rows, maxw);
+  else mlp_forward<MLP_RB>(P, x, rows, maxw);
 }
 
 // Every layer's delta (dLoss/dZ) from dY, for MLP_RB rows per block, and the
@@ -2856,8 +2866,11 @@ private:
         const float* x = static_cast<const float*>(in[0].handle);
         int rows_arg = static_cast<int>(rows);
         void* args[] = {&P, const_cast<float**>(&x), &rows_arg, &max_width};
-        const unsigned blocks = static_cast<unsigned>((rows + kMlpRowsPerBlock - 1) / kMlpRowsPerBlock);
-        const unsigned shared = static_cast<unsigned>(2 * kMlpRowsPerBlock * max_width * sizeof(float));
+        // Short forward batches otherwise leave only one or two blocks
+        // per network. Larger batches still reuse weights across four rows.
+        const unsigned tile = rows <= 2 * kMlpRowsPerBlock ? 1u : kMlpRowsPerBlock;
+        const unsigned blocks = static_cast<unsigned>((rows + tile - 1) / tile);
+        const unsigned shared = static_cast<unsigned>(2 * tile * max_width * sizeof(float));
         if (cuLaunchKernel(device_state_.MlpForward(), blocks, static_cast<unsigned>(nets), 1, threads, 1, 1, shared,
                            static_cast<CUstream>(buffers.queue.cuda_stream), args, nullptr) != CUDA_SUCCESS) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "mlp_forward launch failed");

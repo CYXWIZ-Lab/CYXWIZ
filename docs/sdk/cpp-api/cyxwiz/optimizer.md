@@ -24,6 +24,7 @@ This header declares nothing of its own. It includes:
 - [`cyxwiz/optimizers/adaptive.h`](optimizers/adaptive.md)
 - [`cyxwiz/optimizers/adam.h`](optimizers/adam.md)
 - [`cyxwiz/optimizers/lamb.h`](optimizers/lamb.md)
+- [`cyxwiz/optimizers/dense.h`](optimizers/dense.md)
 - [`cyxwiz/optimizers/lr_warmup.h`](optimizers/lr_warmup.md)
 - [`cyxwiz/optimizers/gradient_clipping.h`](optimizers/gradient_clipping.md)
 - [`cyxwiz/optimizers/optimizer_base.h`](optimizers/optimizer_base.md)

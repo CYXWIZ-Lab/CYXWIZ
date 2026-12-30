@@ -6,6 +6,7 @@
 // and out (no ImGui, no ArrayFire); the panel only draws it.
 
 #include "rl/engine_terms.h"
+#include "rl/policy_health.h"
 #include "rl_device_presentation.h"
 
 #include <cmath>
@@ -53,6 +54,7 @@ struct Update {
     // last 100 episodes as mean_return, in the order of RunFacts::reward_terms.
     // Empty: the environment names no terms, or no episode has finished.
     std::vector<double> reward_terms;
+    std::optional<rl::PolicyHealth> policy_health;
 };
 
 // A part of the reward the environment names (rl::RewardTermPart): "forward",
