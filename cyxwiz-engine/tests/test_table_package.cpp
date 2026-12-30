@@ -586,8 +586,8 @@ void CheckSeveralRows() {
 }
 
 // A bracket after a name is no list of a table's columns in a WITH, a call, a
-// type or a condition, and the list of VALUES or of a function's rows can give
-// the marks no other name.
+// type or a condition, in whichever row of VALUES it stands, and the list of
+// VALUES or of a function's rows can give the marks no other name.
 void CheckHarmlessLists() {
     const fs::path graph = WriteGraph(
         "harmless_lists",
@@ -595,10 +595,11 @@ void CheckHarmlessLists() {
          Sql("Look up",
              "WITH t AS (SELECT id, x, y, kind, \"time\", event, __partition__ FROM input), "
              "w(kind, weight) AS (VALUES ('k0', 1), ('k1', 2)) "
-             "SELECT t.id, t.x, t.y, CAST(CAST(t.x AS DECIMAL(10, 2)) AS DOUBLE) AS rounded, w.weight, v.code, s.n, r.i, "
-             "t.\"time\", t.event, t.__partition__ "
+             "SELECT t.id, t.x, t.y, CAST(CAST(t.x AS DECIMAL(10, 2)) AS DOUBLE) AS rounded, w.weight, v.code, "
+             "CAST(v.rate AS DOUBLE) AS rate, s.n, r.i, t.\"time\", t.event, t.__partition__ "
              "FROM t LEFT JOIN w ON (t.kind = w.kind) "
-             "LEFT JOIN (VALUES ('k0', 10), ('k2', 12)) AS v(kind, code) ON t.kind = v.kind "
+             "LEFT JOIN (VALUES ('k0', 10, 1.5::DECIMAL(10, 2)), ('k' || lower('2'), 2 * abs(6), 2.5::DECIMAL(10, 2))) "
+             "AS v(kind, code, rate) ON t.kind = v.kind "
              "LEFT JOIN (SELECT kind, COUNT(x) AS n FROM input GROUP BY kind) s ON t.kind = s.kind, range(1) AS r(i) "
              "WHERE (t.id >= 0) AND t.event IN (0, 1) ORDER BY t.id"),
          Cox("risk"), Split()});
@@ -606,6 +607,29 @@ void CheckHarmlessLists() {
     ExportCase("harmless_lists", graph);
     WriteTable(CaseFolder("harmless_lists") / "rows.parquet", RowsTable(60));
     WriteCase("harmless_lists", {{"Rows=rows.parquet"}, "predictions.parquet", "", {"60 rows read"}}, Without(table, kMarks));
+}
+
+// Two inputs one after the other, each with its marks, every column but one of
+// them, and the number of rows: none of it goes by the marks.
+void CheckWholeTables() {
+    WriteTable(DataFile("more_rows.parquet"), RowsTable(40));
+    Step both = Sql("Both",
+                    "SELECT * EXCLUDE (a), (SELECT count(*) FROM l) AS n "
+                    "FROM (SELECT * FROM l UNION ALL SELECT * REPLACE (id + 100 AS id) FROM r) ORDER BY id");
+    both.parameters[cyxwiz::kSqlInputAliasesParameter] = "l, r";
+    const fs::path graph = WriteGraph(
+        "whole_tables", {Input("Rows", "rows.parquet"), Input("More rows", "more_rows.parquet"), both, Cox("risk"), Split()},
+        {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}});
+    const Table table = EngineTable(graph);
+    ExportCase("whole_tables", graph);
+    WriteTable(CaseFolder("whole_tables") / "rows.parquet", RowsTable(60));
+    WriteTable(CaseFolder("whole_tables") / "more_rows.parquet", RowsTable(40));
+    WriteCase("whole_tables",
+              {{"Rows=rows.parquet", "More rows=more_rows.parquet"},
+               "predictions.parquet",
+               "",
+               {"60 rows of 'Rows', 40 rows of 'More rows' read"}},
+              Without(table, kMarks));
 }
 
 // The Engine reads a time with a zone as UTC. The package's DuckDB takes the
@@ -1358,6 +1382,48 @@ void CheckRefusedMarks() {
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {") decides by __partition__"});
 }
 
+// How a refusal of a query begins that can use the marks without naming them.
+constexpr const char* kByList = "names a table's columns in a list after its alias, as in t(a, b)";
+constexpr const char* kWholeRows = "uses EXCEPT or INTERSECT, which compare whole rows";
+constexpr const char* kByPattern = "takes columns by a pattern or a list with COLUMNS(...)";
+constexpr const char* kByNumber = "takes a column by its place, as in #1";
+constexpr const char* kByText = "reads a query or a table that a text names, with query(...) or query_table(...)";
+
+// The queries alone, more ways to write them than the graphs here run.
+void CheckHiddenUsesOfMarks() {
+    for (const std::string query :
+         {"SELECT t.i FROM input, unnest([10, 20]) WITH ORDINALITY AS t(v, i)", "SELECT i FROM range(5) WITH ORDINALITY t(v, i)",
+          "SELECT rate FROM (VALUES ('a', 1.5::DECIMAL(10, 2)), ('b', 2.5::DECIMAL(10, 2)), ('c' || upper('d'), 2 * round(1.2))) v(kind, rate)",
+          "SELECT rate FROM VALUES ('a', 1.5), ('b', 2 * round(1.2)::DECIMAL(10, 2)) AS v(kind, rate), input",
+          "WITH v(kind, rate) AS (VALUES ('a', 1.5), ('b', 2.5::DECIMAL(10, 2))) SELECT rate FROM v",
+          "SELECT * EXCLUDE (x) FROM input", "SELECT * EXCEPT (x) FROM input", "SELECT count(*) FROM input",
+          "SELECT * FROM l UNION ALL SELECT * FROM r", "SELECT * FROM l UNION ALL BY NAME (SELECT * FROM r)",
+          "SELECT x AS \"#1\", 'NATURAL JOIN, COLUMNS(*), #1' AS note FROM input -- EXCEPT SELECT",
+          "SELECT \"columns\", query FROM input WHERE query IN (1, 2)"}) {
+        const auto uses = cyxwiz::HiddenUsesOfMarks(query);
+        Check(uses.empty(), "No hidden use of the marks: " + query + (uses.empty() ? "" : ", but it " + uses.front()));
+    }
+    const std::pair<std::string, std::string> hidden[] = {
+        {"SELECT p FROM unnest([10, 20]) WITH ORDINALITY AS o(v, i), input t(id, p)", kByList},
+        {"SELECT p FROM VALUES (1), (2) AS v(a), input t(id, p)", kByList},
+        {"SELECT p FROM (VALUES (1), (2)) v(a), (SELECT * FROM input) t(id, p)", kByList},
+        {"SELECT * FROM l EXCEPT DISTINCT ((SELECT * FROM r))", kWholeRows},
+        {"FROM l SELECT * INTERSECT FROM r", kWholeRows},
+        {"TABLE l EXCEPT TABLE r", kWholeRows},
+        {"SELECT id FROM l EXCEPT VALUES (1), (2)", kWholeRows},
+        {"SELECT * FROM l INTERSECT (WITH t AS (SELECT * FROM r) SELECT * FROM t)", kWholeRows},
+        {"SELECT list_sum([*COLUMNS(* EXCLUDE (id))]) AS total FROM input", kByPattern},
+        {"SELECT l.columns ([ 'x' ]) FROM l", kByPattern},
+        {"SELECT # 11 AS part FROM input", kByNumber},
+        {"SELECT * FROM \"Query\"('SELECT * FROM input')", kByText},
+        {"SELECT * FROM query_table(['l', 'r'])", kByText}};
+    for (const auto& [query, reason] : hidden) {
+        const auto uses = cyxwiz::HiddenUsesOfMarks(query);
+        Check(uses.size() == 1 && uses.front().rfind(reason, 0) == 0 && Holds(uses.front(), "marks (__partition__)"),
+              "A hidden use of the marks: " + query);
+    }
+}
+
 void CheckRefusedAfterTheRun() {
     const Step rows = Input("Rows", "rows.parquet");
     Refused("A query that drops the marks",
@@ -1374,10 +1440,10 @@ void CheckRefusedAfterTheRun() {
     Refused("The coefficients as the rows", {rows, Cox("risk"), Sql("Read them", "SELECT * FROM input"), Split()},
             {{1, 2}, {2, 3, 0, 2}, {3, 4}}, {"output of 'Cox Model'"});
 
-    // A query that can decide by the marks without a sign of it: they are what
-    // a NATURAL join matches too, and a list gives them another name.
-    const std::string natural = "has a NATURAL join, which joins on every column the two tables share, the rows' Train, Validation "
-                                "and Test marks (__partition__) too";
+    // A query that can decide by the marks without a sign of it: a NATURAL join
+    // can match them too, and a list gives them another name.
+    const std::string natural = "has a NATURAL join, which joins on every column the two tables share, and they can share the rows' "
+                                "Train, Validation and Test marks (__partition__): ";
     Refused("A NATURAL join",
             {rows, Sql("Step", "SELECT l.* FROM input l NATURAL JOIN (SELECT id, __partition__ FROM input) r ORDER BY l.id"),
              Cox("risk"), Split()},
@@ -1386,6 +1452,10 @@ void CheckRefusedAfterTheRun() {
     two_tables.parameters[cyxwiz::kSqlInputAliasesParameter] = "l, r";
     Refused("A NATURAL join of two Data Inputs", {rows, groups, two_tables, Cox("risk"), Split()},
             {{1, 3, 0}, {2, 3, 1}, {3, 4}, {4, 5}}, {natural});
+    Refused("A NATURAL join with a table without marks",
+            {rows, Sql("Step", "SELECT * FROM input NATURAL JOIN (SELECT id, x * 2 AS twice FROM input) ORDER BY id"), Cox("risk"),
+             Split()},
+            {natural});
     const std::string selected = "SELECT id, x, y, \"time\", event, __partition__ FROM input";
     const std::string by_name = "SELECT id, x - (SELECT AVG(x) FROM t WHERE p = 0) AS x, y, \"time\", event, p AS __partition__ FROM t";
     const std::string by_row = "SELECT id, x + p AS x, y, \"time\", event, p AS __partition__ FROM ";
@@ -1396,7 +1466,18 @@ void CheckRefusedAfterTheRun() {
           by_row + "input AS t(id, a, b, narrow, whole, kind, x, y, \"time\", event, p)",
           by_row + "range(1) AS r(i), input t(id, a, b, narrow, whole, kind, x, y, \"time\", event, p)"})
         Refused("Columns named by their place, " + query, {rows, Sql("Step", query + " ORDER BY id"), Cox("risk"), Split()},
-                {"'Step' (SQL Query) names a table's columns in a list after its alias, as in t(a, b)"});
+                {std::string("'Step' (SQL Query) ") + kByList});
+    const std::pair<std::string, std::string> unnamed[] = {
+        {"SELECT * FROM input EXCEPT SELECT * FROM input WHERE id > 40", kWholeRows},
+        {"SELECT * FROM input INTERSECT ALL (SELECT * FROM input WHERE id < 40)", kWholeRows},
+        {"SELECT id, COLUMNS('^(x|y|time|event|__p.*)$') FROM input", kByPattern},
+        {"SELECT *, greatest(*COLUMNS('^(x|__p.*)$')) AS most FROM input", kByPattern},
+        {"SELECT *, #11 + 0 AS part FROM input", kByNumber},
+        {"SELECT * FROM query('SELECT * REPLACE (x + __partition__ AS x) FROM input')", kByText},
+        {"SELECT * FROM query_table('input')", kByText}};
+    for (const auto& [query, reason] : unnamed)
+        Refused("The marks without their name, " + query, {rows, Sql("Step", query + " ORDER BY id"), Cox("risk"), Split()},
+                {"'Step' (SQL Query) " + reason});
 
     Refused("An answer left out", {rows, Cox("risk"), {gui::NodeType::SelectColumns, "Columns", {{"columns", "id,x"}}}, Split()},
             {"has no column 'risk'"});
@@ -1886,11 +1967,12 @@ int main() {
 
     // One that cannot go on is a failure of its own: the others still run.
     for (void (*const check)() : {CheckSameRows, CheckNewRows, CheckAllRows, CheckSeveralInputs, CheckMarksHandedOn,
-                                  CheckSeveralRows, CheckHarmlessLists, CheckTimesWithAZone,
+                                  CheckSeveralRows, CheckHarmlessLists, CheckWholeTables, CheckTimesWithAZone,
                                   CheckCsv, CheckWiderNumbers, CheckWholeNumbersAsDecimals, CheckDroppedRows,
                                   CheckAnswerColumns, CheckAnswersByInput, CheckScalers, CheckRename, CheckTrees, CheckWiderNumbersInSteps,
                                   CheckModelsInARow, CheckBlends, CheckInfiniteValues, CheckExampleBlend, CheckExampleTwoTables,
-                                  CheckRefusedBeforeTheRun, CheckEveryStepHasARule, CheckRefusedMarks, CheckRefusedAfterTheRun,
+                                  CheckRefusedBeforeTheRun, CheckEveryStepHasARule, CheckRefusedMarks,
+                                  CheckHiddenUsesOfMarks, CheckRefusedAfterTheRun,
                                   CheckFailures, CheckFromRawFiles, CheckThreeGraphs, CheckNoRowFromBefore, CheckOtherOrder,
                                   CheckNaturalJoinBefore, CheckRowLimit, CheckRefusedEarlierGraphs, CheckTableMatch}) {
         try {

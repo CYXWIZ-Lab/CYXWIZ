@@ -345,11 +345,14 @@ bool NamesColumnsByPlace(const std::vector<std::string>& tokens) {
             if (tokens[i] == "union" || tokens[i] == "intersect" || tokens[i] == "except") return false;
         return true;
     };
+    // The brackets of the rows VALUES lists, in order; the last place is for a
+    // bracket without its other one.
+    std::vector<bool> is_row(tokens.size() + 1);
     // Whether what ends at `end` has a table's columns.
     const auto is_table = [&](size_t end) {
         if (at(end) != ")") return true;
         const size_t open = other[end];
-        return !only_values(open) && (!calls(open) || at(open - 1) == "query" || at(open - 1) == "query_table");
+        return !is_row[open] && !only_values(open) && !calls(open);
     };
 
     // One for each open bracket, by what is read there: the tables of a FROM,
@@ -365,12 +368,14 @@ bool NamesColumnsByPlace(const std::vector<std::string>& tokens) {
         Part& part = parts.back();
         if (token == "(" || token == "[" || token == "{") {
             Part inner = with_from.count(before) ? Part::Call : Part::Other;
-            if (token == "(" && part == Part::Tables) {
+            is_row[i] = token == "(" && (before == "values" || (before == "," && at(i - 2) == ")" && is_row[other[i - 2]]));
+            if (token == "(" && part == Part::Tables && !is_row[i]) {
                 if (leads_to_table(i - 1)) {
                     inner = Part::Tables;  // a join in brackets, or a query, which its SELECT tells
                 } else if (is_name(i - 1) && !calls(i) && !no_alias.count(before)) {
                     // An alias in single quotes is no token: AS 't'(a, b).
-                    const size_t named = before != "as" && at(i - 2) == "as" ? i - 3 : i - 2;
+                    size_t named = before != "as" && at(i - 2) == "as" ? i - 3 : i - 2;
+                    if (at(named) == "ordinality" && at(named - 1) == "with") named -= 2;  // range(5) WITH ORDINALITY
                     if (is_table(named)) return true;
                 }
             }
@@ -398,6 +403,45 @@ bool NamesColumnsByPlace(const std::vector<std::string>& tokens) {
             part = Part::Tables;
         }
     }
+    return false;
+}
+
+// EXCEPT and INTERSECT compare the rows of two queries, every column of them.
+// A query comes after them; after a star the word would be a list of columns
+// to leave out, which this DuckDB only takes as EXCLUDE.
+bool ComparesWholeRows(const std::vector<std::string>& tokens) {
+    static const std::set<std::string> queries = {"select", "from",        "values",       "table",  "with",
+                                                  "pivot",  "pivot_wider", "pivot_longer", "unpivot"};
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i] != "except" && tokens[i] != "intersect") continue;
+        size_t next = i + 1;
+        if (next < tokens.size() && (tokens[next] == "all" || tokens[next] == "distinct")) ++next;
+        while (next < tokens.size() && tokens[next] == "(") ++next;
+        if (next < tokens.size() && queries.count(tokens[next])) return true;
+    }
+    return false;
+}
+
+// Whether a query calls one of `functions`.
+bool CallsOneOf(const std::vector<std::string>& tokens, const std::set<std::string>& functions) {
+    for (size_t i = 0; i + 1 < tokens.size(); ++i)
+        if (functions.count(tokens[i]) && tokens[i + 1] == "(") return true;
+    return false;
+}
+
+// COLUMNS('regular expression'), COLUMNS(* EXCLUDE (id)), l.COLUMNS([...]).
+bool TakesColumnsByPattern(const std::vector<std::string>& tokens) { return CallsOneOf(tokens, {"columns"}); }
+
+// query('SELECT ...') and query_table('input') read what a text names, which
+// is no code here.
+bool ReadsWhatATextNames(const std::vector<std::string>& tokens) {
+    return CallsOneOf(tokens, {"query", "\"query\"", "query_table", "\"query_table\""});
+}
+
+// #11 is the eleventh column of the tables of the FROM.
+bool TakesAColumnByPlace(const std::vector<std::string>& tokens) {
+    for (size_t i = 0; i + 1 < tokens.size(); ++i)
+        if (tokens[i] == "#" && std::isdigit(static_cast<unsigned char>(tokens[i + 1].front()))) return true;
     return false;
 }
 
@@ -1146,21 +1190,8 @@ std::vector<std::string> RefusalsAfterTheRun(const Chain& chain, int last, const
             return IsMarked(*chain.Ran(input.second).table);
         });
         if (!marked || KindOf(node.type) != "sql") continue;
-        bool natural = false, by_place = false;
-        for (const auto& [sql, begins] : WrittenSql(node)) {
-            const std::vector<std::string> tokens = TokensOf(*sql);
-            natural = natural || JoinsNaturally(tokens);
-            by_place = by_place || NamesColumnsByPlace(tokens);
-        }
-        const std::string marks = std::string("the rows' Train, Validation and Test marks (") + kSplitPartitionColumn + ")";
-        if (natural)
-            refusals.push_back(Named(node) + " has a NATURAL join, which joins on every column the two tables share, " + marks +
-                               " too: new rows are all marked as test rows, so other rows could match than in the Engine. "
-                               "Join with USING or ON and name the key columns");
-        if (by_place)
-            refusals.push_back(Named(node) + " names a table's columns in a list after its alias, as in t(a, b), which can "
-                               "give " + marks + " another name, and a package cannot tell then whether the query decides "
-                               "by them. Name the columns with AS in the SELECT that makes the table");
+        for (const auto& [sql, begins] : WrittenSql(node))
+            for (const auto& use : HiddenUsesOfMarks(*sql)) refusals.push_back(Named(node) + " " + use);
     }
     std::vector<std::pair<int, std::string>> need_marks;  // a step, and who reads its rows' marks
     for (const int id : chain.Steps())
@@ -1878,6 +1909,40 @@ TablePackageResult Export(const TablePackageRequest& request, const std::functio
 }
 
 }  // namespace
+
+std::vector<std::string> HiddenUsesOfMarks(const std::string& sql) {
+    // What is said before the marks, and after them.
+    struct Form {
+        bool (*found)(const std::vector<std::string>& tokens);
+        const char* why;
+        const char* instead;
+    };
+    static constexpr Form forms[] = {
+        {JoinsNaturally, "has a NATURAL join, which joins on every column the two tables share, and they can share ",
+         ": new rows are all marked as test rows, so other rows could match than in the Engine. Join with USING or ON and "
+         "name the key columns"},
+        {NamesColumnsByPlace, "names a table's columns in a list after its alias, as in t(a, b), which can give ",
+         " another name, and a package cannot tell then whether the query decides by them. Name the columns with AS in the "
+         "SELECT that makes the table"},
+        {ComparesWholeRows, "uses EXCEPT or INTERSECT, which compare whole rows, and those can hold ",
+         ": new rows are all marked as test rows, so rows that differ in the Engine could be the same in the package. "
+         "Compare the key columns instead: with a join, or with NOT IN or EXISTS in the WHERE"},
+        {TakesColumnsByPattern, "takes columns by a pattern or a list with COLUMNS(...), which can take in ",
+         ", and a package cannot tell then whether the query decides by them. Name the columns instead"},
+        {TakesAColumnByPlace, "takes a column by its place, as in #1, which can be the column of ",
+         ", and a package cannot tell then whether the query decides by them. Name the column instead"},
+        {ReadsWhatATextNames, "reads a query or a table that a text names, with query(...) or query_table(...), and a package "
+                              "does not look into that text, which can decide by ",
+         ". Write the query, or the table's name, in the step itself"},
+    };
+    const std::vector<std::string> tokens = TokensOf(sql);
+    std::vector<std::string> uses;
+    for (const Form& form : forms)
+        if (form.found(tokens))
+            uses.push_back(std::string(form.why) + "the rows' Train, Validation and Test marks (" + kSplitPartitionColumn + ")" +
+                           form.instead);
+    return uses;
+}
 
 const std::vector<PackageStepRule>& PackageStepRules() {
     using gui::NodeType;

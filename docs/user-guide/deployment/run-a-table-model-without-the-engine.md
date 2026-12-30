@@ -263,8 +263,24 @@ it (a **Missing Value**, a scaler), or write the value into the step. A query
 may still select `__partition__`, group by it, or leave it out with `EXCLUDE`.
 
 **has a NATURAL join**: such a join matches every column the two tables share,
-and `__partition__` is one of them. Write `JOIN ... USING (id)` or
+and `__partition__` can be one of them. Write `JOIN ... USING (id)` or
 `JOIN ... ON` with the key columns.
+
+**uses EXCEPT or INTERSECT**: they compare whole rows, and `__partition__` can
+be a part of those. The Engine keeps two rows apart that differ only in it, and
+the package would not. Compare the key columns: `WHERE id NOT IN (SELECT id FROM
+other)`, `WHERE EXISTS (...)`, or a join. `* EXCLUDE (...)`, which leaves out
+columns, is no problem.
+
+**takes columns by a pattern or a list with COLUMNS(...)**: `COLUMNS('_.*')` or
+`COLUMNS(* EXCLUDE (id))` can take in `__partition__`. Name the columns.
+
+**takes a column by its place, as in #1**: `#11` is the eleventh column, which
+can be `__partition__`. Name the column.
+
+**reads a query or a table that a text names**: the export does not read the
+text in `query('...')` or `query_table('...')`. Write the query, or the table's
+name, in the step itself.
 
 **names a table's columns in a list after its alias**: in `FROM input AS
 t(id, part)` or `WITH t(id, part) AS (...)` the list can give `__partition__`

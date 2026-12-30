@@ -74,4 +74,11 @@ struct PackageStepRule {
 };
 const std::vector<PackageStepRule>& PackageStepRules();
 
+// The parts of a query by which it can use the Train, Validation and Test marks
+// of the rows it reads without naming them (a NATURAL join, COLUMNS(...)), each
+// as the rest of a sentence that begins with the step's name: what it is, why a
+// package cannot hold it and what to write instead. A query that has one is
+// refused when a table it reads is marked.
+std::vector<std::string> HiddenUsesOfMarks(const std::string& sql);
+
 }  // namespace cyxwiz
