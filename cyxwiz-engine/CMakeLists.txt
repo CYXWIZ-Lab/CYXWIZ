@@ -9523,6 +9523,12 @@ target_compile_definitions(test_oracle_matching_pairs PRIVATE
     CYXWIZ_MATCHING_PAIRS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/matching_pairs_pytorch.json")
 set_target_properties(test_oracle_matching_pairs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# The time and memory of a step of the two as the batch grows.
+add_executable(cyxwiz-bench-matching-pairs tests/tool_bench_matching_pairs.cpp)
+target_include_directories(cyxwiz-bench-matching-pairs PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(cyxwiz-bench-matching-pairs PRIVATE cyxwiz-backend)
+
 # ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
 # ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
 # threshold and detection cost, fixtures/pair_verification_numpy.json
