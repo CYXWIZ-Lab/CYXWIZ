@@ -139,7 +139,7 @@ struct DaemonConfig {
     std::string group_coordinator;            // join this coordinator's training group
     std::string group_ticket_file;
     bool group_ticket_on_command_line = false;  // --group-ticket=: refused
-    std::string p2p_secret_file;
+    std::filesystem::path p2p_secret_file;
     bool p2p_secret_on_command_line = false;  // --p2p-secret=: refused
     std::string p2p_secret;                   // read from p2p_secret_file
     std::vector<std::string> options;  // those of a running node as they were given, without --config
@@ -154,7 +154,7 @@ struct DaemonConfig {
         auth_api_url = cfg.auth_api_url;
         http_address = cfg.http_api_address;
         http_port = cfg.http_api_port;
-        p2p_secret_file = cfg.p2p_secret_file;
+        p2p_secret_file = cyxwiz::PathFromText(cfg.p2p_secret_file);
     }
 };
 
@@ -363,7 +363,7 @@ int RunBenchmarkCommand(const char* argv0) {
         std::getline(reason, failed.error);
         if (failed.error.empty()) {
             failed.error = fmt::format("benchmark process ended with code {:#x} (log: {}.log)",
-                                       static_cast<unsigned>(code), out.string());
+                                       static_cast<unsigned>(code), cyxwiz::PathText(out));
         }
         std::cout << "    " << name << ", failed, " << failed.error << "\n";
         results.push_back(failed);
@@ -376,7 +376,7 @@ int RunBenchmarkCommand(const char* argv0) {
         return 2;
     }
     const bool any = std::any_of(results.begin(), results.end(), [](const auto& r) { return r.ok; });
-    std::cout << "Saved to " << path.string() << "\n";
+    std::cout << "Saved to " << cyxwiz::PathText(path) << "\n";
     return any ? 0 : 1;
 }
 
@@ -487,10 +487,10 @@ int main(int argc, char** argv) {
     if (config_path.empty()) {
         config_path = cyxwiz::servernode::core::ConfigManager::FindConfigFile();
     } else if (!std::filesystem::exists(config_path)) {
-        return refuse("--config: " + config_path + " does not exist");
+        return refuse("--config: " + cyxwiz::PathText(config_path) + " does not exist");
     }
     if (!config_manager.Load(config_path) && !one_shot) {
-        return refuse(config_path + " cannot be read, for the reason above. The node does not start without its settings.");
+        return refuse(cyxwiz::PathText(config_path) + " cannot be read, for the reason above. The node does not start without its settings.");
     }
     if (const auto& server = cli_config.over_settings.server; !server.empty()) {
         const auto endpoints = cyxwiz::protocol::ResolveServerAddress(server);
@@ -509,10 +509,8 @@ int main(int argc, char** argv) {
     // to the folder the daemon starts in.
     if (!cli_config.p2p_secret_file.empty()) {
         daemon_config.p2p_secret_file = cli_config.p2p_secret_file;
-    } else if (!daemon_config.p2p_secret_file.empty() &&
-               std::filesystem::path(daemon_config.p2p_secret_file).is_relative()) {
-        daemon_config.p2p_secret_file =
-            (std::filesystem::path(config_path).parent_path() / daemon_config.p2p_secret_file).string();
+    } else if (!daemon_config.p2p_secret_file.empty() && daemon_config.p2p_secret_file.is_relative()) {
+        daemon_config.p2p_secret_file = std::filesystem::path(config_path).parent_path() / daemon_config.p2p_secret_file;
     }
     daemon_config.run_benchmark = cli_config.run_benchmark;
     daemon_config.run_doctor = cli_config.run_doctor;
@@ -525,7 +523,7 @@ int main(int argc, char** argv) {
     const bool checks_devices = daemon_config.verify_devices || daemon_config.run_benchmark;
     if (checks_devices) spdlog::set_level(spdlog::level::err);
 
-    spdlog::info("Config loaded from: {}", daemon_config.config_path);
+    spdlog::info("Config loaded from: {}", cyxwiz::PathText(daemon_config.config_path));
 
     cyxwiz::servernode::core::ListenForEnd(EndNode, [] {
         return std::string(cyxwiz::servernode::core::JobsOfThisNode().List(false).empty() ? "" : "A training job is being saved.");
@@ -576,7 +574,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         daemon_config.p2p_secret = secret.secret;
-        spdlog::info("P2P secret read from {}", daemon_config.p2p_secret_file);
+        spdlog::info("P2P secret read from {}", cyxwiz::PathText(daemon_config.p2p_secret_file));
     }
 
     // What this node remembers of its last run at this server; else a name of its

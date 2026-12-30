@@ -847,7 +847,7 @@ if(CYXWIZ_BUILD_TESTS)
 
     # Services that check no caller answer this machine only, unless told otherwise
     add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp src/core/secret_file.cpp)
-    target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_compile_definitions(test_node_open_ports PRIVATE
         CYXWIZ_NODE_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/config")
     target_link_libraries(test_node_open_ports PRIVATE cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
@@ -858,7 +858,7 @@ if(CYXWIZ_BUILD_TESTS)
     # Every setting of the node's file does what it says, and so does its log
     add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp
         src/core/node_options.cpp src/core/secret_file.cpp)
-    target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_compile_definitions(test_node_settings PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     target_link_libraries(test_node_settings PRIVATE cyxwiz-backend cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
         Catch2::Catch2 Catch2::Catch2WithMain)
@@ -867,14 +867,14 @@ if(CYXWIZ_BUILD_TESTS)
 
     # The P2P secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
-    target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_secret_file PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
-    target_compile_features(test_secret_file PRIVATE cxx_std_17)
+    target_compile_features(test_secret_file PRIVATE cxx_std_20)
     add_test(NAME test_secret_file COMMAND test_secret_file)
 
     # What the node remembers over a restart
     add_executable(test_node_memory tests/test_node_memory.cpp src/core/node_memory.cpp src/core/secret_file.cpp)
-    target_include_directories(test_node_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_node_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_node_memory PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_node_memory PRIVATE cxx_std_20)
     add_test(NAME test_node_memory COMMAND test_node_memory)

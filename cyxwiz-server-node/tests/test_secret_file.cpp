@@ -65,6 +65,14 @@ TEST_CASE("a secret is written for its owner only, whole or not at all", "[secre
     CHECK_FALSE(fs::exists(dir.path / "folder.new"));
 }
 
+TEST_CASE("a secret's file is named as it is, with any letters", "[secret_file]") {
+    TempDir dir;
+    const auto name = u8"J\u00FCrgen \u6771\u4EAC";
+    const std::string text(name, name + std::char_traits<char8_t>::length(name));
+    CHECK(ReadSecretFile(dir.path / name).error.find(text + " does not exist") != std::string::npos);
+    CHECK(ReadSecretFile(WriteFile(dir.path / name, " \n")).error.find(text + " is empty") != std::string::npos);
+}
+
 TEST_CASE("a file that others read keeps its rights when it is written again", "[secret_file]") {
     TempDir dir;
     const auto path = WriteFile(dir.path / "settings", "first");

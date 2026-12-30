@@ -1,6 +1,7 @@
 #include "gui/server_application.h"
 
 #include "core/one_window.h"
+#include "core/path_text.h"
 #include "gui/look.h"
 #include "gui/server_main_window.h"
 #include "gui/texture.h"
@@ -161,7 +162,7 @@ void ServerApplication::Draw(bool again) {
     }
     if (settings_ != before) {
         if (!core::WriteWindowSettings(core::WindowSettingsFile(), settings_)) {
-            spdlog::warn("The window could not write what it remembers into {}", core::WindowSettingsFile().string());
+            spdlog::warn("The window could not write what it remembers into {}", cyxwiz::PathText(core::WindowSettingsFile()));
         }
         if (settings_.light != before.light) {
             ApplyLook(settings_.light);

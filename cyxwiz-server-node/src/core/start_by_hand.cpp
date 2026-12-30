@@ -24,11 +24,12 @@ NodeStart HowItWouldRun(const fs::path& programs) {
 }
 
 fs::path LogOf(const NodeStart& start) {
-    const auto settings = SettingsFile(start).string();
+    const auto file = SettingsFile(start);
+    const auto settings = file.string();
     NodeConfig config;
     std::string why;
     if (!settings.empty() && !ConfigManager::LoadConfig(settings, config, &why)) {
-        throw std::runtime_error("The node could not read its settings, " + settings + ":\n" + why);
+        throw std::runtime_error("The node could not read its settings, " + cyxwiz::PathText(file) + ":\n" + why);
     }
     return fs::absolute(NodeLogFile(config.log_file, settings)).lexically_normal();
 }

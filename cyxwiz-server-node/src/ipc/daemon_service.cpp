@@ -773,7 +773,7 @@ std::vector<core::ChosenDevice> DaemonServiceImpl::FindDevices() const {
 #ifdef _WIN32
     // Windows lists each card once; elsewhere only the compute libraries know them
     if (metrics_) {
-        for (const auto& gpu : metrics_->GetCurrentMetrics().gpus) {
+        for (const auto& gpu : metrics_->Cards()) {
             found.push_back({true, gpu.device_id, gpu.name, false, gpu.vram_total_bytes / (1024 * 1024)});
         }
     }

@@ -15,6 +15,7 @@
 
 #ifdef CYXWIZ_HAS_GUI
 #include "core/grpc_listen.h"
+#include "core/path_text.h"
 #include "core/start_by_hand.h"
 #include "core/user_folders.h"
 #include "gui/server_application.h"
@@ -107,7 +108,7 @@ void LogToFile(const char* name, const char* file) {
     if (const auto folder = cyxwiz::servernode::NodeUserDir(); !folder.empty()) {
         try {
             sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>((folder / "logs" / file).string(), 1024 * 1024, 1);
-        } catch (const spdlog::spdlog_ex&) {
+        } catch (const std::exception&) {
             // Without a file nothing is kept; the screen matters more
         }
     }
@@ -133,7 +134,7 @@ int RunWindow(const std::string& daemon_address, const NodeConfig& settings) {
         node.start_node = [] {
             const auto entry = core::StartOfThisSystem();
             const auto log = core::StartInBackground(cyxwiz::core::ExecutableDirectory(), entry.get());
-            spdlog::info("The node was started; its log is {}", log.string());
+            spdlog::info("The node was started; its log is {}", cyxwiz::PathText(log));
         };
         node.starts = core::StartsByItself;
     }

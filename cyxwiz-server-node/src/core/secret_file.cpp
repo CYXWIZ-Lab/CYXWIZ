@@ -1,5 +1,7 @@
 #include "core/secret_file.h"
 
+#include "core/path_text.h"
+
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -22,26 +24,26 @@ SecretFileResult ReadSecretFile(const std::filesystem::path& path) {
     SecretFileResult result;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {
-        result.error = path.string() + " does not exist or is not a file";
+        result.error = PathText(path) + " does not exist or is not a file";
         return result;
     }
 #ifndef _WIN32
     const auto perms = std::filesystem::status(path, ec).permissions();
     constexpr auto kOthers = std::filesystem::perms::group_all | std::filesystem::perms::others_all;
     if (!ec && (perms & kOthers) != std::filesystem::perms::none) {
-        result.error = path.string() + " can be read by other users; run chmod 600 on it";
+        result.error = PathText(path) + " can be read by other users; run chmod 600 on it";
         return result;
     }
 #endif
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        result.error = path.string() + " cannot be read";
+        result.error = PathText(path) + " cannot be read";
         return result;
     }
     std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     const auto first = text.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) {
-        result.error = path.string() + " is empty";
+        result.error = PathText(path) + " is empty";
         return result;
     }
     const auto last = text.find_last_not_of(" \t\r\n");
@@ -114,7 +116,7 @@ std::string WriteSecretFile(const std::filesystem::path& path, const std::string
 std::string RewriteFile(std::filesystem::path path, const std::string& text) {
     std::error_code ec;
     for (int links = 0; std::filesystem::is_symlink(path, ec); ++links) {
-        if (links == 40) return path.string() + " is a link that leads to itself";
+        if (links == 40) return PathText(path) + " is a link that leads to itself";
         const auto to = std::filesystem::read_symlink(path, ec);
         if (ec) return ec.message();
         path = path.parent_path() / to;
