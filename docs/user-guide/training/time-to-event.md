@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 related:
   - classic-cox-model.md
   - combine-predictions.md
@@ -127,6 +127,12 @@ The risk column holds each row's log risk, as the Cox Loss and the Cox Model
 give it: higher means the event is expected sooner. Only the order and the
 differences of the risks have a meaning, not their level.
 
+In a graph with no loss, the Data Split's **Stratified** gives each part the
+table's share of events by the node's **Event column**, and the graph can be
+cross-validated: each fold fits the trees on its own training rows and is
+scored by the C-index of the rows it holds out. See
+[A graph that fits a model step](../evaluation/cross-validation-and-learning-curves.md#a-graph-that-fits-a-model-step).
+
 **Min leaf weight** is 1 because, with this loss, a row does not weigh 1. Its
 weight says how much its own risk counts at the events up to its time, and it
 is close to 0 for a row whose event came early, when nearly every other row
@@ -191,6 +197,10 @@ text vectorizer's columns included) with the features as its other columns.
   in the loss. Give such times as durations from a start. The C-index reads
   the times from the table in 64-bit.
 - The strata column scores the C-index only; the loss has no strata.
+- When a run resumes in the middle of an epoch, that epoch's **Train
+  C-index** covers only the rows trained after the resume; its loss covers the
+  whole epoch, and the Validation C-index, which chooses the best epoch, every
+  validation row.
 - Cross-validation scores each fold by its C-index (see
   [Cross-validation and learning curves](../evaluation/cross-validation-and-learning-curves.md));
   the learning curve does not report a C-index yet and refuses a
@@ -203,11 +213,6 @@ text vectorizer's columns included) with the features as its other columns.
   Cox loss there.
 - Sparse text features and group (round) training are not supported with the
   Cox Loss.
-- A graph whose only time-to-event model is a **Gradient Boosting** node: the
-  Data Split's **Stratified** does not read the node's **Event column** yet
-  (set the Split's own **Label Column** to the event column to keep each
-  part's share of events), and cross-validation does not score the node's
-  C-index yet.
 
 ## Related
 

@@ -117,7 +117,88 @@ OPTIMIZERS: dict[str, tuple[Callable[..., torch.optim.Optimizer], dict[str, floa
         {"learning_rate": 1.0, "rho": 0.9, "epsilon": 1.0e-6},
         "epsilon",
     ),
+    "adamax": (
+        lambda p, h: torch.optim.Adamax(p, lr=h["learning_rate"], betas=(h["beta1"], h["beta2"]),
+                                        eps=h["epsilon"], foreach=False),
+        {"learning_rate": 0.002, "beta1": 0.82, "beta2": 0.97, "epsilon": 1.0e-7},
+        "epsilon",
+    ),
+    "radam": (
+        lambda p, h: torch.optim.RAdam(p, lr=h["learning_rate"], betas=(h["beta1"], h["beta2"]),
+                                       eps=h["epsilon"], foreach=False),
+        {"learning_rate": 0.003, "beta1": 0.85, "beta2": 0.98, "epsilon": 1.0e-7},
+        "epsilon",
+    ),
+    "adafactor": (
+        lambda p, h: torch.optim.Adafactor(p, lr=h["learning_rate"], beta2_decay=-h["decay_rate"],
+                                           eps=(h["epsilon"], h["eps2"]), d=h["clip_threshold"], foreach=False),
+        {"learning_rate": 0.01, "decay_rate": 0.75, "epsilon": 1.0e-7, "eps2": 0.001, "clip_threshold": 1.1},
+        "epsilon",
+    ),
+    "asgd": (
+        lambda p, h: torch.optim.ASGD(p, lr=h["learning_rate"], lambd=h["lambd"], t0=h["t0"],
+                                      alpha=h["power"], weight_decay=h["weight_decay"], foreach=False),
+        {"learning_rate": 0.08, "lambd": 0.025, "t0": 3, "power": 0.65, "weight_decay": 0.01},
+        None,
+    ),
+    "rprop": (
+        lambda p, h: torch.optim.Rprop(p, lr=h["learning_rate"], etas=(h["eta_minus"], h["eta_plus"]),
+                                       step_sizes=(h["min_step"], h["max_step"]), foreach=False),
+        {"learning_rate": 0.01, "eta_minus": 0.45, "eta_plus": 1.4, "min_step": 0.0001, "max_step": 0.04},
+        None,
+    ),
 }
+
+
+# Tensor equations for three algorithms with no stock torch.optim class
+# and for CyxWiz's Float32 Muon variant. Expose the variant in the fixture.
+EQUATIONS = {
+    "lion": ({"learning_rate": 0.003, "beta1": 0.85, "beta2": 0.96, "weight_decay": 0.02}, None),
+    "lamb": ({"learning_rate": 0.005, "beta1": 0.9, "beta2": 0.98, "epsilon": 1e-6,
+              "weight_decay": 0.01}, "epsilon"),
+    "lars": ({"learning_rate": 0.2, "momentum": 0.8, "trust_coefficient": 0.01,
+              "epsilon": 1e-6}, "epsilon"),
+    "muon": ({"learning_rate": 0.01, "momentum": 0.9, "ns_steps": 4, "epsilon": 1e-5,
+              "weight_decay": 0.1}, "epsilon"),
+}
+
+
+def tensor_steps(name, h, initial, gradients):
+    p = initial.clone()
+    m, v = torch.zeros_like(p), torch.zeros_like(p)
+    lr, wd = h["learning_rate"], h.get("weight_decay", 0.0)
+    for t, g in enumerate(gradients, 1):
+        if name == "lion":
+            direction = m.lerp(g, 1 - h["beta1"]).sign()
+            m.lerp_(g, 1 - h["beta2"])
+            p.mul_(1 - lr * wd).add_(direction, alpha=-lr)
+        elif name == "lamb":
+            m.lerp_(g, 1 - h["beta1"])
+            v.lerp_(g.square(), 1 - h["beta2"])
+            mean = m / (1 - h["beta1"] ** t)
+            rms = (v / (1 - h["beta2"] ** t)).sqrt()
+            direction = mean / (rms + h["epsilon"]) + wd * p
+            trust = p.norm() / direction.norm() if p.norm() and direction.norm() else 1
+            p.sub_(lr * trust * direction)
+        elif name == "lars":
+            ratio = 1
+            if p.norm() and g.norm():
+                ratio = h["trust_coefficient"] * p.norm() / (g.norm() + wd * p.norm() + h["epsilon"])
+            m.mul_(h["momentum"]).add_(ratio * (g + wd * p))
+            p.add_(m, alpha=-lr)
+        elif name == "muon":
+            m.lerp_(g, 1 - h["momentum"])
+            x = g.lerp(m, h["momentum"])
+            x = x / x.norm().clamp(min=h["epsilon"])
+            # 4x5 input. Apply the quintic via the right Gram matrix
+            # to keep the expression independent of the production kernel.
+            for _ in range(h["ns_steps"]):
+                gram = x.T @ x
+                x = 3.4445 * x + x @ (-4.775 * gram + 2.0315 * (gram @ gram))
+            p.mul_(1 - lr * wd).add_(x, alpha=-lr)
+        else:
+            raise ValueError(name)
+        yield p.clone()
 
 
 # The regime in which each optimizer's epsilon must show. "tiny" (|g| 1e-8 to
@@ -131,8 +212,10 @@ EPSILON_REGIME = {"adadelta": "zeros"}
 
 
 def run(name: str, hyperparameters: dict[str, float], initial: torch.Tensor,
-        gradients: list[torch.Tensor]) -> list[torch.Tensor]:
+        gradients: list[torch.Tensor], averages: dict[str, list[float]] | None = None) -> list[torch.Tensor]:
     """The parameter after every step."""
+    if name in EQUATIONS:
+        return list(tensor_steps(name, hyperparameters, initial, gradients))
     factory = OPTIMIZERS[name][0]
     parameter = torch.nn.Parameter(initial.clone())
     optimizer = factory([parameter], hyperparameters)
@@ -142,6 +225,8 @@ def run(name: str, hyperparameters: dict[str, float], initial: torch.Tensor,
         parameter.grad = gradient.clone()
         optimizer.step()
         after.append(parameter.detach().clone())
+        if averages is not None and name == "asgd" and len(after) in CHECKPOINTS:
+            averages[str(len(after))] = values(optimizer.state[parameter]["ax"])
     return after
 
 
@@ -176,11 +261,17 @@ def generate() -> dict[str, Any]:
                 "gradients": [values(g) for g in gradients],
             }
             tolerance = TOLERANCE[dtype_name]
-            for name, (_, hyperparameters, epsilon_key) in OPTIMIZERS.items():
-                after = run(name, hyperparameters, initial, gradients)
+            specs = {name: (h, key) for name, (_, h, key) in OPTIMIZERS.items()}
+            for name, (hyperparameters, epsilon_key) in {**specs, **EQUATIONS}.items():
+                averages = {}
+                after = run(name, hyperparameters, initial, gradients, averages)
+                operation = f"torch tensor equations: {name}"
+                if name in OPTIMIZERS:
+                    reference = OPTIMIZERS[name][0]([torch.nn.Parameter(initial.clone())], hyperparameters)
+                    operation = f"torch.optim.{type(reference).__name__}"
                 case = {
                     "optimizer": name,
-                    "operation": f"torch.optim.{OPTIMIZERS[name][0]([torch.nn.Parameter(initial.clone())], hyperparameters).__class__.__name__}",
+                    "operation": operation,
                     "stream": stream_name,
                     "dtype": dtype_name,
                     "hyperparameters": hyperparameters,
@@ -188,6 +279,8 @@ def generate() -> dict[str, Any]:
                     "resume_after": RESUME_AFTER,
                     "expected": {str(step): values(after[step - 1]) for step in CHECKPOINTS},
                 }
+                if averages:
+                    case["expected_average"] = averages
                 if epsilon_key is not None and EPSILON_REGIME.get(name, "tiny") == regime:
                     wrong = dict(hyperparameters)
                     wrong[epsilon_key] = hyperparameters[epsilon_key] * 10.0

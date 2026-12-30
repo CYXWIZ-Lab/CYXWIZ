@@ -4,6 +4,10 @@
 
 namespace cyxwiz {
 
+// Engine process startup only, before ArrayFire discovery. Never change
+// the graphics policy of an application embedding the backend or SDK.
+bool ConfigureEngineArrayFireGraphics();
+
 // ArrayFire's Windows unified loader probes a conventional Program Files
 // installation after its normal DLL search paths. Packaged CyxWiz runtimes
 // temporarily redirect that fallback while the unified loader discovers the

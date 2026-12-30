@@ -17,7 +17,7 @@ related:
 
 Random Forest ensemble.
 
-Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of trees.
+Fits a bagged ensemble of decision trees. It learns from the Train rows when a Data Split marked them (every row otherwise) and appends a prediction column for every row. The outcome line gives the accuracy of the Train rows and of the Validation and Test rows, and the number of trees. Train > Cross-validate scores a graph that trains nothing (rows -> Random Forest -> Data Split): each fold fits the forest on its own training rows and is scored by the accuracy and macro F1 of the rows it holds out.
 
 | | |
 | --- | --- |
@@ -45,7 +45,7 @@ Fits a bagged ensemble of decision trees. It learns from the Train rows when a D
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | Target column | `target_col` | Text | (empty) |   | The run | Target label column in the input table. Required. |
 | Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the target and the columns earlier model steps added. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted forest artifact; empty saves it in the project's artifacts. |
 |   | n_estimators | `n_estimators` | Integer | `100` | `1-2147483647` | The run | Number of trees. |
 |   | max_depth | `max_depth` | Integer | `10` | `1-2147483647` | The run | Maximum depth per tree. |

@@ -91,6 +91,11 @@ public:
     bool Finished(double episode_return);
     double Level() const { return level_; }
     bool Rising() const { return mark_ > 0.0 && level_ < to_; }
+    // For a batch that goes on later: the returns the next rise is judged on,
+    // and, after Start, the level and those returns put back. False for what
+    // a curriculum of these settings never holds.
+    const std::vector<double>& Recent() const { return recent_; }
+    bool ContinueFrom(double level, std::vector<double> recent);
 
 private:
     double level_ = 1.0;

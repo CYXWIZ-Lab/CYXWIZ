@@ -185,6 +185,8 @@ nlohmann::json CompiledConfigJson(
         {"beta2", config.beta2},
         {"epsilon", config.epsilon},
         {"rmsprop_alpha", config.rmsprop_alpha},
+        {"adadelta_rho", config.adadelta_rho},
+        {"dense_options", config.dense_options},
         {"weight_decay", config.weight_decay},
         {"weight_decay_exclude", config.weight_decay_exclude},
         {"nesterov", config.nesterov},

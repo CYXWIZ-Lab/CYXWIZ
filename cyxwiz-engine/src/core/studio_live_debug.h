@@ -2,6 +2,7 @@
 
 #include "studio_recording.h"
 #include <atomic>
+#include <functional>
 #include <map>
 #include <tuple>
 #include <condition_variable>
@@ -11,6 +12,9 @@
 
 namespace cyxwiz {
 class Tensor;
+class IBatcher;
+struct TrainingConfiguration;
+namespace debug_prep { struct History; }
 struct BuiltModuleProvenance;
 
 struct WatchRule {
@@ -66,6 +70,17 @@ public:
     // UI session preference. Freeze the choice for each run at launch.
     inline static bool record_next_runs = false;
     const bool record_history;
+    // Set once before dispatch. Consume only after the real Train fit has finished.
+    std::function<std::shared_ptr<const debug_prep::History>(
+        const std::string&, const TrainingConfiguration&, IBatcher*, IBatcher*, IBatcher*)> on_prepared;
+    void SetPreparation(std::shared_ptr<const debug_prep::History> history) {
+        std::lock_guard lock(mutex_);
+        preparation_ = std::move(history);
+    }
+    std::shared_ptr<const debug_prep::History> PreparationFor(const std::string& id) const {
+        std::lock_guard lock(mutex_);
+        return !id.empty() && view_.run == id ? preparation_ : nullptr;
+    }
     explicit StudioLiveDebug(LiveMarker marker, bool record = false)
         : record_history(record), marker_(std::move(marker)), armed_(marker_.Observes(false) || marker_.Observes(true)) {}
     struct View {
@@ -122,6 +137,7 @@ private:
     LiveMarker marker_;
     std::atomic<bool> armed_;
     mutable std::mutex mutex_;
+    std::shared_ptr<const debug_prep::History> preparation_;
     std::condition_variable wake_;
     View view_;
     std::vector<std::pair<int,std::string>> modules_;

@@ -392,7 +392,7 @@ void CheckExport() {
     for (const auto& input : options.named_inputs) parts += (parts.empty() ? "" : ", ") + input.name;
     Check(parts == "text, speaker, audio, pitch, voiced", "the export's parts: " + parts);
     for (const auto& input : options.named_inputs) {
-        const auto reads = [&input](const std::vector<int>& nodes, int id) {
+        const auto reads = [](const std::vector<int>& nodes, int id) {
             return std::find(nodes.begin(), nodes.end(), id) != nodes.end();
         };
         Check(reads(input.slot_reader_nodes, b.p.average) == (input.name == "text") &&

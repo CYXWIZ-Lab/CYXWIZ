@@ -40,6 +40,14 @@
 #include <thread>
 #include <utility>
 
+#ifdef _WIN32
+#include <arrow/util/io_util.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace cyxwiz {
 
 namespace {
@@ -394,6 +402,16 @@ std::shared_ptr<const PreparedAudioSet> PreparedAudioSet::Open(const fs::path& p
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) return fail("no prepared audio set at " + PathText(path));
     auto file = arrow::io::MemoryMappedFile::Open(PathText(path), arrow::io::FileMode::READ);
+#ifdef _WIN32
+    // Another process repairing a damaged set can hold a transient rename
+    // handle. Only retry a sharing conflict, for at most 63 ms of backoff.
+    for (int delay = 1; !file.ok() && delay <= 32 &&
+                        arrow::internal::WinErrorFromStatus(file.status()) == ERROR_SHARING_VIOLATION;
+         delay *= 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+        file = arrow::io::MemoryMappedFile::Open(PathText(path), arrow::io::FileMode::READ);
+    }
+#endif
     if (!file.ok()) return fail("cannot map " + PathText(path) + ": " + file.status().ToString());
     std::shared_ptr<PreparedAudioSet> set(new PreparedAudioSet());
     set->path_ = path;
@@ -535,18 +553,33 @@ public:
                                      : Metadata({"checksum", "activity"}, {checksum, activity}));
         if (!status.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + " (disk full?): " + status.ToString());
     }
-    // Closes the file and renames it to `path`. False when another run's file
-    // is there and could not be replaced (it is open there): theirs is used.
-    bool Finish(const fs::path& path) {
+    // Close before publishing. A competing writer may have finished first.
+    // Its file must pass the same key and integrity checks as ours.
+    bool Finish(const fs::path& path, bool repair) {
         auto status = writer_->Close();
         if (status.ok()) status = stream_->Close();
         if (!status.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + " (disk full?): " + status.ToString());
-        finished_ = true;
+        writer_.reset();
+        stream_.reset();
         std::error_code ec;
+#ifdef _WIN32
+        // Two cold writers must not replace one another's just-published
+        // file while the first reader is mapping it. Only a known bad set
+        // needs replacement.
+        if (!MoveFileExW(temp_.c_str(), path.c_str(), repair ? MOVEFILE_REPLACE_EXISTING : 0))
+            ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+#else
+        (void)repair;
         fs::rename(temp_, path, ec);
-        if (!ec) return true;
-        fs::remove(temp_, ec);
-        return false;
+#endif
+        if (!ec) {
+            finished_ = true;
+            return true;
+        }
+        std::error_code inspect;
+        if (!fs::is_regular_file(path, inspect))
+            throw std::runtime_error("cannot publish " + PathText(path) + ": " + ec.message());
+        return false;  // destructor removes this writer's staging file
     }
 
 private:
@@ -641,7 +674,8 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
     const std::string key = PreparedAudioSetKey(entry, spec, device);
     const fs::path path = PreparedAudioSetPath(key);
     std::error_code ec;
-    if (fs::exists(path, ec)) {
+    const bool repair = fs::exists(path, ec);
+    if (repair) {
         std::string why;
         if (auto set = PreparedAudioSet::Open(path, key, manifest.rows.size(), &why)) {
             fs::last_write_time(path, fs::file_time_type::clock::now(), ec);  // recently used
@@ -824,7 +858,8 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 return result;  // the writer removes its temporary file
             }
         }
-        if (!writer.Finish(path)) spdlog::info("Prepared audio: another run wrote {} meanwhile; it is used", PathText(path));
+        if (!writer.Finish(path, repair))
+            spdlog::info("Prepared audio: checking the file already published at {}", PathText(path));
     } catch (af::exception& e) {  // err() is not const
         result.error = e.err() == AF_ERR_NO_MEM
                            ? "the device (" + device + ") ran out of memory preparing " + std::to_string(part_clips) +

@@ -1,149 +1,63 @@
 #include "plugin_task_registry.h"
 
-#include "../security/safe_execute.h"
-
 #include <spdlog/spdlog.h>
 
-#include <exception>
 #include <set>
 #include <utility>
 
 namespace cyxwiz::plugin {
-
-namespace {
-
-// The plugin's strings copied into the Engine's own
-std::string Own(const std::string& text) { return std::string(text.c_str()); }
-
-PluginTaskParameter CopyParameter(const PluginTaskParameter& in) {
-    PluginTaskParameter out;
-    out.key = Own(in.key);
-    out.label = Own(in.label);
-    out.description = Own(in.description);
-    out.kind = in.kind;
-    out.part_kind = Own(in.part_kind);
-    for (const auto& option : in.options) out.options.push_back({Own(option.value), Own(option.label)});
-    out.count = in.count;
-    out.unit = Own(in.unit);
-    out.required = in.required;
-    out.default_value = Own(in.default_value);
-    return out;
-}
-
-bool ValidGroup(PluginTaskGroup group) {
-    const int g = static_cast<int>(group);
-    return g >= 0 && g < kPluginTaskGroupCount;
-}
-
-PluginTaskCheck CopyCheck(const PluginTaskCheck& in) {
-    PluginTaskCheck out;
-    out.fits = in.fits;
-    out.message = Own(in.message);
-    out.group = in.group;
-    out.term = in.term;
-    out.key = Own(in.key);
-    for (const auto& group : in.terms) {
-        std::vector<PluginTaskTermSummary> copied;
-        for (const auto& term : group) copied.push_back({Own(term.note), Own(term.value), Own(term.detail)});
-        out.terms.push_back(std::move(copied));
-    }
-    for (const auto& note : in.group_notes) out.group_notes.push_back(Own(note));
-    for (const auto& parts : in.parts) {
-        PluginTaskParts copied;
-        copied.kind = Own(parts.kind);
-        for (const auto& name : parts.names) copied.names.push_back(Own(name));
-        copied.note = Own(parts.note);
-        out.parts.push_back(std::move(copied));
-    }
-    out.advice = Own(in.advice);
-    return out;
-}
-
-// Calls the plugin. An exception it throws is caught here, so its own words reach the user; a crash
-// is caught by SafeExecute. False with what went wrong.
-template <typename Call>
-bool CallPlugin(const std::string& plugin_id, const char* operation, Call&& call, std::string& problem) {
-    std::string thrown;
-    bool threw = false;
-    const auto result = security::SafeExecute(plugin_id, operation, [&]() {
-        try {
-            call();
-        } catch (const std::exception& ex) {
-            threw = true;
-            thrown = ex.what();
-        } catch (...) {
-            threw = true;
-            thrown = "it threw something that is not a std::exception";
-        }
-    });
-    if (!result.success) {
-        problem = result.error_message;
-        return false;
-    }
-    if (threw) {
-        problem = thrown;
-        return false;
-    }
-    return true;
-}
-
-}  // namespace
 
 PluginTaskRegistry& PluginTaskRegistry::Instance() {
     static PluginTaskRegistry instance;
     return instance;
 }
 
-void PluginTaskRegistry::Register(const std::string& plugin_id, const PluginTaskDescription& description,
-                                  ITaskProvider* provider, std::shared_ptr<void> library_lease) {
-    if (!provider) return;
+PluginOffer PluginTaskRegistry::Register(const std::string& plugin_id, const CyxwizEnvironmentApi* api,
+                                         std::shared_ptr<void> library_lease) {
+    PluginOffer offer;
     Registered entry;
+    entry.client = EnvironmentClient(plugin_id, api, std::move(library_lease));
+    if (offer.words = entry.client.Problem(); !offer.words.empty()) return offer;
+    PluginTaskDescription described;
+    // No turn to wait for: nothing else asks the plugin about its tasks before it is in the registry
+    offer.reply = entry.client.Ask("tasks", {}, described, offer.words);
+    if (offer.reply != PluginReply::Done) return offer;
+    offer.listed = static_cast<int>(described.kinds.size());
     std::set<std::pair<int, std::string>> seen;
-    for (const auto& kind : description.kinds) {
-        PluginTaskTermKind copy;
-        copy.group = kind.group;
-        copy.kind = Own(kind.kind);
-        copy.label = Own(kind.label);
-        copy.description = Own(kind.description);
-        if (copy.kind.empty() || copy.label.empty() || !ValidGroup(copy.group) ||
-            !seen.insert({static_cast<int>(copy.group), copy.kind}).second) {
-            spdlog::warn("PluginTaskRegistry: {} term kind '{}' not added: no name, no label, an unknown group, or "
-                         "listed twice",
-                         plugin_id, copy.kind);
+    for (auto& kind : described.kinds) {
+        if (kind.kind.empty() || kind.label.empty() || !seen.insert({static_cast<int>(kind.group), kind.kind}).second) {
+            spdlog::warn("PluginTaskRegistry: {} term kind '{}' not added: no name, no label, or listed twice", plugin_id,
+                         kind.kind);
             continue;
         }
         std::set<std::string> keys;
-        for (const auto& parameter : kind.parameters) {
-            if (parameter.key.empty() || !keys.insert(parameter.key).second) {
-                spdlog::warn("PluginTaskRegistry: {} term kind '{}': a parameter without a key, or listed twice ('{}'), "
-                             "is left out",
-                             plugin_id, copy.kind, parameter.key);
-                continue;
-            }
-            copy.parameters.push_back(CopyParameter(parameter));
-        }
-        entry.description.kinds.push_back(std::move(copy));
+        std::erase_if(kind.parameters, [&](const PluginTaskParameter& parameter) {
+            if (!parameter.key.empty() && keys.insert(parameter.key).second) return false;
+            spdlog::warn("PluginTaskRegistry: {} term kind '{}': a parameter without a key, or listed twice ('{}'), "
+                         "is left out",
+                         plugin_id, kind.kind, parameter.key);
+            return true;
+        });
+        entry.description.kinds.push_back(std::move(kind));
     }
-    for (const auto& field : description.fields) {
-        if (field.key.empty() || field.kind != PluginTaskParameterKind::Number) {
-            spdlog::warn("PluginTaskRegistry: {} task number '{}' is left out: it has no key or is not a Number",
-                         plugin_id, field.key);
-            continue;
-        }
-        entry.description.fields.push_back(CopyParameter(field));
-    }
-    entry.description.file_extension = Own(description.file_extension);
-    entry.description.file_label = Own(description.file_label);
-    entry.description.models_panel_id = Own(description.models_panel_id);
-    entry.provider = provider;
-    entry.library_lease = std::move(library_lease);
+    entry.description.fields = std::move(described.fields);
+    std::erase_if(entry.description.fields, [&](const PluginTaskParameter& field) {
+        if (!field.key.empty() && field.kind == PluginTaskParameterKind::Number) return false;
+        spdlog::warn("PluginTaskRegistry: {} task number '{}' is left out: it has no key or is not a Number", plugin_id,
+                     field.key);
+        return true;
+    });
+    entry.description.file_extension = std::move(described.file_extension);
+    entry.description.file_label = std::move(described.file_label);
+    entry.description.models_panel_id = std::move(described.models_panel_id);
     std::lock_guard lock(mutex_);
     if (providers_.count(plugin_id)) {
         spdlog::warn("PluginTaskRegistry: {} already offers tasks, skipping", plugin_id);
-        return;
+        return offer;
     }
     providers_[plugin_id] = std::move(entry);
     ++changes_;
+    return offer;
 }
 
 void PluginTaskRegistry::RemoveByPlugin(const std::string& plugin_id) {
@@ -177,88 +91,84 @@ std::vector<std::string> PluginTaskRegistry::PluginIds() const {
     return ids;
 }
 
-bool PluginTaskRegistry::Provider(const std::string& plugin_id, ITaskProvider*& provider, std::shared_ptr<void>& lease,
-                                  std::string& error) const {
-    std::lock_guard lock(mutex_);
-    const auto it = providers_.find(plugin_id);
-    if (it == providers_.end()) {
-        error = "The plugin " + plugin_id + " is not loaded, or it no longer offers tasks.";
-        return false;
+bool PluginTaskRegistry::Client(const std::string& plugin_id, Turn& turn, std::string& error) const {
+    {
+        std::lock_guard lock(mutex_);
+        const auto it = providers_.find(plugin_id);
+        if (it == providers_.end()) {
+            error = "The plugin " + plugin_id + " is not loaded, or it no longer offers tasks.";
+            return false;
+        }
+        turn.client = it->second.client;
+        turn.calls = it->second.calls;
     }
-    provider = it->second.provider;
-    lease = it->second.library_lease;  // the library stays loaded while the plugin is called
+    // Waited for outside the registry's lock: a slow answer holds up this plugin's next question, nothing else
+    turn.held = std::unique_lock(*turn.calls);
     return true;
 }
 
 std::vector<PluginTaskModel> PluginTaskRegistry::Models(const std::string& plugin_id) const {
-    ITaskProvider* provider = nullptr;
-    std::shared_ptr<void> lease;
-    std::string error;
-    if (!Provider(plugin_id, provider, lease, error)) return {};
-    std::vector<PluginTaskModel> models;
-    const bool ok = CallPlugin(
-        plugin_id, "GetTaskModels",
-        [&]() {
-            for (const auto& model : provider->GetTaskModels()) {
-                if (model.reference.empty()) continue;
-                models.push_back({Own(model.reference), Own(model.label.empty() ? model.reference : model.label)});
-            }
-        },
-        error);
-    if (!ok) {
-        spdlog::warn("Plugin {} failed to list its task models: {}", plugin_id, error);
+    Turn turn;
+    std::string words;
+    if (!Client(plugin_id, turn, words)) return {};
+    text::TaskModels answer;
+    if (turn.client.Ask("task_models", {}, answer, words) != PluginReply::Done) {
+        spdlog::warn("Plugin {} failed to list its task models: {}", plugin_id, words);
         return {};
     }
-    return models;
+    std::erase_if(answer.models, [](const PluginTaskModel& model) { return model.reference.empty(); });
+    for (auto& model : answer.models)
+        if (model.label.empty()) model.label = model.reference;
+    return std::move(answer.models);
 }
 
 bool PluginTaskRegistry::Check(const std::string& plugin_id, const std::string& task, PluginTaskCheck& out,
                                std::string& error) const {
     out = PluginTaskCheck{};  // nothing of an earlier check stays when this one fails
-    ITaskProvider* provider = nullptr;
-    std::shared_ptr<void> lease;
-    if (!Provider(plugin_id, provider, lease, error)) return false;
-    std::string problem;
-    if (!CallPlugin(plugin_id, "CheckTask", [&]() { out = CopyCheck(provider->CheckTask(task)); }, problem)) {
-        out = PluginTaskCheck{};
-        error = "The plugin " + plugin_id + " failed to check the task: " + problem;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
+    text::Question asked;
+    asked.task = task;
+    PluginTaskCheck check;
+    std::string words;
+    if (turn.client.Ask("check_task", asked, check, words) != PluginReply::Done) {
+        error = "The plugin " + plugin_id + " failed to check the task: " + words;
         return false;
     }
+    out = std::move(check);
     return true;
 }
 
 bool PluginTaskRegistry::WriteFile(const std::string& plugin_id, const std::string& task, const std::string& path,
                                    std::string& error) const {
-    ITaskProvider* provider = nullptr;
-    std::shared_ptr<void> lease;
-    if (!Provider(plugin_id, provider, lease, error)) return false;
-    bool ok = false;
-    std::string reason, problem;
-    if (!CallPlugin(plugin_id, "WriteTaskFile", [&]() { ok = provider->WriteTaskFile(task, path, reason); }, problem)) {
-        error = "The plugin " + plugin_id + " failed to write the task file: " + problem;
-        return false;
-    }
-    if (!ok) error = reason.empty() ? "The plugin " + plugin_id + " could not write the task file." : Own(reason);
-    return ok;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
+    text::Question asked;
+    asked.task = task;
+    asked.path = path;
+    std::string words;
+    const PluginReply reply = turn.client.Say("write_task_file", asked, words);
+    if (reply == PluginReply::Done) return true;
+    if (reply == PluginReply::Failed) error = "The plugin " + plugin_id + " failed to write the task file: " + words;
+    else error = words.empty() ? "The plugin " + plugin_id + " could not write the task file." : words;
+    return false;
 }
 
 bool PluginTaskRegistry::ReadFile(const std::string& plugin_id, const std::string& path, std::string& task,
                                   std::string& error) const {
-    ITaskProvider* provider = nullptr;
-    std::shared_ptr<void> lease;
-    if (!Provider(plugin_id, provider, lease, error)) return false;
-    bool ok = false;
-    std::string reason, read, problem;
-    if (!CallPlugin(plugin_id, "ReadTaskFile", [&]() { ok = provider->ReadTaskFile(path, read, reason); }, problem)) {
-        error = "The plugin " + plugin_id + " failed to read the task file: " + problem;
-        return false;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
+    text::Question asked, read;
+    asked.path = path;
+    std::string words;
+    const PluginReply reply = turn.client.Ask("read_task_file", asked, read, words);
+    if (reply == PluginReply::Done) {
+        task = std::move(read.task);
+        return true;
     }
-    if (!ok) {
-        error = reason.empty() ? "The plugin " + plugin_id + " could not read the task file." : Own(reason);
-        return false;
-    }
-    task = Own(read);
-    return true;
+    if (reply == PluginReply::Failed) error = "The plugin " + plugin_id + " failed to read the task file: " + words;
+    else error = words.empty() ? "The plugin " + plugin_id + " could not read the task file." : words;
+    return false;
 }
 
 }  // namespace cyxwiz::plugin

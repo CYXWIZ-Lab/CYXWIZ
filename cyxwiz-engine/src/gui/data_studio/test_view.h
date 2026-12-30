@@ -23,6 +23,7 @@
 #include "test_errors_by_value.h"
 #include "test_table_selection.h"
 #include "../../core/cross_validation_presentation.h"
+#include "../../core/kept_tests.h"
 #include "../../core/test_executor.h"
 #include "../../core/test_results_export.h"
 #include "../../core/test_predictions_metrics.h"
@@ -74,8 +75,9 @@ public:
     }
 
     void Render();
-    // A table being read as a test, or the error being sliced by a column.
-    bool IsRunning() const { return table_job_.Running() || by_value_.IsRunning(); }
+    bool IsRunning() const {
+        return kept_list_.Running() || kept_job_.Running() || table_job_.Running() || by_value_.IsRunning();
+    }
 
     std::function<void()> run_test;             // "Run test again"
     std::function<void()> keep;                 // "Keep as node..." (Results' dialog)
@@ -90,6 +92,11 @@ public:
 
 private:
     enum class Source { Latest, Kept, Table };
+    struct KeptList {
+        std::vector<KeptTest> tests;
+        std::string error;
+        bool ok() const { return error.empty(); }
+    };
     struct TableAnswer {
         TestingMetrics metrics;
         int64_t left_out = 0;
@@ -98,7 +105,7 @@ private:
     };
 
     const TestingMetrics* Shown() const;
-    void LoadKept(const std::string& path);  // with mutex_ held
+    void LoadKept(const KeptTest& test, const std::string& root);  // with mutex_ held
     void Rebuild();
     void RenderSource();
     void RenderTableChoices();
@@ -128,17 +135,18 @@ private:
     // Forgets the read IDs, so the next frame reads them again.
     void ResetExportIds();
 
-    mutable std::mutex mutex_;  // results_ / previous_ / failure_ (SetResults may come from another thread)
+    mutable std::mutex mutex_;  // results_ / comparison_ / failure_ (SetResults may come from another thread)
     TestingMetrics results_;
     bool has_results_ = false;
-    TestingMetrics previous_;  // the successful run before results_
-    bool has_previous_ = false;
+    test_report::Comparison comparison_;
     std::string failure_;      // the latest run failed: why
     bool dirty_ = true;
 
     Source source_ = Source::Latest;
-    TestingMetrics kept_;
-    std::string kept_name_, kept_path_, kept_error_;
+    ExploreJob<KeptList> kept_list_;
+    ExploreJob<TableAnswer> kept_job_;
+    const TableAnswer* kept_answer_ = nullptr;
+    std::string kept_name_, kept_path_, kept_root_, kept_display_path_;
 
     // A table read as a test.
     std::string table_name_;
@@ -149,7 +157,7 @@ private:
     // The shown run, drawn.
     uint64_t shown_version_ = 0;  // changes whenever the shown run does
     test_report::View view_;
-    std::shared_ptr<arrow::Table> rows_;  // its per-row table (By column value)
+    bool row_errors_loaded_ = false;  // built on first visit to By column value
     ErrorsByValueView by_value_;
     bool select_comparison_ = false;
 
@@ -182,7 +190,7 @@ private:
     uint64_t plotted_version_ = UINT64_MAX;
     std::vector<double> truth_, predicted_, residuals_;
     std::vector<int64_t> bins_;
-    double bins_lo_ = 0.0, bins_hi_ = 0.0;
+    double bins_lo_ = 0.0, bins_hi_ = 0.0, plot_bias_ = 0.0;
 
     std::string note_;
     bool note_failed_ = false;
@@ -198,6 +206,10 @@ private:
     uint64_t export_version_ = UINT64_MAX;  // the shown run the choices below are for
     std::vector<std::string> export_columns_;
     std::string export_id_column_;           // "": the dataset row (from 1)
+    // The ones the user picked, by tested table, kept for that table's next
+    // tests in this project.
+    std::map<std::string, std::string> export_id_picked_;
+    std::string export_picked_project_;
     RowPrediction export_kind_ = RowPrediction::Value;
     ExploreJob<RowIds> export_ids_;
     std::string export_ids_key_;             // the key export_ids_ was last asked for ("" after a Reset)

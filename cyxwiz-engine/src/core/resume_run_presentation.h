@@ -27,6 +27,7 @@ struct ResumeRunRequest {
     // Every built-in loss's weight by its node (TOFIX251 251.15), so a resume
     // of a run with several losses names a changed weight.
     std::map<int, float> loss_weights;
+    std::string invalid_setting;  // malformed Data Loader values block resume
 };
 // From the graph's Data Loader (its defaults when it has none).
 ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
@@ -40,6 +41,10 @@ struct ResumeRunRow {
     std::string continues_at;       // "start of epoch 4", "epoch 3, after batch 412"
     std::string saved;              // "2026-12-09 12:31" (UTC, as the checkpoint records it)
     bool can_resume = false;
+    // It cannot go on now, and a setting of the graph is all that is in the
+    // way ("Raise Total steps"), or it trains now: the caution tone, not the error's
+    bool caution = false;
+    std::filesystem::path graph_file;  // the graph the run was trained with, to open; empty: the checkpoint holds none
     std::string refusal;            // why this graph cannot continue it (sentence case, no full stop)
     std::string note;               // what it continues with ("this run trains 6 epochs; ...")
     bool exact = false;             // as far as the checkpoint records
@@ -60,6 +65,13 @@ struct ResumeRunList {
 // checkpoint folder) keep: one row each, newest first (a run that keeps more
 // than one, Keep resume checkpoints above 1, has a row for each).
 ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const ResumeRunRequest& now);
+
+// The link under the chosen row, when the graph on the canvas is what stands
+// in the way and the run kept its own graph (ResumeRunRow::graph_file)
+inline constexpr const char* kOpenRunGraph = "Open the run's graph";
+inline constexpr const char* kOpenRunGraphHelp =
+    "Opens the graph this run was trained with on the canvas, as a copy: Save asks for a name. A graph with unsaved "
+    "changes asks first. Then Resume a run... can go on with this run.";
 
 // Why Resume (the button, or a double-click on a row) cannot continue
 // `chosen` now; empty when it can. `busy`: why no run may start now (a

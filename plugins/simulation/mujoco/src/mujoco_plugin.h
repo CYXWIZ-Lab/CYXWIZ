@@ -15,7 +15,7 @@
 #include "plugin/interfaces/i_node_provider.h"
 #include "plugin/interfaces/i_command_provider.h"
 #include "plugin/interfaces/i_simulation_provider.h"
-#include "plugin/interfaces/i_environment_provider.h"
+#include "plugin/environment_plugin.h"
 #include "plugin/interfaces/i_preferences_provider.h"
 #include "plugin/plugin_ui.h"
 
@@ -66,11 +66,11 @@ public:
     PluginState GetState() const override { return state_; }
     void SetImGuiContext(void* ctx) override { ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx)); }
     void* QueryInterface(const char* name) override {
+        if (void* environments = environments_.QueryInterface(name)) return environments;
         if (std::string(name) == "IPanelProvider") return static_cast<IPanelProvider*>(this);
         if (std::string(name) == "INodeProvider") return static_cast<INodeProvider*>(this);
         if (std::string(name) == "ICommandProvider") return static_cast<ICommandProvider*>(this);
         if (std::string(name) == "ISimulationProvider") return static_cast<ISimulationProvider*>(this);
-        if (std::string(name) == "IEnvironmentProvider") return static_cast<IEnvironmentProvider*>(this);
         if (std::string(name) == "IPreferencesProvider") return static_cast<IPreferencesProvider*>(this);
         return nullptr;
     }
@@ -132,6 +132,7 @@ public:
     void SetMainWindow(GLFWwindow* window) { main_window_ = window; }
 
 private:
+    PluginEnvironments environments_{*this};  // what the Engine calls of IEnvironmentProvider
     PluginManifest manifest_;
     PluginState state_ = PluginState::Unloaded;
 

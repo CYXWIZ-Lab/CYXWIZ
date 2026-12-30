@@ -38,7 +38,7 @@ Tensor ImagesBatchFirst(const Tensor& tensor) {
 }
 
 LayerCapture::LayerCapture(LayerCaptureOptions options, const std::vector<BuiltModuleProvenance>& provenance)
-    : options_(options) {
+    : options_(options), remaining_(options.selection.stars) {
     for (const auto& p : provenance)
         if (p.module_index)
             names_.push_back({*p.module_index, p.node_id, CapturedNodeName(p)});
@@ -71,15 +71,41 @@ CapturedLayer& LayerCapture::LayerFor(size_t module_index, bool new_call, int no
     return layers_.back();
 }
 
-void LayerCapture::Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor) {
+void LayerCapture::Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name,
+                        const Tensor& tensor, int pin) {
     const size_t bytes = tensor.NumBytes();
-    if (bytes > options_.byte_budget - std::min(bytes_held_, options_.byte_budget)) {
+    const auto limit = options_.byte_budget;
+    size_t free = limit - std::min(limit, bytes_held_);
+    bool starred = false;
+    if (!remaining_.empty()) {
+        const layer_capture::Key key{layer.module_index, layer.node_id, layer.invocation, pin,
+                                     CapturedTensorRoleName(role), name};
+        const auto match = std::find_if(remaining_.begin(), remaining_.end(),
+                                        [&](const auto& p) { return p.key == key; });
+        starred = match != remaining_.end();
+        if (starred) {
+            remaining_.erase(match);
+        } else {
+            // Reserve in capture order, without retaining a second set of tensors.
+            // An unresolved priority reserves the remaining capacity until observed.
+            for (const auto& p : remaining_) {
+                if (!p.bytes) { free = 0; break; }
+                const auto count = p.per_sample ? options_.samples : size_t{1};
+                if (count && p.bytes <= free / count) free -= p.bytes * count;
+            }
+        }
+    }
+    if (bytes > free) {
         ++skipped_tensors_;
         skipped_bytes_ += bytes;
         return;
     }
+    if (starred) ++priority_kept;
     bytes_held_ += bytes;
-    layer.tensors.push_back({role, std::move(name), tensor});
+    const bool port = role == CapturedTensorRole::Input || role == CapturedTensorRole::Output;
+    // Only rearrange image axes for tensors admitted to this snapshot.
+    layer.tensors.push_back({role, std::move(name),
+                             port && options_.images_batch_first ? ImagesBatchLast(tensor) : tensor});
 }
 
 void LayerCapture::RecordForward(size_t module_index, const Tensor& input, const Tensor& output) {
@@ -98,7 +124,7 @@ void LayerCapture::RecordPort(CapturedLayer& layer, bool output, int pin, size_t
         port.unavailable = "Optional input not connected";
     } else {
         const auto count = layer.tensors.size();
-        Hold(layer, role, key, options_.images_batch_first ? ImagesBatchLast(*tensor) : *tensor);
+        Hold(layer, role, key, *tensor, pin);
         if (count == layer.tensors.size()) port.unavailable = "Capture budget reached";
     }
     layer.ports.push_back(std::move(port));

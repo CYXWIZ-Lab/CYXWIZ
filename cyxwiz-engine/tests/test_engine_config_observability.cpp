@@ -47,11 +47,21 @@ int main() {
     debugger.embedding_method = cyxwiz::core::EmbeddingMethod::Umap;
     debugger.embedding_colour = cyxwiz::core::EmbeddingColour::PredictedClass;
     debugger.unit_weights_order = cyxwiz::core::UnitWeightsOrder::Number;
+    debugger.capture_limit_kib = 187;
+    debugger.keep_capture_runs = 23;
     config.SetStudioDebugger(debugger);
     Check(config.Save(path), "the Studio Debugger defaults save");
     config.SetStudioDebugger({});
     Check(config.Load(path), "the Studio Debugger defaults reload");
     Check(config.GetStudioDebugger() == debugger, "the layer views' saved choices survive a round trip");
+    debugger.capture_limit_kib = 0;
+    debugger.keep_capture_runs = 2000;
+    config.SetStudioDebugger(debugger);
+    Check(config.GetStudioDebugger().capture_limit_kib == 1 && config.GetStudioDebugger().keep_capture_runs == 1000,
+          "capture size and retention stay within supported limits");
+    debugger.capture_limit_kib = 262145;
+    config.SetStudioDebugger(debugger);
+    Check(config.GetStudioDebugger().capture_limit_kib == 262144, "capture cannot exceed 256 MiB");
 
     // Preferences > Simulation: the graph run's defaults, kept within range
     using cyxwiz::core::EngineConfig;

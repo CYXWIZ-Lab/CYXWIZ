@@ -173,6 +173,9 @@ struct TrainingRunLive {
     RunMeasureValue test_measure;
     std::optional<float> best_val_measure;
     int best_measure_epoch = 0;
+    // The best epoch so far of a run its validation loss judges (every other
+    // validated run); 0: none yet.
+    int best_loss_epoch = 0;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -305,6 +308,8 @@ struct RoleBatchers {
     // record and a resume compares. Asked for only by a run that keeps
     // checkpoints or resumes one; unset: the data has none.
     std::function<std::map<std::string, std::string>()> folder_fingerprints{};
+    // Host-owned media readers expose their final partitions only for opted-in history.
+    std::function<void(sample_trace::Facts&)> describe_split{};
 };
 
 // Builds a run's role batchers on the training thread once Train knows the
@@ -729,7 +734,7 @@ private:
     // Returns the samples this pass trained (its batches' sizes summed).
     size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb);
     // One evaluation pass (forward only), read once at its end.
-    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches);
+    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches, int validation_epoch = 0);
     // Validation into the metrics; false when nothing was evaluated (an empty
     // validation part, warned once a run).
     bool RunValidation(TrainingPassBatches& batches);

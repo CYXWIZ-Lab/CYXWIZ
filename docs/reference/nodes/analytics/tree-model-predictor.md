@@ -44,7 +44,7 @@ Loads a native CyxWiz tree-family model artifact and appends a prediction column
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Artifact | Model path | `model_path` | Text | (empty) |   | The run | Saved JSON tree-family artifact to load. Required. |
 | Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty uses the artifact's saved feature order. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

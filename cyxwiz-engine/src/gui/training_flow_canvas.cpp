@@ -442,7 +442,8 @@ void TrainingFlowCanvas::LinkHoverTooltip(int link_id) const {
 // ----- The Studio's side: the run and the graph as the canvas shows them
 
 void NodeEditor::UpdateTrainingFlow() {
-    const bool rl_run = IsRLTrainingActive();
+    // A run that compares its best policy with its last one has ended its training
+    const bool rl_run = IsRLTrainingActive() && !rl_run_->Comparing();
     const bool model_run = is_training_ || training_flow_->ModelRunActive();
     tf::RunSnapshot run;
     if (model_run) run = training_flow_->ModelSnapshot(!training_flow_->ModelRunActive());

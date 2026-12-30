@@ -1,17 +1,5 @@
 #include "engine_instance.h"
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-#endif
-
 #include <atomic>
 
 namespace cyxwiz::core {
@@ -36,16 +24,7 @@ std::string EngineInstanceOlderLogName(int n, int k) {
 EngineInstanceLock::~EngineInstanceLock() { Release(); }
 
 void EngineInstanceLock::Release() {
-#ifdef _WIN32
-    if (handle_) CloseHandle(static_cast<HANDLE>(handle_));
-    handle_ = nullptr;
-#else
-    if (fd_ >= 0) {
-        flock(fd_, LOCK_UN);
-        close(fd_);
-    }
-    fd_ = -1;
-#endif
+    file_.Release();
     number_ = 0;
 }
 
@@ -54,35 +33,13 @@ int EngineInstanceLock::Acquire(const std::filesystem::path& folder, std::string
     error.clear();
     for (int n = 1; n <= kMaxInstances; ++n) {
         const std::filesystem::path path = folder / EngineInstanceLockName(n);
-#ifdef _WIN32
-        // No sharing: a second open of the same file fails while this one is held
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) {
-            const DWORD code = GetLastError();
-            if (code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION) continue;  // another Engine
-            error = "the instance lock " + path.string() + " could not be opened (error " + std::to_string(code) + ")";
+        int code = 0;
+        const ExclusiveFile::Taken taken = file_.Take(path, code);
+        if (taken == ExclusiveFile::Taken::Busy) continue;  // another Engine
+        if (taken == ExclusiveFile::Taken::Failed) {
+            error = "the instance lock " + path.string() + " could not be taken (error " + std::to_string(code) + ")";
             return 0;
         }
-        handle_ = h;
-#else
-        const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-        if (fd < 0) {
-            error = "the instance lock " + path.string() + " could not be opened (error " + std::to_string(errno) + ")";
-            return 0;
-        }
-        int rc = 0;
-        while ((rc = flock(fd, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {
-        }
-        if (rc != 0) {
-            const int code = errno;
-            close(fd);
-            if (code == EWOULDBLOCK) continue;  // another Engine
-            error = "the instance lock " + path.string() + " could not be locked (error " + std::to_string(code) + ")";
-            return 0;
-        }
-        fd_ = fd;
-#endif
         number_ = n;
         return n;
     }

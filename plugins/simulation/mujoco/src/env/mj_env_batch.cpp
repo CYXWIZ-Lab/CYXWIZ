@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <thread>
+#include <type_traits>
 
 namespace cyxwiz::plugin::mujoco {
 
@@ -31,6 +33,183 @@ bool SameDraw(const MjEpisodeDraw& a, const MjEpisodeDraw& b) {
 }
 
 constexpr size_t kFallsKept = 100;
+
+// ---- the saved copies
+
+// What a model step continues from: MuJoCo's integration state, less the Cartesian forces, which here only
+// the Stress panel's hand sets (ApplyPushes)
+constexpr int kSavedPhysics = mjSTATE_INTEGRATION & ~mjSTATE_XFRC_APPLIED;
+// They start with "CXMJ" and the number of their layout, and end with the sum of their bytes
+constexpr uint32_t kSavedMagic = 0x4A4D5843u;
+constexpr uint32_t kSavedLayout = 1;
+
+class SavedWriter {
+public:
+    explicit SavedWriter(std::vector<uint8_t>& out) : out_(out) {}
+    template <class T> void Put(T value) {
+        static_assert(std::is_arithmetic_v<T>);
+        const auto* from = reinterpret_cast<const uint8_t*>(&value);
+        out_.insert(out_.end(), from, from + sizeof(T));
+    }
+    template <class T> void Put(const T* values, size_t count) {
+        static_assert(std::is_arithmetic_v<T>);
+        const auto* from = reinterpret_cast<const uint8_t*>(values);
+        out_.insert(out_.end(), from, from + count * sizeof(T));
+    }
+
+private:
+    std::vector<uint8_t>& out_;
+};
+
+class SavedReader {
+public:
+    SavedReader(const uint8_t* from, size_t size) : at_(from), end_(from + size) {}
+    template <class T> bool Take(T& value) {
+        static_assert(std::is_arithmetic_v<T>);
+        if (static_cast<size_t>(end_ - at_) < sizeof(T)) return false;
+        std::memcpy(&value, at_, sizeof(T));
+        at_ += sizeof(T);
+        return true;
+    }
+    template <class T> bool Take(std::vector<T>& values, size_t count) {
+        static_assert(std::is_arithmetic_v<T>);
+        if (static_cast<size_t>(end_ - at_) / sizeof(T) < count) return false;
+        values.resize(count);
+        if (count > 0) std::memcpy(values.data(), at_, count * sizeof(T));
+        at_ += count * sizeof(T);
+        return true;
+    }
+    bool AtEnd() const { return at_ == end_; }
+
+private:
+    const uint8_t* at_;
+    const uint8_t* end_;
+};
+
+// FNV-1a: bytes damaged on a disk are refused, not simulated
+uint64_t SavedSum(const uint8_t* bytes, size_t size) {
+    uint64_t sum = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < size; ++i) sum = (sum ^ bytes[i]) * 0x100000001B3ull;
+    return sum;
+}
+
+// The settings that shape the copies' episodes, as one number. Not the threads: any number of them steps to
+// the same numbers.
+uint64_t SettingsSum(const MjRobustness& robust, const MjTaskValues& values) {
+    std::vector<uint8_t> bytes;
+    SavedWriter out(bytes);
+    out.Put(static_cast<uint32_t>(robust.grounds.size()));
+    for (const MjGroundKind kind : robust.grounds) out.Put(static_cast<int32_t>(kind));
+    for (const double value :
+         {robust.difficulty_from, robust.difficulty_to, robust.curriculum_mark, robust.push_every, robust.push_speed,
+          robust.friction_percent, robust.mass_percent, robust.motor_percent, robust.throw_every, robust.throw_size_from,
+          robust.throw_size_to, robust.throw_mass_from, robust.throw_mass_to, robust.throw_speed_from,
+          robust.throw_speed_to})
+        out.Put(value);
+    out.Put(static_cast<uint8_t>(robust.look_ahead ? 1 : 0));
+    out.Put(static_cast<int32_t>(robust.throw_shape ? static_cast<int32_t>(*robust.throw_shape) : -1));
+    for (const auto& [key, value] : values) {
+        if (key == "threads") continue;
+        out.Put(key.data(), key.size());
+        out.Put(static_cast<uint8_t>(0));
+        out.Put(value);
+    }
+    return SavedSum(bytes.data(), bytes.size());
+}
+
+void PutGround(SavedWriter& out, const MjGround& ground) {
+    out.Put(static_cast<int32_t>(ground.kind));
+    out.Put(ground.difficulty);
+    out.Put(ground.seed);
+}
+
+bool TakeGround(SavedReader& in, MjGround& ground) {
+    int32_t kind = 0;
+    if (!in.Take(kind) || !in.Take(ground.difficulty) || !in.Take(ground.seed)) return false;
+    if (kind < 0 || kind > static_cast<int32_t>(MjGroundKind::Obstacles) || !std::isfinite(ground.difficulty)) return false;
+    ground.kind = static_cast<MjGroundKind>(kind);
+    return true;
+}
+
+void PutObjects(SavedWriter& out, const std::vector<MjThrownObject>& objects) {
+    out.Put(static_cast<uint32_t>(objects.size()));
+    for (const MjThrownObject& object : objects) {
+        out.Put(static_cast<int32_t>(object.shape));
+        for (const double size : object.size) out.Put(size);
+        out.Put(object.mass);
+    }
+}
+
+bool TakeObjects(SavedReader& in, std::vector<MjThrownObject>& objects) {
+    uint32_t count = 0;
+    if (!in.Take(count) || count > static_cast<uint32_t>(kMaxThrownObjects)) return false;
+    objects.assign(count, MjThrownObject{});
+    for (MjThrownObject& object : objects) {
+        int32_t shape = 0;
+        if (!in.Take(shape) || shape < 0 || shape >= kShapeCount) return false;
+        object.shape = static_cast<MjShape>(shape);
+        for (double& size : object.size)
+            if (!in.Take(size) || !std::isfinite(size)) return false;
+        for (int k = 0; k < ShapeSizes(object.shape); ++k)
+            if (!(object.size[static_cast<size_t>(k)] > 0.0)) return false;
+        if (!in.Take(object.mass) || !std::isfinite(object.mass) || !(object.mass > 0.0)) return false;
+    }
+    return true;
+}
+
+// One copy as it is saved
+struct SavedCopy {
+    MjRandom::Position random;
+    int32_t steps = 0;
+    int32_t next_slot = 0;
+    double episode_return = 0.0;
+    double next_push = 0.0;
+    double next_throw = 0.0;
+    MjEpisodeDraw draw;
+    MjScene scene;
+    std::vector<mjtNum> physics;
+};
+
+void PutCopy(SavedWriter& out, const SavedCopy& copy) {
+    out.Put(copy.random.state);
+    out.Put(static_cast<uint8_t>(copy.random.has_spare ? 1 : 0));
+    out.Put(copy.random.spare);
+    out.Put(copy.steps);
+    out.Put(copy.next_slot);
+    out.Put(copy.episode_return);
+    out.Put(copy.next_push);
+    out.Put(copy.next_throw);
+    PutGround(out, copy.draw.ground);
+    out.Put(copy.draw.friction);
+    out.Put(copy.draw.mass);
+    out.Put(copy.draw.motor);
+    PutObjects(out, copy.draw.objects);
+    PutGround(out, copy.scene.ground);
+    PutObjects(out, copy.scene.objects);
+    out.Put(static_cast<uint32_t>(copy.physics.size()));
+    out.Put(copy.physics.data(), copy.physics.size());
+}
+
+// False for bytes that end early or hold what a copy never has. max_steps: the batch's episode limit (0: none)
+bool TakeCopy(SavedReader& in, int max_steps, SavedCopy& copy) {
+    uint8_t has_spare = 0;
+    uint32_t numbers = 0;
+    const auto factor = [](double value) { return std::isfinite(value) && value > 0.0; };
+    if (!in.Take(copy.random.state) || !in.Take(has_spare) || has_spare > 1 || !in.Take(copy.random.spare) ||
+        !in.Take(copy.steps) || !in.Take(copy.next_slot) || !in.Take(copy.episode_return) || !in.Take(copy.next_push) ||
+        !in.Take(copy.next_throw) || !TakeGround(in, copy.draw.ground) || !in.Take(copy.draw.friction) ||
+        !in.Take(copy.draw.mass) || !in.Take(copy.draw.motor) || !TakeObjects(in, copy.draw.objects) ||
+        !TakeGround(in, copy.scene.ground) || !TakeObjects(in, copy.scene.objects) || !in.Take(numbers) ||
+        !in.Take(copy.physics, numbers))
+        return false;
+    copy.random.has_spare = has_spare != 0;
+    return std::isfinite(copy.random.spare) && copy.steps >= 0 && (max_steps <= 0 || copy.steps < max_steps) &&
+           copy.next_slot >= 0 && copy.next_slot < kMaxThrownObjects && std::isfinite(copy.episode_return) &&
+           std::isfinite(copy.next_push) && std::isfinite(copy.next_throw) && factor(copy.draw.friction) &&
+           factor(copy.draw.mass) && factor(copy.draw.motor) &&
+           // MuJoCo would take them and, at the next step, put the copy back at its start without a word
+           std::all_of(copy.physics.begin(), copy.physics.end(), [](mjtNum number) { return std::isfinite(number); });
+}
 
 }  // namespace
 
@@ -64,6 +243,7 @@ MjEnvBatch* MjEnvBatch::Create(const MjTaskSpec& spec, const std::string& model_
     batch->action_size_ = static_cast<int>(batch->base_->nu);
     const int limit = static_cast<int>(values.at("max_episode_steps"));
     batch->max_episode_steps_ = limit > 0 ? limit : spec.max_episode_steps;
+    batch->settings_sum_ = SettingsSum(batch->robust_, values);
     batch->models_.assign(count, batch->base_);
     batch->scenes_.assign(count, MjScene{});
     batch->draws_.assign(count, MjEpisodeDraw{});
@@ -205,9 +385,9 @@ void MjEnvBatch::Publish(const SteppedCopy* step) {
     const mjModel* m = models_[c].get();
     view_->state.resize(static_cast<size_t>(mj_stateSize(m, mjSTATE_FULLPHYSICS)));
     mj_getState(m, data_[c], view_->state.data(), mjSTATE_FULLPHYSICS);
-    if (!step) {  // a new start
+    if (!step) {  // a new start, or copies taken back in the middle of their episodes
         view_->episode = 1;
-        view_->episode_return = 0.0;
+        view_->episode_return = returns_[c];
         view_->has_last_return = false;
         view_->action.clear();
     } else {
@@ -244,9 +424,9 @@ void MjEnvBatch::PublishGhost(const SteppedCopy* step) {
     const mjModel* m = models_[c].get();
     ghost.state.resize(static_cast<size_t>(mj_stateSize(m, mjSTATE_FULLPHYSICS)));
     mj_getState(m, data_[c], ghost.state.data(), mjSTATE_FULLPHYSICS);
-    if (!step) {  // a new start
+    if (!step) {  // a new start, or copies taken back in the middle of their episodes
         ghost.episode = 1;
-        ghost.episode_return = 0.0;
+        ghost.episode_return = returns_[c];
         ghost.has_last_return = false;
     } else {
         ghost.episode_return += step->reward;
@@ -287,24 +467,28 @@ void MjEnvBatch::ApplyStress() {
 }
 
 bool MjEnvBatch::BuildCopy(int copy, const MjScene& scene, std::string& error) {
-    const size_t c = static_cast<size_t>(copy);
-    const MjEpisodeDraw& draw = draws_[c];
-    const bool plain = scene.Empty() && SameDraw(draw, MjEpisodeDraw{});
-    std::shared_ptr<mjModel> model;
-    if (plain) {
-        model = base_;
-    } else {
-        model.reset(builder_.Build(scene, error), mj_deleteModel);
-        if (!model) return false;
-        if (!SameDraw(draw, MjEpisodeDraw{})) {
-            ApplyFactors(draw, builder_.Robot(), model.get());
-            // The derived masses and inertias follow; the view and the solver's scale stay the robot's
-            if (draw.mass != 1.0 && !RefreshConstants(model.get(), base_->stat)) {
-                error = "MuJoCo could not make a state for copy " + std::to_string(copy) + " (out of memory?).";
-                return false;
-            }
+    std::shared_ptr<mjModel> model = BuildModel(scene, draws_[static_cast<size_t>(copy)], copy, error);
+    return model && PutOnModel(copy, std::move(model), scene, error);
+}
+
+std::shared_ptr<mjModel> MjEnvBatch::BuildModel(const MjScene& scene, const MjEpisodeDraw& draw, int copy,
+                                                std::string& error) const {
+    if (scene.Empty() && SameDraw(draw, MjEpisodeDraw{})) return base_;
+    std::shared_ptr<mjModel> model(builder_.Build(scene, error), mj_deleteModel);
+    if (!model) return nullptr;
+    if (!SameDraw(draw, MjEpisodeDraw{})) {
+        ApplyFactors(draw, builder_.Robot(), model.get());
+        // The derived masses and inertias follow; the view and the solver's scale stay the robot's
+        if (draw.mass != 1.0 && !RefreshConstants(model.get(), base_->stat)) {
+            error = "MuJoCo could not make a state for copy " + std::to_string(copy) + " (out of memory?).";
+            return nullptr;
         }
     }
+    return model;
+}
+
+bool MjEnvBatch::PutOnModel(int copy, std::shared_ptr<mjModel> model, const MjScene& scene, std::string& error) {
+    const size_t c = static_cast<size_t>(copy);
     if (model != models_[c]) {
         mjData* d = mj_makeData(model.get());
         if (!d) {
@@ -495,6 +679,145 @@ bool MjEnvBatch::Step(const float* actions, const PluginEnvironmentStepBuffers& 
     return true;
 }
 
+bool MjEnvBatch::CanSaveState() const {
+    // Sleeping bodies and the IPC contact mode keep their bookkeeping in the data, outside what mj_getState
+    // gives, and a MuJoCo plugin may keep its own (the copies' models are the file's with a scene added)
+    return (base_->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) == 0 && base_->nplugin == 0;
+}
+
+bool MjEnvBatch::SaveState(std::vector<uint8_t>& state) {
+    state.clear();
+    if (!started_) {
+        error_ = "Reset the environments before their copies are saved.";
+        return false;
+    }
+    const size_t each = 256 + sizeof(mjtNum) * static_cast<size_t>(mj_stateSize(base_.get(), kSavedPhysics));
+    state.reserve(256 + sizeof(double) * curriculum_.Recent().size() + each * static_cast<size_t>(count_));
+    SavedWriter out(state);
+    out.Put(kSavedMagic);
+    out.Put(kSavedLayout);
+    out.Put(static_cast<int32_t>(mj_version()));
+    out.Put(static_cast<uint32_t>(sizeof(mjtNum)));
+    out.Put(static_cast<int32_t>(count_));
+    out.Put(static_cast<int32_t>(observation_size_));
+    out.Put(static_cast<int32_t>(action_size_));
+    out.Put(settings_sum_);
+    out.Put(curriculum_.Level());
+    out.Put(static_cast<uint32_t>(curriculum_.Recent().size()));
+    out.Put(curriculum_.Recent().data(), curriculum_.Recent().size());
+    out.Put(static_cast<uint32_t>(falls_.size()));
+    for (const bool fell : falls_) out.Put(static_cast<uint8_t>(fell ? 1 : 0));
+    SavedCopy copy;
+    for (int i = 0; i < count_; ++i) {
+        const size_t c = static_cast<size_t>(i);
+        const mjModel* m = models_[c].get();
+        copy.random = random_[c].At();
+        copy.steps = steps_[c];
+        copy.next_slot = next_slot_[c];
+        copy.episode_return = returns_[c];
+        copy.next_push = next_push_[c];
+        copy.next_throw = next_throw_[c];
+        copy.draw = draws_[c];
+        copy.scene = scenes_[c];
+        copy.physics.resize(static_cast<size_t>(mj_stateSize(m, kSavedPhysics)));
+        mj_getState(m, data_[c], copy.physics.data(), kSavedPhysics);
+        PutCopy(out, copy);
+    }
+    out.Put(SavedSum(state.data(), state.size()));
+    error_.clear();
+    return true;
+}
+
+bool MjEnvBatch::RestoreState(const uint8_t* state, size_t size) {
+    const auto refuse = [this](std::string why) {
+        error_ = std::move(why);
+        return false;
+    };
+    // All of it is read and checked before a copy changes
+    uint32_t magic = 0, layout = 0, number_size = 0, recent_count = 0, fall_count = 0;
+    int32_t version = 0, count = 0, observation = 0, action = 0;
+    uint64_t sum = 0, settings = 0;
+    if (!state || size < 2 * sizeof(uint32_t) + sizeof(sum)) return refuse("These are not the saved copies of a MuJoCo task.");
+    SavedReader in(state, size - sizeof(sum));
+    in.Take(magic);
+    in.Take(layout);
+    if (magic != kSavedMagic) return refuse("These are not the saved copies of a MuJoCo task.");
+    if (layout != kSavedLayout) return refuse("The copies were saved by another version of the MuJoCo plugin.");
+    std::memcpy(&sum, state + size - sizeof(sum), sizeof(sum));
+    if (sum != SavedSum(state, size - sizeof(sum))) return refuse("The saved copies are damaged.");
+    if (!in.Take(version) || !in.Take(number_size) || !in.Take(count) || !in.Take(observation) || !in.Take(action))
+        return refuse("The saved copies are damaged.");
+    if (version != mj_version() || number_size != sizeof(mjtNum))
+        return refuse("The copies were saved with MuJoCo " + std::to_string(version) + " and this is MuJoCo " +
+                      std::to_string(mj_version()) + ": another version does not step to the same numbers.");
+    if (count != count_ || observation != observation_size_ || action != action_size_)
+        return refuse("The saved copies are " + std::to_string(count) + " with " + std::to_string(observation) +
+                      " observations and " + std::to_string(action) + " actions; these are " + std::to_string(count_) +
+                      " with " + std::to_string(observation_size_) + " and " + std::to_string(action_size_) + ".");
+    if (!in.Take(settings)) return refuse("The saved copies are damaged.");
+    if (settings != settings_sum_) return refuse("The copies were saved with other settings of the environment.");
+    double level = 0.0;
+    std::vector<double> recent;
+    std::deque<bool> falls;
+    bool whole = in.Take(level) && in.Take(recent_count) && in.Take(recent, recent_count) && in.Take(fall_count) &&
+                 fall_count <= kFallsKept;
+    for (uint32_t i = 0; whole && i < fall_count; ++i) {
+        uint8_t fell = 0;
+        whole = in.Take(fell) && fell <= 1;
+        falls.push_back(fell != 0);
+    }
+    std::vector<SavedCopy> copies(whole ? static_cast<size_t>(count_) : 0);
+    for (size_t c = 0; whole && c < copies.size(); ++c) whole = TakeCopy(in, max_episode_steps_, copies[c]);
+    if (!whole || !in.AtEnd()) return refuse("The saved copies are damaged.");
+    MjCurriculum curriculum;
+    curriculum.Start(robust_, count_);
+    if (!curriculum.ContinueFrom(level, std::move(recent))) return refuse("The saved copies are damaged.");
+
+    // Each copy's model, built from its scene and factors as its episode's start built it
+    std::vector<std::shared_ptr<mjModel>> models(copies.size());
+    std::string why;
+    for (int i = 0; i < count_; ++i) {
+        const size_t c = static_cast<size_t>(i);
+        models[c] = BuildModel(copies[c].scene, copies[c].draw, i, why);
+        if (!models[c]) return refuse(why);
+        if (copies[c].physics.size() != static_cast<size_t>(mj_stateSize(models[c].get(), kSavedPhysics)))
+            return refuse("Copy " + std::to_string(i) + " was saved in a model of another size: the model file changed.");
+    }
+
+    // From here the copies change; only MuJoCo out of memory stops it part-way, and they then wait for a Reset
+    started_ = false;
+    for (int i = 0; i < count_; ++i) {
+        const size_t c = static_cast<size_t>(i);
+        const SavedCopy& saved = copies[c];
+        if (!PutOnModel(i, std::move(models[c]), saved.scene, why)) return refuse(why);
+        draws_[c] = saved.draw;
+        const mjModel* m = models_[c].get();
+        mjData* d = data_[c];
+        mj_setState(m, d, saved.physics.data(), kSavedPhysics);
+        mju_zero(d->xfrc_applied, 6 * static_cast<int>(m->nbody));
+        // What MuJoCo derives from the state, for the view and for whoever reads it before the next step. It
+        // changes nothing of the state itself, the solver's warm start included (a step writes that one):
+        // copies saved again at once are the bytes taken, which the plugin's test holds every case to
+        mj_forward(m, d);
+        random_[c].ContinueFrom(saved.random);
+        steps_[c] = saved.steps;
+        returns_[c] = saved.episode_return;
+        next_push_[c] = saved.next_push;
+        next_throw_[c] = saved.next_throw;
+        next_slot_[c] = saved.next_slot;
+        ended_return_[c] = 0.0;
+        fell_[c] = 0;
+    }
+    curriculum_ = std::move(curriculum);
+    falls_ = std::move(falls);
+    if (shown_copy_ >= 0) EndTimedPush(stress_);  // as at a Reset: a kick in progress is not part of them
+    error_.clear();
+    started_ = true;
+    Publish(nullptr);
+    PublishGhost(nullptr);
+    return true;
+}
+
 bool DescribeMjTask(const MjTaskSpec& spec, const std::string& model_path, PluginEnvironmentInfo& info,
                     std::string& error) {
     char load_error[1000] = "";
@@ -514,12 +837,15 @@ bool DescribeMjTask(const MjTaskSpec& spec, const std::string& model_path, Plugi
     info.name = spec.name;
     info.description = spec.description;
     info.category = spec.category;
-    info.observation_size = task->ObservationSize(model);
-    info.action_size = static_cast<int>(model->nu);
+    info.observation = {{"State", task->ObservationSize(model)}};
     for (int i = 0; i < model->nu; ++i) {
-        const bool limited = model->actuator_ctrllimited[i] != 0;
-        info.action_low.push_back(limited ? static_cast<float>(model->actuator_ctrlrange[2 * i]) : -INFINITY);
-        info.action_high.push_back(limited ? static_cast<float>(model->actuator_ctrlrange[2 * i + 1]) : INFINITY);
+        PluginEnvironmentAction action;
+        if (const char* name = mj_id2name(model, mjOBJ_ACTUATOR, i)) action.name = name;
+        if (model->actuator_ctrllimited[i] != 0) {
+            action.low = static_cast<float>(model->actuator_ctrlrange[2 * i]);
+            action.high = static_cast<float>(model->actuator_ctrlrange[2 * i + 1]);
+        }
+        info.actions.push_back(std::move(action));
     }
     info.max_episode_steps = spec.max_episode_steps;
     info.step_seconds = model->opt.timestep * task->FrameSkip();
@@ -539,7 +865,7 @@ bool DescribeMjTaskWith(const MjTaskSpec& spec, const PluginEnvironmentInfo& lis
     MjTaskValues values;
     if (!ReadMjTaskValues(spec, WithoutRobustness(settings), values, error)) return false;
     info = listed;
-    if (robust.look_ahead) info.observation_size += kLookAheadCount;
+    if (robust.look_ahead) info.observation.push_back({"Ground ahead", kLookAheadCount, "m"});
     return true;
 }
 

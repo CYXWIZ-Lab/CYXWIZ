@@ -66,8 +66,8 @@ public:
     std::function<std::string()> graph_identity;
     // Train on all rows (TOFIX272 272.4): after a finished cross-validation of
     // the open graph, MainWindow trains it once through Train on the rows the
-    // folds used, for `epochs` (a graph that trains nothing: its Cox Model is
-    // fitted once on them, its test rows scored inside the run's strata
+    // folds used, for `epochs` (a graph that trains nothing: its model steps
+    // are fitted once on them, its test rows scored inside the run's strata
     // column); "" when it took it, else why not.
     using AllRowsRequest = folds_view::AllRowsRequest;
     std::function<std::string(const AllRowsRequest& request)> train_all_rows;

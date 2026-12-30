@@ -192,7 +192,22 @@ SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const ar
                                             ? policy.stratify_fallback_column
                                             : policy.stratify_column;
     const std::string& column = stratify_column.empty() ? policy.label_column : stratify_column;
-    const bool stratify = policy.stratified && has(column);
+    bool stratify = policy.stratified && has(column);
+    if (stratify && policy.shares_by_model) {
+        // Nobody chose this column for the split, so one its rule cannot read
+        // is no reason to stop a run.
+        const bool bins = policy.continuous_target && stratify_column.empty();
+        const auto groups = [&]() -> arrow::Result<std::vector<uint32_t>> {
+            ARROW_ASSIGN_OR_RAISE(const auto alone, table.SelectColumns({table.schema()->GetFieldIndex(column)}));
+            return bins ? QuantileBinIdsOfColumn(alone, column, /*missing_is_group=*/true)
+                        : ClassIdsOfColumn(alone, column, /*missing_is_class=*/true);
+        }();
+        if (!groups.ok()) {
+            spdlog::warn("{}: the model's column '{}' has no shares to keep before the data steps ({})", log_context, column,
+                         groups.status().message());
+            stratify = false;
+        }
+    }
     // The source's rows, before the data steps: a missing label is a group of
     // its own, so a step after the source can still drop or fill it.
     return SplitPartitionOptions{policy.label_column, policy.train,   policy.val, policy.test,

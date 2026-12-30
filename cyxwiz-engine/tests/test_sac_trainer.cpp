@@ -30,10 +30,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -134,6 +136,17 @@ void CheckReplayBuffer() {
     std::set<int> last;
     for (const float v : Host(buffer.Sample(64, 3).rewards)) last.insert(static_cast<int>(std::lround(v)));
     Check(last == std::set<int>({15, 16, 17, 18}), "a batch larger than the buffer keeps its last rows");
+    Check(buffer.Added() == 15, "an oversized vector step still advances the full transition counter");
+    add(19, 1);
+    add(20, 1);
+    const auto saved = buffer.Read(13, 4);
+    const size_t width = buffer.Width();
+    for (size_t i = 0; i < 4; ++i)
+        Check(saved[i * width] == float(17 + i), "checkpoint reads pending transitions in chronological order");
+    rl::ReplayBuffer restored(4, obs, act, "SAC");
+    restored.Write(13, saved.data(), 4);
+    Check(Host(restored.Sample(64, 7).observations) == Host(buffer.Sample(64, 7).observations),
+          "restoring a wrapped buffer preserves fixed-seed sampling");
     bool threw = false;
     try {
         rl::ReplayBuffer empty(8, obs, act, "SAC");
@@ -271,10 +284,8 @@ rl::TrainingEnvironment Reach(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Reach";
     env.info.name = "Reach";
-    env.info.observation_size = 2;
-    env.info.action_size = 1;
-    env.info.action_low = {-1.0f};
-    env.info.action_high = {1.0f};
+    env.info.observation = {{"State", 2}};
+    env.info.actions = {{.low = -1.0f, .high = 1.0f}};
     env.info.max_episode_steps = 20;
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
@@ -340,6 +351,10 @@ void CheckReach() {
     if (run.reports.empty()) return;
     const auto& first = run.reports.front();
     const auto& last = run.reports.back();
+    Check(!first.policy_health || first.updates > 0, "no actor diagnostics during warm-up");
+    Check(last.policy_health && last.policy_health->rows == static_cast<size_t>(ReachConfig().batch_size) &&
+              last.policy_health->dimensions == 1 && std::isfinite(last.policy_health->critic_gap) &&
+              last.policy_health->critic_gap >= 0.0f, "latest policy batch contributes a critic comparison");
     std::printf("Reach: return %.6f at %lld steps -> %.6f at %lld (%lld updates, alpha %.8f, critic %.8f, %.0f steps/s)\n",
                 first.mean_episode_return, static_cast<long long>(first.timesteps), last.mean_episode_return,
                 static_cast<long long>(last.timesteps), static_cast<long long>(last.updates), last.ent_coef,
@@ -387,20 +402,81 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment discrete = Reach(1);
-    discrete.info.discrete_actions = true;
+    discrete.info.actions = {{.choices = 2}};
     refused(discrete, ReachConfig(), "continuous actions");
     rl::TrainingEnvironment unbounded = Reach(1);
-    unbounded.info.action_high = {std::numeric_limits<float>::infinity()};
+    unbounded.info.actions[0].high = std::numeric_limits<float>::infinity();
     refused(unbounded, ReachConfig(), "bounded actions");
     rl::SacConfig no_batch = ReachConfig();
     no_batch.batch_size = 0;
     refused(Reach(1), no_batch, "at least 1");
     rl::SacConfig huge = ReachConfig();
+    // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
-    refused(Reach(1), huge, "does not fit on the training device");
+    refused(Reach(1), huge, "The replay buffer exceeds the supported row, column or byte range.");
     // The refusal leaves the device working: on OpenCL a failed ArrayFire
     // evaluation would break every later one on this thread
     Check(Host(Tensor::Ones({3}))[2] == 1.0f, "the device still computes after the refusal");
+}
+
+// ------------------------------------------------------- numbers that are not finite
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A learner's Weights hold every one of its networks: a NaN put into a
+// parameter of each, in turn, is counted among them
+template <class Learner>
+void CheckWeightsHoldEveryNetwork(Learner& learner, const std::string& name) {
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s new weights are finite");
+    for (const auto& [network_name, network] : learner.Networks().Named()) {
+        const auto parameters = network->GetParameters();
+        auto spoiled = parameters;
+        Tensor& first = spoiled.begin()->second;
+        std::vector<float> values = Host(first);
+        values[0] = std::numeric_limits<float>::quiet_NaN();
+        first = Tensor(first.Shape(), values.data());
+        network->SetParameters(spoiled);
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, name + "'s weights hold its " + network_name + " network");
+        network->SetParameters(parameters);
+    }
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s weights are finite again");
+}
+
+// A learner's weights that are not finite end its run before the environment gets an action of them
+void CheckNumbersThatAreNotFinite() {
+    // ---- SAC's own weights: its five networks and the log of its entropy weight
+    {
+        rl::SacLearner learner(Networks(2, 1, 8, 1), 2, 1, ReachConfig(), 1);
+        CheckWeightsHoldEveryNetwork(learner, "SAC");
+        const Tensor log_ent_coef = learner.LogEntCoef();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        learner.SetLogEntCoef(Tensor({1}, &nan));
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, "SAC's weights hold the log of its entropy weight");
+        learner.SetLogEntCoef(log_ent_coef);
+    }
+    // ---- A learning rate that blows the weights up, once the run learns (after its first report): it
+    // ends without a second one, and Reach is never asked for a step with an action that is not a number
+    {
+        auto not_finite = std::make_shared<int>(0);
+        rl::TrainingEnvironment env = Reach(1);
+        env.step = [step = env.step, not_finite](const float* actions, const plugin::PluginEnvironmentStepBuffers& out,
+                                                 std::string& error) {
+            if (!std::isfinite(actions[0])) ++*not_finite;
+            return step(actions, out, error);
+        };
+        rl::SacConfig wild = ReachConfig();
+        wild.learning_rate = 1e30f;
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::SacTrainer trainer(std::move(env), Networks(2, 1, 32, 2), wild);
+        std::vector<int64_t> reports;
+        std::string error;
+        const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& m) { reports.push_back(m.timesteps); }, error);
+        Check(!ok && !trainer.Loop().EndedOnEnvironmentNumber() && Has(error, "The networks became NaN/inf after report 1 (") &&
+                  reports == std::vector<int64_t>{500} && *not_finite == 0,
+              "a SAC run whose weights blow up ends without another report, and its environment gets no action that is "
+              "not a number (" + std::to_string(reports.size()) + " reports, " + std::to_string(*not_finite) + " such actions): " +
+                  error);
+    }
 }
 
 // ------------------------------------------------------- InvertedPendulum
@@ -462,7 +538,7 @@ void CheckPendulum(const std::filesystem::path& plugin) {
             for (int step = 0; step < 1000; ++step) {
                 const Tensor head = trained.networks.actor->Forward(Tensor({1, 4}, obs.data()));
                 const float a = Host(rl::SacDeterministicAction(head.Slice(1, 0, 1)))[0];
-                action[0] = info.action_low[0] + 0.5f * (a + 1.0f) * (info.action_high[0] - info.action_low[0]);
+                action[0] = info.actions[0].low + 0.5f * (a + 1.0f) * (info.actions[0].high - info.actions[0].low);
                 if (!batch->Step(action.data(), out, error)) break;
                 total += reward[0];
                 if (terminated[0] || truncated[0]) break;
@@ -515,6 +591,7 @@ int main(int argc, char** argv) {
         CheckSb3Steps(argv[0]);
         CheckRefusals();
         CheckAdamRefusedBeforeDispatch();
+        CheckNumbersThatAreNotFinite();
         CheckReach();
         if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     } catch (const std::exception& e) {

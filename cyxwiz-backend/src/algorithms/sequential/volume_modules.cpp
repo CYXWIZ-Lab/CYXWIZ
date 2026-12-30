@@ -1,6 +1,7 @@
 // Conv3D on rows (TOFIX140 Group C): torch.nn.Conv3d on [N, C, D, H, W]
 // samples carried as channel-major rows. See Conv3DModule in sequential.h.
 #include <cyxwiz/sequential.h>
+#include <cyxwiz/window_geometry.h>
 #include "../layers/layer_arrayfire_utils.h"
 
 #include <cmath>
@@ -21,14 +22,6 @@ struct Conv3DModule::DeviceGather {
 
 namespace {
 
-size_t OutputExtent(size_t extent, int kernel, int stride, int padding, const char* axis) {
-    const long long padded = static_cast<long long>(extent) + 2LL * padding;
-    if (padded < kernel) {
-        throw std::invalid_argument("Conv3D kernel " + std::to_string(kernel) + " does not fit the " + axis +
-                                    " " + std::to_string(extent) + " (padding " + std::to_string(padding) + ")");
-    }
-    return static_cast<size_t>((padded - kernel) / stride + 1);
-}
 
 [[noreturn]] void ThrowConv3DDeviceError(const char* operation, const af::exception& error) {
     throw std::runtime_error(std::string(operation) + " failed on the ArrayFire device: " + error.what());
@@ -41,39 +34,39 @@ Conv3DModule::Conv3DModule(size_t depth, size_t height, size_t width, size_t in_
     : depth_(depth), height_(height), width_(width), in_channels_(in_channels), filters_(filters),
       kernel_size_(kernel_size), stride_(stride), padding_(padding), use_bias_(use_bias),
       device_(std::make_shared<DeviceGather>()) {
-    if (depth_ == 0 || height_ == 0 || width_ == 0 || in_channels_ == 0 || filters_ == 0) {
-        throw std::invalid_argument("Conv3D needs a non-empty [D, H, W, C] sample and at least one filter");
-    }
-    if (kernel_size_ <= 0 || stride_ <= 0 || padding_ < 0) {
-        throw std::invalid_argument("Conv3D needs a positive kernel and stride and a non-negative padding");
-    }
-    out_depth_ = OutputExtent(depth_, kernel_size_, stride_, padding_, "depth");
-    out_height_ = OutputExtent(height_, kernel_size_, stride_, padding_, "height");
-    out_width_ = OutputExtent(width_, kernel_size_, stride_, padding_, "width");
+    const auto volume = window_geometry::Conv3D(depth, height, width, in_channels, filters, kernel_size, stride, padding);
+    out_depth_ = volume.depth;
+    out_height_ = volume.height;
+    out_width_ = volume.width;
+    column_size_ = volume.columns;
+    patches_ = volume.patches;
     const size_t k = static_cast<size_t>(kernel_size_);
-    column_size_ = in_channels_ * k * k * k;
-    patches_ = out_depth_ * out_height_ * out_width_;
 
-    // For patch p and column k, the input element at gather[p * column_size_ + k]
-    // (channel-major index within a sample), or -1 in the zero padding.
-    std::vector<long long> gather(patches_ * column_size_, -1);
-    size_t p = 0;
+    // Emit the CSR rows directly. A padded tap has an empty row.
+    const size_t samples = volume.samples;
+    const size_t rows = volume.rows;
+    std::vector<int> gather_offsets(rows + 1, 0), gather_columns;
+    std::vector<int> scatter_offsets(samples + 1, 0);
+    gather_columns.reserve(rows);
+    size_t row = 0;
     for (size_t od = 0; od < out_depth_; ++od) {
         for (size_t oh = 0; oh < out_height_; ++oh) {
-            for (size_t ow = 0; ow < out_width_; ++ow, ++p) {
-                long long* row = gather.data() + p * column_size_;
-                size_t col = 0;
+            for (size_t ow = 0; ow < out_width_; ++ow) {
                 for (size_t c = 0; c < in_channels_; ++c) {
                     for (size_t kd = 0; kd < k; ++kd) {
-                        const long long id = static_cast<long long>(od) * stride_ + kd - padding_;
+                        const long long id = static_cast<long long>(od) * stride_ + static_cast<long long>(kd) - padding_;
                         for (size_t kh = 0; kh < k; ++kh) {
-                            const long long ih = static_cast<long long>(oh) * stride_ + kh - padding_;
-                            for (size_t kw = 0; kw < k; ++kw, ++col) {
-                                const long long iw = static_cast<long long>(ow) * stride_ + kw - padding_;
+                            const long long ih = static_cast<long long>(oh) * stride_ + static_cast<long long>(kh) - padding_;
+                            for (size_t kw = 0; kw < k; ++kw) {
+                                const long long iw = static_cast<long long>(ow) * stride_ + static_cast<long long>(kw) - padding_;
+                                gather_offsets[row++] = static_cast<int>(gather_columns.size());
                                 if (id < 0 || ih < 0 || iw < 0 || id >= static_cast<long long>(depth_) ||
                                     ih >= static_cast<long long>(height_) || iw >= static_cast<long long>(width_))
                                     continue;
-                                row[col] = ((static_cast<long long>(c) * depth_ + id) * height_ + ih) * width_ + iw;
+                                const size_t index = ((c * depth_ + static_cast<size_t>(id)) * height_ +
+                                                      static_cast<size_t>(ih)) * width_ + static_cast<size_t>(iw);
+                                gather_columns.push_back(static_cast<int>(index));
+                                ++scatter_offsets[index + 1];
                             }
                         }
                     }
@@ -82,25 +75,14 @@ Conv3DModule::Conv3DModule(size_t depth, size_t height, size_t width, size_t in_
         }
     }
 
-    // Each column-matrix row (column k of patch p, row p*K + k) reads at most
-    // one input element; the transpose sums every patch that read an element.
-    const size_t samples = in_channels_ * depth_ * height_ * width_;
-    const size_t rows = gather.size();
-    std::vector<int> gather_offsets(rows + 1, 0), gather_columns;
-    std::vector<int> scatter_offsets(samples + 1, 0);
-    gather_columns.reserve(rows);
-    for (size_t r = 0; r < rows; ++r) {
-        gather_offsets[r + 1] = gather_offsets[r];
-        if (gather[r] < 0) continue;
-        gather_columns.push_back(static_cast<int>(gather[r]));
-        ++gather_offsets[r + 1];
-        ++scatter_offsets[static_cast<size_t>(gather[r]) + 1];
-    }
+    gather_offsets[rows] = static_cast<int>(gather_columns.size());
     for (size_t s = 0; s < samples; ++s) scatter_offsets[s + 1] += scatter_offsets[s];
     std::vector<int> scatter_columns(gather_columns.size());
     std::vector<int> fill(scatter_offsets.begin(), scatter_offsets.end() - 1);
     for (size_t r = 0; r < rows; ++r) {
-        if (gather[r] >= 0) scatter_columns[static_cast<size_t>(fill[static_cast<size_t>(gather[r])]++)] = static_cast<int>(r);
+        if (gather_offsets[r] == gather_offsets[r + 1]) continue;
+        const auto index = static_cast<size_t>(gather_columns[gather_offsets[r]]);
+        scatter_columns[fill[index]++] = static_cast<int>(r);
     }
     const std::vector<float> ones(gather_columns.size(), 1.0f);
     const dim_t nnz = static_cast<dim_t>(ones.size());
@@ -129,6 +111,11 @@ Tensor Conv3DModule::Forward(const Tensor& input) {
     if (input.GetDataType() != DataType::Float32 || input.Shape().size() != 2 || input.Shape()[1] != samples) {
         throw std::runtime_error("Conv3D expects Float32 rows [N, " + std::to_string(samples) + "] (C*D*H*W)");
     }
+    const auto nrows = input.Shape()[0];
+    const auto max_elements = (std::numeric_limits<size_t>::max)() / sizeof(float);
+    if (!nrows || nrows > (std::numeric_limits<unsigned>::max)() / patches_ ||
+        nrows > max_elements / patches_ / column_size_ || nrows > max_elements / patches_ / filters_)
+        throw std::invalid_argument("Conv3D batch exceeds ArrayFire tile or tensor size limits");
     input_ = input;
     try {
         const dim_t n = static_cast<dim_t>(input.Shape()[0]);

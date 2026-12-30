@@ -74,14 +74,25 @@ const CombinePredictionsColumn* FindColumn(const std::vector<CombinePredictionsC
 
 } // namespace
 
+CombinePredictionsChoices ReadCombinePredictionsChoices(const std::map<std::string, std::string>& parameters) {
+    CombinePredictionsChoices choices;
+    choices.columns = ParseColumnList(Parameter(parameters, "columns", ""));
+    choices.lower_is_sooner = ParseColumnList(Parameter(parameters, "lower_is_sooner", ""));
+    // In any case, as the run's own check of the value reads it.
+    choices.method = Lower(Trim(Parameter(parameters, "method", "")));
+    if (choices.method.empty()) choices.method = "rank_average";
+    choices.output_col = Trim(Parameter(parameters, "output_col", "combined"));
+    return choices;
+}
+
 CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::string>& parameters,
                                               const std::vector<CombinePredictionsColumn>& table_columns,
                                               const std::string& input, const std::string& result) {
     CombinePredictionsPlan plan;
+    const CombinePredictionsChoices choices = ReadCombinePredictionsChoices(parameters);
 
-    // Combine by (in any case, as the run's own check of the value reads it).
-    std::string method = Lower(Trim(Parameter(parameters, "method", "")));
-    if (method.empty()) method = "rank_average";
+    // Combine by.
+    const std::string& method = choices.method;
     if (method != "rank_average" && method != "mean") {
         plan.error = "Combine by: unknown method '" + method + "' (rank_average or mean)";
         return plan;
@@ -89,7 +100,7 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
     const bool ranks = method == "rank_average";
 
     // Prediction columns.
-    const std::vector<std::string> columns = ParseColumnList(Parameter(parameters, "columns", ""));
+    const std::vector<std::string>& columns = choices.columns;
     if (columns.empty()) {
         plan.error = "Prediction columns is empty: name the columns to blend, comma-separated";
         return plan;
@@ -113,7 +124,7 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
 
     // Lower means sooner.
     std::set<std::string> turned;
-    for (const auto& name : ParseColumnList(Parameter(parameters, "lower_is_sooner", ""))) {
+    for (const auto& name : choices.lower_is_sooner) {
         if (listed.count(name) == 0) {
             plan.error = "Lower means sooner: '" + name + "' is not one of the prediction columns";
             return plan;
@@ -164,7 +175,7 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
     }
 
     // Combined column.
-    const std::string output = Trim(Parameter(parameters, "output_col", "combined"));
+    const std::string& output = choices.output_col;
     if (output.empty()) {
         plan.error = "Combined column is empty: name the column the blend is written to";
         return plan;
@@ -238,6 +249,12 @@ CombinePredictionsPlan PlanCombinePredictions(const std::map<std::string, std::s
         }
         blend += (i == 0 ? "\n    " : "\n    + ") + WeightLiteral(weights[i] / weight_sum) + " * " + term;
     }
+    // Different ranks can add up to the same score (2 x 3 + 4 = 2 x 4 + 2),
+    // and the last bit of the two sums then puts one row before the other: a
+    // C-index would count a tie as an order. So a rank average is rounded to
+    // 12 decimal places, far below the step between two ranks (1 / rows). A
+    // mean of values stays as it comes: their scale is the user's.
+    if (ranks) blend = "\n    ROUND(" + blend + ",\n    12)";
     if (group_column) blend = "CASE WHEN " + group_helper + " IS NULL THEN NULL ELSE" + blend + "\n  END";
     // A mean can come out NaN (an infinite value against its opposite, or
     // under a weight of 0): no value, as a NaN going in. Ranks are finite.

@@ -21,6 +21,7 @@
 
 namespace cyxwiz {
 
+namespace debug_prep { struct History; }
 struct LabelPolicy;  // label_policy.h
 
 struct Batch;
@@ -72,6 +73,8 @@ struct DebugSample {
     bool ok() const { return unavailable.empty(); }
 };
 
+inline constexpr size_t kDebugComparisonRows = 32;
+
 struct DebugSampleRequest {
     size_t index = 0;
     // Items index .. index + count - 1 as one batch (a layer capture's
@@ -90,7 +93,13 @@ struct DebugSampleRequest {
     MaterializationCacheConfig cache_config;
     // Polled while the data is prepared (true stops).
     std::function<bool()> stop;
+    debug_prep::History* preparation = nullptr;  // optional, owned by the debugger run
 };
+
+// Resolve the graph's prepared input and target for both Smoke and Local.
+// Returns the reason if preparation failed. The caller owns a debug-only config.
+std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request,
+                              int* prepared_node = nullptr);
 
 // `config` is reconciled to the data the sample comes from as Train
 // reconciles it (label column, target, input width), so the model Local Debug

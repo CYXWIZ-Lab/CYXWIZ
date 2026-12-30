@@ -61,7 +61,9 @@ const std::vector<Example>& Examples() {
         },
         {
             "List optimizers",
-            "MATCH (n) WHERE type(n) IN [\"SGD\", \"Adam\", \"AdamW\", \"RMSprop\", \"Adagrad\", \"NAdam\"]\n"
+            "MATCH (n) WHERE type(n) IN [\"SGD\", \"Adam\", \"AdamW\", \"RMSprop\", \"Adagrad\", \"NAdam\", "
+            "\"Adadelta\", \"LAMB\", \"Lion\", \"Adamax\", \"RAdam\", \"Adafactor\", \"Muon\", \"ASGD\", "
+            "\"Rprop\", \"LARS\"]\n"
             "RETURN n.name, type(n) AS type, n.learning_rate",
             "Find all optimizer nodes"
         }

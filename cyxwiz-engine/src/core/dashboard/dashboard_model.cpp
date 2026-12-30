@@ -1,5 +1,6 @@
 #include "dashboard_model.h"
 
+#include "../nan_as_null_sql.h"
 #include "stop_words.h"
 
 #include <nlohmann/json.hpp>
@@ -239,8 +240,9 @@ std::string FilterState::WhereFor(const std::string& widget_id, std::vector<Quer
                 params.push_back(QueryParam::Of(p.lo));
                 params.push_back(QueryParam::Of(p.hi));
                 break;
-            case FilterPredicate::Op::IsNull: cond = col + " IS NULL"; break;
-            case FilterPredicate::Op::NotNull: cond = col + " IS NOT NULL"; break;
+            // A NaN is missing, as every count of missing values reads it.
+            case FilterPredicate::Op::IsNull: cond = "(" + col + " IS NULL OR " + IsNanSql(col) + ")"; break;
+            case FilterPredicate::Op::NotNull: cond = "(" + col + " IS NOT NULL AND NOT " + IsNanSql(col) + ")"; break;
         }
         where += (where.empty() ? "" : " AND ") + cond;
     }

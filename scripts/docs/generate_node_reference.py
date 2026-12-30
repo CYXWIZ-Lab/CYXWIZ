@@ -112,7 +112,7 @@ def sentence(text):
 def clean(text):
     """Code text made safe for Markdown prose: no ticket numbers, no stray HTML or emphasis."""
     text = drop_tickets(text or "").strip()
-    text = text.replace("<", "&lt;").replace("*", "\\*")
+    text = text.replace("<", "&lt;").replace("*", "\\*").replace("__", "\\_\\_")
     return re.sub(r"[ \t]+\n", "\n", text)
 
 

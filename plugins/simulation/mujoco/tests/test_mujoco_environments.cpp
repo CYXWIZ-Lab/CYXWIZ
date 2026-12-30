@@ -12,15 +12,20 @@
 
 #include "env/mj_env_batch.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -54,10 +59,10 @@ struct Rollout {
 
 // Actions in the middle half of each range, from a fixed stream.
 std::vector<float> Actions(const PluginEnvironmentInfo& info, int count, MjRandom& random) {
-    std::vector<float> actions(static_cast<size_t>(count) * info.action_size);
+    std::vector<float> actions(static_cast<size_t>(count) * info.ActionSize());
     for (size_t i = 0; i < actions.size(); ++i) {
-        const size_t a = i % info.action_size;
-        actions[i] = static_cast<float>(0.5 * random.Uniform(info.action_low[a], info.action_high[a]));
+        const size_t a = i % info.ActionSize();
+        actions[i] = static_cast<float>(0.5 * random.Uniform(info.actions[a].low, info.actions[a].high));
     }
     return actions;
 }
@@ -70,7 +75,7 @@ Rollout Run(const MjTaskSpec& spec, const PluginEnvironmentInfo& info, std::map<
     IEnvironmentBatch* batch = MjEnvBatch::Create(spec, ModelPath(spec), settings, count, nullptr, error);
     Check(batch != nullptr, spec.id + " batch: " + error);
     if (!batch) return all;
-    const size_t obs_values = static_cast<size_t>(count) * info.observation_size;
+    const size_t obs_values = static_cast<size_t>(count) * info.ObservationSize();
     std::vector<float> obs(obs_values), final_obs(obs_values), rewards(count);
     std::vector<uint8_t> terminated(count), truncated(count);
     batch->Reset(seed, obs.data());
@@ -106,14 +111,14 @@ PluginEnvironmentInfo Describe(const MjTaskSpec& spec) {
 
 void CheckDescriptions() {
     const auto pendulum = Describe(*FindMjTask("InvertedPendulum-v5"));
-    Check(pendulum.observation_size == 4 && pendulum.action_size == 1 && !pendulum.discrete_actions,
+    Check(pendulum.ObservationSize() == 4 && pendulum.ActionSize() == 1 && !pendulum.OneChoice(),
           "InvertedPendulum-v5 observes 4 values and takes 1 action");
-    Check(pendulum.action_low == std::vector<float>{-3.0f} && pendulum.action_high == std::vector<float>{3.0f},
+    Check(pendulum.ActionLow() == std::vector<float>{-3.0f} && pendulum.ActionHigh() == std::vector<float>{3.0f},
           "the pendulum's force is in [-3, 3]");
     Check(std::abs(pendulum.step_seconds - 0.04) < 1e-9 && pendulum.max_episode_steps == 1000,
           "a pendulum step is 0.04 s (2 x 0.02 s), 1000 steps an episode");
     const auto cheetah = Describe(*FindMjTask("HalfCheetah-v5"));
-    Check(cheetah.observation_size == 17 && cheetah.action_size == 6, "HalfCheetah-v5 observes 17 and takes 6");
+    Check(cheetah.ObservationSize() == 17 && cheetah.ActionSize() == 6, "HalfCheetah-v5 observes 17 and takes 6");
     Check(std::abs(cheetah.step_seconds - 0.05) < 1e-9, "a cheetah step is 0.05 s (5 x 0.01 s)");
     bool has_threads = false;
     for (const auto& setting : cheetah.settings) has_threads = has_threads || setting.key == "threads";
@@ -189,12 +194,12 @@ void CheckDeterminism() {
         const auto again = Run(spec, info, {{"threads", "3"}}, 8, 42, 300);
         Check(Same(one, again), std::string(id) + ": and on three, run again");
         const auto other = Run(spec, info, {{"threads", "1"}}, 8, 43, 1);
-        Check(std::vector<float>(other.obs.begin(), other.obs.begin() + info.observation_size) !=
-                  std::vector<float>(one.obs.begin(), one.obs.begin() + info.observation_size),
+        Check(std::vector<float>(other.obs.begin(), other.obs.begin() + info.ObservationSize()) !=
+                  std::vector<float>(one.obs.begin(), one.obs.begin() + info.ObservationSize()),
               std::string(id) + ": another seed starts elsewhere");
-        Check(std::vector<float>(one.obs.begin(), one.obs.begin() + info.observation_size) !=
-                  std::vector<float>(one.obs.begin() + info.observation_size,
-                                     one.obs.begin() + 2 * info.observation_size),
+        Check(std::vector<float>(one.obs.begin(), one.obs.begin() + info.ObservationSize()) !=
+                  std::vector<float>(one.obs.begin() + info.ObservationSize(),
+                                     one.obs.begin() + 2 * info.ObservationSize()),
               std::string(id) + ": two copies of one seed start apart");
     }
 }
@@ -207,7 +212,7 @@ void ReportSpeed() {
             std::string error;
             IEnvironmentBatch* batch = MjEnvBatch::Create(spec, ModelPath(spec), {}, count, nullptr, error);
             if (!batch) continue;
-            const size_t obs_values = static_cast<size_t>(count) * info.observation_size;
+            const size_t obs_values = static_cast<size_t>(count) * info.ObservationSize();
             std::vector<float> obs(obs_values), final_obs(obs_values), rewards(count);
             std::vector<uint8_t> terminated(count), truncated(count);
             const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
@@ -252,7 +257,7 @@ void WriteTrajectories(const std::string& path) {
         for (int i = 0; i < m->nv; ++i) file << (i ? ", " : "") << d->qvel[i];
         file << "],\n    \"steps\": [";
         MjRandom random(17);
-        std::vector<float> obs(info.observation_size);
+        std::vector<float> obs(info.ObservationSize());
         const int steps = std::string(id) == "InvertedPendulum-v5" ? 20 : 200;
         for (int s = 0; s < steps; ++s) {
             const auto action = Actions(info, 1, random);
@@ -585,9 +590,9 @@ void CheckRobustnessSettings() {
     for (const auto& s : listed.settings) has_section = has_section || s.section == "Robustness (training)";
     Check(has_section, "the robustness settings are listed under their section");
     Check(DescribeMjTaskWith(spec, listed, {{"look_ahead", "1"}}, described, error) &&
-              described.observation_size == listed.observation_size + kLookAheadCount,
+              described.ObservationSize() == listed.ObservationSize() + kLookAheadCount,
           "Look ahead adds its 10 heights to the observation");
-    Check(DescribeMjTaskWith(spec, listed, {}, described, error) && described.observation_size == listed.observation_size,
+    Check(DescribeMjTaskWith(spec, listed, {}, described, error) && described.ObservationSize() == listed.ObservationSize(),
           "without it the observation is the task's");
     Check(!DescribeMjTaskWith(spec, listed, {{"grounds", "lava"}}, described, error), "bad settings are refused");
 }
@@ -766,6 +771,255 @@ void CheckRobustBatches() {
 }
 
 // A reset starts the curriculum over: the same seed gives the same episodes on a batch that has run
+// ---------------------------------------------------------------- copies saved and taken back
+
+using Batch = std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)>;
+
+Batch MakeBatch(const MjTaskSpec& spec, const std::map<std::string, std::string>& settings, int count, std::string& error) {
+    return Batch(MjEnvBatch::Create(spec, ModelPath(spec), settings, count, nullptr, error), [](MjEnvBatch* b) { b->Release(); });
+}
+
+// Steps `batch` `steps` times with actions from `random` and adds what it gives to `all`
+bool StepOn(MjEnvBatch& batch, const PluginEnvironmentInfo& info, MjRandom& random, int steps, Rollout& all) {
+    const int count = batch.Count();
+    const size_t copies = static_cast<size_t>(count), obs_values = copies * static_cast<size_t>(batch.ObservationSize());
+    std::vector<float> obs(obs_values), final_obs(obs_values), rewards(copies);
+    std::vector<uint8_t> terminated(copies), truncated(copies);
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
+    for (int s = 0; s < steps; ++s) {
+        const auto actions = Actions(info, count, random);
+        std::fill(final_obs.begin(), final_obs.end(), 0.0f);
+        if (!batch.Step(actions.data(), out)) return false;
+        all.obs.insert(all.obs.end(), obs.begin(), obs.end());
+        all.final_obs.insert(all.final_obs.end(), final_obs.begin(), final_obs.end());
+        all.rewards.insert(all.rewards.end(), rewards.begin(), rewards.end());
+        all.terminated.insert(all.terminated.end(), terminated.begin(), terminated.end());
+        all.truncated.insert(all.truncated.end(), truncated.begin(), truncated.end());
+    }
+    return true;
+}
+
+int Ended(const Rollout& r) {
+    int ended = 0;
+    for (size_t i = 0; i < r.terminated.size(); ++i) ended += r.terminated[i] || r.truncated[i] ? 1 : 0;
+    return ended;
+}
+
+std::string StatsText(const MjEnvBatch& batch) {
+    std::string text;
+    for (const auto& stat : batch.Stats()) text += stat.label + " " + stat.value + " (" + stat.note + "); ";
+    return text;
+}
+
+// The saved copies end with the sum of the bytes before it (FNV-1a): `state` with that sum made right again,
+// for bytes that are wrong in one known place only
+void Seal(std::vector<uint8_t>& state) {
+    if (state.size() < sizeof(uint64_t)) return;
+    uint64_t sum = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i + sizeof(sum) < state.size(); ++i) sum = (sum ^ state[i]) * 0x100000001B3ull;
+    std::memcpy(state.data() + state.size() - sizeof(sum), &sum, sizeof(sum));
+}
+
+struct SavedCase {
+    std::string name;
+    const char* task = "HalfCheetah-v5";
+    std::map<std::string, std::string> settings;
+    int count = 3;
+    int before = 90, after = 90;
+};
+
+// Copies saved in the middle of their episodes and taken back by a new batch, by one that was running
+// other episodes and by the batch itself later: each goes on to the numbers the batch that was never
+// stopped gives, bit for bit, and ends in the same saved bytes
+void CheckSavedCase(const SavedCase& c) {
+    const MjTaskSpec& spec = *FindMjTask(c.task);
+    const PluginEnvironmentInfo info = Describe(spec);
+    std::string error;
+    Batch a = MakeBatch(spec, c.settings, c.count, error), fresh = MakeBatch(spec, c.settings, c.count, error),
+          running = MakeBatch(spec, c.settings, c.count, error);
+    Check(a && fresh && running, c.name + ": its batches: " + error);
+    if (!a || !fresh || !running) return;
+    std::vector<float> obs(static_cast<size_t>(c.count) * static_cast<size_t>(a->ObservationSize()));
+    Rollout before, on_a, on_fresh, on_running, back, other;
+    std::vector<uint8_t> state, end_a, end_fresh, end_running, end_back, at_once, at_once_running;
+    MjRandom random(5);
+    const bool saved = a->CanSaveState() && a->Reset(11, obs.data()) && StepOn(*a, info, random, c.before, before) &&
+                       a->SaveState(state) && !state.empty();
+    Check(saved, c.name + ": copies in the middle of their episodes are saved: " + a->LastError());
+    if (!saved) return;
+    MjRandom for_a = random, for_fresh = random, for_running = random, for_back = random, elsewhere(123);
+    const bool went_on = StepOn(*a, info, for_a, c.after, on_a) && a->SaveState(end_a);
+    const std::string stats = StatsText(*a);
+    const bool taken = fresh->RestoreState(state.data(), state.size()) && fresh->SaveState(at_once) &&
+                       StepOn(*fresh, info, for_fresh, c.after, on_fresh) && fresh->SaveState(end_fresh);
+    Check(went_on && taken && Same(on_a, on_fresh) && end_a == end_fresh && StatsText(*fresh) == stats,
+          c.name + ": a new batch that takes them back goes on to the same numbers, bit for bit " + fresh->LastError());
+    // What a batch holds after taking them is what was saved, whole: the solver's warm start, each episode's
+    // return so far, the factors each copy's model was built with
+    Check(taken && at_once == state, c.name + ": saved again at once, they are the bytes it took");
+    const bool retaken = running->Reset(77, obs.data()) && StepOn(*running, info, elsewhere, 41, other) &&
+                         running->RestoreState(state.data(), state.size()) && running->SaveState(at_once_running) &&
+                         StepOn(*running, info, for_running, c.after, on_running) && running->SaveState(end_running);
+    Check(retaken && Same(on_a, on_running) && end_a == end_running && StatsText(*running) == stats,
+          c.name + ": as does a batch that was running other episodes " + running->LastError());
+    Check(retaken && at_once_running == state, c.name + ": and it holds the bytes it took, none of its own episodes'");
+    const bool again = a->RestoreState(state.data(), state.size()) && StepOn(*a, info, for_back, c.after, back) &&
+                       a->SaveState(end_back);
+    Check(again && Same(on_a, back) && end_a == end_back,
+          c.name + ": and the batch itself, taken back to where it was " + a->LastError());
+    Check(Ended(before) > 0 && Ended(on_a) > 0,
+          c.name + ": episodes ended before and after its copies were saved (" + std::to_string(Ended(before)) + ", " +
+              std::to_string(Ended(on_a)) + ")");
+}
+
+void CheckSavedCopies() {
+    const std::map<std::string, std::string> pushes{{"push_every", "0.2"}, {"push_speed", "2"}, {"max_episode_steps", "12"}};
+    const std::map<std::string, std::string> throws{{"throw_every", "0.15"}, {"throw_speed_from", "4"}, {"max_episode_steps", "12"}};
+    const std::map<std::string, std::string> grounds{{"grounds", "flat,rough,slopes,steps,obstacles"}, {"difficulty_from", "0.2"},
+                                                     {"difficulty_to", "0.9"}, {"max_episode_steps", "9"}};
+    const std::map<std::string, std::string> factors{{"friction_percent", "50"}, {"mass_percent", "30"}, {"motor_percent", "20"},
+                                                     {"max_episode_steps", "9"}};
+    std::map<std::string, std::string> all = grounds;
+    for (const auto* part : {&pushes, &throws, &factors})
+        for (const auto& [key, value] : *part) all[key] = value;
+    all["look_ahead"] = "1";
+    all["max_episode_steps"] = "10";
+    std::map<std::string, std::string> threads = all;
+    threads["threads"] = "3";
+    for (const auto& task : MjTasks()) {
+        // The pendulum falls by itself; a task that never ends by itself is cut short
+        SavedCase plain{task.id + " saved", task.id.c_str(), {}, 3};
+        if (task.id != "InvertedPendulum-v5") plain.settings["max_episode_steps"] = "25";
+        CheckSavedCase(plain);
+    }
+    CheckSavedCase({"a cheetah that is pushed", "HalfCheetah-v5", pushes});
+    CheckSavedCase({"a cheetah things are thrown at", "HalfCheetah-v5", throws});
+    CheckSavedCase({"a cheetah on grounds", "HalfCheetah-v5", grounds, 4});
+    CheckSavedCase({"a cheetah of other masses, frictions and motors", "HalfCheetah-v5", factors});
+    CheckSavedCase({"a cheetah on grounds it sees ahead", "HalfCheetah-v5",
+                    {{"grounds", "steps,obstacles"}, {"look_ahead", "1"}, {"max_episode_steps", "9"}}});
+    // The pendulum's episodes pay: the curriculum's level rises on the way, and is saved with what it has seen
+    CheckSavedCase({"a pendulum with a curriculum", "InvertedPendulum-v5",
+                    {{"grounds", "rough"}, {"curriculum", "0.5"}, {"max_episode_steps", "3"}}, 2, 60, 60});
+    CheckSavedCase({"a cheetah with all of it", "HalfCheetah-v5", all, 4});
+    CheckSavedCase({"the same on three threads", "HalfCheetah-v5", threads, 5});
+
+    // The threads are not part of the copies: saved on three, they go on on one
+    {
+        const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+        const PluginEnvironmentInfo info = Describe(spec);
+        std::string error;
+        std::map<std::string, std::string> one = all;
+        one["threads"] = "1";
+        Batch a = MakeBatch(spec, threads, 5, error), b = MakeBatch(spec, one, 5, error);
+        Check(a && b && a->Threads() == 3 && b->Threads() == 1, "batches on three threads and on one: " + error);
+        if (a && b) {
+            std::vector<float> obs(static_cast<size_t>(5) * static_cast<size_t>(a->ObservationSize()));
+            std::vector<uint8_t> state;
+            Rollout before, on_a, on_b;
+            MjRandom random(5);
+            const bool saved = a->Reset(3, obs.data()) && StepOn(*a, info, random, 40, before) && a->SaveState(state);
+            MjRandom for_a = random, for_b = random;
+            Check(saved && b->RestoreState(state.data(), state.size()) && StepOn(*a, info, for_a, 40, on_a) &&
+                      StepOn(*b, info, for_b, 40, on_b) && Same(on_a, on_b),
+                  "copies saved on three threads go on the same on one: " + b->LastError());
+        }
+    }
+
+    // What is refused, and that the batch is then as it was
+    const MjTaskSpec& cheetah = *FindMjTask("HalfCheetah-v5");
+    const PluginEnvironmentInfo info = Describe(cheetah);
+    std::string error;
+    Batch from = MakeBatch(cheetah, all, 3, error), into = MakeBatch(cheetah, all, 3, error), twin = MakeBatch(cheetah, all, 3, error);
+    Check(from && into && twin, "batches to refuse copies: " + error);
+    if (!from || !into || !twin) return;
+    std::vector<float> obs(static_cast<size_t>(3) * static_cast<size_t>(from->ObservationSize()));
+    std::vector<uint8_t> state, none{1, 2, 3};
+    Check(!from->SaveState(none) && none.empty() && from->LastError() == "Reset the environments before their copies are saved.",
+          "copies are saved after a Reset: " + from->LastError());
+    Rollout unused, on_into, on_twin;
+    MjRandom random(8), for_into(21), for_twin(21);
+    const bool ready = from->Reset(4, obs.data()) && StepOn(*from, info, random, 30, unused) && from->SaveState(state) &&
+                       into->Reset(6, obs.data()) && twin->Reset(6, obs.data()) && StepOn(*into, info, for_into, 25, on_into) &&
+                       StepOn(*twin, info, for_twin, 25, on_twin);
+    Check(ready && state.size() > 64, "copies to refuse: " + from->LastError() + into->LastError());
+    if (!ready || state.size() <= 64) return;
+    const auto refused = [&](MjEnvBatch& batch, const std::vector<uint8_t>& bytes, const std::string& words, const std::string& what) {
+        const bool ok = !batch.RestoreState(bytes.data(), bytes.size()) && batch.LastError() == words;
+        Check(ok, what + ": " + batch.LastError());
+    };
+    // Where the fields are: "CXMJ", the layout, MuJoCo's version, the size of its numbers, the count, the
+    // observation and action sizes (four bytes each), then the settings' sum (eight)
+    const auto with = [&state](size_t at, uint8_t add, bool sealed) {
+        std::vector<uint8_t> bytes = state;
+        bytes[at] = static_cast<uint8_t>(bytes[at] + add);
+        if (sealed) Seal(bytes);
+        return bytes;
+    };
+    refused(*into, {}, "These are not the saved copies of a MuJoCo task.", "no bytes are no copies");
+    refused(*into, std::vector<uint8_t>(state.begin(), state.begin() + 12), "These are not the saved copies of a MuJoCo task.",
+            "nor are a few");
+    refused(*into, with(0, 1, true), "These are not the saved copies of a MuJoCo task.", "nor another program's");
+    refused(*into, with(4, 1, true), "The copies were saved by another version of the MuJoCo plugin.",
+            "copies of another layout are refused");
+    refused(*into, with(state.size() / 2, 1, false), "The saved copies are damaged.", "a byte that changed on the disk is found");
+    refused(*into, with(state.size() - 1, 1, false), "The saved copies are damaged.", "also in the sum itself");
+    refused(*into, std::vector<uint8_t>(state.begin(), state.end() - 1), "The saved copies are damaged.", "copies cut short are refused");
+    {
+        std::vector<uint8_t> longer = state;
+        longer.insert(longer.end() - 8, 4, uint8_t{0});
+        Seal(longer);
+        refused(*into, longer, "The saved copies are damaged.", "as are copies with more behind them");
+    }
+    {
+        const std::string version = std::to_string(mj_version());
+        std::vector<uint8_t> other = with(8, 1, true);
+        refused(*into, other,
+                "The copies were saved with MuJoCo " + std::to_string(mj_version() + 1) + " and this is MuJoCo " + version +
+                    ": another version does not step to the same numbers.",
+                "copies of another MuJoCo are refused");
+    }
+    refused(*into, with(28, 1, true), "The copies were saved with other settings of the environment.",
+            "copies of other settings are refused");
+    {
+        // The last number of the last copy's physics, with the sum made right: one MuJoCo's state never holds
+        std::vector<uint8_t> unsound = state;
+        const mjtNum not_a_number = std::nan("");
+        std::memcpy(unsound.data() + unsound.size() - sizeof(uint64_t) - sizeof(mjtNum), &not_a_number, sizeof(mjtNum));
+        Seal(unsound);
+        refused(*into, unsound, "The saved copies are damaged.", "copies with a number that is not finite are refused");
+    }
+    {
+        // Copies of a batch of two, of the pendulum, and of the cheetah with other settings
+        Batch two = MakeBatch(cheetah, all, 2, error);
+        const MjTaskSpec& pendulum = *FindMjTask("InvertedPendulum-v5");
+        Batch other_task = MakeBatch(pendulum, {}, 3, error);
+        std::map<std::string, std::string> harder = all;
+        harder["push_speed"] = "3";
+        Batch other_settings = MakeBatch(cheetah, harder, 3, error);
+        Check(two && other_task && other_settings, "other batches: " + error);
+        if (two && other_task && other_settings) {
+            std::vector<float> o(static_cast<size_t>(3) * static_cast<size_t>(from->ObservationSize()));
+            std::vector<uint8_t> of_two, of_pendulum, of_harder;
+            Check(two->Reset(1, o.data()) && two->SaveState(of_two) && other_task->Reset(1, o.data()) &&
+                      other_task->SaveState(of_pendulum) && other_settings->Reset(1, o.data()) &&
+                      other_settings->SaveState(of_harder),
+                  "they save their copies");
+            refused(*into, of_two, "The saved copies are 2 with 27 observations and 6 actions; these are 3 with 27 and 6.",
+                    "copies of another count are refused");
+            refused(*into, of_pendulum, "The saved copies are 3 with 4 observations and 1 actions; these are 3 with 27 and 6.",
+                    "as are another task's");
+            refused(*into, of_harder, "The copies were saved with other settings of the environment.",
+                    "and those of other robustness settings");
+        }
+    }
+    // After all of that the batch is as it was: it goes on as its twin does, which was asked nothing
+    std::vector<uint8_t> end_into, end_twin;
+    Check(StepOn(*into, info, for_into, 40, on_into) && StepOn(*twin, info, for_twin, 40, on_twin) && Same(on_into, on_twin) &&
+              into->SaveState(end_into) && twin->SaveState(end_twin) && end_into == end_twin,
+          "a batch that refused copies is as it was: " + into->LastError());
+}
+
 void CheckResetRestartsCurriculum() {
     // A balanced pendulum earns a positive return without a learned controller.
     const auto* task = FindMjTask("InvertedPendulum-v5");
@@ -796,6 +1050,126 @@ void CheckResetRestartsCurriculum() {
           "good episodes raise it, and the ground with it: " + difficulty());
     Check(batch->Reset(7, obs.data()) && difficulty() == "0.00", "a reset starts it over: " + difficulty());
     Check(!ground.empty() && batch->ProfileOf(0).heights == ground, "and the seed gives the same ground");
+}
+
+// A kick spread over time on the shown copy is not part of copies its batch takes back: neither the force it
+// left on the root nor the rest of its time goes on, and the copies step as in a batch nobody kicked
+void CheckSavedCopiesEndAKick() {
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    const PluginEnvironmentInfo info = Describe(spec);
+    std::string error;
+    auto view = std::make_shared<MjViewSlot>();
+    Batch plain = MakeBatch(spec, {}, 1, error);
+    Batch kicked(MjEnvBatch::Create(spec, ModelPath(spec), {}, 1, view, error), [](MjEnvBatch* b) { b->Release(); });
+    Check(plain && kicked, "a batch and one that is shown: " + error);
+    if (!plain || !kicked) return;
+    std::vector<float> obs(static_cast<size_t>(plain->ObservationSize()));
+    std::vector<uint8_t> state;
+    Rollout before, on_plain, on_kicked, with_kick, without_kick;
+    MjRandom random(9);
+    const bool saved = plain->Reset(11, obs.data()) && StepOn(*plain, info, random, 5, before) && plain->SaveState(state);
+    MjRandom for_plain = random, for_kicked = random, elsewhere(31), same_elsewhere(31);
+    // 3 m/s over two seconds: forty steps of force on the root, of which one has passed when the copies come
+    bool kicking = kicked->ShowCopy(0) && kicked->Reset(77, obs.data());
+    {
+        std::lock_guard<std::mutex> lock(view->mutex);
+        view->requests.push_back(MjStressRequest::MakeKick({3.0, 0.0, 0.0}, 2.0));
+    }
+    kicking = kicking && StepOn(*kicked, info, elsewhere, 1, with_kick);
+    Batch unkicked = MakeBatch(spec, {}, 1, error);
+    const bool pushed = unkicked && unkicked->Reset(77, obs.data()) && StepOn(*unkicked, info, same_elsewhere, 1, without_kick) &&
+                        !Same(with_kick, without_kick);
+    Check(kicking && pushed, "the kick is pushing its copy: " + kicked->LastError());
+    Check(saved && kicking && kicked->RestoreState(state.data(), state.size()) && StepOn(*plain, info, for_plain, 30, on_plain) &&
+              StepOn(*kicked, info, for_kicked, 30, on_kicked) && Same(on_plain, on_kicked),
+          "a kick in progress ends when its batch takes saved copies back: " + kicked->LastError());
+}
+
+// A folder of the test's own for the model files it writes, removed at its end
+struct OwnFolder {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                 ("cyxwiz_test_mujoco_environments_" + std::to_string(std::random_device{}()));
+    OwnFolder() { std::filesystem::create_directories(path); }
+    ~OwnFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+// A model whose bodies fall asleep keeps bookkeeping outside the state MuJoCo gives: its batches train, and do
+// not offer to save their copies
+void CheckSleepingModelDoesNotSave(const std::filesystem::path& folder) {
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    std::ifstream in(ModelPath(spec));
+    std::string xml((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string option = "<option gravity=\"0 0 -9.81\" timestep=\"0.01\"/>";
+    const size_t at = xml.find(option);
+    Check(at != std::string::npos, "the cheetah's option line is as the test knows it");
+    if (at == std::string::npos) return;
+    xml.replace(at, option.size(), "<option gravity=\"0 0 -9.81\" timestep=\"0.01\"><flag sleep=\"enable\"/></option>");
+    const std::filesystem::path path = folder / "sleeping_cheetah.xml";
+    std::ofstream(path) << xml;
+    std::string error;
+    Batch awake = MakeBatch(spec, {}, 2, error);
+    Batch asleep(MjEnvBatch::Create(spec, path.string(), {}, 2, nullptr, error), [](MjEnvBatch* b) { b->Release(); });
+    Check(awake && asleep, "a cheetah, and one whose bodies fall asleep: " + error);
+    if (!awake || !asleep) return;
+    std::vector<float> obs(static_cast<size_t>(2) * static_cast<size_t>(asleep->ObservationSize()));
+    Check(awake->CanSaveState() && !asleep->CanSaveState() && asleep->Reset(1, obs.data()),
+          "a model whose bodies fall asleep is trained on, and its copies are not saved: " + asleep->LastError());
+}
+
+// A kick and a throw read where the robot is from the state, not from the places the data holds: after a step
+// those are one model step old, and in a copy taken back from saved bytes they are fresh
+void CheckKickAndThrowReadTheState(const std::filesystem::path& folder) {
+    // A root that turns, then slides: the slide's axis turns with it
+    const std::filesystem::path path = folder / "turning_slide.xml";
+    std::ofstream(path) << R"(<mujoco>
+  <worldbody>
+    <body name="arm">
+      <joint name="turn" type="hinge" axis="0 0 1"/>
+      <joint name="reach" type="slide" axis="1 0 0"/>
+      <geom type="box" size="0.1 0.05 0.05" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+)";
+    char why[512] = "";
+    mjModel* arm = mj_loadXML(path.string().c_str(), nullptr, why, sizeof(why));
+    Check(arm != nullptr, std::string("a root that turns, then slides: ") + why);
+    if (arm) {
+        mjData* d = mj_makeData(arm);
+        const MjRobotSize robot{static_cast<int>(arm->nq), static_cast<int>(arm->nv), static_cast<int>(arm->nbody)};
+        mj_forward(arm, d);       // the slide points along x
+        d->qpos[0] = mjPI / 2.0;  // a quarter turn on it points along y; the data still has x
+        KickRobot(arm, d, robot, {0.0, 1.0, 0.0});
+        Check(d->qvel[0] == 0.0 && std::abs(d->qvel[1] - 1.0) < 1e-9,
+              "a kick goes along the slide as the state has it: " + std::to_string(d->qvel[1]));
+        mj_deleteData(d);
+        mj_deleteModel(arm);
+    }
+
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    MjScene scene;
+    scene.objects = {MjThrownObject{}};
+    MjRobotSize robot;
+    std::string error;
+    mjModel* m = CompileMjScene(ModelPath(spec), scene, robot, error);
+    Check(m != nullptr, "a cheetah with an object to throw: " + error);
+    if (!m) return;
+    mjData* old = mj_makeData(m);
+    mjData* fresh = mj_makeData(m);
+    mj_forward(m, old);    // its places are those of the start
+    old->qpos[0] = 5.0;    // the root slid 5 m on, as a step moves the state on
+    fresh->qpos[0] = 5.0;
+    mj_forward(m, fresh);
+    const bool thrown = ThrowObject(m, old, robot, 0, MjThrow{}) && ThrowObject(m, fresh, robot, 0, MjThrow{});
+    Check(thrown && std::equal(old->qpos, old->qpos + m->nq, fresh->qpos) &&
+              std::equal(old->qvel, old->qvel + m->nv, fresh->qvel),
+          "a throw starts and aims from where the robot is in the state");
+    mj_deleteData(old);
+    mj_deleteData(fresh);
+    mj_deleteModel(m);
 }
 
 }  // namespace
@@ -969,6 +1343,46 @@ void CheckLiveNumbers() {
     batch->Release();
 }
 
+// Copies taken back in the middle of their episodes: the shown copy's return, and the ghost's, are their own
+// so far, as the batch that saved them showed them
+void CheckLiveNumbersOfCopiesTakenBack() {
+    const MjTaskSpec& spec = *FindMjTask("InvertedPendulum-v5");
+    std::string error;
+    const std::map<std::string, std::string> settings{{"max_episode_steps", "9"}};
+    auto view = std::make_shared<MjViewSlot>(), view_back = std::make_shared<MjViewSlot>();
+    const auto release = [](MjEnvBatch* batch) {
+        if (batch) batch->Release();
+    };
+    std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> from(MjEnvBatch::Create(spec, ModelPath(spec), settings, 2, view, error),
+                                                             release);
+    std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> back(
+        MjEnvBatch::Create(spec, ModelPath(spec), settings, 2, view_back, error), release);
+    Check(from && back, "two batches with a view each: " + error);
+    if (!from || !back) return;
+    std::vector<float> obs(2 * 4), final_obs(2 * 4), rewards(2);
+    std::vector<uint8_t> terminated(2), truncated(2), state;
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
+                                           final_obs.data()};
+    bool stepped = from->ShowCopy(1) && from->ShowCopyAsGhost(0, "before") && back->ShowCopy(1) &&
+                   back->ShowCopyAsGhost(0, "before") && from->Reset(3, obs.data());
+    double sum = 0.0, ghost_sum = 0.0;
+    for (int s = 0; stepped && s < 3; ++s) {
+        const float actions[2] = {0.0f, 0.1f * static_cast<float>(s + 1)};
+        stepped = from->Step(actions, out) && terminated[0] == 0 && terminated[1] == 0;
+        ghost_sum += rewards[0];
+        sum += rewards[1];
+    }
+    Check(stepped && sum != 0.0 && std::abs(view->episode_return - sum) < 1e-9 && from->SaveState(state) &&
+              back->RestoreState(state.data(), state.size()),
+          "copies three steps into their episodes are taken back: " + from->LastError() + back->LastError());
+    Check(view_back->episode == 1 && view_back->step == 3 && !view_back->has_last_return && view_back->action.empty() &&
+              std::abs(view_back->episode_return - sum) < 1e-9,
+          "the shown copy's return is its own so far, not 0: " + std::to_string(view_back->episode_return) + " of " +
+              std::to_string(sum));
+    Check(view_back->ghost.step == 3 && std::abs(view_back->ghost.episode_return - ghost_sum) < 1e-9,
+          "as is the ghost's: " + std::to_string(view_back->ghost.episode_return) + " of " + std::to_string(ghost_sum));
+}
+
 int main(int argc, char** argv) {
     std::string trajectory;
     for (int i = 1; i + 1 < argc; ++i) {
@@ -981,10 +1395,18 @@ int main(int argc, char** argv) {
     CheckShowCopy();
     CheckGhostCopy();
     CheckLiveNumbers();
+    CheckLiveNumbersOfCopiesTakenBack();
     CheckScenes();
     CheckStressRequests();
     CheckRobustnessSettings();
     CheckRobustBatches();
+    CheckSavedCopies();
+    CheckSavedCopiesEndAKick();
+    {
+        const OwnFolder own;
+        CheckSleepingModelDoesNotSave(own.path);
+        CheckKickAndThrowReadTheState(own.path);
+    }
     CheckResetRestartsCurriculum();
     ReportSpeed();
     if (!trajectory.empty()) WriteTrajectories(trajectory);

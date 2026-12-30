@@ -1,4 +1,5 @@
 #include <cyxwiz/gradient_check.h>
+#include "../core/tensor_utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,8 +14,42 @@ namespace cyxwiz {
 
 namespace {
 
-std::vector<float> Host(const Tensor& tensor) {
+// Both the plugin factory and the checker allocate from these shapes.
+// Reject the entire request before either can consume a malformed shape.
+std::vector<size_t> CheckedCounts(const GradientCheckOptions& options) {
+    if (options.input_shapes.empty() || options.max_elements == 0)
+        throw std::invalid_argument("gradient check requires input shapes and at least one probe");
+    if (!std::isfinite(options.step) || options.step <= 0.0 ||
+        options.step > (std::numeric_limits<float>::max)() || static_cast<float>(options.step) == 0.f)
+        throw std::invalid_argument("gradient check step must be finite and positive in Float32");
+    if (!std::isfinite(options.input_range) || options.input_range < 0.f)
+        throw std::invalid_argument("gradient check input_range must be finite and nonnegative");
+    if (!std::isfinite(options.tolerance) || options.tolerance < 0.0)
+        throw std::invalid_argument("gradient check tolerance must be finite and nonnegative");
+    if (!std::isfinite(options.absolute_floor) || options.absolute_floor <= 0.0)
+        throw std::invalid_argument("gradient check absolute_floor must be finite and positive");
+    std::vector<size_t> counts;
+    counts.reserve(options.input_shapes.size());
+    for (const auto& shape : options.input_shapes) {
+        if (shape.empty() || std::find(shape.begin(), shape.end(), 0) != shape.end())
+            throw std::invalid_argument("gradient check requires nonempty shapes with positive dimensions");
+        const auto count = tensor_utils::CheckedProduct(shape, 0, shape.size(), "gradient check shape overflow");
+        if (count > std::vector<float>().max_size())
+            throw std::overflow_error("gradient check shape exceeds the Float32 buffer size");
+        counts.push_back(count);
+    }
+    return counts;
+}
+
+const float* CheckedData(const Tensor& tensor) {
     const float* data = tensor.ReadData<float>();
+    if (!data) throw std::runtime_error("gradient check received a tensor without data");
+    return data;
+}
+
+std::vector<float> Host(const Tensor& tensor) {
+    if (tensor.NumElements() == 0) return {};
+    const float* data = CheckedData(tensor);
     return std::vector<float>(data, data + tensor.NumElements());
 }
 
@@ -33,9 +68,12 @@ std::vector<float> Random(size_t count, float range, std::mt19937& rng) {
     return values;
 }
 
-double Dot(const std::vector<float>& a, const std::vector<float>& b) {
+double Dot(const Tensor& output, const std::vector<float>& upstream) {
+    if (output.NumElements() != upstream.size())
+        throw std::runtime_error("gradient check forward output size changed during probing");
+    const float* data = CheckedData(output);
     double sum = 0.0;
-    for (size_t i = 0; i < a.size() && i < b.size(); ++i) sum += static_cast<double>(a[i]) * b[i];
+    for (size_t i = 0; i < upstream.size(); ++i) sum += static_cast<double>(data[i]) * upstream[i];
     return sum;
 }
 
@@ -50,8 +88,34 @@ std::vector<size_t> Probe(size_t count, size_t max_elements) {
         for (size_t i = 0; i < count; ++i) indices.push_back(i);
         return indices;
     }
-    for (size_t k = 0; k < max_elements; ++k) indices.push_back(k * count / max_elements);
+    // floor(k * count / max_elements), without the overflowing product.
+    const size_t stride = count / max_elements, remainder = count % max_elements;
+    size_t position = 0, carry = 0;
+    for (size_t k = 0; k < max_elements; ++k) {
+        indices.push_back(position);
+        position += stride;
+        carry += remainder;
+        if (carry >= max_elements) {
+            ++position;
+            carry -= max_elements;
+        }
+    }
     return indices;
+}
+
+// FromHost copies its input. Reuse one vector instead of copying it twice
+// per probe, and use the perturbation that survived Float32 rounding.
+template <typename Evaluate>
+double CentralDifference(std::vector<float>& values, size_t i, float step, const Evaluate& evaluate) {
+    const float center = values[i], high = center + step, low = center - step;
+    if (!std::isfinite(high) || !std::isfinite(low) || high == center || low == center)
+        throw std::invalid_argument("gradient check step must produce distinct finite Float32 values");
+    values[i] = high;
+    const double upper = evaluate(values);
+    values[i] = low;
+    const double lower = evaluate(values);
+    values[i] = center;
+    return (upper - lower) / (static_cast<double>(high) - low);
 }
 
 void Record(GradientCheckResult& result, double error, const std::string& where) {
@@ -78,7 +142,9 @@ GradientCheckResult CheckModuleGradients(
     std::mt19937 rng(options.seed);
 
     try {
-        for (const auto& shape : options.input_shapes) {
+        const auto counts = CheckedCounts(options);
+        for (size_t batch = 0; batch < counts.size(); ++batch) {
+            const auto& shape = options.input_shapes[batch];
             auto module = make(shape);
             if (!module) {
                 result.error = "the module could not be created for input " + std::to_string(shape.size()) + "-d";
@@ -86,9 +152,8 @@ GradientCheckResult CheckModuleGradients(
             }
             module->SetTraining(false);
 
-            size_t count = 1;
-            for (size_t d : shape) count *= d;
-            const auto x = Random(count, options.input_range, rng);
+            const size_t count = counts[batch];
+            auto x = Random(count, options.input_range, rng);
             const Tensor input = FromHost(shape, x);
 
             // L = sum(Forward(x) * r); dL/dout = r.
@@ -100,16 +165,12 @@ GradientCheckResult CheckModuleGradients(
             std::map<std::string, std::vector<float>> analytic_params;
             for (const auto& [key, gradient] : module->GetGradients()) analytic_params[key] = Host(gradient);
 
-            const auto loss_at = [&](const Tensor& at) { return Dot(Host(module->Forward(at)), r); };
+            const auto loss_at = [&](const Tensor& at) { return Dot(module->Forward(at), r); };
 
             // Input gradient.
             for (size_t i : Probe(count, options.max_elements)) {
-                auto plus = x;
-                auto minus = x;
-                plus[i] += static_cast<float>(options.step);
-                minus[i] -= static_cast<float>(options.step);
-                const double numeric =
-                    (loss_at(FromHost(shape, plus)) - loss_at(FromHost(shape, minus))) / (2.0 * options.step);
+                const double numeric = CentralDifference(x, i, static_cast<float>(options.step),
+                    [&](const auto& at) { return loss_at(FromHost(shape, at)); });
                 Record(result, RelativeError(analytic_input.at(i), numeric, options.absolute_floor), "input");
             }
 
@@ -118,23 +179,19 @@ GradientCheckResult CheckModuleGradients(
             const auto state = module->GetStateNames();
             for (const auto& [key, value] : parameters) {
                 if (std::find(state.begin(), state.end(), key) != state.end()) continue;
-                const auto base = Host(value);
+                auto base = Host(value);
                 const auto gradient = analytic_params.find(key);
                 if (gradient == analytic_params.end()) {
                     result.error = "no gradient for parameter '" + key + "'";
                     return result;
                 }
                 for (size_t i : Probe(base.size(), options.max_elements)) {
-                    auto plus = base;
-                    auto minus = base;
-                    plus[i] += static_cast<float>(options.step);
-                    minus[i] -= static_cast<float>(options.step);
-                    module->SetParameters({{key, FromHost(value.Shape(), plus)}});
-                    const double l_plus = loss_at(input);
-                    module->SetParameters({{key, FromHost(value.Shape(), minus)}});
-                    const double l_minus = loss_at(input);
+                    const double numeric = CentralDifference(base, i, static_cast<float>(options.step),
+                        [&](const auto& at) {
+                            module->SetParameters({{key, FromHost(value.Shape(), at)}});
+                            return loss_at(input);
+                        });
                     module->SetParameters({{key, FromHost(value.Shape(), base)}});
-                    const double numeric = (l_plus - l_minus) / (2.0 * options.step);
                     Record(result, RelativeError(gradient->second.at(i), numeric, options.absolute_floor),
                            "parameter " + key);
                 }
@@ -157,16 +214,16 @@ GradientCheckResult CheckLossGradients(
     std::mt19937 rng(options.seed);
 
     try {
-        for (const auto& shape : options.input_shapes) {
+        const auto counts = CheckedCounts(options);
+        for (size_t batch = 0; batch < counts.size(); ++batch) {
+            const auto& shape = options.input_shapes[batch];
             auto loss = make();
             if (!loss) {
                 result.error = "the loss could not be created";
                 return result;
             }
-            if (shape.empty()) continue;
-            size_t count = 1;
-            for (size_t d : shape) count *= d;
-            const auto p = Random(count, options.input_range, rng);
+            const size_t count = counts[batch];
+            auto p = Random(count, options.input_range, rng);
             std::vector<float> t;
             if (targets == LossCheckTargets::OneHot) {
                 const size_t width = shape.back();
@@ -184,7 +241,7 @@ GradientCheckResult CheckLossGradients(
                     throw std::runtime_error("forward must return one value, got " +
                                              std::to_string(value.NumElements()));
                 }
-                return static_cast<double>(Host(value)[0]);
+                return static_cast<double>(CheckedData(value)[0]);
             };
             loss_at(p);
             const Tensor analytic_tensor = loss->Backward(FromHost(shape, p), target);
@@ -193,11 +250,7 @@ GradientCheckResult CheckLossGradients(
             }
             const auto analytic = Host(analytic_tensor);
             for (size_t i : Probe(count, options.max_elements)) {
-                auto plus = p;
-                auto minus = p;
-                plus[i] += static_cast<float>(options.step);
-                minus[i] -= static_cast<float>(options.step);
-                const double numeric = (loss_at(plus) - loss_at(minus)) / (2.0 * options.step);
+                const double numeric = CentralDifference(p, i, static_cast<float>(options.step), loss_at);
                 Record(result, RelativeError(analytic.at(i), numeric, options.absolute_floor), "predictions");
             }
         }

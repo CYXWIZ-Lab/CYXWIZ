@@ -30,7 +30,7 @@ coefficient of variation of numeric columns. You try it ready-built, build
 it yourself, follow what the Engine calls in which order, read its code,
 and then write your own format.
 
-> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.9.0 and pycyxwiz 0.2.0.
 > Read the [quickstart](../get-started/first-cpp-plugin.md) first for the SDK folder, the
 > compiler and the check tool; this guide uses its shell variables (`$sdk`,
 > `$cyxwiz`).
@@ -115,7 +115,7 @@ plugin adds:
 
 ```
 D:\work\data_formats\build\data_formats
-  plugin com.cyxwiz.examples.data-formats 1.0.0 (API 1.8.0)
+  plugin com.cyxwiz.examples.data-formats 1.0.0 (API 1.9.0)
   ok   dataset format ARFF (Weka) (.arff)
   ok   analytic Coefficient of variation (Distribution)
 cyxwiz-plugin-check: all plugins pass

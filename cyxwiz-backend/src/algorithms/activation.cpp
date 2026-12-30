@@ -1,6 +1,7 @@
 #include "cyxwiz/activation.h"
 #include "cyxwiz/tensor.h"
 #include "arrayfire_backend_utils.h"
+#include "softmax_arrayfire.h"
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
@@ -193,8 +194,8 @@ Tensor ELUActivation::Forward(const Tensor& input) {
     try {
         af::array x = TensorToAf(input);
         // ELU: x if x > 0 else alpha * (exp(x) - 1)
-        af::array positive = af::max(x, 0.0f);
-        af::array negative = alpha_ * (af::exp(af::min(x, 0.0f)) - 1.0f);
+        // exp(x) rounds to 1 for small negative Float32 inputs.
+        af::array negative = alpha_ * af::expm1(af::min(x, 0.0f));
         // Only apply negative part where x <= 0
         af::array output = af::select(x > 0, x, negative);
         return AfToTensor(output, input);
@@ -355,34 +356,12 @@ Tensor SoftmaxActivation::Forward(const Tensor& input) {
     ValidateFloat32UnaryActivation(input, "Softmax");
     const int actual_axis = NormalizeActivationAxis(
         axis_, static_cast<int>(input.Shape().size()), "Softmax");
-    if (input.NumElements() == 0) {
-        cached_output_ = input.Clone();
-        return cached_output_;
-    }
+    if (input.NumElements() == 0) return input.Clone();
     try {
-        af::array x = input.GetSemanticArray();
-
-        // For numerical stability, subtract max before exp
-        af::array max_vals = af::max(x, actual_axis);
-        max_vals.eval();
-
-        // Tile max_vals to match x dimensions for subtraction
-        af::dim4 tile_dims(1, 1, 1, 1);
-        tile_dims[actual_axis] = x.dims(actual_axis);
-        af::array x_stable = x - af::tile(max_vals, tile_dims);
-        x_stable.eval();
-
-        // Compute softmax: exp(x - max) / sum(exp(x - max))
-        af::array exp_x = af::exp(x_stable);
-        exp_x.eval();
-        af::array sum_exp = af::sum(exp_x, actual_axis);
-        sum_exp.eval();
-        af::array output = exp_x / af::tile(sum_exp, tile_dims);
-        output.eval();
-
-        cached_output_ =
-            Tensor::FromSemanticArray(output, input.Shape());
-        return cached_output_;
+        // This stateless API receives the input again in Backward. Only the
+        // sequential module needs to retain the forward result.
+        return Tensor::FromSemanticArray(
+            softmax_detail::Probabilities(input.GetSemanticArray(), actual_axis), input.Shape());
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("Softmax::Forward", e);
     }
@@ -396,26 +375,9 @@ Tensor SoftmaxActivation::Backward(const Tensor& grad_output, const Tensor& inpu
         return grad_output.Clone();
     }
     try {
-        af::array grad_out = grad_output.GetSemanticArray();
-        af::array x = input.GetSemanticArray();
-
-        af::array max_vals = af::max(x, actual_axis);
-        af::dim4 tile_dims(1, 1, 1, 1);
-        tile_dims[actual_axis] = x.dims(actual_axis);
-        af::array exp_x = af::exp(x - af::tile(max_vals, tile_dims));
-        af::array softmax_out =
-            exp_x / af::tile(af::sum(exp_x, actual_axis), tile_dims);
-
-        // Softmax backward: softmax * (grad - sum(grad * softmax))
-        af::array grad_softmax = grad_out * softmax_out;
-        grad_softmax.eval();
-        af::array sum_grad_softmax = af::sum(grad_softmax, actual_axis);
-        sum_grad_softmax.eval();
-
-        af::array dx = softmax_out * (grad_out - af::tile(sum_grad_softmax, tile_dims));
-        dx.eval();
-
-        return Tensor::FromSemanticArray(dx, input.Shape());
+        const auto probabilities = softmax_detail::Probabilities(input.GetSemanticArray(), actual_axis);
+        return Tensor::FromSemanticArray(
+            softmax_detail::Gradient(grad_output.GetSemanticArray(), probabilities, actual_axis), input.Shape());
     } catch (const af::exception& e) {
         ThrowActivationDeviceError("Softmax::Backward", e);
     }

@@ -333,12 +333,23 @@ void CheckWeight() {
 void CheckMetadata() {
     std::cout << "the node metadata\n";
     int next_node = 1, next_pin = 1;
-    for (const T type : {T::SGD, T::Adam, T::AdamW, T::RMSprop, T::Adagrad, T::NAdam}) {
+    for (const T type : {T::SGD, T::Adam, T::AdamW, T::RMSprop, T::Adagrad, T::NAdam, T::Adadelta, T::LAMB,
+                         T::Lion, T::Adamax, T::RAdam, T::Adafactor, T::Muon, T::ASGD, T::Rprop, T::LARS}) {
         const auto optimizer = gui::CreateGraphNode(type, "Optimizer", next_node, next_pin);
         const auto pin = std::find_if(optimizer.inputs.begin(), optimizer.inputs.end(),
                                       [](const gui::NodePin& p) { return p.type == gui::PinType::Loss; });
         Check(pin != optimizer.inputs.end() && pin->max_connections == gui::PIN_UNLIMITED,
               "optimizer type " + std::to_string(static_cast<int>(type)) + ": its Loss pin takes several links");
+
+        auto table = TwoHeads();
+        table.Node(20).type = type;
+        table.Node(20).name = "Optimizer";
+        table.Node(20).parameters = optimizer.parameters;
+        const auto config = CompileTable(table);
+        Check(!config.HasErrors() && config.optimizer_type == type && config.optimizer_node_id == 20 &&
+                  config.losses.size() == 2 && config.graph_plan.heads.size() == 2,
+              "optimizer type " + std::to_string(static_cast<int>(type)) +
+                  ": both loss heads reach the selected optimizer. " + ErrorsOf(config));
     }
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
     registry.Initialize();

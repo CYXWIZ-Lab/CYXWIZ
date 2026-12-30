@@ -150,6 +150,7 @@ set(BACKEND_SOURCES
     src/algorithms/optimizers/gradient_clipping.cpp
     src/algorithms/optimizers/adaptive_optimizers.cpp
     src/algorithms/optimizers/lamb.cpp
+    src/algorithms/optimizers/dense.cpp
     src/algorithms/optimizers/lr_warmup.cpp
     src/algorithms/loss.cpp
     src/algorithms/losses/loss_utils.cpp
@@ -329,6 +330,8 @@ set(BACKEND_HEADERS
     include/cyxwiz/optimizers/adaptive.h
     include/cyxwiz/optimizers/adam.h
     include/cyxwiz/optimizers/lamb.h
+    include/cyxwiz/optimizers/dense.h
+    include/cyxwiz/optimizers/optimizer_limits.h
     include/cyxwiz/optimizers/lr_warmup.h
     include/cyxwiz/optimizers/optimizer_base.h
     include/cyxwiz/optimizers/sgd.h

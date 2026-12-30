@@ -1010,12 +1010,13 @@ void SqlWorkbenchDialog::RenderProfile() {
             const size_t nulls = column.facts.rows - std::min(column.facts.rows, column.facts.non_null);
             // Rows whose value appeared in an earlier row.
             const size_t repeated = column.facts.non_null - std::min(column.facts.non_null, column.facts.distinct);
+            const char* const about = column.facts.distinct_exact ? "" : " (about)";
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             Coloured(column.facts.name, t.text);
             Dim(column.sql_type);
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(count(column.facts.distinct).c_str());
+            ImGui::TextUnformatted((count(column.facts.distinct) + about).c_str());
             ImGui::TableNextColumn();
             Coloured(count(nulls) + " / " + count(column.empty_text), nulls + column.empty_text > 0 ? t.warning : t.text_dim);
             ImGui::TableNextColumn();
@@ -1023,7 +1024,7 @@ void SqlWorkbenchDialog::RenderProfile() {
                 ImGui::TextUnformatted(("min " + Number(column.min) + "   median " + Number(column.median) +
                                         "   mean " + Number(column.mean) + "   max " + Number(column.max))
                                            .c_str());
-            } else if (repeated == 0 && column.facts.non_null > 0) {
+            } else if (column.facts.distinct_exact && repeated == 0 && column.facts.non_null > 0) {
                 Dim("every value is different");
             } else {
                 // The five most common values.
@@ -1041,7 +1042,7 @@ void SqlWorkbenchDialog::RenderProfile() {
                 ImGui::PopTextWrapPos();
             }
             ImGui::TableNextColumn();
-            Coloured(count(repeated), repeated > 0 ? t.text : t.text_dim);
+            Coloured(count(repeated) + about, repeated > 0 ? t.text : t.text_dim);
         }
         ImGui::EndTable();
     }

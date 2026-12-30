@@ -2,7 +2,7 @@
     "id": "com.cyxwiz.examples.program",
     "name": "Example Program",
     "version": "1.0.0",
-    "api_version": "1.8.0",
+    "api_version": "1.9.0",
     "description": "A plugin that brings a program of its own and starts it: a panel that counts primes in a second process",
     "author": "CyxWiz Lab",
     "license": "MIT",

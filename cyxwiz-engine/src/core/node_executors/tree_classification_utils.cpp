@@ -208,6 +208,17 @@ arrow::Status ReadClassificationLabels(
     return arrow::Status::OK();
 }
 
+arrow::Status CheckPredictionColumn(const arrow::Table& input,
+                                    const std::string& prediction_col,
+                                    const std::string& op_name) {
+    // Every column of that name: GetFieldIndex finds none when there are two.
+    if (!input.schema()->GetAllFieldIndices(prediction_col).empty()) {
+        return arrow::Status::Invalid(
+            op_name + ": prediction column '" + prediction_col + "' already exists");
+    }
+    return arrow::Status::OK();
+}
+
 arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
     const std::shared_ptr<arrow::Table>& input,
     const std::string& prediction_col,
@@ -215,6 +226,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassificationPredictions(
     bool numeric_labels,
     const std::vector<int>& predicted_classes,
     const std::string& op_name) {
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col, op_name));
     if (input->num_rows() != static_cast<int64_t>(predicted_classes.size())) {
         return arrow::Status::Invalid(
             op_name + ": prediction count does not match row count");

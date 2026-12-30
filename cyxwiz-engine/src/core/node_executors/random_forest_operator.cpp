@@ -107,6 +107,7 @@ RandomForestClassifierOperator::Apply(
         return arrow::Status::Invalid(
             "RandomForestClassifier: input table is null");
     }
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
 
     auto report_progress = [&](std::string stage,
                                std::string message,
@@ -261,7 +262,7 @@ RandomForestClassifierOperator::Apply(
     spdlog::info(
         "RandomForestClassifier: fit {} {}rows x {} features, classes={}, "
         "trees={}, max_depth={}, criterion={}, max_features={}; "
-        "predicted {} rows",
+        "predicted {} rows: {}",
         n_samples,
         split ? "Train " : "",
         resolved_features.size(),
@@ -270,7 +271,8 @@ RandomForestClassifierOperator::Apply(
         model.MaxDepth(),
         options_.criterion,
         options_.max_features,
-        n_rows);
+        n_rows,
+        accuracy);
 
     report_progress("Appending predictions",
                     "Appending RandomForest predictions",

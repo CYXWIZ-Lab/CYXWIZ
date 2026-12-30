@@ -22,6 +22,7 @@
 #include "core/sql_preview_worker.h"
 #include "core/filter_condition.h"
 #include "core/dataset_profiler.h"
+#include "core/explore_presentation.h"
 #include "core/plot/node_result_plan.h"
 #include "core/graph_document.h"
 #include <arrow/io/file.h>
@@ -1532,6 +1533,26 @@ void CheckGuidedOperations() {
     Check(t && again && t->Equals(*again), "the split is stable");
     t = one("number_rows", {{"name", "n"}, {"partition_by", json::array({"book_code"})}, {"order_by", json::array({{{"column", "word_count"}, {"descending", true}}})}});
     Check(t && t->num_rows() == 5, "number rows within books");
+
+    // Data Studio > Missing > Drop these rows on a column that holds NaN: the
+    // step drops the NaN rows, of either sign, with the empty one.
+    {
+        arrow::DoubleBuilder values;
+        const double not_a_number = std::numeric_limits<double>::quiet_NaN();
+        for (const double v : {1.0, not_a_number, std::copysign(not_a_number, -1.0), 5.0}) Check(values.Append(v).ok(), "reading");
+        Check(values.AppendNull().ok(), "empty reading");
+        std::shared_ptr<arrow::Array> a;
+        Check(values.Finish(&a).ok(), "finish");
+        const auto readings = arrow::Table::Make(arrow::schema({arrow::field("reading", arrow::float64())}), {a});
+        cyxwiz::guided::Context reading;
+        reading.inputs = {"input"};
+        reading.columns["input"] = {"reading"};
+        const auto generated = cyxwiz::guided::GenerateSql(cyxwiz::explore_view::KeepRowsWithValue("reading", {}, true), reading);
+        const auto kept = transform.Run(generated.sql, {{"input", readings}});
+        Check(kept.ok && kept.table->num_rows() == 2 && cell(kept.table, "reading", 0).rfind("1", 0) == 0 &&
+                  cell(kept.table, "reading", 1).rfind("5", 0) == 0,
+              "Drop these rows drops NaN and the empty row: " + kept.error);
+    }
     std::cout << "Guided operations passed\n";
 }
 
@@ -10126,7 +10147,7 @@ int main(int argc, char** argv) {
         R"("source_type":"file","file_path":")" + JsonEscapePath(csv_path.string()) +
         R"(","type":"csv","has_header":"true"}},)"
         R"({"id":119,"type":"GroupBy","name":"GroupMulti","parameters":{)"
-        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y) AS total_y"}})"
+        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y), SUM(y) AS total_y"}})"
         R"(],"links":[{"start_node":118,"end_node":119}]})";
 
     cyxwiz::PipelineExecutor group_by_multi_agg_executor;
@@ -10139,6 +10160,14 @@ int main(int argc, char** argv) {
     Check(grouped_multi_table != nullptr, "GroupBy multi-agg output table exists");
     Check(grouped_multi_table->schema()->GetFieldIndex("total_y") >= 0,
           "GroupBy should preserve SUM aggregation alias");
+    // Whole numbers sum to a whole number, not to text, under the same name
+    // with or without an alias.
+    for (const char* name : {"total_y", "sum(y)"}) {
+        const auto sum = grouped_multi_table->schema()->GetFieldByName(name);
+        Check(sum && sum->type()->id() == arrow::Type::INT64,
+              std::string("GroupBy SUM of whole numbers should be a whole number: ") + name + " is " +
+                  (sum ? sum->type()->ToString() : "missing"));
+    }
 
     const std::string missing_group_column_json =
         R"({"nodes":[)"

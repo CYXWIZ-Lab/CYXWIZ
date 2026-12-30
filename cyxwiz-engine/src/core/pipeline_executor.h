@@ -290,9 +290,9 @@ private:
     void RestoreRunCache(std::vector<Node>& nodes);
 
     // The names each node's completed runs registered (results and extra
-    // outputs), for ReleaseNodes; kept_nodes_ are Save / Deploy / Data Output
-    // nodes, whose results stay. Under owned_mutex_ (nodes complete on worker
-    // threads).
+    // outputs), for ReleaseNodes. Only Save and Deploy keep their tables.
+    // A file export does not keep its input table. Under owned_mutex_
+    // (nodes complete on worker threads).
     std::mutex owned_mutex_;
     std::map<int, std::set<std::string>> owned_names_;
     std::set<int> kept_nodes_;
@@ -350,6 +350,10 @@ private:
     // the graph has a split, followed by the supplied Validation / Test
     // inputs' rows when it is the training input; `name` otherwise.
     std::string PartitionedSource(int input_node, const std::string& name, const ExecutionContext& ctx);
+    // Says so when `node` learns from the Train rows and a step before it
+    // left the rows' marks out (a SQL step with a column list of its own, a
+    // Group By): it then learns from every row.
+    void WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes, const ExecutionContext& ctx);
     std::string graph_path_;              // the graph file the run came from (lineage)
     // In-memory copies of disk inputs (AdmitInputTable), kept until the next run.
     std::vector<std::string> admitted_inputs_;

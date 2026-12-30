@@ -14,6 +14,9 @@
 // the same figures, the Epochs field's start (the folds' median best epoch,
 // or the graph's without a validation part), the started line, a Cox Model
 // graph's fit card and result lines, and why the button is disabled.
+// Other model steps (TOFIX274 274.2c): a blend's, a classifier's and a
+// number's words, a classifier's folds without a loss, whose class shares
+// the folds keep.
 
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/test_executor.h"
@@ -23,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -93,6 +97,19 @@ void CheckCrossValidation() {
     Check(csv.rfind("repeat,fold,share,train_rows,val_rows,val_accuracy,val_macro_f1,val_loss,epochs,seconds\n1,1,1,266,67,0.9403,", 0) == 0 &&
               Has(csv, "\n1,5,1,267,66,0.9242,0.9244,0.2452,") && Has(csv, "# kind,classes") && Has(csv, "# rows used,333"),
           "csv: " + csv.substr(0, 140));
+
+    // A fold whose loss is not finite went wrong: said, never a mean of the
+    // others (or 0.000 when no fold has one).
+    CrossValidationOutcome wrong = PenguinsFolds();
+    wrong.runs[1].val.loss = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView one = BuildCrossValidationView(wrong);
+    Check(std::find(one.pills.begin(), one.pills.end(), "val loss not finite in 1 of 5 trainings") != one.pills.end() &&
+              one.rows[1].cells.back() == "not finite" && one.rows[0].cells.back() != "not finite",
+          "a fold with no finite loss is said: " + one.rows[1].cells.back());
+    for (auto& run : wrong.runs) run.val.loss = std::numeric_limits<double>::infinity();
+    const CrossValidationView all = BuildCrossValidationView(wrong);
+    Check(std::find(all.pills.begin(), all.pills.end(), "val loss not finite in 5 of 5 trainings") != all.pills.end(),
+          "no fold with a finite loss is not a loss of 0");
 
     // With a validation part: each fold's best epoch and its validation loss.
     CrossValidationOutcome validated = PenguinsFolds();
@@ -183,6 +200,17 @@ void CheckRegression() {
     Check(v.headline.rfind("MAE 369.8 \xC2\xB1 ", 0) == 0 && v.headers[3] == "MAE" && !v.percent, "regression headline: " + v.headline);
     Check(Has(v.sentence, "expect an error of about 369.8 on new rows.") && Has(v.sentence, "inside that range"), "regression sentence: " + v.sentence);
     Check(v.rows[4].flagged && Has(v.note, "Fold 5's MAE (600.0) stands apart"), "a hard fold: " + v.note);
+    // A fold whose numbers do not vary has no R-squared: a dash in its row, and
+    // the chip is the mean of the others.
+    o.runs[1].val.r2 = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView flat = BuildCrossValidationView(o);
+    Check(flat.pills.size() == 3 && flat.pills[1] == "R\xC2\xB2 0.700 \xC2\xB1 0.000" && flat.rows[1].cells[5] == "-" &&
+              flat.rows[0].cells[5] == "0.700" && flat.mean.cells[5] == "0.700",
+          "a fold with no R-squared: " + flat.pills[1] + ", " + flat.rows[1].cells[5]);
+    for (auto& run : o.runs) run.val.r2 = std::numeric_limits<double>::quiet_NaN();
+    const CrossValidationView none = BuildCrossValidationView(o);
+    Check(none.pills[1] == "R\xC2\xB2 not defined" && none.rows[0].cells[5] == "-" && none.mean.cells[5] == "-",
+          "no fold with an R-squared: " + none.pills[1]);
 }
 
 void CheckProgressAndShares() {
@@ -748,6 +776,153 @@ void CheckAllRows() {
     Check(AllRowsBlocker(o, false, "", false).empty(), "otherwise enabled");
 }
 
+// The other model steps of a graph that trains nothing (Random Forest,
+// Gradient Boosting, a blend): their words, a classifier's folds without a
+// loss, and the fit on all rows by accuracy or MAE.
+void CheckFittedModels() {
+    FittedModelStep forest;
+    forest.node = 3;
+    forest.name = "Forest";
+    forest.model = "Random Forest";
+    forest.kind = CrossValidationTarget::Classes;
+    forest.target_column = "species";
+    forest.members.push_back({3, "Forest", "Random Forest", CrossValidationTarget::Classes, "species", ""});
+    FittedModelStep cox;
+    cox.node = 1;
+    cox.name = "Cox Model";
+    cox.model = "Cox Model";
+    cox.time_column = "duration";
+    cox.event_column = "event";
+    cox.members.push_back({1, "Cox Model", "Cox Model", CrossValidationTarget::TimeToEvent, "duration", "event"});
+    FittedModelStep trees = cox;
+    trees.node = trees.members.front().node = 2;
+    trees.name = trees.members.front().name = "Trees";
+    trees.model = trees.members.front().model = "Gradient Boosting";
+    FittedModelStep blend = cox;
+    blend.node = 5;
+    blend.name = "Blend";
+    blend.model = "Combine Predictions";
+    blend.members.push_back(trees.members.front());
+
+    // The view's opening sentence.
+    Check(FittedFoldsSentence(cox) == "Fits the open graph's Cox Model once per fold on the other folds' rows, and scores the "
+                                      "fold it did not see by the C-index of its risk. Nothing trains; the graph's own test "
+                                      "rows stay out.",
+          "a Cox Model's sentence, as it was: " + FittedFoldsSentence(cox));
+    Check(Has(FittedFoldsSentence(trees), "Fits the open graph's Gradient Boosting once per fold") &&
+              Has(FittedFoldsSentence(trees), "it did not see by the C-index of its risk."),
+          "a risk of trees: " + FittedFoldsSentence(trees));
+    Check(Has(FittedFoldsSentence(forest), "Fits the open graph's Random Forest once per fold") &&
+              Has(FittedFoldsSentence(forest), "it did not see by the accuracy and macro F1 of its classes."),
+          "classes: " + FittedFoldsSentence(forest));
+    Check(Has(FittedFoldsSentence(blend), "Fits the open graph's model steps once per fold") &&
+              Has(FittedFoldsSentence(blend), "the fold they did not see by the C-index of 'Blend'."),
+          "a blend names its steps for the fit and its node for the score: " + FittedFoldsSentence(blend));
+    FittedModelStep refused = forest;
+    refused.refusal = "the answer of 'KNN' comes from a step that learns from every row";
+    Check(FittedFoldsSentence(refused) == "The answer of 'KNN' comes from a step that learns from every row.",
+          "an answer that cannot be scored says why: " + FittedFoldsSentence(refused));
+
+    // A classifier's folds: no loss, so none in the chips, the table and the
+    // CSV, no epochs, and the fold that stands apart goes by its accuracy.
+    CrossValidationOutcome classes = PenguinsFolds();
+    classes.fitted = true;
+    classes.words = forest.Words();
+    const double accuracy[] = {0.94, 0.95, 0.94, 0.95, 0.80};
+    for (size_t k = 0; k < classes.runs.size(); ++k) {
+        classes.runs[k].val.accuracy = accuracy[k];
+        classes.runs[k].val.loss = 0.0;
+    }
+    const CrossValidationView v = BuildCrossValidationView(classes);
+    Check(v.headline == "Accuracy 91.6% \xC2\xB1 6.5 over 5 folds" && v.pills.size() == 3 &&
+              v.pills[0] == "macro F1 0.945 \xC2\xB1 0.017" && v.pills[1] == "range 80.0% .. 95.0%",
+          "the headline and chips, no loss: " + v.headline);
+    Check(v.headers == std::vector<std::string>{"Fold", "training rows", "validation rows", "accuracy", "macro F1"} &&
+              v.rows[0].cells.size() == 5 && v.mean.cells.size() == 5 && v.mean.cells[3] == "91.6%",
+          "the table has no loss column");
+    Check(v.watch_column == 3 && v.rows[4].flagged && !v.rows[0].flagged &&
+              v.note == "Fold 5's accuracy (80.0%) stands apart: its rows are harder to classify.",
+          "a fold of low accuracy stands apart: " + v.note);
+    const std::string csv = OutcomeCsv(classes);
+    Check(csv.rfind("repeat,fold,share,train_rows,val_rows,val_accuracy,val_macro_f1,seconds\n", 0) == 0 && !Has(csv, "loss"),
+          "the CSV has no loss and no epochs: " + csv.substr(0, 90));
+
+    // Fit on all rows, by kind.
+    const AllRowsCard card = BuildAllRowsCard(classes);
+    Check(card.fitted && card.button_hint == "Fit the graph's Random Forest once on the rows these folds used, and score the "
+                                             "graph's test rows by its accuracy and macro F1. Nothing is kept.",
+          "a classifier's fit button: " + card.button_hint);
+    Check(card.paragraph == "Fits the graph's Random Forest once on the 333 rows these folds used, through the graph's data "
+                            "steps. The graph has no test rows, so there is no accuracy to score.",
+          "a classifier's fit without test rows: " + card.paragraph);
+    Check(Has(card.warning, "and the Random Forest's model file stay as they are."), "its warning: " + card.warning);
+    classes.test_rows_left_out = 45;
+    Check(Has(BuildAllRowsCard(classes).paragraph,
+              "The graph's 45 test rows stay out of the fit and are scored by its accuracy and macro F1."),
+          "a classifier's fit: " + BuildAllRowsCard(classes).paragraph);
+    CrossValidationOutcome numbers = classes;
+    numbers.kind = CrossValidationTarget::Numbers;
+    numbers.words = trees.Words();
+    Check(Has(BuildAllRowsCard(numbers).paragraph, "Fits the graph's Gradient Boosting once on the 333 rows") &&
+              Has(BuildAllRowsCard(numbers).paragraph, "are scored by its MAE, RMSE and R\xC2\xB2."),
+          "a number's fit: " + BuildAllRowsCard(numbers).paragraph);
+    CrossValidationOutcome blended = TimeToEventFolds();
+    blended.fitted = true;
+    blended.words = blend.Words();
+    const AllRowsCard blend_card = BuildAllRowsCard(blended);
+    Check(blend_card.paragraph == "Fits the graph's model steps once on the 1,275 rows these folds used (781 events), through "
+                                  "the graph's data steps. The graph's 225 test rows stay out of the fit and are scored by "
+                                  "the C-index of 'Blend'.",
+          "a blend's fit: " + blend_card.paragraph);
+    Check(Has(blend_card.warning, "and the model steps' model files stay as they are."), "its warning: " + blend_card.warning);
+
+    AllRowsFit fit;
+    fit.ok = true;
+    fit.kind = CrossValidationTarget::Classes;
+    fit.words = forest.Words();
+    fit.rows = 288;
+    fit.test_rows = 45;
+    fit.test.accuracy = 0.9111;
+    fit.test.macro_f1 = 0.905;
+    Check(AllRowsFittedLine(fit).text == "Fitted on all rows: 288 rows. Accuracy on the 45 test rows: 91.1%, macro F1 0.905.",
+          "a classifier's fitted line: " + AllRowsFittedLine(fit).text);
+    fit.kind = CrossValidationTarget::Numbers;
+    fit.test.mae = 1.25;
+    fit.test.rmse = 1.6;
+    fit.test.r2 = 0.81;
+    Check(AllRowsFittedLine(fit).text == "Fitted on all rows: 288 rows. MAE on the 45 test rows: 1.250, RMSE 1.600, R\xC2\xB2 0.810.",
+          "a number's fitted line: " + AllRowsFittedLine(fit).text);
+    fit.kind = CrossValidationTarget::TimeToEvent;
+    fit.words = blend.Words();
+    fit.events = 150;
+    fit.test_events = 20;
+    fit.test_c_index = 0.7203;
+    fit.test_c_index_text = "0.720";
+    Check(AllRowsFittedLine(fit).text == "Fitted on all rows: 288 rows (150 events). C-index of 'Blend' on the 45 test rows (20 "
+                                         "events): 0.720.",
+          "a blend's fitted line: " + AllRowsFittedLine(fit).text);
+
+    // The node's settings line: whose class shares the folds keep.
+    GraphTarget target;
+    target.kind = CrossValidationTarget::Classes;
+    target.fitted = forest;
+    const CrossValidationSettings settings{};
+    const auto line = [&] { return NodeSettingsLine("Cross-Validation", settings, target, false); };
+    Check(Has(line(), "class shares kept if the rows hold a label column, seed 42"), "before the rows load: " + line());
+    target.fold_events_column = "species";
+    Check(Has(line(), "class shares kept, seed 42"), "the rows hold the target: " + line());
+    target.fold_events_column = "kind";
+    Check(Has(line(), "class shares kept by the Data Input's 'kind' (the data steps make 'species')"),
+          "by the Data Input's own label: " + line());
+    target.fold_events_column = "";
+    Check(Has(line(), "class shares not kept (the data steps make 'species', and the Data Input's rows hold no label column of "
+                      "their own)"),
+          "no label in the rows: " + line());
+    target.fitted.reset();
+    target.fold_events_column.reset();
+    Check(Has(line(), "class shares kept, seed 42"), "a graph that trains classes, as before: " + line());
+}
+
 }  // namespace
 
 int main() {
@@ -757,8 +932,10 @@ int main() {
     CheckProgressAndShares();
     CheckTimeToEvent();
     CheckAllRows();
+    CheckFittedModels();
     std::cout << "cross-validation presentation: headline, range and single test, standing-out fold, learning curve, regression, "
                  "progress, shares, time to event with repeats, filter, chips, strata, too few events, best val loss, "
-                 "validation share, quoted csv, frozen columns, finished run, graph-bound results, train on all rows. OK\n";
+                 "validation share, quoted csv, frozen columns, finished run, graph-bound results, train on all rows, fitted "
+                 "classes, numbers and blends. OK\n";
     return 0;
 }

@@ -143,6 +143,38 @@ public:
 }  // namespace
 
 int main() {
+    {
+        // Reject a malformed later shape before invoking any extension.
+        // An empty request or zero probe budget used to pass vacuously.
+        int factories = 0;
+        const auto module = [&](const std::vector<size_t>&) {
+            ++factories;
+            return std::make_unique<Softsign>(false);
+        };
+        const auto loss = [&]() {
+            ++factories;
+            return std::unique_ptr<cyxwiz::Loss>();
+        };
+        const auto reject = [&](const cyxwiz::GradientCheckOptions& options, const std::string& label) {
+            const auto a = cyxwiz::CheckModuleGradients(module, options);
+            const auto b = cyxwiz::CheckLossGradients(loss, cyxwiz::LossCheckTargets::OneHot, options);
+            Check(!a.passed && !b.passed && !a.error.empty() && !b.error.empty() && factories == 0,
+                  "reject before module or loss construction: " + label);
+        };
+        cyxwiz::GradientCheckOptions options;
+        options.input_shapes.clear();
+        reject(options, "no shapes");
+        options.input_shapes = {{2, 3}, {2, 0}};
+        reject(options, "zero-width classes");
+        options.input_shapes = {{(std::numeric_limits<size_t>::max)(), 2}};
+        reject(options, "element count overflow");
+        options.input_shapes = {{2, 3}};
+        options.max_elements = 0;
+        reject(options, "no probes");
+        options.max_elements = 1;
+        options.absolute_floor = 0.0;
+        reject(options, "zero error floor");
+    }
     std::cout << "correct gradients pass\n";
     {
         const auto r = cyxwiz::CheckModuleGradients(

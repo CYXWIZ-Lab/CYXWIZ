@@ -1488,6 +1488,26 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training optimizer configuration"},
         {gui::NodeType::Adagrad, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},
+        {gui::NodeType::Adadelta, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::LAMB, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::Lion, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::Adamax, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::RAdam, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::Adafactor, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::Muon, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::ASGD, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::Rprop, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
+        {gui::NodeType::LARS, PipelineTrainingSupportRole::Optimizer,
+         "compiled into training optimizer configuration"},
         {gui::NodeType::NAdam, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},
 
@@ -1968,6 +1988,8 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::DBSCANCluster:
         case NodeType::HierarchicalCluster:
         case NodeType::GMMCluster:
+        case NodeType::TSNENode:
+        case NodeType::UMAPNode:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
         case NodeType::NaiveBayesClassifier:

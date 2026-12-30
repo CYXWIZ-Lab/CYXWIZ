@@ -217,7 +217,7 @@ void PolicyPlaybackPanel::RenderPlay(const std::shared_ptr<rl::TrainedPolicy>& p
     in.message = s.message;
     in.environment_key = policy->config.environment_key;
     in.environment_id = policy->config.environment.id;
-    in.discrete = policy->config.environment.discrete_actions;
+    in.discrete = policy->config.environment.OneChoice();
     in.source = pb::PolicySource(file_name_, policy->steps);
     in.device = rl_device::BackendWord(ExecutionDeviceSelectionBackendName(policy->device_type));
     in.episode = s.episode;

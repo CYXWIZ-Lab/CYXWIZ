@@ -92,6 +92,13 @@ int main() {
     img.path_share = 1.0;
     Check(InferRole(img) == ColumnRole::FilePath, "image paths");
     Check(InferRole(F("when", T::Temporal, 100)) == ColumnRole::DateTime, "date type");
+    // Unique per row needs an exact count: an estimate can meet the row count.
+    ColumnFacts code = F("code", T::Text, 8582, 12.0), number = F("C0", T::Integer, 8582);
+    Check(InferRole(code, &why) == ColumnRole::Id && why == "unique per row", "a different text in every row: " + why);
+    Check(InferRole(number, &why) == ColumnRole::Id && why == "row number", "a CSV's row numbers: " + why);
+    code.distinct_exact = number.distinct_exact = false;
+    Check(InferRole(code, &why) == ColumnRole::Text, "an estimated count makes no text an ID: " + why);
+    Check(InferRole(number, &why) == ColumnRole::Numeric, "nor a number: " + why);
     Check(LooksLikeDate("2024-05-01") && LooksLikeDate("2024/05/01") && LooksLikeDate("2024-05-01T10:00:00") && LooksLikeDate("01/05/2024") &&
               LooksLikeDate("2024-05") && !LooksLikeDate("hello") && !LooksLikeDate("12345") && !LooksLikeDate("2024-05-01x"),
           "date shapes");

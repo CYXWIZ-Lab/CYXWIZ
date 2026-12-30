@@ -62,6 +62,9 @@ af::dtype StatisticsType() {
 // Per-feature statistics over the batch, on the semantic (row-major)
 // [batch, features] view, matching PyTorch BatchNorm1d.
 Tensor BatchNormModule::Forward(const Tensor& input) {
+    // A failed forward must not let backward reuse another batch's statistics.
+    normalized_ = Tensor();
+    std_inv_ = Tensor();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 2 ||
         shape[0] == 0 || shape[1] != num_features_ ||
@@ -75,12 +78,20 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
         const af::dtype wide = StatisticsType();
         const af::array x = input.GetSemanticArray().as(wide);
         const af::dim4 down(static_cast<dim_t>(batch_size));
-        af::array mean = FeatureRow(running_mean_).as(wide);
-        af::array var = FeatureRow(running_var_).as(wide);
+        af::array mean, var;
         if (is_training_) {
-            mean = af::mean(x, 0);
+            // Reuse backward's column-sum kernel on devices that can widen
+            // Float32. Keep the native mean where a Float32 sum could overflow.
+            const auto column_mean = [wide, batch_size](const af::array& values) {
+                return wide == f64 ? af::sum(values, 0) / static_cast<double>(batch_size)
+                                   : af::mean(values, 0);
+            };
+            mean = column_mean(x);
             const af::array centered = x - af::tile(mean, down);
-            var = af::mean(centered * centered, 0);
+            var = column_mean(centered * centered);
+        } else {
+            mean = FeatureRow(running_mean_).as(wide);
+            var = FeatureRow(running_var_).as(wide);
         }
         const af::array inverse_wide = 1.0 / af::sqrt(var + static_cast<double>(eps_));
         const af::array normalized_wide = (x - af::tile(mean, down)) * af::tile(inverse_wide, down);
@@ -88,8 +99,6 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
                              af::tile(FeatureRow(beta_).as(wide), down)).as(f32);
         const af::array normalized = normalized_wide.as(f32);
         const af::array inverse = inverse_wide.as(f32);
-        mean = mean.as(f32);
-        var = var.as(f32);
         EvalArrays(y, normalized);
         // Publish state only once every device result exists.
         if (is_training_) {
@@ -98,9 +107,9 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
             const float unbiased = batch_size > 1
                 ? static_cast<float>(batch_size) / static_cast<float>(batch_size - 1) : 1.0f;
             const std::vector<size_t> feature_shape{num_features_};
-            const af::array next_mean = af::flat((1.0f - momentum_) * FeatureRow(running_mean_) + momentum_ * mean);
+            const af::array next_mean = af::flat((1.0f - momentum_) * FeatureRow(running_mean_) + momentum_ * mean.as(f32));
             const af::array next_var =
-                af::flat((1.0f - momentum_) * FeatureRow(running_var_) + momentum_ * unbiased * var);
+                af::flat((1.0f - momentum_) * FeatureRow(running_var_) + momentum_ * unbiased * var.as(f32));
             // Evaluated here: left lazy, each estimate is an expression over
             // the previous one, a kernel that grows every batch (slower, then
             // over a GPU's kernel parameter limit).
@@ -110,11 +119,11 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
         }
         // Kept in eval too: a gradient through the evaluated model (saliency)
         // goes back through the running statistics.
+        Tensor output = Tensor::FromSemanticArray(y, shape);
         std_inv_ = Tensor::FromSemanticArray(af::flat(inverse), std::vector<size_t>{num_features_});
         normalized_ = Tensor::FromSemanticArray(normalized, shape);
-        input_cache_ = input;
         forward_training_ = is_training_;
-        return Tensor::FromSemanticArray(y, shape);
+        return output;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("BatchNormModule::Forward failed on the ArrayFire device: ") + e.what());
     }
@@ -122,8 +131,7 @@ Tensor BatchNormModule::Forward(const Tensor& input) {
 
 Tensor BatchNormModule::Backward(const Tensor& grad_output) {
     const auto& shape = grad_output.Shape();
-    if (input_cache_.Shape().size() != 2 || grad_output.GetDataType() != DataType::Float32 ||
-        shape != input_cache_.Shape() || shape[1] != num_features_) {
+    if (shape.size() != 2 || shape != normalized_.Shape() || grad_output.GetDataType() != DataType::Float32) {
         throw std::invalid_argument("BatchNormModule: backward requires a matching forward pass");
     }
     try {
@@ -132,18 +140,18 @@ Tensor BatchNormModule::Backward(const Tensor& grad_output) {
         const af::array normalized = normalized_.GetSemanticArray().as(wide);
         const af::dim4 down(static_cast<dim_t>(shape[0]));
         const double count = static_cast<double>(shape[0]);
-        const af::array weighted = dy * af::tile(FeatureRow(gamma_).as(wide), down);
-        // Batch statistics depend on every row; running ones (eval) are
-        // constants, so the input gradient is only the per-feature scale, as
-        // BatchNorm2DLayer does. The mode is the one the forward ran in.
-        const af::array std_inv = FeatureRow(std_inv_).as(wide);
+        // Gamma and the inverse deviation are constant down each column.
+        // Reuse both parameter reductions for dX before narrowing to Float32.
+        const af::array sum_dy = af::sum(dy, 0);
+        const af::array sum_dy_norm = af::sum(dy * normalized, 0);
+        const af::array scale = FeatureRow(gamma_).as(wide) * FeatureRow(std_inv_).as(wide);
+        // Evaluation uses fixed statistics, even if the mode has since changed.
         const af::array dx = (forward_training_
-            ? af::tile(std_inv, down) / count *
-                  (count * weighted - af::tile(af::sum(weighted, 0), down) -
-                   normalized * af::tile(af::sum(weighted * normalized, 0), down))
-            : weighted * af::tile(std_inv, down)).as(f32);
-        const af::array grad_gamma = af::flat(af::sum(dy * normalized, 0)).as(f32);
-        const af::array grad_beta = af::flat(af::sum(dy, 0)).as(f32);
+            ? af::tile(scale / count, down) *
+                  (count * dy - af::tile(sum_dy, down) - normalized * af::tile(sum_dy_norm, down))
+            : dy * af::tile(scale, down)).as(f32);
+        const af::array grad_gamma = af::flat(sum_dy_norm).as(f32);
+        const af::array grad_beta = af::flat(sum_dy).as(f32);
         dx.eval();
         EvalArrays(grad_gamma, grad_beta);
         const std::vector<size_t> feature_shape{num_features_};
@@ -165,6 +173,18 @@ std::map<std::string, Tensor> BatchNormModule::GetParameters() {
 }
 
 void BatchNormModule::SetParameters(const std::map<std::string, Tensor>& params) {
+    bool replacing = false;
+    for (const auto& [name, value] : params) {
+        if (name != "gamma" && name != "beta" && name != "running_mean" && name != "running_var") continue;
+        if (value.GetDataType() != DataType::Float32 || value.Shape().size() != 1 ||
+            value.Shape()[0] != num_features_) {
+            throw std::invalid_argument("BatchNormModule: " + name + " must be Float32 [num_features]");
+        }
+        replacing = true;
+    }
+    if (!replacing) return;
+    normalized_ = Tensor();
+    std_inv_ = Tensor();
     if (params.count("gamma")) gamma_ = params.at("gamma");
     if (params.count("beta")) beta_ = params.at("beta");
     if (params.count("running_mean")) running_mean_ = params.at("running_mean");

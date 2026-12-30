@@ -4,9 +4,6 @@
 #include "ui_tokens.h"
 #include "../core/texture_manager.h"
 
-#include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc.hpp>
-
 #include <algorithm>
 
 namespace gui {
@@ -198,38 +195,13 @@ void ImageThumbnails::Work() {
             path = std::move(requests_.back());  // the newest: what is on screen now
             requests_.pop_back();
         }
-        Decoded d;
-        try {
-            d = Decode(path);
-        } catch (const cv::Exception&) {
-            d.failed = true;
-        }
-        d.path = std::move(path);
+        auto picture = cyxwiz::ReadSourceThumbnail(path, size_);
+        const bool failed = picture.rgba.empty();
+        Decoded d{std::move(path), std::move(picture.rgba), picture.width, picture.height, failed};
         std::lock_guard<std::mutex> lock(mutex_);
         if (stop_) return;
         done_.push_back(std::move(d));
     }
-}
-
-ImageThumbnails::Decoded ImageThumbnails::Decode(const std::string& path) const {
-    Decoded d;
-    // 8-bit BGR, as the Engine shows colour. EXIF orientation is ignored, as
-    // training, the index and the viewer read the pixels as stored: a phone
-    // photo shows here the way the model gets it.
-    cv::Mat image = cv::imread(path, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
-    if (image.empty()) {
-        d.failed = true;
-        return d;
-    }
-    const double scale = std::min(1.0, static_cast<double>(size_) / std::max(image.cols, image.rows));
-    d.width = std::max(1, static_cast<int>(image.cols * scale + 0.5));
-    d.height = std::max(1, static_cast<int>(image.rows * scale + 0.5));
-    if (image.cols != d.width || image.rows != d.height)
-        cv::resize(image, image, cv::Size(d.width, d.height), 0, 0, cv::INTER_AREA);
-    d.rgba.resize(static_cast<size_t>(d.width) * d.height * 4);
-    cv::Mat rgba(d.height, d.width, CV_8UC4, d.rgba.data());
-    cv::cvtColor(image, rgba, cv::COLOR_BGR2RGBA);
-    return d;
 }
 
 }  // namespace gui

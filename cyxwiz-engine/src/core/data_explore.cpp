@@ -1,5 +1,7 @@
 #include "data_explore.h"
 
+#include "nan_as_null_sql.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -66,18 +68,22 @@ std::string Numbered(const std::string& table) {
     return "(SELECT row_number() OVER () AS \"row\", * FROM " + Q::QuoteIdentifier(table) + ")";
 }
 
+// A number column's value as DOUBLE, NULL when missing or NaN.
+std::string NumberSql(const std::string& column) { return NanAsNullSql("CAST(" + Q::QuoteIdentifier(column) + " AS DOUBLE)"); }
+
 }  // namespace
 
 std::string MissingCondition(const std::string& column, const std::vector<std::string>& texts,
                              std::vector<QueryParam>& params) {
     const std::string col = Q::QuoteIdentifier(column);
-    if (texts.empty()) return col + " IS NULL";
+    const std::string missing = "(" + col + " IS NULL OR " + IsNanSql(col);
+    if (texts.empty()) return missing + ")";
     std::string in;
     for (const auto& text : texts) {
         in += in.empty() ? "?" : ", ?";
         params.push_back(QueryParam::Of(text));
     }
-    return "(" + col + " IS NULL OR CAST(" + col + " AS VARCHAR) IN (" + in + "))";
+    return missing + " OR CAST(" + col + " AS VARCHAR) IN (" + in + "))";
 }
 
 MissingSummary SummariseMissing(const DatasetProfile& profile, const MissingTexts& texts, const QueryRunner& run) {
@@ -226,11 +232,11 @@ OutlierBounds BoundsFor(const ProfiledColumn& c, OutlierRule rule, double factor
 }
 
 double MedianAbsoluteDeviation(const std::string& table, const ProfiledColumn& c, const QueryRunner& run, std::string* error) {
-    const std::string col = "CAST(" + Q::QuoteIdentifier(c.facts.name) + " AS DOUBLE)";
+    const std::string col = NumberSql(c.facts.name);
     QueryResult r = Run(run, table,
                         "SELECT CAST(quantile_cont(abs(" + col + " - m), 0.5) AS DOUBLE) AS mad FROM " + Q::QuoteIdentifier(table) +
-                            ", (SELECT quantile_cont(" + col + ", 0.5) AS m FROM " + Q::QuoteIdentifier(table) + ") WHERE " +
-                            Q::QuoteIdentifier(c.facts.name) + " IS NOT NULL",
+                            ", (SELECT quantile_cont(" + col + ", 0.5) AS m FROM " + Q::QuoteIdentifier(table) + ") WHERE " + col +
+                            " IS NOT NULL",
                         {}, "Outliers");
     if (!r.ok) {
         if (error) *error = ErrorOf(r);
@@ -241,7 +247,7 @@ double MedianAbsoluteDeviation(const std::string& table, const ProfiledColumn& c
 
 OutlierCounts CountOutliers(const std::string& table, const ProfiledColumn& c, const OutlierBounds& b, const QueryRunner& run) {
     OutlierCounts n;
-    const std::string col = Q::QuoteIdentifier(c.facts.name);
+    const std::string col = ValueSql(c);  // DuckDB sorts a NaN above every bound
     QueryResult r = Run(run, table,
                         "SELECT count_if(" + col + " < " + Num(b.lo) + ") AS lo, count_if(" + col + " > " + Num(b.hi) + ") AS hi FROM " +
                             Q::QuoteIdentifier(table),
@@ -259,7 +265,7 @@ RowPage OutlierRows(const std::string& table, const ProfiledColumn& c, OutlierRu
                     const QueryRunner& run, size_t limit) {
     RowPage page;
     page.offset = offset;
-    const std::string col = Q::QuoteIdentifier(c.facts.name);
+    const std::string col = ValueSql(c);
     const std::string x = "CAST(" + col + " AS DOUBLE)";
     std::string score;
     switch (rule) {
@@ -291,9 +297,9 @@ Bins CountBins(const std::string& table, const std::string& column, double min, 
     const double width = (max - min) / bins;
     for (int i = 0; i <= bins; ++i) b.edges.push_back(min + width * i);
     b.counts.assign(static_cast<size_t>(bins), 0);
-    const std::string col = Q::QuoteIdentifier(column);
+    const std::string col = NumberSql(column);
     QueryResult r = Run(run, table,
-                        "SELECT least(greatest(CAST(floor((CAST(" + col + " AS DOUBLE) - " + Num(min) + ") / " + Num(width) +
+                        "SELECT least(greatest(CAST(floor((" + col + " - " + Num(min) + ") / " + Num(width) +
                             ") AS BIGINT), 0), " + std::to_string(bins - 1) + ") AS b, count(*) AS n FROM " +
                             Q::QuoteIdentifier(table) + " WHERE " + col + " IS NOT NULL GROUP BY 1",
                         {}, "Histogram");
@@ -310,7 +316,7 @@ Bins CountBins(const std::string& table, const std::string& column, double min, 
 
 ColumnFigures Figures(const std::string& table, const std::string& column, bool exact, const QueryRunner& run) {
     ColumnFigures f;
-    const std::string col = "CAST(" + Q::QuoteIdentifier(column) + " AS DOUBLE)";
+    const std::string col = NumberSql(column);
     const std::string from = " FROM " + Q::QuoteIdentifier(table);
     const std::string q = exact ? "quantile_cont(" : "approx_quantile(";
     std::string sql = "SELECT count(" + col + ") AS n, avg(" + col + ") AS mean, stddev_samp(" + col + ") AS sd, var_samp(" + col +
@@ -344,7 +350,7 @@ ColumnFigures Figures(const std::string& table, const std::string& column, bool 
     // The most frequent value (the smallest of a tie) and the whiskers.
     const double lo = f.q1 - 1.5 * f.iqr, hi = f.q3 + 1.5 * f.iqr;
     QueryResult m = Run(run, table,
-                        "SELECT " + col + " AS v, count(*) AS n" + from + " WHERE " + Q::QuoteIdentifier(column) +
+                        "SELECT " + col + " AS v, count(*) AS n" + from + " WHERE " + col +
                             " IS NOT NULL GROUP BY 1 ORDER BY n DESC, v LIMIT 1",
                         {}, "Distribution");
     QueryResult w = Run(run, table,
@@ -364,9 +370,9 @@ ColumnFigures Figures(const std::string& table, const std::string& column, bool 
 
 ColumnFit FitColumn(const std::string& table, const std::string& column, size_t non_null, const QueryRunner& run) {
     ColumnFit c;
-    const std::string col = Q::QuoteIdentifier(column);
+    const std::string col = NumberSql(column);
     c.sampled = non_null > kFitValues;
-    std::string sql = "SELECT CAST(" + col + " AS DOUBLE) AS v FROM " + Q::QuoteIdentifier(table) + " WHERE " + col + " IS NOT NULL";
+    std::string sql = "SELECT " + col + " AS v FROM " + Q::QuoteIdentifier(table) + " WHERE " + col + " IS NOT NULL";
     if (c.sampled) sql = "SELECT v FROM (" + sql + ") USING SAMPLE reservoir(" + std::to_string(kFitValues) + " ROWS) REPEATABLE (42)";
     QueryResult r = Run(run, table, sql, {}, "Distribution fits");
     if (!r.ok) {
