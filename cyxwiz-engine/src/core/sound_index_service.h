@@ -14,8 +14,8 @@
 namespace cyxwiz {
 
 // Starts (or restarts) the index of `dataset`, loaded as `entry`; a build still
-// running for it is stopped. `again`: reads every file, whatever the project kept of it.
-// `heard`: what their check
+// running for it is stopped, and the table of other recordings goes. `again`:
+// reads every file, whatever the project kept of it. `heard`: what their check
 // just found (LoadAudioManifest).
 void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry::AudioDatasetEntry& entry,
                                  bool again = false, std::shared_ptr<HeardSounds> heard = nullptr);

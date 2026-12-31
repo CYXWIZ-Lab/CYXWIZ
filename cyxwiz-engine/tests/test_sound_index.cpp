@@ -8,11 +8,14 @@
 #include "audio_file_test_util.h"
 #include "oracle/oracle_test.h"
 
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/async_task_manager.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sound_gallery_presentation.h"
 #include "../src/core/sound_index.h"
+#include "../src/core/sound_index_service.h"
 
 #include <arrow/api.h>
 #include <cyxwiz/audio_processing.h>
@@ -412,6 +415,46 @@ void TestHeardWhileChecked(const fs::path& project) {
     Check(BuildSoundIndex(Load(set))->files_read == 0, "and it is kept");
 }
 
+// The table queries read, and the work behind it, go with the recordings.
+void TestService(const fs::path& project) {
+    std::printf("The index of a loaded set\n");
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const std::string name = "clips", table = cyxwiz::DataRegistry::ImageIndexName(name);
+    const auto wait = [](const auto& until) {
+        for (int i = 0; i < 1000 && !until(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return until();
+    };
+    using State = cyxwiz::ImageIndexStatus::State;
+    const auto ready = [&] { return cyxwiz::GetSoundIndexStatus(name).state == State::Ready; };
+    const auto rows = [&] {
+        const auto data = registry.GetArrowDataset(table);
+        return data ? data->GetNumRows() : -1;
+    };
+    const fs::path few = project / "few", many = project / "many";
+    for (int i = 0; i < 2; ++i) WriteAudio(few / "a" / (std::to_string(i) + ".wav"), kWav, 8000, Tone(800, 300.0 + i, 8000));
+    for (int i = 0; i < 100; ++i) WriteAudio(many / "a" / (std::to_string(i) + ".wav"), kWav, 8000, Tone(800, 300.0 + i, 8000));
+    const Entry first = Load(few), second = Load(many);
+    registry.RegisterAudioDataset(name, first);
+    cyxwiz::BuildSoundIndexInBackground(name, first);
+    Check(wait(ready) && rows() == 2, "it is a table: " + std::to_string(rows()));
+
+    cyxwiz::BuildSoundIndexInBackground(name, first);
+    Check(rows() == 2, "made again of the same recordings, the table stays");
+    Check(wait(ready), "and is made");
+    registry.RegisterAudioDataset(name, second);
+    cyxwiz::BuildSoundIndexInBackground(name, second);
+    cyxwiz::StopSoundIndex(name);
+    wait([&] { return cyxwiz::GetSoundIndexStatus(name).state != State::Building; });
+    Check(rows() != 2, "other recordings under the name: the old table is not taken for theirs: " + std::to_string(rows()));
+
+    registry.UnloadDataset(name);
+    Check(rows() == -1, "unloaded, the table goes");
+    registry.RegisterAudioDataset("other", first);
+    cyxwiz::BuildSoundIndexInBackground("other", first);
+    Check(!cyxwiz::GetSoundIndex(name) && cyxwiz::GetSoundIndexStatus(name).state == State::None, "and its index, with no window open");
+    registry.UnloadDataset("other");
+}
+
 // libsndfile has one place for why a file did not open, which every open clears.
 void TestReasons(const fs::path& set) {
     std::printf("Why a file cannot be read, while others are opened\n");
@@ -533,10 +576,12 @@ int main() {
         TestLabelsFileChanged(project);
         TestNotUtf8(project);
         TestHeardWhileChecked(project);
+        TestService(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());
     }
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
     cyxwiz::SetProjectCacheRoot("");
     fs::remove_all(project, ec);
     std::printf(failures == 0 ? "[PASS] sound index\n" : "[FAIL] %d check(s)\n", failures);
