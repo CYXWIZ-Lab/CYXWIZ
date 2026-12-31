@@ -4,6 +4,8 @@
 
 #include "../src/core/dashboard/dashboard_model.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -162,7 +164,7 @@ int main() {
 
     // Widget kinds: KPI, Table and every plot kind but the decision boundary
     // (it draws a fitted model, not the board's table).
-    Check(WidgetKinds().size() == 3 + plot::Kinds().size() - 1, "every table plot kind is a widget kind (plus KPI, Table, Missing values)");
+    Check(WidgetKinds().size() == 4 + plot::Kinds().size() - 1, "every table plot kind is a widget kind (plus KPI, Table, Missing values, Samples)");
     Check(!FindWidgetKind("plot.decision_boundary"), "no decision boundary widget");
     const WidgetKind* h = FindWidgetKind("plot.histogram");
     Check(h && h->type == WidgetType::Plot && h->plot_kind == plot::Kind::Histogram && h->x_need == FieldNeed::Number, "histogram kind");
@@ -173,7 +175,43 @@ int main() {
               RoleFits(ColumnRole::Category, FieldNeed::Category) && !RoleFits(ColumnRole::Ignore, FieldNeed::Any), "roles fit slots");
     Check(MeasureFromId("missing_pct") == Measure::MissingPct && std::string(MeasureLabel(Measure::Count)) == "Rows", "measures");
 
+    // Samples (TOFIX222): its settings are saved, the page looked at is not.
+    {
+        for (const auto& widget : nlohmann::json::parse(DashboardToJson(d))["widgets"])
+            Check(!widget.contains("samples"), "a widget of another type is written as before: " + widget.dump());
+        DashboardSpec board;
+        WidgetSpec s;
+        s.id = board.NewId();
+        s.type = WidgetType::Samples;
+        s.samples.show = "Aufnahme \"\xC3\xBC\"";
+        s.samples.titles = {"class", "speaker"};
+        s.samples.sort = "level";
+        s.samples.descending = true;
+        s.samples.per_page = 8;
+        s.samples.folder = "data/T\xC3\xB6ne";
+        s.samples.page = 3;
+        board.widgets.push_back(s);
+        DashboardSpec saved;
+        std::string why;
+        Check(DashboardFromJson(DashboardToJson(board), saved, &why) && saved.widgets.size() == 1, "samples JSON: " + why);
+        const SamplesSpec& read = saved.widgets[0].samples;
+        Check(saved.widgets[0].type == WidgetType::Samples && read.show == s.samples.show && read.titles == s.samples.titles && read.sort == "level" &&
+                  read.descending && read.per_page == 8 && read.folder == s.samples.folder,
+              "its settings come back");
+        Check(read.page == 0 && DashboardToJson(saved) == DashboardToJson(board), "it opens at its first page");
+        const auto fields = s.Fields();
+        Check(fields.size() == 4, "the columns it needs: shown, two titles, sorted by");
+        s.RenameField("speaker", "who");
+        s.RenameField("level", "loudness");
+        Check(s.samples.titles[1] == "who" && s.samples.sort == "loudness", "a renamed column is followed");
+        Check(KindOf(s).id == "samples" && FindWidgetKind("samples")->group == "Summary", "its kind");
+        // One written by hand with nothing said, and one that asks for too much.
+        Check(DashboardFromJson(R"({"version":1,"widgets":[{"id":"w1","type":"samples"},{"id":"w2","type":"samples","samples":{"per_page":100000}}]})", saved, &why) &&
+                  saved.widgets[0].samples.per_page == 5 && saved.widgets[1].samples.per_page == SamplesSpec::kMostPerPage,
+              "what is not said has its default, a page is never too long: " + why);
+    }
+
     std::cout << "dashboard model: JSON round trip and refusals, shared filter with bound values and the own-widget rule, "
-                 "replace / clear selections, quoted fields, renames, regenerate, widget kinds over every plot kind, query widgets and the layout flag. OK\n";
+                 "replace / clear selections, quoted fields, renames, regenerate, widget kinds over every plot kind, query widgets, the layout flag and the Samples widget's settings. OK\n";
     return 0;
 }

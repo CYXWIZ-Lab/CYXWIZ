@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 597 | 455 |
+| Engine tests | 598 | 456 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -163,6 +163,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_dashboard_model` | Dashboard model: spec JSON round trip and refusals, the shared filter (cross-filter rule, bound parameters), fields and renames, widget kinds over every plot kind. | yes |
 | `test_dashboard_runtime` | Dashboard runtime: binding checks with rename candidates, widget / KPI / summary SQL run through the real engine, the automatic layout. | yes |
+| `test_dashboard_samples` | The Dashboard's Samples widget without its window (dashboard_samples.h, sample_waves.h). | yes |
 | `test_plot_arrow_source` | Plot source from an Arrow table: numeric types, nulls, strings, chunks, row limit. | yes |
 | `test_plot_export` | Plot exports: CSV with all values (also when the drawing was reduced), quoting, and SVG for every kind. | yes |
 | `test_plot_graph` | Graph and mesh algorithms: groups, force / layered / circle layouts, the tidy tree, Delaunay triangles. | yes |

@@ -26,10 +26,7 @@ std::string ParamsText(const std::vector<QueryParam>& params) {
 std::string Fingerprint(const std::string& dataset, uint64_t generation, uint64_t epoch, const WidgetSpec& w, const FilterState& filters) {
     std::vector<QueryParam> params;
     const std::string where = filters.WhereFor(w.id, params);
-    std::string content = std::to_string(static_cast<int>(w.type)) + "|" + MeasureId(w.measure) + "|" + w.field + "|" + std::to_string(w.rows) + "|";
-    for (const auto& c : w.columns) content += c + ",";
-    if (w.type == WidgetType::Plot) content += plot::SpecToJson(w.plot);
-    return dataset + "#" + std::to_string(generation) + "#" + std::to_string(epoch) + "#" + content + "#" + where + "#" + ParamsText(params);
+    return dataset + "#" + std::to_string(generation) + "#" + std::to_string(epoch) + "#" + WidgetKey(w) + "#" + where + "#" + ParamsText(params);
 }
 
 std::string Text(const std::shared_ptr<arrow::Table>& t, const std::string& col) {
@@ -54,6 +51,7 @@ void DashboardSession::SetDataset(const std::string& catalog_name) {
     running_.clear();
     results_.clear();
     cache_.clear();
+    page_rows_.clear();
     strip_ = {};
     words_tables_.clear();
     dataset_ = catalog_name;
@@ -92,8 +90,18 @@ void DashboardSession::Poll(DashboardSpec& spec, const DatasetContract& contract
         std::string fingerprint;
     };
     std::vector<ToStart> to_start;
-    for (const auto& w : spec.widgets) {
+    for (auto& w : spec.widgets) {
         WidgetResult& r = results_[w.id];
+        if (w.type == WidgetType::Samples) {
+            // Other rows start at their first page, and so does a page past the last.
+            WidgetSpec first = w;
+            first.samples.page = 0;
+            std::string rows = Fingerprint(dataset_, generation_, 0, first, spec.filters);
+            std::string& cut_from = page_rows_[w.id];
+            const bool past_the_last = r.table && r.table->num_rows() == 0 && r.samples.page == w.samples.page;
+            if ((!cut_from.empty() && cut_from != rows) || past_the_last) w.samples.page = 0;
+            cut_from = std::move(rows);
+        }
         const Binding b = CheckBinding(w, contract, spec.known_types);
         if (b.state != Binding::State::Ok) {
             all_bound = false;
@@ -129,14 +137,19 @@ void DashboardSession::Poll(DashboardSpec& spec, const DatasetContract& contract
             }
             continue;
         }
-        if (!settled && r.prepared) continue;  // keep the old picture until the clicks settle
+        // Keep the old picture until the clicks settle.
+        if (!settled && (r.prepared || (w.type == WidgetType::Samples && r.table))) continue;
         if (run != running_.end()) AsyncTaskManager::Instance().Cancel(run->second.task);
         to_start.push_back({&w, fp});
     }
     // Results of widgets that were removed.
     for (auto it = results_.begin(); it != results_.end();) {
-        if (!spec.Find(it->first)) it = results_.erase(it);
-        else ++it;
+        if (!spec.Find(it->first)) {
+            page_rows_.erase(it->first);
+            it = results_.erase(it);
+        } else {
+            ++it;
+        }
     }
     if (all_bound) {
         std::map<std::string, std::string> types;
@@ -234,6 +247,7 @@ void DashboardSession::Start(const WidgetSpec& in, const DatasetProfile& profile
     auto result = std::make_shared<WidgetResult>();
     result->fingerprint = fingerprint;
     result->sampled = sampled;
+    result->samples = w.samples;
     WidgetResult& r = results_[w.id];
     if (r.state != WidgetResult::State::Ready) r.state = WidgetResult::State::Running;
     const std::string id = w.id;
@@ -255,7 +269,7 @@ void DashboardSession::Start(const WidgetSpec& in, const DatasetProfile& profile
             if (widget.type == WidgetType::Kpi) {
                 result->value = Number(q.table, "value");
                 result->all = Number(q.table, "all_rows");
-            } else if (widget.type == WidgetType::Table || widget.type == WidgetType::Missing) {
+            } else if (widget.type != WidgetType::Plot) {
                 result->table = q.table;
             } else {
                 // Prepared off the UI thread, exactly as the Plot window does.

@@ -488,7 +488,7 @@ MainWindow::MainWindow()
 
     // New panel system
     toolbar_ = std::make_unique<cyxwiz::ToolbarPanel>();
-    audio_player_ = std::make_unique<cyxwiz::AudioPlayer>();
+    audio_player_ = std::make_shared<cyxwiz::AudioPlayer>();
     asset_browser_ = std::make_unique<cyxwiz::AssetBrowserPanel>();
     training_plot_panel_ = std::make_shared<cyxwiz::TrainingPlotPanel>();  // Now named "Training Dashboard"
     training_plot_panel_->SetViewDefaults(cyxwiz::core::EngineConfig::Instance().GetTrainingDashboard());
@@ -843,6 +843,7 @@ MainWindow::MainWindow()
         links.add = [this](int node_id, const std::string& dataset, const cyxwiz::dashboard::WidgetSpec& widget) {
             node_editor_->QueueDashboardWidget(node_id, dataset, widget);
         };
+        links.player = audio_player_;
     }
     // Query results open in the Table Viewer (TOFIX134 P3.3).
     data_studio_panel_->SetOpenTableCallback([this](std::shared_ptr<arrow::Table> table, const std::string& name) {

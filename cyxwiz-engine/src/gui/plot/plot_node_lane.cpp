@@ -147,12 +147,22 @@ NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std
 
 namespace {
 
+// The table that lists a loaded set of files (pictures, recordings) that has no
+// table of its own; empty: `name` is no such set. Recordings listed in a file
+// with their text are read as that file, loaded or not.
+std::string ListOfFiles(const std::string& name) {
+    const auto& registry = DataRegistry::Instance();
+    if (registry.IsArrowDataset(name) || registry.IsParquetBackedDataset(name)) return {};
+    const auto recordings = registry.CopyAudioDatasetEntry(name);
+    return registry.IsImageDataset(name) || (recordings && !recordings->paired) ? DataRegistry::ImageIndexName(name) : std::string();
+}
+
 // A loaded Data Input's table, as PlotTable reads it: in memory or kept on
 // disk (a large file loads disk-backed; it read as "not read yet" and the
-// plot loaded it again in a run of its own)
+// plot loaded it again in a run of its own), or the list of a set of files
 bool Loaded(const std::string& name) {
     const auto& registry = DataRegistry::Instance();
-    return registry.IsArrowDataset(name) || registry.IsParquetBackedDataset(name) || registry.IsImageDataset(name);
+    return registry.IsArrowDataset(name) || registry.IsParquetBackedDataset(name) || !ListOfFiles(name).empty();
 }
 
 // A fitted tree model's file as a table of its nodes (TOFIX134 P4.7): the
@@ -364,14 +374,19 @@ void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, 
 void PlotNodeLane::ReadLoaded(Entry& e) {
     Status& s = e.status;
     int64_t rows = 0;
-    auto table = PlotTable(e.plan.dataset_name, rows);
+    std::string name = e.plan.dataset_name;
+    // By the list's own name: the set's has no rows a query could read. (The
+    // Plot window's pictures are asked for by the set's.)
+    if (e.plan.state == NodeResultPlan::State::Loaded)
+        if (std::string list = ListOfFiles(name); !list.empty()) name = std::move(list);
+    auto table = PlotTable(name, rows);
     if (!table) {
         s.state = Status::State::Idle;
         return;
     }
     s.table = table;
     s.source_rows = rows;
-    s.dataset_name = e.plan.dataset_name;
+    s.dataset_name = name;
     s.boundary.reset();
     s.read_at = ClockNow();
     ++s.data_version;

@@ -33,6 +33,7 @@ const char* TypeId(WidgetType t) {
         case WidgetType::Table: return "table";
         case WidgetType::Plot: return "plot";
         case WidgetType::Missing: return "missing";
+        case WidgetType::Samples: return "samples";
     }
     return "plot";
 }
@@ -138,6 +139,11 @@ std::vector<std::string> WidgetSpec::Fields() const {
         case WidgetType::Table:
             for (const auto& c : columns) add(c);
             break;
+        case WidgetType::Samples:
+            add(samples.show);
+            for (const auto& c : samples.titles) add(c);
+            add(samples.sort);
+            break;
         case WidgetType::Plot:
             if (IsQuery()) break;  // the query's own columns
             if (IsText()) {        // its plot names the runtime query's columns
@@ -169,6 +175,9 @@ bool WidgetSpec::RenameField(const std::string& from, const std::string& to) {
     swap(text_field);
     swap(label_field);
     for (auto& c : columns) swap(c);
+    swap(samples.show);
+    for (auto& c : samples.titles) swap(c);
+    swap(samples.sort);
     swap(plot.x_column);
     for (auto& y : plot.y_columns) swap(y);
     swap(plot.color_column);
@@ -336,6 +345,17 @@ std::string DashboardToJson(const DashboardSpec& spec) {
                 o["rows"] = w.rows;
                 break;
             case WidgetType::Missing: break;
+            case WidgetType::Samples: {
+                json samples;
+                samples["show"] = w.samples.show;
+                samples["titles"] = w.samples.titles;
+                samples["sort"] = w.samples.sort;
+                samples["descending"] = w.samples.descending;
+                samples["per_page"] = w.samples.per_page;
+                if (!w.samples.folder.empty()) samples["folder"] = w.samples.folder;
+                o["samples"] = samples;
+                break;
+            }
         }
         j["widgets"].push_back(o);
     }
@@ -382,6 +402,7 @@ bool DashboardFromJson(const std::string& text, DashboardSpec& spec, std::string
             else if (type == "table") w.type = WidgetType::Table;
             else if (type == "plot") w.type = WidgetType::Plot;
             else if (type == "missing") w.type = WidgetType::Missing;
+            else if (type == "samples") w.type = WidgetType::Samples;
             else return fail("unknown widget type '" + type + "'");
             w.title = o.value("title", std::string());
             if (o.contains("at") && o["at"].is_array() && o["at"].size() == 4)
@@ -410,6 +431,14 @@ bool DashboardFromJson(const std::string& text, DashboardSpec& spec, std::string
             } else if (w.type == WidgetType::Table) {
                 if (o.contains("columns") && o["columns"].is_array()) w.columns = o["columns"].get<std::vector<std::string>>();
                 w.rows = std::clamp(o.value("rows", 20), 1, 10000);
+            } else if (w.type == WidgetType::Samples && o.contains("samples") && o["samples"].is_object()) {
+                const auto& s = o["samples"];
+                w.samples.show = s.value("show", std::string());
+                if (s.contains("titles") && s["titles"].is_array()) w.samples.titles = s["titles"].get<std::vector<std::string>>();
+                w.samples.sort = s.value("sort", std::string());
+                w.samples.descending = s.value("descending", false);
+                w.samples.per_page = std::clamp(s.value("per_page", w.samples.per_page), 1, SamplesSpec::kMostPerPage);
+                w.samples.folder = s.value("folder", std::string());
             }
             if (w.id.empty()) w.id = out.NewId();
             out.widgets.push_back(std::move(w));
@@ -444,6 +473,7 @@ const std::vector<WidgetKind>& WidgetKinds() {
         k.push_back({"kpi", "KPI", "Summary", WidgetType::Kpi, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
         k.push_back({"table", "Table", "Summary", WidgetType::Table, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
         k.push_back({"missing", "Missing values", "Summary", WidgetType::Missing, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
+        k.push_back({"samples", "Samples", "Summary", WidgetType::Samples, plot::Kind::Line, FieldNeed::Any, FieldNeed::Any});
         for (const auto& info : plot::Kinds()) {
             // A decision boundary runs a fitted model; a dashboard reads tables.
             if (info.kind == plot::Kind::DecisionBoundary) continue;
@@ -477,12 +507,13 @@ const WidgetKind* FindWidgetKind(const std::string& id) {
 }
 
 const WidgetKind& KindOf(const WidgetSpec& w) {
-    if (w.type == WidgetType::Kpi) return WidgetKinds()[0];
-    if (w.type == WidgetType::Table) return WidgetKinds()[1];
-    if (w.type == WidgetType::Missing) return WidgetKinds()[2];
-    for (const auto& k : WidgetKinds())
-        if (k.type == WidgetType::Plot && k.plot_kind == w.plot.kind) return k;
-    return WidgetKinds()[3];
+    const WidgetKind* any_plot = nullptr;
+    for (const auto& k : WidgetKinds()) {
+        if (k.type != w.type) continue;
+        if (k.type != WidgetType::Plot || k.plot_kind == w.plot.kind) return k;
+        if (!any_plot) any_plot = &k;
+    }
+    return *any_plot;  // every other type of widget has a kind of its own
 }
 
 bool RoleFits(ColumnRole role, FieldNeed need) {

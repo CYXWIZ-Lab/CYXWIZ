@@ -7259,7 +7259,8 @@ void NodeMetadataRegistry::InitializeVisualizationNodes() {
         0, false,
         "A dashboard of the data at this point; double-click to open it.",
         "Connect any table. The dashboard starts with an automatic layout from the data's profile and "
-        "column roles (the target, a card per column, correlations); add, remove and arrange widgets, and "
+        "column roles (the target, a card per column, correlations, and the files themselves when a column names pictures or "
+        "sounds); add, remove and arrange widgets, and "
         "click a bar to filter every widget. The layout and filters are saved in the node; the data is read "
         "again, never saved in the graph.",
         "",

@@ -415,7 +415,10 @@ void NodeEditor::Render() {
     rl_playback_->Render();
 
     navigation_.DrawOutline(*this);
-    if (!show_window_) return;
+    if (!show_window_) {
+        LeaveDashboards();  // their windows are not drawn either
+        return;
+    }
 
     SyncParameterDrivenPins();
     SyncPipelineExecutionVisualization();

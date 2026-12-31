@@ -130,9 +130,9 @@ bool IsImageInput(const gui::MLNode& n) {
 bool Runnable(const gui::MLNode& n, std::string* why) {
     // A Data Input with no file cannot be read (the run would fail with a
     // validation code): say what to do instead. A folder (images, sounds) is
-    // no table the data run can read: a loaded image folder is read through
-    // its list of images (the lane's loaded check comes first), so before
-    // it loads the plot says to load it.
+    // no table the data run can read: a loaded one is read through the list
+    // of its files (the lane's loaded check comes first), so before it loads
+    // the plot says to load it.
     if (n.type == gui::NodeType::DataInput) {
         const std::string file = Param(n, "file_path");
         const std::string folder = Param(n, "folder_path");
@@ -145,8 +145,10 @@ bool Runnable(const gui::MLNode& n, std::string* why) {
             *why = category == "image"
                        ? n.name + " is an image folder: open it and Apply, and the plot reads its list of images "
                                   "(file, class, size)."
-                       : n.name + " is a folder of " + (category == "audio" ? std::string("sounds") : std::string("files")) +
-                             ": plots read tables, and a folder has none to plot.";
+                   : category == "audio"
+                       ? n.name + " is a folder of recordings: open it and Apply, and the plot reads its list of recordings "
+                                  "(file, class, length, level)."
+                       : n.name + " is a folder of files: plots read tables, and a folder has none to plot.";
             return false;
         }
     }
