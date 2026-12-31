@@ -131,13 +131,11 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
                                      "(Dropout) make them different");
     }
 
-    if (data_known && RowsOfOneSize(config)) {
-        if (settings.batch_by == LoaderSettings::CountBy::Length)
-            report(IssueLevel::Info, "Count by: Length changes nothing here, because every row has the same size: a batch "
-                                     "holds " + std::to_string(config.batch_size) + " rows");
-        if (settings.similar_lengths)
-            report(IssueLevel::Info, "Similar lengths together changes nothing here, because every row has the same size");
-    }
+    // Similar lengths together is on in every new Data Loader: the screen dims
+    // it for rows of one size, and Compile has nothing to say.
+    if (data_known && settings.batch_by == LoaderSettings::CountBy::Length && RowsOfOneSize(config))
+        report(IssueLevel::Info, "Count by: Length changes nothing here, because every row has the same size: a batch "
+                                 "holds " + std::to_string(config.batch_size) + " rows");
 
     if (settings.stop_after_minutes > 0 && config.lr_schedule != "none")
         report(IssueLevel::Warning, "The optimizer's learning rate schedule (" + config.lr_schedule + ") is laid over the "

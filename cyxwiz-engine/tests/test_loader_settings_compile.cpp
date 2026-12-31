@@ -189,8 +189,8 @@ void TestViews() {
 void TestLengths() {
     Said said = Compile(OnTable({{"batch_by", "length"}, {"batch_length", "100"}, {"similar_lengths", "true"}}));
     Check(!said.errors && said.Has(IssueLevel::Info, "Count by: Length changes nothing here") &&
-              said.Has(IssueLevel::Info, "Similar lengths together changes nothing here"),
-          "rows of one size: a note on each, no refusal" + said.all);
+              !said.Mentions("Similar lengths"),
+          "rows of one size: a note on Count by, none on what every new Data Loader has on" + said.all);
 }
 
 void TestSounds() {
@@ -224,7 +224,7 @@ void TestReadAfterAnotherIsWrong() {
     Compile(OnTable({{"num_workers", "many"}, {"stop_after_steps", "50"}}), &config);
     Check(config.loader.stop_after_steps == 50, "the settings are read when another one of the node is not a number");
     const Said said = Compile(OnTable({{"num_workers", "many"}, {"stop_after_steps", "soon"}}));
-    Check(said.errors && said.Mentions("stop_after_steps"), "and refused when they are wrong themselves" + said.all);
+    Check(said.errors && said.Mentions("Stop after steps must be"), "and refused when they are wrong themselves" + said.all);
 }
 
 }  // namespace

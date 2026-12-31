@@ -61,7 +61,7 @@ void TestRefusals() {
     for (const auto& [key, value] : wrong) {
         std::string error;
         Read({{key, value}}, error);
-        Check(error.find(key) != std::string::npos, key + " = " + value + " is refused by its name: " + error);
+        Check(error.rfind(cyxwiz::LoaderSettingName(key) + " must be ", 0) == 0 && cyxwiz::LoaderSettingName(key) != key, key + " = " + value + " is refused by its name: " + error);
     }
     std::string error;
     Read({{"rows_share", "1.01"}}, error);

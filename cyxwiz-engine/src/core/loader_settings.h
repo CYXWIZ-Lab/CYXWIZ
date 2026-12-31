@@ -71,6 +71,9 @@ inline constexpr const char* kStopAfterSteps = "stop_after_steps";
 inline constexpr const char* kStopAfterMinutes = "stop_after_minutes";
 }  // namespace loader_keys
 
+// A setting's name on the screen ("Stop after steps"), or the key of another.
+std::string LoaderSettingName(const std::string& key);
+
 // The settings of a Data Loader's `parameters`; a missing one keeps its
 // default. `error` names the first value that is not one (and is empty
 // otherwise): the caller refuses the graph, never a run on a setting read as

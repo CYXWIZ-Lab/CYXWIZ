@@ -1372,17 +1372,17 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
     ParameterDefinition rows_to_use{loader_keys::kRowsToUse, "enum", "all",
         "The Train rows a run reads. A share: the same rows every epoch, drawn from the seed, for a quick try. One batch: "
         "the same batch again and again, to see that the model can learn at all. Validation and Test keep their rows",
-        {"all", "share", "one_batch"}, "", "Rows to use", "Training", false, true};
+        {"all", "share", "one_batch"}, "", LoaderSettingName(loader_keys::kRowsToUse), "Training", false, true};
     rows_to_use.enum_labels = {"All", "A share", "One batch"};
     ParameterDefinition similar_lengths{loader_keys::kSimilarLengths, "bool", "true",
         "Rows of about the same length share a batch, so less of it is filler. For sounds, texts and number lists; "
         "nothing changes for rows of one size. The batches are still drawn in a new order every epoch",
-        {}, "", "Similar lengths together", "Batches", false, true};
+        {}, "", LoaderSettingName(loader_keys::kSimilarLengths), "Batches", false, true};
     similar_lengths.absent_value = "false";  // graphs saved before the setting
     ParameterDefinition batch_by{loader_keys::kBatchBy, "enum", "rows",
         "What fills a batch. Rows: batch_size of them. Length: rows until their padded length (rows x the longest one) "
         "would pass batch_length, and never more than batch_size rows",
-        {"rows", "length"}, "", "Count by", "Batches", false, true};
+        {"rows", "length"}, "", LoaderSettingName(loader_keys::kBatchBy), "Batches", false, true};
     batch_by.enum_labels = {"Rows", "Length"};
     RegisterNode({NodeType::DataLoader, NodeCategory::DataPipeline, "Data Loader", ICON_FA_DATABASE,
         {"batch", "loader", "dataloader", "shuffle", "epoch", "training"}, 0, false,
@@ -1428,18 +1428,18 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"generation_preview_every", "int", "1", "Generate every N epochs or optimizer steps", {}, "1-1000000", "", "Generation previews", false, false},
          {"generation_preview_every_unit", "enum", "epochs", "What Every counts", {"epochs", "steps"}, "", "", "Generation previews", false, false},
          rows_to_use,
-         {loader_keys::kRowsShare, "float", "0.1", "With Rows to use: A share, how much of the Train rows (0.1 is one in ten)", {}, "0-1", "Share of the rows", "Training", false, true},
-         {loader_keys::kStopAfterSteps, "int", "0", "End the run after this many optimizer steps, with its last validation and checkpoint; 0: no limit", {}, "0-2147483647", "Stop after steps", "Training", false, true},
-         {loader_keys::kStopAfterMinutes, "int", "0", "End the run after this many minutes of training, with its last validation and checkpoint; 0: no limit", {}, "0-525600", "Stop after minutes", "Training", false, true},
-         {loader_keys::kBatchesPerEpoch, "int", "0", "Batches in an epoch; each epoch draws its own rows. 0: every row once", {}, "0-2147483647", "Batches an epoch", "Training", false, true},
-         {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", "Batch size to validate", "Training", false, true},
+         {loader_keys::kRowsShare, "float", "0.1", "With Rows to use: A share, how much of the Train rows (0.1 is one in ten)", {}, "0-1", LoaderSettingName(loader_keys::kRowsShare), "Training", false, true},
+         {loader_keys::kStopAfterSteps, "int", "0", "End the run after this many optimizer steps of the whole run, those before a resume too, with its last validation and checkpoint. The optimizer's schedule ends with them. 0: no limit", {}, "0-2147483647", LoaderSettingName(loader_keys::kStopAfterSteps), "Training", false, true},
+         {loader_keys::kStopAfterMinutes, "int", "0", "End the run after this many minutes of training, with its last validation and checkpoint. Pauses, breakpoints, preparing the data and waiting for the GPU do not count; a resumed run goes on counting. 0: no limit", {}, "0-525600", LoaderSettingName(loader_keys::kStopAfterMinutes), "Training", false, true},
+         {loader_keys::kBatchesPerEpoch, "int", "0", "Batches in an epoch; each epoch draws its own rows. 0: every row once", {}, "0-2147483647", LoaderSettingName(loader_keys::kBatchesPerEpoch), "Training", false, true},
+         {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", LoaderSettingName(loader_keys::kValidationBatchSize), "Training", false, true},
          similar_lengths,
          batch_by,
-         {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", "Length of a batch", "Batches", false, true},
-         {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", "Rows per class", "Batches", false, true},
-         {loader_keys::kViewsPerRow, "int", "1", "Each row this many times in a batch, changed differently by the graph's random steps, for learning without labels. batch_size counts the rows", {}, "1-64", "Views of a row", "Batches", false, true},
+         {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", LoaderSettingName(loader_keys::kBatchLength), "Batches", false, true},
+         {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", LoaderSettingName(loader_keys::kRowsPerClass), "Batches", false, true},
+         {loader_keys::kViewsPerRow, "int", "1", "Each row this many times in a batch, changed differently by the graph's random steps, for learning without labels. batch_size counts the rows", {}, "1-64", LoaderSettingName(loader_keys::kViewsPerRow), "Batches", false, true},
          {"balance_classes", "bool", "false", "Apply training-only class balancing", {}, "", "", "Balancing", false, true},
-         {loader_keys::kWeightColumn, "column", "", "A number column that says how often a row is drawn, against the others: 2 twice as often as 1, 0 never. The epoch keeps its length. Empty: none", {}, "", "Weight column", "Balancing", false, true},
+         {loader_keys::kWeightColumn, "column", "", "A number column that says how often a row is drawn, against the others: 2 twice as often as 1, 0 never. The epoch keeps its length. Empty: none", {}, "", LoaderSettingName(loader_keys::kWeightColumn), "Balancing", false, true},
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},
