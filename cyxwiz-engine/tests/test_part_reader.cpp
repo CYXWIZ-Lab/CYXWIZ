@@ -7,6 +7,7 @@
 #include "data_column_test_util.h"
 #include "oracle/oracle_test.h"
 
+#include "core/data_budget.h"
 #include "core/label_policy.h"
 #include "core/missing_columns.h"
 #include "core/part_reader.h"
@@ -90,15 +91,23 @@ bool Is(const BatchField& field, DataType dtype, const std::vector<size_t>& shap
 void TestNumbers() {
     const auto cells = std::vector<std::optional<int64_t>>{1, 2, 3, 4, 5};
     const Column text = Texts({"0.5", " 1.5 ", "-2", "3e1", "4"});
-    for (const int64_t chunk : {5, 2, 1}) {
+    // Kept row after row; and gathered for each batch, over the data budget.
+    for (const auto& [chunk, budget] : std::vector<std::pair<int64_t, uint64_t>>{{5, 0}, {2, 0}, {1, 0}, {5, 64}, {2, 64}, {1, 64}}) {
+        SetDataBudgetBytes(budget);
         const auto table = TableOf({{"a", InChunks(Whole(cells), chunk)}, {"b", InChunks(Reals({10, 20, 30, 40, 50}), chunk)},
                                     {"flag", InChunks(Flags({true, false, true, false, true}), chunk)}, {"t", InChunks(text, chunk)}});
         Loader loader(table, "Data: numbers(*); more: numbers(flag, t)");
         const auto fields = loader.Read({4, 0, 0, 2});
         Check(fields.size() == 2 && fields[0].name == "Data" && !fields[0].HasLengths() && Is(fields[0], DataType::Float32, {4, 2}, {5, 50, 1, 10, 1, 10, 3, 30}),
-              "numbers are read row by row in the batch's order, chunks of " + std::to_string(chunk));
+              "numbers are read row by row in the batch's order, chunks of " + std::to_string(chunk) + (budget ? ", not kept" : ""));
         Check(Is(fields[1], DataType::Float32, {4, 2}, {1, 4, 1, 0.5, 1, 0.5, 1, -2}), "true is 1, and numbers stored as text are numbers");
     }
+    SetDataBudgetBytes(0);
+    // More rows than are kept at a time.
+    std::vector<std::optional<int64_t>> many(1000);
+    std::iota(many.begin(), many.end(), int64_t{0});
+    Loader large(TableOf({{"a", InChunks(Whole(many), 300)}, {"b", Whole(many)}}), "Data: numbers(*)");
+    Check(Is(large.Read({999, 255, 256, 0})[0], DataType::Float32, {4, 2}, {999, 999, 255, 255, 256, 256, 0, 0}), "and so in a table of 1,000 rows");
     const auto one = TableOf({{"a", Whole({7})}});
     Loader single(one, "Data: numbers(*)");
     Check(Is(single.Read({0})[0], DataType::Float32, {1, 1}, {7}) && single.Read({}).empty(), "a table of one row; no rows are no fields");

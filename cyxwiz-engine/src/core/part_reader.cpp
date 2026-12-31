@@ -1,6 +1,7 @@
 #include "part_reader.h"
 
 #include "arrow_number.h"
+#include "data_budget.h"
 #include "feature_column_gather.h"
 #include "label_policy.h"
 #include "missing_values.h"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -236,24 +238,56 @@ public:
             });
             if (!whole) return false;
         }
-        return true;
+        return KeepRows(preparation);
     }
 
     void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {
-        scratch.rows.assign(batch.rows.begin(), batch.rows.end());
         auto* values = reinterpret_cast<float*>(out);
+        const size_t width = columns_.size();
+        if (!kept_.empty()) {
+            for (const uint32_t row : batch.rows) values = std::copy_n(kept_.data() + row * width, width, values);
+            return;
+        }
+        scratch.rows.assign(batch.rows.begin(), batch.rows.end());
+        Gather(scratch.rows, values);
+    }
+
+private:
+    void Gather(const std::vector<int64_t>& rows, float* values) const {
         const size_t width = columns_.size();
         for (size_t c = 0; c < width; ++c) {
             if (parsed_[c].empty()) {
-                GatherNumberColumn(*columns_[c], scratch.rows.data(), scratch.rows.size(), static_cast<int64_t>(rows_), values + c, width);
+                GatherNumberColumn(*columns_[c], rows.data(), rows.size(), static_cast<int64_t>(rows_), values + c, width);
             } else {
-                for (size_t i = 0; i < batch.rows.size(); ++i) values[i * width + c] = parsed_[c][batch.rows[i]];
+                for (size_t i = 0; i < rows.size(); ++i) values[i * width + c] = parsed_[c][static_cast<size_t>(rows[i])];
             }
         }
     }
 
-private:
+    // The columns row after row, so a row of a batch is one copy and not a jump
+    // into each column. As the table batchers do, up to a quarter of the data
+    // budget; a larger table is gathered for each batch.
+    bool KeepRows(const PartPreparation& preparation) {
+        constexpr size_t kAtOnce = 256;  // a block of wide rows stays in the processor's cache
+        static_assert(kRowsBetweenStops % kAtOnce == 0);
+        kept_ = {};
+        const size_t width = columns_.size();
+        if (width < 2 || rows_ > DataBudgetBytes() / 4 / sizeof(float) / width) return true;
+        std::vector<float> kept(rows_ * width);
+        std::vector<int64_t> rows;
+        for (size_t from = 0; from < rows_; from += kAtOnce) {
+            if (from % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+            rows.resize(std::min(kAtOnce, rows_ - from));
+            std::iota(rows.begin(), rows.end(), static_cast<int64_t>(from));
+            Gather(rows, kept.data() + from * width);
+        }
+        kept_ = std::move(kept);
+        parsed_.assign(width, {});
+        return true;
+    }
+
     std::vector<std::vector<float>> parsed_;  // of the columns stored as text; empty for the others
+    std::vector<float> kept_;                 // [rows, columns]; empty: gathered from the columns
 };
 
 class CategoryReader final : public TableReader {
