@@ -655,7 +655,7 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     std::vector<MissingColumn> missing, all;
     for (const auto& reader : readers_) reader->CountMissing(all);
     for (MissingColumn& column : all)  // a column two pins read is named once
-        if (std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
+        if (column.rows > 0 && std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
     ThrowIfMissingValues(kLoader, missing, static_cast<int64_t>(rows_));
 
     std::map<std::string, const PartReader*> prepared;

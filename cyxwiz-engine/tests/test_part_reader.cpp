@@ -242,6 +242,8 @@ void TestMissing() {
         Check(rows == std::map<std::string, int64_t>{{"a", 2}, {"t", 1}, {"d", 2}, {"y", 1}} && e.Columns().size() == 4, std::string("missing cells are refused, each column once: ") + e.what());
         Check(std::any_of(e.Columns().begin(), e.Columns().end(), [](const MissingColumn& c) { return c.name == "y" && c.label; }), "and the label is named as the label");
     }
+    const std::string twins = Refusal([] { Loader(TableOf({{"x", Reals({1, 2})}, {"x", Reals({3, std::nan("")})}}), "Data: numbers(*)"); });
+    Check(Has(twins, "'x' 1 row"), "of two columns of one name the second's empty cells are seen too: " + twins);
     Check(!Refusal([] { Loader(TableOf({{"t", Texts({std::nullopt, std::nullopt})}}), "t: category(t)"); }).empty(), "a column with only empty cells is refused");
 }
 
