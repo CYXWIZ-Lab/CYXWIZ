@@ -211,15 +211,21 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
                                     "Targets are this node's output, and train again");
         (regulator ? speak.regulators : speak.averages).push_back(*layer);
     }
+    // Speaking gives one text and one speaker.
+    const CompiledFieldPin* const speaker = config.FieldOfType(kCategoryType);
     for (const CompiledFieldPin& part : config.fields) {
         const auto read = needed.parts.find(part.pin_id);
-        if (read == needed.parts.end()) continue;
-        if (part.type == kCategoryType) speak.reads_speaker = true;
-        if (part.type == kSoundType || part.type == kNumberListType)
-            CannotSpeak(NameOf(plan, read->second) + " reads the " +
-                        (part.type == kSoundType ? std::string("recording") : std::string("durations")) +
-                        " to make the Mel, and there is none when speaking. Lead only the text and the speaker into "
-                        "the Mel output " + speak.mel_output + ", and train again");
+        if (read == needed.parts.end() || &part == text) continue;
+        if (&part == speaker) {
+            speak.reads_speaker = true;
+            continue;
+        }
+        CannotSpeak(NameOf(plan, read->second) + " reads the " +
+                    (part.type == kSoundType        ? std::string("recording")
+                     : part.type == kNumberListType ? std::string("durations")
+                                                    : "part '" + part.name + "'") +
+                    " to make the Mel, and there is none when speaking. Lead only the text and the speaker into "
+                    "the Mel output " + speak.mel_output + ", and train again");
     }
     if (speak.regulators.empty() || !needed.parts.count(text->pin_id))
         CannotSpeak("its Mel output " + speak.mel_output + " does not come from the text through a Length Regulator. "

@@ -730,6 +730,28 @@ void TestLoadRefusals(const fs::path& root) {
         refused("no list of speakers", made, {"names of the model's speakers were not kept with it: train again"});
     }
     {
+        // The speaker on two pins, each read by a branch of its own.
+        paired::Graph twice = Frames();
+        AddSpeaker(twice, NodeNamed(twice, "Text embedding"));
+        std::vector<cyxwiz::DataPin> pins;
+        std::string error;
+        cyxwiz::ParsePins(twice.Node(twice.loader).parameters.at(cyxwiz::kPinsParameter), pins, error);
+        cyxwiz::DataPin voice;
+        voice.name = "voice";
+        voice.type = cyxwiz::kCategoryType;
+        voice.columns = pins.at(1).columns;
+        ::gui::ApplyPinsChange(twice.Node(twice.loader), cyxwiz::AddPin(pins, voice), twice.nodes, twice.links, twice.next_pin);
+        const int row = NodeNamed(twice, "Speaker row");
+        const int again = twice.Add(T::Embedding, "Voice embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+        const int voice_row = twice.Add(T::Unsqueeze, "Voice row", {{"dim", "0"}});
+        const int sum = twice.Add(T::Add, "Both");
+        InsertAfter(twice, row, sum);
+        twice.Field("voice", again);
+        twice.Link(again, voice_row);
+        twice.Link(voice_row, sum, 0, 1);
+        refused("the speaker on two pins", Made(twice), {"'Voice embedding' reads the part 'voice'", "Lead only the text and the speaker"});
+    }
+    {
         // A decoder that reads each character's pitch, and no head to predict it.
         paired::Graph pitched = Frames();
         paired::AddPitch(pitched, NodeNamed(pitched, "Regulator"), 8, {}, false);
