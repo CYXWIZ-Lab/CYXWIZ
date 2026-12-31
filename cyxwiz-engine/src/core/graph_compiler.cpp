@@ -6607,6 +6607,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 (config.balance_mode.empty() || config.balance_mode == "none")) {
                 config.balance_mode = "oversample";
             }
+            std::string refusal;
+            config.loader = ReadLoaderSettings(loader_node->parameters, refusal);
+            if (refusal.empty())
+                refusal = LoaderSettingsConflict(config.loader, config.balance_classes, config.batch_size);
+            if (!refusal.empty())
+                AddIssue(config, IssueLevel::Error, refusal, loader_node->id, loader_node->name);
             config.pin_memory_transfer.node_id = loader_node->id;
             config.pin_memory_transfer.node_name = loader_node->name;
             config.pin_memory_transfer.batch_size = config.batch_size;

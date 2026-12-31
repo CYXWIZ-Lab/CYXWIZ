@@ -255,6 +255,7 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
+    src/core/loader_settings.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
@@ -6534,6 +6535,14 @@ target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_paired_speech_source)
 
+# ===== Test: the Data Loader's settings for every type of data: absent is off, refusals by name, conflicts, declared once (TOFIX222) =====
+add_executable(test_loader_settings
+    tests/test_loader_settings.cpp
+)
+target_link_libraries(test_loader_settings PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_loader_settings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_loader_settings)
+
 # ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
 add_executable(test_speech_batcher
     tests/test_speech_batcher.cpp
@@ -11062,6 +11071,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_ingress
     test_audio_manifest
     test_paired_speech_source
+    test_loader_settings
     test_speech_batcher
     test_speech_training
     test_matching_pairs_training

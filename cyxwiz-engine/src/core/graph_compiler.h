@@ -11,6 +11,7 @@
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
 #include "learning_rate_range_test.h"
+#include "loader_settings.h"
 #include "loss_node_types.h"
 #include "model_decision.h"
 #include "training_scheduler_controller.h"
@@ -756,6 +757,7 @@ struct TrainingConfiguration {
     std::string balance_mode = "none";  // none|oversample|undersample|weighted_sampler
     std::string balance_target = "max"; // max|median|min|number
     int balance_seed = 42;              // deterministic class balancing seed
+    LoaderSettings loader;              // the rows and batches beyond those above (loader_settings.h)
     bool has_data_loader = false;       // true if a DataLoader node was found
     bool save_best_checkpoint = true;   // keep best validation epoch
     int early_stopping_patience = 5;    // stop after this many non-improving epochs
