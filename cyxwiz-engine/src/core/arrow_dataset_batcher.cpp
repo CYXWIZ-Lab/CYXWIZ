@@ -10,6 +10,7 @@
 #include "label_column_resolver.h"
 #include "feature_column_gather.h"
 #include "split_partitioning.h"
+#include "split_row_order.h"
 #include "table_row_facts.h"
 #include "class_label_range.h"
 #include "missing_values.h"
@@ -267,7 +268,7 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
     // Initialize feature/label column indices
     InitializeColumns();
     RowOrderSettings order;
-    order.batch_size = static_cast<int>(std::min<size_t>(batch_size, std::numeric_limits<int>::max()));
+    order.batch_size = OrderBatchSize(batch_size);
     order.shuffle = shuffle;
     order.seed = seed;
     if (balance_classes && is_training && split_phase_ == BatcherPhase::Train && label_col_idx_ >= 0) {

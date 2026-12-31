@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,6 +28,11 @@ RowOrderSettings LoaderRowOrder(const TrainingConfiguration& config, int batch_s
 // The order of a Validation or Test part beside a Train part read by `train`:
 // every row once, in file order, in batches of their own size.
 RowOrderSettings HeldOutOrder(const RowOrderSettings& train);
+// A batcher's batch size as RowOrderSettings holds it. One no int can hold is
+// more than any set has rows, and so is the largest int.
+inline int OrderBatchSize(size_t rows) {
+    return static_cast<int>(std::min<size_t>(rows, (std::numeric_limits<int>::max)()));
+}
 
 class SplitRowOrder {
 public:

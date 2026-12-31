@@ -148,7 +148,7 @@ private:
     size_t BatchSize() const {
         return phase_ == BatcherPhase::Train
             ? config_.batch_size
-            : static_cast<size_t>(loader_.ValidationBatchSize(static_cast<int>(config_.batch_size)));
+            : static_cast<size_t>(loader_.ValidationBatchSize(OrderBatchSize(config_.batch_size)));
     }
 
     // Rows to use: one bit a row of the Train windows.
@@ -278,7 +278,7 @@ private:
         unit_config.shuffle = phase_ == BatcherPhase::Train && config_.shuffle;
         unit_config.seed = static_cast<uint32_t>(rng_());
         RowOrderSettings order;
-        order.batch_size = static_cast<int>(BatchSize());
+        order.batch_size = OrderBatchSize(BatchSize());
         order.seed = unit_config.seed;
         if (phase_ == BatcherPhase::Train) {
             order.loader.similar_lengths = loader_.similar_lengths;
@@ -299,7 +299,7 @@ private:
         }
         order.shuffle = unit_config.shuffle;
         inner_ = std::make_unique<SequenceBatcher>(std::move(samples), unit_config);
-        if (order.loader != LoaderSettings{} || order.batch_size != static_cast<int>(config_.batch_size)) inner_->SetLoader(order);
+        if (order.loader != LoaderSettings{} || order.batch_size != OrderBatchSize(config_.batch_size)) inner_->SetLoader(order);
     }
 
     void ReadUnit(int unit, std::vector<SequenceSample>& samples) const {

@@ -655,9 +655,9 @@ void ParquetArrowBatcher::WeighGroupRows(ResidentGroup& group) {
     drawn.reserve(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) {
         if (!(weights[i] > 0.0)) continue;
-        const uint64_t mine = --weighed_rows_left_ == 0
-            ? draws_left_
-            : portable::Binomial(balance_rng_, draws_left_, std::min(1.0, weights[i] / weight_left_));
+        // The sum left is rounded: it may fall below this weight before the last row.
+        const double share = weight_left_ > weights[i] ? weights[i] / weight_left_ : 1.0;
+        const uint64_t mine = --weighed_rows_left_ == 0 ? draws_left_ : portable::Binomial(balance_rng_, draws_left_, share);
         weight_left_ -= weights[i];
         draws_left_ -= mine;
         drawn.insert(drawn.end(), static_cast<size_t>(mine), group.rows[i]);

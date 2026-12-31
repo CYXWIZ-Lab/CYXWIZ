@@ -2,6 +2,7 @@
 #include "sample_transform_history.h"
 #include "batch_uploads.h"
 #include "split_partitioning.h"
+#include "split_row_order.h"
 #include "class_label_range.h"
 #include "label_policy.h"
 #include "normalize_divisor.h"
@@ -174,7 +175,7 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
         std::iota(part_rows_.begin(), part_rows_.end(), static_cast<size_t>(begin));
     }
     RowOrderSettings order;
-    order.batch_size = static_cast<int>(std::min<size_t>(batch_size, std::numeric_limits<int>::max()));
+    order.batch_size = OrderBatchSize(batch_size);
     order.shuffle = shuffle;
     order.seed = seed;
     if (balance_classes && is_training && split_phase_ == BatcherPhase::Train && dataset_->GetLabels()) {

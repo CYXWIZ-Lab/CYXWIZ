@@ -90,7 +90,7 @@ public:
           split_mode_(!config_.train_indices.empty() ||
                       !config_.val_indices.empty() ||
                       !config_.test_indices.empty()),
-          order_("SequenceBatcher", static_cast<int>(std::max<size_t>(1, config_.batch_size)), config_.shuffle,
+          order_("SequenceBatcher", OrderBatchSize(std::max<size_t>(1, config_.batch_size)), config_.shuffle,
                  config_.seed) {
         sequence_length_ = ResolveSequenceLength();
         if (config_.pad_to_longest_row) {
