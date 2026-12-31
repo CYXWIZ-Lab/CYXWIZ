@@ -10,6 +10,7 @@
 #include "core/label_column_resolver.h"
 
 #include <algorithm>
+#include <random>
 
 using namespace cyxwiz;
 using namespace data_columns_test;
@@ -284,6 +285,42 @@ void TestMatchData() {
     Check(MatchPins(cut, {Col("line", "text"), Label("y", "category")}, both).pins[0].cut_after == 99, "Data's settings stay with its type");
 }
 
+void TestAnyList() {
+    // Lists and sets nobody would think of: a list reads back as it was, and
+    // matching keeps every wired pin and gives no list that cannot be used.
+    const char* const types[] = {kNumbersType, kCategoryType, kTextType, kNumberListType, kSoundType};
+    const char* const names[] = {"a", "b", "Data", "Labels", "*label", "x; y(\"z\")", " ", "__p", "numbers"};
+    std::mt19937 rng(11);
+    int not_read_back = 0, wire_lost = 0, spoilt = 0;
+    for (int run = 0; run < 20000; ++run) {
+        SetColumns set(rng() % 6);
+        for (SetColumn& column : set) column = {names[rng() % 9], types[rng() % 5], static_cast<Known>(rng() % 3), rng() % 5 != 0, false};
+        if (!set.empty() && rng() % 2) set.front().label = set.front().in_use = true;
+        std::vector<DataPin> pins;
+        std::vector<bool> wired;
+        for (size_t left = rng() % 5; left > 0; --left) {
+            DataPin pin = Pin(FreePinName(names[rng() % 9], pins), types[rng() % 5], static_cast<From>(rng() % 3));
+            if (pin.from == From::Columns)
+                for (size_t columns = rng() % 3; columns > 0; --columns) pin.columns.push_back(names[rng() % 9]);
+            if (rng() % 4 == 0) pin.cut_after = 1 + rng() % 9;
+            pins.push_back(std::move(pin));
+            wired.push_back(rng() % 2 == 0);
+        }
+        not_read_back += !pins.empty() && Parsed(PinsText(pins)) != pins;
+        const PinsChange change = MatchPins(pins, set, wired);
+        for (size_t i = 0; i < pins.size(); ++i) {
+            int at = static_cast<int>(i);
+            for (const PinMove& move : change.moves)
+                if (move.from == static_cast<int>(i)) at = move.to;
+            wire_lost += wired[i] && (at < 0 || change.pins.at(static_cast<size_t>(at)).name != pins[i].name);
+        }
+        spoilt += PinsProblem(pins).empty() && !PinsProblem(change.pins).empty();
+    }
+    Check(not_read_back == 0, "20,000 random lists are read back, " + std::to_string(not_read_back) + " are not");
+    Check(wire_lost == 0, "matched to random sets every wired pin stays, " + std::to_string(wire_lost) + " do not");
+    Check(spoilt == 0, "and a list that can be used stays one, " + std::to_string(spoilt) + " do not");
+}
+
 void TestRecordingPins() {
     // The four pins of the saved speech graphs, where their links are.
     const auto pins = RecordingPins({"file", "text", "speaker", "durations"});
@@ -328,6 +365,7 @@ int main() {
         TestEdits();
         TestMatch();
         TestMatchData();
+        TestAnyList();
         TestRecordingPins();
         TestColumnTypes();
     } catch (const std::exception& e) {
