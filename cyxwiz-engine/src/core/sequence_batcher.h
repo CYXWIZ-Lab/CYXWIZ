@@ -1,20 +1,19 @@
 #pragma once
 
 #include "dataset_batcher.h"
-#include "batch_cursor.h"
 #include "sample_transform_history.h"
 #include "batch_uploads.h"
+#include "split_row_order.h"
 #include "token_lengths.h"
-#include "cyxwiz/portable_random.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
-#include <optional>
-#include <random>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -91,11 +90,8 @@ public:
           split_mode_(!config_.train_indices.empty() ||
                       !config_.val_indices.empty() ||
                       !config_.test_indices.empty()),
-          train_indices_(std::move(config_.train_indices)),
-          val_indices_(std::move(config_.val_indices)),
-          test_indices_(std::move(config_.test_indices)),
-          rng_(config_.seed) {
-        config_.batch_size = std::max<size_t>(1, config_.batch_size);
+          order_("SequenceBatcher", static_cast<int>(std::max<size_t>(1, config_.batch_size)), config_.shuffle,
+                 config_.seed) {
         sequence_length_ = ResolveSequenceLength();
         if (config_.pad_to_longest_row) {
             row_steps_.reserve(samples_.size());
@@ -107,11 +103,36 @@ public:
             spdlog::warn("SequenceBatcher: {} of {} sequences hold no tokens: each reads as one token (its first pad)",
                          empty, samples_.size());
 
-        indices_.resize(samples_.size());
-        std::iota(indices_.begin(), indices_.end(), 0);
+        SampleSplitParts parts;
+        if (split_mode_) {
+            // In the order of the set: the parts of a split by group come group by group.
+            parts = {std::move(config_.train_indices), std::move(config_.val_indices), std::move(config_.test_indices)};
+            for (auto* part : {&parts.train, &parts.val, &parts.test}) std::sort(part->begin(), part->end());
+        } else {
+            parts.train.resize(samples_.size());
+            std::iota(parts.train.begin(), parts.train.end(), size_t{0});
+            parts.val = parts.train;
+        }
+        order_.SetParts(std::move(parts));
+        order_.SetDropLast(config_.drop_last);
+        order_.Reset();
+    }
+    // The order reads the parts in place.
+    SequenceBatcher(const SequenceBatcher&) = delete;
+    SequenceBatcher& operator=(const SequenceBatcher&) = delete;
 
-        ApplyPhaseIndices(BatcherPhase::Train);
-        Reset();
+    // Everything the Data Loader says, in place of the batch size, shuffle,
+    // seed and drop last of the constructor. A sequence's length is the tokens
+    // it takes in a padded batch; it has no one class. `weights`: the Weight
+    // column's value of each sequence, or none.
+    void SetLoader(const RowOrderSettings& settings, std::vector<float> weights = {}) {
+        weights_ = std::move(weights);
+        lengths_.clear();
+        if (settings.ReadsLengths()) {
+            lengths_.resize(samples_.size(), static_cast<float>(sequence_length_));
+            for (size_t i = 0; i < row_steps_.size(); ++i) lengths_[i] = static_cast<float>(Padded(row_steps_[i]));
+        }
+        order_.SetLoader(settings, {{}, lengths_, weights_});
     }
 
     Batch GetNextBatch() override {
@@ -119,15 +140,9 @@ public:
             return {};
         }
 
-        auto& active_indices = ActiveIndices();
-        const size_t remaining = active_indices.size() - current_index_;
-        if (config_.drop_last && current_phase_ == BatcherPhase::Train && remaining < config_.batch_size) {
-            current_index_ = active_indices.size();
-            return {};
-        }
-
-        const size_t actual_size = std::min(config_.batch_size, remaining);
-        const size_t steps = BatchSteps(active_indices, current_index_, actual_size);
+        const std::span<const uint32_t> rows = order_.BatchRows();
+        const size_t actual_size = rows.size();
+        const size_t steps = BatchSteps(rows);
         std::vector<int64_t> word_data(
             actual_size * steps, config_.word_pad_id);
         std::vector<int64_t> pos_data(
@@ -145,7 +160,7 @@ public:
         std::vector<int64_t> row_ids(actual_size);
         std::vector<int32_t> lengths(actual_size);
         for (size_t row = 0; row < actual_size; ++row) {
-            const size_t index = active_indices[current_index_ + row];
+            const size_t index = rows[row];
             const auto& sample = samples_[index];
             row_ids[row] = sample.row >= 0 ? sample.row : static_cast<int64_t>(index);
             lengths[row] = ClampedTokenLength(RealTokens(sample.word_ids), sequence_length_);
@@ -178,8 +193,6 @@ public:
             throw std::runtime_error("sequence feature fusion requires POS ids: the batch's sentences have no POS tags");
         }
 
-        current_index_ += actual_size;
-
         Batch batch;
         const std::vector<size_t> shape = {actual_size, steps};
         if (config_.pack_pos_ids) {
@@ -207,84 +220,46 @@ public:
         if (TakeTrace(actual_size)) try {
             auto trace=std::make_shared<backward_history::BatchReceipt>();
             trace->rows=batch.row_ids;
-            trace->origin={backward_history::ReaderKind::Sequence,current_index_-actual_size};
+            trace->origin={backward_history::ReaderKind::Sequence,order_.Place()};
             trace->Add("Sequence assembly","Prepared sequence",std::to_string(steps)+" steps",[&](size_t i) {
-                const auto real=RealTokens(samples_.at(active_indices.at(current_index_-actual_size+i)).word_ids);
+                const auto real=RealTokens(samples_.at(rows[i]).word_ids);
                 return std::to_string(real)+" prepared tokens   Runtime length "+std::to_string(lengths.at(i));
             });
             batch.trace=std::move(trace);
         } catch (...) {}
-        // Last when nothing is left, or only a remainder drop_last leaves out
-        const size_t left = active_indices.size() - current_index_;
-        batch.last = left == 0 ||
-                     (config_.drop_last && current_phase_ == BatcherPhase::Train && left < config_.batch_size);
+        order_.Advance();
+        batch.last = order_.Complete();
         return batch;
     }
 
-    void SkipBatches(size_t batches) override {
-        current_index_ = AdvanceBatchCursor(current_index_, ActiveIndices().size(), config_.batch_size, batches);
-    }
+    void SkipBatches(size_t batches) override { order_.Skip(batches); }
 
     bool BeginEpoch(uint64_t seed) override {
-        pending_epoch_seed_ = seed;
-        Reset();
+        order_.SetEpochSeed(seed);
+        order_.Reset();
         return true;
     }
 
-    void Reset() override {
-        current_index_ = 0;
-        auto& active_indices = ActiveIndices();
-        if (pending_epoch_seed_) {
-            // Shuffles permute in place, so start from the canonical order.
-            std::sort(active_indices.begin(), active_indices.end());
-            rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-            pending_epoch_seed_.reset();
-        }
-        if (split_mode_) {
-            if (current_phase_ == BatcherPhase::Train && config_.shuffle) {
-                cyxwiz::portable::Shuffle(active_indices.begin(), active_indices.end(), rng_);
-            }
-            return;
-        }
+    void Reset() override { order_.Reset(); }
 
-        if (config_.shuffle) {
-            cyxwiz::portable::Shuffle(active_indices.begin(), active_indices.end(), rng_);
-        }
-    }
-
-    bool IsEpochComplete() const override {
-        const size_t rows = ActiveIndices().size();
-        return !sequence_length_ || current_index_ >= rows ||
-               (config_.drop_last && current_phase_ == BatcherPhase::Train && rows - current_index_ < config_.batch_size);
-    }
-
-    size_t GetNumBatches() const override {
-        const auto& active_indices = ActiveIndices();
-        if (active_indices.empty() || sequence_length_ == 0) {
-            return 0;
-        }
-        return CountBatches(active_indices.size(), config_.batch_size,
-                            config_.drop_last && current_phase_ == BatcherPhase::Train);
-    }
-
-    size_t GetNumSamples() const override { return ActiveIndices().size(); }
+    bool IsEpochComplete() const override { return !sequence_length_ || order_.Complete(); }
+    size_t GetNumBatches() const override { return sequence_length_ ? order_.Batches() : 0; }
+    size_t GetNumSamples() const override { return order_.Part(order_.Phase()).size(); }
 
     // The length every batch is padded to: the batcher's (the context).
     size_t SequenceLength() const { return sequence_length_; }
     bool PadsToLongestRow() const { return config_.pad_to_longest_row; }
 
-    // The mean of the batches' lengths over one pass of the active phase in
-    // its current order (the full length without pad_to_longest_row).
+    // The mean of the Train batches' lengths over the first epoch (the full
+    // length without pad_to_longest_row).
     double MeanBatchSteps() const {
-        const auto& active_indices = ActiveIndices();
-        if (sequence_length_ == 0 || active_indices.empty()) return 0.0;
-        size_t total = 0, batches = 0;
-        for (size_t first = 0; first < active_indices.size(); first += config_.batch_size) {
-            const size_t rows = std::min(config_.batch_size, active_indices.size() - first);
-            if (config_.drop_last && current_phase_ == BatcherPhase::Train && rows < config_.batch_size) break;
-            total += BatchSteps(active_indices, first, rows);
-            ++batches;
-        }
+        const auto& train = order_.Part(BatcherPhase::Train);
+        RowOrder epoch(order_.Loader());
+        epoch.SetRows(train, {{}, lengths_, weights_});
+        epoch.BeginEpoch();
+        const size_t batches = sequence_length_ ? epoch.Batches() : 0;
+        size_t total = 0;
+        for (size_t b = 0; b < batches; ++b) total += BatchSteps(epoch.Batch(b));
         return batches == 0 ? 0.0 : static_cast<double>(total) / static_cast<double>(batches);
     }
 
@@ -294,31 +269,18 @@ public:
     void SetRoleTransform(const RoleTransform& /*transform*/) override {}
     void SetFlatten(bool /*flatten*/) override {}
 
+    // Validation and Test start at their first batch; Train goes on once its
+    // caller begins an epoch, so its shuffle is drawn once.
     void SetPhase(BatcherPhase phase) override {
-        if (!split_mode_) {
-            current_phase_ = phase;
-            return;
-        }
-        ApplyPhaseIndices(phase);
-        // Phase selection and epoch restart are separate IBatcher contracts.
-        // Callers reset after selecting the phase, avoiding duplicate Train
-        // shuffles when validation returns to the shared sequence batcher.
+        order_.SetPhase(phase);
+        if (phase != BatcherPhase::Train) order_.Reset();
     }
 
     bool HasPhase(BatcherPhase phase) const override {
         if (!split_mode_) {
             return phase != BatcherPhase::Test;
         }
-        switch (phase) {
-            case BatcherPhase::Train:
-                return !train_indices_.empty();
-            case BatcherPhase::Val:
-                return !val_indices_.empty();
-            case BatcherPhase::Test:
-                return !test_indices_.empty();
-            default:
-                return false;
-        }
+        return !order_.Part(phase).empty();
     }
 
 private:
@@ -360,12 +322,15 @@ private:
         return std::max<size_t>(1, std::min(steps, sequence_length_));
     }
 
-    // The length of the batch of `rows` rows from `first` in `order`.
-    size_t BatchSteps(const std::vector<size_t>& order, size_t first, size_t rows) const {
+    size_t Padded(size_t steps) const {
+        return PaddedBatchSteps(steps, sequence_length_, config_.pad_step_multiple, config_.pad_step_above);
+    }
+    // The length of the batch of `rows`.
+    size_t BatchSteps(std::span<const uint32_t> rows) const {
         if (!config_.pad_to_longest_row) return sequence_length_;
         size_t steps = 1;
-        for (size_t row = 0; row < rows; ++row) steps = std::max(steps, row_steps_[order[first + row]]);
-        return PaddedBatchSteps(steps, sequence_length_, config_.pad_step_multiple, config_.pad_step_above);
+        for (const uint32_t row : rows) steps = std::max(steps, row_steps_[row]);
+        return Padded(steps);
     }
 
     // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's
@@ -422,64 +387,13 @@ private:
         }
     }
 
-    std::vector<size_t>& ActiveIndices() {
-        if (!split_mode_) {
-            return indices_;
-        }
-        switch (current_phase_) {
-            case BatcherPhase::Train:
-                return train_indices_;
-            case BatcherPhase::Val:
-                return val_indices_;
-            case BatcherPhase::Test:
-                return test_indices_;
-            default:
-                return indices_;
-        }
-    }
-
-    const std::vector<size_t>& ActiveIndices() const {
-        if (!split_mode_) {
-            return indices_;
-        }
-        switch (current_phase_) {
-            case BatcherPhase::Train:
-                return train_indices_;
-            case BatcherPhase::Val:
-                return val_indices_;
-            case BatcherPhase::Test:
-                return test_indices_;
-            default:
-                return indices_;
-        }
-    }
-
-    void ApplyPhaseIndices(BatcherPhase phase) {
-        if (!split_mode_) {
-            return;
-        }
-        current_phase_ = phase;
-        if (current_phase_ != BatcherPhase::Train) {
-            auto& active_indices = ActiveIndices();
-            if (!active_indices.empty()) {
-                std::sort(active_indices.begin(), active_indices.end());
-            }
-        }
-    }
-
     std::vector<SequenceSample> samples_;
     SequenceBatcherConfig config_;
     size_t sequence_length_ = 0;
     std::vector<size_t> row_steps_;  // RowSteps per sample, with pad_to_longest_row
     bool split_mode_ = false;
-    std::vector<size_t> indices_;
-    std::vector<size_t> train_indices_;
-    std::vector<size_t> val_indices_;
-    std::vector<size_t> test_indices_;
-    BatcherPhase current_phase_ = BatcherPhase::Train;
-    size_t current_index_ = 0;
-    std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
+    std::vector<float> lengths_, weights_;  // by sample, when the order reads them
+    SplitRowOrder order_;
 };
 
 } // namespace cyxwiz

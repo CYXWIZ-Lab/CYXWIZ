@@ -8,6 +8,7 @@
 #include "sequence_model_input.h"
 #include "sequence_token_window_input.h"
 #include "split_partitioning.h"
+#include "table_row_facts.h"
 
 #include <arrow/api.h>
 #include <spdlog/spdlog.h>
@@ -191,6 +192,19 @@ void ApplyBatchPadding(const TrainingConfiguration& config, SequenceBatcherConfi
     batcher.pad_step_above = 256;
     if (!batcher.pad_to_longest_row)
         spdlog::info("SequenceBatcher: batches padded to the full length: {}", why_not);
+}
+
+// The sequences of `table`'s rows (those of a supplied part behind them) in
+// the batches the Data Loader asks for.
+void ApplyLoader(const TrainingConfiguration& config, int batch_size, const arrow::Table& table,
+                 SequenceBatcher& batcher) {
+    std::vector<float> weights;
+    if (const std::string& column = config.loader.weight_column; !column.empty()) {
+        std::vector<size_t> rows(static_cast<size_t>(table.num_rows()));
+        std::iota(rows.begin(), rows.end(), size_t{0});
+        weights = TableRowWeights(table, column, rows);
+    }
+    batcher.SetLoader(LoaderRowOrder(config, std::max(1, batch_size)), std::move(weights));
 }
 
 // The padding saved, measured on the batcher's training order.
@@ -531,13 +545,9 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         NERSequenceBuilderConfig builder_config;
         builder_config.use_pos_tags = pos_index >= 0;
         builder_config.require_tags = !causal_lm;
-        builder_config.batcher.batch_size =
-            static_cast<size_t>(std::max(1, batch_size));
         builder_config.batcher.max_sequence_length =
             static_cast<size_t>(
                 std::max(0, config.sequence_batch.max_sequence_length));
-        builder_config.batcher.shuffle = config.shuffle;
-        builder_config.batcher.drop_last = config.drop_last;
         builder_config.batcher.create_causal_lm_targets =
             config.sequence_batch.create_causal_lm_targets;
         // Word + POS fusion reads both ids side by side (the batcher packs them)
@@ -548,8 +558,6 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         const int ignore_index = RunIgnoreIndex(config);
         builder_config.batcher.tag_ignore_index = ignore_index;
         builder_config.batcher.target_ignore_index = ignore_index;
-        builder_config.batcher.seed =
-            static_cast<uint32_t>(std::max(0, config.dataloader_seed));
         const float dev_ratio = validation ? 0.0f : config.val_ratio;
         const float test_ratio = test ? 0.0f : config.test_ratio;
         const float train_ratio = (validation || test) ? 1.0f - dev_ratio - test_ratio : config.train_ratio;
@@ -620,6 +628,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             result.word_pad_id=encoded_vocabulary.PadIndex();
             result.labels=SequenceLabelPolicy(config,result.id_to_label.size());
             auto windows = std::make_unique<SequenceBatcher>(std::move(encoded_samples), builder_config.batcher);
+            ApplyLoader(config, batch_size, *table, *windows);
             LogBatchPadding(*windows);
             result.batcher = std::move(windows);
             return result;
@@ -637,6 +646,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         result.pos_pad_id = build.batcher_config.pos_pad_id;
         result.labels = SequenceLabelPolicy(config, result.id_to_label.size());
         auto sequences = std::make_unique<SequenceBatcher>(std::move(build.samples), build.batcher_config);
+        ApplyLoader(config, batch_size, *table, *sequences);
         LogBatchPadding(*sequences);
         result.batcher = std::move(sequences);
     } catch (const std::exception& ex) {
