@@ -496,7 +496,7 @@ void CheckImageSplitCard() {
           "a row per part");
     Check(card.show_split_link && card.no_shapes_text.empty(), "the link to Data Studio, no shapes text");
     bool left_out = false;
-    for (const auto& note : card.notes) left_out = left_out || note == "Left out before the split: 3 unreadable, 0 by the Quality node.";
+    for (const auto& note : card.notes) left_out = left_out || note == "Left out before the split: 3 unreadable, 0 by the graph's steps.";
     Check(left_out, "the unreadable images are noted");
 
     // A wired Test dataset is that part whole; more than six classes show totals.
