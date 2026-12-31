@@ -437,7 +437,7 @@ AudioFileFacts CheckOpened(const std::filesystem::path& path, const ScanFile& sc
     SF_INFO info;
     const Sndfile file = OpenForReading(path, info);
     if (!file) {
-        facts.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
+        facts.error_message = audio::kNotOpened + (" (" + SndfileError(nullptr) + ")");
         return facts;
     }
     return scan(file, info);
