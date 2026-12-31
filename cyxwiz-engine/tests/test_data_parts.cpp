@@ -265,6 +265,10 @@ void TestMatchData() {
     const PinsChange kept = MatchPins(some, wide, both);
     Check(kept.pins[0] == some[0], "columns the user chose for Data are not made more");
     Check(kept.pins.size() == 3 && ColumnsOfPin(kept.pins, 2, wide) == std::vector<int>{1}, "the others get their own pin");
+    const SetColumns texts = {Col("note", "text")};
+    const auto first = MatchPins({}, texts, {});
+    const auto second = MatchPins(first.pins, texts, {});
+    Check(NamesOf(second.pins) == Names{"Data", "Labels"} && second.pins == first.pins && second.reports.empty(), "matched twice, a set without a label keeps Labels in its place");
     // A pin whose column is gone takes none that another pin reads by (*).
     const auto with_age = Parsed("Data: numbers(*); age: numbers(age); Labels: category(*label)");
     const PinsChange aged = MatchPins(with_age, wide, {true, true, true});

@@ -539,6 +539,7 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
         for (size_t i = 0; i < pins.size(); ++i)
             for (const int column : ColumnsOfPin(pins, i, set)) read[static_cast<size_t>(column)] = true;
         const std::vector<int> taken = ColumnsTaken(pins, set, read);
+        const bool stay_two = IsDataAndLabels(pins) && IsDataAndLabels(fresh);
         for (size_t i = 0; i < pins.size(); ++i) {
             DataPin pin = pins[i];
             const std::string which = "Pin " + Quoted(pin.name);
@@ -576,7 +577,8 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
                     }
                 }
             }
-            if (!reads && !IsWired(wired, i)) {
+            const bool stays = IsWired(wired, i) || (stay_two && pin.from == DataPin::From::Label);
+            if (!reads && !stays) {
                 change.reports.push_back(which + " is removed: the data has no column for it, and nothing was wired to it.");
                 continue;
             }
