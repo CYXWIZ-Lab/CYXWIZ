@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-31
 related:
   - explore.md
   - statistics.md
@@ -34,8 +34,8 @@ Data Studio's **Explore > Time to event** tab.
 1. In **Data Studio**, pick the table in the list and open **Explore > Time
    to event**.
 2. Check **Time column** and **Event column**. When the table comes from a
-   Data Input with a time-to-event target, they start on its **Label column**
-   and **Event column**; otherwise on the first number column and the first
+   Data Input with a time-to-event target, they start on its **Label** and
+   **Event**; otherwise on the first number column and the first
    column of 0 and 1.
 3. Optional: set **Compare groups by** to a column (`group`). A column with up
    to 12 values gives one curve per value. A number column with more values is
