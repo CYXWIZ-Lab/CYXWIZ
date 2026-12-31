@@ -4133,6 +4133,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     double wait_total_ms = 0.0;  // of the fetches, what the loop stood waiting (a queued batch: nothing)
     bool last_batch_reported = false;
     int last_checked_batch = 0;
+    LoaderSample made;           // how the last batch was made
     const auto read_epoch_sums = [&]() {
         pass.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
         current_loss = pass.Total();
@@ -4339,6 +4340,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         wait_total_ms += loader.wait_ms >= 0.0f ? loader.wait_ms : fetch_ms;
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
+        made = loader;
         // The step, its error named once with the batch (TOFIX251 251.13,
         // the named error): "Batch 3 of epoch 1 (<its parts' shapes>): ...".
         // Preference Loss (DPO): the pair step runs its three policy forwards
@@ -4720,6 +4722,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         m.data_wait_share = wait_share;
         if (train_measure) m.train_measure = std::move(*train_measure);
     });
+        m.last_batch_made = made;
     if (batch_num > 0) {
         spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms, "
                      "waited={:.0f}% of the pass", epoch, batch_num, sample_count,

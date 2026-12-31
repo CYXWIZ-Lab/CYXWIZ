@@ -1386,7 +1386,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {"rows", "length"}, "", LoaderSettingName(loader_keys::kBatchBy), "Training", false, true};
     batch_by.enum_labels = {"Rows", "Length"};
     ParameterDefinition prefetch{"prefetch_factor", "int", "2",
-        "Batches prepared ahead while the model trains, for every kind of data. More of them even out slow files, and take "
+        "Batches prepared ahead while the model trains, for all data but rows with an answer for each token. More of them even out slow files, and take "
         "memory. 0: each batch is made when the model asks for it",
         {}, "0-64", "Prefetch", "Runtime", false, true};
     prefetch.absent_value = "0";  // a graph that lacks it queues none
@@ -1436,7 +1436,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", LoaderSettingName(loader_keys::kBatchLength), "Training", false, true},
          {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", LoaderSettingName(loader_keys::kRowsPerClass), "Training", false, true},
          {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", LoaderSettingName(loader_keys::kValidationBatchSize), "Training", false, true},
-         {"num_workers", "int", "0", "Tables: threads that convert a batch's rows (0 or 1: none beside the one that asks). Pictures and sounds: threads that decode the files once, when they are prepared (0: every CPU core)", {}, "0-128", "", "Runtime", false, true},
+         {"num_workers", "int", "0", "Tables: threads that share the columns of each batch (0 or 1: none beside the one that asks). Pictures and sounds: threads that decode the files once, when they are prepared (0: every CPU core)", {}, "0-128", "", "Runtime", false, true},
          prefetch,
          {"generation_preview_enabled", "bool", "false", "Generate samples while training. Prompts, chat template, stop texts and decoding are on the Data Loader's Generation tab.", {}, "", "", "Generation previews", false, false},
          {"generation_preview_mode", "enum", "continuation", "continuation for a base model; chat for an instruction-tuned one (uses the chat template)", {"continuation", "chat"}, "", "", "Generation previews", false, false},

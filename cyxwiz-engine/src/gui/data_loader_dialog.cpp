@@ -389,7 +389,7 @@ void DataLoaderDialog::RenderAdvanced() {
     Field("Waited for data");
     ImGui::TextUnformatted(waited_for_data_.empty() ? "-" : waited_for_data_.c_str());
     ImGui::SameLine();
-    ImGui::TextDisabled("the share of the time the model waited in the last run; if high, raise Prefetch or Worker threads");
+    ImGui::TextDisabled("the share of the time the model waited in the last run; from 10 % on, the Training Dashboard says what helps");
 }
 
 // --- The window -----------------------------------------------------------
