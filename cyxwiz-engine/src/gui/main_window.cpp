@@ -4713,13 +4713,17 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
     search.run = [launch, first](const std::function<bool()>& stopped, const std::function<void(int)>& trying) {
         ::gui::DataLoaderRunHooks::BatchSizeSearch::Found found;
         std::optional<cyxwiz::TrialSetup> setup;
+        bool ended = false;
         {
             std::unique_lock lock(launch->mutex);
             while (!launch->ended && !stopped()) launch->changed.wait_for(lock, std::chrono::milliseconds(100));
+            ended = launch->ended;
             setup = std::exchange(launch->setup, std::nullopt);
-            found.words = !launch->ended ? "Stopped before a size was tried." : launch->refused;
-            if (!launch->ended || !setup) return found;
+            found.words = !ended ? "Stopped before a size was tried." : launch->refused;
         }
+        // Its data is still being prepared, and Train waits for that.
+        if (!ended) ::gui::CancelGraphTrainingPreparation();
+        if (!ended || !setup) return found;
         cyxwiz::LargestBatchHooks hooks;
         hooks.cancelled = stopped;
         hooks.on_try = [&trying](int batch_size, int) { trying(batch_size); };
