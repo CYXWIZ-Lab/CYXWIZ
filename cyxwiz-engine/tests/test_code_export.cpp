@@ -616,6 +616,38 @@ void CheckRefusals() {
     }
 }
 
+// The Data Loader's settings that choose the rows of a batch, and class
+// balancing: a training script refuses the first and names the rest.
+void CheckLoaderSettingsExport() {
+    using cyxwiz::CodeFramework;
+    cyxwiz::CodeExportOptions opts;
+    opts.timestamp = false;
+    const auto script = [&](const std::map<std::string, std::string>& settings, std::string& error) {
+        auto g = CsvClassifier(false, false, gui::NodeType::MSELoss);
+        for (auto& node : g.nodes)
+            if (node.type == gui::NodeType::DataLoader)
+                for (const auto& [key, value] : settings) node.parameters[key] = value;
+        return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, error, opts);
+    };
+    const std::string about = "# Settings of the graph's Data Loader that this code does not apply: ";
+    std::string error;
+    const std::string plain = script({}, error);
+    Check(!plain.empty() && error.empty() && !Contains(plain, about), "a plain Data Loader exports as before: " + error);
+    Check(script({{"rows_to_use", "all"}, {"views_per_row", "1"}, {"stop_after_steps", "0"}}, error) == plain,
+          "settings at rest leave the code the same, character for character");
+    for (const auto& [key, value, name] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"rows_to_use", "one_batch", "Rows to use"},
+             {"weight_column", "w", "Weight column"},
+             {"rows_per_class", "1", "Rows per class"},
+             {"views_per_row", "2", "Views of a row"},
+             {"batches_per_epoch", "5", "Batches an epoch"}})
+        Check(script({{key, value}}, error).empty() && Contains(error, name),
+              "a script that would train on other rows is refused by the setting's name: " + error);
+    const std::string limited = script({{"stop_after_steps", "50"}, {"balance_classes", "true"}}, error);
+    Check(limited == about + "balance_classes = \"true\", stop_after_steps = \"50\"\n" + plain,
+          "what the code does not apply is its first line, and the rest is the same: " + limited.substr(0, 160) + error);
+}
+
 // Data [6, 3] -> recurrent -> Dense 1 -> `loss` -> Adam.
 Graph Recurrent(gui::NodeType recurrent, const std::string& return_sequences, gui::NodeType loss,
                 std::map<std::string, std::string> loss_params = {}) {
@@ -3237,6 +3269,7 @@ int main(int argc, char** argv) {
         CheckPyTorch();
         CheckOtherFrameworks();
         CheckRefusals();
+    CheckLoaderSettingsExport();
         CheckFocalExport(false);
         CheckRecurrentAndLoss();
         CheckRecurrentOnWindowRows();

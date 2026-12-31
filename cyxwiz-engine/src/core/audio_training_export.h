@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio_features.h"
+#include "loader_settings_export.h"
 #include "speaker_layers.h"
 
 #include <nlohmann/json.hpp>
@@ -86,6 +87,7 @@ struct AudioPipeline {
         if (Whole(l, "grad_accum_steps", "1", 1, "Gradient accumulation") != 1 ||
             enabled("balance_classes") || enabled("weighted_sampler") || enabled("oversample") || enabled("undersample"))
             throw std::invalid_argument("Audio export requires ordinary batches and one optimizer update per batch");
+        if (const std::string refusal = ExportedBatchesRefusal(l); !refusal.empty()) throw std::invalid_argument(refusal);
 
         config["normalization"] = nlohmann::json::object();
         if (normalize) {

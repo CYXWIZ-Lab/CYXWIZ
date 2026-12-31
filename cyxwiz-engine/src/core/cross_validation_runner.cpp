@@ -9,6 +9,7 @@
 #include "label_policy.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
+#include "run_notes.h"
 #include "run_resolver.h"
 #include "scratch_folder.h"
 #include "split_partitioning.h"
@@ -386,6 +387,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     result.target = label_column;
     result.folds = settings.folds;
     result.repeats = settings.repeats;
+    result.try_note = TryRunNote(config.loader);
     const auto fail = [&result](std::string why) {
         result.error = std::move(why);
         result.ok = false;

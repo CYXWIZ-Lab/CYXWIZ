@@ -3,6 +3,7 @@
 #include "arrow_dataset.h"
 #include "executable_model.h"
 #include "label_vocabulary.h"
+#include "run_notes.h"
 #include "sequence_arrow_batcher.h"
 #include "speaker_layers.h"
 #include "split_partitioning.h"
@@ -123,6 +124,10 @@ std::string RefusalFor(const TrainingConfiguration& config) {
         return "class balancing draws rows again or leaves them out, and a group's round trains each leased row "
                "once, in order. Turn the Data Loader's class balancing off, or train on one node";
     }
+    if (const char* setting = SettingThatChoosesRows(config.loader)) {
+        return std::string("the Data Loader's ") + setting + " chooses the rows of a batch, and a group's round trains "
+               "each leased row once, in batches of the batch size. Turn it off, or train on one node";
+    }
     if (config.metric_sampling != MetricSampling::None) {
         return "the Pair / Triplet Dataset Builder draws its rows itself, and a group's round trains each leased row "
                "once, in order. Train it on one node";
@@ -210,6 +215,7 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     config.save_best_checkpoint = false;
     config.early_stopping_patience = 0;
     config.generation_preview.enabled = false;
+    config.loader = {};  // when to stop, how long an epoch is; the settings that choose rows are refused above
     if (request.batch_size_override > 0) config.batch_size = request.batch_size_override;
     if (config.model_seed >= 0) {
         // A seed of this worker's own, kept a non-negative int like the graph's.

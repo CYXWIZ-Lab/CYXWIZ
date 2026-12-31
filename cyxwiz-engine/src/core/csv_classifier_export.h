@@ -2,6 +2,7 @@
 
 #include "code_export.h"
 #include "column_role_exclusions.h"
+#include "loader_settings_export.h"
 #include "loss_node_types.h"
 #include "pycyxwiz_device_export.h"
 #include "python_partition_export.h"
@@ -172,6 +173,8 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
                                                (!selected || !selected->options.contains("weight_decay"))))
         return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
                     "constant learning rate, supported weight decay, no gradient clipping and an unweighted mean loss."};
+
+    if (std::string refusal = ExportedBatchesRefusal(loader.parameters); !refusal.empty()) return {{}, std::move(refusal)};
 
     // Most graph fields are strings, even numeric fields. JSON quoting keeps paths
     // and column names data, even with quotes, backslashes or newlines.

@@ -195,6 +195,7 @@ struct CrossValidationOutcome {
     bool ok = false;
     bool cancelled = false;
     std::string error;
+    std::string try_note;  // the graph trains on a part of its rows (TryRunNote); empty: on all
     CrossValidationTarget kind = CrossValidationTarget::Classes;
     std::string target;                    // the label column
     std::vector<std::string> class_names;  // classes, when text

@@ -1778,6 +1778,12 @@ void TestTrainingGraphDiffContract() {
               !payload["raw_graph_content_included"].get<bool>(),
           "graph diff should report bounded differences without raw graph data");
 
+    auto more_views = current;
+    more_views.replay_capsule.compiled_config.loader_settings = {{"views_per_row", "2"}};
+    Check(differ.BuildTrace(current, more_views).payload["compiled_config_change_count"].get<size_t>() == 1 &&
+              differ.BuildTrace(more_views, more_views).payload["compiled_config_change_count"].get<size_t>() == 0,
+          "graph diff should report a Data Loader setting that only one run has on");
+
     auto identical = current;
     identical.summary.run_id = "graph-diff-identical";
     identical.traces[0].payload["links"][0]["id"] = 123456;
@@ -4462,6 +4468,7 @@ void TestDebugRunStoreContract() {
     replay_config.stratified = true;
     replay_config.split_seed = 17;
     replay_config.dataloader_seed = 19;
+    replay_config.loader.views_per_row = 2;
     replay_config.balance_seed = 23;
     replay_config.learning_rate = 0.005f;
     replay_config.nesterov = true;
@@ -4593,6 +4600,8 @@ void TestDebugRunStoreContract() {
                   std::vector<size_t>{8} &&
               loaded->replay_capsule.compiled_config.batch_size == 64 &&
               loaded->replay_capsule.compiled_config.grad_accum_steps == 2 &&
+              loaded->replay_capsule.compiled_config.loader_settings ==
+                  std::map<std::string, std::string>{{"views_per_row", "2"}} &&
               loaded->replay_capsule.compiled_config.learning_rate == 0.005f &&
               loaded->replay_capsule.compiled_config.nesterov &&
               loaded->replay_capsule.compiled_config.weight_decay_exclude == "norms_and_biases" &&
