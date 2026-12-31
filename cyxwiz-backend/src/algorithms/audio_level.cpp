@@ -26,9 +26,8 @@ namespace {
 // float32 running total over minutes of samples would lose the quiet ones.
 constexpr dim_t kGroup = 1024;
 
-af::array SumOfSquares(const af::array& part) {
-    const dim_t rows = part.dims(0), clips = part.dims(1), over = rows % kGroup;
-    const af::array squares = part * part;
+af::array SumInGroups(const af::array& squares) {
+    const dim_t rows = squares.dims(0), clips = squares.dims(1), over = rows % kGroup;
     if (rows < 2 * kGroup) return af::sum(squares, 0);
     const af::array whole = over == 0 ? squares : squares(af::seq(0, static_cast<double>(rows - over - 1)), af::span);
     af::array sum = af::moddims(af::sum(af::sum(af::moddims(whole, kGroup, rows / kGroup, clips), 0), 1), 1, clips);
@@ -61,21 +60,24 @@ af::array EvenLevel(const af::array& waveforms, const af::array& lengths, const 
     af::array clips = detail::KeepOwn(given, own);
     clips.eval();
 
-    af::array squares = af::constant(0.0f, 1, count, f32), peak = af::constant(0.0f, 1, count, f32);
+    af::array energy = af::constant(0.0f, 1, count, f32), highest = af::constant(0.0f, 1, count, f32);
     const dim_t run = detail::RunSamples(samples, count);
     for (dim_t first = 0; first < samples; first += run) {
         const dim_t last = std::min(samples, first + run) - 1;
         const af::array part = clips(af::seq(static_cast<double>(first), static_cast<double>(last)), af::span);
-        squares = squares + SumOfSquares(part);
-        peak = af::max(peak, af::max(af::abs(part), 0));
+        const af::array squares = part * part;
         squares.eval();
-        peak.eval();
+        energy = energy + SumInGroups(squares);
+        highest = af::max(highest, af::max(squares, 0));
+        energy.eval();
+        highest.eval();
     }
+    const af::array peak = af::sqrt(highest);
 
     // A recording of digital silence has no level: it is left as it is.
-    const af::array sound = squares > 0.0f && peak > 0.0f;
+    const af::array sound = energy > 0.0f && peak > 0.0f;
     const af::array one = af::constant(1.0f, 1, count, f32);
-    const af::array rms = af::sqrt(af::select(sound, squares / af::max(own.as(f32), one), one));
+    const af::array rms = af::sqrt(af::select(sound, energy / af::max(own.as(f32), one), one));
     const af::array reach = af::min(Amplitude(level.target_db) / rms, Amplitude(level.peak_db) / af::select(sound, peak, one));
     af::array gain = af::select(sound, af::min(reach, af::constant(Amplitude(level.most_gain_db), 1, count, f32)), one);
     gain.eval();
