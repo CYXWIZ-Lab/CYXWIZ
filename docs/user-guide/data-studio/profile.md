@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -76,7 +76,8 @@ training keeps every ID, Group, Weight and Ignore column out of the
 features. The line under the table names them. Group is not used to split,
 and Weight is not used to weigh rows: every row counts the same, and Compile
 warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
-used in training yet"). A table that is not a Data Input says
+used in training yet"), unless it is the **Weight column** of the Data Loader,
+which says how often a row is drawn. A table that is not a Data Input says
 its roles guide dashboards and plots only.
 
 Setting a different role on the graph's target shows a warning: training

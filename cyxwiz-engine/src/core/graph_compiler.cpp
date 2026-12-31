@@ -6285,13 +6285,19 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 for (const auto& [column, id] : roled_out) {
                     config.excluded_feature_columns.push_back(column);
                     kept_out.push_back(column + " (" + id + ")");
-                    // Training weighs no rows by it yet (TOFIX242 2.1g; the
-                    // weighting itself is its follow-up F1): say so, not only
-                    // that it is kept out of the features.
-                    if (id == "weight")
+                    // The loss weighs no rows by it (TOFIX242 2.1g, F1): say
+                    // so, not only that it is kept out of the features, unless
+                    // the Data Loader draws its rows by it.
+                    const bool draws_by_it = std::any_of(nodes.begin(), nodes.end(), [&column](const gui::MLNode& node) {
+                        const auto drawn = node.parameters.find(loader_keys::kWeightColumn);
+                        return node.type == gui::NodeType::DataLoader && drawn != node.parameters.end() &&
+                               drawn->second == column;
+                    });
+                    if (id == "weight" && !draws_by_it)
                         AddIssue(config, IssueLevel::Warning,
                                  "The Weight column '" + column + "' is not used in training yet: it is kept out of "
-                                 "the features and every row counts the same in the loss and the metrics",
+                                 "the features and every row counts the same in the loss and the metrics. To draw rows "
+                                 "by it, choose it as the Data Loader's Weight column",
                                  dataset_node->id, dataset_node->name, errors::Compiler::WeightColumnUnused);
                 }
                 if (!kept_out.empty()) {

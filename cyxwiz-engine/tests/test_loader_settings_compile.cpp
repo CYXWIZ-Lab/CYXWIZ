@@ -147,6 +147,18 @@ void TestWeightColumn() {
     said = Compile(OnTable({{"weight_column", "importance"}}));
     Check(!said.errors && said.Has(IssueLevel::Warning, "'importance' is an input of the model too"),
           "one the model also learns from is said" + said.all);
+    // What that message asks for: the role Weight, which on its own says that
+    // training does not use the column.
+    const auto with_role = [](const Params& loader) {
+        TableGraph t = OnTable(loader);
+        t.g.nodes.front().parameters["column_roles"] = R"({"importance":"weight"})";
+        return Compile(t);
+    };
+    said = with_role({{"weight_column", "importance"}});
+    Check(!said.errors && !said.Mentions("'importance' is"), "with the role Weight nothing is left to say" + said.all);
+    said = with_role({});
+    Check(!said.errors && said.Mentions("'importance' is not used in training yet"),
+          "the role without the setting still says the column is not used" + said.all);
 }
 
 void TestClasses() {
