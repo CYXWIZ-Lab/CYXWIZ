@@ -120,7 +120,7 @@ public:
     // transform, as ArrowDatasetBatcher::SetLoader takes it. What each setting
     // does without the whole file in memory:
     //   Rows to use: the rows of the same table in memory (RowOrder); their row
-    //     groups alone are read, once when the rows fit the shuffle window.
+    //     groups alone are read, once when the rows fit a quarter of the data budget.
     //   Class balancing, the Weight column: how often a row comes is drawn as
     //     its row group is read (SetClassBalancing, WeighGroupRows).
     //   Views of a row, batches an epoch, the batch size to validate: as there.

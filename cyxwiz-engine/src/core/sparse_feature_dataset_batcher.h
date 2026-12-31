@@ -60,9 +60,8 @@ public:
         bool full_dataset = false,
         bool sparse_feature_output = false,
         SparseSplitRule split_rule = {});
-    // The order reads the part's rows in place.
-    SparseFeatureDatasetBatcher(const SparseFeatureDatasetBatcher&) = delete;
-    SparseFeatureDatasetBatcher& operator=(const SparseFeatureDatasetBatcher&) = delete;
+    // The order reads the part's rows in place, where a move leaves them.
+    SparseFeatureDatasetBatcher(SparseFeatureDatasetBatcher&&) = default;
 
     // Everything the Data Loader says of this part, as
     // ArrowDatasetBatcher::SetLoader takes it. These rows have no column to
