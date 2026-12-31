@@ -58,7 +58,7 @@ void RecipeView::RenderAddMenu(::gui::NodeEditor* editor, const recipe::Recipe& 
     const auto item = [&](const recipe::Addition& addition) {
         const auto* meta = registry.GetMetadata(addition.type);
         if (!meta || meta->status != NodeImplementationStatus::Implemented) return;
-        ImGui::PushID(&addition);
+        ImGui::PushID(static_cast<int>(&addition - additions.data()));
         if (ImGui::MenuItem((meta->icon + "  " + LabelOf(addition)).c_str(), nullptr, false, addition.refusal.empty()))
             AddStep(editor, recipe, addition);
         const std::string& tip = !addition.refusal.empty() ? addition.refusal
@@ -318,6 +318,8 @@ void RecipeView::Render(::gui::NodeEditor* editor) {
         kind_->Restart();
         graph_ = editor->GraphGeneration();
     }
+    if (proposed_in_.value_or(graph_) != graph_) propose_ = nullptr;
+    proposed_in_ = graph_;
     // A step added a frame ago whose dialog opens with it.
     if (open_added_ && !editor->HasPendingStepRequests()) {
         open_added_ = false;
@@ -326,8 +328,13 @@ void RecipeView::Render(::gui::NodeEditor* editor) {
     int input_id = -1;
     for (const auto& node : editor->GetNodes())
         if (node.type == NodeType::DataInput && (input_id < 0 || (config && node.id == config->data_source_node_id))) input_id = node.id;
-    const recipe::Recipe recipe(input_id, recipe::FiltersOf(input_id, editor->GetNodes(), editor->GetLinks(), config),
-                                kind_->Steps(*editor, config));
+    // Not each frame: a filter can name a hundred thousand files.
+    const auto read = std::tuple(input_id, live ? live->GraphRevision() : 0, live ? live->ResultSerial() : 0);
+    if (!live || read != filters_read_) {
+        filters_ = recipe::FiltersOf(input_id, editor->GetNodes(), editor->GetLinks(), config);
+        filters_read_ = read;
+    }
+    const recipe::Recipe recipe(input_id, filters_, kind_->Steps(*editor, config));
     if (!recipe.Type().Reason().empty() || !config) {
         ImGui::TextColored(t.text_bright, "Recipe");
         Dimmed(t.text_dim, recipe.Type().Reason());

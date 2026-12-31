@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace gui {
@@ -76,7 +77,10 @@ public:
 
     // The page opens with a step for a finding, for the user to add or not.
     using Propose = std::function<recipe::Proposal(const recipe::Recipe&)>;
-    void Proposes(Propose propose) { propose_ = std::move(propose); }
+    void Proposes(Propose propose) {
+        propose_ = std::move(propose);
+        proposed_in_.reset();
+    }
 
     // Show these nodes on the canvas (Data Studio's Show on canvas).
     std::function<void(const std::vector<int>&)> show_on_canvas;
@@ -103,9 +107,12 @@ private:
     std::string message_;
     bool message_error_ = false;
     uint64_t graph_ = 0;      // the graph generation all of this is about
+    std::vector<recipe::Filter> filters_;  // the graph's
+    std::tuple<int, uint64_t, uint64_t> filters_read_{-1, 0, 0};  // from this Data Input, canvas and compile
     int added_before_ = -1;   // the editor's last added step when one was asked for
     bool open_added_ = false; // its dialog opens once it is on the canvas
     Propose propose_;
+    std::optional<uint64_t> proposed_in_;  // the graph it is about, once it was drawn
 };
 
 }  // namespace cyxwiz

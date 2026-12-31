@@ -17,7 +17,7 @@ namespace {
 constexpr const char* kDot = " \xC2\xB7 ";
 
 std::string FilterText(const Filter& filter, const char* many) {
-    const auto names = LeftOutNames(filter.condition);
+    const auto& names = filter.names;
     std::string text;
     if (names) {
         // As many names as a line takes.
@@ -64,6 +64,7 @@ std::vector<Filter> FiltersOf(int input_id, const std::vector<gui::MLNode>& node
         filter.name = next->name;
         if (const auto condition = next->parameters.find("condition"); condition != next->parameters.end())
             filter.condition = condition->second;
+        filter.names = LeftOutNames(filter.condition);
         if (config)
             for (const MediaRowFilterResult& result : config->row_filters)
                 if (result.node_id == filter.node_id) {
