@@ -75,6 +75,7 @@ public:
         batch.size = indices.size();
         return batch;
     }
+    bool HasPhase(cyxwiz::BatcherPhase phase) const override { return phase != cyxwiz::BatcherPhase::Val; }
     size_t SourceSampleCount() const override { return kCount; }
     std::optional<cyxwiz::BatcherPhase> SourceSamplePart(size_t index) const override {
         if (index < 4) return cyxwiz::BatcherPhase::Train;
@@ -134,6 +135,8 @@ void CheckLookups(cyxwiz::IBatcher& prefetch, cyxwiz::IBatcher& source, const st
     bool same_parts = true;
     for (size_t i = 0; i < 6; ++i) same_parts = same_parts && prefetch.SourceSamplePart(i) == source.SourceSamplePart(i);
     Check(same_parts, when + ": every item's part is the source's (none for an item left out)");
+    Check(prefetch.HasPhase(cyxwiz::BatcherPhase::Test) && !prefetch.HasPhase(cyxwiz::BatcherPhase::Val),
+          when + ": the parts it can read are the source's");
     Check(prefetch.SourceSampleName(4) == "item4.png", when + ": an item's name is the source's");
     Check(prefetch.ClassNames() == std::vector<std::string>({"cat", "dog"}), when + ": the class names are the source's");
     std::vector<int32_t> items;

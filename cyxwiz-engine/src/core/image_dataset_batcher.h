@@ -2,6 +2,7 @@
 
 #include "dataset_batcher.h"
 #include "sample_split.h"
+#include "split_row_order.h"
 #include "prepared_image_set.h"
 #include <cyxwiz/image_augmentation.h>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <optional>
+#include <span>
 #include <vector>
 #include <random>
 
@@ -40,14 +42,14 @@ public:
     // seed from the executor), so a resumed run replays its order (TOFIX228
     // 1.6, ORA-28: the order followed how many Resets had run).
     bool BeginEpoch(uint64_t seed) override {
-        pending_epoch_seed_ = seed;
+        order_.SetEpochSeed(seed);
         Reset();
         return true;
     }
-    bool IsEpochComplete() const override;
-    size_t GetNumBatches() const override;
+    bool IsEpochComplete() const override { return order_.Complete(); }
+    size_t GetNumBatches() const override { return order_.Batches(); }
     // The images of the current phase's part.
-    size_t GetNumSamples() const override;
+    size_t GetNumSamples() const override { return Part(order_.Phase()).size(); }
 
     // The role transform: the target form (images' classes as int class
     // indices, one-hot rows, or their numbers for a continuous loss) and
@@ -55,8 +57,14 @@ public:
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return targets_ ? &*targets_ : nullptr; }
     void SetFlatten(bool flatten) override;
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
-    void SetPhase(BatcherPhase phase) override;
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
+    // The run's Data Loader (SplitRowOrder::SetLoader): an image's class is its
+    // label, and it has no length.
+    void SetLoader(const RowOrderSettings& settings);
+    // Batches are made ahead of the step that reads them: each is worked out
+    // when it is made, not when the model first asks for its values.
+    void SetReadAhead(bool ahead) { read_ahead_ = ahead; }
+    void SetPhase(BatcherPhase phase) override { order_.SetPhase(phase); }
     // The compiled image transforms and batch mix (TOFIX140). They and
     // Normalize run on the ArrayFire device on each whole batch; random ones
     // and the mix on Train batches only.
@@ -66,7 +74,7 @@ public:
     void ExcludeFiles(const std::vector<std::string>& files);
 
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
-    std::optional<std::vector<size_t>> PhaseItems() const override { return Part(current_phase_); }
+    std::optional<std::vector<size_t>> PhaseItems() const override { return Part(order_.Phase()); }
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
@@ -85,7 +93,7 @@ public:
     // policy counts the Train part's: ItemLabelPolicy).
     std::vector<int> ClassesOf(BatcherPhase phase) const;
     // The image numbers of a part, in set order (row ids of the prepared set).
-    const std::vector<size_t>& Part(BatcherPhase phase) const;
+    const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Part(phase); }
     const std::vector<size_t>& DecodeFailures() const { return decode_failures_; }
     // Each image's file, by image number (a batch's row ids).
     const std::vector<std::string>& Files() const;
@@ -97,17 +105,16 @@ public:
 private:
     // The three parts of these image numbers (SplitImages).
     void Split(const std::vector<size_t>& usable);
-    Batch AssembleBatch(const size_t* indices, size_t n, bool train);
+    Batch AssembleBatch(std::span<const uint32_t> indices, bool train);
     // The batch's images as float rows [n, H * W * 3] in [0, 1] on the device.
-    Tensor GatherRows(const size_t* indices, size_t n);
+    Tensor GatherRows(std::span<const uint32_t> indices);
 
     std::shared_ptr<const PreparedImageSet> images_;
     SampleSplitSettings split_;
     std::vector<size_t> decode_failures_;
 
-    int batch_size_;
-    bool shuffle_;
-    bool drop_last_ = false;
+    SplitRowOrder order_;  // the three parts and the order a pass reads one in
+    bool read_ahead_ = false;
     bool flatten_ = false;  // output [batch, H, W, C] — let graph's Flatten node handle it
 
     // Transforms, then Normalize, on the device; empty = rows as decoded.
@@ -117,13 +124,6 @@ private:
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;
 
-    std::vector<size_t> train_indices_;
-    std::vector<size_t> val_indices_;
-    std::vector<size_t> test_indices_;
-    BatcherPhase current_phase_ = BatcherPhase::Train;
-
-    std::vector<size_t> epoch_order_;
-    size_t current_idx_ = 0;
     std::optional<uint32_t> augmentation_seed_;
 
     // The decoded [H, W, 3] image and the sample the model receives.
@@ -136,9 +136,6 @@ private:
     std::unique_ptr<Resident> resident_;
     bool resident_on_ = false;
     bool resident_tried_ = false;
-
-    std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
 };
 
 } // namespace cyxwiz
