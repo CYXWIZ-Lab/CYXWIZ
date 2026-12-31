@@ -10,6 +10,7 @@
 #include "graph_topology_utils.h"
 #include "image_batchers.h"
 #include "node_value_reader.h"
+#include "normalize_from_training.h"
 #include "paired_speech_text.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
@@ -192,6 +193,14 @@ private:
         if (!set_.train) {
             why = "No training batches could be made of " + (name.empty() ? "the data" : "'" + name + "'") + ".";
             return false;
+        }
+        // Normalize's values from the Train rows, as a run measures them at its start.
+        if (config.preprocessing.NormalizeMeasuresAtRunStart()) {
+            if (!MeasureNormalizationOnTrain(*set_.train, config.preprocessing, why)) {
+                why = "Normalize could not measure the training rows: " + why;
+                return false;
+            }
+            ApplyNormalization(config.preprocessing, *set_.train);
         }
         // The set owns it.
         batcher_ = std::shared_ptr<IBatcher>(std::shared_ptr<IBatcher>{}, set_.train);

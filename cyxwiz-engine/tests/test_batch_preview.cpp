@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <thread>
 
@@ -196,6 +197,20 @@ void TestATable() {
     Check(cyxwiz::UseLoaderSettings(balanced, {{"balance_classes", "true"}, {"balance_target", "12"}}).empty() && balanced.balance_classes &&
               balanced.balance_mode == "oversample" && balanced.balance_target == "12",
           "balancing on without a mode is oversampling, as a run takes it");
+
+    // x of the 16 Train rows, less their mean and by their spread.
+    auto normalized = config;
+    normalized.preprocessing.has_normalization = true;
+    normalized.preprocessing.norm_statistics = "training";
+    const auto scaled = cyxwiz::MakeBatchPreviewSource({normalized, {}, {}, {}, {}, {}});
+    double sum = 0.0, squares = 0.0;
+    for (size_t b = 0; b < 3; ++b) {
+        batch = {};
+        if (!(b == 0 ? scaled->Open(kNever, why) : true) || !scaled->Read(b, true, batch, kNever, why)) return Check(false, "normalized batch: " + why);
+        for (const auto& cell : batch.parts[0].cells) sum += std::stod(cell.text), squares += std::stod(cell.text) * std::stod(cell.text);
+    }
+    Check(shown[2] == batch.row_ids && std::abs(sum / 16.0) < 0.01 && std::abs(squares / 16.0 - 1.0) < 0.1,
+          "Normalize from the training rows is on the values, as in a run: mean " + std::to_string(sum / 16.0) + ", squares " + std::to_string(squares / 16.0));
 
     auto nothing = config;
     nothing.dataset_name = nothing.dataset_roles.train.dataset_name = "batch_preview_nothing";
