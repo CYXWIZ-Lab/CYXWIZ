@@ -199,6 +199,7 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     manifest->paired = list.paired;
     if (!list.group_column.empty()) {
         // Numbered by name, not by row: the same CSV in another row order
+    manifest->file_of = std::move(list.file_of);
         // splits alike (AssignGroupedSplitPartitions).
         manifest->group_column = list.group_column;
         for (const auto& clip : list.clips)

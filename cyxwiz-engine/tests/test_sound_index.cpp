@@ -253,6 +253,48 @@ void TestCategories(const fs::path& project) {
     Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
 }
 
+// A file that could not be opened for a moment (another program had it) is
+// read by the next index: the loaded set trains with it.
+void TestOutOfReach(const fs::path& project) {
+    std::printf("A file out of reach for a moment\n");
+    const fs::path set = project / "reach";
+    WriteAudio(set / "a/one.wav", kWav, 8000, Tone(800, 300.0, 8000));
+    WriteAudio(set / "b/two.wav", kWav, 8000, Tone(800, 500.0, 8000));
+    const Entry entry = Load(set);
+    fs::rename(set / "a/one.wav", project / "elsewhere.wav");
+    const auto without = BuildSoundIndex(entry);
+    Check(Found(*without, "a/one.wav") == "Cannot be read" && Found(*without, "b/two.wav").empty(), "not there: it cannot be read");
+    fs::rename(project / "elsewhere.wav", set / "a/one.wav");
+    const auto index = BuildSoundIndex(entry);
+    Check(index->files_read == 1 && Found(*index, "a/one.wav").empty(), "there again: it is read: " + index->Problem(RowOf(*index, "a/one.wav")));
+}
+
+// Rows the listing gave up on whose name is not the file's: "clip1" for
+// clip1.wav.
+void TestNamesWithoutExtension(const fs::path& project) {
+    std::printf("Files named without their extension\n");
+    const fs::path set = project / "stems";
+    for (int i = 0; i < 4; ++i)
+        WriteAudio(set / "in" / ("clip" + std::to_string(i) + ".wav"), kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+    Write(set / "labels.csv", "id,label\nclip0,x\nclip1,y\nclip2,\nclip0,x\nclip9,y\n,y\n");
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    auto index = BuildSoundIndex(entry);
+    const auto found = [&](size_t row) { return cyxwiz::SoundChecksText(index->checks[row]) + " (" + index->Problem(row) + ")"; };
+    Check(index->checks[2] == cyxwiz::kSoundLeftOut, "a row without a label can be read, and is left out: " + found(2));
+    Check(index->checks[3] == cyxwiz::kSoundLeftOut && index->copy_of[3] == -1, "a row listed again too, and is no copy: " + found(3));
+    Check(index->checks[4] == cyxwiz::kSoundUnreadable && index->checks[5] == cyxwiz::kSoundUnreadable,
+          "a row without a file cannot be read: " + found(4) + found(5));
+    Check(fs::is_regular_file(index->Path(2)) && index->Path(3) == index->Path(0) && index->File(2) == "clip2.wav", "their files can be played");
+    Check(index->files_read == 5, "each file is read once, the two rows without one are looked at: " + std::to_string(index->files_read));
+    index = BuildSoundIndex(entry);
+    Check(index->files_read == 2, "and only those two again: " + std::to_string(index->files_read));
+}
+
 // libsndfile has one place for why a file did not open, which every open clears.
 void TestReasons(const fs::path& set) {
     std::printf("Why a file cannot be read, while others are opened\n");
@@ -368,6 +410,8 @@ int main() {
         TestTexts(set);
         TestKept(set);
         TestCategories(project);
+        TestOutOfReach(project);
+        TestNamesWithoutExtension(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());

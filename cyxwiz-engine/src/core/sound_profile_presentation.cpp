@@ -78,7 +78,7 @@ Totals Add(const SoundIndex& index) {
         const uint32_t checks = index.checks[r];
         for (size_t c = 0; c < t.of_check.size(); ++c)
             if (checks >> c & 1u) ++t.of_check[c];
-        t.bytes += static_cast<int64_t>(index.manifest->rows[r].bytes);
+        t.bytes += static_cast<int64_t>(index.bytes[r]);
         if (!f.error.empty()) {
             ++t.unreadable;
             continue;

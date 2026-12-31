@@ -91,11 +91,13 @@ struct SoundIndex {
     std::vector<int32_t> copy_of;  // the earlier row with the same sound; -1: none
     std::vector<samples::Category> categories;
     std::vector<std::string> texts;  // a labels file's text column; empty: none, or in the manifest (paired)
+    std::vector<uint64_t> bytes;     // of each row's file
     // The middle level of the recordings that are not quiet, dB; NaN: none.
     double usual_level_db = std::numeric_limits<double>::quiet_NaN();
     size_t files_read = 0;  // by this build; the others were kept
 
     size_t Count() const { return facts.size(); }
+    const std::string& Inside(size_t row) const;  // its path inside the folder, "/" separators, UTF-8
     std::string_view File(size_t row) const;  // its name alone
     std::filesystem::path Path(size_t row) const;
     std::string_view Text(size_t row) const;

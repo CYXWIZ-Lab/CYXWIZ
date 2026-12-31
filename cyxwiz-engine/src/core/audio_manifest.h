@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <map>
 #include <vector>
 
 namespace cyxwiz {
@@ -58,6 +59,9 @@ struct AudioManifest {
 
     // Read by the graph compiler, so here and not in audio_manifest.cpp (the
     // Engine's: it decodes; the compiler's library links no decoder).
+    // By row: the file, as `path` is written, of a row left out for another
+    // reason (no label, listed again). Its `path` is the CSV's text.
+    std::map<size_t, std::string> file_of;
     std::vector<size_t> UsableRows() const {  // ascending
         std::vector<size_t> usable;
         for (size_t i = 0; i < rows.size(); ++i)

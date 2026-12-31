@@ -110,9 +110,9 @@ samples::Facts Recordings::Detail(size_t row) const {
     }
     if (const uint32_t checks = index_->checks[row]) out.push_back({"Found", SoundChecksText(checks)});
     if (const int32_t copy = index_->copy_of[row]; copy >= 0)
-        out.push_back({"Same as", index_->manifest->rows[static_cast<size_t>(copy)].path});
+        out.push_back({"Same as", index_->Inside(static_cast<size_t>(copy))});
     if (std::string why = index_->Problem(row); !why.empty()) out.push_back({"Not used", std::move(why)});
-    out.push_back({"On disk", samples::DiskText(static_cast<int64_t>(index_->manifest->rows[row].bytes))});
+    out.push_back({"On disk", samples::DiskText(static_cast<int64_t>(index_->bytes[row]))});
     out.push_back({"Path", Path(row)});
     return out;
 }
@@ -165,7 +165,7 @@ std::string Sentence(const Recordings& recordings, size_t row) {
     }
     if (checks & kSoundClipped) found += GroupedCount(f.clipped) + " samples are clipped at full scale. ";
     if (checks & kSoundCopy)
-        found += "The same sound as " + index.manifest->rows[static_cast<size_t>(index.copy_of[row])].path + ". ";
+        found += "The same sound as " + index.Inside(static_cast<size_t>(index.copy_of[row])) + ". ";
     if (checks & kSoundLeftOut) found += "Training leaves it out: " + index.Problem(row) + ". ";
     if (found.empty()) found = SoundLengthText(f.Seconds()) + " at " + LevelDbText(f.LevelDb()) + ". Nothing found. ";
     found.pop_back();
