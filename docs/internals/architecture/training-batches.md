@@ -164,14 +164,29 @@ off unless its setting is on:
 8. each row's views, one beside the other.
 
 An epoch is a function of its seed. `Batch(b)` is a view of 32-bit row numbers;
-after the first epoch neither an epoch nor a batch allocates memory. Class
-balancing draws exactly the rows `ArrowDatasetBatcher` draws.
+after the first epoch neither an epoch nor a batch allocates memory.
 
 `SplitRowOrder` (`src/core/split_row_order.h`) puts it in the batchers that
-serve the three parts by phase: images, audio and paired speech. Validation and
-Test are read once, in file order, in batches of `validation_batch_size` rows.
-`LoaderRowOrder` reads the settings from a `TrainingConfiguration`. Tables,
-sparse rows and token sequences still order their rows themselves.
+serve the three parts by phase: images, audio, paired speech and token
+sequences. Validation and Test are read once, in file order, in batches of
+`validation_batch_size` rows (`HeldOutOrder`). `LoaderRowOrder` reads the
+settings from a `TrainingConfiguration`.
+
+A table's batchers serve one part each. The builders in
+`training_batcher_setup.cpp` and `sparse_training_batcher_setup.cpp` hand each
+one its settings through `SetLoader`, after its split and its role transform:
+the class a row counts as is the one the run learns. `table_row_facts.h` reads
+the classes and the weights out of a table's columns.
+
+A table on disk is not read whole, so `ParquetArrowBatcher` orders its rows
+itself: the row groups are shuffled, and then the rows inside a window of them.
+It takes from `RowOrder` what does not need the rows' values: which rows a share
+or one batch keeps (`ChooseUsedRows`), so a table uses the same rows on disk as
+in memory. The kept rows stay in memory when they fit in a quarter of the data
+budget. Weights are read once for their sum, a row group at a time; an epoch then
+deals its draws over the row groups in proportion, and each window draws its
+rows. `ParquetSequenceBatcher` works the same way on token windows, with a
+`SequenceBatcher` for the rows inside a window.
 
 A batcher that keys its random draws by the epoch and the row (audio) asks for
 `DrawKey(i)`: the row's number, or, where a row can come twice in an epoch, a
@@ -208,6 +223,7 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | --- | --- |
 | Fields survive the prefetch queue; `FindField` finds by name | `test_prefetch_batcher_forwarding` |
 | Which rows make which batch: every loader setting, resume, no allocation; balancing as recorded from a table | `test_row_order` |
+| Tables in memory, on disk and sparse, token sequences, time series: rows as recorded before the settings, and each setting or its refusal | `test_table_loader` |
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |

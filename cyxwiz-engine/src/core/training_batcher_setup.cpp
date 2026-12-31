@@ -9,6 +9,7 @@
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
+#include "split_row_order.h"
 #include "sequence_length_readers.h"
 #include "text_token_metadata.h"
 #include "worker_defaults.h"
@@ -511,6 +512,13 @@ bool SequenceBatchesPadToLongest(const TrainingConfiguration& config, std::strin
     return true;
 }
 
+RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch_size) {
+    RowOrderSettings order = LoaderRowOrder(config, batch_size);
+    if (UsesValueTargets(config)) order.balance_mode = "none";
+    if (!config.token_padding) order.loader.batch_by = LoaderSettings::CountBy::Rows;
+    return order;
+}
+
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
@@ -533,7 +541,6 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
                  config.is_time_series, num_workers, config.prefetch_factor,
                  config.dataloader_seed);
 
-    const bool continuous_target = UsesValueTargets(config);
     const std::string effective_label = TrainingLabelColumn(config, label_column);
 
     // Every batcher reads its rows by their partition. A table the pipeline
@@ -577,37 +584,24 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         result.label_policy = TableLabelPolicy(config, table, effective_label, PartitionValues(table));
     }
 
-    result.arrow_train = std::make_unique<ArrowDatasetBatcher>(
-        effective_dataset, effective_label, batch_size,
-        config.shuffle, config.train_ratio, true,
-        partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed),
-        config.balance_classes && !continuous_target,
-        config.balance_mode,
-        config.balance_target,
-        static_cast<uint32_t>(std::max(0, config.balance_seed)),
-        result.label_policy);
-    result.arrow_val = std::make_unique<ArrowDatasetBatcher>(
-        effective_dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, result.label_policy);
-    result.arrow_test = std::make_unique<ArrowDatasetBatcher>(
-        effective_dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, result.label_policy);
-    if (config.drop_last) {
-        result.arrow_train->SetDropLast(true);
-    }
-    // One role transform for every part: the target form, the Data Input's
-    // excluded roles (ID, Group, Weight, Ignore; TOFIX129 D7a G1), Normalize.
+    // One role transform for every part: the target form, the columns that are
+    // no input (excluded_feature_columns), Normalize. Then the rows of the
+    // part's batches, as the Data Loader says.
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
-    for (auto* batcher : {result.arrow_train.get(), result.arrow_val.get(), result.arrow_test.get()})
+    const RowOrderSettings train_order = TableLoaderOrder(config, batch_size);
+    const RowOrderSettings held_out_order = HeldOutOrder(train_order);
+    const auto make_part = [&](BatcherPhase phase, int partition, const RowOrderSettings& order) {
+        auto batcher = std::make_unique<ArrowDatasetBatcher>(
+            effective_dataset, effective_label, batch_size, false, config.train_ratio, phase == BatcherPhase::Train,
+            partition_col, partition, num_workers, phase, kNoRatioSlices, order.seed, false, "none", "max", 42,
+            result.label_policy);
         batcher->SetRoleTransform(transform);
+        batcher->SetLoader(order);
+        return batcher;
+    };
+    result.arrow_train = make_part(BatcherPhase::Train, 0, train_order);
+    result.arrow_val = make_part(BatcherPhase::Val, 1, held_out_order);
+    result.arrow_test = make_part(BatcherPhase::Test, 2, held_out_order);
 
     result.num_train_samples = result.arrow_train->GetNumSamples();
     result.num_val_samples = result.arrow_val->GetNumSamples();
@@ -707,40 +701,21 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
         result.label_policy = ParquetLabelPolicy(config, *dataset, effective_label, row_split.get());
     }
 
-    result.parquet_train = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        config.shuffle, config.train_ratio, true,
-        partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    result.parquet_val = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    result.parquet_test = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    if (row_split) {
-        result.parquet_train->SetRowSplit(row_split);
-        result.parquet_val->SetRowSplit(row_split);
-        result.parquet_test->SetRowSplit(row_split);
-    }
-    // After the split: balancing counts the train split's classes (TOFIX157 A3).
-    if (config.balance_classes && !continuous_target)
-        result.parquet_train->SetClassBalancing(config.balance_mode, config.balance_target,
-                                                static_cast<uint32_t>(std::max(0, config.balance_seed)));
-
-    if (config.drop_last) {
-        result.parquet_train->SetDropLast(true);
-    }
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
-    for (auto* batcher : {result.parquet_train.get(), result.parquet_val.get(), result.parquet_test.get()})
+    const RowOrderSettings train_order = TableLoaderOrder(config, batch_size);
+    const RowOrderSettings held_out_order = HeldOutOrder(train_order);
+    const auto make_part = [&](BatcherPhase phase, int partition, const RowOrderSettings& order) {
+        auto batcher = std::make_unique<ParquetArrowBatcher>(
+            dataset, effective_label, batch_size, false, config.train_ratio, phase == BatcherPhase::Train,
+            partition_col, partition, num_workers, phase, kNoRatioSlices, order.seed, result.label_policy);
+        if (row_split) batcher->SetRowSplit(row_split);
         batcher->SetRoleTransform(transform);
+        batcher->SetLoader(order);  // after the split: it counts the split's rows (TOFIX157 A3)
+        return batcher;
+    };
+    result.parquet_train = make_part(BatcherPhase::Train, 0, train_order);
+    result.parquet_val = make_part(BatcherPhase::Val, 1, held_out_order);
+    result.parquet_test = make_part(BatcherPhase::Test, 2, held_out_order);
 
     result.num_train_samples = result.parquet_train->GetNumSamples();
     result.num_val_samples = result.parquet_val->GetNumSamples();
@@ -864,23 +839,25 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
     // Train's transform already.
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     const RoleTransform train_transform = BuildRoleTransform(config, label_policy);
+    const RowOrderSettings held_out_order = HeldOutOrder(TableLoaderOrder(config, batch_size));
     try {
         const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
                                          const DatasetSourceRef& role, const char* role_name) {
             auto batcher = std::make_unique<ArrowDatasetBatcher>(
                 dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
                 num_workers, BatcherPhase::Train, 0.0f,
-                static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42, label_policy);
+                held_out_order.seed, false, "none", "max", 42, label_policy);
             batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
+            batcher->SetLoader(held_out_order);
             return batcher;
         };
         const auto make_parquet_role = [&, batch_size](const std::shared_ptr<ParquetBackedDataset>& dataset,
                                                        const DatasetSourceRef& role, const char* role_name) {
             auto batcher = std::make_unique<ParquetArrowBatcher>(
                 dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
-                num_workers, BatcherPhase::Train, 0.0f,
-                static_cast<uint32_t>(config.dataloader_seed), label_policy);
+                num_workers, BatcherPhase::Train, 0.0f, held_out_order.seed, label_policy);
             batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
+            batcher->SetLoader(held_out_order);
             return batcher;
         };
 
