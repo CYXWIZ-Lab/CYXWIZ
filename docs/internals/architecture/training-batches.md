@@ -7,7 +7,7 @@ audience: contributor
 status: experimental
 since: 1.0.8
 owner: internals
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-31
 related:
   - overview.md
   - threading.md
@@ -131,11 +131,47 @@ Test). The rules for a pass:
 - **Drop-last** (`SetDropLast`) leaves a short final Train batch out. The
   batch before it is then the last, and `GetNumBatches()` counts one
   fewer. Validation and Test keep every row.
+- **`GetNumBatches()`** is known once the pass has begun and holds until it
+  ends. When batches are counted by length it can differ from epoch to epoch.
 - **`SkipBatches(n)`** passes over the next `n` batches when a run resumes
   inside an epoch. The default reads and discards them, so their draws are
   used up exactly as in the uninterrupted epoch. A batcher whose draws are
   keyed only by the epoch and the row (the audio batchers) moves its cursor
   instead and reads nothing.
+
+## Which rows make which batch
+
+`RowOrder` (`src/core/row_order.h`) applies the Data Loader's settings to row
+numbers. It knows nothing of the data, holds no device array and reads no file.
+Its owner gives it the rows of a part and, by row number, what the settings
+need: classes, lengths, weights (`RowFacts`). It works in this order, each step
+off unless its setting is on:
+
+1. the rows used (a share, or one batch), fixed by the loader's seed;
+2. how often each comes: class balancing, or the weight column;
+3. the shuffle;
+4. rows of about one length together: pools of 50 batches (two pools in a set
+   of fewer than 100) sorted by length, then the batches shuffled;
+5. in place of steps 2 to 4, so many rows of each class in every batch;
+6. the batches: so many rows each, or as many as fit a length;
+7. so many batches an epoch, going round the rows again in a new order when
+   they run out;
+8. each row's views, one beside the other.
+
+An epoch is a function of its seed. `Batch(b)` is a view of 32-bit row numbers;
+after the first epoch neither an epoch nor a batch allocates memory. Class
+balancing draws exactly the rows `ArrowDatasetBatcher` draws.
+
+`SplitRowOrder` (`src/core/split_row_order.h`) puts it in the batchers that
+serve the three parts by phase: images, audio and paired speech. Validation and
+Test are read once, in file order, in batches of `validation_batch_size` rows.
+`LoaderRowOrder` reads the settings from a `TrainingConfiguration`. Tables,
+sparse rows and token sequences still order their rows themselves.
+
+A batcher that keys its random draws by the epoch and the row (audio) asks for
+`DrawKey(i)`: the row's number, or, where a row can come twice in an epoch, a
+number no other place in it has. `row_ids` always hold the row's own number, so
+a loss can tell which rows of a batch are the same item.
 
 ## Uploads
 
@@ -148,13 +184,22 @@ oracle's copy budget reads those counts.
 
 `PrefetchBatcher` fills a queue of batches from a source batcher on a
 worker thread. It moves each batch whole, so `fields`, `row_ids`,
-`lengths` and `last` arrive as the source made them.
+`lengths` and `last` arrive as the source made them. A change of phase, a new
+epoch or a skip stops the worker first; the batches it had made are dropped.
+
+A media recipe (`media_training_recipe.cpp`) puts one around each of its sets
+when the run has worker threads and a queue length. The Train, Validation and
+Test roles of a set share that one wrapper, since they share the batcher. An
+image batcher then works a batch out when it is made (`SetReadAhead`);
+otherwise its device arrays would only be computed when the model reads them.
 
 ## Where it is tested
 
 | Rule | Test |
 | --- | --- |
 | Fields survive the prefetch queue; `FindField` finds by name | `test_prefetch_batcher_forwarding` |
+| Which rows make which batch: every loader setting, resume, no allocation; balancing as recorded from a table | `test_row_order` |
+| Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |
 | Each speech field against its rows on their own | `test_speech_batcher` |

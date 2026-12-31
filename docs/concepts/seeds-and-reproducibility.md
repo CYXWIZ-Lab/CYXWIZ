@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-31
 related:
   - gpu-providers.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -24,7 +24,7 @@ CUDA and OpenCL devices.
 | Seed | Where you set it | What it draws |
 | --- | --- | --- |
 | Data Split seed | Data Split node (42 in a graph without one) | Which rows go to Train, Validation and Test, when the split shuffles |
-| DataLoader seed | DataLoader node (`seed`, `balance_seed`) | Batch order each epoch; under- and oversampling; the weighted sampler; image and audio augmentation |
+| DataLoader seed | DataLoader node (`seed`, `balance_seed`) | Which rows a run reads when it is told to use a share of them; batch order each epoch; under- and oversampling; the weighted sampler; image and audio augmentation |
 | Model seed | DataLoader node (`model_seed`; -1 leaves it unset) | Weight initialisation, dropout masks and noise layers |
 | Cross-validation seed | Data Studio, Results > Cross-validation | Fold membership (k-fold and stratified) and learning-curve subsets |
 | Tool seeds | Explore tabs (Groups, Text), Tools > Utilities > Random, word embeddings, k-means, GMM, Random Forest, Gradient Boosting (when a row or column share is below 1), hyperparameter search, text generation | Each tool's own sample or start |

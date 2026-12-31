@@ -1,0 +1,14 @@
+kind: changed
+area: training
+page: main-window/data-split-and-loader-dialogs.md
+
+**The Data Loader's settings now work for images and audio.** Prefetch, Worker threads and class balancing used to do nothing there, and nothing said so.
+
+- **Balance training classes** draws images and audio clips by class, and recordings with their text by speaker, by the same rules as a table. Validation and Test keep their real mix.
+- With **Worker threads** at 1 or more, **Prefetch** makes the next batches ahead on a thread of their own. In a test with clips changed for each batch, the wait for a batch fell from 68 to 17 ms.
+- **Worker threads** is also how many threads decode the files when a set is prepared; 0 still takes every CPU core.
+- **Similar lengths together** and **Count by**: **Length** (in seconds) apply to recordings read whole, so less of a batch is filler. A new Data Loader has the first one on.
+- **Rows to use**, **Batches an epoch**, **Rows per class**, **Views of a row** and **Batch size to validate** apply to images and audio. The views of a row each get random changes of their own.
+- A setting the data cannot follow stops the run with the reason: a **Weight column** or **Count by**: **Length** on images, **Rows per class** on data without classes.
+
+A graph with images or audio and **Balance training classes** on now trains on other batches than before. With the settings off, every batch is the one it was, bit for bit.

@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-31
 related:
   - overview.md
   - plugin-system.md
@@ -47,7 +47,7 @@ flowchart TB
 | Training thread | `TrainingManager` (`core/training_manager.h`) | One `TrainingExecutor` run. A pool task mirrors its progress in Background Tasks |
 | Live compile worker | `LiveGraphCompile` (`core/live_graph_compile.h`) | The compile after each edit. Not a pool task on purpose: one per edit would flood Background Tasks |
 | Python threads | `ScriptingEngine` (`scripting/scripting_engine.h`) | Script runs and console commands, each on its own thread |
-| Single-purpose threads | Their classes | Batch prefetch (`prefetch_batcher.h`), gRPC streams in `network/`, the sign-in token refresh, system monitors |
+| Single-purpose threads | Their classes | Batch prefetch (`prefetch_batcher.h`; for tables, images and audio), the decoders of a prepared image or audio set (as many as the Data Loader's Worker threads), gRPC streams in `network/`, the sign-in token refresh, system monitors |
 
 ## The UI thread
 

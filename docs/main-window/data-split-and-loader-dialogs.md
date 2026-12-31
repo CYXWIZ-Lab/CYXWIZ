@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-31
 related:
   - node-dialogs.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -70,6 +70,17 @@ before it; with **Report every** set to 1 it names the batch. The run's trace
 (the Studio Debugger's training events) keeps a full event for each stage of
 a report batch; every other batch adds only its stage times to the totals.
 The **Health** gradient sizes are taken at the same points.
+
+**Prefetch** (Batches) is how many batches are made ahead of the one being
+trained on, on a thread of their own. **Worker threads** (Advanced) depends on
+the data:
+
+| Data | Worker threads | Prefetch |
+| --- | --- | --- |
+| Tables | How many threads convert the rows of a batch | Works at any number of worker threads |
+| Images, audio, recordings with their text | How many threads decode the files when they are prepared, once; 0 takes every CPU core | Works from 1 worker thread on |
+
+Neither changes which rows a batch holds, nor their order.
 
 ## Related
 
