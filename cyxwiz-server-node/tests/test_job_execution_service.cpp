@@ -1305,6 +1305,42 @@ TEST_CASE("The machine is measured while somebody looks or it is busy, and only 
     CHECK(std::chrono::steady_clock::now() - stop < 500ms);
 }
 
+TEST_CASE("The thread that measures looks now and then, also while nobody asks", "[metrics]") {
+    using namespace std::chrono_literals;
+    cyxwiz::servernode::core::MetricsCollector collector;
+    collector.StartCollection();
+    std::atomic<int> looks{0};
+    std::atomic<bool> hangs{false}, in_it{false};
+    collector.LookEvery(1s, [&] {
+        ++looks;
+        in_it = true;
+        while (hangs) std::this_thread::sleep_for(10ms);
+        in_it = false;
+    });
+    std::this_thread::sleep_for(4500ms);
+    CHECK(looks >= 2);
+    CHECK(looks <= 4);
+    CHECK(collector.Measured() == 0);
+
+    // One that hangs holds up who asks for two seconds, and no longer
+    hangs = true;
+    while (!in_it) std::this_thread::sleep_for(10ms);
+    const auto asked = std::chrono::steady_clock::now();
+    collector.GetCurrentMetrics();
+    CHECK(std::chrono::steady_clock::now() - asked < 5s);
+    std::thread later([&] {
+        std::this_thread::sleep_for(300ms);
+        hangs = false;
+    });
+    collector.LookEvery({}, {});
+    CHECK_FALSE(in_it);  // whom it asks can go now
+    later.join();
+    const int before = looks;
+    std::this_thread::sleep_for(1500ms);
+    CHECK(looks == before);
+    collector.StopCollection();
+}
+
 TEST_CASE("A job's time does not count the jobs before it", "[p2p][timing]") {
     JobExecutionServiceTest test;
     RemoteGraphJob first_files, second_files;

@@ -14,6 +14,9 @@ struct GPUMetrics {
     std::string vendor;  // "NVIDIA", "Intel", "AMD"
     float usage_3d = 0.0f;      // 3D/Compute engine utilization (0-1)
     bool usage_known = false;   // this system says it
+    float usage_others = 0.0f;  // that of the programs which are not the node (0-1)
+    bool others_known = false;
+    std::string counted_as;     // its name in the counters of Windows, see card_use.h
     float usage_copy = 0.0f;    // Copy engine utilization (0-1)
     float usage_video_decode = 0.0f;  // Video decode engine (0-1)
     float usage_video_encode = 0.0f;  // Video encode engine (0-1)

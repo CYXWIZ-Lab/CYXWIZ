@@ -612,7 +612,8 @@ int main(int argc, char** argv) {
         if (!daemon_config.config_path.empty() && backend_config_mgr) {
             backend_config_mgr->Load(daemon_config.config_path);
         }
-        cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs);
+        cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs,
+                                         node_config.offered_while_in_use);
 
         std::vector<cyxwiz::DeviceInfo> devices;
         LoadDeviceEvidence(devices);

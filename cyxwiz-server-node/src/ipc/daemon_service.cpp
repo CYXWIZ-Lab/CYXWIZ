@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <ctime>
 #include <thread>
 #include <tuple>
@@ -94,6 +95,9 @@ bool DaemonServiceImpl::Start(const std::string& address) {
     }
 
     running_.store(true);
+    if (metrics_ && core::CardCounters::Known()) {
+        metrics_->LookEvery(std::chrono::seconds(10), [this] { SeeOwnWork(); });
+    }
     spdlog::info("Daemon IPC service started on {}", address);
     return true;
 }
@@ -107,6 +111,8 @@ void DaemonServiceImpl::Stop() {
         server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
         server_.reset();
     }
+    // After the port is free: a driver that hangs holds this up
+    if (metrics_) metrics_->LookEvery({}, {});
     spdlog::info("Daemon IPC service stopped");
 }
 
@@ -118,7 +124,7 @@ std::int64_t DaemonServiceImpl::HeldUntil(bool wait) const {
     return std::max(reserved_until_ ? reserved_until_(wait) : 0, node_client_ ? node_client_->ReservedUntil() : 0);
 }
 
-static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetrics& m) {
+static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetrics& m, const std::string& lent_card) {
     message->set_cpu_usage(m.cpu_usage);
     message->set_gpu_usage(m.gpu_usage);
     message->set_ram_usage(m.ram_usage);
@@ -135,6 +141,9 @@ static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetri
         one->set_vendor(gpu.vendor);
         one->set_usage_3d(gpu.usage_3d);
         one->set_usage_known(gpu.usage_known);
+        one->set_usage_others(gpu.usage_others);
+        one->set_others_known(gpu.others_known);
+        one->set_jobs_train_on_it(!lent_card.empty() && gpu.counted_as == lent_card);
         one->set_usage_copy(gpu.usage_copy);
         one->set_usage_video_decode(gpu.usage_video_decode);
         one->set_usage_video_encode(gpu.usage_video_encode);
@@ -145,6 +154,59 @@ static void Fill(cyxwiz::daemon::SystemMetrics* message, const core::SystemMetri
         one->set_power_watts(gpu.power_watts);
         one->set_is_nvidia(gpu.is_nvidia);
     }
+}
+
+std::string DaemonServiceImpl::LentCard() const {
+    const auto route = NodeJobRoute();
+    const auto paths = core::GetLentPaths();
+    if (!metrics_ || !route || !paths) return {};
+    const auto path = std::find_if(paths->begin(), paths->end(), [&](const auto& one) {
+        return one.type == route->type && one.device_id == route->device_id;
+    });
+    return path == paths->end() ? std::string() : core::LentCard(*path, memory_.Get().devices, metrics_->Cards());
+}
+
+void DaemonServiceImpl::SeeOwnWork() {
+    if (ending_) return;
+    const auto card = memory_.Get().takes_part ? LentCard() : "";
+    if (!card.empty()) card_counters_.Read();
+    if (!card_counters_.Work() && sees_own_use_.exchange(false)) {
+        spdlog::warn("This Windows does not count who uses the graphics cards: the node stays offered while its owner uses the lent one");
+    }
+    const auto use = card_counters_.Of(card);
+    if (use && use->others >= core::OwnWork::kMuch && use->busiest != busiest_.first) {
+        busiest_ = {use->busiest, core::ProgramName(use->busiest)};
+    }
+    SeeOwnWork(card, use, busiest_.second, static_cast<std::int64_t>(std::time(nullptr)));
+}
+
+void DaemonServiceImpl::SeeOwnWork(const std::string& card, const std::optional<core::CardUse>& use, const std::string& program,
+                                   std::int64_t now) {
+    auto& limits = JobLimits();
+    const bool was_busy = limits.BusyWithOwnWork();
+    bool same_card = true;
+    {
+        std::lock_guard<std::mutex> lock(own_work_mutex_);
+        same_card = std::exchange(lent_card_, card) == card;
+        if (!same_card) own_work_.Forget();
+        if (limits.checking_devices) {
+            // In programs of their own, and they are the node's
+        } else if (!use) {
+            own_work_.SawNothing(now);
+        } else {
+            own_work_.Saw(*use, now);
+            if (use->others >= core::OwnWork::kMuch) own_program_ = program;
+        }
+        limits.own_work_since = own_work_.Since();
+    }
+    if (limits.BusyWithOwnWork() == was_busy) return;
+    // Not which program: a log is shown to others
+    if (!was_busy) {
+        spdlog::info("The owner's own programs keep the lent card busy: nobody new gets in meanwhile");
+    } else if (same_card) {
+        spdlog::info("The owner's own programs do not keep the lent card busy any more");
+    }
+    if (node_client_) node_client_->BeatNow();
 }
 
 core::NodeStatus DaemonServiceImpl::Status() const {
@@ -166,6 +228,12 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     facts.reserved_until = HeldUntil(false);
     facts.offline = JobLimits().offline_since > 0;
     facts.on_battery = core::OnBattery();
+    if (JobLimits().BusyWithOwnWork()) facts.own_work_since = JobLimits().own_work_since;
+    {
+        std::lock_guard<std::mutex> lock(own_work_mutex_);
+        if (own_work_.Use() >= core::OwnWork::kMuch) facts.own_use = static_cast<int>(std::lround(own_work_.Use() * 100.0f));
+        facts.own_program = own_program_;
+    }
     if (device_check_) {
         const auto check = device_check_->Now();
         facts.checking = check.running;
@@ -217,7 +285,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     auto* node = response->mutable_node();
     // The message's states are these, after "unspecified"
     static_assert(static_cast<int>(core::NodeState::SignedOut) + 1 == NODE_STATE_SIGNED_OUT &&
-                  static_cast<int>(core::NodeState::Connecting) + 1 == NODE_STATE_CONNECTING);
+                  static_cast<int>(core::NodeState::OwnWork) + 1 == NODE_STATE_OWN_WORK);
     static_assert(static_cast<int>(core::NodeStep::OtherAccount) == NODE_STEP_OTHER_ACCOUNT);
     node->set_state(static_cast<NodeState>(static_cast<int>(status.state) + 1));
     node->set_title(status.title);
@@ -227,6 +295,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     node->set_step(static_cast<NodeStep>(status.step));
     node->set_reserved_until(status.reserved_until);
     node->set_offline(status.offline);
+    node->set_notice(core::Utf8(status.notice));
 
     response->set_uptime_seconds(
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count());
@@ -240,7 +309,12 @@ grpc::Status DaemonServiceImpl::GetStatus(
     // Metrics
     if (metrics_) {
         auto m = metrics_->GetCurrentMetrics();
-        Fill(response->mutable_metrics(), m);
+        std::string lent_card;
+        {
+            std::lock_guard<std::mutex> lock(own_work_mutex_);
+            lent_card = lent_card_;
+        }
+        Fill(response->mutable_metrics(), m, lent_card);
 
         // GPU info from first GPU or default
         if (!m.gpus.empty()) {
@@ -452,6 +526,8 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_memory_for_models_mb(cfg.memory_for_models_mb);
     response->set_usual_memory_for_models_mb(core::UsualMemoryForModels());
     response->set_serve_models_again(cfg.serve_models_again);
+    response->set_offered_while_in_use(cfg.offered_while_in_use);
+    response->set_sees_own_use(sees_own_use_);
 
     return grpc::Status::OK;
 }
@@ -516,6 +592,7 @@ grpc::Status DaemonServiceImpl::SetConfig(
             cfg.memory_for_models_mb = static_cast<int>(std::min<std::uint64_t>(request->memory_for_models_mb(), INT_MAX));
         }
         if (request->has_serve_models_again()) cfg.serve_models_again = request->serve_models_again();
+        if (request->has_offered_while_in_use()) cfg.offered_while_in_use = request->offered_while_in_use();
     };
     const auto before = config_->GetConfig();
     auto after = before;
@@ -538,12 +615,20 @@ grpc::Status DaemonServiceImpl::SetConfig(
     }
     const auto saved_config = config_->GetConfig();
     core::SetNodeLogLevel(saved_config.log_level);
-    SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
+    SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs, saved_config.offered_while_in_use);
+    if (node_client_ && (saved_config.training_enabled != before.training_enabled ||
+                         saved_config.offered_while_in_use != before.offered_while_in_use)) {
+        node_client_->BeatNow();  // the server offers it from now on, or no more
+    }
     core::SetMemoryForModels(static_cast<std::uint64_t>(std::max(saved_config.memory_for_models_mb, 0)));
     if (!ending_) {
         if (const auto failed = Serve(saved_config.deployment_enabled); !failed.empty()) {
             response->set_problem(core::Utf8(failed + " The node tries again at its next start."));
         }
+    }
+    if (request->has_offered_while_in_use() && !request->offered_while_in_use() && !sees_own_use_ && response->problem().empty()) {
+        response->set_problem("This system does not tell the node which programs use the graphics card, so the machine stays "
+                              "offered while you use it.");
     }
 
     response->set_success(true);

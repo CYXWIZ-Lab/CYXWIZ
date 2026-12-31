@@ -30,6 +30,9 @@ struct Node final : daemon::DaemonService::Service {
     std::vector<daemon::LogEntry> log, later;
     bool stops = false;        // after the last line of `later`
     std::string refusal;       // of whatever is asked next
+    daemon::GetConfigResponse config;
+    daemon::SetConfigRequest settings;  // of the last change
+    std::string settings_problem;
     std::uint64_t path_has_mb = 8128;  // of the card's memory
     int checks_left = 0;       // answers until the device check is over
     daemon::SetAllocationsRequest lent;
@@ -125,6 +128,15 @@ struct Node final : daemon::DaemonService::Service {
     }
     grpc::Status SetOffline(grpc::ServerContext*, const daemon::SetOfflineRequest* in, daemon::SetOfflineResponse* out) override {
         if (refusal.empty()) status.mutable_node()->set_title(in->offline() ? "Offline, by your choice" : "Online and free");
+        return Answer(out);
+    }
+    grpc::Status GetConfig(grpc::ServerContext*, const daemon::GetConfigRequest*, daemon::GetConfigResponse* out) override {
+        *out = config;
+        return grpc::Status::OK;
+    }
+    grpc::Status SetConfig(grpc::ServerContext*, const daemon::SetConfigRequest* in, daemon::SetConfigResponse* out) override {
+        settings = *in;
+        out->set_problem(settings_problem);
         return Answer(out);
     }
     grpc::Status SetAllocations(grpc::ServerContext*, const daemon::SetAllocationsRequest* in,
@@ -269,6 +281,10 @@ TEST_CASE("status says what the window says, and what is lent", "[commands]") {
     Has(idle.out, "  Sign in again.\n");
     Has(idle.out, "Lending    nothing\n");
 
+    node.status.mutable_node()->set_notice("Blender uses 46% of the graphics card.");
+    Has(Ran(&node, {"status"}).out, "  Blender uses 46% of the graphics card.\n  Sign in again.\n");
+    node.status.mutable_node()->clear_notice();
+
     node.status.set_central_server_status(daemon::CONNECTION_STATUS_REFUSED);
     Has(Ran(&node, {"status"}).out, "cloud.example.com, refuses this node\n");
     node.status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTING);
@@ -411,6 +427,10 @@ TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[com
         {{"status", "--now"}, "status has no option --now"},
         {{"status", "now"}, "status does not take \"now\""},
         {{"stop", "--now=yes"}, "--now takes no value"},
+        {{"set"}, "set takes offer-while-in-use yes"},
+        {{"set", "offer-while-in-use"}, "set takes offer-while-in-use yes"},
+        {{"set", "offer-while-in-use", "maybe"}, "set takes offer-while-in-use yes"},
+        {{"set", "name", "Laptop"}, "set takes offer-while-in-use yes"},
         {{"halt"}, "There is no command \"halt\""},
         {{"status", "--quick"}, "There is no option --quick"}};
     for (const auto& [arguments, words] : mistakes) {
@@ -421,6 +441,7 @@ TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[com
         CHECK(result.out.empty());
     }
     CHECK(node.lent.allocations().empty());
+    CHECK(node.settings.ByteSizeLong() == 0);
     CHECK_FALSE(node.gone);
     CHECK(Ran(nullptr, {}).code == cli::kWrongUse);
     const auto help = Ran(nullptr, {"help"});
@@ -552,6 +573,39 @@ TEST_CASE("offline and online show the state they led to", "[commands]") {
     Has(Ran(&node, {"online"}).out, "Online and free\n");
     node.refusal = "Nobody can reserve it as it is.";
     CHECK(Ran(&node, {"offline"}).code == cli::kRefused);
+}
+
+TEST_CASE("set changes one setting and leaves the others", "[commands]") {
+    Node node;
+    node.config.set_node_name("Laptop");
+    node.config.set_central_server_address("localhost:50051");
+    node.config.set_max_concurrent_jobs(3);
+    node.config.set_log_level("debug");
+    const auto older = Ran(&node, {"set", "offer-while-in-use", "yes"});
+    CHECK(older.code == cli::kRefused);
+    Has(older.err, "The node that runs is an older version");
+    CHECK(node.settings.ByteSizeLong() == 0);
+
+    node.config.set_offered_while_in_use(false);
+    const auto shown = Ran(&node, {"set", "offer-while-in-use", "yes"});
+    CHECK(shown.code == cli::kDone);
+    CHECK(shown.out == "Saved. This machine is offered to others while you use its graphics card too.\n");
+    daemon::SetConfigRequest expected;
+    expected.set_node_name("Laptop");
+    expected.set_central_server_address("localhost:50051");
+    expected.set_max_concurrent_jobs(3);
+    expected.set_log_level("debug");
+    expected.set_offered_while_in_use(true);
+    CHECK(node.settings.SerializeAsString() == expected.SerializeAsString());
+
+    CHECK(Ran(&node, {"set", "offer-while-in-use", "no"}).out ==
+          "Saved. This machine is offered to others only while you do not use its graphics card.\n");
+    node.settings_problem = "This system does not tell the node.";
+    CHECK(Ran(&node, {"set", "offer-while-in-use", "no"}).out == "Saved. This system does not tell the node.\n");
+    REQUIRE(node.settings.has_offered_while_in_use());
+    CHECK_FALSE(node.settings.offered_while_in_use());
+    node.refusal = "The settings file cannot be written.";
+    CHECK(Ran(&node, {"set", "offer-while-in-use", "no"}).code == cli::kRefused);
 }
 
 TEST_CASE("check-devices waits for the result", "[commands]") {

@@ -48,6 +48,7 @@ struct NodeConfig {
     // Training
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
+    bool offered_while_in_use = false;  // also while the owner's own programs keep the lent card busy
 
     // Models for the owner's own programs: off opens none of the model services
     // (deployment, inference, HTTP API)

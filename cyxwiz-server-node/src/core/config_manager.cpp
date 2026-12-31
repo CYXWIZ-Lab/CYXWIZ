@@ -36,6 +36,7 @@ void ForEachSetting(Visit&& visit, Config& c) {
 
     visit("training", "enabled", c.training_enabled);
     visit("training", "max_concurrent_jobs", c.max_concurrent_jobs);
+    visit("training", "offered_while_in_use", c.offered_while_in_use);
 
     visit("deployment", "enabled", c.deployment_enabled);
     visit("deployment", "memory_for_models_mb", c.memory_for_models_mb);

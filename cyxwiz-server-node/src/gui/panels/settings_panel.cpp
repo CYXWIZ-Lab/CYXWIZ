@@ -135,9 +135,28 @@ void SettingsPanel::Training() {
     BeginCard("##training", Room());
     Say(Face::Title, t.text_bright, "Jobs");
     Gap(12.0f);
-    bool takes = edited_.training_enabled();
-    if (CheckBox("Take training jobs", &takes)) edited_.set_training_enabled(takes);
-    Gap(12.0f);
+    const ImVec2 size = SwitchSize();
+    BeginSetting("Take training jobs", "People with a CyxWiz account can reserve this machine.", size.x, size.y);
+    bool on = edited_.training_enabled();
+    if (Switch("##takes", &on)) edited_.set_training_enabled(on);
+    EndSetting();
+
+    Gap(14.0f);
+    const bool sees = edited_.sees_own_use();
+    BeginSetting("Offer this machine only while I don't use its graphics card",
+                 sees ? "When your own programs keep the card busy for 3 minutes, nobody can reserve it. After 5 quiet minutes it "
+                        "is offered again.\nA job that already runs goes on to its end."
+                 : edited_.has_offered_while_in_use()
+                     ? "This system does not tell the node which programs use the card, so the machine stays offered."
+                     : "The node that runs is an older version, which does not know this setting. Restart the node to choose.",
+                 size.x, size.y);
+    on = sees && !edited_.offered_while_in_use();
+    ImGui::BeginDisabled(!sees);
+    if (Switch("##own_use", &on) && sees) edited_.set_offered_while_in_use(!on);
+    ImGui::EndDisabled();
+    EndSetting();
+
+    Gap(14.0f);
     Say(Face::Body, t.text, "Jobs at once");
     Gap(5.0f);
     int jobs = edited_.max_concurrent_jobs();
@@ -275,6 +294,9 @@ void SettingsPanel::Save() {
                 settings.set_memory_for_models_mb(now.memory_for_models_mb());
             }
             if (now.serve_models_again() != was.serve_models_again()) settings.set_serve_models_again(now.serve_models_again());
+            if (now.offered_while_in_use() != was.offered_while_in_use()) {
+                settings.set_offered_while_in_use(now.offered_while_in_use());
+            }
         },
         [this, leaves](const ipc::NodeWatch::Saved& saved) {
             saving_ = false;

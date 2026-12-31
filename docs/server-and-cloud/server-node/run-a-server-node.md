@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-31
 related:
   - install.md
   - commands.md
@@ -108,8 +108,10 @@ node also
 [keeps the computer awake](start-with-the-computer.md#the-computer-stays-awake)
 while it is on its cable.
 
-To use the machine yourself for a while, [go offline](#online-or-offline). To take
-it off the network for longer, lend none of its devices.
+When your own programs need the graphics card, the node
+[notices it](#when-you-use-the-machine-yourself) and is not offered to others
+meanwhile. You can also [go offline](#online-or-offline) yourself. To take the machine
+off the network for longer, lend none of its devices.
 
 `cyxwiz-node service on` starts the node with the computer from then on: see
 [Start the server node with the computer](start-with-the-computer.md).
@@ -224,6 +226,7 @@ shows the reason under it, and a button for what you can do.
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
 | Training for someone, Reserved for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
+| Busy with your own work | Your own programs keep the graphics card busy that you lend: nobody can reserve the machine meanwhile. See [When you use the machine yourself](#when-you-use-the-machine-yourself) | Nothing: the node offers it again by itself |
 | Offline, by your choice | You took it offline: nobody can reserve it | **Go online**, or `cyxwiz-node online`, when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
 | No connection | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
@@ -328,6 +331,35 @@ reservation goes on, and that this can move: they can still extend it.
 | Extend the reservation | The person who has it, also after you went offline |
 | Stop a job, stop the node, sign out | You, at any time. While somebody has the machine this [lowers its reputation score](#leaving-a-reservation-early). The person who sent the job can stop it too |
 
+### When you use the machine yourself
+
+On Windows the node sees how much of the graphics card that jobs train on your own
+programs use. A 3D program, a game or a training in the Engine that keeps it busy for 3
+minutes makes the node say "Busy with your own work": nobody can reserve the machine.
+After 5 quiet minutes the node offers it again by itself. The **Overview** page and
+`cyxwiz-node status` name the program that uses the most.
+
+- **What counts as busy**: your programs together use at least half of what the node's
+  own work leaves of the card, and at least a quarter of the card. Quiet is less than a
+  quarter. A short peak, the desktop, a video that plays or a file that is copied does
+  not count, and neither do the models that the node serves.
+- **A job that runs is never stopped for it.** Whoever has the machine keeps it. The job
+  is slower while you use the card, the node says so, and your reputation score stays as
+  it is.
+- **The names of your programs stay on your computer.** The central server and your
+  account's **Devices** page hear only that nobody can reserve the machine, not why. The
+  node's log does not name your programs either.
+- **Only the card.** A program that uses the processor, or another card than the one
+  jobs train on, does not make the node busy. With two cards of the same name the node
+  takes the first of them for the first, which can be the other one.
+
+To offer the machine all the same, switch off **Offer this machine only while I don't
+use its graphics card** under [Settings > Jobs](settings.md#the-windows-settings), or
+use `cyxwiz-node set offer-while-in-use yes`.
+
+macOS and Linux do not tell the node which programs use the card: there the machine
+stays offered, and you [go offline](#online-or-offline) yourself.
+
 ### Leaving a reservation early
 
 A reservation is a promise to the person who made it. You can break it: it is your
@@ -369,6 +401,7 @@ stopped this job".
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
+| The node says "Busy with your own work", and you want it offered | The program that it names uses the card. Close it and wait 5 minutes, or [offer the machine all the same](#when-you-use-the-machine-yourself). |
 | A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
 | Engine: "The training finished, but this node could not save the model: the disk of this node is full" | Make room on the disk that holds the node's data folder. Then the person who sent the job sends it again: it goes on from its last checkpoint. |
 | The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |

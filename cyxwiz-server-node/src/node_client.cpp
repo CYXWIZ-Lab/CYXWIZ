@@ -67,7 +67,8 @@ namespace {
 // node that says no; who has it reserved keeps it.
 bool TakesNewJobs() {
     const auto& limits = JobLimits();
-    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && !limits.BusyWithOwnWork() &&
+           core::LentProblem().empty();
 }
 
 }  // namespace

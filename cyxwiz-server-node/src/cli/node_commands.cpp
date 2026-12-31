@@ -58,6 +58,9 @@ What it lends
                               The last one, while somebody uses it, only with --now
   offline, online             Nobody new gets in while it is offline; whoever has the
                               machine now keeps it to the end
+  set offer-while-in-use yes | no
+                              Whether others can also have this machine while your own
+                              programs keep its graphics card busy. It begins with no
   check-devices [--stop]      Checks which devices train correctly, and how fast
 
 What it does
@@ -91,7 +94,7 @@ struct Command {
 const std::vector<Command> kCommands = {
     {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads", "--now"}},
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
-    {"offline", {}}, {"online", {}},    {"check-devices", {"--stop"}},
+    {"offline", {}}, {"online", {}},    {"check-devices", {"--stop"}}, {"set", {}},
     {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {"--now"}},
     {"stop", {"--now"}}, {"service", {}}, {"models", {}}};
 
@@ -250,6 +253,7 @@ public:
         out_ << node.title();
         if (node.since() > 0) out_ << " since " << core::ClockTime(node.since(), now);
         out_ << "\n  " << node.text() << "\n";
+        if (!node.notice().empty()) out_ << "  " << node.notice() << "\n";
         if (!node.next_step().empty()) out_ << "  " << NextStep(node) << "\n";
         out_ << "\n";
 
@@ -464,6 +468,33 @@ public:
         if (options_.json) return Json(answer);
         const auto status = Call(&Stub::GetStatus, pb::GetStatusRequest());
         out_ << status.node().title() << "\n  " << status.node().text() << "\n";
+    }
+
+    void Set() {
+        const auto& words = options_.words;
+        if (words.size() != 2 || words[0] != "offer-while-in-use" || (words[1] != "yes" && words[1] != "no")) {
+            throw WrongUse{"set takes offer-while-in-use yes, or offer-while-in-use no."};
+        }
+        const bool offered = words[1] == "yes";
+        // What has no "unset" goes back as it is
+        const auto now = Call(&Stub::GetConfig, pb::GetConfigRequest());
+        if (!now.has_offered_while_in_use()) {
+            throw Refused{"The node that runs is an older version, which does not know this setting. Stop it and start it again."};
+        }
+        pb::SetConfigRequest request;
+        request.set_node_name(now.node_name());
+        request.set_central_server_address(now.central_server_address());
+        request.set_max_concurrent_jobs(now.max_concurrent_jobs());
+        request.set_log_level(now.log_level());
+        request.set_offered_while_in_use(offered);
+        const auto answer = Call(&Stub::SetConfig, request);
+        if (!answer.success()) throw Refused{answer.error_message()};
+        if (options_.json) return Json(answer);
+        out_ << "Saved. "
+             << (!answer.problem().empty() ? answer.problem()
+                 : offered                 ? "This machine is offered to others while you use its graphics card too."
+                                           : "This machine is offered to others only while you do not use its graphics card.")
+             << "\n";
     }
 
     void CheckDevices() {
@@ -858,6 +889,7 @@ int Run(const std::vector<std::string>& arguments, const Terminal& terminal) {
         else if (command == "offline") commands.SetOffline(true);
         else if (command == "online") commands.SetOffline(false);
         else if (command == "check-devices") commands.CheckDevices();
+        else if (command == "set") commands.Set();
         else if (command == "sign-in") commands.SignIn();
         else if (command == "sign-out") commands.SignOut();
         else if (command == "stop-job") commands.StopJob();

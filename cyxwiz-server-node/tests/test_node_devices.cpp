@@ -167,6 +167,24 @@ TEST_CASE("Two compute libraries list a card, and the machine has it once", "[de
     CHECK(devices[1].choice.lent);
 }
 
+TEST_CASE("The card that is lent is found among those of the machine", "[devices]") {
+    std::vector<GPUMetrics> cards(3);
+    cards[0].name = "Intel(R) UHD Graphics 630";
+    cards[1].name = cards[2].name = "Fast Card";
+    for (size_t i = 0; i < cards.size(); ++i) cards[i].counted_as = "luid_" + std::to_string(i);
+    // Chosen on a machine that had them in another order, and one more
+    const std::vector<ChosenDevice> chosen = {Card("Fast Card"), Card("Gone Card"), Card("Fast Card"),
+                                              Card("Intel(R) UHD Graphics 630"), kProcessor};
+    const auto lent = [&](size_t device, bool gpu = true) { return LentCard({DeviceType::OPENCL, 0, gpu, 0, device}, chosen, cards); };
+    CHECK(lent(0) == "luid_1");
+    CHECK(lent(1).empty());
+    CHECK(lent(2) == "luid_2");
+    CHECK(lent(3) == "luid_0");
+    CHECK(lent(4, false).empty());  // the processor
+    CHECK(lent(5).empty());
+    CHECK(LentCard({DeviceType::OPENCL, 0, true, 0, 0}, chosen, {}).empty());
+}
+
 TEST_CASE("The node keeps to the threads that are lent", "[processor]") {
     CHECK_FALSE(ProcessorName().empty());
     const int all = ProcessorThreads();

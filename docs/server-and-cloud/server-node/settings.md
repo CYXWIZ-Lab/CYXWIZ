@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - run-a-server-node.md
   - serve-models.md
@@ -95,6 +95,13 @@ only new ones are refused, and the Engine shows why. Jobs that run together shar
 the device, so one job at a time is the safe choice for a single graphics card. A
 reservation keeps its place between two of its jobs.
 
+**Offer this machine only while I don't use its graphics card** is on from the start.
+While your own programs keep the card busy, nobody can reserve the machine; a job that
+already runs goes on. See
+[When you use the machine yourself](run-a-server-node.md#when-you-use-the-machine-yourself).
+Where the system does not tell the node which programs use the card (macOS and Linux),
+the switch cannot be used and says so.
+
 **Models**, for [your own programs](serve-models.md):
 
 - **Serve models**: whether the node answers programs on this computer with models that
@@ -152,6 +159,7 @@ network:
 training:
   enabled: true
   max_concurrent_jobs: 2
+  offered_while_in_use: false
 deployment:
   enabled: true
   memory_for_models_mb: 0                     # 0: a quarter of what you lend
@@ -171,6 +179,7 @@ logging:
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
+| `training.offered_while_in_use` | `false` | `true`: others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep the graphics card busy |
 | `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
 | `deployment.memory_for_models_mb` | `0` | The most memory that all [served models](serve-models.md#the-memory-of-models-and-jobs) together may have, in MB. `0`: a quarter of what you lend |
 | `deployment.again_after_restart` | `true` | `false`: the node does not load its models again after a restart |

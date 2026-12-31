@@ -58,6 +58,7 @@ void Set(NodeAnswers& answers, const NodeFacts& facts) {
     node.set_step(static_cast<daemon::NodeStep>(status.step));
     node.set_reserved_until(status.reserved_until);
     node.set_offline(status.offline);
+    node.set_notice(status.notice);
     answers.status.set_active_jobs(facts.jobs);
 }
 
@@ -319,6 +320,60 @@ TEST_CASE("Reserved, and no job yet", "[window]") {
     CHECK(Labels(window) == Strings{"Go offline"});
     CHECK(window.jobs.empty());
     CHECK(window.jobs_mark.empty());
+}
+
+TEST_CASE("Busy with the owner's own work", "[window]") {
+    auto facts = Working();
+    facts.own_work_since = Evening() - 7 * 3600;
+    facts.own_program = "Blender";
+    facts.own_use = 87;
+    auto answers = Laptop(facts);
+    auto& gpu = *answers.status.mutable_metrics()->mutable_gpus(0);
+    gpu.set_usage_others(0.87f);
+    gpu.set_others_known(true);
+    CHECK(ShowNode(answers, kNow).own_use.empty());  // not the card that is lent
+    gpu.set_jobs_train_on_it(true);
+    auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "Busy with your own work");
+    CHECK(window.brief == "Your own work");
+    CHECK(window.tone == WindowTone::Caution);
+    CHECK(window.text == "Blender uses the graphics card that you lend, since 13:58. Nobody can reserve this machine meanwhile. "
+                         "The node offers it again by itself after 5 quiet minutes.");
+    CHECK(window.text_link == "Settings");
+    CHECK(Labels(window) == Strings{"Go offline"});
+    CHECK(window.own_use == "Your own programs 87%");
+    REQUIRE_FALSE(window.use.empty());
+    CHECK(window.use[0].fraction == 0.94f);
+    CHECK(window.use[0].own == 0.87f);
+    CHECK(window.use[1].own == 0.0f);
+    gpu.set_usage_others(0.99f);  // measured at another moment than the whole
+    CHECK(ShowNode(answers, kNow).use[0].own == 0.94f);
+
+    // At any other time nobody needs to know what else runs
+    Set(answers, Working());
+    window = ShowNode(answers, kNow);
+    CHECK(window.brief == window.title);
+    CHECK(window.text_link.empty());
+    CHECK(window.own_use.empty());
+    CHECK(window.use[0].own == 0.0f);
+}
+
+TEST_CASE("A job beside the owner's own work", "[window]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    facts.own_use = 46;
+    facts.own_program = "Blender";
+    auto answers = Laptop(facts);
+    auto& gpu = *answers.status.mutable_metrics()->mutable_gpus(0);
+    gpu.set_usage_others(0.46f);
+    gpu.set_others_known(true);
+    gpu.set_jobs_train_on_it(true);
+    const auto window = ShowNode(answers, kNow);
+    CHECK(window.title == "Training for someone");
+    REQUIRE(window.notices.size() == 1);
+    CHECK(window.notices[0].tone == WindowTone::Caution);
+    CHECK(Says(window.notices[0].text, "Blender uses 46% of the graphics card, so this job runs slower."));
+    CHECK(window.own_use == "Your own programs 46%");
 }
 
 TEST_CASE("Offline by choice", "[window]") {

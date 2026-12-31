@@ -42,6 +42,11 @@ struct NodeFacts {
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
     bool on_battery = false;      // this computer, and so it may go to sleep
+    // The owner's own programs on the lent card. They keep it busy since then, and so it is
+    // not offered; 0: it is, as far as they go
+    std::int64_t own_work_since = 0;
+    int own_use = 0;              // how much of it, in percent, when that is worth saying
+    std::string own_program;      // the one that uses the most; empty: not known
     std::int64_t not_free_until = 0;  // the last moment it was known to be in use, offline or without its server; 0: never
 };
 
@@ -55,6 +60,7 @@ enum class NodeState {
     Offline,         // by its owner's choice
     Checking,        // its devices
     Connecting,      // to its server: nobody knows yet
+    OwnWork,         // its owner's own programs use what it lends
 };
 
 // next_step for a button, or for a command
@@ -78,6 +84,7 @@ struct NodeStatus {
     NodeStep step = NodeStep::None;
     std::int64_t reserved_until = 0;  // 0: nobody has it
     bool offline = false;   // by its owner's choice, also while someone's job goes on
+    std::string notice;     // to know beside it, with nothing to do; empty: nothing
 };
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);

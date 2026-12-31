@@ -108,6 +108,7 @@ struct FakeNode : daemon::DaemonService::Service {
         if (!refusal.empty()) return grpc::Status::OK;
         file.set_node_name(request->node_name());
         if (request->has_serve_models()) file.set_serve_models(request->serve_models());
+        if (request->has_offered_while_in_use()) file.set_offered_while_in_use(request->offered_while_in_use());
         if (request->has_cyxwiz_server()) file.set_cyxwiz_server(request->cyxwiz_server());
         file.set_restart_required(response->restart_required());
         response->set_problem(problem);

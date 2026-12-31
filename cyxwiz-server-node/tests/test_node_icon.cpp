@@ -49,6 +49,10 @@ TEST_CASE("The icon says what the window says, and is grey while nobody can have
     node.state = NodeState::Offline;
     CHECK(IconOf(node).offline == false);
     CHECK(IconOf(node).quiet);
+    node.state = NodeState::OwnWork;
+    node.offline = false;
+    CHECK(IconOf(node).offline == true);
+    CHECK(IconOf(node).quiet);
     for (const auto state : {NodeState::NoConnection, NodeState::NeedsAttention, NodeState::SignedOut, NodeState::NotSetUp,
                              NodeState::Checking, NodeState::Connecting}) {
         node.state = state;
