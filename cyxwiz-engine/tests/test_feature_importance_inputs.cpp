@@ -13,6 +13,7 @@
 
 #include <cyxwiz/feature_importance.h>
 #include <cyxwiz/sequential.h>
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <cstdlib>
@@ -120,10 +121,54 @@ void CheckRunTestScores() {
     }
 }
 
+void CheckTableOrder(const std::shared_ptr<ArrowDataset>& dataset, const test::TrainedMoons& moons) {
+    // One pair of statistics for all values cannot detect a column permutation.
+    const auto reversed = std::make_shared<ArrowDataset>(
+        dataset->GetArrowTable()->SelectColumns({1, 0, 2}).ValueOrDie(), "reversed");
+    auto saved = moons.trained;
+    saved.fitted_steps = FittedStepsFromJson(FittedStepsToJson(saved.fitted_steps));
+    TestExecutor run(saved, reversed, "label", TestDatasetScope::EntireProvidedDataset);
+    run.SetModel(moons.model);
+    Refused([&] { run.Test(31); }, "feature column 1");
+    const auto* order = FindFittedStep(saved.fitted_steps, "table_feature_order");
+    Check(order && order->text.at("columns") == std::vector<std::string>({"x1", "x2"}),
+          "the checkpoint's fitted steps keep the ordered features without the label");
+    const float raw[] = {50.0f, 49.0f};
+    Refused([&] { ModelOutputsForRows(*moons.model, saved, Tensor({1, 2}, raw), {"x2", "x1"}); },
+            "feature column 1");
+
+    // The GUI supplies the trained run separately from the recompiled graph.
+    auto current = saved;
+    current.fitted_steps.clear();
+    TestExecutor rebuilt(current, reversed, "label", TestDatasetScope::EntireProvidedDataset);
+    rebuilt.SetTrainedRun({saved, {}});
+    rebuilt.SetModel(moons.model);
+    Refused([&] { rebuilt.Test(31); }, "feature column 1");
+
+    // A supplied validation or test table must fail before the first update,
+    // even if a direct caller did not go through the graph's schema preflight.
+    for (bool validation : {true, false}) {
+        auto config = test::MoonsMlpConfig("moons");
+        config.preprocessing = {};
+        RoleBatchers roles;
+        roles.train = std::make_shared<ArrowDatasetBatcher>(dataset, "label", 32, false);
+        (validation ? roles.dev : roles.test) =
+            std::make_shared<ArrowDatasetBatcher>(reversed, "label", 32, false);
+        TrainingExecutor trainer(config, RunBatchers::Roles(std::move(roles)));
+        trainer.Train(1, 32, nullptr, nullptr, nullptr);
+        const auto status = trainer.GetMetrics();
+        Check(status.terminal_status == "failed" && status.optimizer_step_count == 0 &&
+                  status.terminal_reason.find("feature column 1") != std::string::npos &&
+                  status.terminal_reason.find(validation ? "Validation" : "Test") != std::string::npos,
+              "a swapped held-out feature order is refused before training: " + status.terminal_reason);
+    }
+}
+
 void CheckBaselineIsTheTestAccuracy() {
     // Far from 0: unscaled rows are values the network never trained on.
     const auto dataset = test::MoonsDataset(400, 11, 50.0);
     const test::TrainedMoons moons = test::TrainMoonsMlp(dataset, 40);
+    CheckTableOrder(dataset, moons);
 
     TestExecutor run(moons.trained, dataset, "label", TestDatasetScope::ConfiguredTestSplit);
     run.SetModel(moons.model);

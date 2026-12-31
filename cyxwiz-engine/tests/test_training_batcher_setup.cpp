@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -2211,6 +2212,72 @@ void TestAnalysisClassTargets() {
           "raw measurements preserve fractions and require a complete finite value");
 }
 
+// Features narrow before Normalize. Regression targets narrow after their
+// fitted center and scale. A value unsuitable as an input can be a valid target.
+void TestFeatureFloatRange(const std::filesystem::path& work_dir) {
+    const auto doubles = [](double a, double b) {
+        arrow::DoubleBuilder builder;
+        Check(builder.Append(a).ok() && builder.Append(b).ok(), "two source doubles");
+        std::shared_ptr<arrow::Array> values;
+        Check(builder.Finish(&values).ok(), "finish source doubles");
+        return values;
+    };
+    const double offset = 0x1p140, scale = 0x1p90;
+    const auto schema = arrow::schema({
+        arrow::field("x", arrow::float64()), arrow::field("wide", arrow::float64()),
+        arrow::field("tiny", arrow::float64()), arrow::field("infinite", arrow::float32()),
+        arrow::field("y", arrow::float64()), arrow::field("y_1", arrow::float64())});
+    const auto table = arrow::Table::Make(schema, {
+        doubles(0.0, (std::numeric_limits<float>::max)()), doubles(1, 1e80), doubles(2, -1e-90),
+        FinishFloatArray({3, -std::numeric_limits<float>::infinity()}),
+        doubles(offset, offset + scale), doubles(0, 1e-90)});
+    const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "feature_float_range");
+    const auto path = work_dir / "feature_float_range.parquet";
+    WriteParquetWithRowGroupSize(*dataset, path.string(), 2);
+    const auto disk = cyxwiz::ParquetBackedDataset::Open(path.string(), "feature_float_range_disk");
+    Check(disk != nullptr, "open feature range fixture");
+    const auto check = [](cyxwiz::IBatcher& batcher, bool streamed) {
+        const std::vector<std::string> bad = {"wide", "tiny", "infinite"};
+        auto transform = cyxwiz::test::FloatTargets(2);
+        transform.target_offsets = {0x1p140, 0.0};
+        transform.target_scales = {0x1p90, 1e-90};
+        const auto accepted = [&] {
+            transform.excluded_columns = bad;
+            batcher.SetRoleTransform(transform);
+            const auto row = batcher.GetSourceSamples({1});
+            Check(row && row->data.NumElements() == 1 && row->data.ReadData<float>()[0] == (std::numeric_limits<float>::max)(),
+                  "unselected out-of-range features stay out");
+            const auto* targets = row->labels.ReadData<float>();
+            Check(row->labels.NumElements() == 2 && targets[0] == 1.0f && targets[1] == 1.0f,
+                  "both regression targets are transformed before narrowing");
+        };
+        accepted();
+        for (const auto& name : bad) {
+            transform.excluded_columns.clear();
+            for (const auto& other : bad)
+                if (other != name) transform.excluded_columns.push_back(other);
+            batcher.SetRoleTransform(transform);
+            if (streamed)
+                Check(batcher.GetSourceSamples({0}).has_value(), "streaming checks only rows being read");
+            std::string error;
+            try {
+                (void)batcher.GetSourceSamples({1});
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            Check(error.find(name) != std::string::npos && error.find("Float32") != std::string::npos,
+                  "refuse feature " + name + " before Float32 gather, got " + error);
+        }
+        accepted();
+    };
+    cyxwiz::ArrowDatasetBatcher memory(dataset, "y", 2, false, 1.0f, true, "", 0, 4);
+    check(memory, false);
+    memory.SetDeviceResidentFeatures(false);
+    check(memory, false);
+    cyxwiz::ParquetArrowBatcher streamed(disk, "y", 2, false, 1.0f, true, "", 0, 4);
+    check(streamed, true);
+}
+
 // The model's inputs by name are what the batchers feed: every label of a
 // continuous target (y, y_1), the partition column and the role-excluded
 // columns stay out, by the one selection (label_column_resolver.h).
@@ -3425,6 +3492,7 @@ int main(int argc, char** argv) {
     TestRuntimeLabelIsNeverGuessed();
     TestParquetClassBalancing(fs::temp_directory_path());
     TestFeatureNamesMatchBatchers(fs::temp_directory_path());
+    TestFeatureFloatRange(work_dir);
     TestParquetShuffleWindow(fs::temp_directory_path());
     std::error_code ignored_error;  // the file stays when it is still mapped
     fs::remove(fs::temp_directory_path() / "cyxwiz_parquet_sorted_by_class.parquet", ignored_error);

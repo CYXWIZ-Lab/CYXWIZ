@@ -662,6 +662,109 @@ json ChainGraph(const std::vector<std::pair<gui::NodeType, json>>& layers) {
     return {{"nodes", nodes}, {"links", links}};
 }
 
+// X and Z have different scales. Swapping them or normalizing twice changes the answer.
+void TestTableInputs() {
+    TempFolder folder;
+    const json graph = ChainGraph({{gui::NodeType::DataInput, {{"shape", "[2]"}, {"dataset_name", "table_inputs"}}},
+                                   {gui::NodeType::Dense, {{"units", "2"}}},
+                                   {gui::NodeType::Output, {{"num_classes", "2"}}}});
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::LinearModule>(2, 2, true);
+    auto parameters = model.GetModule(0)->GetParameters();
+    const float weights[] = {2, 1, 1, -1};
+    std::copy_n(weights, 4, parameters.at("weight").MutableData<float>());
+    std::fill_n(parameters.at("bias").MutableData<float>(), 2, 0.0f);
+    model.GetModule(0)->SetParameters(parameters);
+
+    auto run = Compiled(graph);
+    auto& pre = run.preprocessing;
+    pre.has_normalization = pre.norm_measured = pre.norm_per_column = true;
+    pre.norm_statistics = "training";
+    pre.norm_channel_names = {"x", "z"};
+    pre.norm_channel_mean = {10, 100};
+    pre.norm_channel_std = {2, 4};
+    pre.norm_measured_samples = 2;
+    pre.norm_measured_total = 5;
+    pre.norm_measured_unit = "rows";
+    auto options = cyxwiz::TrainingExportMetadata(run);
+    cyxwiz::LocalInferenceServer server;
+    const auto serve = [&](const char* name, const cyxwiz::ExportOptions& metadata) {
+        server.Stop();
+        const auto path = SaveTokenPackage(folder.path, name, model, graph, metadata);
+        Check(server.LoadModel(path.string()), "load " + path.string() + ": " + server.GetLastError());
+        Check(server.Start(0), "serve " + path.string() + ": " + server.GetLastError());
+        return server.GetPort();
+    };
+    int port = serve("by_column", options);
+    const json ready = {{"input", {{2, 3}, {-1, -1}, {0, 0}}}};
+    const json raw = {{"input_mode", "raw"}, {"feature_names", {"z", "x"}},
+                      {"input", {{112, 14}, {96, 8}, {100, 10}}}};
+    const json expected = {7, -1, -3, 0, 0, 0};  // torch.nn.functional.linear on scaled rows
+    Check(Post(port, ready).at("output") == expected, "existing model-ready clients use no scaling");
+    const auto actual = Post(port, raw).at("output");
+    Check(actual == expected, "raw table scores after alignment and scaling: " + actual.dump());
+    const auto info = json::parse(httplib::Client("127.0.0.1", port).Get("/v1/model")->body);
+    Check(info.at("table_input").at("feature_names") == json::array({"x", "z"}) &&
+              info.at("table_input").at("width") == 2 && info.at("table_input").at("raw_supported") == true,
+          "GET model publishes the trained order");
+    auto explicit_ready = ready;
+    explicit_ready["input_mode"] = "model_ready";
+    Check(Post(port, explicit_ready).at("output") == expected, "explicit ready bypasses normalization");
+    const json ordered = {{"input_mode", "raw"}, {"feature_names", {"x", "z"}}, {"input", {14, 112}}};
+    Check(Post(port, ordered).at("output") == json::array({7, -1}), "ordered singleton input");
+    const auto embed = Post(port, raw, "/v1/embeddings").at("records");
+    Check(embed == Post(port, ready, "/v1/embeddings").at("records"), "embedding uses the saved scaling");
+    auto pair = raw;
+    pair["input_a"] = pair.at("input");
+    pair.erase("input");
+    pair["input_b"] = {{100, 10}, {100, 10}, {112, 14}};
+    const json paired = {{"input_a", ready.at("input")}, {"input_b", {{0, 0}, {0, 0}, {2, 3}}}};
+    Check(Post(port, pair, "/v1/pair-score").at("records") == Post(port, paired, "/v1/pair-score").at("records"),
+          "both branches share the saved order and normalization");
+    const auto reject = [&](const json& body, const char* route = "/v1/predict") {
+        Check(Post(port, body, route, 400).at("error").at("code") == "invalid_input",
+              "bad table request must give invalid_input");
+    };
+    for (const auto& change : {json{{"feature_names", {"x", "x"}}}, json{{"feature_names", {"x", "id"}}},
+                               json{{"feature_names", {"x"}}}, json{{"feature_names", {"x", 3}}},
+                               json{{"input", {1, 2, 3}}}, json{{"input", {{{1, 2}}}}}, json{{"shape", {3, 2}}},
+                               json{{"input_mode", "unknown"}}, json{{"input_mode", false}},
+                               json{{"input_mode", "model_ready"}}, json{{"input", "not a table"}}}) {
+        auto invalid = raw;
+        invalid.update(change);
+        reject(invalid);
+    }
+    auto unnamed = raw;
+    unnamed.erase("feature_names");
+    reject(unnamed);
+    reject(unnamed, "/v1/embeddings");
+    pair["feature_names"] = {"x", "unknown"};
+    reject(pair, "/v1/pair-score");
+    Check(Post(port, raw).at("output") == expected, "a failed request does not affect the next prediction");
+
+    auto legacy = options;
+    legacy.custom_metadata.erase("table_input");
+    port = serve("legacy_columns", legacy);
+    Check(Post(port, raw).at("output") == expected, "legacy measured feature names are authoritative");
+    options.custom_metadata["normalization"] = "bad metadata";
+    port = serve("corrupt", options);
+    reject(raw);
+    Check(Post(port, ready).at("output") == expected, "invalid raw metadata cannot change the ready path");
+    port = serve("older", {});
+    reject(raw);
+    Check(Post(port, ready).at("output") == expected, "replacement drops the old preprocessing");
+
+    pre = {};
+    pre.has_normalization = true;
+    pre.norm_mean = 10;
+    pre.norm_std = 2;
+    port = serve("typed", cyxwiz::TrainingExportMetadata(run));
+    Check(Post(port, {{"input_mode", "raw"}, {"input", {14, 16}}}).at("output") == json::array({7, -1}),
+          "positional input applies the manual scale exactly once");
+    reject(ordered);  // No saved column names to align against.
+    server.Stop();
+}
+
 // Pictures go to the model as its training gave them, whatever way the request holds them.
 void TestPictures() {
     TempFolder folder;
@@ -1111,6 +1214,7 @@ int main() {
         TestGeneratedPartOfACharacter();
         TestServingAssetsSnapshot();
         TestSavedScoreForm();
+        TestTableInputs();
         TestSequenceRequests(true);
         TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";

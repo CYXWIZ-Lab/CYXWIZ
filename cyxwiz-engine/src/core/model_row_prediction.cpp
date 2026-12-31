@@ -3,6 +3,7 @@
 #include "classification_decision.h"
 #include "model_decision.h"
 #include "model_input_normalization.h"
+#include "table_feature_order.h"
 
 #include <algorithm>
 #include <cmath>
@@ -42,6 +43,8 @@ Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration&
         throw std::invalid_argument("Row prediction needs Float32 inputs of shape [rows, model features]");
     if (!feature_names.empty() && feature_names.size() != shape[1])
         throw std::invalid_argument("Row prediction needs one name per feature");
+    if (!feature_names.empty())
+        CheckTableFeatureOrder(TrainedFeatureNames(trained), feature_names, "Row prediction");
     model.SetTraining(false);
     Tensor outputs = trained.preprocessing.has_normalization
         ? model.Forward(NormalizeModelInput(raw, trained.preprocessing, trained.input_shape, feature_names))

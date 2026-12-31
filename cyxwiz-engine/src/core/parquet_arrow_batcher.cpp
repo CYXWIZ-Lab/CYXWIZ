@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -1056,34 +1057,57 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
     // ends the process.
     RequireNumberColumns("ParquetArrowBatcher", table, feature_cols_, "feature");
 
-    auto process_feature_range = [&](size_t feat_begin, size_t feat_end) {
-        for (size_t feat_idx = feat_begin; feat_idx < feat_end; ++feat_idx) {
-            const int col_idx = feature_cols_[feat_idx];
-            if (col_idx < 0 || col_idx >= num_cols_in_table) continue;
-            GatherNumberColumn(*table.column(col_idx), rows, n, num_rows,
-                               batch_data.data() + dst * num_features_ + feat_idx, num_features_);
+    // Visit each selected source value once, including chunk lookup. Test
+    // floating values before conversion, when overflow and underflow are visible.
+    const auto gather = [&](size_t begin, size_t end, std::vector<MissingColumn>& missing) {
+        for (size_t feature = begin; feature < end; ++feature) {
+            const int col = feature_cols_[feature];
+            if (col < 0 || col >= num_cols_in_table) continue;
+            const auto& name = table.schema()->field(col)->name();
+            float* dest = batch_data.data() + dst * num_features_ + feature;
+            int64_t nans = 0;
+            VisitNumberColumn(*table.column(col), rows, n, num_rows, [&](size_t row, auto value) {
+                if constexpr (std::is_floating_point_v<decltype(value)>) {
+                    if (MissingNumericCell(value, &name)) ++nans;
+                }
+                dest[row * num_features_] = static_cast<float>(value);
+            });
+            if (nans) missing.push_back({name, nans, false, true, nans, false});
         }
     };
 
     if (num_workers_ > 1 && feature_cols_.size() > 1) {
-        size_t worker_count = std::min(static_cast<size_t>(num_workers_), feature_cols_.size());
-        size_t chunk_size = (feature_cols_.size() + worker_count - 1) / worker_count;
+        const size_t worker_count = std::min(static_cast<size_t>(num_workers_), feature_cols_.size());
+        const size_t chunk_size = 1 + (feature_cols_.size() - 1) / worker_count;
+        // A worker cannot throw across a thread boundary. Collect failures
+        // in column order, and keep results alive until every worker joins.
+        struct Result {
+            std::vector<MissingColumn> missing;
+            std::exception_ptr error;
+        };
+        std::vector<Result> results(worker_count);
         std::vector<std::jthread> workers;
         workers.reserve(worker_count);
-
         for (size_t worker = 0; worker < worker_count; ++worker) {
-            size_t begin = worker * chunk_size;
-            size_t end = std::min(feature_cols_.size(), begin + chunk_size);
-            if (begin >= end) break;
-            workers.emplace_back(process_feature_range, begin, end);
+            const size_t begin = worker * chunk_size;
+            if (begin >= feature_cols_.size()) break;
+            const size_t end = std::min(feature_cols_.size(), begin + chunk_size);
+            workers.emplace_back([&, worker, begin, end] {
+                try {
+                    gather(begin, end, results[worker].missing);
+                } catch (...) {
+                    results[worker].error = std::current_exception();
+                }
+            });
         }
-
         helpers = static_cast<int>(workers.size());
-        for (auto& worker : workers) {
-            worker.join();
+        for (auto& worker : workers) worker.join();
+        for (auto& result : results) {
+            if (result.error) std::rethrow_exception(result.error);
+            for (auto& column : result.missing) nan_columns.push_back(std::move(column));
         }
     } else {
-        process_feature_range(0, feature_cols_.size());
+        gather(0, feature_cols_.size(), nan_columns);
     }
     if (sample) {
         sample->parquet = true;
@@ -1094,20 +1118,6 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
             std::chrono::steady_clock::now() - start).count();
     }
 
-    // NaN in a float column is a missing value, as on the in-memory path. The
-    // file's statistics count no NaN, so the rows are checked as they are
-    // read, here on the calling thread after the workers.
-    const auto count_nan = [&](int col, const float* first, size_t stride, bool label) {
-        if (col < 0 || col >= num_cols_in_table) return;
-        const auto id = table.schema()->field(col)->type()->id();
-        if (id != arrow::Type::FLOAT && id != arrow::Type::DOUBLE) return;
-        int64_t nans = 0;
-        for (size_t b = 0; b < n; ++b)
-            if (std::isnan(first[b * stride])) ++nans;
-        if (nans > 0) nan_columns.push_back({table.schema()->field(col)->name(), nans, label, true, nans, false});
-    };
-    for (size_t f = 0; f < feature_cols_.size(); ++f)
-        count_nan(feature_cols_[f], batch_data.data() + dst * num_features_ + f, num_features_, false);
     const auto refuse_nan = [&] {
         ThrowIfMissingValues("ParquetArrowBatcher", nan_columns, dataset_ ? dataset_->GetNumRows() : -1);
     };

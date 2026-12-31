@@ -3,6 +3,7 @@
 #include "run_execution_device.h"
 #include "sequence_length_readers.h"
 #include "class_part_counts.h"
+#include "table_feature_order.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
@@ -348,6 +349,10 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         spdlog::info("TestExecutor: stopped while the data was being prepared");
         if (complete_cb) complete_cb(GetMetrics());
         return;
+    }
+    if (role.rows) {
+        const auto& names = TrainedFeatureNames(trained_ ? trained_->config : config_);
+        if (!names.empty()) CheckTableFeatureOrder(names, role.rows->FeatureColumnNames(), "Test");
     }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);

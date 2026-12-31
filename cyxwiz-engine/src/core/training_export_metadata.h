@@ -5,12 +5,47 @@
 #include "model_format.h"
 #include "normalize_from_training.h"
 #include "sequence_length_readers.h"
+#include "table_feature_order.h"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 
 namespace cyxwiz {
+// Only a numeric feature row can be served as a raw table. Keep the
+// existing measured values under "normalization" so older readers retain
+// their meaning. Never export an unmeasured Normalize as an identity.
+inline std::string TableInputMetadata(const TrainingConfiguration& source) {
+    const auto& pre = source.preprocessing;
+    if (source.preprocessing_domain != PreprocessingDomain::Tabular || source.input_shape.size() > 1 ||
+        source.is_time_series || source.RunsOnGraphRuntime() || source.token_padding ||
+        source.sequence_batch.enabled || source.sequence_batch.create_causal_lm_targets ||
+        !source.sequence_batch.tokenizer_config_json.empty() || source.bert_encoder_graph.detected ||
+        (!source.layers.empty() && source.layers.front().type == gui::NodeType::Embedding) ||
+        pre.NormalizeMeasuresAtRunStart() || pre.norm_per_channel)
+        return {};
+
+    const auto& names = TrainedFeatureNames(source);
+    size_t width = source.input_size;
+    if (!width && !source.input_shape.empty()) width = source.input_shape.front();
+    if (!width) width = names.size();
+    if (!width || (!source.input_shape.empty() && source.input_shape.front() != width)) return {};
+    nlohmann::json j{{"version", 1}, {"width", width}, {"feature_names", names}};
+    if (!pre.has_normalization) {
+        j["normalization"] = "none";
+    } else if (pre.norm_statistics == "same") {
+        j["normalization"] = "same";
+        j["mean"] = pre.norm_mean;
+        j["std"] = pre.norm_std;
+    } else if (pre.norm_statistics == "training") {
+        j["normalization"] = "training";
+    } else {
+        return {};
+    }
+    return j.dump();
+}
+
 // Metadata only: no model computation, registry lookup or file I/O at export time.
 inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source) {
     ExportOptions options;
@@ -68,15 +103,11 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
         decision.scores = DecisionScoresForModel(source);
         options.custom_metadata["decision"] = ModelDecisionToJson(decision);
     }
-    // Normalize's values measured on the Train part (TOFIX253 Part B), kept
-    // with the model's other settings. Nothing reads them back from a
-    // .cyxmodel yet: the Engine loads a model for Run Test from its
-    // checkpoint (whose fitted steps keep them too, TrainingManager restores
-    // them) and
-    // Open Model File opens only the graph; serving a .cyxmodel with them is
-    // TOFIX188's (the local inference server reads only `decision` today).
+    // The local server uses these together only when a caller requests raw features.
     if (const std::string normalization = NormalizationJson(source.preprocessing); !normalization.empty())
         options.custom_metadata["normalization"] = normalization;
+    if (const std::string table = TableInputMetadata(source); !table.empty())
+        options.custom_metadata["table_input"] = table;
     return options;
 }
 } // namespace cyxwiz

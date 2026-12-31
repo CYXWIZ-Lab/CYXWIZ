@@ -6,6 +6,7 @@
 #include "../../core/data_analyzer.h"
 #include "../../core/feature_importance_inputs.h"
 #include "../../core/graph_training_prep.h"
+#include "../../core/table_feature_order.h"
 #include <cyxwiz/sequential.h>
 #include "../icons.h"
 #include "../ui_buttons.h"
@@ -428,7 +429,10 @@ void FeatureImportancePanel::SuggestTarget(const std::string& label_column) {
 }
 
 void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, const ActiveModelInfo& info) {
-    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(info.effective_dataset_name);
+    // Prefer the fitted order. A different table can now occupy the training name.
+    const auto* saved = model && info.evaluation_config ? &TrainedFeatureNames(*info.evaluation_config) : nullptr;
+    const bool known = saved && !saved->empty();
+    const auto schema = known ? nullptr : TabularDatasetSchema(info.effective_dataset_name);
     const ModelInputsSource now{info.serial, info.effective_dataset_name, schema.get()};
     if (!ModelInputsOutOfDate({inputs_serial_, inputs_dataset_, inputs_schema_}, now, !model_inputs_.empty())) return;
     const bool another_model = now.serial != inputs_serial_;
@@ -438,7 +442,7 @@ void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, c
     std::vector<std::string> names;
     if (model && info.evaluation_config) {
         const TrainingConfiguration& trained = *info.evaluation_config;
-        names = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column, trained);
+        names = known ? *saved : TabularModelInputNames(info.effective_dataset_name, info.effective_label_column, trained);
         // Not this model's inputs when the width differs (a reshaped input).
         if (names.size() != trained.input_size) names.clear();
     }

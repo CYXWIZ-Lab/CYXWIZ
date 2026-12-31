@@ -4,6 +4,7 @@
 #include "metric_learning_inference_input.h"
 #include "numeric_inference_input.h"
 #include "sequence_inference_input.h"
+#include "table_inference_input.h"
 #include "text_inference_input.h"
 #include "../core/app_activity.h"
 #include "../core/bert_encoder_contract.h"
@@ -211,6 +212,24 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         new_sequence_pos_pad_id = probe.sequence_pos_pad_id;
         new_sequence_tag_ignore_index = probe.sequence_tag_ignore_index;
         new_sequence_target_ignore_index = probe.sequence_target_ignore_index;
+        std::unique_ptr<const TableInputContract> new_table;
+        std::string table_problem;
+        if (assets.picture_shape.empty() && !probe.has_sequence && !probe.has_tokenizer &&
+            !probe.supports_bert_encoder && !probe.supports_generation && !probe.token_pad_id) {
+            try {
+                if (auto table = TableInputContractFromMetadata(probe.custom_metadata)) {
+                    if (!probe.input_shape.empty() &&
+                        (probe.input_shape.size() != 1 || probe.input_shape[0] <= 0 ||
+                         static_cast<uint64_t>(probe.input_shape[0]) != table->width))
+                        throw std::invalid_argument("Saved table width differs from the trained input shape");
+                    new_table = std::make_unique<TableInputContract>(std::move(*table));
+                }
+            } catch (const std::invalid_argument& error) {
+                // Keep the original prepared tensor endpoint available.
+                table_problem = std::string("Raw table input unavailable: ") + error.what();
+                spdlog::warn("{}", table_problem);
+            }
+        }
         new_pair_score_defaults = PairScoreDefaultsFromMetadata(probe.custom_metadata);
         new_decision.reset();
         if (const auto found = probe.custom_metadata.find("decision"); found != probe.custom_metadata.end()) {
@@ -284,6 +303,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         served_lengths_ = std::move(new_served_lengths);
         embedding_modules_ = new_embedding_modules;
         picture_shape_ = std::move(assets.picture_shape);
+        table_input_ = std::move(new_table);
+        table_input_problem_ = std::move(table_problem);
         cached_token_ids_.clear();
         if (served_lengths_.Active())
             spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
@@ -336,6 +357,8 @@ void LocalInferenceServer::UnloadModel() {
     served_lengths_ = {};
     embedding_modules_ = 0;
     picture_shape_.clear();
+    table_input_.reset();
+    table_input_problem_.clear();
     cached_token_ids_.clear();
     sequence_create_causal_lm_targets_ = false;
     sequence_max_sequence_length_ = 0;
@@ -582,6 +605,16 @@ void LocalInferenceServer::HandleModelInfo(const httplib::Request&, httplib::Res
         }},
         {"layers", json::array()}
     };
+    auto& table = response["table_input"];
+    table = {{"default_input_mode", "model_ready"}, {"raw_supported", static_cast<bool>(table_input_)}};
+    if (table_input_) {
+        table["width"] = table_input_->width;
+        table["feature_names"] = table_input_->feature_names;
+        const auto& pre = table_input_->preprocessing;
+        table["normalization"] = pre.has_normalization ? pre.norm_statistics : "none";
+    } else if (!table_input_problem_.empty()) {
+        table["error"] = table_input_problem_;
+    }
     if (decision_) response["decision"] = json::parse(ModelDecisionToJson(*decision_));
     if (pair_score_defaults_) {
         response["pair_score_defaults"] = {
@@ -652,6 +685,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
     }
 
     // Parse input tensor
+    TableInferenceInput table;
     Tensor input_tensor;
     SequenceInferenceInput sequence_input;
     bool is_sequence_input = false;
@@ -668,6 +702,9 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
     };
     try {
         const auto& input_json = request_body["input"];
+        table = TableInferenceInput(request_body, table_input_.get(), table_input_problem_);
+        if (table.Raw() && !input_json.is_array())
+            throw std::invalid_argument("Raw input requires numeric table rows");
         std::vector<float> input_data;
         std::vector<size_t> shape;
 
@@ -732,6 +769,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                                              "the end");
             }
             input_tensor = AsTrained(Tensor(shape, input_data.data()));
+            table.Align(input_tensor);
         }
 
     } catch (const std::exception& e) {
@@ -768,6 +806,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 return;
             }
         }
+        table.Normalize(input_tensor);
         served_lengths_.Give(*model_, input_tensor);
         output_tensor = model_->Forward(input_tensor);
         if (bert_encoder_contract_.supports_bert_encoder) {
@@ -911,10 +950,13 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
     }
 
     MetricEmbeddingInferenceInput input;
+    TableInferenceInput table;
     try {
+        table = TableInferenceInput(request_body, table_input_.get(), table_input_problem_);
         input = ParseMetricEmbeddingInferenceInput(request_body);
         std::lock_guard<std::mutex> lock(model_mutex_);
         input.input = AsTrained(std::move(input.input));
+        table.Align(input.input);
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -935,6 +977,7 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        table.Normalize(input.input);
         embeddings = ForwardEmbeddings(input.input);
         request_count_++;
     } catch (const std::exception& e) {
@@ -1025,11 +1068,15 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
     }
 
     MetricPairScoreInferenceInput input;
+    TableInferenceInput table;
     try {
+        table = TableInferenceInput(request_body, table_input_.get(), table_input_problem_);
         input = ParseMetricPairScoreInferenceInput(request_body);
         std::lock_guard<std::mutex> lock(model_mutex_);
         input.input_a = AsTrained(std::move(input.input_a));
         input.input_b = AsTrained(std::move(input.input_b));
+        table.Align(input.input_a);
+        table.Align(input.input_b);
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -1051,6 +1098,8 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        table.Normalize(input.input_a);
+        table.Normalize(input.input_b);
         embedding_a = ForwardEmbeddings(input.input_a);
         embedding_b = ForwardEmbeddings(input.input_b);
         request_count_++;

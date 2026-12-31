@@ -15,7 +15,9 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/table_input_contract.h"
 #include "../src/core/training_batcher_setup.h"
+#include "../src/core/training_export_metadata.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -28,12 +30,14 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -82,6 +86,87 @@ TrainingConfiguration TableConfig() {
     config.preprocessing.has_normalization = true;
     config.preprocessing.norm_statistics = "training";
     return config;
+}
+
+void CheckTableInputContract() {
+    TrainingConfiguration config;
+    config.input_shape = {2};
+    config.input_size = 2;
+    auto& pre = config.preprocessing;
+    pre.has_normalization = true;
+    pre.norm_mean = 10.25f;
+    pre.norm_std = 2.5f;
+    const auto saved = TrainingExportMetadata(config).custom_metadata;
+    Check(saved.count("table_input") && !saved.count("normalization"),
+          "an export keeps typed Normalize values without inventing a fitting step");
+    const auto typed = TableInputContractFromMetadata(saved);
+    Check(typed && typed->width == 2 && typed->feature_names.empty() && typed->preprocessing.has_normalization &&
+              !typed->preprocessing.norm_measured && typed->preprocessing.norm_mean == pre.norm_mean &&
+              typed->preprocessing.norm_std == pre.norm_std,
+          "the typed scalar round-trips without borrowing names from a current dataset");
+
+    const auto read = [&] { return TableInputContractFromMetadata(TrainingExportMetadata(config).custom_metadata); };
+    FittedStep order;
+    order.kind = kTableFeatureOrder;
+    order.text["columns"] = {"second", "first"};
+    config.fitted_steps.push_back(order);
+    const auto named = read();
+    Check(named && named->feature_names == order.text.at("columns"),
+          "even typed Normalize keeps the actual trained order");
+    pre.norm_statistics = "training";
+    Check(!read(), "missing measured values cannot be served as identity");
+    pre.norm_measured = true;
+    auto fitted = read();
+    Check(fitted && fitted->preprocessing.norm_measured && fitted->preprocessing.norm_mean == pre.norm_mean &&
+              fitted->preprocessing.norm_std == pre.norm_std,
+          "a measured scalar reuses the model's statistics");
+    Check(!TableInputContractFromMetadata({{"normalization", NormalizationJson(pre)}}),
+          "legacy scalar statistics alone cannot distinguish a table from an image");
+
+    pre = {};
+    const auto plain = read();
+    Check(plain && !plain->preprocessing.has_normalization && plain->feature_names == order.text.at("columns"),
+          "a table without Normalize keeps identity and its feature order");
+    config.preprocessing_domain = PreprocessingDomain::Image;
+    Check(!read(), "an image never claims a table contract");
+    config.preprocessing_domain = PreprocessingDomain::Tabular;
+    config.sequence_batch.enabled = true;
+    Check(!read(), "sequence rows are not raw numeric features");
+    config.sequence_batch.enabled = false;
+    config.layers.emplace_back().type = gui::NodeType::Embedding;
+    Check(!read(), "token indices cannot request raw table preprocessing");
+
+    const auto refused = [](const nlohmann::json& value) {
+        try {
+            (void)TableInputContractFromMetadata({{"table_input", value.dump()}});
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        Check(false, "invalid table_input accepted: " + value.dump());
+    };
+    const auto valid = nlohmann::json::parse(saved.at("table_input"));
+    const auto change = [&](const char* field, const nlohmann::json& value) {
+        auto invalid = valid;
+        invalid[field] = value;
+        refused(invalid);
+    };
+    change("version", 2);
+    change("width", -1);
+    change("width", 2.5);
+    change("width", (std::numeric_limits<uint64_t>::max)());
+    change("feature_names", {"x"});
+    change("feature_names", {"x", "x"});
+    change("feature_names", {"x", ""});
+    change("normalization", "unknown");
+    change("mean", true);
+    change("mean", 1e-90);
+    change("std", 0.0);
+    change("std", 1e80);
+    auto missing = valid;
+    missing["normalization"] = "training";
+    missing.erase("mean");
+    missing.erase("std");
+    refused(missing);
 }
 
 // 40 rows in different units: flag = i % 3 == 0, count = 1000 + 250 i, a
@@ -321,6 +406,30 @@ void CheckEachColumn() {
 
     // Kept with the model (JSON and the run's fitted step) and given back.
     const std::string json = NormalizationJson(pre);
+    {
+        auto trained = config;
+        trained.input_size = 3;
+        trained.preprocessing = pre;
+        auto metadata = TrainingExportMetadata(trained).custom_metadata;
+        const auto restored = TableInputContractFromMetadata(metadata);
+        Check(restored && restored->width == 3 && restored->feature_names == pre.norm_channel_names &&
+                  restored->preprocessing.norm_channel_mean == pre.norm_channel_mean &&
+                  restored->preprocessing.norm_channel_std == pre.norm_channel_std,
+              "the table package preserves training column order and each column's fitted values");
+        const auto legacy = TableInputContractFromMetadata({{"normalization", json}});
+        Check(legacy && legacy->feature_names == pre.norm_channel_names && legacy->width == 3,
+              "a prior package with Each column already identifies the table");
+        auto contract = nlohmann::json::parse(metadata.at("table_input"));
+        contract["feature_names"] = {"count", "flag", "constant"};
+        metadata["table_input"] = contract.dump();
+        bool refused = false;
+        try {
+            (void)TableInputContractFromMetadata(metadata);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, "refuse conflicting feature orders in the two saved records");
+    }
     GraphPreprocessingConfig back;
     Check(RestoreNormalization(json, back, &error) && back.norm_per_column && !back.norm_per_channel &&
               back.norm_channel_mean == pre.norm_channel_mean && back.norm_channel_std == pre.norm_channel_std &&
@@ -1317,6 +1426,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         CheckTables();
+        CheckTableInputContract();
         CheckEachColumn();
         CheckColumnsOfOneKind();
         CheckParquetSample();

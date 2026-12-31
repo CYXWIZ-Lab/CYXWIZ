@@ -687,7 +687,10 @@ void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table
     std::vector<MissingColumn> columns;
     for (const int col : feature_cols_) {
         if (col < 0 || col >= table->num_columns()) continue;
-        columns.push_back(CountMissingColumn(table->schema()->field(col)->name(), *table->column(col), false));
+        const auto& name = table->schema()->field(col)->name();
+        const auto& column = *table->column(col);
+        const auto nans = NanCells(column, &name);
+        columns.push_back({name, column.null_count() + nans, false, false, nans, false});
     }
     std::vector<int> labels = label_col_indices_;
     if (labels.empty() && label_col_idx_ >= 0) labels.push_back(label_col_idx_);
