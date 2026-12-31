@@ -401,6 +401,30 @@ int main() {
                   prepare.chips[0].note == "Resize 64x64, CLAHE, Center Crop 64, \xE2\x80\xA6" &&
                   prepare.chips[0].ids == std::vector<int>({4, 5, 6, 7}) && prepare.node_ids == prepare.chips[0].ids,
               "Prepare chip on an image graph: " + (prepare.chips.empty() ? std::string() : prepare.chips[0].note));
+        // A Row Filter over the pictures is one of those steps, and the split
+        // still reads the Data Input's files.
+        Input filtered = recipe_graph;
+        GraphNode keep = Node(9, NodeType::FilterRows, "Large enough"), parts = Node(10, NodeType::DataSplit, "Split");
+        keep.input_from = {cats.id};
+        parts.input_from = {9};
+        filtered.nodes.push_back(keep);
+        filtered.nodes.push_back(parts);
+        const View filtered_view = Build(filtered);
+        const JobView& with_filter = JobOfView(filtered_view, Job::Prepare);
+        Check(with_filter.state == "4 image steps" && with_filter.chips.size() == 1 && with_filter.chips[0].ids.size() == 5,
+              "a filter over pictures is an image step: " + with_filter.state);
+        Check(filtered_view.split_sets.size() == 1 && filtered_view.split_sets[0].parts.size() == 1 &&
+                  filtered_view.split_sets[0].parts[0].label == cats.name + ", after Large enough",
+              "the split reads the pictures after the filter");
+        // The steps of recordings, the same way.
+        Input sounds = recipe_graph;
+        sounds.nodes = {cats, Node(4, NodeType::VoiceActivity, "Voice Activity"), Node(5, NodeType::EvenLevel, "Level"),
+                        Node(6, NodeType::MelSpectrogram, "Mel")};
+        const View sound_view = Build(sounds);
+        const JobView& sound_steps = JobOfView(sound_view, Job::Prepare);
+        Check(sound_steps.state == "3 sound steps" && sound_steps.chips.size() == 1 && sound_steps.chips[0].name == "sound steps" &&
+                  sound_steps.chips[0].note == "Voice Activity, Level, Mel",
+              "Prepare on a graph of recordings: " + sound_steps.state);
         for (const auto& section : indexed.rail)
             for (const auto& item : section.items)
                 Check(section.title == "Data Inputs" || item.dataset != "cat_dog_index", "the index is not listed twice");

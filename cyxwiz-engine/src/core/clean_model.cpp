@@ -10,6 +10,7 @@
 #include "model_builder.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
+#include "recording_steps.h"
 #include "sound_gain.h"
 #include "training_checkpoint.h"
 #include "training_pass.h"
@@ -108,6 +109,7 @@ void CleanModel::CompileGraph(const CheckpointView& checkpoint) {
     facts_.sample_rate = made->spec.sample_rate;
     facts_.trained_samples = trained;
     facts_.trained_without_silence = config->audio_preprocessing.voice_activity.has_value();
+    if (config->audio_preprocessing.level) facts_.trained_level_db = config->audio_preprocessing.level->spec.target_db;
     facts_.zero_mean = SiSdrZeroMean(*config);
     if (config->audio_preprocessing.has_feature_node)
         facts_.input = AudioFeatureName(config->audio_preprocessing.feature_type);
@@ -161,8 +163,12 @@ bool CleanModel::Clean(const std::vector<float>& heard, const SoundPieces& piece
     device_.Activate();
     // No more sound in one batch than a training batch held.
     const int64_t at_once = std::clamp<int64_t>(batch_samples_ / std::max<int64_t>(1, pieces.piece), 1, kMostPiecesAtOnce);
-    return RunInPieces(
-        heard, pieces, static_cast<size_t>(at_once),
+    // A model of recordings at one level gets this one at that level, and its
+    // sound goes back to the recording's own.
+    std::vector<float> even;
+    const float gain = LevelledForModel(heard, even);
+    const bool finished = RunInPieces(
+        gain == 1.0f ? heard : even, pieces, static_cast<size_t>(at_once),
         [this](const std::vector<float>& some, size_t count, int64_t samples) { return CleanPieces(some, count, samples); },
         [&](size_t done, size_t count) {
             if (cancel && cancel()) return false;
@@ -170,6 +176,33 @@ bool CleanModel::Clean(const std::vector<float>& heard, const SoundPieces& piece
             return true;
         },
         cleaned);
+    if (gain != 1.0f)
+        for (float& sample : cleaned) sample /= gain;
+    return finished;
+}
+
+float CleanModel::LevelledForModel(const std::vector<float>& heard, std::vector<float>& even) {
+    AudioPreprocessingConfig steps = config_.audio_preprocessing;
+    if (!steps.level || heard.empty()) return 1.0f;
+    try {
+        // The gain training would give it: with a Voice Activity before the
+        // level, that of what it leaves. The silence itself stays in the file.
+        const auto samples = static_cast<dim_t>(heard.size());
+        const auto length = static_cast<int32_t>(heard.size());
+        const int64_t room = std::max<int64_t>(length, RecordingStepsLeastSamples(steps, facts_.sample_rate));
+        const af::array given(samples, heard.data());
+        const af::array wave =
+            room == length ? given : af::join(0, given, af::constant(0.0f, static_cast<dim_t>(room) - samples, f32));
+        std::vector<int32_t> own{length};
+        std::vector<float> gains;
+        PreparedAudioActivity counted;
+        (void)RunRecordingSteps(wave, own, facts_.sample_rate, steps, counted, &gains);
+        even.resize(heard.size());
+        for (size_t i = 0; i < heard.size(); ++i) even[i] = heard[i] * gains.front();
+        return gains.front();
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("Evening out the level", e));
+    }
 }
 
 std::vector<float> CleanModel::CleanPieces(const std::vector<float>& pieces, size_t count, int64_t samples) {

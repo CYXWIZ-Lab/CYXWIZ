@@ -9,6 +9,7 @@
 #include "debug_sample_source.h"
 #include "graph_topology_utils.h"
 #include "image_batchers.h"
+#include "media_row_filter.h"
 #include "node_value_reader.h"
 #include "normalize_from_training.h"
 #include "paired_speech_text.h"
@@ -72,8 +73,8 @@ public:
             batcher_ = MakeImageBatcher(*images, config, batch_size, ImageSplitOf(config), stopped, &labels);
             class_names_ = images->ShownClassNames();
             ReadImageFiles();
-        } else if (const auto sounds = registry.CopyAudioDatasetEntry(config.dataset_name)) {
-            if (!OpenSounds(*sounds, stopped, why)) return false;
+        } else if (auto sounds = registry.CopyAudioDatasetEntry(config.dataset_name)) {
+            if (!OpenSounds(WithoutExcludedFiles(std::move(*sounds), config.dataset_name, config), stopped, why)) return false;
         } else if (config.sequence_batch.enabled) {
             if (!OpenSequences(stopped, why)) return false;
         } else if (!OpenTable(stopped, why)) {
@@ -181,6 +182,9 @@ private:
         if (!config.loader_pins.Empty()) return OpenPins(memory, label, stopped, why);
         if (memory) {
             set_ = BuildArrowTrainingBatchers(config, memory, label, config.batch_size);
+            // A run converts the whole table once and keeps it, on the device when
+            // it fits. For a few rows on a screen each batch is made alone.
+            if (set_.arrow_train) set_.arrow_train->SetDeviceResidentFeatures(false);
         } else if (const auto disk = registry.GetParquetBackedDataset(name)) {
             set_ = BuildParquetTrainingBatchers(config, disk, label, config.batch_size);
         } else if (const auto sparse = registry.GetSparseFeatureDataset(name)) {

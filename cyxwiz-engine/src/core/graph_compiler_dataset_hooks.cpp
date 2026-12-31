@@ -109,16 +109,28 @@ std::optional<ImageSplitCounts> GraphImageSplit(const std::string& name, const S
     return catalog.image_split(name, split, excluded);
 }
 
+std::optional<GraphRowFilterResult> GraphRowFilter(const std::string& name, const std::vector<std::string>& conditions) {
+    const auto& catalog = Catalog();
+    if (name.empty() || !catalog.row_filter) return std::nullopt;
+    return catalog.row_filter(name, conditions);
+}
+
 namespace {
 thread_local std::optional<GraphAudioClips> unnamed_clips;
+thread_local std::optional<std::pair<std::string, GraphAudioClips>> filtered_clips;
 }  // namespace
 
 ClipsOfUnnamedDataset::ClipsOfUnnamedDataset(GraphAudioClips clips)
     : before_(std::exchange(unnamed_clips, std::move(clips))) {}
 ClipsOfUnnamedDataset::~ClipsOfUnnamedDataset() { unnamed_clips = std::move(before_); }
 
+ClipsOfFilteredDataset::ClipsOfFilteredDataset(std::string name, GraphAudioClips clips)
+    : before_(std::exchange(filtered_clips, std::pair{std::move(name), std::move(clips)})) {}
+ClipsOfFilteredDataset::~ClipsOfFilteredDataset() { filtered_clips = std::move(before_); }
+
 std::optional<GraphAudioClips> GraphAudioClipsOf(const std::string& name) {
     if (name.empty()) return unnamed_clips;
+    if (filtered_clips && filtered_clips->first == name) return filtered_clips->second;
     const auto& catalog = Catalog();
     return catalog.audio_clips ? catalog.audio_clips(name) : std::nullopt;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media_row_filter.h"
 #include "pipeline_runtime_capabilities.h"
 #include "training_input_graph.h"
 
@@ -19,11 +20,24 @@ inline std::unordered_set<int> LeaveTrainingNodesOut(const std::vector<gui::MLNo
     auto& steps = pipeline.at("nodes").get_ref<Json::array_t&>();
     auto& links = pipeline.at("links").get_ref<Json::array_t&>();
     const training_input::NodeIndex index(nodes);
+    // A step that leaves recordings or pictures out is training's too: a set of
+    // files is no table. Its first pin tells.
+    std::vector<gui::NodeLink> first_pins;
+    first_pins.reserve(links.size());
+    for (const auto& link : links) {
+        const auto* to = index.Find(link.at("end_node").get<int>());
+        if (!to || to->inputs.empty() || link.value("end_pin_index", 0) != 0) continue;
+        gui::NodeLink into{};
+        into.from_node = link.at("start_node").get<int>();
+        into.to_node = to->id;
+        into.to_pin = to->inputs.front().id;
+        first_pins.push_back(into);
+    }
     std::unordered_set<int> omitted;
     std::vector<int> pending;
     for (const auto& step : steps) {
         const auto* node = index.Find(step.at("id").get<int>());
-        if (!node || !IsTrainingOnlyNode(node->type)) continue;
+        if (!node || !(IsTrainingOnlyNode(node->type) || ReadsMediaFiles(*node, nodes, first_pins))) continue;
         omitted.insert(node->id);
         if (node->type == gui::NodeType::DataLoader) pending.push_back(node->id);
     }

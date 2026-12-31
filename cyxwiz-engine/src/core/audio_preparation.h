@@ -54,6 +54,9 @@ struct AudioPreparation {
     // The silence taken out of every recording first (TOFIX251 251.21b); unset
     // when none is, as in every record written before it.
     std::optional<AudioVoiceActivity> voice_activity;
+    // The level every recording was brought to; unset when none was, as in
+    // every record written before it.
+    std::optional<AudioLevel> level;
 };
 
 // The run's; unset when it reads no audio (a graph whose data is not audio).

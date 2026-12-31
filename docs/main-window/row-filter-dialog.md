@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - node-dialogs.md
   - ../user-guide/data-studio/prepare.md
@@ -27,6 +27,7 @@ operator in words and a value.
 | --- | --- |
 | *is*, *is not* | Equal or not equal to the value |
 | *is more than*, *is less than*, *is at least*, *is at most* | Number comparisons |
+| *is one of*, *is none of* | A list of values. The button beside the operator opens a box: one value on each line. |
 | *is empty*, *is not empty* | A missing value, and for text also an empty string (a CSV's empty cell). These take no value. |
 
 For a number column, both a missing cell and `NaN` count as empty. A
@@ -45,14 +46,33 @@ Input), the column is picked by name from its columns, each shown with
 what it holds (numbers, text, true/false), and the value follows the
 column: a number box, a text box, or a true / false choice.
 
-- Text and true/false columns compare only with *is* / *is not* (and the
-  empty tests).
+- Text columns compare with *is*, *is not*, *is one of* and *is none of*, and
+  true/false columns with *is* and *is not*. Both have the empty tests.
 - Columns holding dates or lists are counted but cannot be compared.
 - A column with no name (a CSV's index column) is listed as *(unnamed)*
   and cannot be picked.
 - Before the first run the column is typed by name, and the value's type
   is read from what is typed (`5` is a number, `true` a true/false,
   anything else text).
+
+## Over recordings or images
+
+Between a Data Input of recordings or images and the Data Split, the rows are
+files. The columns are those of the set's index, a row for each file: for
+recordings `path`, `label_name`, `seconds`, `level_db`, `silence` and the other
+columns of the labels file, such as `speaker`; for images `path`, the class,
+the width and the height.
+
+A file that is not kept is in no part of the split. It stays on disk and in the
+prepared set. Training applies the filter, so a data pipeline run leaves it
+out. A graph can have several, one after another. Compile says how many files
+each one left out, warns when a class has none left, and refuses a filter that
+leaves nothing. A server node has no index of the files, so a graph with such a
+filter trains in the Engine only.
+
+[Prepare recordings with a recipe](../user-guide/data-studio/sound-recipe.md)
+offers ready conditions, and **Leave it out** in **Explore > Samples** writes
+one that names the files.
 
 ## Runs as
 

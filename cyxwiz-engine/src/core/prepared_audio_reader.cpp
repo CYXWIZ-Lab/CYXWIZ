@@ -120,6 +120,10 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
         if (const std::string whole = VoiceActivityKeptWholeText(*activity); !whole.empty())
             spdlog::warn("{}: Voice Activity: {}", name_, whole);
     }
+    // PrepareAudioSet evened it out, or read a set made with these settings: they are in its key.
+    if (const auto& level = preprocessing_.level; level && preprocessing_.feature_type != AudioFeatureType::Pitch)
+        spdlog::info("{}: Even Out the Level: every recording to {:g} dB, no sample above {:g} dB", name_, level->spec.target_db,
+                     level->spec.peak_db);
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);

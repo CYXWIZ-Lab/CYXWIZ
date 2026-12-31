@@ -294,9 +294,9 @@ int main(int argc, char** argv) {
     batcher->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     batcher->SetDropLast(config.drop_last);
     batcher->SetImageTransforms(transforms.per_batch);
-    batcher->ExcludeFiles(config.image_excluded_files);
+    batcher->ExcludeFiles(config.excluded_files);
     if (quality) {
-        Check(!config.image_excluded_files.empty(), "the compile hands the rejected files to the batcher");
+        Check(!config.excluded_files.empty(), "the compile hands the rejected files to the batcher");
         std::cout << "quality: training on " << batcher->GetNumSamples() << " + " << batcher->SamplesIn(cyxwiz::BatcherPhase::Val)
                   << " images\n";
     }

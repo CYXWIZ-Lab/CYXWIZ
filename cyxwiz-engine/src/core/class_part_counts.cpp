@@ -71,7 +71,7 @@ ClassPartCounts CountRecordings(const TrainingConfiguration& config, const Audio
 
 ClassPartCounts CountImages(const TrainingConfiguration& config) {
     ClassPartCounts counts;
-    const auto images = GraphImageSplit(config.dataset_name, ImageSplitOf(config), config.image_excluded_files);
+    const auto images = GraphImageSplit(config.dataset_name, ImageSplitOf(config), config.excluded_files);
     if (!images || !images->known) {
         counts.reason = images && !images->reason.empty() ? images->reason : NotLoaded(config);
         return counts;

@@ -164,12 +164,14 @@ a report batch; every other batch adds only its stage times to the totals.
 The **Health** gradient sizes are taken at the same points.
 
 **Prefetch** (Batches) is how many batches are made ahead of the one being
-trained on, on a thread of their own, for every type of data; 0 makes each batch
-when the model asks for it. **Worker threads** (Advanced) depends on the data:
+trained on, on a thread of their own; 0 makes each batch when the model asks for
+it. It acts on all data but rows with an answer for each token (a language model,
+token tags), whose batches are always made when asked for. **Worker threads**
+(Advanced) depends on the data:
 
 | Data | Worker threads |
 | --- | --- |
-| Tables | How many threads convert the rows of a batch |
+| Tables | How many threads share the columns of each batch, while they are converted; a table held on the device has nothing left to convert |
 | Images, audio, recordings with their text | How many threads decode the files when they are prepared, once; 0 takes every CPU core |
 
 Neither changes which rows a batch holds, nor their order.

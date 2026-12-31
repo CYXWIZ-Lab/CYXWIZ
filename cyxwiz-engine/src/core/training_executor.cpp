@@ -2767,11 +2767,13 @@ void TrainingExecutor::Train(
 
     // Mark complete. A range test that has its curve completed (TOFIX242
     // 2.2e, TRN-23: it ended as a stop, "cancelled / user_cancelled").
-    if (terminal_status.empty()) {
-        terminal_status = stop_requested_.load() ? "cancelled" : "completed";
-        terminal_reason = stop_requested_.load() ? "user_cancelled"
-                          : range_test_done_      ? "range_test_finished"
-                                                  : "completed_all_epochs";
+    // A Stop that comes while the last epoch ends (its preview, its checkpoint)
+    // is a Stop, whatever ended the epochs: what follows a run is left out.
+    if (const bool stopped = stop_requested_.load(); stopped || terminal_status.empty()) {
+        terminal_status = stopped ? "cancelled" : "completed";
+        terminal_reason = stopped            ? "user_cancelled"
+                          : range_test_done_ ? "range_test_finished"
+                                             : "completed_all_epochs";
     }
     const std::string limit_words = RunLimitWords(terminal_reason);
     if (!limit_words.empty()) {
@@ -3647,7 +3649,7 @@ CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config) {
     split.stratified = config.stratified && split.group_column.empty() && !split.whole_classes;
     split.seed = config.split_seed;
     split.shuffle = config.dataset_roles.policy.shuffle;
-    split.excluded_files = config.image_excluded_files;
+    split.excluded_files = config.excluded_files;
     return split;
 }
 
@@ -4131,6 +4133,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
     double wait_total_ms = 0.0;  // of the fetches, what the loop stood waiting (a queued batch: nothing)
+    LoaderSample made;           // how the last batch was made
     bool last_batch_reported = false;
     int last_checked_batch = 0;
     const auto read_epoch_sums = [&]() {
@@ -4337,6 +4340,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
         wait_total_ms += loader.wait_ms >= 0.0f ? loader.wait_ms : fetch_ms;
+        made = loader;
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
         // The step, its error named once with the batch (TOFIX251 251.13,
@@ -4718,6 +4722,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     UpdateMetrics([&](TrainingMetrics& m) {
         publish(m);
         m.data_wait_share = wait_share;
+        m.last_batch_made = made;
         if (train_measure) m.train_measure = std::move(*train_measure);
     });
     if (batch_num > 0) {

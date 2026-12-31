@@ -604,7 +604,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.notes.push_back("Left out before the split: " +
                                  FormatCompiledCount(static_cast<long long>(split.unreadable)) + " unreadable, " +
                                  FormatCompiledCount(static_cast<long long>(split.left_out)) +
-                                 " by the Quality node.");
+                                 " by the graph's steps.");
         card.show_split_link = true;
     } else {
         const bool on_path = std::any_of(config->graph_plan.nodes.begin(), config->graph_plan.nodes.end(),
@@ -618,6 +618,11 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
                                      "not read them"
                                    : "Not on the training path";
+        for (const MediaRowFilterResult& filter : config->row_filters)
+            if (filter.node_id == node_id)
+                card.notes.push_back("Leaves out " + FormatCompiledCount(static_cast<long long>(filter.left_out)) + " of " +
+                                     FormatCompiledCount(static_cast<long long>(filter.read)) +
+                                     " files before the split: no part has them.");
     }
 
     if (errors > 0) {

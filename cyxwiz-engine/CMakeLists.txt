@@ -239,13 +239,17 @@ set(ENGINE_SOURCES
     src/core/prepared_image_set.cpp
     src/core/image_index.cpp
     src/core/image_split_counts.cpp
+    src/core/media_row_filter_index.cpp  # which files a Row Filter leaves out, by the set's index
     src/core/image_split_presentation.cpp
     src/core/image_index_service.cpp
     src/core/image_profile_presentation.cpp
     src/core/image_gallery_presentation.cpp
     src/core/sample_gallery_presentation.cpp
     src/core/sample_parts.cpp
+    src/core/recipe_presentation.cpp
+    src/core/leave_out.cpp
     src/core/image_recipe_presentation.cpp
+    src/core/sound_recipe_presentation.cpp
     src/core/image_pixels.cpp
     src/core/image_viewer.cpp
     src/core/image_pipeline_preview.cpp
@@ -257,6 +261,7 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
+    src/core/recording_steps.cpp  # what is done once to every whole recording: its silence out, its level evened
     src/core/data_types.cpp
     src/core/data_parts.cpp
     src/core/part_reader.cpp
@@ -280,6 +285,7 @@ set(ENGINE_SOURCES
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
     src/core/heard_clip.cpp
+    src/core/sound_recipe_preview.cpp
     src/core/sound_index.cpp
     src/core/sound_index_service.cpp
     src/core/sound_gallery_presentation.cpp
@@ -338,6 +344,7 @@ set(ENGINE_SOURCES
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
     src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
+    src/core/filter_condition_sql.cpp
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
     src/core/pipeline_execution_task.cpp  # Task-backed Data Studio execution
@@ -971,7 +978,10 @@ set(ENGINE_SOURCES
     src/gui/data_studio/sound_gallery_view.cpp
     src/gui/data_studio/sound_profile_view.cpp
     src/gui/data_studio/image_viewer_view.cpp
-    src/gui/data_studio/image_recipe_view.cpp
+    src/gui/data_studio/recipe_view.cpp
+    src/gui/data_studio/picture_recipe.cpp
+    src/gui/data_studio/sound_recipe.cpp
+    src/gui/data_studio/leave_out_action.cpp
     src/gui/image_thumbnails.cpp
     src/gui/data_studio/missing_view.cpp
     src/gui/data_studio/explore_tab.cpp
@@ -6950,6 +6960,30 @@ target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-engine-lib cyxwiz
 target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_voice_activity)
 
+# ===== Test: Even Out the Level, each recording brought to one level when it is prepared, its order with Voice Activity, the set's key, Normalize's statistics after it (TOFIX137) =====
+add_executable(test_even_level
+    tests/test_even_level.cpp
+)
+target_link_libraries(test_even_level PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_even_level PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_even_level)
+
+# ===== Test: Row Filters over recordings and pictures: who is left out of which part, by condition and by name (TOFIX137) =====
+add_executable(test_media_row_filter
+    tests/test_media_row_filter.cpp
+)
+target_link_libraries(test_media_row_filter PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_media_row_filter PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_media_row_filter)
+
+# ===== Test: Data Studio > Prepare > Recipe for recordings and pictures: its rows, moves, additions, filters, Leave out, Fix in Prepare (TOFIX137) =====
+add_executable(test_recipe_presentation
+    tests/test_recipe_presentation.cpp
+)
+target_link_libraries(test_recipe_presentation PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_recipe_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_recipe_presentation)
+
 # ===== Test: the Audio Augmentation's recorded noise and rooms, and made rooms, on Train clips (TOFIX251 251.21a) =====
 add_executable(test_audio_augmentation_recordings
     tests/test_audio_augmentation_recordings.cpp
@@ -9685,6 +9719,19 @@ target_compile_definitions(test_oracle_audio_activity PRIVATE
     CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
 set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: recordings brought to one level against torch and torchaudio (TOFIX137) =====
+# cyxwiz/audio_dsp.h (EvenLevel, ValidateLevel),
+# fixtures/audio_level_reference.json (reference/generate_audio_level_fixtures.py, run
+# from the oracle venv).
+add_executable(test_oracle_audio_level
+    tests/oracle/test_oracle_audio_level.cpp
+)
+target_include_directories(test_oracle_audio_level PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_level PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_level PRIVATE
+    CYXWIZ_AUDIO_LEVEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_level_reference.json")
+set_target_properties(test_oracle_audio_level PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: a mask on a sound's spectrum, back to sound (TOFIX251 251.21d) =====
 # cyxwiz/audio_layers.h (ApplyMaskModule) and, by own lengths, cyxwiz/audio_dsp.h
 # (Stft, StftAdjoint, InverseStft, InverseStftAdjoint, ValidateInverseStft),
@@ -11173,6 +11220,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_kaldi
     test_oracle_audio_measures
     test_oracle_audio_activity
+    test_oracle_audio_level
     test_oracle_apply_mask
     test_oracle_sound_losses
     test_oracle_speaker_layers
@@ -11293,6 +11341,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_deltas
     test_audio_feature_options
     test_audio_voice_activity
+    test_even_level
+    test_media_row_filter
+    test_recipe_presentation
     test_audio_augmentation_recordings
     test_noise_removal_training
     test_clean_model

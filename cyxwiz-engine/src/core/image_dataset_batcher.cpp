@@ -121,7 +121,7 @@ void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
     const size_t left_out = images_->Count() - kept.size();
     Split(kept);
     Reset();
-    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's, or unreadable in "
+    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's or a Row Filter's, or unreadable in "
                  "the image index); split: {} train / {} "
                  "validation / {} test", left_out, images_->Count(), SamplesIn(BatcherPhase::Train),
                  SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test));

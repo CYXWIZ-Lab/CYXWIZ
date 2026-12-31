@@ -12,6 +12,7 @@
 #include "data_registry.h"
 #include "debug_executor.h"
 #include "loss_node_types.h"
+#include "media_row_filter.h"
 #include "run_pins.h"
 #include "speech_batcher.h"
 #include "graph_training_prep.h"
@@ -339,7 +340,12 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     try {
         if (!config.loader_pins.Empty()) return PinsSample(config, request);
         auto& registry = DataRegistry::Instance();
-        const auto named = config.HasFields() ? registry.CopyAudioDatasetEntry(config.dataset_name) : std::nullopt;
+        const auto recordings = [&]() -> std::optional<DataRegistry::AudioDatasetEntry> {
+            auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
+            if (entry) *entry = WithoutExcludedFiles(std::move(*entry), config.dataset_name, config);
+            return entry;
+        };
+        const auto named = config.HasFields() ? recordings() : std::nullopt;
         if (config.HasFields() && (!named || RunLosses(config).at(0).target_part.empty())) {
             sample.unavailable = kMissingDebugFields;
             return sample;
@@ -364,7 +370,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             taken.label_policy = labels;
             return taken;
         }
-        if (const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name)) {
+        if (const auto entry = recordings()) {
             if (std::string refusal = AudioPairedSpeechRefusal(config.dataset_name, *entry); !refusal.empty()) {
                 sample.unavailable = std::move(refusal);
                 return sample;

@@ -120,6 +120,46 @@ void CaptureExpandedSubgraph(SubgraphData& data, const std::vector<MLNode>& node
     }
 }
 
+std::vector<std::string> DropGoneBoundaryPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links,
+                                              std::vector<SubgraphData>& subgraphs) {
+    std::vector<std::string> removed;
+    const auto live = [&nodes](int id) -> MLNode* {
+        const auto it = std::find_if(nodes.begin(), nodes.end(), [id](const MLNode& node) { return node.id == id; });
+        return it == nodes.end() ? nullptr : &*it;
+    };
+    const auto has = [](const std::vector<NodePin>& pins, int id) {
+        return std::any_of(pins.begin(), pins.end(), [id](const NodePin& pin) { return pin.id == id; });
+    };
+    for (auto& data : subgraphs) {
+        MLNode* wrapper = data.expanded ? live(data.subgraph_node_id) : nullptr;
+        if (!wrapper) continue;
+        for (const bool input : {true, false}) {
+            auto& mappings = input ? data.input_pin_mappings : data.output_pin_mappings;
+            auto& pins = input ? wrapper->inputs : wrapper->outputs;
+            for (size_t i = std::min(mappings.size(), pins.size()); i-- > 0;) {
+                // The stored copy still has the pin of a member that lost it.
+                const auto owner = std::find_if(data.internal_nodes.begin(), data.internal_nodes.end(), [&](const MLNode& node) {
+                    return has(input ? node.inputs : node.outputs, mappings[i]);
+                });
+                const MLNode* member = owner == data.internal_nodes.end() ? nullptr : live(owner->id);
+                if (!member || has(input ? member->inputs : member->outputs, mappings[i])) continue;
+                std::erase_if(links, [&](const NodeLink& link) {
+                    if (input ? link.to_node != wrapper->id || link.to_pin != pins[i].id
+                              : link.from_node != wrapper->id || link.from_pin != pins[i].id) return false;
+                    const MLNode* other = live(input ? link.from_node : link.to_node);
+                    removed.push_back("Removed the link " + std::string(input ? "to" : "from") + " '" + wrapper->name + "' " +
+                                      pins[i].name + (input ? " from '" : " to '") + (other ? other->name : std::string()) +
+                                      "' (link #" + std::to_string(link.id) + "): '" + member->name + "' inside it no longer has that pin");
+                    return true;
+                });
+                pins.erase(pins.begin() + static_cast<std::ptrdiff_t>(i));
+                mappings.erase(mappings.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+    }
+    return removed;
+}
+
 void WriteEditorGraphContent(json& document, const std::vector<MLNode>& nodes,
     const std::vector<NodeLink>& links, const std::vector<SubgraphData>& subgraphs,
     const std::map<int, ImVec2>& positions) {

@@ -12,6 +12,8 @@
 #include "../sql_workbench_ui.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "picture_recipe.h"
+#include "sound_recipe.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -103,9 +105,21 @@ PrepareView::PrepareView() {
     grid_.options.data_bars = false;
     grid_.options.rows_per_page = 200;
     guided_.on_changed = [this] { OnGuidedChanged(); };
+    recipe_view_.Add(std::make_unique<PictureRecipe>());
+    auto sounds = std::make_unique<SoundRecipe>();
+    sounds_ = sounds.get();
+    recipe_view_.Add(std::move(sounds));
 }
 
 PrepareView::~PrepareView() = default;
+
+void PrepareView::SetPlayer(AudioPlayer* player) { sounds_->SetPlayer(player); }
+
+void PrepareView::ProposeFor(const std::string& check, size_t count) {
+    recipe_view_.Proposes([this, check, count](const recipe::Recipe& recipe) {
+        return sound_recipe::ProposalFor(check, count, recipe, editor_->GetNodes(), editor_->GetLinks());
+    });
+}
 
 const studio::GraphNode* PrepareView::NodeById(int id) const {
     return snapshot_.Find(id);
@@ -476,11 +490,11 @@ void PrepareView::Render() {
         return;
     }
     if (editor_->GraphGeneration() != graph_generation_) return;  // wait for the next panel refresh
-    // An image graph prepares images: its image recipe, not table steps.
-    if (ImageRecipeView::IsImageGraph(editor_)) {
-        image_recipe_.show_on_canvas = show_on_canvas;
-        ImGui::BeginChild("##image_recipe", ImVec2(0.0f, 0.0f));
-        image_recipe_.Render(editor_);
+    // A graph of pictures or recordings prepares those: its recipe, not table steps.
+    if (recipe_view_.Shows(editor_)) {
+        recipe_view_.show_on_canvas = show_on_canvas;
+        ImGui::BeginChild("##recipe", ImVec2(0.0f, 0.0f));
+        recipe_view_.Render(editor_);
         ImGui::EndChild();
         return;
     }

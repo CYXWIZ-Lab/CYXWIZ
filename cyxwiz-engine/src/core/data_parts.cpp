@@ -56,7 +56,21 @@ public:
         return true;
     }
 
+    std::vector<DataPin> ReadWhatCan() {
+        std::vector<DataPin> pins;
+        do {
+            if (!ReadPin(pins.emplace_back())) SkipPin();
+        } while (Take(';'));
+        while (!pins.empty() && pins.back().name.empty() && pins.back().type.empty()) pins.pop_back();
+        return pins;
+    }
+
 private:
+    // To the ';' that ends the pin, or the end.
+    void SkipPin() {
+        for (bool quoted = false; at_ < text_.size() && (quoted || text_[at_] != ';'); ++at_)
+            if (text_[at_] == '"') quoted = !quoted;
+    }
     bool Refuse(const std::string& why) {
         if (error_.empty()) error_ = why;
         return false;
@@ -404,6 +418,8 @@ bool ParsePins(const std::string& text, std::vector<DataPin>& pins, std::string&
     pins = std::move(read);
     return true;
 }
+
+std::vector<DataPin> ReadablePins(const std::string& text) { return PinsReader(text).ReadWhatCan(); }
 
 std::string PinsProblem(const std::vector<DataPin>& pins) {
     if (pins.empty()) return "The Data Loader has no pins. Add one, or match them to the data again.";

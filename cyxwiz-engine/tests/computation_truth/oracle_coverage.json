@@ -2126,6 +2126,9 @@
     }
    ]
   },
+  "RepeatedBatch": {
+   "gap": "gives one batch of another batcher again, for the search for the largest batch; computes nothing (test_largest_batch)"
+  },
   "ReshapeModule": {
    "gap": "no oracle test drives this module; the tensor ops it calls have PyTorch fixtures (training_core tensor_* cases) read only by non-oracle tests"
   },
@@ -3876,6 +3879,22 @@
       "trim/8k_200_77_all",
       "trim/16k_128_100_empty_bands_ends",
       "trim/16k_128_100_empty_bands_all"
+     ]
+    }
+   ]
+  },
+  "audio::EvenLevel": {
+   "checks": "each clip against torch's sqrt(mean(x^2)) and max(|x|) in float64 and torchaudio.functional.gain, computed alone: gains within 2e-5 dB, level and peak after it within 5e-5 dB, samples within 2e-6; five sets of level, peak limit and most gain on six clips (a sound in pink noise, a clipped tone, a click over a hiss, digital silence, a hiss at -90 dB, one sample); NaN after a clip's own samples, a clip alone, clips without a sample; twenty minutes across the runs' edges; settings that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_level",
+     "fixture": "audio_level_reference.json",
+     "cases": [
+      "level/defaults",
+      "level/loud",
+      "level/peak_at_the_level",
+      "level/never_louder",
+      "level/soft"
      ]
     }
    ]

@@ -41,6 +41,11 @@
    "generator": "reference/generate_audio_kaldi_fixtures.py",
    "generator_sha256": "c798144fb6c6a8f389fad5ca0597ca147de46c3f72c35818b7b487bf6a6e271f"
   },
+  "audio_level_reference.json": {
+   "fixture_sha256": "0e470faa56fdd6cbbd4de68c30085af92912896d3da065cc2ec40a7545c0db6d",
+   "generator": "reference/generate_audio_level_fixtures.py",
+   "generator_sha256": "96c8b31ad32348c29cf9c5228befb2659793d745dada595442bfab8a1b0a9a28"
+  },
   "audio_measures_librosa.json": {
    "fixture_sha256": "8618a5f34504842db4d863f457ec3133fa56929abbf56ded44eca8cfa636e9fc",
    "generator": "reference/generate_audio_measures_fixtures.py",

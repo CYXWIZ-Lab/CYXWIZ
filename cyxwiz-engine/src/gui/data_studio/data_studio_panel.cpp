@@ -44,7 +44,12 @@ DataStudioPanel::DataStudioPanel() {
         ShowExplore(active_dataset_, ExploreTab::Samples);
         samples_->ShowCheck(check);
     };
-    samples_ = std::make_unique<SamplesView>();
+    profile_->on_fix = [this](const std::string& check, size_t count) {
+        ShowPrepare(active_dataset_);
+        prepare_->ProposeFor(check, count);
+    };
+    leave_out_.on_show = [this] { ShowPrepare(active_dataset_); };
+    samples_ = std::make_unique<SamplesView>(leave_out_);
     auto images = std::make_unique<ImageGalleryView>();
     auto recordings = std::make_unique<SoundGalleryView>();
     images_ = images.get();
@@ -392,6 +397,7 @@ void DataStudioPanel::TellProfileItsNode() {
 
 void DataStudioPanel::SetSounds(AudioPlayer* player, ClipView::GraphMelSource graph_mel) {
     recordings_->Connect(player, std::move(graph_mel));
+    prepare_->SetPlayer(player);
 }
 
 void DataStudioPanel::SetActiveDataset(const std::string& dataset_name) {

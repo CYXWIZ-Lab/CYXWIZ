@@ -27,5 +27,8 @@ std::optional<samples::Category> PartsOfSamples(const TrainingConfiguration& con
 // What of `config` the parts follow from: another key, other parts. Empty when
 // the graph does not read the set.
 std::string PartsKey(const TrainingConfiguration& config, const std::string& dataset);
+// Which files the graph leaves out of the parts, as a key; "" for none. Reads
+// every one of them: ask once a compile, not every frame.
+std::string LeftOutKey(const TrainingConfiguration& config);
 
 }  // namespace cyxwiz

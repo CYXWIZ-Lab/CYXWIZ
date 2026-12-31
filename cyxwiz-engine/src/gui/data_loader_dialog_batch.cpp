@@ -40,6 +40,15 @@ struct DataLoaderDialog::BatchDrawn {
     bool measured_all = false;
     std::vector<std::unique_ptr<Sound>> sounds;  // rows x columns; null where there is none
     std::optional<ImageThumbnails> pictures;     // made for the first picture: it has threads
+    cyxwiz::AudioPlayer* player = nullptr;
+
+    ~BatchDrawn() { StopSound(); }
+    // A row that leaves the screen takes its Stop button with it.
+    void StopSound() {
+        for (const batch::RowView& row : view.rows)
+            for (const batch::CellView& cell : row.cells)
+                if (player && !cell.file.empty() && player->Playing(cyxwiz::PathText(cell.file))) player->Stop();
+    }
 };
 
 void DataLoaderDialog::OpenBatch(size_t number) {
@@ -103,6 +112,8 @@ void DataLoaderDialog::RenderBatch() {
     const batch::BatchPreview::State now = preview_.Now();
     if (now.batch && (!drawn_ || drawn_->of != now.batch || drawn_->measured != now.whole.batches || drawn_->measured_all != now.whole_done)) {
         if (!drawn_) drawn_ = std::make_shared<BatchDrawn>();
+        drawn_->player = hooks_.player;
+        if (drawn_->of != now.batch) drawn_->StopSound();
         drawn_->view = batch::BuildBatchView(*now.batch, now.whole, now.whole_done);
         drawn_->measured = now.whole.batches;
         drawn_->measured_all = now.whole_done;

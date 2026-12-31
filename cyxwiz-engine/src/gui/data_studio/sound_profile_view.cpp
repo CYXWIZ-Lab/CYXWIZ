@@ -11,6 +11,7 @@
 #include "../../core/audio_features.h"
 #include "../../core/data_registry.h"
 #include "../../core/live_graph_compile.h"
+#include "../../core/media_row_filter.h"
 #include "../../core/sample_parts.h"
 #include "../../core/sound_feature_stats.h"
 #include "../../core/sound_index_service.h"
@@ -76,7 +77,7 @@ std::string SoundProfileView::GraphKey() const {
     if (!input_.features.any) return "none";
     if (!config) return graph_key_.empty() ? "none" : graph_key_;  // it does not compile now: as it was
     const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
-    return entry ? PreparedAudioKeyInUse(*entry, config->audio_preprocessing) + '\n' + PartsKey(*config, dataset_) : "none";
+    return entry ? PreparedAudioKeyInUse(*entry, config->audio_preprocessing) + '\n' + PartsKey(*config, dataset_) + LeftOutKey(*config) : "none";
 }
 
 void SoundProfileView::Refresh() {
@@ -170,9 +171,10 @@ void SoundProfileView::ListSets() {
 }
 
 void SoundProfileView::Measure() {
-    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
+    auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     if (!entry || !config || stats_task_) return;
+    *entry = WithoutExcludedFiles(std::move(*entry), dataset_, *config);
     input_.mean.clear();
     input_.std_dev.clear();
     input_.error.clear();
@@ -260,7 +262,6 @@ void SoundProfileView::RenderFindings() {
     const ui::Tokens& t = ui::CurrentTokens();
     ui::BeginCard("sound_findings");
     ui::CardTitle("What was found");
-    bool any = false;
     for (size_t i = 0; i < view_.findings.size(); ++i) {
         const sp::Finding& finding = view_.findings[i];
         ImGui::PushID(static_cast<int>(i));
@@ -268,15 +269,14 @@ void SoundProfileView::RenderFindings() {
         ImGui::TextColored(finding.check.empty() ? t.text_dim : t.text, "%s", finding.text.c_str());
         ImGui::PopTextWrapPos();
         if (!finding.check.empty()) {
-            any = true;
             if (show_check_ && ui::LinkButton("Listen")) show_check_(finding.check);
+            if (fix_ && finding.fix) {
+                if (show_check_) ImGui::SameLine(0.0f, 12.0f);
+                if (ui::LinkButton("Fix in Prepare")) fix_(finding.check, finding.count);
+                ui::Tooltip("Shows the graph's recipe with a step for these recordings. Nothing is added until you add it.");
+            }
         }
         ImGui::PopID();
-    }
-    if (any && show_check_) {
-        ui::SecondaryButton("Fix in Prepare", false,
-                            "Prepare has no steps for recordings. On the canvas, a Voice Activity node takes the silence out, "
-                            "and Normalize's Per clip evens out how loud they are.");
     }
     ui::EndCard();
 }
