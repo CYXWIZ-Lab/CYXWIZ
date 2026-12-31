@@ -728,7 +728,8 @@ its name: "the Mel Spectrogram's scale is now log; the model trained with db".
 Set it back, or train again.
 
 A resumed run also needs the files it started with: a recording added, removed
-or written again in the folder refuses the resume. A Validation or Test
+or written again in the folder refuses the resume, and so does a labels file by
+which a Row Filter now leaves other recordings out. A Validation or Test
 Dataset wired to the Data Split must be loaded with the training recordings'
 sample rate and length.
 

@@ -33,14 +33,12 @@ LeaveOutEdit PlanLeaveOut(const std::vector<std::string>& names, bool leave_out,
                           const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     LeaveOutEdit edit;
     if (names.empty()) return edit;
-    const auto filters = recipe::FiltersOf(input_id, nodes, links, nullptr);
-    const recipe::Filter* named = nullptr;
+    auto filters = recipe::FiltersOf(input_id, nodes, links, nullptr);
+    recipe::Filter* named = nullptr;
     std::vector<std::string> out;
-    for (const recipe::Filter& filter : filters)
-        if (auto found = LeftOutNames(filter.condition)) {
-            named = &filter;
-            out = std::move(*found);
-        }
+    for (recipe::Filter& filter : filters)
+        if (filter.names) named = &filter;
+    if (named) out = std::move(*named->names);
     const std::unordered_set<std::string> had(out.begin(), out.end());
     if (leave_out) {
         std::unordered_set<std::string> seen = had;

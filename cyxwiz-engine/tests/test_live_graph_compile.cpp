@@ -16,6 +16,7 @@
 #include <memory>
 #include <cstdlib>
 #include <iostream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -105,6 +106,21 @@ int main() {
         changed = custom;
         changed.extension_load_note = "incompatible";
         Check(key != LiveGraphCompile::HashGraph({changed}, {}), "extension load errors invalidate the compile");
+        changed = custom;
+        std::string& text = changed.parameters["text"] = "\"path\" NOT IN ('a/1.wav', 'b/2.wav')";
+        std::set<uint64_t> texts{LiveGraphCompile::HashGraph({changed}, {})};
+        const size_t length = text.size();
+        for (size_t at = 0; at < length; ++at) {
+            ++text[at];
+            texts.insert(LiveGraphCompile::HashGraph({changed}, {}));
+            --text[at];
+            texts.insert(LiveGraphCompile::HashGraph({changed}, {}));
+        }
+        for (size_t at = 0; at < length; ++at) {
+            text.pop_back();
+            texts.insert(LiveGraphCompile::HashGraph({changed}, {}));
+        }
+        Check(texts.size() == 1 + 2 * length, "each character of a long text counts, and its length");
         changed = custom;
         changed.initial_pos_x += 25.0f;
         changed.inputs.front().description = "tooltip";

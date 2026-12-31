@@ -46,6 +46,7 @@
 #include "node_config_dialog.h"
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imgui_stdlib.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -1300,19 +1301,10 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     } else {
         const bool multiline = param.type == "multiline" || param.type == "text";
         const bool password = param.type == "password";
-        char buf[2048];
-        std::strncpy(buf, value.c_str(), sizeof(buf) - 1);
-        buf[sizeof(buf) - 1] = '\0';
         ImGui::SetNextItemWidth(editor_width);
-        if (multiline) {
-            if (ImGui::InputTextMultiline("##value", buf, sizeof(buf), ImVec2(editor_width, ImGui::GetTextLineHeight() * 4.0f))) {
-                value = buf;
-                changed = true;
-            }
-        } else if (ImGui::InputText("##value", buf, sizeof(buf), password ? ImGuiInputTextFlags_Password : 0)) {
-            value = buf;
-            changed = true;
-        }
+        // Of any length: a Row Filter can name hundreds of files.
+        changed |= multiline ? ImGui::InputTextMultiline("##value", &value, ImVec2(editor_width, ImGui::GetTextLineHeight() * 4.0f))
+                             : ImGui::InputText("##value", &value, password ? ImGuiInputTextFlags_Password : 0);
     }
 
     if (has_reset && !reset_in_label) {

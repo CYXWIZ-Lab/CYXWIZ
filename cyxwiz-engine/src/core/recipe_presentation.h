@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,8 @@ public:
     // The node a row placed after row `after` comes after on the canvas; -1:
     // there is none.
     virtual int NodeBefore(long long after) const = 0;
+    // The output pin of `node_id` that a step after it reads; -1: its first.
+    virtual int OutputOf(int /*node_id*/) const { return -1; }
 
     virtual std::vector<Addition> Additions(Group group) const = 0;
     // Conditions about this type's files, offered as Row Filters: the label,
@@ -94,6 +97,8 @@ struct Filter {
     std::string name, condition;
     // What the last compile says it does; `read` 0: nothing yet.
     size_t read = 0, left_out = 0;
+    // The files it leaves out by name; unset: another condition.
+    std::optional<std::vector<std::string>> names;
 };
 
 // The Row Filters on the way from the Data Input `input_id` to the split, in

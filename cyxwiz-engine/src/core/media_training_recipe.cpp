@@ -8,6 +8,7 @@
 #include "audio_shortest_clip.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
+#include "media_row_filter_index.h"
 #include "path_text.h"
 #include "prefetch_batcher.h"
 #include "prepared_image_set.h"
@@ -324,6 +325,10 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, 
                 const auto batcher = make_batcher(image_entry, split, &labels);
                 if (batcher->SamplesIn(BatcherPhase::Train) == 0)
                     throw std::runtime_error("the image dataset has no images to train on");
+                if (const std::string late = run.row_filters.empty() ? std::string() : PictureWithoutIndex(run.dataset_name, batcher->Files());
+                    !late.empty())
+                    throw std::runtime_error("the picture '" + late + "' came after the set was loaded, so the graph's Row "
+                                             "Filters have not looked at it: select Apply on the Data Input");
 
                 // The compiler set input_shape [H, W, C] from the same Resize size
                 // and transforms (ApplyImageInputShape), so the model and the

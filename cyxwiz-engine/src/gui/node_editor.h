@@ -909,8 +909,13 @@ public:
     // order requested. `name` and `parameters`
     // (optional) replace the node's defaults (a guided step's checks become
     // Check nodes this way).
-    void RequestStepAfter(int step_id, NodeType type, std::string name = {}, std::map<std::string, std::string> parameters = {}) {
-        pending_steps_after_.push_back({step_id, type, false, std::move(name), {}, std::move(parameters)});
+    // It reads the step's first output, or the one with pin id `output` (a
+    // Data Loader has several), and takes over what read that.
+    void RequestStepAfter(int step_id, NodeType type, std::string name = {}, std::map<std::string, std::string> parameters = {},
+                          int output = -1) {
+        PendingStepAfter request{step_id, type, false, std::move(name), {}, std::move(parameters)};
+        request.output = output;
+        pending_steps_after_.push_back(std::move(request));
     }
     // Replaces a step with a node of `type` in its place, with its links and
     // `parameters` over the new node's defaults; its name goes with it unless
@@ -930,7 +935,7 @@ public:
     // RequestRemoveStep does and put back as RequestStepAfter does; the
     // chain's nodes keep their places on the canvas in the new order. One
     // undo point; applied at the start of the next canvas frame.
-    void RequestMoveStep(int step_id, int after_id) { pending_step_moves_.push_back({step_id, after_id}); }
+    void RequestMoveStep(int step_id, int after_id, int output = -1) { pending_step_moves_.push_back({step_id, after_id, output}); }
     // The node the last RequestStepAfter / RequestBranchAfter added (-1: none
     // yet); Data Studio's Prepare picks it once it is on the canvas.
     int LastAddedStep() const { return last_added_step_; }
@@ -1478,6 +1483,7 @@ private:
         bool branch = false;  // RequestBranchAfter: a new reader, the step's links stay
         bool open_dialog = false;  // open the new node's dialog once it is added
         int second_source = -1;    // the node whose result goes into the new node's second input
+        int output = -1;           // the output pin of `after` it reads; -1: the first
     };
     // The link from `request.second_source`'s result into `step`'s second input (none when unset).
     void LinkSecondInput(const PendingStepAfter& request, const MLNode& step);
@@ -1486,6 +1492,7 @@ private:
     struct PendingStepMove {
         int step = -1;
         int after = kRemoveStep;  // the step it goes after; kRemoveStep: taken out
+        int output = -1;          // the output pin of `after` it reads; -1: the first
     };
     std::vector<PendingStepMove> pending_step_moves_;
     void MoveOrRemoveStep(const PendingStepMove& move);

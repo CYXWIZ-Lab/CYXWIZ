@@ -37,8 +37,8 @@ private:
     int input_id_ = -1;
     std::string folder_;       // the set's
     bool recordings_ = false;  // it is one of recordings
-    std::string condition_;    // of the filter of names
-    std::unordered_set<std::string> names_;     // it leaves out
+    uint64_t graph_ = 0;       // the canvas `names_` were read from
+    std::unordered_set<std::string> names_;     // left out by name
     uint64_t compile_ = 0;
     std::unordered_set<std::string> excluded_;  // by the last compile, whatever step did it
     std::string said_, said_of_;                // what the last press did, and to which set
