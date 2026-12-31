@@ -1,5 +1,6 @@
 #include "audio_manifest.h"
 
+#include "algorithms/sequential_mono_reader.h"
 #include "audio_clip_list.h"
 #include "datasets/class_order.h"
 #include "paired_speech_text.h"
@@ -97,7 +98,8 @@ std::string Fingerprint(const AudioClipList& list) {
 }
 
 // The decode facts an earlier Apply kept for these rows; false when there are
-// none (or not a whole file of them).
+// none (or not a whole file of them). A file that did not open then is left to
+// be checked again: another program may have had it.
 bool ReadKept(const fs::path& path, const AudioClipList& list, AudioManifest& manifest) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -113,6 +115,7 @@ bool ReadKept(const fs::path& path, const AudioClipList& list, AudioManifest& ma
             row.at(2).get_to(facts.frames);
             row.at(3).get_to(facts.rms);
             row.at(4).get_to(facts.unusable);
+            if (facts.unusable.starts_with(audio::kNotOpened) && list.clips[i].unusable.empty()) facts.unusable.clear();
         }
         return true;
     } catch (const std::exception& e) {
@@ -148,13 +151,14 @@ void Keep(const fs::path& path, const AudioManifest& manifest) {
     PruneAudioCache(path.parent_path());
 }
 
-// Decodes every listed file once (a file several rows name, once) and fills
-// what each holds.
-void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
+// Decodes every listed file that is not known yet once (a file several rows
+// name, once) and fills what each holds. Whether one of them can be used.
+bool CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
                 const AudioFileCheck& check) {
     std::map<std::string, std::vector<size_t>> rows_of;  // file -> its rows
     for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].Usable()) rows_of[rows[i].path].push_back(i);
+        if (rows[i].Usable() && rows[i].frames == 0) rows_of[rows[i].path].push_back(i);
+    if (rows_of.empty()) return false;
     std::vector<const std::vector<size_t>*> files;
     files.reserve(rows_of.size());
     for (const auto& [name, indices] : rows_of) files.push_back(&indices);
@@ -179,6 +183,7 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
         if (progress && (done % 32 == 0 || done == files.size()) && !progress(done, files.size())) stopped = true;
     });
     if (stopped) throw std::runtime_error("stopped");
+    return std::any_of(files.begin(), files.end(), [&](const auto* of_file) { return rows[of_file->front()].Usable(); });
 }
 
 }  // namespace
@@ -192,11 +197,9 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     manifest->rows.reserve(list.clips.size());
     const fs::path path = folder / (manifest->fingerprint + kExtension);
     const bool kept = ReadKept(path, list, *manifest);
-    if (!kept) {
+    if (!kept)
         for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
-        CheckFiles(list, manifest->rows, progress, check);
-        Keep(path, *manifest);
-    }
+    if (CheckFiles(list, manifest->rows, progress, check) || !kept) Keep(path, *manifest);
     manifest->class_names = std::move(list.class_names);
     manifest->paired = list.paired;
     manifest->file_of = std::move(list.file_of);

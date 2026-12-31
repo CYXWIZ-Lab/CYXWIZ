@@ -12,6 +12,9 @@ namespace cyxwiz::audio {
 // AudioProcessing::CheckAudio's reasons for a file with nothing in it.
 inline constexpr const char* kNoBytes = "the file is empty (0 bytes)";
 inline constexpr const char* kNoSamples = "the file holds no audio";
+// How its reason starts for a file that does not open: no recording, or one
+// that is out of reach just now (another program has it).
+inline constexpr const char* kNotOpened = "the file cannot be opened as audio";
 
 // What a file says of itself before any of it is decoded.
 struct AudioFileStart {

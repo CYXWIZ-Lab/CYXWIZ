@@ -1,6 +1,7 @@
 #include "prepared_audio_set.h"
 
 #include "algorithms/arrayfire_host_materialization.h"
+#include "algorithms/sequential_mono_reader.h"
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_manifest.h"
@@ -255,6 +256,9 @@ std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, co
     std::string text = std::string(kFormat) + "\nkind=" + PreparedAudioKindWord(spec.kind) +
                        "\nrecordings=" + entry.manifest->fingerprint + "\nrate=" + std::to_string(spec.sample_rate) +
                        "\ndsp=" + std::to_string(audio::kDspVersion) + "\ndevice=" + device;
+    // A file that did not open is not in the set, and may open next time.
+    for (const AudioManifestRow& row : entry.manifest->rows)
+        if (row.unusable.starts_with(audio::kNotOpened)) text += "\nnot_opened=" + row.path;
     // Named only when there is one: the sets made before it keep their keys.
     if (spec.features.voice_activity)
         text += "\n" + VoiceActivityText(*spec.features.voice_activity, spec.sample_rate);

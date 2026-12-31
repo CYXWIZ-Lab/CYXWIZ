@@ -64,7 +64,8 @@ class names can use any language's letters.
    one of short clips.
 6. Select **OK**. Every recording is decoded once, to find out whether it can
    be used, and the dialog says how many it loaded and how many it leaves
-   out. Applying the same files again decodes none of them.
+   out. Applying the same files again decodes none of them, only files that
+   did not open, for example because another program had them.
 
 Several channels are averaged into one. The classes are numbered in the order
 of their names (`2` before `10`), the same for class folders and a labels CSV.
