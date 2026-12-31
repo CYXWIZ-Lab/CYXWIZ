@@ -63,12 +63,20 @@ namespace servernode {
 
 namespace {
 
+// Whether this machine is there for others, also while its owner uses the card
+bool LendsItself() {
+    const auto& limits = JobLimits();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
+}
+
 // Whether somebody new can have this machine now. The central server offers no
 // node that says no; who has it reserved keeps it.
-bool TakesNewJobs() {
-    const auto& limits = JobLimits();
-    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && !limits.BusyWithOwnWork() &&
-           core::LentProblem().empty();
+bool TakesNewJobs() { return LendsItself() && !JobLimits().BusyWithOwnWork(); }
+
+void SayWhetherOffered(protocol::NodeInfo& info, bool leaving) {
+    const bool lends = !leaving && LendsItself(), used = JobLimits().BusyWithOwnWork();
+    info.set_is_online(lends && !used);
+    info.set_not_offered(lends && used ? protocol::NOT_OFFERED_OWNER_USES_IT : protocol::NOT_OFFERED_UNSPECIFIED);
 }
 
 }  // namespace
@@ -115,7 +123,7 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.set_staked_amount(0.0);
 
     // Status
-    info.set_is_online(TakesNewJobs());
+    SayWhetherOffered(info, false);
     info.set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()
@@ -721,7 +729,7 @@ bool NodeClient::SendHeartbeat(bool leaving) {
     // Add current status
     auto* current_status = request.mutable_current_status();
     current_status->set_node_id(GetNodeId());
-    current_status->set_is_online(!leaving && TakesNewJobs());
+    SayWhetherOffered(*current_status, leaving);
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(

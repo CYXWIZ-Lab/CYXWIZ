@@ -346,9 +346,11 @@ After 5 quiet minutes the node offers it again by itself. The **Overview** page 
 - **A job that runs is never stopped for it.** Whoever has the machine keeps it. The job
   is slower while you use the card, the node says so, and your reputation score stays as
   it is.
-- **The names of your programs stay on your computer.** The central server and your
-  account's **Devices** page hear only that nobody can reserve the machine, not why. The
-  node's log does not name your programs either.
+- **The names of your programs stay on your computer.** The central server hears that you
+  use the card, and the Engine's list of nodes shows the machine as "Busy with its owner's
+  own work" meanwhile. Nobody hears with which program, and the node's log does not name it
+  either. Your account's **Devices** page shows the machine as offline. When you rather want
+  nobody to know that you are at work, go offline: that gives no reason.
 - **Only the card.** A program that uses the processor, or another card than the one
   jobs train on, does not make the node busy. With two cards of the same name the node
   takes the first of them for the first, which can be the other one.

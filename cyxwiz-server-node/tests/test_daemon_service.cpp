@@ -209,6 +209,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
     }
     std::atomic<int> registered{0};
     std::atomic<bool> offered{false};  // what the node said last: others can have it
+    std::atomic<int> not_offered{0};   // and why not
     std::atomic<std::int64_t> reserved_until{0};  // somebody has the node
     std::atomic<std::int64_t> card_mb{0};  // what the node lends of its last device
     std::string refuses;  // set before anybody asks
@@ -220,6 +221,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
         while (hangs) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (!refuses.empty()) return {grpc::StatusCode::PERMISSION_DENIED, refuses};
         ++registered;
+        not_offered = request->info().not_offered();
         offered = request->info().is_online();
         for (const auto& device : request->info().devices()) card_mb = device.vram_available() >> 20;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
@@ -228,6 +230,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
     }
     grpc::Status Heartbeat(grpc::ServerContext*, const cyxwiz::protocol::HeartbeatRequest* request,
                            cyxwiz::protocol::HeartbeatResponse* response) override {
+        not_offered = request->current_status().not_offered();
         offered = request->current_status().is_online();
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
@@ -643,6 +646,7 @@ TEST_CASE("A card that its owner keeps busy is offered to nobody", "[daemon_serv
     CHECK(state() == wire::NODE_STATE_ONLINE);
     uses(0.9f, 40);
     CHECK(offered(false));
+    CHECK(central.not_offered == cyxwiz::protocol::NOT_OFFERED_OWNER_USES_IT);
     const auto node = daemon.Status().node();
     CHECK(node.state() == wire::NODE_STATE_OWN_WORK);
     CHECK(node.text().find("Blender uses the graphics card that you lend.") == 0);
@@ -676,9 +680,15 @@ TEST_CASE("A card that its owner keeps busy is offered to nobody", "[daemon_serv
     };
     offer_always(true);
     CHECK(offered(true));
+    CHECK(central.not_offered == cyxwiz::protocol::NOT_OFFERED_UNSPECIFIED);
     CHECK(state() == wire::NODE_STATE_ONLINE);
     offer_always(false);
     CHECK(offered(false));
+    // Offline is the owner's word: others do not hear what the owner does meanwhile
+    CHECK(daemon.SetOffline(true) == "");
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.not_offered == cyxwiz::protocol::NOT_OFFERED_UNSPECIFIED; }));
+    CHECK(daemon.SetOffline(false) == "");
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.not_offered == cyxwiz::protocol::NOT_OFFERED_OWNER_USES_IT; }));
 
     // The check of the devices runs in programs of its own: no rest and no work of the owner
     JobLimits().checking_devices = true;

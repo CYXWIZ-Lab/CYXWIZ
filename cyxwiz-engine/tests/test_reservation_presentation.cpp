@@ -119,6 +119,17 @@ int main() {
     offline.node.online = false;
     const auto offline_quote = BuildReserveQuote(offline);
     Check(!offline_quote.enabled && offline_quote.disabled_reason == "This node is offline.", "offline has a reason");
+    auto used = offline;
+    used.node.used_by_owner = true;
+    Check(!BuildReserveQuote(used).enabled && BuildReserveQuote(used).disabled_reason.find("Its owner uses it now.") == 0,
+          "a node that its owner uses has its own reason");
+    Check(NodeStateText(used.node) == "Busy with its owner's own work" && NodeStateText(offline.node) == "Offline" &&
+              NodeStateText(reserve.node) == "Online",
+          "the three states have words");
+    Check(NodeCountText(1, 0) == "1 node available" && NodeCountText(0, 0) == "0 nodes available" &&
+              NodeCountText(3, 1) == "3 nodes available · 1 busy with its owner's own work" &&
+              NodeCountText(1, 2) == "1 node available · 2 busy with their owners' own work",
+          "the count names those that nobody can reserve now");
     auto no_account = reserve;
     no_account.has_account = false;
     Check(!BuildReserveQuote(no_account).enabled &&

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: remote
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-31
 related:
   - index.md
   - data-shipping.md
@@ -53,7 +53,10 @@ there is no pause. **Extend** adds time to the same block.
 3. In **Available Compute Nodes**, pick a node. The row shows its device,
    device memory, price per hour, reputation and region; **Refresh** reloads
    the list, and the filters with **Search** narrow it. The card under the
-   table repeats the node's details.
+   table repeats the node's details. A node that shows **Busy** is there, but
+   its owner's own programs use its graphics card now, so nobody can reserve
+   it. It turns to **On** by itself some minutes after they are done. The
+   filters show only nodes that you can reserve.
 4. In the node's card, set **How long** and read the quote: **Price** (per hour, fee included, or **Free** for a node
    rebuilding its reputation), **Held now**, **Your balance after the hold**
    ("Not tracked yet") and **You pay**. Epochs and batch size are not set
@@ -132,6 +135,7 @@ strip at the top of the window (**Dismiss** closes it) and in the Console.
 | Message | Meaning |
 | --- | --- |
 | Sign in to reserve a node. | Not signed in, or the saved session expired |
+| Its owner uses it now. | The node is busy with its owner's own work; choose another one, or look again in some minutes |
 | Node rejected connection: Invalid or expired auth token | The node and the central server use different P2P secrets, or the reservation is over |
 | node '...' is a data preparation step | Prepare the data in the Engine first; see [Limits](limits.md#graphs) |
 | '...' uses a file (...) | A setting of that node names a file, for example word vectors or starting weights. A server node gets only the datasets; clear the setting or train on this computer |
