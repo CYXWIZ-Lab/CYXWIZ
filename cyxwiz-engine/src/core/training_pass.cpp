@@ -85,10 +85,10 @@ const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& r
     // on the padded ones, so its lengths are the text's. Its values come
     // after the forward (ReadMadeTargets).
     if (read.made) {
-        const BatchField* text = batch.FindField(kSpeechTextField);
+        const BatchField* text = batch.FindField(read.made.lengths_part);
         if (!text || !text->HasLengths()) {
             throw std::runtime_error("the loss's targets are made by the model, one per character, and the batch has "
-                                     "no text part with its lengths (the batch has " +
+                                     "no " + read.made.lengths_part + " part with its lengths (the batch has " +
                                      BatchShapesText(batch) + ")");
         }
         lengths = std::make_shared<const SequenceLengths>(text->lengths, text->values.Shape().at(1));

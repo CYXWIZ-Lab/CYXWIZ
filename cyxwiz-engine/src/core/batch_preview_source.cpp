@@ -14,6 +14,7 @@
 #include "paired_speech_text.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
+#include "run_pins.h"
 #include "sequence_arrow_batcher.h"
 #include "sparse_feature_dataset.h"
 #include "speech_batcher.h"
@@ -109,7 +110,10 @@ public:
         const size_t shown = cells ? std::min(batch.size, batch_view::kShownRows) : 0;
         out.row_ids.assign(batch.row_ids.begin(), batch.row_ids.begin() + static_cast<std::ptrdiff_t>(std::min(shown, batch.row_ids.size())));
         if (batch.HasFields()) {
-            for (const BatchField& field : batch.fields) AddPart(out, field.name, field.values, field.lengths, batch.size, shown, false);
+            for (const BatchField& field : batch.fields) {
+                const DataPin* pin = PinNamed(field.name);
+                AddPart(out, field.name, field.values, field.lengths, batch.size, shown, pin && pin->from == DataPin::From::Label);
+            }
             return true;
         }
         if (batch.HasSparseFeatures()) {
@@ -173,7 +177,9 @@ private:
         auto& registry = DataRegistry::Instance();
         const std::string& name = config.dataset_name;
         const std::string& label = config.dataset_roles.train.label_column;
-        if (const auto memory = registry.GetArrowDataset(name)) {
+        const auto memory = registry.GetArrowDataset(name);
+        if (!config.loader_pins.Empty()) return OpenPins(memory, label, stopped, why);
+        if (memory) {
             set_ = BuildArrowTrainingBatchers(config, memory, label, config.batch_size);
         } else if (const auto disk = registry.GetParquetBackedDataset(name)) {
             set_ = BuildParquetTrainingBatchers(config, disk, label, config.batch_size);
@@ -205,6 +211,47 @@ private:
         // The set owns it.
         batcher_ = std::shared_ptr<IBatcher>(std::shared_ptr<IBatcher>{}, set_.train);
         return true;
+    }
+
+    // A table given by pins with names.
+    bool OpenPins(const std::shared_ptr<ArrowDataset>& table, const std::string& label, const Stopped& stopped, std::string& why) {
+        TrainingConfiguration& config = request_.config;
+        if (!table) {
+            why = "Pins with names read a table in memory, and " + (config.dataset_name.empty() ? "the data" : "'" + config.dataset_name + "'") +
+                  " is not one: raise the data budget in Preferences.";
+            return false;
+        }
+        std::shared_ptr<const LabelPolicy> labels;
+        const auto pins = MakePinsBatcher(config, table->GetArrowTable(), label, config.batch_size, labels);
+        (void)pins->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), stopped);
+        if (config.preprocessing.NormalizeMeasuresAtRunStart()) {
+            if (!MeasureNormalizationOnTrain(*pins, config.preprocessing, why)) {
+                why = "Normalize could not measure the training rows: " + why;
+                return false;
+            }
+            ApplyNormalization(config.preprocessing, *pins);
+        }
+        schema_ = table->GetSchema();
+        batcher_ = pins;
+        return true;
+    }
+
+    const DataPin* PinNamed(const std::string& name) const {
+        for (const DataPin& pin : request_.config.loader_pins.pins)
+            if (pin.name == name) return &pin;
+        return nullptr;
+    }
+
+    // What the table holds for the rows of a pin read from one column of
+    // text; empty: it is read from others, and its numbers are shown.
+    std::vector<std::string> TextsOf(const std::string& name, std::vector<int64_t> rows) const {
+        std::vector<std::string> texts;
+        const DataPin* pin = PinNamed(name);
+        const auto field = pin && schema_ && pin->columns.size() == 1 ? schema_->GetFieldByName(pin->columns.front()) : nullptr;
+        std::string error;
+        if (field && arrow::is_base_binary_like(field->type()->id()))
+            (void)batcher_->ColumnTextAtRows(pin->columns.front(), rows, texts, error);
+        return texts;
     }
 
     // Token windows, or tagged sentences.
@@ -291,9 +338,10 @@ private:
         const bool from_file = !label && (image_paths_ || (manifest_ && (!manifest_->paired || name == kSpeechAudioField)));
         const bool words = !label && manifest_ && manifest_->paired && name == kSpeechTextField;
         const bool speaker = !label && manifest_ && manifest_->paired && name == kSpeechSpeakerField;
-        part.preview = from_file ? (image_paths_ ? Preview::Picture : Preview::Sound) : words ? Preview::Text : Preview::Value;
+        const std::vector<std::string> texts = label ? std::vector<std::string>() : TextsOf(name, out.row_ids);
+        part.preview = from_file ? (image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
         // Read from the device only when a cell shows its numbers.
-        const void* data = shown > 0 && !from_file && !words && !speaker ? values.ReadData() : nullptr;
+        const void* data = shown > 0 && !from_file && !words && !speaker && texts.empty() ? values.ReadData() : nullptr;
         for (size_t r = 0; r < shown; ++r) {
             const int64_t row = r < out.row_ids.size() ? out.row_ids[r] : -1;
             const AudioManifestRow* recording = manifest_ && row >= 0 && static_cast<size_t>(row) < manifest_->rows.size()
@@ -304,6 +352,8 @@ private:
                 cell.text = row < 0 ? std::string() : batcher_->SourceSampleName(static_cast<size_t>(row));
             } else if (words || speaker) {
                 if (recording) cell.text = words ? recording->text : recording->speaker;
+            } else if (!texts.empty()) {
+                if (r < texts.size()) cell.text = texts[r];
             } else {
                 const size_t real = r < part.lengths.size() && part.steps > 0
                                         ? std::min(a_row, static_cast<size_t>(std::max(part.lengths[r], 0)) * part.values_a_step) : a_row;
@@ -343,6 +393,7 @@ private:
     std::filesystem::path folder_;
     std::vector<std::filesystem::path> files_;
     std::shared_ptr<arrow::ChunkedArray> image_paths_;  // by image number
+    std::shared_ptr<arrow::Schema> schema_;  // of a table given by pins with names
 };
 
 }  // namespace

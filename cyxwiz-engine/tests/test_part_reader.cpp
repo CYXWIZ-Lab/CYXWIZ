@@ -198,7 +198,23 @@ void TestText() {
           "17 tokens are filled up to 32, and never past the longest");
     Loader outside(TableOf({{"t", Texts({"a", "bbbbbbbb"})}}), "t: text(t) shorter=set", "", {0, 9});
     Check(outside.Read({0})[0].values.Shape() == std::vector<size_t>{1, 1}, "a row the run does not read makes no batch wider");
-    Check(Has(Refusal([&] { Loader(table, "t: text(t)", "", {}, [](PartSource& s) { s.encode = {}; }); }), "no vocabulary"), "a text without a vocabulary is refused");
+
+    // Without a vocabulary the ids are its characters', numbered on the Train rows: [PAD] [UNK] [BOS] [EOS], then the most frequent first.
+    const auto characters = [&](std::vector<int8_t> split, bool may_fit = true, std::vector<FittedStep> given = {}, bool lowercase = true) {
+        return Loader(table, "t: text(t)", "", std::move(split), [lowercase](PartSource& s) { s.encode = {}; s.lowercase = lowercase; }, may_fit, std::move(given));
+    };
+    Loader learned = characters({0, 0, 1, 9});
+    const auto ids = learned.Read({0, 2});
+    Check(Is(ids[0], DataType::Int64, {2, 5}, {4, 5, 6, 0, 0, 5, 6, 1, 1, 1}) && ValuesOf(ids[0].lengths) == std::vector<double>{3, 5},
+          "a text without a vocabulary has the ids of its Train rows' characters, any other is the unknown one");
+    Check(learned.fitted.size() == 1 && learned.fitted[0].node == "t" && learned.readers->Find("t")->Format().ids == 7, "which the run keeps, with how many ids there are");
+    Loader again = characters({9, 9, 0, 0}, false, learned.fitted);
+    Check(Is(again.Read({2})[0], DataType::Int64, {1, 5}, {5, 6, 1, 1, 1}) && again.fitted.size() == 1, "a trained model's characters are used as they are, on any rows");
+    const std::string untrained = Refusal([&] { characters({0, 0, 0, 0}, false); });
+    Check(Has(untrained, "Pin 't'") && Has(untrained, "Train it again"), "a model that says none is refused: " + untrained);
+    const std::string none = Refusal([&] { characters({1, 1, 2, 2}); });
+    Check(Has(none, "Pin 't'") && Has(none, "Train"), "and so are Train rows without a text: " + none);
+    Check(!Refusal([&] { characters({0, 0, 0, 0}, true, learned.fitted, false); }).empty(), "a model that lowered its texts reads no others");
 }
 
 void TestNumberLists() {

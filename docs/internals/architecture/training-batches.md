@@ -58,10 +58,49 @@ means the tensor is not padded.
 Each field carries its own lengths, because its parts are counted in
 different units: a transcript in characters, a recording in frames.
 
+## The pins of a Data Loader
+
+A Data Loader saves its pins as a list (`pins`, `src/core/data_parts.h`): each
+has a name, a type of data and the columns it reads. Compile reads the list
+(`ReadSavedPins` and `CompilePins`, `src/core/pins_compile.h`) in one of two
+ways:
+
+- **Data and Labels.** One wired pin with number columns in the table's order,
+  and the label's pin or none. The graph compiles as one without a list, the
+  columns no pin reads join `excluded_feature_columns`, and the table batchers
+  read it, which keep the columns on the device. A folder of files with its
+  classes stays with its own batcher too.
+- **Named pins.** Every other list. Each pin is an entry of
+  `TrainingConfiguration::fields`, at the pin's position, with its type, its
+  shape for one row and whether its rows are filled up; the list itself is in
+  `TrainingConfiguration::loader_pins`.
+
+What a pin is for is where its wire leads (`ReachOfPin`): into the model it is an
+input, into a loss it is that loss's target. The label's pin has no type of its
+own: it holds class numbers (`Int32`, the run's `LabelPolicy`) when its losses
+learn classes, else numbers (`ReadsLabel`, `src/core/run_pins.h`).
+
+`PinsBatcher` (`src/core/pins_batcher.h`) makes the batches: one `PartReader`
+a wired pin (`src/core/part_reader.h`), all over the rows of one
+`SplitRowOrder`. Rows of one size are stacked; rows with steps are filled up to
+the batch's longest, with their lengths beside. It knows no type of data and no
+use of a part, so a type a plugin registers with a reader trains without another
+change. An unwired pin has no reader, and its columns are not read, not even for
+empty cells.
+
+What a pin learns from the Train rows (the values of a category, the characters
+of a text) is a fitted step under the pin's name, kept with every checkpoint and
+given back through `PrepareFittedSteps`.
+
+Compile reads the rows once to know the sizes (`PinFormatsOf`), and the run
+checks the same things again before its first batch: an Embedding with fewer rows
+than there are ids, a target wider than the model's output, two pins read step by
+step beside each other whose rows do not agree.
+
 ## The paired speech fields
 
-`SpeechBatcher` (`src/core/speech_batcher.h`) is the batcher with fields.
-Each batch holds, in this order:
+Recordings with their texts are read by `SpeechBatcher`
+(`src/core/speech_batcher.h`). Each batch holds, in this order:
 
 | Field | Values | Lengths |
 | --- | --- | --- |
@@ -163,7 +202,7 @@ after the first epoch neither an epoch nor a batch allocates memory. Class
 balancing draws exactly the rows `ArrowDatasetBatcher` draws.
 
 `SplitRowOrder` (`src/core/split_row_order.h`) puts it in the batchers that
-serve the three parts by phase: images, audio and paired speech. Validation and
+serve the three parts by phase: images, audio, paired speech and named pins. Validation and
 Test are read once, in file order, in batches of `validation_batch_size` rows.
 `LoaderRowOrder` reads the settings from a `TrainingConfiguration`. Tables,
 sparse rows and token sequences still order their rows themselves.
@@ -200,6 +239,8 @@ otherwise its device arrays would only be computed when the model reads them.
 | Fields survive the prefetch queue; `FindField` finds by name | `test_prefetch_batcher_forwarding` |
 | Which rows make which batch: every loader setting, resume, no allocation; balancing as recorded from a table | `test_row_order` |
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
+| A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
+| A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |
 | Each speech field against its rows on their own | `test_speech_batcher` |

@@ -64,6 +64,12 @@ struct CompiledFieldPin {
     int node_id = -1;
     // One row, when Compile knows it (the longest of padded rows); else empty.
     std::vector<size_t> sample_shape;
+    // The id of its type of data (data_types.h); empty for a part no pin of a
+    // Data Loader gives.
+    std::string type{};
+    // Rows of ids: the one that fills up a shorter row, so a row's own steps
+    // can be counted from its ids.
+    std::optional<int64_t> pad_id{};
 
     bool operator==(const CompiledFieldPin&) const = default;
 };

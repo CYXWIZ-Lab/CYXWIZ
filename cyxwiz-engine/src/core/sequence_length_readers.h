@@ -533,19 +533,26 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
+        std::vector<std::string> pins;
+        for (const CompiledFieldPin& field : config.fields) pins.push_back(field.name);
+        const std::vector<std::string> names = ExportPartNames(pins);
+        const auto name_of = [&](const std::string& part) {
+            const auto field = FieldIndex(config, part);
+            return field ? names[*field] : part;
+        };
         // A target the model makes (TOFIX251 251.16a) is no part: the
         // forward returns it (the export's made target).
         for (const CompiledLoss& loss : RunLosses(config))
             if (loss.target_padded && !loss.target_part.empty() && LossReadsTargetLengths(loss.type) &&
-                std::find(options.padded_targets.begin(), options.padded_targets.end(), loss.target_part) ==
+                std::find(options.padded_targets.begin(), options.padded_targets.end(), name_of(loss.target_part)) ==
                     options.padded_targets.end())
-                options.padded_targets.push_back(loss.target_part);
+                options.padded_targets.push_back(name_of(loss.target_part));
         const auto input = LayersSequenceLengthsInput(config);
         for (size_t f = 0; f < config.fields.size(); ++f) {
             const CompiledFieldPin& field = config.fields[f];
             if (field.role != FieldRole::Input || field.pin_id < 0) continue;
             ExportNamedInput named;
-            named.name = field.name;
+            named.name = names[f];
             named.pin_id = field.pin_id;
             for (size_t i = 0; i < input.size(); ++i)
                 if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
@@ -557,7 +564,8 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
                     (config.layers[i].type == gui::NodeType::ApplyMask && field.name == kSoundPart))
                     named.slot_reader_nodes.push_back(config.layers[i].node_id);
             }
-            if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;
+            if (!field.type.empty()) named.pad_id = field.pad_id;
+            else if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;
             options.named_inputs.push_back(std::move(named));
         }
         const auto made_by = LayersMadeSequenceLengthsBy(config);

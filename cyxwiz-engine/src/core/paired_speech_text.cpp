@@ -116,14 +116,21 @@ FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vect
                                   const std::string& node) {
     std::vector<std::string> texts;
     texts.reserve(train_rows.size());
-    for (const size_t row : train_rows) texts.push_back(NormalizeSpeechText(manifest.rows.at(row).text, false));
+    for (const size_t row : train_rows) texts.push_back(manifest.rows.at(row).text);
+    return FitCharacterVocabulary(texts, lowercase, node);
+}
+
+FittedStep FitCharacterVocabulary(const std::vector<std::string>& train_texts, bool lowercase, const std::string& node) {
+    std::vector<std::string> texts;
+    texts.reserve(train_texts.size());
+    for (const std::string& text : train_texts) texts.push_back(NormalizeSpeechText(text, false));
     Tokenizer tokenizer(TokenizerType::Character);
     tokenizer.SetLowercase(lowercase);  // the case lowered as NormalizeSpeechText lowers it
     tokenizer.Train(texts, 1, -1);
     FittedStep step;
     step.kind = kTextCharacters;
     step.node = node;
-    step.fitted_on = train_rows.size();
+    step.fitted_on = train_texts.size();
     step.state = {{"version", {kStepVersion}}, {"lowercase", {lowercase ? 1.0 : 0.0}}};
     step.text = {{"tokens", tokenizer.GetVocabulary().GetWords()}};
     return step;
@@ -161,19 +168,27 @@ SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector
     return EncodeSpeechText(texts, vocabulary, unknown);
 }
 
+std::function<void(std::string_view, std::vector<int32_t>&)> CharacterEncoder(const CharacterVocabulary& vocabulary,
+                                                                              SpeechUnknownCharacters* unknown) {
+    auto tokenizer = std::make_shared<const Tokenizer>(CharacterTokenizer(vocabulary));
+    const int unknown_id = tokenizer->GetVocabulary().UnkIndex();
+    return [tokenizer = std::move(tokenizer), unknown_id, unknown](std::string_view text, std::vector<int32_t>& ids) {
+        const TokenizedText tokens = tokenizer->Tokenize(NormalizeSpeechText(text, false));
+        for (size_t i = 0; i < tokens.token_ids.size(); ++i) {
+            ids.push_back(static_cast<int32_t>(tokens.token_ids[i]));
+            if (unknown && tokens.token_ids[i] == unknown_id) ++(*unknown)[tokens.tokens[i]];
+        }
+    };
+}
+
 SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const CharacterVocabulary& vocabulary,
                                 SpeechUnknownCharacters* unknown) {
-    const Tokenizer tokenizer = CharacterTokenizer(vocabulary);
-    const int unknown_id = tokenizer.GetVocabulary().UnkIndex();
+    const auto encode = CharacterEncoder(vocabulary, unknown);
     SpeechTokenIds out;
     out.offsets.reserve(texts.size() + 1);
     out.offsets.push_back(0);
     for (const std::string& text : texts) {
-        const TokenizedText tokens = tokenizer.Tokenize(NormalizeSpeechText(text, false));
-        for (size_t i = 0; i < tokens.token_ids.size(); ++i) {
-            out.ids.push_back(static_cast<int32_t>(tokens.token_ids[i]));
-            if (unknown && tokens.token_ids[i] == unknown_id) ++(*unknown)[tokens.tokens[i]];
-        }
+        encode(text, out.ids);
         if (out.ids.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
             throw std::runtime_error("the texts hold more than 2^31 characters");
         out.offsets.push_back(static_cast<int32_t>(out.ids.size()));

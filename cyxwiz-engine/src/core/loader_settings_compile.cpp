@@ -13,6 +13,7 @@
 #include "model_cut_contract.h"
 #include "parquet_backed_dataset.h"
 #include "run_notes.h"
+#include "run_pins.h"
 
 #include <arrow/api.h>
 
@@ -40,6 +41,10 @@ bool DataStepsDraw(const TrainingConfiguration& config) {
 
 // Every row of the run is known to have one size.
 bool RowsOfOneSize(const TrainingConfiguration& config) {
+    if (!config.loader_pins.Empty())
+        return std::none_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
+            return field.role != FieldRole::Unwired && field.lengths_padded;
+        });
     if (config.HasFields() || config.token_padding || config.sequence_batch.enabled) return false;
     if (config.preprocessing_domain != PreprocessingDomain::Audio) return true;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
@@ -50,6 +55,14 @@ bool RowsOfOneSize(const TrainingConfiguration& config) {
 
 std::string WhyNoClasses(const TrainingConfiguration& config) {
     if (UsesSoundTargets(config)) return "the model learns a sound";
+    if (!config.loader_pins.Empty()) {
+        // A pin of one class number a row gives them, wired or not.
+        const bool classes = std::any_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
+            return !field.lengths_padded && field.sample_shape.empty() && field.dtype != DataType::Float32;
+        });
+        if (!classes) return "no pin gives a class";
+        return config.balance_classes && UsesContinuousTargetMetrics(config) ? "the model learns a number" : "";
+    }
     if (UsesPairTargets(config)) return "the model learns which rows belong together";
     if (config.HasFields()) return {};
     if (config.preprocessing_domain == PreprocessingDomain::Image) return {};
@@ -98,7 +111,10 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
     if (const auto schema = settings.weight_column.empty() ? nullptr : TableSchema(config.dataset_name)) {
         const std::string& column = settings.weight_column;
         const auto field = schema->GetFieldByName(column);
-        const auto& kept_out = config.excluded_feature_columns;
+        // What the model does not read: with pins, what no wired pin names.
+        const auto kept_out = config.loader_pins.Empty()
+                                  ? config.excluded_feature_columns
+                                  : ColumnsNoPinReads(config, *schema, config.dataset_roles.train.label_column);
         if (!field && config.training_data_needs_pipeline_run) {
             report(IssueLevel::Warning, "The Weight column '" + column + "' is not in '" + config.dataset_name +
                                             "': a step before the Data Split has to make it. It is looked for again when "

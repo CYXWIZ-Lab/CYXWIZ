@@ -820,6 +820,34 @@ csv_export::OptimizerSettings OptimizerForTarget(const TrainingConfiguration& co
     return out;
 }
 
+}  // namespace
+
+std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins) {
+    static const std::unordered_set<std::string> kTaken = {
+        "False",  "None",   "True",     "and",    "as",       "assert", "async",     "await", "break",     "class",
+        "continue", "def",  "del",      "elif",   "else",     "except", "finally",   "for",   "from",      "global",
+        "if",     "import", "in",       "is",     "lambda",   "nonlocal", "not",     "or",    "pass",      "raise",
+        "return", "try",    "while",    "with",   "yield",    "self",   "torch",     "nn",    "np",        "F",
+        "x",      "model",  "optimizer", "criterion", "loss", "output", "target",    "epoch", "batch_idx", "train_loader"};
+    std::vector<std::string> names;
+    for (const std::string& pin : pins) {
+        std::string name;
+        for (const char c : pin) {
+            const bool kept = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            if (kept) name += c;
+            else if (name.empty() || name.back() != '_') name += '_';
+        }
+        if (name.empty() || (name.front() >= '0' && name.front() <= '9') || kTaken.count(name) > 0 || name == "_")
+            name = "pin_" + name;
+        const std::string base = name;
+        for (size_t n = 2; std::find(names.begin(), names.end(), name) != names.end(); ++n) name = base + "_" + std::to_string(n);
+        names.push_back(std::move(name));
+    }
+    return names;
+}
+
+namespace {
+
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
 // scheduler or a penalty
 bool IsForwardModelNode(const MLNode& n) {
@@ -1318,11 +1346,17 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     named_inputs_.clear();
     made_lengths_.clear();
     padded_targets_.clear();
-    for (const int id : sorted_ids)
-        if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataLoader(*node)) {
+    for (const int id : sorted_ids) {
+        const MLNode* node = FindNodeById(id);
+        if (!node || node->type != NodeType::DataLoader) continue;
+        // Saved pins may also be a table's Data and Labels: the compile knows.
+        if (::gui::IsPairedSpeechDataLoader(*node) ||
+            (node->parameters.count(kPinsParameter) > 0 && !compiled().loader_pins.Empty() &&
+             compiled().field_node_id == id)) {
             named_source_ = node;
             break;
         }
+    }
     for (const MLNode* loss : ExportLosses()) {
         if (named_source_ || !LossReadsTargetLengths(loss->type)) continue;
         if (const NodeLink* clips = ClipsWireInto(*loss, LossTargetsPin(*loss), nodes_, links_)) {
@@ -1451,7 +1485,7 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
             return loss + ": code export finds no sound that the model reads; compile the graph to see why";
     } else if (named_source_) {
         std::string pins;
-        for (const char* pin : ::gui::kPairedSpeechFieldPins) pins += (pins.empty() ? "" : ", ") + std::string(pin);
+        for (const auto& pin : named_source_->outputs) pins += (pins.empty() ? "" : ", ") + pin.name;
         if (framework != CodeFramework::PyTorch)
             return EffectiveNodeName(*named_source_) + ": code export writes a graph on a Data Loader's named pins (" +
                    pins + ") for PyTorch only yet; export PyTorch or train it in Studio";
@@ -2033,8 +2067,10 @@ std::string GraphCodeExporter::ExportTargetOf(const MLNode& loss) const {
         link = FeedingLink(step->id, step->inputs.front().id);
     }
     if (!link || link->from_node != named_source_->id) return "target";
-    for (const auto& pin : named_source_->outputs)
-        if (pin.id == link->from_pin) return pin.name;
+    std::vector<std::string> pins;
+    for (const auto& pin : named_source_->outputs) pins.push_back(pin.name);
+    for (size_t i = 0; i < pins.size(); ++i)
+        if (named_source_->outputs[i].id == link->from_pin) return ExportPartNames(pins)[i];
     return "target";
 }
 

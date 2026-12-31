@@ -12,6 +12,7 @@
 #include "data_registry.h"
 #include "debug_executor.h"
 #include "loss_node_types.h"
+#include "run_pins.h"
 #include "speech_batcher.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
@@ -257,6 +258,34 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     return sample;
 }
 
+// A table whose Data Loader has pins with names: the batcher training makes.
+DebugSample PinsSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
+    DebugSample sample;
+    sample.unavailable = PrepareDebugTable(config, request);
+    if (!sample.ok()) return sample;
+    const auto table = DataRegistry::Instance().GetArrowDataset(config.dataset_name);
+    if (!table) {
+        sample.unavailable = "pins with names read a table in memory, and '" + config.dataset_name + "' is not one";
+        return sample;
+    }
+    std::shared_ptr<const LabelPolicy> labels;
+    const auto batcher = MakePinsBatcher(config, table->GetArrowTable(), config.dataset_roles.train.label_column, 1, labels);
+    config.fitted_steps = batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
+    auto& pre = config.preprocessing;
+    if (pre.has_normalization && pre.norm_statistics == "training") {
+        std::string why;
+        if (!pre.norm_measured && !MeasureNormalizationOnTrain(*batcher, pre, why)) {
+            sample.unavailable = "Could not measure Normalize on Train. " + why;
+            return sample;
+        }
+        ApplyNormalization(pre, *batcher);
+    }
+    sample = Take(*batcher, {batcher.get()}, request, "row", config.dataset_name, std::nullopt,
+                  !request.spread && LossComparesRows(config.loss_type));
+    sample.label_policy = labels;
+    return sample;
+}
+
 }  // namespace
 
 std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRequest& request, int* prepared_node) {
@@ -308,6 +337,7 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
     try {
+        if (!config.loader_pins.Empty()) return PinsSample(config, request);
         auto& registry = DataRegistry::Instance();
         const auto named = config.HasFields() ? registry.CopyAudioDatasetEntry(config.dataset_name) : std::nullopt;
         if (config.HasFields() && (!named || RunLosses(config).at(0).target_part.empty())) {

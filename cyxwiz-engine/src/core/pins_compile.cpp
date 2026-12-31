@@ -1,0 +1,604 @@
+#include "pins_compile.h"
+
+#include "arrow_dataset.h"
+#include "classification_decision.h"
+#include "data_types.h"
+#include "error_codes.h"
+#include "graph_compiler_dataset_hooks.h"
+#include "graph_topology_utils.h"
+#include "held_training_input.h"
+#include "label_column_resolver.h"
+#include "loss_node_types.h"
+#include "matching_pairs.h"
+#include "parquet_backed_dataset.h"
+#include "role_transform.h"
+#include "sequence_length_readers.h"
+#include "sequence_paths.h"
+#include "spatial_layer_shapes.h"
+#include "split_partitioning.h"
+#include "training_batcher_setup.h"
+
+#include <arrow/api.h>
+
+#include <algorithm>
+#include <queue>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace cyxwiz {
+
+namespace {
+
+void Report(TrainingConfiguration& config, const gui::MLNode& on, std::string words,
+            const char* code = errors::Compiler::InvalidConnectivity) {
+    config.issues.push_back({IssueLevel::Error, on.id, on.name, std::move(words), code});
+}
+
+std::string Quoted(const std::string& name) { return "'" + name + "'"; }
+
+std::string Parameter(const gui::MLNode& node, const char* key) {
+    const auto it = node.parameters.find(key);
+    return it == node.parameters.end() ? std::string() : it->second;
+}
+
+const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::NodePin* pin) {
+    if (!pin) return nullptr;
+    const auto found = std::find_if(links.begin(), links.end(), [pin](const gui::NodeLink& l) { return l.to_pin == pin->id; });
+    return found == links.end() ? nullptr : &*found;
+}
+
+// `link` starts at `pin`, or at nodes `pin` leads to.
+bool ComesFrom(const gui::NodeLink* link, int pin, const std::vector<gui::NodeLink>& links) {
+    if (!link || pin < 0) return false;
+    if (link->from_pin == pin) return true;
+    const std::unordered_set<int> before = CollectAncestorNodeIds(link->from_node, links);
+    return std::any_of(links.begin(), links.end(),
+                       [&](const gui::NodeLink& l) { return l.from_pin == pin && before.count(l.to_node) > 0; });
+}
+
+// The types a file set of this kind has: its files, and their classes.
+bool FilesAre(const std::string& category, const std::string& type) {
+    return (category == "image" && type == kPictureType) || (category == "audio" && type == kSoundType) ||
+           (category == "text" && type == kTextType);
+}
+
+// The number columns training reads as Data; empty: they are no such columns in
+// the table's order, which is how the table batchers read them.
+std::vector<int> DataColumns(const std::vector<int>& columns, const arrow::Schema& schema) {
+    for (size_t i = 0; i < columns.size(); ++i)
+        if ((i > 0 && columns[i] <= columns[i - 1]) || !IsNumericBatchFeatureType(schema.field(columns[i])->type())) return {};
+    return columns;
+}
+
+void KeepOut(const std::string& column, TrainingConfiguration& config) {
+    auto& out = config.excluded_feature_columns;
+    if (std::find(out.begin(), out.end(), column) == out.end()) out.push_back(column);
+}
+
+// Every row ready to be read for the pins' formats: the source itself, or what
+// the steps before the Data Split made of it when that is still at hand.
+std::shared_ptr<arrow::Table> TableAtHand(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                          const TrainingConfiguration& config, const std::string& label) {
+    const std::string name =
+        config.training_data_needs_pipeline_run ? HeldTrainingInputTable(nodes, links) : config.dataset_name;
+    const auto dataset = name.empty() ? nullptr : GraphArrowDataset(name);
+    auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    if (table && !label.empty() && table->schema()->GetFieldIndex(label) < 0) return nullptr;
+    return table;
+}
+
+// More rows than this are read for a compile only when it is to train.
+constexpr int64_t kRowsReadWhileDrawing = 200000;
+
+}  // namespace
+
+PinReach ReachOfPin(int pin, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                    const GraphKinds& kinds) {
+    std::unordered_map<int, const gui::MLNode*> node_by_id;
+    for (const auto& node : nodes) node_by_id[node.id] = &node;
+    std::unordered_map<int, std::vector<const gui::NodeLink*>> links_from;  // output pin id -> its links
+    for (const auto& link : links) links_from[link.from_pin].push_back(&link);
+
+    PinReach reach;
+    std::queue<const gui::NodeLink*> queue;
+    std::unordered_set<int> visited;
+    const auto push = [&](int from_pin) {
+        if (const auto it = links_from.find(from_pin); it != links_from.end())
+            for (const gui::NodeLink* link : it->second) queue.push(link);
+    };
+    push(pin);
+    while (!queue.empty()) {
+        const gui::NodeLink* link = queue.front();
+        queue.pop();
+        const auto found = node_by_id.find(link->to_node);
+        if (found == node_by_id.end()) continue;
+        const gui::MLNode& node = *found->second;
+        if (kinds.loss(node)) {
+            const gui::NodePin* targets = LossTargetsPin(node);
+            if (targets && link->to_pin == targets->id) {
+                reach.target = true;
+                reach.target_losses.push_back(node.id);
+            }
+            continue;
+        }
+        // A Monotonic Alignment's Frames (TOFIX251 251.16a; design
+        // section 16): the part feeds the model, but only whole frame
+        // counts leave the aligner (the accepted practice of Glow-TTS,
+        // VITS and Grad-TTS; Speak reads a duration head instead), so it
+        // is no reader for the copy rule below. Its Means pin is a reader
+        // as any other: the Frames pin is the one exception.
+        if (node.type == gui::NodeType::MonotonicAlignment && node.inputs.size() > 1 &&
+            link->to_pin == node.inputs[1].id) {
+            reach.input = true;
+            continue;
+        }
+        // A Pitch node's values are parts of their own (TOFIX251
+        // 251.20b): it hands no audio on, and CompilePitch holds that
+        // they reach a prediction through a Duration Average only, one
+        // value a character (the accepted practice of FastSpeech 2 and
+        // FastPitch). The copy rule's second exception.
+        if (node.type == gui::NodeType::Pitch) continue;
+        if (!visited.insert(node.id).second) continue;
+        if (kinds.training(node)) {
+            reach.metrics.push_back(&node);
+            continue;
+        }
+        if (kinds.model(node)) {
+            reach.input = true;
+            reach.readers.push_back(&node);
+            continue;
+        }
+        reach.steps.push_back(&node);
+        for (const auto& out : node.outputs) push(out.id);
+    }
+    return reach;
+}
+
+namespace {
+
+// A Matching Pairs Loss compares its part with itself, row by row, and
+// never with the prediction (TOFIX222): the part may be what the model
+// reads, and may be padded token ids. Another loss on a Paired Embeddings
+// is refused for that alone (CheckMatchingPairs).
+bool ComparesRows(const gui::MLNode& loss, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    const gui::MLNode* source = PredictionSourceOf(loss, nodes, links);
+    return LossComparesPairs(loss.type) || (source && source->type == gui::NodeType::PairedEmbeddings);
+}
+
+}  // namespace
+
+void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<gui::MLNode>& nodes,
+                     const std::vector<gui::NodeLink>& links, TrainingConfiguration& config) {
+    // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
+    // made from its own target would learn to copy it (ruling Q12, per loss:
+    // the durations may feed the model and the duration loss's targets when
+    // that loss's prediction is not made from them).
+    for (const auto& [part, reach] : parts) {
+        for (const int loss_id : reach.target_losses) {
+            const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
+                                               [id = loss_id](const CompiledLoss& loss) { return loss.node_id == id; });
+            if (compiled != config.losses.end()) {
+                compiled->target_part = part;
+                const CompiledFieldPin* field = config.FieldNamed(part);
+                compiled->target_padded = field && field->lengths_padded;
+            }
+            const gui::MLNode& loss = *NodeById(nodes, loss_id);
+            if (!reach.input || ComparesRows(loss, nodes, links)) continue;
+            const gui::NodePin* predictions = LossPredictionsPin(loss);
+            std::unordered_set<int> made_from;
+            for (const auto& link : links) {
+                if (!predictions || link.to_node != loss_id || link.to_pin != predictions->id) continue;
+                const auto ancestors = CollectAncestorNodeIds(link.from_node, links);
+                made_from.insert(ancestors.begin(), ancestors.end());
+            }
+            if (std::none_of(reach.readers.begin(), reach.readers.end(),
+                             [&made_from](const gui::MLNode* reader) { return made_from.count(reader->id) > 0; }))
+                continue;
+            Report(config, loss,
+                   "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + part +
+                       " as its target, and its prediction is made from the " + part +
+                       ": a model that reads its own target learns to copy it");
+        }
+    }
+}
+
+void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                        TrainingConfiguration& config) {
+    // A padded target (TOFIX251 251.14): the audio and the durations train
+    // into a loss that reads each row's length (LossReadsTargetLengths: MSE,
+    // L1, Smooth L1 and Huber), which averages over the real steps only. Every
+    // other loss, extension losses too, reads each position of its targets,
+    // the padding too. The text holds token ids, classes: a class loss that
+    // reads each row's length is not in this version. Each loss on its own
+    // target (251.15).
+    for (const CompiledLoss& compiled : config.losses) {
+        if (!compiled.target_padded) continue;
+        const gui::MLNode* loss = NodeById(nodes, compiled.node_id);
+        const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
+        if (!loss || !target || ComparesRows(*loss, nodes, links)) continue;
+        const auto reduction = loss->parameters.find("reduction");
+        if (!LossReadsTargetLengths(loss->type)) {
+            const std::string after = !target->type.empty() ? "own steps" : target->name == "audio" ? "frames" : "text";
+            Report(config, *loss,
+                   "'" + loss->name + "' reads every position of its targets, and the " + target->name +
+                       " target is padded after each row's " + after +
+                       ". Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
+        } else if (target->type.empty() ? target->name == "text" : target->type == kTextType) {
+            Report(config, *loss,
+                   "The " + target->name + " target holds token ids, which are classes, and '" + loss->name +
+                       "' would learn them as numbers: a class loss that reads each row's length is not in this "
+                       "version");
+        } else if (reduction != loss->parameters.end() && reduction->second == "none") {
+            Report(config, *loss, "Reduction none gives a value per step; training needs one number: choose mean or sum",
+                   errors::Compiler::InvalidParameter);
+        }
+    }
+}
+
+SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
+                        const gui::MLNode& loader, const gui::MLNode* first_loss, const gui::MLNode* makes_data,
+                        const std::shared_ptr<arrow::Schema>& schema, bool files, TrainingConfiguration& config) {
+    SavedPins saved;
+    std::string error;
+    LoaderPins& list = saved.loader;
+    if (!ReadColumnTypes(Parameter(data_input, kColumnTypesParameter), list.column_types, error)) {
+        Report(config, data_input, "The types chosen for the columns of " + Quoted(data_input.name) + " cannot be read: " + error,
+               errors::Compiler::InvalidParameter);
+        return saved;
+    }
+    const std::string text = Parameter(loader, kPinsParameter);
+    if (text.empty() && list.column_types.empty()) return saved;
+
+    const std::string& label = config.dataset_roles.train.label_column;
+    const auto refuse = [&](std::string words, const char* code = errors::Compiler::InvalidConnectivity) {
+        Report(config, loader, std::move(words), code);
+        list.pins.clear();
+        saved.named = false;
+        return saved;
+    };
+    ColumnSettings settings;
+    settings.types = list.column_types;
+    settings.kept_out = config.excluded_feature_columns;
+    settings.kept_out.push_back(kSplitPartitionColumn);
+    if (const std::string weight = Parameter(loader, loader_keys::kWeightColumn); !weight.empty()) settings.kept_out.push_back(weight);
+    settings.label = label;
+    if (first_loss && IsTimeToEventLossType(first_loss->type) && !config.target.event_column.empty())
+        settings.more_targets.push_back(config.target.event_column);
+    // A table made by the steps before the Data Split has columns of its own.
+    const bool known = schema && !config.training_data_needs_pipeline_run;
+    const SetColumns set = schema ? TableColumns(*schema, settings) : SetColumns();
+
+    if (text.empty()) {
+        if (files || !schema) return saved;
+        list.pins = DataAndLabels(set);
+    } else if (!ParsePins(text, list.pins, error)) {
+        return refuse("The pins of " + Quoted(loader.name) + " cannot be read: " + error, errors::Compiler::InvalidParameter);
+    }
+    for (size_t i = 0; i < list.pins.size(); ++i) {
+        saved.ids.push_back(i < loader.outputs.size() ? loader.outputs[i].id : -1);
+        saved.wired.push_back(std::any_of(links.begin(), links.end(),
+                                          [id = saved.ids[i]](const gui::NodeLink& l) { return id >= 0 && l.from_pin == id; }));
+        // Nothing reads an unwired pin: one whose plugin is not there only keeps its place.
+        if (saved.wired[i] || TypesOfData::Instance().Find(list.pins[i].type)) continue;
+        DataPin place;
+        place.name = list.pins[i].name;
+        place.type = kNumbersType;
+        place.columns = list.pins[i].columns;
+        list.pins[i] = std::move(place);
+    }
+    if (std::string problem = PinsProblem(list.pins); !problem.empty())
+        return refuse(std::move(problem), errors::Compiler::InvalidParameter);
+
+    const auto& pins = list.pins;
+    int label_pin = -1, data = -1;
+    size_t inputs = 0;  // the wired pins that are not the label's
+    for (size_t i = 0; i < pins.size(); ++i) {
+        if (pins[i].from == DataPin::From::Label) {
+            if (label_pin >= 0 && saved.wired[i] && saved.wired[static_cast<size_t>(label_pin)])
+                return refuse("The pins " + Quoted(pins[static_cast<size_t>(label_pin)].name) + " and " + Quoted(pins[i].name) +
+                              " both read the label: wire one of them to every loss that learns it.");
+            if (label_pin < 0 || saved.wired[i]) label_pin = saved.ids[i] < 0 ? label_pin : static_cast<int>(i);
+        } else if (saved.wired[i]) {
+            ++inputs;
+            data = static_cast<int>(i);
+        }
+    }
+
+    if (files) {
+        // Pictures, recordings and texts of a folder are read with their classes
+        // by their own batchers: one input and the label.
+        const std::string category = Parameter(data_input, "file_category");
+        for (size_t i = 0; i < pins.size(); ++i) {
+            if (!saved.wired[i] || pins[i].from == DataPin::From::Label) continue;
+            if (inputs == 1 && FilesAre(category, pins[i].type)) continue;
+            return refuse(inputs > 1 ? Quoted(data_input.name) + " gives its files and their classes, and " + std::to_string(inputs) +
+                                           " pins of " + Quoted(loader.name) + " are wired beside the label: keep one."
+                                     : "The pin " + Quoted(pins[i].name) + " of " + Quoted(loader.name) + " reads another type of data than "
+                                           "the files of " + Quoted(data_input.name) + ": match the pins to the data again.");
+        }
+        return saved;
+    }
+
+    // Token ids and word counts are the columns of the step that made them, read
+    // as Data: the pin that names the texts stands for them.
+    if (makes_data && inputs == 1 && pins[static_cast<size_t>(data)].type != kNumbersType) return saved;
+    if (makes_data && inputs > 1)
+        return refuse("What " + Quoted(makes_data->name) + " makes of the texts leaves by one pin, and " + std::to_string(inputs) +
+                      " pins of " + Quoted(loader.name) + " are wired beside the label: keep one, or take " + Quoted(makes_data->name) +
+                      " out and read the texts by a pin of type Text.");
+
+    if (known) {
+        if (const auto problems = WiredPinProblems(pins, set, saved.wired); !problems.empty()) {
+            for (size_t i = 1; i < problems.size(); ++i) Report(config, loader, problems[i], errors::Data::ColumnTypeMismatch);
+            return refuse(problems.front(), errors::Data::ColumnTypeMismatch);
+        }
+    }
+
+    // Data and Labels as they always were: the number columns in the table's order.
+    bool plain = inputs == 0 || (inputs == 1 && pins[static_cast<size_t>(data)].type == kNumbersType);
+    if (plain && inputs == 1) {
+        const DataPin& pin = pins[static_cast<size_t>(data)];
+        if (known) {
+            const std::vector<int> columns = DataColumns(ColumnsOfPin(pins, static_cast<size_t>(data), set), *schema);
+            plain = !columns.empty();
+            for (int at = 0; plain && at < schema->num_fields(); ++at) {
+                const auto& field = schema->field(at);
+                if (IsNumericBatchFeatureType(field->type()) && !set[static_cast<size_t>(at)].label && set[static_cast<size_t>(at)].target == 0 &&
+                    std::find(columns.begin(), columns.end(), at) == columns.end())
+                    KeepOut(field->name(), config);
+            }
+        } else if (pin.from != DataPin::From::Together) {
+            plain = false;
+        } else {
+            for (const DataPin& other : pins)
+                for (const std::string& column : other.columns) KeepOut(column, config);
+            for (const auto& [column, type] : list.column_types)
+                if (type != kNumbersType && column != label) KeepOut(column, config);
+        }
+    }
+    saved.named = !plain;
+    if (plain) return saved;
+
+    if (first_loss) {
+        const gui::NodeLink* targets = LinkInto(links, LossTargetsPin(*first_loss));
+        saved.answers_are_labels = label_pin >= 0 && ComesFrom(targets, saved.ids[static_cast<size_t>(label_pin)], links);
+    }
+    return saved;
+}
+
+std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,
+                                               const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
+                                               const gui::MLNode& loader, const GraphKinds& kinds,
+                                               GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
+    const auto& pins = saved.loader.pins;
+    config.loader_pins = saved.loader;
+    const std::string quoted = Quoted(loader.name);
+    const std::string& label = config.dataset_roles.train.label_column;
+
+    std::vector<std::pair<std::string, PinReach>> parts;
+    for (size_t i = 0; i < pins.size(); ++i) {
+        const DataPin& pin = pins[i];
+        const auto type = TypesOfData::Instance().Find(pin.type);
+        const bool is_label = pin.from == DataPin::From::Label;
+        CompiledFieldPin field;
+        field.name = pin.name;
+        field.type = pin.type;
+        field.pin_id = saved.ids[i];
+        field.lengths_padded = !is_label && type->join == TypeOfData::Join::Fill;
+        field.dtype = pin.stored_as.value_or(type->stored_as.front());
+        const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
+        field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
+        config.fields.push_back(std::move(field));
+        parts.emplace_back(pin.name, reach);
+    }
+    BindTargetParts(parts, nodes, links, config);
+    const LabelReading reading = ReadsLabel(config);
+    if (!reading.problem.empty()) Report(config, loader, reading.problem);
+    for (size_t i = 0; i < pins.size(); ++i)
+        if (pins[i].from == DataPin::From::Label) config.fields[i].dtype = reading.classes ? DataType::Int32 : DataType::Float32;
+    CheckPaddedTargets(nodes, links, config);
+
+    // What follows a pin: the model, a loss or a Normalize.
+    std::vector<const gui::MLNode*> normalizes;
+    const auto scales = [&](const gui::MLNode& node, size_t i) {
+        if (pins[i].type != kNumbersType || pins[i].from == DataPin::From::Label) {
+            Report(config, node, Quoted(node.name) + " scales columns of numbers, and the pin " + Quoted(pins[i].name) + " of " + quoted +
+                                     " gives none: take it off that pin.");
+        } else if (!config.preprocessing.norm_part.empty() && config.preprocessing.norm_part != pins[i].name) {
+            Report(config, node, Quoted(node.name) + " scales the pin " + Quoted(pins[i].name) + ", and another Normalize scales " +
+                                     Quoted(config.preprocessing.norm_part) + ": a run keeps the values of one. Give both a single pin of numbers.");
+        } else {
+            config.preprocessing.norm_part = pins[i].name;
+        }
+    };
+    for (size_t i = 0; i < parts.size(); ++i) {
+        for (const gui::MLNode* node : parts[i].second.steps) {
+            if (node->type == gui::NodeType::Normalize) {
+                scales(*node, i);
+                normalizes.push_back(node);
+            } else {
+                Report(config, *node, Quoted(node->name) + " reads the pin " + Quoted(pins[i].name) + " of " + quoted +
+                                          ", and a pin with a name goes straight to the model, to a loss or to a Normalize: remove it, or put "
+                                          "it before the Data Split.");
+            }
+        }
+        // A metric reads what the first loss learns.
+        for (const gui::MLNode* metric : parts[i].second.metrics) {
+            if (config.losses.empty() || config.losses.front().target_part == pins[i].name) continue;
+            Report(config, *metric, Quoted(metric->name) + " measures the model against the answers of its first loss" +
+                                        (config.losses.front().target_part.empty() ? std::string() : ", the pin " + Quoted(config.losses.front().target_part)) +
+                                        ", and the pin " + Quoted(pins[i].name) + " is wired to it: wire that one instead.");
+        }
+    }
+    // One before the Data Loader scales the numbers, when it is clear which.
+    std::vector<size_t> numbers;
+    for (size_t i = 0; i < pins.size(); ++i)
+        if (config.fields[i].role == FieldRole::Input && pins[i].type == kNumbersType) numbers.push_back(i);
+    for (const int id : CollectAncestorNodeIds(loader.id, links)) {
+        const gui::MLNode* node = NodeById(nodes, id);
+        if (!node || (node->type != gui::NodeType::Normalize && node->type != gui::NodeType::OneHotEncode)) continue;
+        if (node->type == gui::NodeType::Normalize && numbers.size() == 1) scales(*node, numbers.front());
+        else Report(config, *node, Quoted(node->name) + " is before " + quoted + ", which gives " + std::to_string(pins.size()) + " pins: " +
+                                       (node->type == gui::NodeType::Normalize ? "put it after the pin it scales." : "remove it, a loss reads a Category pin as it is."));
+    }
+
+    // Each loss, and what its pin gives.
+    for (const CompiledLoss& loss : config.losses) {
+        const gui::MLNode* node = NodeById(nodes, loss.node_id);
+        const CompiledFieldPin* field = config.FieldNamed(loss.target_part);
+        if (!node || !field || loss.target_made_by || loss.target_padded || LossComparesPairs(loss.type)) continue;
+        const std::string pin = "the pin " + Quoted(field->name) + " of " + quoted;
+        const bool is_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.name == field->name && p.from == DataPin::From::Label; });
+        const TrainingConfiguration as = AsLossReads(config, loss);
+        const TargetForm form = RunTargetForm(as);
+        if (IsSoundLossType(loss.type)) {
+            Report(config, *node, Quoted(node->name) + " compares two sounds, and " + pin + " gives none.");
+        } else if (is_label) {
+            continue;  // ReadsLabel
+        } else if (IsTimeToEventLossType(loss.type)) {
+            Report(config, *node, Quoted(node->name) + " reads a time and whether it ended, the label and the Event column: wire the pin of the label to it.");
+        } else if (form == TargetForm::OneHot) {
+            Report(config, *node, Quoted(node->name) + " reads a row of numbers per class, which only a table's Data and Labels give: remove "
+                                                       "the other pins of " + quoted + ", or choose Cross Entropy or Focal Loss.");
+        } else if (form == TargetForm::ClassIndex && field->dtype == DataType::Float32) {
+            Report(config, *node, Quoted(node->name) + " learns classes, and " + pin + " gives numbers: set the pin's type to Category.");
+        } else if (form == TargetForm::Float && field->dtype != DataType::Float32) {
+            Report(config, *node, Quoted(node->name) + " compares numbers, and " + pin + " gives a class number a row: set the pin's type to Numbers.");
+        }
+    }
+    if (config.metric_sampling != MetricSampling::None)
+        Report(config, loader, "The pair and triplet builders draw their rows from a table's Data and Labels, and " + quoted + " has pins of its own: "
+                               "remove the other pins, or the builder.");
+    if (config.sequence_batch.enabled || config.is_time_series)
+        Report(config, loader, "This graph cuts its rows into windows, which have one input: give " + quoted + " the pins Data and Labels again.");
+
+    // What a run cannot read yet, each on the node that asks for it.
+    if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
+        const gui::MLNode* split = NodeById(nodes, config.data_split_node_id);
+        Report(config, split ? *split : loader,
+               quoted + " gives pins of its own, and a Validation or Test Dataset wired to the Data Split is not read for them yet: unwire it, and "
+                        "let the Data Split's ratios give the Validation and Test rows.");
+    }
+    if (GraphSparseDataset(config.dataset_name))
+        Report(config, loader, Quoted(data_input.name) + " is a sparse set, which has one input: give " + quoted + " the pins Data and Labels again.");
+    else if (!GraphArrowDataset(config.dataset_name) && GraphParquetDataset(config.dataset_name))
+        Report(config, loader, Quoted(data_input.name) + " is read from the disk a piece at a time, and " + quoted + " has pins of its own, which "
+                               "read a table in memory: raise the data budget in Preferences, or take fewer rows before the Data Split.");
+
+    // What a row of each pin is.
+    const auto table = TableAtHand(nodes, links, config, label);
+    const bool read = table && !config.HasErrors() && (purpose == GraphCompiler::Purpose::Training || table->num_rows() <= kRowsReadWhileDrawing);
+    const std::shared_ptr<const PinFormats> formats = read ? PinFormatsOf(config, table, label) : nullptr;
+    if (formats) config.field_rows = formats->rows;
+    if (formats && !formats->problem.empty()) Report(config, loader, formats->problem, errors::Data::ColumnTypeMismatch);
+    std::map<int, std::vector<size_t>> shapes;
+    for (size_t i = 0; i < pins.size(); ++i) {
+        CompiledFieldPin& field = config.fields[i];
+        if (field.pin_id < 0) continue;
+        std::vector<size_t>& shape = shapes[field.pin_id];
+        if (const auto format = formats ? formats->pins[i] : std::nullopt) {
+            shape = field.sample_shape = RowShape(*format);
+            field.lengths_padded = format->steps;
+            if (format->steps && format->ids > 0) field.pad_id = static_cast<int64_t>(format->filler);
+            continue;
+        }
+        if (pins[i].from == DataPin::From::Columns && pins[i].type == kNumbersType) {
+            shape = field.sample_shape = {pins[i].columns.size()};
+        } else if (field.lengths_padded) {
+            // One step, as for tokens of a length that is not known; none where
+            // the shapes are only shown.
+            shape = {purpose == GraphCompiler::Purpose::Training ? size_t{1} : size_t{0}};
+        }
+        const bool as_wide_as_the_data = pins[i].from == DataPin::From::Together || StepsOfTheSet(pins[i]);
+        if (field.role != FieldRole::Unwired && as_wide_as_the_data && config.training_data_needs_pipeline_run && !table &&
+            purpose == GraphCompiler::Purpose::Training)
+            Report(config, loader, "The pin " + Quoted(pins[i].name) + " is as wide as the data, which the steps before the Data Split still have to "
+                                   "make: run the pipeline once, then train.");
+    }
+    return shapes;
+}
+
+void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& config) {
+    const auto& pins = config.loader_pins.pins;
+    const std::string& label = config.dataset_roles.train.label_column;
+    const auto dataset = config.training_data_needs_pipeline_run ? nullptr : GraphArrowDataset(config.dataset_name);
+    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+
+    // The compiled rows were read for these shapes: the same formats again.
+    const bool read = std::any_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& f) { return !f.sample_shape.empty(); });
+    if (table && (read || table->num_rows() <= kRowsReadWhileDrawing) && !config.HasErrors()) {
+        const auto formats = PinFormatsOf(config, table, label);
+        for (size_t i = 0; i < pins.size(); ++i) {
+            if (!formats->pins[i]) continue;
+            for (PinRefusal& refusal : PinFormatRefusals(config, i, *formats->pins[i]))
+                config.issues.push_back({IssueLevel::Error, refusal.node_id >= 0 ? refusal.node_id : loader.id,
+                                         refusal.node_id >= 0 ? refusal.node_name : loader.name, std::move(refusal.words),
+                                         errors::Compiler::LabelOutputShapeMismatch});
+        }
+        for (PinRefusal& refusal : ApartRefusals(config, formats->apart))
+            Report(config, loader, std::move(refusal.words), errors::Data::RowCountMismatch);
+        // The first loss's label is checked with every table's.
+        for (size_t i = 1; i < config.losses.size(); ++i) {
+            const CompiledLoss& loss = config.losses[i];
+            const bool of_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.from == DataPin::From::Label && p.name == loss.target_part; });
+            if (!of_label || config.dataset_roles.policy.whole_classes) continue;
+            if (std::string refusal = CompileLabelRefusal(AsLossReads(config, loss), table, label); !refusal.empty())
+                config.issues.push_back({IssueLevel::Error, loss.node_id, loss.label, std::move(refusal), errors::Data::ClassLabelMismatch});
+        }
+    }
+
+    // The layers over height and width take the model's one input in a layout of
+    // their own (SpatialBatchFromRows); the parts of a batch go in as their rows are.
+    for (const CompiledFieldPin& field : config.fields) {
+        if (field.role != FieldRole::Input || field.sample_shape.size() != 3) continue;
+        const auto over = std::find_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+            return spatial::IsSpatialLayer(layer.type, layer.input_shape);
+        });
+        if (over == config.layers.end()) break;
+        config.issues.push_back({IssueLevel::Error, over->node_id, over->name,
+                                 Quoted(over->name) + " reads height and width, which it can do only for a model whose one input is a picture, and " +
+                                     Quoted(loader.name) + " gives the pin " + Quoted(field.name) + " beside others: put a Flatten after the "
+                                     "pin and Dense layers after it, or give " + Quoted(loader.name) + " the pins Data and Labels again.",
+                                 errors::Compiler::TensorShapeMismatch});
+        break;
+    }
+
+    // Rows filled up to the longest of their batch: a layer that reads them as
+    // one row of numbers would change its size with every batch.
+    const SequencePaths paths = ResolveSequencePaths(config);
+    for (size_t p = 0; p < pins.size(); ++p) {
+        const CompiledFieldPin& field = config.fields[p];
+        if (field.role != FieldRole::Input || !field.lengths_padded || StepsOfTheSet(pins[p])) continue;
+        const auto type = TypesOfData::Instance().Find(field.type);
+        std::string wide;
+        if (type)
+            for (const ShorterRows& choice : type->shorter_rows)
+                if (choice.longest_of_set) wide = "set Shorter rows of the pin to \"" + choice.words + "\", or ";
+        for (size_t i = 0; i < config.layers.size() && i < paths.inputs.size(); ++i) {
+            const CompiledLayer& layer = config.layers[i];
+            if (paths.inputs[i].origin != field.pin_id || KeepsSequenceAxis(config, i)) continue;
+            switch (layer.type) {
+                case gui::NodeType::LSTM:
+                case gui::NodeType::GRU:
+                case gui::NodeType::RNN:
+                case gui::NodeType::ApplyMask:
+                case gui::NodeType::AttentivePool:
+                case gui::NodeType::LengthRegulator:
+                case gui::NodeType::DurationAverage:
+                case gui::NodeType::MonotonicAlignment:
+                case gui::NodeType::CrossAttention: continue;
+                default: break;
+            }
+            if (spatial::IsGlobalPoolLayer(layer.type) && BuildsSequencePoolModule(config, i)) continue;
+            config.issues.push_back({IssueLevel::Error, layer.node_id, layer.name,
+                                     Quoted(layer.name) + " needs rows of one length, and each row of the pin " + Quoted(field.name) +
+                                         " has its own: " + wide +
+                                         "end the steps first with an LSTM, GRU or RNN (return sequences off), a Global Avg / Max Pool or an "
+                                         "Attentive Pool.",
+                                     errors::Compiler::TensorShapeMismatch});
+            break;  // the first one says it
+        }
+    }
+}
+
+}  // namespace cyxwiz

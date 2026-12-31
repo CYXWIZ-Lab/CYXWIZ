@@ -67,6 +67,13 @@ Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers
         for (const CompiledFieldPin& field : config.fields) out.parts += ElementCount(field.sample_shape);
         out.unknown.push_back("the spectra that Apply Mask and the losses on the sound make for a moment, a few clips at a "
                               "time");
+    } else if (!config.loader_pins.Empty()) {
+        for (const CompiledFieldPin& field : config.fields) {
+            if (field.role == FieldRole::Unwired) continue;
+            out.parts += std::max<uint64_t>(1, ElementCount(field.sample_shape));
+            if (field.lengths_padded && field.sample_shape.empty())
+                out.unknown.push_back("how long the rows of '" + field.name + "' are");
+        }
     } else if (config.HasFields()) {
         out.unknown.push_back("the batch's named parts (" + std::to_string(config.fields.size()) + ")");
     }

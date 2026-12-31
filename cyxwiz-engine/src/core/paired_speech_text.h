@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -91,6 +92,8 @@ struct CharacterVocabulary {
 // the step in messages.
 FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
                                   const std::string& node);
+// The same of the Train rows' cells themselves.
+FittedStep FitCharacterVocabulary(const std::vector<std::string>& train_texts, bool lowercase, const std::string& node);
 // Throws when the step is not a version 1 character vocabulary.
 CharacterVocabulary CharacterVocabularyOf(const FittedStep& step);
 // Why texts read with `lowercase` cannot use the model's vocabulary; empty
@@ -105,6 +108,10 @@ struct SpeechTokenIds {
 };
 // Characters the vocabulary does not have, by character: how often each was read as [UNK].
 using SpeechUnknownCharacters = std::map<std::string, size_t>;
+// A text's ids (no BOS / EOS, no padding) appended to `ids`; a character
+// `vocabulary` does not have is [UNK] and counted in `unknown` (may be null).
+std::function<void(std::string_view text, std::vector<int32_t>& ids)> CharacterEncoder(
+    const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown);
 
 // The texts of `rows` as ids of `vocabulary` (no BOS / EOS, no padding); a
 // character it does not have is [UNK] and counted in `unknown` (may be null).

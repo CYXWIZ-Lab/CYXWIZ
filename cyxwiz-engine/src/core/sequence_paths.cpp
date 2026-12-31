@@ -197,7 +197,8 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
     for (const CompiledFieldPin& field : config.fields) {
         if (field.role != FieldRole::Input || field.pin_id < 0) continue;
         SequencePath& part = parts[field.pin_id];
-        part.steps = (field.name == kSpeechAudioField && InputIsSequenceSteps(config)) || field.name == kSoundPart;
+        part.steps = (field.name == kSpeechAudioField && InputIsSequenceSteps(config)) || field.name == kSoundPart ||
+                     (!field.type.empty() && field.lengths_padded && field.sample_shape.size() == 2);
         part.origin = field.pin_id;
     }
     const auto along = [&](const CompiledGraphEdge& edge) -> SequencePath {

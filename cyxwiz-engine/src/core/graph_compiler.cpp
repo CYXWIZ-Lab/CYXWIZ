@@ -5,6 +5,7 @@
 #include "attention_node_configuration.h"
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
+#include "pins_compile.h"
 #include "loss_node_types.h"
 #include "loss_ignore_index.h"
 #include "matching_pairs.h"
@@ -986,12 +987,20 @@ gui::NodeCategory RegisteredCategory(const gui::MLNode& node) {
     return metadata ? metadata->category : node.category;
 }
 
+GraphKinds KindsOf(std::function<bool(const gui::MLNode&)> model) {
+    return {std::move(model), IsLossNode,
+            [](const gui::MLNode& node) { return RegisteredCategory(node) == gui::NodeCategory::Training; }};
+}
+
 // The pins of the parts of every Data Loader that gives a paired speech set's
 // parts in the graph (text, speaker, audio, durations; TOFIX251 251.13,
 // 251.13b).
 std::unordered_set<int> PairedSpeechFieldPinIds(const std::vector<gui::MLNode>& nodes) {
     std::unordered_set<int> ids;
     for (const auto& node : nodes) {
+        // A saved list's pins are targets too, whatever they hold (TOFIX222).
+        if (gui::HasSavedPins(node))
+            for (const auto& pin : node.outputs) ids.insert(pin.id);
         if (!gui::IsPairedSpeechDataLoader(node)) continue;
         for (const auto& pin : node.outputs)
             for (const char* name : gui::kPairedSpeechFieldPins)
@@ -4109,6 +4118,12 @@ bool ContainsWhenFiltered(
     return node_ids.empty() || node_ids.count(node_id) > 0;
 }
 
+// A data step whose output columns are the numbers a model reads of a text.
+bool MakesNumbersOfText(gui::NodeType type) {
+    return type == gui::NodeType::TextTokenizer || type == gui::NodeType::TFIDFVectorizer ||
+           type == gui::NodeType::CountVectorizer || type == gui::NodeType::WordEmbeddings;
+}
+
 // A table whose training path runs a Text Tokenizer is a text graph: the
 // tokenizer decides what the model sees, so the Data Input's category (a
 // JSON Lines or CSV table with a text column, and for supervised windows a
@@ -6018,6 +6033,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
     }
 
     timing("structural_validation");
+    // The Data Loader the run batches by, and the pins it saves.
+    const gui::MLNode* run_loader =
+        dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
+    SavedPins saved_pins;
     // Extract dataset configuration
     if (dataset_node) {
         // dataset_name is what DataInputDialog::Apply writes when a dataset
@@ -6242,8 +6261,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
         auto cat_it_lbl = dataset_node->parameters.find("file_category");
         const std::string cat_str = (cat_it_lbl != dataset_node->parameters.end())
             ? cat_it_lbl->second : std::string();
-        const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
-
         const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
         std::shared_ptr<arrow::Schema> tabular_schema;
@@ -6315,8 +6332,22 @@ TrainingConfiguration GraphCompiler::CompileRun(
             }
         }
 
+        // The Data Loader's saved pins. A first loss that learns another pin
+        // than the label's needs no label.
+        const bool files = GraphCategoryLabelsFromStructure(cat_str);
+        // The step that makes what the model reads of a table's texts, or the
+        // Data Input for tagged sentences.
+        const auto text_step = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return ContainsWhenFiltered(training_path_ids, node.id) && MakesNumbersOfText(node.type);
+        });
+        const gui::MLNode* makes_data = IsSequenceTaggingCategory(cat_str) ? dataset_node : text_step != nodes.end() ? &*text_step : nullptr;
+        if (run_loader && !gui::IsPairedSpeechDataLoader(*run_loader))
+            saved_pins = ReadSavedPins(links, *dataset_node, *run_loader, loss_node, makes_data, tabular_schema, files, config);
+        const bool answers_are_pins = saved_pins.named && !saved_pins.answers_are_labels;
+        const bool labels_from_structure = files || answers_are_pins;
+
         if (!config.target.IsGeneratedByGraph()) {
-            if (!resolved_label_col.empty()) {
+            if (!resolved_label_col.empty() && !answers_are_pins) {
                 config.target.origin = TargetOrigin::DatasetColumn;
                 config.target.producer_node_id = dataset_node->id;
                 config.target.producer_node_name = dataset_node->name;
@@ -6451,7 +6482,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         // Text gets its features from the Text Tokenizer or a vectorizer, not
         // from the raw table's number columns (its label resolved since the
         // text label fix, TOFIX242 2.7c).
-        if (tabular_schema && config.input_shape.empty() &&
+        if (tabular_schema && config.input_shape.empty() && !saved_pins.named &&
             resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
             // The run's time-to-event loss reads the event column as a
             // target, not a feature, as the batchers do (TrainingTargetColumns).
@@ -6719,16 +6750,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
     if (dataset_node) {
         config.data_source_node_id = dataset_node->id;
     }
-    // The node whose pins carry a paired speech set's parts (TOFIX251
-    // 251.13b): the Data Loader the run batches by, when it gives the parts.
-    // The binding, the plan, the shape walk and the unread feature node read
-    // them there.
-    const gui::MLNode* run_loader =
-        dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
-    const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
-                                            gui::IsPairedSpeechDataLoader(*run_loader)
-                                        ? run_loader
-                                        : nullptr;
+    // The node whose pins carry the batch's parts (TOFIX251 251.13b): the Data
+    // Loader the run batches by, when it gives the parts. The binding, the
+    // plan, the shape walk and the unread feature node read them there.
+    const gui::MLNode* field_node =
+        saved_pins.named || (dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
+                             gui::IsPairedSpeechDataLoader(*run_loader))
+            ? run_loader
+            : nullptr;
     if (field_node) config.field_node_id = field_node->id;
     ValidateDataLoaderParts(nodes, links, dataset_node, run_loader, field_node, config);
     if (loss_node) {
@@ -6856,8 +6885,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
     ReportLegacyTextConfigNodes(config, nodes, links);
     const bool sparse_features = ValidateSparseFeatureTrainingContract(
         config, nodes, links, training_path_ids, sorted_ids);
+    // Word and POS ids packed side by side are one pin's; parts with pins of
+    // their own are joined as they come.
     const auto sequence_fusion =
-        DetectSequenceFeatureFusion(nodes, links, training_path_ids, config);
+        field_node ? std::nullopt : DetectSequenceFeatureFusion(nodes, links, training_path_ids, config);
     CollectGraphRuntimeOpNodeIds(
         nodes,
         links,
@@ -6901,6 +6932,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
     if (purpose != Purpose::Training && !GraphAudioClipsOf(config.dataset_name))
         for (auto& [pin, shape] : field_start_shapes)
             if (!shape.empty()) shape.front() = 0;
+    if (saved_pins.named)
+        field_start_shapes = CompilePins(saved_pins, nodes, links, *dataset_node, *run_loader,
+                                         KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); }), purpose, config);
     // Or the sound itself beside a plain audio set's features (251.21d).
     field_start_shapes.merge(CompileSoundParts(nodes, links, config));
     CompilePitch(nodes, links, field_node, config);
@@ -7137,7 +7171,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
             ApplyAudioFeatureShape(*node, purpose, config);
-            current_shape = config.input_shape;
+            // After a pin with a name (a Normalize) the pin's own shape goes on.
+            if (!saved_pins.named) current_shape = config.input_shape;
             if (branched) record_outputs(*node, current_shape);
             if (node->type == gui::NodeType::Normalize) {
                 CYXWIZ_BUILDER_INFO("GraphCompiler: Normalization enabled - mean={}, std={}",
@@ -7648,7 +7683,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
         const bool target_steps = (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type)) ||
                                   config.sequence_batch.enabled;
         if (!target_steps || !path.origin || path.rule.KeepsEveryLength()) return false;
+        const CompiledFieldPin* target_field = config.FieldNamed(compiled_loss.target_part);
         const std::string unit = config.sequence_batch.enabled                    ? "token"
+                                 : target_field && !target_field->type.empty()    ? "step"
                                  : compiled_loss.target_part == kSpeechAudioField ? "frame"
                                  : compiled_loss.target_part == kCleanPart        ? "sample"
                                                                                   : "character";
@@ -7978,7 +8015,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // The Embedding against the token vocabulary (TOFIX242 2.7e, TXT-19): the
     // registered table's own (a tokenized table) as at run start, else the
     // Text Tokenizer's cap on the path, which the real vocabulary may stay below.
-    if (!config.sequence_batch.enabled) {
+    if (!config.sequence_batch.enabled && !saved_pins.named) {
         const bool source_trains = dataset_node && !config.training_data_needs_pipeline_run &&
                                    !DataStepReadsTheSource(nodes, links, dataset_node->id);
         const auto arrow_dataset = source_trains ? GraphArrowDataset(config.dataset_name) : nullptr;
@@ -8326,6 +8363,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                      config.fields[clash.second].name + " lengths: a layer masks by one.",
                  layer.node_id, layer.name, errors::Compiler::InvalidConnectivity);
     }
+    if (saved_pins.named) CheckPinsAgainstModel(*run_loader, config);
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);
@@ -8398,9 +8436,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // strings.
     if (config.preprocessing_domain == PreprocessingDomain::Text && dataset_node) {
         const bool text_to_numbers = std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
-            return ContainsWhenFiltered(training_path_ids, node.id) &&
-                   (node.type == gui::NodeType::TextTokenizer || node.type == gui::NodeType::TFIDFVectorizer ||
-                    node.type == gui::NodeType::CountVectorizer || node.type == gui::NodeType::WordEmbeddings);
+            return ContainsWhenFiltered(training_path_ids, node.id) && MakesNumbersOfText(node.type);
         });
         if (!text_to_numbers) {
             AddIssue(config, IssueLevel::Error,
@@ -11200,68 +11236,9 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     const bool has_speakers = facts.has_speakers;
     config.field_rows = facts.rows;
 
-    std::unordered_map<int, const gui::MLNode*> node_by_id;
-    for (const auto& node : nodes) node_by_id[node.id] = &node;
-    std::unordered_map<int, std::vector<const gui::NodeLink*>> links_from;  // output pin id -> its links
-    for (const auto& link : links) links_from[link.from_pin].push_back(&link);
-    struct Reach {
-        bool input = false, target = false;
-        std::vector<const gui::MLNode*> readers;  // the model's nodes it reaches first
-        std::vector<int> target_losses;           // the loss nodes whose targets it is
-    };
-    const auto walk = [&](int pin_id) {
-        Reach reach;
-        std::queue<const gui::NodeLink*> queue;
-        std::unordered_set<int> visited;
-        const auto push = [&](int from_pin) {
-            if (const auto it = links_from.find(from_pin); it != links_from.end())
-                for (const gui::NodeLink* link : it->second) queue.push(link);
-        };
-        push(pin_id);
-        while (!queue.empty()) {
-            const gui::NodeLink* link = queue.front();
-            queue.pop();
-            const auto found = node_by_id.find(link->to_node);
-            if (found == node_by_id.end()) continue;
-            const gui::MLNode& node = *found->second;
-            if (IsLossNode(node)) {
-                const gui::NodePin* targets = LossTargetsPin(node);
-                if (targets && link->to_pin == targets->id) {
-                    reach.target = true;
-                    reach.target_losses.push_back(node.id);
-                }
-                continue;
-            }
-            // A Monotonic Alignment's Frames (TOFIX251 251.16a; design
-            // section 16): the part feeds the model, but only whole frame
-            // counts leave the aligner (the accepted practice of Glow-TTS,
-            // VITS and Grad-TTS; Speak reads a duration head instead), so it
-            // is no reader for the copy rule below. Its Means pin is a reader
-            // as any other: the Frames pin is the one exception.
-            if (node.type == gui::NodeType::MonotonicAlignment && node.inputs.size() > 1 &&
-                link->to_pin == node.inputs[1].id) {
-                reach.input = true;
-                continue;
-            }
-            // A Pitch node's values are parts of their own (TOFIX251
-            // 251.20b): it hands no audio on, and CompilePitch holds that
-            // they reach a prediction through a Duration Average only, one
-            // value a character (the accepted practice of FastSpeech 2 and
-            // FastPitch). The copy rule's second exception.
-            if (node.type == gui::NodeType::Pitch) continue;
-            if (!visited.insert(node.id).second || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
-            if (IsModelNode(node)) {
-                reach.input = true;
-                reach.readers.push_back(&node);
-                continue;
-            }
-            for (const auto& out : node.outputs) push(out.id);
-        }
-        return reach;
-    };
-
     const std::string quoted = "'" + source.name + "'";
-    std::map<std::string, Reach> reached;
+    const GraphKinds kinds = KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); });
+    std::vector<std::pair<std::string, PinReach>> reached;  // of the parts, in the pins' order
     bool speaker_wired = false;
     for (const char* name : gui::kPairedSpeechFieldPins) {
         CompiledFieldPin field;
@@ -11271,13 +11248,15 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         field.dtype = part == "audio" ? DataType::Float32 : part == "durations" ? DataType::Int32 : DataType::Int64;
         for (const auto& pin : field_node->outputs)
             if (pin.name == part) field.pin_id = pin.id;
-        const Reach reach = field.pin_id >= 0 ? walk(field.pin_id) : Reach{};
+        const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         // A part that only says which rows are the same is CheckMatchingPairs'
         // to judge: one other than the text is refused there (TOFIX222).
         const bool only_same_item = !reach.input && reach.target &&
                                     std::all_of(reach.target_losses.begin(), reach.target_losses.end(),
-                                                [&](int id) { return LossComparesPairs(node_by_id.at(id)->type); });
-        const bool wired = field.pin_id >= 0 && links_from.count(field.pin_id) > 0 && !only_same_item;
+                                                [&](int id) { return LossComparesPairs(FindNodeById(id, nodes)->type); });
+        const bool wired = field.pin_id >= 0 && !only_same_item &&
+                           std::any_of(links.begin(), links.end(),
+                                       [&](const gui::NodeLink& link) { return link.from_pin == field.pin_id; });
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         if (field.pin_id >= 0 && part != "audio")
             start_shapes[field.pin_id] = part == "speaker" ? std::vector<size_t>{} : std::vector<size_t>{tokens};
@@ -11298,7 +11277,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                          quoted + ".",
                      source.id, source.name, errors::Compiler::InvalidConnectivity);
         }
-        reached[part] = reach;
+        reached.emplace_back(part, reach);
         speaker_wired = speaker_wired || (wired && part == "speaker");
         config.fields.push_back(std::move(field));
     }
@@ -11320,84 +11299,8 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                          node.name, errors::Compiler::InvalidConnectivity);
     }
 
-    // A Matching Pairs Loss compares its part with itself, row by row, and
-    // never with the prediction (TOFIX222): the part may be what the model
-    // reads, and may be padded token ids. Another loss on a Paired Embeddings
-    // is refused for that alone (CheckMatchingPairs).
-    const auto compares_rows = [&](const gui::MLNode& loss) {
-        const gui::MLNode* source = PredictionSourceOf(loss, nodes, links);
-        return LossComparesPairs(loss.type) || (source && source->type == gui::NodeType::PairedEmbeddings);
-    };
-
-    // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
-    // made from its own target would learn to copy it (ruling Q12, per loss:
-    // the durations may feed the model and the duration loss's targets when
-    // that loss's prediction is not made from them).
-    for (const char* name : gui::kPairedSpeechFieldPins) {
-        const std::string part = name;
-        const Reach& reach = reached[part];
-        for (const int loss_id : reach.target_losses) {
-            const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
-                                               [loss_id](const CompiledLoss& loss) { return loss.node_id == loss_id; });
-            if (compiled != config.losses.end()) {
-                compiled->target_part = part;
-                const CompiledFieldPin* field = config.FieldNamed(part);
-                compiled->target_padded = field && field->lengths_padded;
-            }
-            const gui::MLNode& loss = *node_by_id.at(loss_id);
-            if (!reach.input || compares_rows(loss)) continue;
-            const gui::NodePin* predictions = LossPredictionsPin(loss);
-            std::unordered_set<int> made_from;
-            for (const auto& link : links) {
-                if (!predictions || link.to_node != loss_id || link.to_pin != predictions->id) continue;
-                const auto ancestors = CollectAncestorNodeIds(link.from_node, links);
-                made_from.insert(ancestors.begin(), ancestors.end());
-            }
-            if (std::none_of(reach.readers.begin(), reach.readers.end(),
-                             [&made_from](const gui::MLNode* reader) { return made_from.count(reader->id) > 0; }))
-                continue;
-            AddIssue(config, IssueLevel::Error,
-                     "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + part +
-                         " as its target, and its prediction is made from the " + part +
-                         ": a model that reads its own target learns to copy it",
-                     loss.id, loss.name, errors::Compiler::InvalidConnectivity);
-        }
-    }
-
-    // A padded target (TOFIX251 251.14): the audio and the durations train
-    // into a loss that reads each row's length (LossReadsTargetLengths: MSE,
-    // L1, Smooth L1 and Huber), which averages over the real steps only. Every
-    // other loss, extension losses too, reads each position of its targets,
-    // the padding too. The text holds token ids, classes: a class loss that
-    // reads each row's length is not in this version. Each loss on its own
-    // target (251.15).
-    for (const CompiledLoss& compiled : config.losses) {
-        if (!compiled.target_padded) continue;
-        const auto found = node_by_id.find(compiled.node_id);
-        if (found == node_by_id.end()) continue;
-        const gui::MLNode* loss_node = found->second;
-        const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
-        if (!target || compares_rows(*loss_node)) continue;
-        const std::string after = target->name == "audio" ? "frames" : "text";
-        const auto reduction = loss_node->parameters.find("reduction");
-        if (!LossReadsTargetLengths(loss_node->type)) {
-            AddIssue(config, IssueLevel::Error,
-                     "'" + loss_node->name + "' reads every position of its targets, and the " + target->name +
-                         " target is padded after each row's " + after +
-                         ". Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss",
-                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
-        } else if (target->name == "text") {
-            AddIssue(config, IssueLevel::Error,
-                     "The text target holds token ids, which are classes, and '" + loss_node->name +
-                         "' would learn them as numbers: a class loss that reads each row's length is not in this "
-                         "version",
-                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
-        } else if (reduction != loss_node->parameters.end() && reduction->second == "none") {
-            AddIssue(config, IssueLevel::Error,
-                     "Reduction none gives a value per step; training needs one number: choose mean or sum",
-                     loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
-        }
-    }
+    BindTargetParts(reached, nodes, links, config);
+    CheckPaddedTargets(nodes, links, config);
 
     // The Validation and Test rows come from the Data Split's ratios.
     if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
@@ -11429,7 +11332,8 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
           std::tuple{std::string("speaker"), facts.speakers,
                      std::string("the Train rows have ") + std::to_string(facts.speakers) + " speakers"}}) {
         if (needed == 0) continue;
-        for (const gui::MLNode* reader : reached[part].readers) {
+        const auto of_part = std::find_if(reached.begin(), reached.end(), [&](const auto& one) { return one.first == part; });
+        for (const gui::MLNode* reader : of_part->second.readers) {
             if (reader->type != gui::NodeType::Embedding) continue;
             long long rows = 10000;  // the model builder's default
             if (const auto it = reader->parameters.find("num_embeddings"); it != reader->parameters.end()) {
@@ -12080,9 +11984,9 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
             const gui::MLNode* from = FindNodeById(link.from_node, nodes);
             if (!from) continue;
             if (from->type == gui::NodeType::MonotonicAlignment)
-                loss.target_made_by = {from->id, link.from_pin, kSpeechDurationsField};
+                loss.target_made_by = {from->id, link.from_pin, kSpeechDurationsField, kSpeechTextField};
             else if (from->type == gui::NodeType::DurationAverage)
-                loss.target_made_by = {from->id, link.from_pin, kSpeechPitchField};
+                loss.target_made_by = {from->id, link.from_pin, kSpeechPitchField, kSpeechTextField};
         }
         if (!loss.target_made_by) {
             // Any other node of the model behind the targets (a second

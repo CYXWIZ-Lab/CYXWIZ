@@ -5,6 +5,7 @@
 #include "bert_encoder_contract.h"
 #include "class_part_counts.h"
 #include "compiled_graph_plan.h"
+#include "data_parts.h"
 #include "dataset_partitions.h"
 #include "fitted_step.h"
 #include "metric_learning_graph_contract.h"
@@ -137,6 +138,9 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // The named part of the batch it scales (TrainingConfiguration::fields);
+    // empty: the batch's one input.
+    std::string norm_part;
     // "training" (TOFIX253 Part B): measured at the start of each run on the
     // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
     // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
@@ -627,6 +631,7 @@ struct CompiledLoss {
         int node_id = -1;  // the node that makes it
         int pin_id = -1;   // its output pin
         std::string part;  // what it holds: kSpeechDurationsField or kSpeechPitchField
+        std::string lengths_part;  // the batch part it has a value a step of (the text the aligner reads)
         explicit operator bool() const { return node_id >= 0; }
         bool operator==(const MadeTarget&) const = default;
     };
@@ -641,6 +646,16 @@ struct CompiledLoss {
     std::string extension_name;
 
     bool operator==(const CompiledLoss&) const = default;
+};
+
+// How a table's named parts are read: the pins of the run's Data Loader, the
+// whole list, because what a pin reads depends on the others (ColumnsOfPin).
+// Empty: the batch is Data and Labels.
+struct LoaderPins {
+    std::vector<DataPin> pins;
+    std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+
+    bool Empty() const { return pins.empty(); }
 };
 
 /**
@@ -680,6 +695,8 @@ struct TrainingConfiguration {
     // The node whose output pins carry those parts (the field node; also
     // graph_plan.field_node_id); -1 without parts.
     int field_node_id = -1;
+    // How a table's parts are read, when they are its Data Loader's pins.
+    LoaderPins loader_pins;
     // Their rows in Train, Validation and Test, as the Data Split divides
     // them; 0 until the data is loaded.
     std::array<size_t, 3> field_rows{};

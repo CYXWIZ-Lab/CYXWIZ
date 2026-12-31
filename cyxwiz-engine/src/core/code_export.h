@@ -42,6 +42,10 @@ struct ExportNamedInput {
     std::vector<int> slot_reader_nodes{};
 };
 
+// The names of a Data Loader's pins as a script can write them, in their order:
+// letters, digits and '_', no word of the language or of the script, each once.
+std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins);
+
 // Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 28): a
 // Length Regulator's frames, each row's sum of its durations. The forward
 // writes them after the regulator's line, and the layers in `reader_nodes`

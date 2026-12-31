@@ -5,10 +5,12 @@
 #include "feature_column_gather.h"
 #include "label_policy.h"
 #include "missing_values.h"
+#include "paired_speech_text.h"
 #include "path_text.h"
 
 #include <arrow/api.h>
 #include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
@@ -301,10 +303,12 @@ public:
     bool Prepare(const PartPreparation& preparation) override {
         // The label's numbers that are its classes are read where they lie.
         policy_ = classes_;
+        format_.ids = policy_ ? policy_->num_classes : 0;
         if (policy_ && policy_->classes.empty() && !IsText(Column())) return true;
         if (!policy_) {
             RefuseNumbersNotToldApart(preparation);
             policy_ = Values(preparation);
+            format_.ids = policy_->classes.size();
         }
         return Number(preparation);
     }
@@ -435,25 +439,37 @@ private:
 
 class TextReader final : public TableReader {
 public:
-    explicit TextReader(const PartSource& source) : TableReader(source), encode_(source.encode) {
+    explicit TextReader(const PartSource& source) : TableReader(source), encode_(source.encode), lowercase_(source.lowercase) {
         if (!IsText(Column())) RefuseStored(0, "Text reads texts");
-        if (!encode_) throw std::runtime_error("Pin '" + pin_.name + "' is Text and has no vocabulary to make token ids with.");
         format_.steps = true;
         format_.multiple = kStepMultiple;
         format_.above = kStepAbove;
-        format_.filler = source.pad_id;
+        format_.filler = encode_ ? source.pad_id : kSpeechTextPadId;
     }
 
     bool Prepare(const PartPreparation& preparation) override {
         ids_ = {};
         ids_.starts.reserve(rows_ + 1);
         format_.longest = 1;
+        TextEncoder encode = encode_;
+        SpeechUnknownCharacters unknown[3];  // of Train, Validation and Test
+        TextEncoder of_part[3];
+        if (!encode) {
+            const std::optional<CharacterVocabulary> vocabulary = Characters(preparation);
+            if (!vocabulary) return false;
+            for (size_t part = 0; part < 3; ++part) of_part[part] = CharacterEncoder(*vocabulary, &unknown[part]);
+            format_.ids = vocabulary->tokens.size();
+        }
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
-            if (!cell.empty() && preparation.Uses(static_cast<size_t>(row))) encode_(cell, ids_.values);
+            const int part = preparation.PartOf(static_cast<size_t>(row));
+            if (!cell.empty() && preparation.Uses(static_cast<size_t>(row))) (encode ? encode : of_part[part])(cell, ids_.values);
             ids_.EndRow(pin_.cut_after);
             format_.longest = std::max(format_.longest, static_cast<size_t>(ids_.Length(static_cast<size_t>(row))));
         });
         ids_.values.shrink_to_fit();
+        constexpr const char* kParts[] = {"Train", "Validation", "Test"};
+        for (size_t part = 0; part < 3; ++part)
+            if (const std::string said = SpeechUnknownCharactersText(kParts[part], unknown[part]); !said.empty()) spdlog::warn("{}{}", Here(), said);
         return whole;
     }
 
@@ -469,7 +485,31 @@ public:
     }
 
 private:
-    TextEncoder encode_;
+    // The Train rows' characters, from the fitted step or fitted now; nothing
+    // when the run was stopped.
+    std::optional<CharacterVocabulary> Characters(const PartPreparation& preparation) const {
+        if (preparation.fitted)
+            for (const FittedStep& step : *preparation.fitted) {
+                if (step.kind != kTextCharacters || step.node != pin_.name) continue;
+                CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
+                if (const std::string change = SpeechLowercaseChange(vocabulary, lowercase_); !change.empty()) throw std::runtime_error(change);
+                return vocabulary;
+            }
+        if (!preparation.may_fit) throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which characters its texts have. Train it again.");
+        std::vector<std::string> texts;
+        const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
+            if (preparation.PartOf(static_cast<size_t>(row)) == 0) texts.emplace_back(cell);
+        });
+        if (!whole) return std::nullopt;
+        if (texts.empty()) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
+        FittedStep step = FitCharacterVocabulary(texts, lowercase_, pin_.name);
+        CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
+        if (preparation.fitted) preparation.fitted->push_back(std::move(step));
+        return vocabulary;
+    }
+
+    const TextEncoder encode_;
+    const bool lowercase_;
     RowsOfSteps<int32_t> ids_;
 };
 

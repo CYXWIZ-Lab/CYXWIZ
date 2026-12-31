@@ -256,7 +256,6 @@ set(ENGINE_SOURCES
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
-    src/core/split_row_order.cpp
     src/core/prepared_audio_set.cpp
     src/core/data_types.cpp
     src/core/data_parts.cpp
@@ -6641,6 +6640,22 @@ target_link_libraries(test_part_reader PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_part_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_part_reader)
 
+# ===== Test: the batches of a Data Loader's pins: a part a pin, the order of the rows, resume, refusals, a type from outside (TOFIX222) =====
+add_executable(test_pins_batcher
+    tests/test_pins_batcher.cpp
+)
+target_link_libraries(test_pins_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pins_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pins_batcher)
+
+# ===== Test: the pins of a Data Loader are what trains: compile, train, resume, test, show, export, refusals (TOFIX222) =====
+add_executable(test_pins_training
+    tests/test_pins_training.cpp
+)
+target_link_libraries(test_pins_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pins_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pins_training)
+
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
     tests/test_data_columns_presentation.cpp
@@ -11248,6 +11263,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_dashboard_samples
     test_data_parts
     test_part_reader
+    test_pins_batcher
+    test_pins_training
     test_data_columns_presentation
     test_data_loader_presentation
     test_batch_preview
