@@ -206,7 +206,7 @@ uint64_t ImageGalleryView::Refresh() {
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     std::string key = config ? PartsKey(*config, dataset_) : parts_key_;
     // Which images are left out is a compile's: no key of its own.
-    if (config && !key.empty() && (!config->image_excluded_files.empty() || !config->image_unreadable_files.empty()))
+    if (config && !key.empty() && (!config->excluded_files.empty() || !config->image_unreadable_files.empty()))
         key += "|left out in " + std::to_string(live_compile_->ResultSerial());
     if (table.get() == index_seen_ && key == parts_key_) return generation_;
     index_seen_ = table.get();
@@ -216,7 +216,7 @@ uint64_t ImageGalleryView::Refresh() {
     std::optional<samples::Category> parts;
     if (config && !parts_key_.empty()) {
         // As training splits them (CountImageSplit): the readable ones a
-        // Quality node does not leave out.
+        // step of the graph does not leave out.
         const std::vector<std::string> files = LeftOutImages(*config);
         const std::unordered_set<std::string> left_out(files.begin(), files.end());
         std::vector<size_t> usable;

@@ -106,6 +106,7 @@ std::vector<sound_profile::PreparedSet> ListPreparedAudioSets(const DataRegistry
         set.settings = PreparedSettingsLine(metadata->Get("settings").ValueOr(""));
         set.clip = metadata->Get("clip").ValueOr("");
         if (!metadata->Get("voice_activity").ValueOr("").empty()) set.settings += ", without its silence";
+        if (!metadata->Get("level").ValueOr("").empty()) set.settings += ", brought to one level";
         set.sample_rate = std::atoi(metadata->Get("sample_rate").ValueOr("0").c_str());
         set.device = metadata->Get("device").ValueOr("");
         if (const size_t colon = set.device.find(':'); colon != std::string::npos) set.device.erase(0, colon + 1);

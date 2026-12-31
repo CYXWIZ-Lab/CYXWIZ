@@ -25,6 +25,9 @@ bool JobOf(gui::NodeType type, Job& job);
 // An image step Prepare's image recipe shows (TOFIX178 1.6): Resize, the
 // crops, flips, colour and OpenCV steps and the augmentations.
 bool IsImageStepType(gui::NodeType type);
+// A step of recordings it shows: Voice Activity, Even Out the Level, the
+// features and Audio Augmentation.
+bool IsSoundStepType(gui::NodeType type);
 
 struct GraphNode {
     int id = -1;

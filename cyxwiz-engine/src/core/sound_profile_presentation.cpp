@@ -171,7 +171,8 @@ std::vector<Finding> Findings(const SoundIndex& index, const Totals& t) {
     std::vector<Finding> out;
     const auto add = [&](SoundCheck check, const char* one, const char* many, const std::string& more = {}) {
         if (const size_t n = t.of_check[Bit(check)]; n > 0)
-            out.push_back({CountText(n) + " " + (n == 1 ? one : many) + more + ".", SoundChecks()[Bit(check)].key});
+            out.push_back({CountText(n) + " " + (n == 1 ? one : many) + more + ".", SoundChecks()[Bit(check)].key, n,
+                           (check & (kSoundQuiet | kSoundLongSilence | kSoundClipped | kSoundCopy)) != 0});
     };
     const auto found = [&](SoundCheck check) { return t.of_check[Bit(check)]; };
     std::string below = Whose(index, kSoundQuiet, found(kSoundQuiet));

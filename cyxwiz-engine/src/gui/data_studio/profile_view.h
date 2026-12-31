@@ -65,6 +65,8 @@ public:
     std::function<void()> on_correlation;
     // The recordings a check of the sound profile found, in Explore > Samples.
     std::function<void(const std::string& check)> on_samples;
+    // Prepare > Recipe with a step for the recordings a check found, how many.
+    std::function<void(const std::string& check, size_t count)> on_fix;
 
     // The graph's Data Input node this table is (TOFIX129 D7a G1), -1 for a
     // table that is not one: the roles set here are written into it
