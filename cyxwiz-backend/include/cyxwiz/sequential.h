@@ -909,6 +909,9 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
 
+    size_t WordNumEmbeddings() const { return word_embedding_.NumEmbeddings(); }
+    size_t PosNumEmbeddings() const { return pos_embedding_.NumEmbeddings(); }
+
 private:
     EmbeddingModule word_embedding_;
     EmbeddingModule pos_embedding_;

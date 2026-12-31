@@ -60,6 +60,8 @@ static RowPredictions ReadClasses(const TrainingConfiguration& trained, const Te
         throw std::invalid_argument("Row prediction class width exceeds the class index limit");
     const float* values = outputs.ReadData<float>();
     const auto mode = ClassificationDecisionModeForLoss(trained.loss_type);
+    const bool need_probabilities = keep_probabilities || !trained.decision.Empty();
+    const auto form = need_probabilities ? ModelPredictionForm(trained) : PredictionForm::Unknown;
     out.classes.reserve(rows);
     if (keep_probabilities) out.probabilities.reserve(rows);
     std::vector<float> probabilities;
@@ -68,10 +70,10 @@ static RowPredictions ReadClasses(const TrainingConfiguration& trained, const Te
         if (!std::all_of(row, row + width, [](float x) { return std::isfinite(x); }))
             throw std::invalid_argument("Row prediction needs finite class scores");
         int predicted = ClassificationPredictedClass(row, width, mode);
-        if (keep_probabilities || !trained.decision.Empty()) {
+        if (need_probabilities) {
             probabilities.clear();
             probabilities.reserve(UsesScalarBinaryTargets(trained.loss_type) ? 2 : width);
-            const size_t classes = ClassificationClassProbabilities(row, width, mode, probabilities);
+            const size_t classes = ClassificationClassProbabilities(row, width, mode, probabilities, form);
             if (!trained.decision.Empty() && classes >= 2)
                 predicted = ApplyModelDecision(trained.decision, probabilities);
             if (keep_probabilities) out.probabilities.push_back(std::move(probabilities));

@@ -73,6 +73,7 @@ void InspectImages(SmokeRunResult& result, const ImageDatasetBatcher& source,
     const auto* scores = predictions.ReadData<float>();
     const auto* labels = batch.labels.ReadData<int32_t>();
     result.classes = source.ClassNames();
+    const auto score_form = ModelPredictionForm(config);
     for (size_t i = 0; i < batch.size; ++i) {
         const size_t row = static_cast<size_t>(batch.row_ids[i]);
         if (row >= source.Files().size() || labels[i] < 0 || static_cast<size_t>(labels[i]) >= shape[1]) continue;
@@ -85,7 +86,7 @@ void InspectImages(SmokeRunResult& result, const ImageDatasetBatcher& source,
         image.label = labels[i];
         auto& p = image.probabilities;
         ClassificationClassProbabilities(scores + i * shape[1], shape[1],
-                                           ClassificationDecisionMode::MulticlassScores, p);
+                                           ClassificationDecisionMode::MulticlassScores, p, score_form);
         image.predicted = static_cast<int>(std::max_element(p.begin(), p.end()) - p.begin());
         result.images.push_back(std::move(image));
     }

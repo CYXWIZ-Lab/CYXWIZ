@@ -111,7 +111,7 @@ void CheckHealth(int port, const char* address = "127.0.0.1") {
 struct ModelFixture {
     std::filesystem::path root;
     std::filesystem::path path;
-    explicit ModelFixture(bool tagger = false, bool batch_first = true) {
+    explicit ModelFixture(bool tagger = false, bool batch_first = true, bool classifier = false) {
         root = std::filesystem::temp_directory_path() /
             ("cyxwiz-serving-lifecycle-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
         std::filesystem::create_directory(root);
@@ -141,6 +141,7 @@ struct ModelFixture {
             graph["nodes"][2]["parameters"]["num_classes"] = "3";
             model.Add<cyxwiz::EmbeddingModule>(6, 3, -1);
         } else {
+            if (classifier) graph["nodes"][3] = node(4, gui::NodeType::CrossEntropyLoss, json::object());
             model.Add<cyxwiz::LinearModule>(2, 2, true);
         }
         auto parameters = model.GetModule(0)->GetParameters();
@@ -151,7 +152,11 @@ struct ModelFixture {
                 for (size_t i = 0; i < 18; ++i)
                     values[i] = i / 3 % 3 == i % 3 ? static_cast<float>(i / 3 + 1) : -1.0f;
             } else {
-                std::fill_n(values, parameter.NumElements(), name == "weight" ? 1.0f : 0.0f);
+                std::fill_n(values, parameter.NumElements(), name == "weight" && !classifier ? 1.0f : 0.0f);
+                if (classifier && name == "bias") {
+                    values[0] = 0.2f;
+                    values[1] = 0.8f;
+                }
             }
         }
         model.GetModule(0)->SetParameters(parameters);
@@ -160,6 +165,14 @@ struct ModelFixture {
         options.include_graph = true;
         options.include_training_history = false;
         options.include_optimizer_state = false;
+        if (classifier) {
+            cyxwiz::TrainingConfiguration trained;
+            trained.loss_type = gui::NodeType::CrossEntropyLoss;
+            trained.layers.emplace_back().type = gui::NodeType::Dense;
+            trained.decision.has_threshold = true;
+            trained.decision.threshold = 0.7;
+            options.custom_metadata = cyxwiz::TrainingExportMetadata(trained).custom_metadata;
+        }
         if (tagger) {
             const auto tags = root / "tags.txt";
             std::ofstream(tags) << "O\nB\nI\n";
@@ -209,6 +222,22 @@ void TestServingAssetsSnapshot() {
           "a later model does not inherit deployment assets");
 }
 
+void TestSavedScoreForm() {
+    ModelFixture classifier(false, true, true);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(classifier.path.string()), "load classifier with threshold");
+    Check(server.Start(0), "start classifier");
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_read_timeout(30);
+    const auto response = client.Post("/v1/predict", R"({"input":[[1,2],[3,4]]})", "application/json");
+    Check(response && response->status == 200, "serve saved logits");
+    const auto result = nlohmann::json::parse(response->body);
+    Check(result.at("predicted") == nlohmann::json::array({0, 0}), "threshold applies to normalized logits");
+    for (const auto& row : result.at("probabilities"))
+        Check(std::abs(row.at(1).get<double>() - 0.6456563) < 1e-6, "served probability matches PyTorch");
+    server.Stop();
+}
+
 void TestSequenceRequests(bool batch_first) {
     using json = nlohmann::json;
     ModelFixture tagger(true, batch_first);
@@ -248,6 +277,36 @@ void TestSequenceRequests(bool batch_first) {
     input["sequence_lengths"] = {1, 2, 3, 4, 5};
     const auto wrong = predict();
     Check(wrong && wrong->status == 400, "one length per timestep is rejected");
+
+    const auto invalid = [&](const char* field, const json& value) {
+        input = {{"word_ids", words}};
+        input[field] = value;
+        const auto rejected = predict();
+        Check(rejected && rejected->status == 400,
+              std::string("expected HTTP 400 for ") + field + ", got " +
+                  (rejected ? std::to_string(rejected->status) + " " + rejected->body : "no response"));
+        const auto error = json::parse(rejected->body).at("error");
+        Check(error.at("code") == "invalid_input" &&
+                  error.at("message").get<std::string>().find(field) != std::string::npos,
+              std::string("invalid sequence response identifies ") + field);
+    };
+    invalid("word_ids", {1, 6});  // first ID outside the six-row table
+    invalid("word_ids", {-1, 2});
+    invalid("word_ids", {1, 2.5});
+    invalid("word_ids", {"1x", 2});
+    invalid("word_ids", json::array({json::array(), json{1, 2}}));
+    invalid("pos_ids", json::array({json::array(), words[1]}));
+    invalid("attention_mask", {{1, 1, 0, 0, 0}, {1, 1, 2, 1, 1}});
+    invalid("sequence_lengths", {-1, 5});
+    invalid("sequence_lengths", {2, 6});
+    input = {{"word_ids", {{1, 2, 3, 4, 99}, {5, 4, 3, 2, 1}}},
+             {"attention_mask", {{1, 1, 1, 1, 0}, {1, 1, 1, 1, 1}}}};
+    const auto masked = predict();
+    Check(masked && masked->status == 200, "padding replaces a masked ID outside the vocabulary");
+    input = {{"word_ids", words}, {"sequence_lengths", {2, 5}}};
+    const auto retry = predict();
+    Check(retry && retry->status == 200 && json::parse(retry->body).at("sequence") == decoded,
+          "a rejected sequence does not change the next valid prediction");
     server.Stop();
 }
 
@@ -1051,6 +1110,7 @@ int main() {
         TestLengthsContract();
         TestGeneratedPartOfACharacter();
         TestServingAssetsSnapshot();
+        TestSavedScoreForm();
         TestSequenceRequests(true);
         TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";

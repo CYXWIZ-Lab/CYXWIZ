@@ -1,4 +1,5 @@
 #include "inference/numeric_inference_input.h"
+#include "inference/sequence_inference_input.h"
 
 #include <nlohmann/json.hpp>
 
@@ -8,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using json = nlohmann::json;
@@ -72,6 +74,57 @@ void TestFloat32Range() {
     }
 }
 
+void TestSequenceRows() {
+    using cyxwiz::ParseSequenceInferenceInput;
+    const auto max_id = (std::numeric_limits<int64_t>::max)();
+    const auto min_id = (std::numeric_limits<int64_t>::min)();
+    const auto single = ParseSequenceInferenceInput(
+        {{"word_ids", {min_id, max_id, "-9223372036854775808", "9223372036854775807", "+7", -0x1p63, 1.0}}});
+    Check(single.batch == 1 && single.length == 7 &&
+              single.word_ids == std::vector<int64_t>{min_id, max_id, min_id, max_id, 7, min_id, 1},
+          "flat request preserves signed Int64 boundaries, integer text and whole floats");
+    const auto batch = ParseSequenceInferenceInput(
+        {{"word_ids", {{1, 2, 3}, {4, 5, 6}}}, {"pos_ids", {{2, 3, 4}, {5, 6, 7}}},
+         {"attention_mask", {{1, 1, 0}, {1, 1, 1}}}, {"sequence_lengths", {0, 3}}});
+    Check(batch.batch == 2 && batch.length == 3 && batch.word_ids == std::vector<int64_t>{1, 2, 3, 4, 5, 6} &&
+              batch.pos_ids == std::vector<int64_t>{2, 3, 4, 5, 6, 7} &&
+              batch.attention_mask == std::vector<int64_t>{1, 1, 0, 1, 1, 1} &&
+              batch.sequence_lengths == std::vector<int64_t>{0, 3},
+          "row-major words, POS and mask stay aligned and decode lengths include zero and full width");
+    Check(ParseSequenceInferenceInput({{"word_ids", json::array({json::array({1})})}}).length == 1,
+          "a one-token sequence is valid");
+
+    const auto invalid = [](const char* field, const json& value) {
+        json input = {{"word_ids", {{1, 2}, {3, 4}}}};
+        input[field] = value;
+        Reject([&] { (void)ParseSequenceInferenceInput(input); }, std::string("invalid ") + field + ": " + value.dump());
+    };
+    for (const json& value : std::vector<json>{
+             nullptr, false, 1.1, -1.1, 0x1p63, std::nextafter(-0x1p63, -0x1p64),
+             (std::numeric_limits<uint64_t>::max)(), std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN(), "", "+", "-1x", "+-1", "1.5", " 2", "1 ",
+             "9223372036854775808", "-9223372036854775809", std::string("1\0x", 3)}) {
+        invalid("word_ids", json::array({value}));
+    }
+    for (const char* field : {"word_ids", "pos_ids", "attention_mask"}) {
+        invalid(field, nullptr);
+        invalid(field, json::array());
+        invalid(field, json::array({json::array(), json::array({1, 0})}));
+        invalid(field, {{1, 0}, {1}});
+        invalid(field, json::array({1, json::array({1, 0})}));
+        invalid(field, json::array({json::array({1, 0}), 0}));
+    }
+    invalid("pos_ids", {1, 2, 3, 4});
+    invalid("attention_mask", {{1, 2}, {1, 0}});
+    invalid("attention_mask", {{1, 1}, {-1, 0}});
+    invalid("sequence_lengths", json::array());
+    invalid("sequence_lengths", {1});
+    invalid("sequence_lengths", {{1}, {2}});
+    invalid("sequence_lengths", {-1, 2});
+    invalid("sequence_lengths", {2, 3});
+    invalid("sequence_lengths", {1.5, 2});
+}
+
 void TestShape() {
     auto parsed = cyxwiz::ParseNumericInferenceInput(json{{{1, 2}, {3, 4}, {5, 6}}});
     Check(parsed.shape == std::vector<size_t>({1, 3, 2}), "lists in lists keep their shape");
@@ -110,6 +163,7 @@ int main() {
         TestRows();
         TestFloat32Range();
         TestShape();
+        TestSequenceRows();
         std::cout << "Numeric inference input: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {

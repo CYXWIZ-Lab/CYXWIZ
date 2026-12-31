@@ -12,6 +12,7 @@
 #include "support/moons_mlp_fixture.h"
 
 #include <cyxwiz/feature_importance.h>
+#include <cyxwiz/sequential.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -56,6 +57,21 @@ void CheckRowContract() {
     Refused([&] { ScoredColumns({{1.0, 2.0}}, {0, 0}); }, "column");
     Check(ScoredColumns({{1.0, 2.0}, {3.0, 4.0}}, {1, 0}) ==
               std::vector<std::vector<double>>{{2.0, 1.0}, {4.0, 3.0}}, "order of picked columns");
+    const float ambiguous[] = {0.2f, 0.8f, 0.8f, 0.2f};
+    trained.decision.has_threshold = true;
+    trained.decision.threshold = 0.7;
+    const Tensor rows({2, 2}, ambiguous);
+    const auto scored = ClassesFromOutputs(trained, rows);
+    Check(scored.classes == std::vector<int>({0, 0}) &&
+              std::abs(scored.probabilities[0][1] - 0.6456563f) < 1e-6f &&
+              ClassIndicesFromOutputs(trained, rows) == scored.classes,
+          "row logits that sum to one use the trained loss before thresholding");
+    trained.layers.back().type = gui::NodeType::Softmax;
+    const auto normalized = ClassesFromOutputs(trained, rows);
+    Check(normalized.classes == std::vector<int>({1, 0}) && normalized.probabilities[0][1] == 0.8f,
+          "a retained Softmax head passes its probabilities through");
+    trained.decision = {};
+    trained.layers.back().type = gui::NodeType::Dense;
     trained.loss_type = gui::NodeType::BCEWithLogits;
     trained.output_size = 1;
     Refused([&] { ClassesFromOutputs(trained, Tensor({2, 2}, scores)); }, "width");
@@ -66,6 +82,42 @@ void CheckRowContract() {
     trained.decision.threshold = 0.8;
     const auto kept = ClassesFromOutputs(trained, Tensor({4, 1}, scores));
     Check(kept.classes == std::vector<int>({0, 0, 0, 1}), "the saved threshold applies to each row");
+}
+
+void CheckRunTestScores() {
+    auto dataset = test::MoonsDataset(8, 42);
+    auto trained = test::MoonsMlpConfig("moons");
+    trained.preprocessing = {};
+    trained.layers.resize(1);
+    trained.layers.front().units = 2;
+    trained.shuffle = false;
+    auto model = std::make_shared<SequentialModel>();
+    model->Add<LinearModule>(2, 2, true);
+    auto parameters = model->GetModule(0)->GetParameters();
+    auto& weights = parameters.at("weight");
+    std::fill_n(weights.MutableData<float>(), weights.NumElements(), 0.0f);
+    float* bias = parameters.at("bias").MutableData<float>();
+    bias[0] = 0.2f;
+    bias[1] = 0.8f;
+    model->GetModule(0)->SetParameters(parameters);
+
+    for (bool threshold : {false, true}) {
+        trained.decision.has_threshold = threshold;
+        trained.decision.threshold = 0.7;
+        TestExecutor run(trained, dataset, "label", TestDatasetScope::EntireProvidedDataset);
+        run.SetModel(model);
+        run.Test(3);  // include the partial final batch
+        const auto metrics = run.GetMetrics();
+        Check(metrics.is_complete && metrics.predictions.size() == 8 && metrics.confidences.size() == 8 &&
+                  metrics.class_probabilities.size() == 16, "Run Test keeps each score row");
+        for (size_t i = 0; i < 8; ++i) {
+            const int predicted = threshold ? 0 : 1;
+            Check(metrics.predictions[i] == predicted &&
+                      std::abs(metrics.class_probabilities[2 * i + 1] - 0.6456563f) < 1e-6f &&
+                      metrics.confidences[i] == metrics.class_probabilities[2 * i + predicted],
+                  "Run Test curves, threshold and confidence share the PyTorch distribution");
+        }
+    }
 }
 
 void CheckBaselineIsTheTestAccuracy() {
@@ -198,6 +250,7 @@ int main() {
         CheckRefusals();
         CheckScoredImportance();
         CheckModelInputsCache();
+        CheckRunTestScores();
         CheckBaselineIsTheTestAccuracy();
         const std::string device_error = test::TrainingDeviceProblem();
         Check(device_error.empty(), device_error);

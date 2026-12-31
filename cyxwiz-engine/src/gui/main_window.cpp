@@ -1628,7 +1628,7 @@ MainWindow::MainWindow()
             const auto info = training.GetActiveModelSnapshot().info;
             if (!info->evaluation_config) return "There is no trained model in use.";
             cyxwiz::ModelDecision decision = info->evaluation_config->decision;
-            decision.scores = cyxwiz::DecisionScoresForLoss(info->evaluation_config->loss_type);
+            decision.scores = cyxwiz::DecisionScoresForModel(*info->evaluation_config);
             if (!threshold && !calibration) decision = cyxwiz::ModelDecision{};
             if (threshold) {
                 // Platt and isotonic calibrate one class's score: a threshold

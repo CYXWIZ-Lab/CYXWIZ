@@ -815,6 +815,9 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
 
     const auto decision_mode =
         ClassificationDecisionModeForLoss(config_.loss_type);
+    const auto score_form = ModelPredictionForm(config_);
+    std::vector<float> probabilities;
+    probabilities.reserve(std::max<size_t>(output_width, 2));
 
     // Inputs Explain can use: not token ids (an Embedding's input).
     const bool token_ids = !config_.layers.empty() && (config_.layers.front().type == gui::NodeType::Embedding ||
@@ -834,19 +837,13 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
             ? static_cast<int>(target_classes[b])
             : ClassificationTargetClass(target_data + b * output_width, output_width, decision_mode);
 
-        // Get confidence
-        float confidence = ClassificationConfidence(
-            sample_pred, output_width, pred_class, decision_mode);
-
-        // Class probabilities for the ROC / PR curves
-        std::vector<float> probabilities;
+        // Curves, thresholds and confidence all refer to the same distribution.
+        probabilities.clear();
         const size_t classes = ClassificationClassProbabilities(
-            sample_pred, output_width, decision_mode, probabilities);
-        // The model's kept threshold and calibration (Results > Test).
-        if (!config_.decision.Empty() && classes >= 2) {
+            sample_pred, output_width, decision_mode, probabilities, score_form);
+        if (!config_.decision.Empty() && classes >= 2)
             pred_class = ApplyModelDecision(config_.decision, probabilities);
-            confidence = probabilities[static_cast<size_t>(pred_class)];
-        }
+        const float confidence = probabilities.at(static_cast<size_t>(pred_class));
 
         // Update metrics
         UpdateMetrics([&, pred_class, true_class, confidence, classes](TestingMetrics& m) {

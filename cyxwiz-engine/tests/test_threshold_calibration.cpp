@@ -274,21 +274,64 @@ void CheckModelDecision() {
     const float distribution[3] = {0.2f, 0.5f, 0.3f};
     Check(DecisionProbabilities(scores, distribution, 3) == std::vector<float>({0.2f, 0.5f, 0.3f}),
           "a distribution is used as it is");
+    // PyTorch softmax([0.2, 0.8]) crosses 0.6, but not 0.7. The same
+    // pair from a retained Softmax is already a distribution.
+    const float ambiguous[] = {0.2f, 0.8f};
+    scores.scores = "logits";
+    scores.has_threshold = true;
+    scores.threshold = 0.7;
+    auto raw_scores = DecisionProbabilities(scores, ambiguous, 2);
+    Check(Near(raw_scores.at(1), 0.6456563, 1e-6) && ApplyModelDecision(scores, raw_scores) == 0,
+          "unit-sum logits still need softmax before the threshold");
+    scores.scores = "probabilities";
+    auto ready = DecisionProbabilities(scores, ambiguous, 2);
+    Check(ready == std::vector<float>({0.2f, 0.8f}) && ApplyModelDecision(scores, ready) == 1,
+          "a retained Softmax is applied once");
     scores.scores = "sigmoid";
     const float logit = 0.0f;
     Check(DecisionProbabilities(scores, &logit, 1) == std::vector<float>({0.5f, 0.5f}), "one logit: {1 - p, p}");
     Check(DecisionScoresForLoss(gui::NodeType::BCEWithLogits) == "sigmoid" &&
               DecisionScoresForLoss(gui::NodeType::BCELoss) == "probabilities" &&
-              DecisionScoresForLoss(gui::NodeType::CrossEntropyLoss) == "softmax",
+              DecisionScoresForLoss(gui::NodeType::CrossEntropyLoss) == "logits" &&
+              DecisionScoresForLoss(gui::NodeType::FocalLoss) == "logits" &&
+              DecisionScoresForLoss(gui::NodeType::NLLLoss) == "log_probabilities",
           "the scores word follows the loss");
 
     // An export carries it; a package without one carries nothing.
     TrainingConfiguration config;
     config.decision = d;
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.layers.emplace_back().type = gui::NodeType::Dense;
     const auto metadata = TrainingExportMetadata(config).custom_metadata;
     ModelDecision exported;
     Check(metadata.count("decision") && ModelDecisionFromJson(metadata.at("decision"), exported) && exported.threshold == 0.3,
           "an export's manifest carries the kept decision");
+    Check(exported.scores == "logits" &&
+              Near(DecisionProbabilities(exported, ambiguous, 2)[1], 0.6456563, 1e-6),
+          "export refreshes a legacy decision from the trained head");
+    config.layers.emplace_back().type = gui::NodeType::Softmax;
+    config.layers.emplace_back().type = gui::NodeType::Identity;
+    Check(DecisionScoresForModel(config) == "probabilities", "retained Softmax under Identity");
+
+    // The first prediction pin is authoritative for a graph with several heads.
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.heads.push_back({3, 30});
+    plan.nodes.push_back({gui::NodeType::Dense, 1});
+    plan.nodes.push_back({gui::NodeType::Softmax, 2});
+    plan.edges.push_back({1, 10, 3, 30});
+    Check(DecisionScoresForModel(config) == "logits", "an unrelated Softmax cannot change a Dense head");
+    plan.edges.front().from_node_id = 2;
+    Check(DecisionScoresForModel(config) == "probabilities", "graph retains a real Softmax");
+    config.output_activation_left_out_node_id = 2;
+    Check(DecisionScoresForModel(config) == "logits", "compiled-out Softmax gives logits");
+    ModelDecision legacy;
+    Check(ModelDecisionFromJson(R"({"threshold":{"positive":1,"value":0.7}})", legacy) &&
+              DecisionProbabilities(legacy, ambiguous, 2) == ready,
+          "old packages without a score marker retain the distribution heuristic");
+    scores.scores = "log_probabilities";
+    const float logp[] = {std::log(0.2f), std::log(0.8f)};
+    Check(Near(DecisionProbabilities(scores, logp, 2)[1], 0.8, 1e-6), "NLL recovers log probabilities");
     Check(TrainingExportMetadata(TrainingConfiguration{}).custom_metadata.count("decision") == 0, "no decision: no entry");
 }
 

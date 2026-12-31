@@ -3,6 +3,7 @@
 #include "local_http.h"
 #include "metric_learning_inference_input.h"
 #include "numeric_inference_input.h"
+#include "sequence_inference_input.h"
 #include "text_inference_input.h"
 #include "../core/app_activity.h"
 #include "../core/bert_encoder_contract.h"
@@ -37,107 +38,6 @@ using local_http::FloatJson;
 namespace fs = std::filesystem;
 
 namespace {
-
-bool ReadInt64Value(const json& value, int64_t& out) {
-    if (value.is_number_integer()) {
-        out = value.get<int64_t>();
-        return true;
-    }
-    if (value.is_number_unsigned()) {
-        out = static_cast<int64_t>(value.get<uint64_t>());
-        return true;
-    }
-    if (value.is_number_float()) {
-        out = static_cast<int64_t>(value.get<double>());
-        return true;
-    }
-    if (value.is_string()) {
-        try {
-            out = std::stoll(value.get<std::string>());
-            return true;
-        } catch (...) {
-            return false;
-        }
-    }
-    return false;
-}
-
-bool ParseIntIdRows(const json& input,
-                    const char* field_name,
-                    std::vector<int64_t>& data,
-                    std::vector<size_t>& shape) {
-    if (!input.is_array()) {
-        throw std::runtime_error(std::string("`") + field_name +
-                                 "` must be an array");
-    }
-
-    data.clear();
-    shape.clear();
-
-    if (input.empty()) {
-        shape = {1, 0};
-        return true;
-    }
-
-    const bool nested = input[0].is_array();
-    if (nested) {
-        const size_t rows = input.size();
-        size_t cols = 0;
-        for (const auto& row_json : input) {
-            if (!row_json.is_array()) {
-                throw std::runtime_error(std::string("`") + field_name +
-                                         "` must be 2D int array or 1D int array");
-            }
-            if (cols == 0) {
-                cols = row_json.size();
-            } else if (row_json.size() != cols) {
-                throw std::runtime_error(std::string("`") + field_name +
-                                         "` rows must have matching lengths");
-            }
-            for (const auto& value : row_json) {
-                int64_t parsed = 0;
-                if (!ReadInt64Value(value, parsed)) {
-                    throw std::runtime_error(std::string("`") + field_name +
-                                             "` contains non-integer values");
-                }
-                data.push_back(parsed);
-            }
-        }
-        shape = {rows, cols};
-    } else {
-        shape = {1, input.size()};
-        for (const auto& value : input) {
-            int64_t parsed = 0;
-            if (!ReadInt64Value(value, parsed)) {
-                throw std::runtime_error(std::string("`") + field_name +
-                                         "` contains non-integer values");
-            }
-            data.push_back(parsed);
-        }
-    }
-
-    return true;
-}
-
-bool ParseIntIdVector(const json& input,
-                      const char* field_name,
-                      std::vector<int64_t>& data) {
-    if (!input.is_array()) {
-        throw std::runtime_error(std::string("`") + field_name +
-                                 "` must be an integer array");
-    }
-
-    data.clear();
-    for (const auto& value : input) {
-        int64_t parsed = 0;
-        if (!ReadInt64Value(value, parsed)) {
-            throw std::runtime_error(std::string("`") + field_name +
-                                     "` contains non-integer values");
-        }
-        data.push_back(parsed);
-    }
-    return true;
-}
 
 // Populate the final response once. The wire format uses Float32 values
 // even for double and integer model outputs.
@@ -753,83 +653,27 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Parse input tensor
     Tensor input_tensor;
-    // A sequence request's ids [batch, seq], row-major: the words, the POS
-    // ids and the client's attention mask when given (0: a padded position).
-    std::vector<int64_t> sequence_word_ids;
-    std::vector<int64_t> sequence_pos_ids;
-    std::vector<int64_t> sequence_attention_mask;
+    SequenceInferenceInput sequence_input;
     bool is_sequence_input = false;
-    std::vector<int64_t> sequence_lengths;
-    size_t sequence_input_batch_size = 0;
-    size_t sequence_input_length = 0;
+    const auto invalid_input = [&](const std::exception& e) {
+        json error = {
+            {"error", {
+                {"message", std::string("Failed to parse input: ") + e.what()},
+                {"type", "invalid_request_error"},
+                {"code", "invalid_input"}
+            }}
+        };
+        res.status = 400;
+        res.set_content(error.dump(), "application/json");
+    };
     try {
         const auto& input_json = request_body["input"];
-
         std::vector<float> input_data;
         std::vector<size_t> shape;
-        std::vector<size_t> word_shape;
-        std::vector<size_t> pos_shape;
-        std::vector<int64_t> word_data;
-        std::vector<int64_t> pos_data;
-        std::vector<int64_t> optional_data;
 
         if (input_json.is_object() && input_json.contains("word_ids")) {
+            sequence_input = ParseSequenceInferenceInput(input_json);
             is_sequence_input = true;
-            ParseIntIdRows(input_json["word_ids"], "input.word_ids",
-                           word_data, word_shape);
-            if (word_shape.size() != 2) {
-                throw std::runtime_error("input.word_ids must be 2D [batch, seq]");
-            }
-            if (word_shape[0] == 0 || word_shape[1] == 0) {
-                throw std::runtime_error("input.word_ids must not be empty");
-            }
-
-            if (input_json.contains("pos_ids")) {
-                ParseIntIdRows(input_json["pos_ids"], "input.pos_ids",
-                               pos_data, pos_shape);
-                if (pos_shape != word_shape) {
-                    throw std::runtime_error(
-                        "input.pos_ids shape must match input.word_ids");
-                }
-                sequence_pos_ids = std::move(pos_data);
-            }
-            if (input_json.contains("attention_mask")) {
-                ParseIntIdRows(input_json["attention_mask"],
-                               "input.attention_mask",
-                               optional_data, shape);
-                if (shape != word_shape) {
-                    throw std::runtime_error(
-                        "input.attention_mask shape must match input.word_ids");
-                }
-                sequence_attention_mask = std::move(optional_data);
-            }
-            if (input_json.contains("sequence_lengths")) {
-                ParseIntIdVector(input_json["sequence_lengths"],
-                                 "input.sequence_lengths",
-                                 sequence_lengths);
-                // Clients send one length per input row regardless of output layout.
-                if (sequence_lengths.size() != word_shape[0]) {
-                    throw std::runtime_error(
-                        "input.sequence_lengths length does not match batch dimension");
-                }
-            }
-            sequence_word_ids = std::move(word_data);
-            sequence_input_batch_size = word_shape[0];
-            sequence_input_length = word_shape[1];
-            {
-                std::lock_guard<std::mutex> lock(model_mutex_);
-                if (served_lengths_.Active()) {
-                    // The model reads each row up to its length: the padding
-                    // comes after the row's tokens, as in training.
-                    const std::string row = FirstRowPaddedInside(
-                        sequence_word_ids, sequence_input_length,
-                        [pad = *served_lengths_.pad_id](int64_t id) { return id == pad; }, sequence_attention_mask);
-                    if (!row.empty())
-                        throw std::runtime_error(
-                            "input " + row + " has a token after its padding; the model reads each row up to its "
-                            "length, so pad each row at the end (attention_mask: the 1s first, then the 0s)");
-                }
-            }
         } else if (input_json.is_string()) {
             std::lock_guard<std::mutex> lock(model_mutex_);
             if (!text_tokenizer_) {
@@ -842,34 +686,27 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             }
 
             if (bert_encoder_contract_.supports_bert_encoder) {
-                word_data = EncodeTextTokenIdsForBertEncoder(
+                sequence_input.word_ids = EncodeTextTokenIdsForBertEncoder(
                     *text_tokenizer_, input_json.get<std::string>());
                 const auto text_contract = ValidateBertEncoderTextInputIds(
-                    word_data,
+                    sequence_input.word_ids,
                     bert_encoder_contract_.max_sequence_length,
                     bert_encoder_contract_.has_attention_mask);
                 if (!text_contract.compatible) {
                     throw std::runtime_error(text_contract.error);
                 }
 
-                word_shape = {1, word_data.size()};
                 is_sequence_input = true;
-                sequence_input_batch_size = 1;
-                sequence_input_length = word_data.size();
-
+                sequence_input.batch = 1;
+                sequence_input.length = sequence_input.word_ids.size();
                 if (bert_encoder_contract_.has_attention_mask) {
-                    optional_data = BuildBertEncoderAttentionMask(
-                        word_data,
-                        static_cast<int64_t>(
-                            text_tokenizer_->GetPadId()));
-                    sequence_lengths.push_back(static_cast<int64_t>(std::count(
-                        optional_data.begin(), optional_data.end(), int64_t{1})));
-                    sequence_attention_mask = std::move(optional_data);
+                    sequence_input.attention_mask = BuildBertEncoderAttentionMask(
+                        sequence_input.word_ids, static_cast<int64_t>(text_tokenizer_->GetPadId()));
+                    sequence_input.sequence_lengths.push_back(static_cast<int64_t>(std::count(
+                        sequence_input.attention_mask.begin(), sequence_input.attention_mask.end(), int64_t{1})));
                 } else {
-                    sequence_lengths.push_back(
-                        static_cast<int64_t>(word_data.size()));
+                    sequence_input.sequence_lengths.push_back(static_cast<int64_t>(sequence_input.length));
                 }
-                sequence_word_ids = std::move(word_data);
             } else {
                 input_data = EncodeTextForInference(
                     *text_tokenizer_, input_json.get<std::string>());
@@ -898,15 +735,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         }
 
     } catch (const std::exception& e) {
-        json error = {
-            {"error", {
-                {"message", std::string("Failed to parse input: ") + e.what()},
-                {"type", "invalid_request_error"},
-                {"code", "invalid_input"}
-            }}
-        };
-        res.status = 400;
-        res.set_content(error.dump(), "application/json");
+        invalid_input(e);
         return;
     }
 
@@ -918,11 +747,26 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             throw std::runtime_error("Model unloaded during request");
         }
         if (is_sequence_input) {
-            const auto word_pad = served_lengths_.Active() ? *served_lengths_.pad_id : sequence_word_pad_id_;
-            input_tensor = SequenceRequestInput(std::move(sequence_word_ids), std::move(sequence_pos_ids),
-                                                sequence_attention_mask, sequence_input_batch_size,
-                                                sequence_input_length, word_pad, sequence_pos_pad_id_,
-                                                ModelUsesSequenceFeatureFusion(*model_));
+            // Use the executing model's embedding bounds and padding contract.
+            try {
+                const auto word_pad = served_lengths_.Active() ? *served_lengths_.pad_id : sequence_word_pad_id_;
+                if (served_lengths_.Active()) {
+                    const std::string row = FirstRowPaddedInside(
+                        sequence_input.word_ids, sequence_input.length,
+                        [word_pad](int64_t id) { return id == word_pad; }, sequence_input.attention_mask);
+                    if (!row.empty())
+                        throw std::invalid_argument(
+                            "input " + row + " has a token after its padding; the model reads each row up to its "
+                            "length, so pad each row at the end (attention_mask: the 1s first, then the 0s)");
+                }
+                input_tensor = SequenceRequestInput(std::move(sequence_input.word_ids), std::move(sequence_input.pos_ids),
+                                                    sequence_input.attention_mask, sequence_input.batch,
+                                                    sequence_input.length, word_pad, sequence_pos_pad_id_,
+                                                    SequenceInputLayoutOf(*model_));
+            } catch (const std::invalid_argument& e) {
+                invalid_input(e);
+                return;
+            }
         }
         served_lengths_.Give(*model_, input_tensor);
         output_tensor = model_->Forward(input_tensor);
@@ -930,8 +774,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             const auto output_contract = ValidateBertEncoderRuntimeOutput(
                 output_tensor,
                 BertEncoderTaskFromContract(bert_encoder_contract_.task),
-                sequence_input_batch_size,
-                sequence_input_length);
+                sequence_input.batch,
+                sequence_input.length);
             if (!output_contract.compatible) {
                 throw std::runtime_error(output_contract.error);
             }
@@ -992,8 +836,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         response["predicted"] = std::move(predicted);
     }
 
-    if (!sequence_lengths.empty()) {
-        response["sequence_lengths"] = sequence_lengths;
+    if (!sequence_input.sequence_lengths.empty()) {
+        response["sequence_lengths"] = sequence_input.sequence_lengths;
     }
 
     if (is_sequence_input && has_sequence_tag_vocabulary_ &&
@@ -1002,12 +846,12 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         output_shape.size() == 3) {
         try {
             const bool batch_first = SequenceLogitsBatchFirst(
-                output_shape, sequence_input_batch_size, sequence_batch_first_);
+                output_shape, sequence_input.batch, sequence_batch_first_);
             // Argmax reduces the last axis in either layout. Only the small
             // ID array needs layout-aware indexing on the host.
             const Tensor predicted_ids = ArgmaxSequenceTagLogits(output_tensor);
             const auto decoded = DecodeSequenceTagIdsForInference(
-                predicted_ids, sequence_tag_vocabulary_, sequence_lengths, batch_first);
+                predicted_ids, sequence_tag_vocabulary_, sequence_input.sequence_lengths, batch_first);
             auto& sequence = response["sequence"];
             sequence["tag_ids"] = decoded.tag_ids;
             sequence["tag_labels"] = decoded.tag_labels;

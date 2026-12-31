@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_model.h"
+#include "loss_prediction_form.h"
 #include "metric_learning_batch.h"
 
 #include <cyxwiz/tensor.h>
@@ -206,16 +207,14 @@ inline float ClassificationConfidence(
         : 0.0f;
 }
 
-// Probability of every class for one sample, appended to `out`; returns the
-// class count. Binary modes give {1 - p, p}. Multi-class scores that already
-// form a distribution (a Softmax output layer) are used as they are -
-// re-applying softmax would reorder samples within a class - and other scores
-// are treated as logits (softmax), as ClassificationConfidence does.
+// Append one row. Only callers without a known head (legacy model packages)
+// may infer the form from the values. Logits can also sum to one.
 inline size_t ClassificationClassProbabilities(
     const float* scores,
     size_t width,
     ClassificationDecisionMode mode,
-    std::vector<float>& out) {
+    std::vector<float>& out,
+    PredictionForm form = PredictionForm::Unknown) {
     if (!scores || width == 0) return 0;
     if (mode == ClassificationDecisionMode::BinaryLogit ||
         mode == ClassificationDecisionMode::BinaryProbability) {
@@ -224,20 +223,30 @@ inline size_t ClassificationClassProbabilities(
         out.push_back(positive);
         return 2;
     }
-    float sum = 0.0f;
-    bool distribution = true;
-    for (size_t i = 0; i < width; ++i) {
-        distribution = distribution && scores[i] >= 0.0f && scores[i] <= 1.0f;
-        sum += scores[i];
+    if (form == PredictionForm::Unknown) {
+        float sum = 0.0f;
+        bool distribution = true;
+        for (size_t i = 0; i < width; ++i) {
+            distribution = distribution && scores[i] >= 0.0f && scores[i] <= 1.0f;
+            sum += scores[i];
+        }
+        if (distribution && std::abs(sum - 1.0f) <= 1e-3f) form = PredictionForm::Softmax;
     }
-    if (distribution && std::abs(sum - 1.0f) <= 1e-3f) {
+    if (form == PredictionForm::Softmax || form == PredictionForm::Probability) {
         out.insert(out.end(), scores, scores + width);
-        return width;
+    } else if (form == PredictionForm::LogSoftmax) {
+        for (size_t i = 0; i < width; ++i) out.push_back(std::exp(scores[i]));
+    } else {
+        const float top = *std::max_element(scores, scores + width);
+        const size_t first = out.size();
+        double sum = 0.0;
+        for (size_t i = 0; i < width; ++i) {
+            const float weight = std::exp(scores[i] - top);
+            out.push_back(weight);
+            sum += weight;
+        }
+        for (size_t i = first; i < out.size(); ++i) out[i] = static_cast<float>(out[i] / sum);
     }
-    const float max_score = *std::max_element(scores, scores + width);
-    float exp_sum = 0.0f;
-    for (size_t i = 0; i < width; ++i) exp_sum += std::exp(scores[i] - max_score);
-    for (size_t i = 0; i < width; ++i) out.push_back(std::exp(scores[i] - max_score) / exp_sum);
     return width;
 }
 

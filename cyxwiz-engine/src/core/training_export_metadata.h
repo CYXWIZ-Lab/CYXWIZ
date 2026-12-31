@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "loss_prediction_form.h"
 #include "model_format.h"
 #include "normalize_from_training.h"
 #include "sequence_length_readers.h"
@@ -62,7 +63,11 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     }
     // The threshold / calibration kept with the model (TOFIX129 D11); the
     // local inference server applies it.
-    if (!source.decision.Empty()) options.custom_metadata["decision"] = ModelDecisionToJson(source.decision);
+    if (!source.decision.Empty()) {
+        auto decision = source.decision;
+        decision.scores = DecisionScoresForModel(source);
+        options.custom_metadata["decision"] = ModelDecisionToJson(decision);
+    }
     // Normalize's values measured on the Train part (TOFIX253 Part B), kept
     // with the model's other settings. Nothing reads them back from a
     // .cyxmodel yet: the Engine loads a model for Run Test from its
