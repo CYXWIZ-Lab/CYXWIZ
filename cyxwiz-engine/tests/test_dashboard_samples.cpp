@@ -201,6 +201,9 @@ void TestPage(const fs::path& root) {
     Check(page.samples[2].path.empty() && Has(page.samples[2].problem, "names no file"), "an empty cell names none, and says so");
     Check(Has(page.samples[3].problem, "another computer"), "a file of another computer is not opened by looking at a table");
     Check(SamplesOf(spec, *rows, Preview::Sound, contract, {{}, true}).samples[3].problem.empty(), "that of a loaded set is");
+    const auto mixed = TableOf({{"file", {"/\\server\\share\\b.wav", "\\/server/share/b.wav", "//server/share/b.wav"}}});
+    for (const Sample& sample : SamplesOf(spec, *mixed, Preview::Sound, contract, {folder, false}).samples)
+        Check(Has(sample.problem, "another computer"), "however its slashes are written");
     Check(Has(SamplesOf(spec, *rows, Preview::Sound, contract, {}).samples[0].problem, "settings"), "no folder known: says where to give it");
     Check(TitleText(page.samples[0]) == "0, george, n" && TitleText(page.samples[1]) == "O'Neil, n", "titles without the empty ones");
     Check(page.samples[0].titles[0].picks && page.samples[0].titles[1].picks && !page.samples[0].titles[2].picks,

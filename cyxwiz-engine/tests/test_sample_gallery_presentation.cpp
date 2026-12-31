@@ -134,6 +134,42 @@ void TestOrderAndPick() {
     Check(Build(in).selected == -1, "a pick past the end of the set is dropped");
 }
 
+// Everything a view says, to compare two.
+std::string Said(const View& v) {
+    std::string said = v.showing + '|' + v.position + '|' + v.detail_title + '|' + std::to_string(v.page) + '|' + std::to_string(v.selected) + '|' +
+                       std::to_string(v.previous) + '|' + std::to_string(v.next) + (v.has_previous ? "p" : "") + (v.has_next ? "n" : "");
+    for (const auto* rows : {&v.shown, &v.strip, &v.matches})
+        for (const uint32_t row : *rows) said += ' ' + std::to_string(row);
+    for (const auto* texts : {&v.files, &v.tags, &v.flags, &v.sizes})
+        for (const std::string& text : *texts) said += '\n' + text;
+    for (const auto* rows : {&v.groups, &v.cells})
+        for (const auto& row : *rows)
+            for (const std::string& text : row) said += '\n' + text;
+    for (const auto& [what, value] : v.detail) said += '\n' + what + '=' + value;
+    return said;
+}
+
+void TestTurn() {
+    std::printf("Another page or pick of the same rows\n");
+    const Letters letters = Five();
+    Input in;
+    in.source = &letters;
+    in.sort = "words";
+    in.per_page = 2;
+    View v = Build(in);
+    bool same = true;
+    for (const long long selected : {-1LL, 0LL, 3LL, 99LL})
+        for (const size_t page : {size_t{2}, size_t{0}, size_t{9}, size_t{1}})
+            for (const size_t per_page : {size_t{2}, size_t{60}}) {
+                in.selected = selected;
+                in.page = page;
+                in.per_page = per_page;
+                Turn(in, v);
+                same = same && Said(v) == Said(Build(in));
+            }
+    Check(same, "turned to, it says what a new view says");
+}
+
 void TestLarge() {
     std::printf("100,000 samples\n");
     Letters l;
@@ -162,6 +198,19 @@ void TestLarge() {
           "texts are made for the page alone");
     std::printf("  a search, a check and a sort of 100,000: %.1f ms\n", ms);
     Check(ms < 1000.0, "in well under a second");
+
+    // Every arrow key picks another one.
+    in.search.clear();
+    in.check.clear();
+    View all = Build(in);
+    const auto turning = std::chrono::steady_clock::now();
+    for (int k = 0; k < 100; ++k) {
+        in.selected = k;
+        Turn(in, all);
+    }
+    const double each = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - turning).count() / 100.0;
+    std::printf("  another pick among 100,000 sorted: %.2f ms\n", each);
+    Check(each < 5.0, "without sorting them again");
 }
 
 }  // namespace
@@ -169,6 +218,7 @@ void TestLarge() {
 int main() {
     TestListsAndSearch();
     TestOrderAndPick();
+    TestTurn();
     TestLarge();
     std::printf(failures == 0 ? "[PASS] sample gallery presentation\n" : "[FAIL] %d check(s)\n", failures);
     return failures == 0 ? 0 : 1;

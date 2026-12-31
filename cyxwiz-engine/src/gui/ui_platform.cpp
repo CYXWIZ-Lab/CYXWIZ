@@ -1,5 +1,7 @@
 #include "ui_platform.h"
 
+#include "../core/path_text.h"
+
 #include <filesystem>
 #include <functional>
 
@@ -70,17 +72,19 @@ void OpenFile(const std::string& path) {
 bool ShowInFileManager(const std::string& path) {
     if (path.empty()) return false;
     std::error_code ec;
-    const std::filesystem::path p = std::filesystem::absolute(path, ec);
-    const std::string absolute = ec ? path : p.string();
+    const std::filesystem::path named = PathFromText(path);
+    std::filesystem::path p = std::filesystem::absolute(named, ec);
+    if (ec) p = named;
     const bool is_directory = std::filesystem::is_directory(p, ec);
 #ifdef _WIN32
-    const std::string params = is_directory ? "\"" + absolute + "\"" : "/select,\"" + absolute + "\"";
-    const HINSTANCE result = ShellExecuteA(nullptr, "open", "explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+    // Wide: a name can have letters the system code page lacks.
+    const std::wstring params = (is_directory ? L"\"" : L"/select,\"") + p.wstring() + L"\"";
+    const HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<INT_PTR>(result) > 32;
 #elif defined(__APPLE__)
-    return is_directory ? Run(kOpen, absolute.c_str(), nullptr) : Run(kOpen, "-R", absolute.c_str());
+    return is_directory ? Run(kOpen, p.c_str(), nullptr) : Run(kOpen, "-R", p.c_str());
 #else
-    const std::string folder = is_directory ? absolute : p.parent_path().string();
+    const std::filesystem::path folder = is_directory ? p : p.parent_path();
     return Run(kOpen, folder.c_str(), nullptr);
 #endif
 }

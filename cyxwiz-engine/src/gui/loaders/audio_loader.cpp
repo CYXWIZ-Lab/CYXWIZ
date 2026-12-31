@@ -109,11 +109,13 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
 
                 auto& reg = cyxwiz::DataRegistry::Instance();
                 cyxwiz::DataRegistry::AudioDatasetEntry final_entry = entry;
+                // Each file is decoded once, for the check and for the index.
+                const auto heard = std::make_shared<cyxwiz::HeardSounds>();
                 cyxwiz::LoadAudioManifest(final_entry, [&task](size_t done, size_t total) {
                     task.ReportProgress(0.05f + 0.85f * static_cast<float>(done) / static_cast<float>(total),
                                         "Checking recording " + std::to_string(done) + " of " + std::to_string(total));
                     return !task.ShouldStop();
-                });
+                }, cyxwiz::HearWhileChecking(heard));
 
                 task.ReportProgress(0.9f, "Registering dataset");
                 // Only now that the recordings are read: a failed or stopped
@@ -121,7 +123,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 // name goes, so IsArrowDataset does not misroute training.
                 reg.UnregisterTabularDataset(name);
                 reg.RegisterAudioDataset(name, final_entry);
-                cyxwiz::BuildSoundIndexInBackground(name, final_entry);
+                cyxwiz::BuildSoundIndexInBackground(name, final_entry, false, heard);
 
                 state->success      = true;
                 state->backend      = 4;

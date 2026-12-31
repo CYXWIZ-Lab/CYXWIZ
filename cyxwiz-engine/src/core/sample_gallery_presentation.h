@@ -148,6 +148,9 @@ struct View {
 };
 
 View Build(const Input& in);
+// `view`, built of the same samples, filter, search and order as `in` asks for,
+// with another page or pick: the rows are not filtered and sorted again.
+void Turn(const Input& in, View& view);
 
 // "93.3 KB", "3.1 MB".
 std::string DiskText(int64_t bytes);

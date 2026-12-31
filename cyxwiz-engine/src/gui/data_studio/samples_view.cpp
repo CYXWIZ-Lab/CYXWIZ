@@ -107,13 +107,16 @@ void SamplesView::ShowCheck(const std::string& check) {
 
 const samples::View& SamplesView::CurrentView() {
     std::string key = std::to_string(samples_seen_) + '|' + input_.check + '|' + input_.search + '\n' + input_.sort + '|' +
-                      (input_.descending ? "d" : "a") + std::to_string(input_.page) + '|' + std::to_string(input_.per_page) + '|' +
-                      std::to_string(input_.selected);
+                      (input_.descending ? "d" : "a");
     for (const samples::Pick& pick : input_.picks) key += '\n' + pick.category + '=' + pick.value;
+    const Turned turned{input_.page, input_.per_page, input_.selected};
     if (key != view_key_) {
         view_ = samples::Build(input_);
         view_key_ = std::move(key);
+    } else if (turned != turned_) {
+        samples::Turn(input_, view_);
     }
+    turned_ = turned;
     return view_;
 }
 

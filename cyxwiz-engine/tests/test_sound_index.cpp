@@ -8,15 +8,20 @@
 #include "audio_file_test_util.h"
 #include "oracle/oracle_test.h"
 
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/async_task_manager.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sound_gallery_presentation.h"
 #include "../src/core/sound_index.h"
+#include "../src/core/sound_index_service.h"
 
 #include <arrow/api.h>
+#include <cyxwiz/audio_processing.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -25,6 +30,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -250,6 +256,222 @@ void TestCategories(const fs::path& project) {
     Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
 }
 
+// A sample at full scale is another number in each format: 8 bits end at 127
+// of 128, u-law and A-law below that.
+void TestFullScale(const fs::path& project) {
+    std::printf("Clipping in every format\n");
+    const fs::path set = project / "full_scale";
+    auto loud = Tone(8000, 200.0, 8000, 1.6);
+    for (float& v : loud) v = std::clamp(v, -1.0f, 1.0f);
+    std::vector<float> above = Tone(8000, 200.0, 8000, 0.9);  // cut off at the top alone
+    for (float& v : above) v = std::clamp(v + 0.4f, -1.0f, 1.0f);
+    const std::pair<const char*, int> formats[] = {
+        {"8bit", SF_FORMAT_PCM_U8},   {"16bit", SF_FORMAT_PCM_16}, {"24bit", SF_FORMAT_PCM_24}, {"32bit", SF_FORMAT_PCM_32},
+        {"float", SF_FORMAT_FLOAT},   {"ulaw", SF_FORMAT_ULAW},    {"alaw", SF_FORMAT_ALAW}};
+    for (const auto& [name, format] : formats) {
+        WriteAudio(set / "a" / (std::string(name) + ".wav"), SF_FORMAT_WAV | format, 8000, loud);
+        WriteAudio(set / "a" / (std::string(name) + "_above.wav"), SF_FORMAT_WAV | format, 8000, above);
+        WriteAudio(set / "b" / (std::string(name) + "_below.wav"), SF_FORMAT_WAV | format, 8000, Tone(8000, 200.0, 8000, 0.9));
+    }
+    const auto index = BuildSoundIndex(Load(set));
+    for (const auto& [name, format] : formats) {
+        const auto& both = index->facts[RowOf(*index, "a/" + std::string(name) + ".wav")];
+        const auto& top = index->facts[RowOf(*index, "a/" + std::string(name) + "_above.wav")];
+        // 40 samples a period; a sine of 1.6 is above 1 for 0.57 of them.
+        Check(both.clipped >= 4000 && both.clipped <= 4800, std::string(name) + ": both sides are counted: " + std::to_string(both.clipped));
+        Check(top.clipped >= 1800 && top.clipped <= 2600, std::string(name) + ": the top alone too: " + std::to_string(top.clipped));
+        Check(index->facts[RowOf(*index, "b/" + std::string(name) + "_below.wav")].clipped == 0, std::string(name) + ": and none below it");
+    }
+    // The start of a FLAC file: samples it had, none that decode.
+    WriteAudio(set / "b/cut.flac", kFlac, 8000, Tone(8000, 440.0, 8000));
+    fs::resize_file(set / "b/cut.flac", 200);
+    const auto cut = BuildSoundIndex(Load(set));
+    Check(Found(*cut, "b/cut.flac") == "Cannot be read", "a file cut short is damaged, not empty: " + cut->Problem(RowOf(*cut, "b/cut.flac")));
+}
+
+// A file that could not be opened for a moment (another program had it) is
+// read by the next index: the loaded set trains with it.
+void TestOutOfReach(const fs::path& project) {
+    std::printf("A file out of reach for a moment\n");
+    const fs::path set = project / "reach";
+    WriteAudio(set / "a/one.wav", kWav, 8000, Tone(800, 300.0, 8000));
+    WriteAudio(set / "b/two.wav", kWav, 8000, Tone(800, 500.0, 8000));
+    const Entry entry = Load(set);
+    fs::rename(set / "a/one.wav", project / "elsewhere.wav");
+    const auto without = BuildSoundIndex(entry);
+    Check(Found(*without, "a/one.wav") == "Cannot be read" && Found(*without, "b/two.wav").empty(), "not there: it cannot be read");
+    fs::rename(project / "elsewhere.wav", set / "a/one.wav");
+    const auto index = BuildSoundIndex(entry);
+    Check(index->files_read == 1 && Found(*index, "a/one.wav").empty(), "there again: it is read: " + index->Problem(RowOf(*index, "a/one.wav")));
+}
+
+// Rows the listing gave up on whose name is not the file's: "clip1" for
+// clip1.wav.
+void TestNamesWithoutExtension(const fs::path& project) {
+    std::printf("Files named without their extension\n");
+    const fs::path set = project / "stems";
+    for (int i = 0; i < 4; ++i)
+        WriteAudio(set / "in" / ("clip" + std::to_string(i) + ".wav"), kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+    Write(set / "labels.csv", "id,label\nclip0,x\nclip1,y\nclip2,\nclip0,x\nclip9,y\n,y\n");
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    auto index = BuildSoundIndex(entry);
+    const auto found = [&](size_t row) { return cyxwiz::SoundChecksText(index->checks[row]) + " (" + index->Problem(row) + ")"; };
+    Check(index->checks[2] == cyxwiz::kSoundLeftOut, "a row without a label can be read, and is left out: " + found(2));
+    Check(index->checks[3] == cyxwiz::kSoundLeftOut && index->copy_of[3] == -1, "a row listed again too, and is no copy: " + found(3));
+    Check(index->checks[4] == cyxwiz::kSoundUnreadable && index->checks[5] == cyxwiz::kSoundUnreadable,
+          "a row without a file cannot be read: " + found(4) + found(5));
+    Check(fs::is_regular_file(index->Path(2)) && index->Path(3) == index->Path(0) && index->File(2) == "clip2.wav", "their files can be played");
+    Check(index->files_read == 5, "each file is read once, the two rows without one are looked at: " + std::to_string(index->files_read));
+    index = BuildSoundIndex(entry);
+    Check(index->files_read == 2, "and only those two again: " + std::to_string(index->files_read));
+}
+
+// The labels file was changed after the set was loaded.
+void TestLabelsFileChanged(const fs::path& project) {
+    std::printf("A labels file changed after Apply\n");
+    const fs::path set = project / "changed";
+    std::string rows[4];
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = "clip" + std::to_string(i);
+        WriteAudio(set / (i == 3 ? "in" : "") / (name + ".wav"), kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+        rows[i] = (i == 3 ? "in//" : "") + name + (i % 2 ? ".wav" : "") + (i < 2 ? ",x,near\n" : ",y,far\n");
+    }
+    const std::string header = "file,label,mic\n";
+    Write(set / "labels.csv", header + rows[0] + rows[1] + rows[2] + rows[3]);
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto names = [&] {
+        const auto index = BuildSoundIndex(entry);
+        std::string text;
+        for (const auto& category : index->categories) text += category.name + " ";
+        return text;
+    };
+    Check(names() == "class mic ", "its columns group the recordings: " + names());
+    Write(set / "labels.csv", header + rows[2] + rows[3] + rows[0] + rows[1]);
+    Check(names() == "class ", "in another order, its rows are other recordings: " + names());
+    Write(set / "labels.csv", header + "clip0,x,near\nclip1.wav,y,near\nclip2,y,far\nin/clip3.wav,x,far\n");
+    Check(names() == "class ", "with other labels, they are not those that were loaded: " + names());
+}
+
+// Saved by a program that writes Windows-1252.
+void TestNotUtf8(const fs::path& project) {
+    std::printf("A labels file that is not UTF-8\n");
+    const fs::path set = project / "latin";
+    std::string csv = "file,label,room,text\n";
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = "clip" + std::to_string(i) + ".wav";
+        WriteAudio(set / name, kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+        csv += name + (i < 2 ? ",gr\xFCn,K\xFC" "che" : ",blau,Bad") + ",Satz \xE4 " + std::to_string(i) + "\n";
+    }
+    Write(set / "labels.csv", csv);
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto index = BuildSoundIndex(entry);
+    const auto valid = cyxwiz::SoundIndexTable(*index)->ValidateFull();
+    Check(valid.ok(), "the index is a table a query can read: " + valid.ToString());
+}
+
+// One decode for the check of a set and for its index.
+void TestHeardWhileChecked(const fs::path& project) {
+    std::printf("Listened to while they are checked\n");
+    const fs::path set = project / "heard";
+    WriteSet(set);
+    WriteAudio(set / "b/song.mp3", SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III, 44100, Tone(30000, 440.0, 44100));
+    const Entry known = Load(set);
+    const auto alone = BuildSoundIndex(known, {}, true);
+    // Checked again: what the project kept of it goes.
+    for (const auto& file : fs::directory_iterator(cyxwiz::ProjectCacheDir("audio"))) fs::remove(file.path());
+    Entry entry = known;
+    const auto heard = std::make_shared<cyxwiz::HeardSounds>();
+    cyxwiz::LoadAudioManifest(entry, {}, cyxwiz::HearWhileChecking(heard));
+    const auto index = BuildSoundIndex(entry, {}, false, 0, heard.get());
+    Check(alone->files_read == 12 && index->files_read == 0, "no file is read for the index: " + std::to_string(index->files_read));
+    std::string other = entry.manifest->fingerprint == known.manifest->fingerprint ? "" : "fingerprint";
+    for (size_t r = 0; r < index->Count(); ++r) {
+        const auto& a = index->facts[r];
+        const auto& b = alone->facts[r];
+        const auto& row = entry.manifest->rows[r];
+        const auto& was = known.manifest->rows[r];
+        if (a.error != b.error || a.frames != b.frames || a.rms != b.rms || a.peak != b.peak || a.clipped != b.clipped ||
+            a.silent_start != b.silent_start || a.silent_end != b.silent_end || a.digest != b.digest || a.wave != b.wave)
+            other += " " + row.path;
+        if (row.frames != was.frames || row.rms != was.rms || row.unusable != was.unusable || a.frames != row.frames)
+            other += " row of " + row.path + " (" + was.unusable + "|" + row.unusable + ")";
+    }
+    Check(other.empty(), "the index and the check say what each says alone" + other);
+    Check(BuildSoundIndex(Load(set))->files_read == 0, "and it is kept");
+}
+
+// The table queries read, and the work behind it, go with the recordings.
+void TestService(const fs::path& project) {
+    std::printf("The index of a loaded set\n");
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const std::string name = "clips", table = cyxwiz::DataRegistry::ImageIndexName(name);
+    const auto wait = [](const auto& until) {
+        for (int i = 0; i < 1000 && !until(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return until();
+    };
+    using State = cyxwiz::ImageIndexStatus::State;
+    const auto ready = [&] { return cyxwiz::GetSoundIndexStatus(name).state == State::Ready; };
+    const auto rows = [&] {
+        const auto data = registry.GetArrowDataset(table);
+        return data ? data->GetNumRows() : -1;
+    };
+    const fs::path few = project / "few", many = project / "many";
+    for (int i = 0; i < 2; ++i) WriteAudio(few / "a" / (std::to_string(i) + ".wav"), kWav, 8000, Tone(800, 300.0 + i, 8000));
+    for (int i = 0; i < 100; ++i) WriteAudio(many / "a" / (std::to_string(i) + ".wav"), kWav, 8000, Tone(800, 300.0 + i, 8000));
+    const Entry first = Load(few), second = Load(many);
+    registry.RegisterAudioDataset(name, first);
+    cyxwiz::BuildSoundIndexInBackground(name, first);
+    Check(wait(ready) && rows() == 2, "it is a table: " + std::to_string(rows()));
+
+    cyxwiz::BuildSoundIndexInBackground(name, first);
+    Check(rows() == 2, "made again of the same recordings, the table stays");
+    Check(wait(ready), "and is made");
+    registry.RegisterAudioDataset(name, second);
+    cyxwiz::BuildSoundIndexInBackground(name, second);
+    cyxwiz::StopSoundIndex(name);
+    wait([&] { return cyxwiz::GetSoundIndexStatus(name).state != State::Building; });
+    Check(rows() != 2, "other recordings under the name: the old table is not taken for theirs: " + std::to_string(rows()));
+
+    registry.UnloadDataset(name);
+    Check(rows() == -1, "unloaded, the table goes");
+    registry.RegisterAudioDataset("other", first);
+    cyxwiz::BuildSoundIndexInBackground("other", first);
+    Check(!cyxwiz::GetSoundIndex(name) && cyxwiz::GetSoundIndexStatus(name).state == State::None, "and its index, with no window open");
+    registry.UnloadDataset("other");
+}
+
+// libsndfile has one place for why a file did not open, which every open clears.
+void TestReasons(const fs::path& set) {
+    std::printf("Why a file cannot be read, while others are opened\n");
+    const std::string alone = cyxwiz::AudioProcessing::CheckAudio(set / "b/broken.wav").error_message;
+    std::atomic<int> other{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 1500; ++i) {
+                if ((i + t) % 2) cyxwiz::AudioProcessing::ReadAudioHeader(set / "b/short.wav");
+                else other += cyxwiz::AudioProcessing::CheckAudio(set / "b/broken.wav").error_message != alone;
+            }
+        });
+    for (auto& thread : threads) thread.join();
+    Check(other == 0, "always what it says alone (" + alone + "): " + std::to_string(other) + " of 6000 said something else");
+}
+
 void TestTexts(const fs::path& set) {
     std::printf("What the page says\n");
     const sg::Recordings recordings(BuildSoundIndex(Load(set)));
@@ -344,13 +566,22 @@ int main() {
         const fs::path set = project / cyxwiz::PathFromText("T\xC3\xB6ne");
         WriteSet(set);
         TestFacts(set);
+        TestReasons(set);
         TestTexts(set);
         TestKept(set);
         TestCategories(project);
+        TestFullScale(project);
+        TestOutOfReach(project);
+        TestNamesWithoutExtension(project);
+        TestLabelsFileChanged(project);
+        TestNotUtf8(project);
+        TestHeardWhileChecked(project);
+        TestService(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());
     }
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
     cyxwiz::SetProjectCacheRoot("");
     fs::remove_all(project, ec);
     std::printf(failures == 0 ? "[PASS] sound index\n" : "[FAIL] %d check(s)\n", failures);

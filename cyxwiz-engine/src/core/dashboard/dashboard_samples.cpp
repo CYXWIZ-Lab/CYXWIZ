@@ -38,9 +38,10 @@ std::string CellText(const arrow::ChunkedArray& column, int64_t row) {
     return cell.ok() && (*cell)->is_valid ? (*cell)->ToString() : std::string();
 }
 
-// \\server\share\...: a file another computer has.
+// \\server\share\...: a file another computer has. Windows takes either slash.
 bool OnAnotherComputer(std::string_view path) {
-    return path.size() > 1 && (path[0] == '\\' || path[0] == '/') && path[1] == path[0];
+    const auto slash = [](char c) { return c == '\\' || c == '/'; };
+    return path.size() > 1 && slash(path[0]) && slash(path[1]);
 }
 
 // A picked value keeps the rows that have it: a class, a category, a group.

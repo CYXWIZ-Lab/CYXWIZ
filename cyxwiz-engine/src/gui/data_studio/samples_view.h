@@ -134,7 +134,12 @@ private:
     samples::Input input_;
     std::set<uint32_t> with_;              // picked beside input_.selected (Ctrl)
     samples::View view_;
-    std::string view_key_;
+    std::string view_key_;       // the rows of view_
+    struct Turned {              // and what is shown of them
+        size_t page = 0, per_page = 0;
+        long long selected = -1;
+        bool operator==(const Turned&) const = default;
+    } turned_;
     uint64_t samples_seen_ = 0;
     char search_[128] = {};
     bool sorted_by_header_ = false;        // the list's, not the toolbar's Sort

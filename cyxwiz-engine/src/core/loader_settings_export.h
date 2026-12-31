@@ -31,6 +31,8 @@ inline std::string ExportedBatchesRefusal(const std::map<std::string, std::strin
 inline std::string LoaderSettingsComment(const std::map<std::string, std::string>& parameters) {
     std::string error;
     auto on = ChangedLoaderSettings(ReadLoaderSettings(parameters, error));
+    // On in every new Data Loader, and only about how much of a batch is filler.
+    on.erase(loader_keys::kSimilarLengths);
     for (const char* key : {"balance_classes", "weighted_sampler", "oversample", "undersample"})
         if (const auto it = parameters.find(key); it != parameters.end() && it->second == "true") on[key] = "true";
     std::string line;
