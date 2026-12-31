@@ -100,6 +100,12 @@ void ColumnRoleStore::ClearRole(const std::string& source_key, const std::string
     if (it != datasets_.end()) it->second.roles.erase(column);
 }
 
+bool ColumnRoleStore::TakeRoles(const std::string& source_key, std::map<std::string, ColumnRole> roles) {
+    if (RolesFor(source_key) == roles) return false;
+    datasets_[source_key].roles = std::move(roles);
+    return true;
+}
+
 void ColumnRoleStore::SetMissingText(const std::string& source_key, const std::string& column, std::vector<std::string> texts) {
     if (texts.empty()) {
         auto it = datasets_.find(source_key);
