@@ -117,18 +117,11 @@ const AnnotationManager& DataRegistry::GetAnnotationManager() const {
 std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
     const std::string& path, const std::string& name) {
 
-    std::lock_guard<std::mutex> lock(mutex_);
-
     // Generate unique name if not provided
     std::string dataset_name = name.empty() ? GenerateUniqueName("arrow_data") : name;
 
-    // Check if already loaded
-    if (arrow_datasets_.find(dataset_name) != arrow_datasets_.end()) {
-        spdlog::warn("Arrow dataset '{}' already loaded, returning existing instance", dataset_name);
-        return arrow_datasets_[dataset_name];
-    }
-
-    // Load from file using ArrowDataset factory
+    // A table of that name is replaced: it may be a part of the file, or the
+    // file as it was. Read outside the lock, which the UI thread takes.
     auto dataset = ArrowDataset::FromFile(path, dataset_name);
     if (!dataset) {
         spdlog::error("Failed to load Arrow dataset from: {}", path);
@@ -136,6 +129,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
     }
 
     // Store in registry
+    std::lock_guard<std::mutex> lock(mutex_);
     InvalidateTabularPublicationUnlocked(dataset_name);
     arrow_datasets_[dataset_name] = dataset;
     parquet_backed_datasets_.erase(dataset_name);

@@ -311,6 +311,7 @@ std::vector<ParamSchema> TextLoader::NodeParams() const {
         {"text_layout",         "0",    "0=SingleFile, 1=CorpusSubdirs"},
         {"text_column",         "text", "Column with the text"},
         {"text_label_column",   "label","Label column (single-file mode)"},
+        {"label_column",        "",     "The same, as a table's: the run takes it first"},
     };
 }
 

@@ -1079,7 +1079,7 @@ void CheckGraphSplitPolicy() {
         return n;
     };
     auto source = node(9, NodeType::DataInput);
-    source.parameters = {{"file_category", "text"}, {"text_label_column", " genre "}};
+    source.parameters = {{"file_category", "text"}, {"text_label_column", "genre"}};
     auto tokenizer = node(2, NodeType::TextTokenizer);
     tokenizer.parameters["label_col"] = "genre";
     auto split = node(3, NodeType::DataSplit);
@@ -1090,6 +1090,10 @@ void CheckGraphSplitPolicy() {
     const auto policy = TrainingSplitPolicyOf({source, tokenizer, split, loader, loss}, links);
     Check(policy && policy->stratified && policy->label_column == "genre",
           "partitioning must read the text target before tokenization");
+    auto spaced = source;
+    spaced.parameters["text_label_column"] = " genre";
+    const auto as_named = TrainingSplitPolicyOf({spaced, tokenizer, split, loader, loss}, links);
+    Check(as_named && as_named->label_column == " genre", "a column whose name begins with a space is read by that name");
     const auto restored = TrainingSplitPolicyFromJson({{"training_split", TrainingSplitPolicyJson(*policy)}});
     Check(restored && restored->label_column == "genre", "pipeline and cache retain the raw label");
 

@@ -5,7 +5,6 @@
 
 #include "../../core/async_task_manager.h"
 #include "../../core/column_role_store.h"
-#include "../../core/data_columns_presentation.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/graph_compiler_dataset_hooks.h"
@@ -209,7 +208,7 @@ void ProfileView::SyncRolesToNode() {
     // The user's roles for this file, as the compiler reads them ({"column": "id"}).
     nlohmann::json roles = nlohmann::json::object();
     for (const auto& [column, role] : ProjectColumnRoles().RolesFor(SourceKey())) roles[column] = RoleId(role);
-    const std::string value = roles.empty() ? std::string() : roles.dump();
+    const std::string value = roles.empty() ? std::string() : roles.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     if (value != node_roles_ && !node_writer_(data_input_node_, {{"column_roles", value}})) {
         spdlog::warn("Column roles: the Data Input node {} did not take column_roles", data_input_node_);
         return;
@@ -230,17 +229,15 @@ void ProfileView::SetDataInputNode(int node_id, const std::string& node_roles) {
         return;
     }
     // Undo, the Data Input's Columns page or another computer wrote them.
-    std::vector<std::string> unreadable;
-    const auto saved = data_columns_view::ReadSavedColumns({{data_columns_view::kRolesParameter, node_roles}}, unreadable).roles;
-    if (!unreadable.empty()) return;  // Compile says so; choosing a role here writes them again
-    std::map<std::string, ColumnRole> roles;
-    for (const auto& [column, id] : saved)
-        if (const auto role = RoleFromId(id)) roles[column] = *role;
+    auto roles = RolesFromText(node_roles);
+    if (!roles) return;  // Compile says so; choosing a role here writes them again
     node_known_as_ = SourceKey();
     auto& store = ProjectColumnRoles();
-    if (!store.TakeRoles(node_known_as_, std::move(roles))) return;
-    save_error_.clear();
-    if (!store.Save(&save_error_)) spdlog::warn("Column roles: {}", save_error_);
+    if (store.TakeRoles(node_known_as_, std::move(*roles))) {
+        save_error_.clear();
+        if (!store.Save(&save_error_)) spdlog::warn("Column roles: {}", save_error_);
+    }
+    // Whoever wrote them may have written the project's record too.
     RebuildContract();
 }
 
