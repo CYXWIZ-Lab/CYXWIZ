@@ -700,40 +700,21 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
         result.label_policy = ParquetLabelPolicy(config, *dataset, effective_label, row_split.get());
     }
 
-    result.parquet_train = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        config.shuffle, config.train_ratio, true,
-        partition_col, /*partition_value=*/0, num_workers,
-        BatcherPhase::Train, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    result.parquet_val = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/1, num_workers,
-        BatcherPhase::Val, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    result.parquet_test = std::make_unique<ParquetArrowBatcher>(
-        dataset, effective_label, batch_size,
-        false, config.train_ratio, false,
-        partition_col, /*partition_value=*/2, num_workers,
-        BatcherPhase::Test, kNoRatioSlices,
-        static_cast<uint32_t>(config.dataloader_seed), result.label_policy);
-    if (row_split) {
-        result.parquet_train->SetRowSplit(row_split);
-        result.parquet_val->SetRowSplit(row_split);
-        result.parquet_test->SetRowSplit(row_split);
-    }
-    // After the split: balancing counts the train split's classes (TOFIX157 A3).
-    if (config.balance_classes && !continuous_target)
-        result.parquet_train->SetClassBalancing(config.balance_mode, config.balance_target,
-                                                static_cast<uint32_t>(std::max(0, config.balance_seed)));
-
-    if (config.drop_last) {
-        result.parquet_train->SetDropLast(true);
-    }
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
-    for (auto* batcher : {result.parquet_train.get(), result.parquet_val.get(), result.parquet_test.get()})
+    const RowOrderSettings train_order = TableRowOrder(config, batch_size);
+    const RowOrderSettings held_out_order = HeldOutOrder(train_order);
+    const auto make_part = [&](BatcherPhase phase, int partition, const RowOrderSettings& order) {
+        auto batcher = std::make_unique<ParquetArrowBatcher>(
+            dataset, effective_label, batch_size, false, config.train_ratio, phase == BatcherPhase::Train,
+            partition_col, partition, num_workers, phase, kNoRatioSlices, order.seed, result.label_policy);
+        if (row_split) batcher->SetRowSplit(row_split);
         batcher->SetRoleTransform(transform);
+        batcher->SetLoader(order);  // after the split: it counts the split's rows (TOFIX157 A3)
+        return batcher;
+    };
+    result.parquet_train = make_part(BatcherPhase::Train, 0, train_order);
+    result.parquet_val = make_part(BatcherPhase::Val, 1, held_out_order);
+    result.parquet_test = make_part(BatcherPhase::Test, 2, held_out_order);
 
     result.num_train_samples = result.parquet_train->GetNumSamples();
     result.num_val_samples = result.parquet_val->GetNumSamples();
@@ -873,9 +854,9 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
                                                        const DatasetSourceRef& role, const char* role_name) {
             auto batcher = std::make_unique<ParquetArrowBatcher>(
                 dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
-                num_workers, BatcherPhase::Train, 0.0f,
-                static_cast<uint32_t>(config.dataloader_seed), label_policy);
+                num_workers, BatcherPhase::Train, 0.0f, held_out_order.seed, label_policy);
             batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
+            batcher->SetLoader(held_out_order);
             return batcher;
         };
 

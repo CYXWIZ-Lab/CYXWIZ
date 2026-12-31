@@ -3,6 +3,7 @@
 #include "parquet_backed_dataset.h"
 #include "dataset_batcher.h"
 #include "label_policy.h"
+#include "row_order.h"
 
 #include <cyxwiz/tensor.h>
 #include <array>
@@ -115,9 +116,20 @@ public:
         Reset();
         return true;
     }
+    // What the Data Loader says of this part, after the split and the role
+    // transform, as ArrowDatasetBatcher::SetLoader takes it. What each setting
+    // does without the whole file in memory:
+    //   Rows to use: the rows of the same table in memory (RowOrder); their row
+    //     groups alone are read, once when the rows fit the shuffle window.
+    //   Class balancing, the Weight column: how often a row comes is drawn as
+    //     its row group is read (SetClassBalancing, WeighGroupRows).
+    //   Views of a row, batches an epoch, the batch size to validate: as there.
+    //   Rows per class (rows of the whole table in each batch) and Count by
+    //     Length (its rows are of one length) are refused.
+    void SetLoader(const RowOrderSettings& settings);
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
-    size_t GetNumSamples() const override { return num_samples_; }
+    size_t GetNumSamples() const override { return num_samples_; }  // of one round of the rows
     // Rows of the file by number, as validation sees them (TOFIX178 6.0b):
     // each read from its row group.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
@@ -203,9 +215,11 @@ private:
     struct ResidentGroup {
         std::shared_ptr<arrow::Table> table;
         int64_t first_row = 0;     // the file row of the table's row 0
+        std::shared_ptr<const std::vector<int64_t>> file_rows;  // or each row's, of rows kept (KeptRows)
         std::vector<size_t> rows;  // local rows, in serving order
         size_t cursor = 0;
         size_t Left() const { return rows.size() - cursor; }
+        int64_t FileRow(size_t local) const { return file_rows ? (*file_rows)[local] : first_row + static_cast<int64_t>(local); }
     };
     std::vector<ResidentGroup> window_;
     size_t window_rows_left_ = 0;
@@ -213,8 +227,29 @@ private:
     bool window_logged_ = false;
 
     // Stats
-    size_t num_samples_ = 0;    // total samples in this split
-    size_t samples_served_ = 0; // samples served so far this epoch
+    size_t part_rows_ = 0;      // rows of this split
+    size_t num_samples_ = 0;    // rows a round serves: those used, balanced
+    size_t samples_served_ = 0; // rows served so far this round
+    size_t rows_before_ = 0;    // rows served by this epoch's rounds before
+
+    // What SetLoader set.
+    size_t views_ = 1;
+    size_t batches_per_epoch_ = 0;  // 0: one round
+    size_t batches_served_ = 0;     // this epoch
+    std::vector<bool> used_;        // Rows to use: by file row; empty: all
+    std::vector<int> read_groups_;  // the assigned groups that hold a row used
+    // The rows used of a group read before, kept when all of them fit.
+    struct KeptRows {
+        std::shared_ptr<arrow::Table> table;
+        std::shared_ptr<const std::vector<int64_t>> file_rows;
+    };
+    bool keeps_rows_ = false;
+    std::unordered_map<int, KeptRows> kept_;
+    // The Weight column: over the rows used, their sum and how many are above
+    // 0, and what is left of both, and of the draws, in this round.
+    std::string weight_column_;
+    double weight_sum_ = 0.0, weight_left_ = 0.0;
+    uint64_t weighed_rows_ = 0, weighed_rows_left_ = 0, draws_left_ = 0;
 
     // Preprocessing state (same semantics as ArrowDatasetBatcher)
     TableNormalize normalize_;
@@ -263,6 +298,16 @@ private:
     void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
+    void ChooseRows(const RowOrderSettings& settings);
+    void SumWeights();
+    void WeighGroupRows(ResidentGroup& group);  // repeats the group's rows by the draw
+    void StartRound();
+    bool RoundComplete() const;
+    size_t RoundBatches() const;
+    // PartRowsOfGroup, those not used (Rows to use) left out.
+    std::vector<size_t> UsedRowsOfGroup(int group, int64_t rows_in_group, const arrow::ChunkedArray* partition,
+                                        std::string& problem) const;
+    ResidentGroup ReadKeptGroup(int group);
     void ShuffleEpochGroupOrder();
     bool LoadNextRowGroup();  // adds the next group with rows to the window; false if none is left
     void FillWindow();

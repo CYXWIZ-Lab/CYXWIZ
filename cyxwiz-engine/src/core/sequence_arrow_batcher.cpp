@@ -317,17 +317,13 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
             {"max_length", context}, {"vocab_file_packaged", "tokenizer/vocab.txt"}}}}.dump();
 
     SequenceBatcherConfig batcher;
-    batcher.batch_size = static_cast<size_t>(std::max(1, batch_size));
     batcher.max_sequence_length = static_cast<size_t>(context);
-    batcher.shuffle = config.shuffle;
-    batcher.drop_last = config.drop_last;
     batcher.create_causal_lm_targets = true;
     batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);  // windows have no POS: the first batch refuses
     // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets one.
     result.labels = SequenceLabelPolicy(config, vocabulary.Size());
     batcher.tag_ignore_index = result.labels->ignore_index;
     batcher.target_ignore_index = result.labels->ignore_index;
-    batcher.seed = static_cast<uint32_t>(std::max(0, config.dataloader_seed));
     batcher.word_pad_id = vocabulary.PadIndex();
     ApplyBatchPadding(config, batcher);
     if (batcher.pad_to_longest_row)
@@ -340,6 +336,12 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     auto streamed = std::make_unique<ParquetSequenceBatcher>(
         std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher,
         vocabulary.Size(), std::move(first_samples));
+    try {
+        streamed->SetLoader(LoaderRowOrder(config, std::max(1, batch_size)));
+    } catch (const std::exception& refused) {
+        result.error_message = refused.what();
+        return result;
+    }
     result.sample_count = streamed->GetNumSamples();
     result.batcher = std::move(streamed);
     return result;

@@ -11,11 +11,13 @@
 #include "feature_column_gather.h"
 #include "class_balance.h"
 #include "split_partitioning.h"
+#include "table_row_facts.h"
 #include "cyxwiz/portable_random.h"
 #include "node_executors/text_column_utils.h"
 
 #include <arrow/array.h>
 #include <arrow/chunked_array.h>
+#include <arrow/compute/api.h>
 #include <arrow/table.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -73,12 +75,13 @@ ParquetArrowBatcher::ParquetArrowBatcher(
 
     // Count total samples in our assigned groups. Time-series materialized
     // tables use an internal partition column, so count only matching rows.
-    num_samples_ = 0;
     for (int g : assigned_row_groups_) {
-        num_samples_ += partition_column_.empty()
+        part_rows_ += partition_column_.empty()
             ? static_cast<size_t>(dataset_->GetRowGroupSize(g))
             : CountPartitionRowsInGroup(g);
     }
+    num_samples_ = part_rows_;
+    read_groups_ = assigned_row_groups_;
 
     const char* phase_name = split_phase_ == BatcherPhase::Train ? "train" :
         (split_phase_ == BatcherPhase::Val ? "val" : "test");
@@ -458,7 +461,8 @@ void ParquetArrowBatcher::SetRowSplit(std::shared_ptr<const ParquetRowSplit> spl
                       static_cast<uint8_t>(phase)) != row_split_->bucket.begin() + end)
             assigned_row_groups_.push_back(g);
     }
-    num_samples_ = row_split_->counts[phase];
+    num_samples_ = part_rows_ = row_split_->counts[phase];
+    read_groups_ = assigned_row_groups_;
     if (balancing_ && !CountBalanceClasses()) balancing_ = false;
     Reset();
 }
@@ -483,9 +487,10 @@ void ParquetArrowBatcher::SetClassBalancing(const std::string& mode, const std::
 bool ParquetArrowBatcher::CountBalanceClasses() {
     balance_ids_.clear();
     balance_classes_.clear();
-    // The rows LoadNextRowGroup serves: this split's rows of the assigned groups.
+    // The rows LoadNextRowGroup serves.
     std::vector<uint32_t> class_of;
-    for (const int g : assigned_row_groups_) {
+    std::string problem;
+    for (const int g : read_groups_) {
         const auto column = dataset_->ReadRowGroupColumn(g, label_column_);
         if (!column) {
             spdlog::warn("ParquetArrowBatcher: class balancing requested but the label column '{}' could not be "
@@ -495,9 +500,8 @@ bool ParquetArrowBatcher::CountBalanceClasses() {
         class_of.clear();
         for (const auto& chunk : column->chunks()) AppendClassIds(*chunk, balance_ids_, class_of);
         if (balance_classes_.size() < balance_ids_.size()) balance_classes_.resize(balance_ids_.size());
-        const auto offset = row_split_ ? static_cast<size_t>(row_split_->group_offset[static_cast<size_t>(g)]) : 0;
-        for (size_t i = 0; i < class_of.size(); ++i)
-            if (!row_split_ || row_split_->bucket[offset + i] == 0) ++balance_classes_[class_of[i]].rows;
+        for (const size_t row : UsedRowsOfGroup(g, static_cast<int64_t>(class_of.size()), nullptr, problem))
+            ++balance_classes_[class_of[row]].rows;
     }
     std::vector<size_t> counts;
     for (const auto& entry : balance_classes_)
@@ -510,6 +514,155 @@ bool ParquetArrowBatcher::CountBalanceClasses() {
                  balance_mode_, BalanceTargetCount(counts, balance_target_), counts.size(),
                  *std::min_element(counts.begin(), counts.end()), *std::max_element(counts.begin(), counts.end()));
     return true;
+}
+
+void ParquetArrowBatcher::SetLoader(const RowOrderSettings& settings) {
+    const LoaderSettings& loader = settings.loader;
+    if (!dataset_) return;
+    if (loader.rows_per_class > 0)
+        throw std::invalid_argument("Rows per class takes the rows of each batch from the whole table, and this table is "
+                                    "read from disk a part at a time: raise the data budget so that it is kept in "
+                                    "memory, or set Rows per class to 0.");
+    if (loader.batch_by == LoaderSettings::CountBy::Length)
+        throw std::invalid_argument("Count by is Length, and the rows of a table on disk are read as rows of one length: "
+                                    "set Count by to Rows.");
+    batch_size_ = static_cast<size_t>(std::max(1, settings.batch_size));
+    shuffle_ = settings.shuffle;
+    drop_last_ = settings.drop_last && loader.rows != LoaderSettings::Rows::OneBatch;
+    views_ = static_cast<size_t>(std::max(1, loader.views_per_row));
+    batches_per_epoch_ = static_cast<size_t>(std::max(0, loader.batches_per_epoch));
+    rng_.seed(settings.seed);
+    balancing_ = false;
+    ChooseRows(settings);
+    weight_column_ = loader.weight_column;
+    if (!weight_column_.empty()) SumWeights();
+    // One batch again and again: each of its rows comes once.
+    if (loader.rows == LoaderSettings::Rows::OneBatch) weight_column_.clear();
+    balance_rng_.seed(settings.balance_seed);
+    if (settings.Balances()) SetClassBalancing(settings.balance_mode, settings.balance_target, settings.balance_seed);
+    Reset();
+    if (settings.Balances() || loader.ChangesBatches())
+        spdlog::info("ParquetArrowBatcher: the Data Loader reads {} of {} {} rows in {} row groups, {} batches an epoch",
+                     num_samples_, part_rows_, BatcherPhaseName(split_phase_), read_groups_.size(), GetNumBatches());
+}
+
+// Rows to use: the rows RowOrder keeps of the same table in memory. It is
+// given every row's number and class for as long as it chooses; one bit a row
+// stays.
+void ParquetArrowBatcher::ChooseRows(const RowOrderSettings& settings) {
+    used_ = {};
+    kept_.clear();
+    keeps_rows_ = false;
+    read_groups_ = assigned_row_groups_;
+    num_samples_ = part_rows_;
+    if (settings.loader.rows == LoaderSettings::Rows::All || part_rows_ == 0) return;
+
+    const auto file_rows = static_cast<size_t>(dataset_->GetNumRows());
+    const bool by_class = label_col_idx_ >= 0 && !(role_transform_ && role_transform_->form == TargetForm::Float &&
+                                                   role_transform_->target_width > 0);
+    // A row of weight 0 is not in the one batch either.
+    const bool weighed = settings.loader.rows == LoaderSettings::Rows::OneBatch && !settings.loader.weight_column.empty();
+    if (weighed) CheckWeightColumn(*dataset_->GetSchema(), settings.loader.weight_column);
+    const uint64_t needed = part_rows_ * (sizeof(size_t) + sizeof(uint32_t)) +
+                            file_rows * ((by_class ? sizeof(int) : 0) + (weighed ? sizeof(float) : 0));
+    CheckChoiceMemory(part_rows_, needed);
+    std::vector<size_t> rows;
+    rows.reserve(part_rows_);
+    std::vector<int> classes(by_class ? file_rows : 0, -1);
+    std::vector<float> weights(weighed ? file_rows : 0, 0.0f);
+    std::vector<double> numbers;
+    std::unordered_map<std::string, uint32_t> ids;
+    std::vector<uint32_t> class_ids;
+    std::vector<int64_t> asked;
+    std::vector<int32_t> found;
+    std::string problem;
+    for (const int g : assigned_row_groups_) {
+        const auto first = static_cast<size_t>(dataset_->GetRowGroupFirstRow(g));
+        const auto partition = partition_column_.empty() ? nullptr : dataset_->ReadRowGroupColumn(g, partition_column_);
+        const auto own = PartRowsOfGroup(g, dataset_->GetRowGroupSize(g), partition.get(), problem);
+        for (const size_t row : own) rows.push_back(first + row);
+        asked.assign(own.begin(), own.end());
+        if (const auto column = weighed ? dataset_->ReadRowGroupColumn(g, settings.loader.weight_column) : nullptr) {
+            numbers.clear();
+            ColumnNumbersAt(*column, 0, asked, numbers);
+            for (size_t i = 0; i < own.size(); ++i) weights[first + own[i]] = static_cast<float>(numbers[i]);
+        }
+        const auto labels = by_class && !own.empty() ? dataset_->ReadRowGroupColumn(g, label_column_) : nullptr;
+        if (!labels) continue;
+        if (label_policy_) {
+            found.assign(own.size(), -1);
+            ClassesOfRows(*label_policy_, *labels, asked.data(), asked.size(), found.data(), BatcherPhaseName(split_phase_));
+            for (size_t i = 0; i < own.size(); ++i) classes[first + own[i]] = found[i];
+        } else {
+            class_ids.clear();
+            for (const auto& chunk : labels->chunks()) AppendClassIds(*chunk, ids, class_ids);
+            for (const size_t row : own) classes[first + row] = static_cast<int>(class_ids[row]);
+        }
+    }
+
+    const std::vector<uint32_t> used = ChooseUsedRows(settings, rows, {classes, {}, weights});
+    used_.assign(file_rows, false);
+    for (const uint32_t row : used) used_[row] = true;
+    num_samples_ = used.size();
+    std::erase_if(read_groups_, [&](int g) {
+        const auto first = static_cast<size_t>(dataset_->GetRowGroupFirstRow(g));
+        const auto at = std::lower_bound(used.begin(), used.end(), first);
+        return at == used.end() || *at >= first + static_cast<size_t>(dataset_->GetRowGroupSize(g));
+    });
+    const double part_of_file = static_cast<double>(num_samples_) / static_cast<double>(file_rows);
+    keeps_rows_ = part_of_file * static_cast<double>(dataset_->GetInMemoryBytesEstimate()) <=
+                  static_cast<double>(DataBudgetBytes() / 4);
+}
+
+// One pass over the Weight column, a row group at a time.
+void ParquetArrowBatcher::SumWeights() {
+    CheckWeightColumn(*dataset_->GetSchema(), weight_column_);
+    weight_sum_ = 0.0;
+    weighed_rows_ = 0;
+    std::vector<int64_t> rows;
+    std::vector<double> weights;
+    std::string problem;
+    for (const int g : read_groups_) {
+        const auto partition = partition_column_.empty() ? nullptr : dataset_->ReadRowGroupColumn(g, partition_column_);
+        const auto used = UsedRowsOfGroup(g, dataset_->GetRowGroupSize(g), partition.get(), problem);
+        const auto column = dataset_->ReadRowGroupColumn(g, weight_column_);
+        if (!column) throw std::runtime_error("the Weight column '" + weight_column_ + "' could not be read from '" +
+                                              dataset_->GetFilePath() + "'");
+        rows.assign(used.begin(), used.end());
+        weights.clear();
+        ColumnNumbersAt(*column, 0, rows, weights);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (!(weights[i] >= 0.0) || !std::isfinite(weights[i]))
+                throw std::invalid_argument("the Weight column '" + weight_column_ + "' holds " +
+                                            (std::isnan(weights[i]) ? "no number" : std::to_string(weights[i])) + " in row " +
+                                            std::to_string(dataset_->GetRowGroupFirstRow(g) + rows[i]) +
+                                            ": a weight is a number, 0 or more.");
+            weight_sum_ += weights[i];
+            weighed_rows_ += weights[i] > 0.0;
+        }
+    }
+    if (num_samples_ > 0 && weighed_rows_ == 0)
+        throw std::invalid_argument("the Weight column '" + weight_column_ + "' is 0 for every Train row: no row would be drawn.");
+}
+
+// The round keeps its length: its draws, each from all the rows used, dealt
+// to a row as it is read by its share of the weight not yet read.
+void ParquetArrowBatcher::WeighGroupRows(ResidentGroup& group) {
+    const std::vector<int64_t> rows(group.rows.begin(), group.rows.end());
+    std::vector<double> weights;
+    ColumnNumbersAt(*group.table->GetColumnByName(weight_column_), 0, rows, weights);
+    std::vector<size_t> drawn;
+    drawn.reserve(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (!(weights[i] > 0.0)) continue;
+        const uint64_t mine = --weighed_rows_left_ == 0
+            ? draws_left_
+            : portable::Binomial(balance_rng_, draws_left_, std::min(1.0, weights[i] / weight_left_));
+        weight_left_ -= weights[i];
+        draws_left_ -= mine;
+        drawn.insert(drawn.end(), static_cast<size_t>(mine), group.rows[i]);
+    }
+    group.rows = std::move(drawn);
 }
 
 void ParquetArrowBatcher::StartBalancedEpoch() {
@@ -635,7 +788,7 @@ void ParquetArrowBatcher::AssignRowGroups() {
 // -----------------------------------------------------------------------------
 
 void ParquetArrowBatcher::ShuffleEpochGroupOrder() {
-    epoch_group_order_ = assigned_row_groups_;
+    epoch_group_order_ = read_groups_;
     if (shuffle_) {
         cyxwiz::portable::Shuffle(epoch_group_order_.begin(), epoch_group_order_.end(), rng_);
     }
@@ -649,22 +802,10 @@ void ParquetArrowBatcher::ShuffleEpochGroupOrder() {
 bool ParquetArrowBatcher::LoadNextRowGroup() {
     while (current_group_position_ < epoch_group_order_.size()) {
         const int group_idx = epoch_group_order_[current_group_position_++];
-        ResidentGroup group;
-        group.table = dataset_->ReadRowGroup(group_idx);
-        if (!group.table) {
-            // Its rows would vanish from every epoch (TOFIX223 0.3b, TAB-18).
-            throw std::runtime_error("ParquetArrowBatcher: row group " + std::to_string(group_idx) + " of '" +
-                                     dataset_->GetFilePath() + "' could not be read");
-        }
-        group.first_row = dataset_->GetRowGroupFirstRow(group_idx);
-
         // This split's rows of the group, then in a seeded order when shuffling.
-        const int64_t rows_in_group = group.table->num_rows();
-        std::string problem;
-        const auto partition = partition_column_.empty() ? nullptr : group.table->GetColumnByName(partition_column_);
-        group.rows = PartRowsOfGroup(group_idx, rows_in_group, partition.get(), problem);
-        if (!problem.empty()) spdlog::warn("ParquetArrowBatcher: {} in row group {}", problem, group_idx);
+        ResidentGroup group = ReadKeptGroup(group_idx);
         if (balancing_) BalanceGroupRows(group);
+        else if (!weight_column_.empty()) WeighGroupRows(group);
         if (group.rows.empty()) continue;
         if (shuffle_) cyxwiz::portable::Shuffle(group.rows.begin(), group.rows.end(), rng_);
         window_rows_left_ += group.rows.size();
@@ -672,6 +813,47 @@ bool ParquetArrowBatcher::LoadNextRowGroup() {
         return true;
     }
     return false;
+}
+
+// A row group and the rows of it that are served; with keeps_rows_ those rows
+// alone, read from the file once.
+ParquetArrowBatcher::ResidentGroup ParquetArrowBatcher::ReadKeptGroup(int group_idx) {
+    ResidentGroup group;
+    if (const auto kept = kept_.find(group_idx); kept != kept_.end()) {
+        group.table = kept->second.table;
+        group.file_rows = kept->second.file_rows;
+        group.rows.resize(group.file_rows->size());
+        std::iota(group.rows.begin(), group.rows.end(), size_t{0});
+        return group;
+    }
+    group.table = dataset_->ReadRowGroup(group_idx);
+    if (!group.table) {
+        // Its rows would vanish from every epoch (TOFIX223 0.3b, TAB-18).
+        throw std::runtime_error("ParquetArrowBatcher: row group " + std::to_string(group_idx) + " of '" +
+                                 dataset_->GetFilePath() + "' could not be read");
+    }
+    group.first_row = dataset_->GetRowGroupFirstRow(group_idx);
+    std::string problem;
+    const auto partition = partition_column_.empty() ? nullptr : group.table->GetColumnByName(partition_column_);
+    group.rows = UsedRowsOfGroup(group_idx, group.table->num_rows(), partition.get(), problem);
+    if (!problem.empty()) spdlog::warn("ParquetArrowBatcher: {} in row group {}", problem, group_idx);
+    if (!keeps_rows_) return group;
+
+    arrow::Int64Builder local;
+    std::vector<int64_t> file_rows;
+    file_rows.reserve(group.rows.size());
+    for (const size_t row : group.rows) file_rows.push_back(group.first_row + static_cast<int64_t>(row));
+    const std::vector<int64_t> rows(group.rows.begin(), group.rows.end());
+    std::shared_ptr<arrow::Array> indices;
+    auto status = local.AppendValues(rows);
+    if (status.ok()) status = local.Finish(&indices);
+    auto taken = status.ok() ? arrow::compute::Take(arrow::Datum(group.table), arrow::Datum(indices))
+                             : arrow::Result<arrow::Datum>(status);
+    if (!taken.ok())
+        throw std::runtime_error("ParquetArrowBatcher: the rows used of row group " + std::to_string(group_idx) +
+                                 " could not be kept: " + taken.status().ToString());
+    kept_[group_idx] = {taken->table(), std::make_shared<const std::vector<int64_t>>(std::move(file_rows))};
+    return ReadKeptGroup(group_idx);
 }
 
 void ParquetArrowBatcher::FillWindow() {
@@ -720,13 +902,8 @@ void ParquetArrowBatcher::Reset() {
         balance_rng_.seed(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull);
         pending_epoch_seed_.reset();
     }
-    ShuffleEpochGroupOrder();
-    if (balancing_) StartBalancedEpoch();
-    current_group_position_ = 0;
-    window_.clear();
-    window_rows_left_ = 0;
-    samples_served_ = 0;
-    const size_t groups = assigned_row_groups_.size();
+    batches_served_ = rows_before_ = 0;
+    const size_t groups = read_groups_.size();
     const int file_groups = dataset_->GetNumRowGroups();
     const uint64_t group_bytes =
         file_groups > 0 ? dataset_->GetInMemoryBytesEstimate() / static_cast<uint64_t>(file_groups) : 0;
@@ -738,22 +915,35 @@ void ParquetArrowBatcher::Reset() {
         WarnSingleClassGroups();
     }
 
-    // Load the window so the first GetNextBatch call has data ready
-    FillWindow();
+    StartRound();
+}
+
+// The next round of the rows; its first batch loads the window, so an order
+// begun and not read (a batcher being set up) costs no read of the file.
+void ParquetArrowBatcher::StartRound() {
+    ShuffleEpochGroupOrder();
+    if (balancing_) StartBalancedEpoch();
+    weight_left_ = weight_sum_;
+    weighed_rows_left_ = weighed_rows_;
+    draws_left_ = num_samples_;
+    current_group_position_ = 0;
+    window_.clear();
+    window_rows_left_ = 0;
+    samples_served_ = 0;
 }
 
 // A file sorted by class mixes only as far as the window reaches: with more
 // groups than the window, groups that hold one class each are said once.
 void ParquetArrowBatcher::WarnSingleClassGroups() const {
-    if (label_col_idx_ < 0 || window_groups_ >= assigned_row_groups_.size()) return;
+    if (label_col_idx_ < 0 || window_groups_ >= read_groups_.size()) return;
     size_t single = 0;
-    for (const int g : assigned_row_groups_)
+    for (const int g : read_groups_)
         if (dataset_->RowGroupHoldsOneValue(g, label_column_)) ++single;
-    if (single * 2 < assigned_row_groups_.size()) return;
+    if (single * 2 < read_groups_.size()) return;
     spdlog::warn("ParquetArrowBatcher: the label column '{}' holds one class in {} of {} row groups (the file "
                  "looks sorted by class); batches mix {} row groups at a time, so a class can fill many batches "
                  "in a row. Shuffle the rows before saving the file, or raise the data budget.",
-                 label_column_, single, assigned_row_groups_.size(), window_groups_);
+                 label_column_, single, read_groups_.size(), window_groups_);
 }
 
 // -----------------------------------------------------------------------------
@@ -761,6 +951,10 @@ void ParquetArrowBatcher::WarnSingleClassGroups() const {
 // -----------------------------------------------------------------------------
 
 bool ParquetArrowBatcher::IsEpochComplete() const {
+    return batches_per_epoch_ > 0 ? batches_served_ >= GetNumBatches() : RoundComplete();
+}
+
+bool ParquetArrowBatcher::RoundComplete() const {
     if (!batch_size_) return true;
     const size_t effective_samples = drop_last_
         ? (num_samples_ / batch_size_) * batch_size_
@@ -775,6 +969,11 @@ bool ParquetArrowBatcher::IsEpochComplete() const {
 // -----------------------------------------------------------------------------
 
 size_t ParquetArrowBatcher::GetNumBatches() const {
+    const size_t round = RoundBatches();
+    return round > 0 && batches_per_epoch_ > 0 ? batches_per_epoch_ : round;
+}
+
+size_t ParquetArrowBatcher::RoundBatches() const {
     if (batch_size_ == 0 || num_samples_ == 0) return 0;
     if (drop_last_) return num_samples_ / batch_size_;
     return 1 + (num_samples_ - 1) / batch_size_;
@@ -881,6 +1080,11 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
         return batch;
     }
     RefuseMissingValues();
+    if (RoundComplete()) {
+        rows_before_ += samples_served_;
+        StartRound();
+    }
+    FillWindow();
 
     // Each row of the batch is drawn at random from all the rows left in the
     // window (without shuffle: the one resident group, in order). A group the
@@ -892,9 +1096,8 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
         std::vector<size_t> slots;  // each one's place in the batch
     };
     std::vector<Source> sources;
-    const size_t capacity = batch_size_;
-    size_t rows_filled = 0;
-    while (rows_filled < capacity && window_rows_left_ > 0) {
+    size_t drawn = 0;
+    while (drawn < batch_size_ && window_rows_left_ > 0) {
         size_t pick = shuffle_ ? static_cast<size_t>(cyxwiz::portable::Below(rng_, window_rows_left_)) : 0;
         size_t g = 0;
         while (pick >= window_[g].Left()) {
@@ -910,12 +1113,13 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
             sources.push_back({group.table, {}, {}});
             source = sources.end() - 1;
         }
-        source->rows.push_back(static_cast<int64_t>(local));
-        if (!skip) {
-            source->slots.push_back(rows_filled);
-            batch.row_ids.push_back(group.first_row + static_cast<int64_t>(local));
+        for (size_t view = 0; view < views_; ++view) {
+            source->rows.push_back(static_cast<int64_t>(local));
+            if (skip) continue;
+            source->slots.push_back(drawn * views_ + view);
+            batch.row_ids.push_back(group.FileRow(local));
         }
-        ++rows_filled;
+        ++drawn;
         if (group.Left() == 0) {
             window_.erase(window_.begin() + static_cast<std::ptrdiff_t>(g));
             LoadNextRowGroup();
@@ -924,10 +1128,14 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
 
     // If we filled zero rows, the epoch is over and there's no partial batch
     // to return.
-    if (rows_filled == 0) {
+    if (drawn == 0) {
+        batches_served_ = batches_per_epoch_;
         return batch;
     }
-    samples_served_ += rows_filled;
+    const size_t rows_filled = drawn * views_;
+    const size_t place = rows_before_ + samples_served_;
+    samples_served_ += drawn;
+    ++batches_served_;
 
     // The rows are read a group at a time (one typed pass per column), then
     // put in the order they were drawn.
@@ -977,7 +1185,7 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
     if (TakeTrace(rows_filled)) try {
         auto trace=std::make_shared<backward_history::BatchReceipt>();
         trace->rows=batch.row_ids;
-        trace->origin={backward_history::ReaderKind::Parquet,samples_served_-rows_filled};
+        trace->origin={backward_history::ReaderKind::Parquet,place};
         trace->Add("Read row group","File row","Batch slot",[&](size_t i) {
             const auto row=batch.row_ids[i];
             const int group=dataset_->RowGroupForRow(row);
@@ -1291,6 +1499,17 @@ std::vector<size_t> ParquetArrowBatcher::PartRowsOfGroup(int group, int64_t rows
     } else {
         rows.resize(static_cast<size_t>(rows_in_group));
         std::iota(rows.begin(), rows.end(), size_t{0});
+    }
+    return rows;
+}
+
+std::vector<size_t> ParquetArrowBatcher::UsedRowsOfGroup(int group, int64_t rows_in_group,
+                                                         const arrow::ChunkedArray* partition,
+                                                         std::string& problem) const {
+    std::vector<size_t> rows = PartRowsOfGroup(group, rows_in_group, partition, problem);
+    if (!used_.empty()) {
+        const auto first = static_cast<size_t>(dataset_->GetRowGroupFirstRow(group));
+        std::erase_if(rows, [&](size_t row) { return !used_[first + row]; });
     }
     return rows;
 }
