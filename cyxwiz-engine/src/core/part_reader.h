@@ -200,6 +200,8 @@ private:
 // numbers once. Missing cells (empty, NaN, an empty text) are refused.
 //
 // Numbers: [rows, columns], every column of the pin; true / false as 1 / 0.
+// The label with the run's classes (PartSource::classes): its class numbers,
+// [rows, 1], as a binary loss reads two classes ("yes" and "no", 1 and 2).
 std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source);
 // Category: a class number a row. The values of the Train rows are numbered in
 // the order of class names (SortClassNames; numbers in number order), and a

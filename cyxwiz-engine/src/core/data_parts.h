@@ -74,6 +74,9 @@ struct SetColumn {
     Known known = Known::Guessed;
     bool in_use = true;  // false: turned off, or kept out by its role
     bool label = false;  // chosen as the label on the Data Input
+    // 1, 2, ...: the loss reads it after the label, in this order; never an
+    // input. 0: it is no further target.
+    size_t target = 0;
 };
 using SetColumns = std::vector<SetColumn>;
 
@@ -82,6 +85,9 @@ struct ColumnSettings {
     std::map<std::string, std::string> types;  // chosen by the user: column -> type id (kColumnTypesParameter)
     std::vector<std::string> kept_out;         // turned off, or kept out by a role (RoleKeptOutColumns)
     std::string label;
+    // What the loss reads after the label (TrainingTargetColumns): a continuous
+    // target's <label>_1, <label>_2 ..., a time-to-event loss's event column.
+    std::vector<std::string> more_targets;
 };
 inline constexpr const char* kColumnTypesParameter = "column_types";  // of the Data Input
 // {"code": "category"}, as column_roles is held; empty for no choices. False,
@@ -125,8 +131,9 @@ std::vector<DataPin> PinsForSet(const SetColumns& set);
 // `name`, or "name 2", "name 3" when a pin has it.
 std::string FreePinName(const std::string& name, const std::vector<DataPin>& pins);
 
-// The columns pin `pin` reads, by position in `set`, in order. Of columns of
-// one name a pin that names it reads the first.
+// The columns pin `pin` reads, by position in `set`, in order; for the label's
+// pin the label, then the further targets. Of columns of one name a pin that
+// names it reads the first.
 std::vector<int> ColumnsOfPin(const std::vector<DataPin>& pins, size_t pin, const SetColumns& set);
 
 // --- Changing the list ----------------------------------------------------

@@ -30,6 +30,7 @@ struct ColumnsFacts {
     std::map<std::string, std::string> types;                    // chosen by the user (ReadColumnTypes)
     std::vector<std::pair<std::string, std::string>> kept_out;  // column, role id (RoleKeptOutColumns)
     std::string label;
+    std::vector<std::string> more_targets;  // ColumnSettings::more_targets
     // The Data Loader's (DataAndLabels for one that saved none); empty: there
     // is no loader yet, and the page shows the pins the columns give.
     std::vector<DataPin> pins;

@@ -10,6 +10,7 @@
 #include "core/label_column_resolver.h"
 
 #include <algorithm>
+#include <random>
 
 using namespace cyxwiz;
 using namespace data_columns_test;
@@ -109,6 +110,11 @@ void TestProblems() {
     Check(Has(why("a: text(x, y)"), "reads one column"), "two texts in one pin: " + why("a: text(x, y)"));
     Check(Has(why("a: text(x) shorter=mirror"), "cannot fill up"), "a filling it does not have: " + why("a: text(x) shorter=mirror"));
     Check(Has(why("a: category(x) cut=5"), "not cut"), "a cut of single values: " + why("a: category(x) cut=5"));
+    for (const int64_t cut : {int64_t{-5}, int64_t{3000000000}}) {
+        auto pins = Parsed("a: text(x)");
+        pins[0].cut_after = cut;
+        Check(Has(PinsProblem(pins), "cannot be cut after"), "a cut that would not be read back: " + PinsProblem(pins));
+    }
     Check(Has(why("a: numbers(x) as=int32"), "not stored as int32"), "a stored type it does not have: " + why("a: numbers(x) as=int32"));
 }
 
@@ -124,6 +130,8 @@ void TestDataAndLabels() {
     Check(usual(PinsForSet({})) && usual(DataAndLabels({})), "and so does a set without columns");
     const SetColumns mixed = {Col("note", "text"), Col("a", "numbers", Known::Stored), Label("y", "numbers")};
     Check(usual(DataAndLabels(mixed)) && DataAndLabels(mixed)[0].type == kNumbersType, "an old graph on a table with a text column reads its numbers, as before");
+    const SetColumns twice = {Label("y", "category"), Col("y", "text"), Col("note", "text")};
+    Check(DataAndLabels(twice)[0].columns == Names{"note"}, "a column with the label's name is not read as Data: by that name the pin would read the label");
     gui::MLNode loader;
     loader.type = gui::NodeType::DataLoader;
     int next = 1;
@@ -145,6 +153,22 @@ void TestDataAndLabels() {
               std::string("Data reads the columns training reads today, ") + (looked ? "after" : "without") + " a look at the cells");
         Check(ColumnsOfPin(DataAndLabels(set), 1, set) == std::vector<int>{4}, "and Labels the label");
     }
+}
+
+void TestMoreTargets() {
+    // What a loss reads after the label is no input: Data gives the model no
+    // answer, and Labels gives them all, in the loss's order.
+    const auto schema = arrow::schema({arrow::field("y_2", arrow::float64()), arrow::field("a", arrow::float64()), arrow::field("y", arrow::float64()),
+                                       arrow::field("y_1", arrow::float64()), arrow::field("y_3", arrow::float64())});
+    ColumnSettings settings;
+    settings.label = "y";
+    settings.more_targets = {"y_1", "y_2"};
+    const SetColumns set = TableColumns(*schema, settings);
+    const auto pins = DataAndLabels(set);
+    Check(ColumnsOfPin(pins, 0, set) == NumericBatchFeatureColumns(schema, {2, 3, 0}, {}, {}) && ColumnsOfPin(pins, 0, set) == std::vector<int>{1, 4},
+          "a continuous target of three columns is not among the inputs, as today; a fourth column is");
+    Check(ColumnsOfPin(pins, 1, set) == std::vector<int>{2, 3, 0}, "Labels reads the three in the target's order, not the table's");
+    Check(PinsForSet(set) == pins && MatchPins(pins, set, {true, true}).pins == pins, "and none of them gets a pin of its own");
 }
 
 void TestPinsOfColumns() {
@@ -228,6 +252,8 @@ void TestMatch() {
     cut[0].cut_after = 50;
     const PinsChange typed = MatchPins(cut, chosen, {true});
     Check(typed.pins[0].type == kCategoryType && typed.pins[0].cut_after == 0, "a type the user chose for the column is its pin's, without the settings it does not have");
+    const PinsChange fewer = MatchPins(Parsed("size: numbers(gone, code)"), {Col("code", "category", Known::Chosen)}, {true});
+    Check(PinsProblem(fewer.pins).empty() && fewer.pins[0].columns == Names{"code"}, "and it reads that column alone, when the type has a pin a column: " + PinsProblem(fewer.pins));
 }
 
 void TestMatchData() {
@@ -247,8 +273,52 @@ void TestMatchData() {
     const PinsChange kept = MatchPins(some, wide, both);
     Check(kept.pins[0] == some[0], "columns the user chose for Data are not made more");
     Check(kept.pins.size() == 3 && ColumnsOfPin(kept.pins, 2, wide) == std::vector<int>{1}, "the others get their own pin");
+    const SetColumns texts = {Col("note", "text")};
+    const auto first = MatchPins({}, texts, {});
+    const auto second = MatchPins(first.pins, texts, {});
+    Check(NamesOf(second.pins) == Names{"Data", "Labels"} && second.pins == first.pins && second.reports.empty(), "matched twice, a set without a label keeps Labels in its place");
+    // A pin whose column is gone takes none that another pin reads by (*).
+    const auto with_age = Parsed("Data: numbers(*); age: numbers(age); Labels: category(*label)");
+    const PinsChange aged = MatchPins(with_age, wide, {true, true, true});
+    Check(aged.pins == with_age && ColumnsOfPin(aged.pins, 0, wide) == std::vector<int>{0, 1}, "a pin without its column does not take one from Data");
     auto cut = Parsed("Data: text(note) cut=99; Labels: category(*label)");
     Check(MatchPins(cut, {Col("line", "text"), Label("y", "category")}, both).pins[0].cut_after == 99, "Data's settings stay with its type");
+}
+
+void TestAnyList() {
+    // Lists and sets nobody would think of: a list reads back as it was, and
+    // matching keeps every wired pin and gives no list that cannot be used.
+    const char* const types[] = {kNumbersType, kCategoryType, kTextType, kNumberListType, kSoundType};
+    const char* const names[] = {"a", "b", "Data", "Labels", "*label", "x; y(\"z\")", " ", "__p", "numbers"};
+    std::mt19937 rng(11);
+    int not_read_back = 0, wire_lost = 0, spoilt = 0;
+    for (int run = 0; run < 20000; ++run) {
+        SetColumns set(rng() % 6);
+        for (SetColumn& column : set) column = {names[rng() % 9], types[rng() % 5], static_cast<Known>(rng() % 3), rng() % 5 != 0, false};
+        if (!set.empty() && rng() % 2) set.front().label = set.front().in_use = true;
+        std::vector<DataPin> pins;
+        std::vector<bool> wired;
+        for (size_t left = rng() % 5; left > 0; --left) {
+            DataPin pin = Pin(FreePinName(names[rng() % 9], pins), types[rng() % 5], static_cast<From>(rng() % 3));
+            if (pin.from == From::Columns)
+                for (size_t columns = rng() % 3; columns > 0; --columns) pin.columns.push_back(names[rng() % 9]);
+            if (rng() % 4 == 0) pin.cut_after = 1 + rng() % 9;
+            pins.push_back(std::move(pin));
+            wired.push_back(rng() % 2 == 0);
+        }
+        not_read_back += !pins.empty() && Parsed(PinsText(pins)) != pins;
+        const PinsChange change = MatchPins(pins, set, wired);
+        for (size_t i = 0; i < pins.size(); ++i) {
+            int at = static_cast<int>(i);
+            for (const PinMove& move : change.moves)
+                if (move.from == static_cast<int>(i)) at = move.to;
+            wire_lost += wired[i] && (at < 0 || change.pins.at(static_cast<size_t>(at)).name != pins[i].name);
+        }
+        spoilt += PinsProblem(pins).empty() && !PinsProblem(change.pins).empty();
+    }
+    Check(not_read_back == 0, "20,000 random lists are read back, " + std::to_string(not_read_back) + " are not");
+    Check(wire_lost == 0, "matched to random sets every wired pin stays, " + std::to_string(wire_lost) + " do not");
+    Check(spoilt == 0, "and a list that can be used stays one, " + std::to_string(spoilt) + " do not");
 }
 
 void TestRecordingPins() {
@@ -290,10 +360,12 @@ int main() {
         TestBrokenList();
         TestProblems();
         TestDataAndLabels();
+        TestMoreTargets();
         TestPinsOfColumns();
         TestEdits();
         TestMatch();
         TestMatchData();
+        TestAnyList();
         TestRecordingPins();
         TestColumnTypes();
     } catch (const std::exception& e) {
