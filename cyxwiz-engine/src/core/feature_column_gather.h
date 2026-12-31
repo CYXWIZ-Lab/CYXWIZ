@@ -13,10 +13,13 @@
 #include <arrow/api.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace cyxwiz {
@@ -105,6 +108,70 @@ inline bool GatherNumberColumn(const arrow::ChunkedArray& column, const int64_t*
                                int64_t num_rows, float* out, size_t stride) {
     return VisitNumberColumn(column, rows, count, num_rows,
                              [=](size_t b, auto value) { out[b * stride] = static_cast<float>(value); });
+}
+
+inline size_t TableFloatElements(size_t rows, size_t columns) {
+    if (columns != 0 && rows > std::vector<float>().max_size() / columns)
+        throw std::overflow_error("Table batch exceeds the Float32 buffer size limit");
+    return rows * columns;
+}
+
+// Supplied roles hold targets in the original units. Both table readers
+// must center those values before a Float32 cast can erase the residual.
+inline void ValidateTableTargetScales(const char* batcher, size_t width, const std::vector<double>& offsets,
+                                      const std::vector<double>& scales) {
+    if (offsets.empty() && scales.empty()) return;
+    if (offsets.size() != width || scales.size() != width)
+        throw std::invalid_argument(std::string(batcher) + ": the target transform has " +
+                                    std::to_string(scales.size()) + " columns, the target " + std::to_string(width));
+    for (size_t i = 0; i < width; ++i) {
+        if (!std::isfinite(offsets[i]) || !std::isfinite(scales[i]) || scales[i] <= 0)
+            throw std::invalid_argument(std::string(batcher) + ": invalid offset or scale for target column " +
+                                        std::to_string(i + 1));
+    }
+}
+
+template <typename Number>
+inline float TableTargetValue(const char* batcher, const std::string& name, Number value, double offset, double scale) {
+    // An Int64 can still hold a residual of 1 above 2^53. Split it into
+    // exactly representable pieces before subtracting a large fitted mean.
+    double centered = static_cast<double>(value) - offset;
+    if constexpr (std::is_integral_v<Number> && sizeof(Number) == 8) {
+        if (std::abs(offset) >= 0x1p52) {
+            constexpr Number base = Number{1} << 32;
+            centered = (static_cast<double>(value / base) * 0x1p32 - offset) + static_cast<double>(value % base);
+        }
+    }
+    const double scaled = centered / scale;
+    if (!(std::abs(scaled) <= (std::numeric_limits<float>::max)()))
+        throw std::runtime_error(std::string(batcher) + ": target column '" + name + "' exceeds Float32 range");
+    const float target = static_cast<float>(scaled);
+    if (centered != 0.0 && target == 0.0f)
+        throw std::runtime_error(std::string(batcher) + ": target column '" + name + "' underflows Float32");
+    return target;
+}
+
+// Count NaNs for the existing missing-value diagnostic. Nulls and the
+// transform's width, means and positive scales were checked before gathering.
+inline int64_t GatherTargetColumn(const char* batcher, const std::string& name, const arrow::ChunkedArray& column,
+                                  const int64_t* rows, size_t count, int64_t num_rows, float* out, size_t stride,
+                                  const std::vector<double>& offsets, const std::vector<double>& scales, size_t index) {
+    const double offset = offsets.empty() ? 0.0 : offsets.at(index);
+    const double scale = scales.empty() ? 1.0 : scales.at(index);
+    int64_t nans = 0;
+    const bool read = VisitNumberColumn(column, rows, count, num_rows, [&](size_t b, auto value) {
+        if constexpr (std::is_floating_point_v<decltype(value)>) {
+            if (std::isnan(value)) {
+                ++nans;
+                return;
+            }
+        }
+        out[b * stride] = TableTargetValue(batcher, name, value, offset, scale);
+    });
+    if (!read)
+        throw std::runtime_error(std::string(batcher) + ": target column '" + name + "' has type " +
+                                 column.type()->ToString() + ", which training cannot read as a number");
+    return nans;
 }
 
 // Nulls are checked before the gather. Return the number of NaNs for

@@ -6,6 +6,7 @@
 
 #include "../src/core/feature_importance_inputs.h"
 #include "../src/core/model_input_normalization.h"
+#include "../src/core/model_row_prediction.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/test_executor.h"
 #include "support/moons_mlp_fixture.h"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,41 @@ void Check(bool condition, const std::string& message) {
 }
 
 std::string Text(double v) { return std::to_string(v); }
+
+template <typename F>
+void Refused(F run, const std::string& why) {
+    try {
+        run();
+    } catch (const std::invalid_argument& e) {
+        Check(std::string(e.what()).find(why) != std::string::npos, std::string("refusal: ") + e.what());
+        return;
+    }
+    Check(false, "expected refusal: " + why);
+}
+
+void CheckRowContract() {
+    auto trained = test::MoonsMlpConfig("moons");
+    const float scores[] = {1.0f, -1.0f, 0.0f, 2.0f};
+    Refused([&] { ClassesFromOutputs(trained, Tensor({2, 1, 2}, scores)); }, "shape");
+    Refused([&] { ClassesFromOutputs(trained, Tensor({2, 1}, scores)); }, "width");
+    const float bad[] = {0.1f, std::numeric_limits<float>::quiet_NaN()};
+    Refused([&] { ClassesFromOutputs(trained, Tensor({1, 2}, bad)); }, "finite");
+    Refused([&] { ScoredColumns({{1.0, 2.0}, {3.0}}, {0}); }, "width");
+    Refused([&] { ScoredColumns({{1.0, 2.0}}, {2}); }, "column");
+    Refused([&] { ScoredColumns({{1.0, 2.0}}, {0, 0}); }, "column");
+    Check(ScoredColumns({{1.0, 2.0}, {3.0, 4.0}}, {1, 0}) ==
+              std::vector<std::vector<double>>{{2.0, 1.0}, {4.0, 3.0}}, "order of picked columns");
+    trained.loss_type = gui::NodeType::BCEWithLogits;
+    trained.output_size = 1;
+    Refused([&] { ClassesFromOutputs(trained, Tensor({2, 2}, scores)); }, "width");
+    const auto binary = ClassesFromOutputs(trained, Tensor({4}, scores));
+    Check(binary.classes == std::vector<int>({1, 0, 1, 1}) &&
+              std::abs(binary.probabilities[0][1] - 0.73105858f) < 1e-6f, "one binary logit per row");
+    trained.decision.has_threshold = true;
+    trained.decision.threshold = 0.8;
+    const auto kept = ClassesFromOutputs(trained, Tensor({4, 1}, scores));
+    Check(kept.classes == std::vector<int>({0, 0, 0, 1}), "the saved threshold applies to each row");
+}
 
 void CheckBaselineIsTheTestAccuracy() {
     // Far from 0: unscaled rows are values the network never trained on.
@@ -59,6 +96,24 @@ void CheckBaselineIsTheTestAccuracy() {
     Check(ImportanceInputsRefusal(moons.trained, names, {"x2", "label", "x1"}).empty(), "the table has both inputs");
 
     const std::vector<size_t> both = {0, 1};
+    for (const double bad : {1e300, 1e-60, std::numeric_limits<double>::infinity()}) {
+        Refused([&] { ImportanceForward(moons.model, moons.trained, {{1.0, bad}}, {0}, true); }, "Float32");
+    }
+    Refused([&] { ImportanceForward(moons.model, moons.trained, {{1.0, 2.0}}, {1}, true, {"x1"}); }, "name");
+    Refused([&] { ImportanceForward(moons.model, moons.trained, inputs, both, false); }, "MSE");
+    auto scaled = moons.trained;
+    scaled.loss_type = gui::NodeType::MSELoss;
+    scaled.output_size = 1;
+    scaled.regression_target_transform.enabled = true;
+    Refused([&] { ImportanceForward(moons.model, scaled, inputs, both, false); }, "target units");
+    const float values[] = {0.0f, 1.0f};
+    Refused([&] { ModelOutputsForRows(*moons.model, moons.trained, Tensor({2, 1}, values)); }, "shape");
+    Refused([&] { ModelOutputsForRows(*moons.model, scaled, Tensor({1, 2}, values)); }, "width");
+    const auto reordered = FeatureImportanceAnalyzer::ComputePermutationImportance(
+        ImportanceForward(moons.model, moons.trained, inputs, {1, 0}, true, names),
+        ScoredColumns(inputs, {1, 0}), truth, {"x2", "x1"}, 1, "accuracy");
+    Check(reordered.success && std::abs(reordered.baseline_score - metrics.test_accuracy) < 1e-6,
+          "scoring all columns in reverse order keeps the baseline");
     const auto result = FeatureImportanceAnalyzer::ComputePermutationImportance(
         ImportanceForward(moons.model, moons.trained, inputs, both, true), ScoredColumns(inputs, both), truth, names, 3,
         "accuracy");
@@ -100,6 +155,8 @@ void CheckRefusals() {
     Check(missing.find("no column x2") != std::string::npos && missing.find("trained on 2 columns") != std::string::npos,
           "a missing input is named: " + missing);
     Check(!ImportanceInputsRefusal(trained, {}, {"x1"}).empty(), "unknown inputs are refused");
+    Check(!ImportanceInputsRefusal(trained, {"x1", "x2"}, {"x1", "x2", "x1"}).empty(),
+          "duplicate feature names cannot silently select the first column");
 }
 
 // Weight-Based reads every input; the picked ones are kept and ranked again.
@@ -135,10 +192,15 @@ void CheckModelInputsCache() {
 
 int main() {
     try {
+        if (!test::ActivateTestDevice(test::TrainingTestDevice())) return 1;
+        test::PinTrainingDevice();
+        CheckRowContract();
         CheckRefusals();
         CheckScoredImportance();
         CheckModelInputsCache();
         CheckBaselineIsTheTestAccuracy();
+        const std::string device_error = test::TrainingDeviceProblem();
+        Check(device_error.empty(), device_error);
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

@@ -294,6 +294,8 @@ void CheckExample() {
 
 int main() {
     try {
+        if (!test::ActivateTestDevice(test::TrainingTestDevice())) return 1;
+        test::PinTrainingDevice();
         CheckRefusals();
         CheckExample();
 
@@ -526,10 +528,16 @@ int main() {
         std::vector<int> labels;
         BoundaryMatrix probabilities;
         std::string error;
-        Check(after.model.predict(raw, labels, probabilities, error), "the grid model runs: " + error);
+        Check(!after.model.predict({{1.0, 2.0}, {3.0}}, labels, probabilities, error) && !error.empty() &&
+                  labels.empty() && probabilities.empty(), "ragged grid rows are refused before prediction");
+        Check(!after.model.predict({{1.0, 1e300}}, labels, probabilities, error) &&
+                  error.find("Float32") != std::string::npos, "grid values must fit the trained input");
+        Check(after.model.predict(raw, labels, probabilities, error) && error.empty(), "the grid model runs: " + error);
         for (size_t r = 0; r < items.size(); ++r)
             Check(labels[r] == ClassificationPredictedClass(o + r * 2, 2, mode), "row " + std::to_string(items[r]) +
                                                                                      ": the grid's class is the model's");
+        const std::string device_error = test::TrainingDeviceProblem();
+        Check(device_error.empty(), device_error);
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

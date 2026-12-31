@@ -785,33 +785,58 @@ size_t ParquetArrowBatcher::GetNumBatches() const {
 // -----------------------------------------------------------------------------
 
 void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
-    role_transform_ = transform;
     if (transform.labels && transform.labels != label_policy_)
         throw std::logic_error("ParquetArrowBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");
-    ExcludeColumns(transform.excluded_columns);
-    if (transform.form == TargetForm::Float && transform.target_width > 0)
-        SetTargetColumns(transform.target_width, transform.event_column);
-    const size_t width = std::max<size_t>(1, label_col_indices_.size());
-    if (!transform.target_scales.empty() &&
-        (transform.target_scales.size() != width || transform.target_offsets.size() != width))
-        throw std::invalid_argument("ParquetArrowBatcher: the target transform has " +
-                                    std::to_string(transform.target_scales.size()) + " columns, the target " +
-                                    std::to_string(width));
     if (transform.form == TargetForm::OneHot && transform.classes == 0)
         throw std::invalid_argument("ParquetArrowBatcher: one-hot targets need the number of classes");
+    const size_t width = transform.form == TargetForm::Float ? std::max<size_t>(1, transform.target_width) : 1;
+    ValidateTableTargetScales("ParquetArrowBatcher", width, transform.target_offsets, transform.target_scales);
+
+    // Replacing a role must also remove its old exclusions, secondary
+    // targets and normalization. Restore the previous selection on refusal.
+    RoleTransform next = transform;
+    auto offsets = next.target_offsets;
+    auto scales = next.target_scales;
+    TableNormalize normalization;
+    TokenRowLengths lengths;
+    auto previous_excluded = std::move(excluded_columns_);
+    auto previous_labels = std::move(label_col_indices_);
+    auto previous_features = std::move(feature_cols_);
+    try {
+        excluded_columns_.clear();
+        label_col_indices_.clear();
+        if (transform.form == TargetForm::Float && transform.target_width > 0) {
+            SetTargetColumns(transform.target_width, transform.event_column);
+        } else {
+            if (label_col_idx_ >= 0) label_col_indices_.push_back(label_col_idx_);
+            SelectFeatureColumns();
+        }
+        ExcludeColumns(transform.excluded_columns);
+        const auto names = FeatureColumnNames();
+        lengths.Configure(transform.token_padding, names, kUploader, BatcherPhaseName(split_phase_));
+        if (transform.normalize) {
+            if (transform.per_column && !transform.norm_columns.empty() &&
+                transform.norm_columns.size() != num_features_)
+                throw std::invalid_argument("ParquetArrowBatcher: Normalize needs one name per feature column");
+            normalization.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
+                              transform.channel_std, num_features_, transform.norm_columns, names);
+        }
+    } catch (...) {
+        excluded_columns_ = std::move(previous_excluded);
+        label_col_indices_ = std::move(previous_labels);
+        feature_cols_ = std::move(previous_features);
+        num_features_ = feature_cols_.size();
+        throw;
+    }
+    if (previous_features != feature_cols_ || previous_labels != label_col_indices_) missing_values_checked_ = false;
     target_form_ = transform.form;
     num_classes_ = transform.classes;
-    target_offsets_ = transform.target_offsets;
-    target_scales_ = transform.target_scales;
-    std::vector<std::string> feature_names;
-    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
-    for (const int col : feature_cols_)
-        feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
-    token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
-    if (transform.normalize)
-        normalize_.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
-                       transform.channel_std, num_features_, transform.norm_columns, feature_names);
+    target_offsets_ = std::move(offsets);
+    target_scales_ = std::move(scales);
+    normalize_ = std::move(normalization);
+    token_lengths_ = std::move(lengths);
+    role_transform_ = std::move(next);
 }
 
 std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
@@ -931,9 +956,10 @@ Batch ParquetArrowBatcher::ReadBatch(bool skip) {
     // The rows are read a group at a time (one typed pass per column), then
     // put in the order they were drawn.
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
-    std::vector<float> batch_data(rows_filled * num_features_, 0.0f);
+    std::vector<float> batch_data(TableFloatElements(rows_filled, num_features_), 0.0f);
     std::vector<int> batch_labels(target_form_ == TargetForm::Float ? 0 : rows_filled, 0);
-    std::vector<float> batch_labels_float(target_form_ == TargetForm::Float ? rows_filled * regression_target_width : 0, 0.0f);
+    std::vector<float> batch_labels_float(
+        target_form_ == TargetForm::Float ? TableFloatElements(rows_filled, regression_target_width) : 0, 0.0f);
     std::vector<size_t> slot_of;  // read position -> place in the batch
     if (!skip && sources.size() > 1) slot_of.reserve(rows_filled);
     size_t offset = 0;
@@ -1098,6 +1124,14 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
                                  "' has no target form: the run's role transform was not set before the first batch");
     const bool float_targets = target_form_ == TargetForm::Float;
     const auto& label = *table.column(label_col_idx_);
+    const auto gather_target = [&](int column_index, size_t t) {
+        const auto& name = table.schema()->field(column_index)->name();
+        float* const first = batch_labels_float.data() + dst * regression_target_width + t;
+        const auto nans = GatherTargetColumn("ParquetArrowBatcher", name, *table.column(column_index),
+                                             rows, n, num_rows, first, regression_target_width,
+                                             target_offsets_, target_scales_, t);
+        if (nans > 0) nan_columns.push_back({name, nans, true, true, nans, false});
+    };
     if (label_policy_) {
         // Each label cell's class through the run's label policy (a text, or
         // a number it renumbers). Empty cells, NaN and empty texts are
@@ -1109,7 +1143,10 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
         if (float_targets) {
             // A scalar target (BCE) reads the policy's class as a float.
             for (size_t b = 0; b < n; ++b)
-                batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(classes[b]);
+                batch_labels_float[(dst + b) * regression_target_width] =
+                    target_scales_.empty() ? static_cast<float>(classes[b])
+                                           : TableTargetValue("ParquetArrowBatcher", label_column_, classes[b],
+                                                              target_offsets_[0], target_scales_[0]);
         }
         if (missing_labels > 0)
             nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0,
@@ -1117,9 +1154,7 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
     } else {
         RequireNumberColumns("ParquetArrowBatcher", table, {label_col_idx_}, "label", /*allow_bool=*/true);
         if (float_targets) {
-            float* const first = batch_labels_float.data() + dst * regression_target_width;
-            GatherNumberColumn(label, rows, n, num_rows, first, regression_target_width);
-            count_nan(label_col_idx_, first, regression_target_width, true);
+            gather_target(label_col_idx_, 0);
         } else {
             const auto nans = GatherClassColumn("ParquetArrowBatcher", label_column_, label, rows, n,
                                                 num_rows, batch_labels.data() + dst);
@@ -1135,11 +1170,7 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
         for (size_t target = 1; target < label_col_indices_.size(); ++target) {
             const int column_index = label_col_indices_[target];
             if (column_index < 0 || column_index >= num_cols_in_table) continue;
-            GatherNumberColumn(*table.column(column_index), rows, n, num_rows,
-                               batch_labels_float.data() + dst * regression_target_width + target,
-                               regression_target_width);
-            count_nan(column_index, batch_labels_float.data() + dst * regression_target_width + target,
-                      regression_target_width, true);
+            gather_target(column_index, target);
         }
     }
     refuse_nan();
@@ -1160,30 +1191,21 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
 
     // Materialize float, one-hot, or class-index labels.
     if (target_form_ == TargetForm::Float && label_col_idx_ >= 0) {
-        // A fitted target transform on the targets (a supplied role the
-        // steps did not transform, owner Q20).
-        auto& targets = batch_labels_float;
-        if (!target_scales_.empty())
-            for (size_t i = 0; i < rows_filled; ++i)
-                for (size_t t = 0; t < regression_target_width; ++t) {
-                    float& value = targets[i * regression_target_width + t];
-                    value = static_cast<float>((value - target_offsets_[t]) / target_scales_[t]);
-                }
-        std::vector<size_t> label_shape = {
-            rows_filled, regression_target_width};
-        batch.labels = HostBatchTensor(kUploader, "labels", label_shape, targets.data());
+        batch.labels = HostBatchTensor(kUploader, "labels", {rows_filled, regression_target_width},
+                                       batch_labels_float.data());
     } else if (target_form_ == TargetForm::ClassIndex && label_col_idx_ >= 0) {
         std::vector<size_t> label_shape = {rows_filled};
         batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels.data(), DataType::Int32);
     } else if (target_form_ == TargetForm::OneHot && label_col_idx_ >= 0) {
-        std::vector<float> onehot(OneHotElements("ParquetArrowBatcher", rows_filled, num_classes_), 0.0f);
+        OneHotElements("ParquetArrowBatcher", rows_filled, num_classes_);
+        batch.labels = Tensor({rows_filled, num_classes_}, DataType::Float32);
+        float* const values = batch.labels.MutableData<float>();
         for (size_t i = 0; i < rows_filled; ++i) {
             const int lbl = batch_labels[i];
             CheckClassLabelInWidth("ParquetArrowBatcher", lbl, num_classes_);
-            onehot[i * num_classes_ + static_cast<size_t>(lbl)] = 1.0f;
+            values[i * num_classes_ + static_cast<size_t>(lbl)] = 1.0f;
         }
-        std::vector<size_t> label_shape = {rows_filled, num_classes_};
-        batch.labels = HostBatchTensor(kUploader, "labels", label_shape, onehot.data());
+        RecordBatchUpload(kUploader, "labels", BatchUploadReason::Batch, batch.labels.Shape(), DataType::Float32);
     }
 
     batch.size = rows_filled;
@@ -1345,9 +1367,10 @@ std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<siz
     RefuseMissingValues();
     const size_t total = static_cast<size_t>(dataset_->GetNumRows());
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
-    std::vector<float> batch_data(indices.size() * num_features_, 0.0f);
+    std::vector<float> batch_data(TableFloatElements(indices.size(), num_features_), 0.0f);
     std::vector<int> batch_labels(target_form_ == TargetForm::Float ? 0 : indices.size(), 0);
-    std::vector<float> batch_labels_float(target_form_ == TargetForm::Float ? indices.size() * regression_target_width : 0, 0.0f);
+    std::vector<float> batch_labels_float(
+        target_form_ == TargetForm::Float ? TableFloatElements(indices.size(), regression_target_width) : 0, 0.0f);
     Batch batch;
     batch.row_ids.reserve(indices.size());
     std::vector<int64_t> local;

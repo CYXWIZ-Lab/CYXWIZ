@@ -56,6 +56,22 @@ void TestRows() {
     }
 }
 
+void TestFloat32Range() {
+    const float smallest = (std::numeric_limits<float>::denorm_min)();
+    const float largest = (std::numeric_limits<float>::max)();
+    const auto parsed = cyxwiz::ParseNumericInferenceInput(
+        json{{0.0, -0.0, smallest}, {-smallest, largest, -largest}});
+    Check(parsed.shape == std::vector<size_t>({2, 3}) &&
+              parsed.data == std::vector<float>({0, 0, smallest, -smallest, largest, -largest}) &&
+              std::signbit(parsed.data[1]),
+          "representable Float32 extremes and signed zeros keep their values and order");
+
+    for (const double tiny : {1e-50, -1e-50}) {
+        Reject([&] { (void)cyxwiz::ParseNumericInferenceInput(json{{0, 1}, {2, tiny}}); },
+               "nonzero values that round to Float32 zero must not silently replace features");
+    }
+}
+
 void TestShape() {
     auto parsed = cyxwiz::ParseNumericInferenceInput(json{{{1, 2}, {3, 4}, {5, 6}}});
     Check(parsed.shape == std::vector<size_t>({1, 3, 2}), "lists in lists keep their shape");
@@ -92,6 +108,7 @@ void TestShape() {
 int main() {
     try {
         TestRows();
+        TestFloat32Range();
         TestShape();
         std::cout << "Numeric inference input: " << checks << " checks passed\n";
         return 0;

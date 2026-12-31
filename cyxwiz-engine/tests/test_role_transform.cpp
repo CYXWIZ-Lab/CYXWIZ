@@ -34,6 +34,7 @@
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/prepared_image_set.h"
 #include "../src/core/preprocessing_state.h"
+#include "../src/core/role_transform.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
@@ -48,6 +49,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -902,6 +904,73 @@ void TestRunsTrain(const fs::path& work) {
     Check(mse.empty(), "a regression table trains as before (" + mse + ")");
 }
 
+// A saved transform's per-column means only make sense in the same order.
+void TestRoleBoundaries() {
+    cyxwiz::RoleTransform trained;
+    trained.normalize = trained.per_column = true;
+    trained.channel_mean = {1.f, 1.f};
+    trained.channel_std = {2.f, 2.f};
+    trained.norm_columns = {"age", "score"};
+    auto now = trained;
+    std::swap(now.norm_columns[0], now.norm_columns[1]);
+    Check(cyxwiz::RoleTransformChange(trained, now).find("age") != std::string::npos,
+          "Run Test detects reordered columns even when their normalization values match");
+    trained.norm_columns.clear();
+    Check(cyxwiz::RoleTransformChange(trained, now).empty(), "older checkpoints without names remain usable");
+
+    auto config = MediaConfig("numbers", gui::NodeType::MSELoss);
+    config.target.value_kind = cyxwiz::TargetValueKind::Continuous;
+    ImageLayers(config, 1);
+    for (const std::string text : {"1e40", "-1e40", "1e-60", "1e-500"}) {
+        std::string error;
+        try {
+            (void)cyxwiz::ItemRoleTransform(config, nullptr, {text}, "image");
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        Check(error.find("Float32") != std::string::npos && error.find(text) != std::string::npos,
+              "the image regression label " + text + " cannot be represented as a Float32 target");
+    }
+    const auto numbers = cyxwiz::ItemRoleTransform(config, nullptr, {"0", "-0.5", "1e-40"}, "image");
+    Check(numbers.class_values.size() == 3 && numbers.class_values[0] == 0.f &&
+              numbers.class_values[1] == -0.5f && numbers.class_values[2] > 0.f,
+          "valid zero, negative and small nonzero targets survive parsing");
+
+    // Training uses classes 1 and 2. Class 0 was held out by the split.
+    auto policy = std::make_shared<cyxwiz::LabelPolicy>();
+    policy->item_classes = {2, 0, 1};
+    cyxwiz::RoleTransform role;
+    role.labels = policy;
+    const auto ids = cyxwiz::ItemTargets(role, {2, 1, 2}, "image");
+    Check(IsClassIndex(ids, 3) && ValuesOf(ids) == std::vector<double>{1, 0, 1},
+          "class-index media labels use the run order");
+    role.form = cyxwiz::TargetForm::OneHot;
+    role.classes = 2;
+    try {
+        const auto hot = cyxwiz::ItemTargets(role, {2, 1, 2}, "audio");
+        Check(hot.Shape() == std::vector<size_t>{3, 2} &&
+                  ValuesOf(hot) == std::vector<double>{0, 1, 1, 0, 0, 1},
+              "one-hot media targets follow the class-index order");
+    } catch (const std::exception& e) {
+        Check(false, std::string("one-hot training classes fit the two outputs: ") + e.what());
+    }
+    bool refused = false;
+    try {
+        (void)cyxwiz::ItemTargets(role, {0}, "audio");
+    } catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("class label 2") != std::string::npos;
+    }
+    Check(refused, "a held-out class cannot be mislabeled as a training class");
+    role.classes = (std::numeric_limits<size_t>::max)();
+    refused = false;
+    try {
+        (void)cyxwiz::ItemTargets(role, {1}, "audio");
+    } catch (const std::exception& e) {
+        refused = std::string(e.what()).find("tensor size limit") != std::string::npos;
+    }
+    Check(refused, "a one-hot width beyond the tensor byte budget fails before allocation");
+}
+
 // A batcher with a label column and no role transform refuses at its first
 // batch (it once guessed float class numbers).
 void TestNoTransformRefuses() {
@@ -933,6 +1002,7 @@ int main() {
         TestWeightedCrossEntropyWithOneHotNode(work, fixture);
         TestMediaRegression(work, fixture);
     }
+    TestRoleBoundaries();
     TestSmokeRunTable();
     TestStratifiedRegressionSplit(work);
     TestSuppliedRoleGetsTargetTransform(work);

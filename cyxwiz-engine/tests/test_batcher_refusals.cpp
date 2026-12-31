@@ -90,6 +90,13 @@ std::string FirstBatchError(cyxwiz::ArrowDatasetBatcher& batcher, size_t& batch_
 
 int main() {
     {
+        bool oversized = false;
+        try {
+            (void)cyxwiz::TableFloatElements((std::numeric_limits<size_t>::max)(), 2);
+        } catch (const std::overflow_error&) {
+            oversized = true;
+        }
+        Check(oversized, "table row and feature products are bounded before allocation");
         using Ends = std::pair<int64_t, int64_t>;
         constexpr auto max_rows = (std::numeric_limits<int64_t>::max)();
         Check(cyxwiz::FileOrderSplitEnds(10, 0.7f, 0.f) == Ends{7, 10} &&
@@ -348,6 +355,100 @@ int main() {
         batcher->SetRoleTransform(transform);
         return batcher;
     };
+    // A supplied role gets the Train target transform before any narrowing.
+    // The residuals below are smaller than one Float32 ULP at the raw value.
+    {
+        const auto schema = arrow::schema({arrow::field("x", arrow::int64()), arrow::field("id", arrow::int64()),
+                                           arrow::field("label", arrow::int64()), arrow::field("label_1", arrow::float64())});
+        constexpr int64_t large = int64_t{1} << 53;
+        const auto label = std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{
+            Ints({large + 1, large - 1})->chunk(0), Ints({large + 2, large})->chunk(0)});
+        const auto table = arrow::Table::Make(schema, {Ints({2, 4, 6, 8}), Ints({0, 1, 2, 3}), label,
+            Doubles({16777217.0, 16777216.25, 16777215.5, 16777216.0}, false)});
+        const auto verify = [&](auto& batcher, const std::string& what) {
+            auto role = cyxwiz::test::Normalized(cyxwiz::test::Excluding(cyxwiz::test::FloatTargets(2), {"id"}), 2, 2);
+            role.target_offsets = {static_cast<double>(large), 16777216.0};
+            role.target_scales = {1, 0.25};
+            try {
+                batcher.SetRoleTransform(role);
+                batcher.Reset();
+                const auto batch = batcher.GetNextBatch();
+                const auto matches = [](const cyxwiz::Tensor& tensor, const std::vector<float>& expected) {
+                    if (tensor.GetDataType() != cyxwiz::DataType::Float32 || tensor.NumElements() != expected.size())
+                        return false;
+                    const float* v = tensor.ReadData<float>();
+                    return std::vector<float>(v, v + expected.size()) == expected;
+                };
+                Check(matches(batch.labels, {1, 4, -1, 1, 2, -2, 0, 0}) &&
+                          matches(batch.data, {0, 1, 2, 3}), what + " centers both targets before Float32 conversion");
+                const auto sample = batcher.GetSourceSamples({2, 0, 2});
+                Check(sample && matches(sample->labels, {2, -2, 1, 4, 2, -2}),
+                      what + " scales reordered and repeated source rows once");
+                auto invalid = role;
+                invalid.target_scales[1] = 0;
+                bool refused = false;
+                try {
+                    batcher.SetRoleTransform(invalid);
+                } catch (const std::invalid_argument&) {
+                    refused = true;
+                }
+                const auto* active = batcher.GetRoleTransform();
+                Check(refused && active && active->target_scales == role.target_scales,
+                      what + " rejects an invalid scale without replacing the active role");
+                auto mismatched = role;
+                mismatched.excluded_columns.clear();
+                mismatched.per_column = true;
+                mismatched.channel_mean = {1.f};
+                mismatched.channel_std = {2.f};
+                bool rejected_columns = false;
+                try {
+                    batcher.SetRoleTransform(mismatched);
+                } catch (const std::invalid_argument&) {
+                    rejected_columns = true;
+                }
+                const auto restored = batcher.GetSourceSamples({3, 0});
+                Check(rejected_columns && restored && matches(restored->data, {3, 0}) &&
+                          matches(restored->labels, {0, 0, 1, 4}),
+                      what + " restores the previous selection after failed role replacement");
+                auto plain = cyxwiz::test::FloatTargets(2);
+                batcher.SetRoleTransform(plain);
+                batcher.Reset();
+                const auto raw = batcher.GetNextBatch();
+                Check(matches(raw.data, {2, 0, 4, 1, 6, 2, 8, 3}),
+                      what + " removing normalization and exclusions restores raw features");
+                for (const double scale : {1e-100, 1e100}) {
+                    role.target_scales[1] = scale;
+                    batcher.SetRoleTransform(role);
+                    batcher.Reset();
+                    std::string error;
+                    try {
+                        (void)batcher.GetNextBatch();
+                    } catch (const std::exception& e) {
+                        error = e.what();
+                    }
+                    Check(error.find("Float32") != std::string::npos && error.find("label_1") != std::string::npos,
+                          what + " rejects a transformed target beyond Float32 range, got '" + error + "'");
+                }
+            } catch (const std::exception& e) {
+                Check(false, what + " scaled target check threw: " + e.what());
+            }
+        };
+        auto source = std::make_shared<cyxwiz::ArrowDataset>(table, "scaled_roles");
+        for (const bool resident : {false, true}) {
+            cyxwiz::ArrowDatasetBatcher batcher(source, "label", 4, false, 1.0f, true);
+            batcher.SetDeviceResidentFeatures(resident);
+            verify(batcher, resident ? "Arrow resident" : "Arrow gathered");
+        }
+        const auto file = "cyxwiz_scaled_targets_" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".parquet";
+        std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
+        auto disk = parquet_batcher_of(table, file, nullptr, dataset);
+        if (disk) verify(*disk, "Parquet");
+        disk.reset();
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::temp_directory_path() / file, ec);
+    }
     // Numeric class IDs are validated before narrowing. The same four rows
     // exercise Arrow gathers, resident features, and the Parquet reader.
     const auto check_labels = [&](const std::string& name, const std::shared_ptr<arrow::ChunkedArray>& labels,

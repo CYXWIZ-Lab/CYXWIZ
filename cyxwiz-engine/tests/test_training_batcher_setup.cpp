@@ -13,6 +13,7 @@
 #include "../src/core/sparse_feature_dataset.h"
 #include "../src/core/test_dataset_selection.h"
 #include "../src/core/training_batcher_setup.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/sample_trace_sources.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/worker_defaults.h"
@@ -2154,6 +2155,60 @@ void TestAnalysisClassTargets() {
     const auto unknown = cyxwiz::AnalysisClassTargets({"1", "7"}, /*text=*/false, renumbered.get());
     Check(unknown.size() == 2 && unknown[0] == 0 && std::isnan(unknown[1]),
           "a number the trained run does not know has no class (NaN)");
+
+    // A panel guesses the type from the cells it sees. A trained text
+    // vocabulary wins, even on a subset with only numeric-looking names.
+    arrow::StringBuilder labels;
+    for (const char* name : {"10", "2", "1"}) Check(labels.Append(name).ok(), "text label append");
+    std::shared_ptr<arrow::Array> label_array;
+    Check(labels.Finish(&label_array).ok(), "text label finish");
+    cyxwiz::LabelPass text_pass(cyxwiz::LabelMode::ClassIndex, "label", 3);
+    text_pass.Add(*label_array, int8_t{0});
+    const auto vocabulary = text_pass.Finish();
+    const auto subset = cyxwiz::AnalysisClassTargets({"10", "2", "02", "1"}, false, vocabulary.get());
+    Check(subset[0] == 2 && subset[1] == 1 && std::isnan(subset[2]) && subset[3] == 0,
+          "numeric-looking text labels keep the trained indices, with exact text lookup");
+    cyxwiz::PreparationManifest saved;
+    saved.label_policy = vocabulary;
+    std::string error;
+    const auto restored = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(saved), error);
+    Check(restored && restored->label_policy, "checkpoint preserves the label policy: " + error);
+    const auto restored_subset = cyxwiz::AnalysisClassTargets({"10", "2"}, false, restored->label_policy.get());
+    Check(restored_subset == std::vector<double>({2, 1}), "a subset uses the saved classes after reload");
+
+    cyxwiz::LabelPass identity(cyxwiz::LabelMode::ClassIndex, "label", 3);
+    identity.Add(*FinishIntArray({0, 1, 2}), int8_t{0});
+    const auto ids = identity.Finish();
+    const auto mixed = cyxwiz::AnalysisClassTargets(
+        {"1", "2x", "bogus", "1.2", "-1", "3", "1e500", "nan", "inf", "1.00000000000000001", "2.0"}, true, ids.get());
+    Check(mixed.front() == 1 && mixed.back() == 2, "one malformed cell does not change the numeric policy");
+    for (size_t i = 1; i + 1 < mixed.size(); ++i)
+        Check(std::isnan(mixed[i]), "invalid or out-of-range class omitted at " + std::to_string(i));
+
+    cyxwiz::LabelPass binary(cyxwiz::LabelMode::Binary, "label", 1);
+    binary.Add(*FinishFloatArray({0.1f, 0.9f}), int8_t{0});
+    const auto soft = cyxwiz::AnalysisClassTargets({"0.2", "0.5", "0.8", "1.1", "-1"}, false, binary.Finish().get());
+    Check(soft[0] == 0 && soft[1] == 1 && soft[2] == 1 && std::isnan(soft[3]) && std::isnan(soft[4]),
+          "binary soft truth follows Run Test's Float32 threshold and rejects invalid values");
+
+    cyxwiz::LabelPolicy wide;
+    wide.mode = cyxwiz::LabelMode::ClassIndex;
+    wide.classes = {"9007199254740992", "9007199254740994"};
+    wide.number_classes = {{9007199254740992.0, 0}, {9007199254740994.0, 1}};
+    const auto large = cyxwiz::AnalysisClassTargets(
+        {"9007199254740992", "9007199254740993", "9.007199254740993e15", "9007199254740994.0"}, false, &wide);
+    Check(large[0] == 0 && std::isnan(large[1]) && std::isnan(large[2]) && large[3] == 1,
+          "large numeric classes cannot alias a neighbor through double rounding");
+
+    Check(cyxwiz::AnalysisNumberText(1.00000001) == "1.00000001" &&
+              cyxwiz::AnalysisNumberText(0x1p63) == "9223372036854775808" &&
+              cyxwiz::AnalysisNumberText(std::numeric_limits<double>::infinity()).empty(),
+          "table analysis preserves the actual double rather than its rounded display text");
+
+    const auto raw_values = cyxwiz::AnalysisClassTargets({"1.25", "2x", "1e500", "nan", "inf"}, false, nullptr);
+    Check(raw_values[0] == 1.25 && std::isnan(raw_values[1]) && std::isnan(raw_values[2]) &&
+              std::isnan(raw_values[3]) && std::isnan(raw_values[4]),
+          "raw measurements preserve fractions and require a complete finite value");
 }
 
 // The model's inputs by name are what the batchers feed: every label of a
