@@ -932,6 +932,7 @@ std::string GroupDigits(int64_t value) {
 // when not found).
 struct UpstreamData {
     int64_t rows = -1;
+    int input_id = -1;
     std::string input_name;
 };
 
@@ -964,14 +965,16 @@ UpstreamData FindUpstreamData(NodeEditor* editor, int node_id) {
                     found.rows = static_cast<int64_t>(image->num_images);
                 else if (const auto audio = registry.CopyAudioDatasetEntry(name))
                     found.rows = static_cast<int64_t>(audio->num_samples);
+                found.input_id = it->id;
                 found.input_name = it->name;
             }
             frontier.push_back(it->id);
         }
     }
-    // Recordings and pictures a Row Filter leaves out are in no part.
+    // Recordings and pictures the run's Row Filters leave out are in no part.
     const cyxwiz::LiveGraphCompile* live = editor->GetLiveCompile();
-    if (const cyxwiz::TrainingConfiguration* config = live ? live->CleanConfig() : nullptr; config && found.rows >= 0)
+    if (const cyxwiz::TrainingConfiguration* config = live ? live->CleanConfig() : nullptr; config && found.rows >= 0 &&
+        found.input_id == config->data_source_node_id)
         for (const cyxwiz::MediaRowFilterResult& filter : config->row_filters)
             found.rows -= std::min(found.rows, static_cast<int64_t>(filter.left_out));
     return found;

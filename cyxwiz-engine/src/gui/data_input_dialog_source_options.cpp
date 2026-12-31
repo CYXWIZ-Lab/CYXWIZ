@@ -2,6 +2,7 @@
 // (TOFIX129 B-10), and the preprocessing nodes (B-8, B-9).
 
 #include "node_config_dialog.h"
+#include "data_input_columns_page.h"
 #include "../core/file_dialogs.h"
 #include "node_editor.h"
 #include "ui_buttons.h"
@@ -18,16 +19,15 @@
 #include "../core/data_registry.h"
 #include "../core/graph_topology_utils.h"
 #include "../core/image_index.h"
-#include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
 #include "../core/path_text.h"
-#include "../core/time_to_event_target.h"
 
 #include <arrow/api.h>
 #include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -258,6 +258,7 @@ void DataInputDialog::RenderFileSource() {
         ImGui::TextColored(t.text_faint, "Choose a file (a table) or a folder (images, audio or text).");
     }
     if (is_file && format_options_open_ && !paired_speech_) RenderFormatOptions();
+    if (is_file && !paired_speech_ && !IsHdf5Source()) RenderRowLimits();
     if (is_file && IsHdf5Source()) {
         SyncHdf5InspectorSource();
         hdf5_inspector_.RenderSettings();
@@ -301,7 +302,7 @@ void DataInputDialog::RenderFileSource() {
         if (paired_speech_) RenderPairedSpeech();
         else if (sequence_tagging_) RenderSequenceColumns();
         else if (file_category_ == FileCategory::Text) RenderTextColumns();
-        else RenderLabelColumn();
+        else RenderColumnsLine();
         if (file_category_ == FileCategory::TimeSeries) RenderTimeColumn();
     } else if (is_folder && folder_scan_.kind != data_input::FolderKind::Unknown) {
         SectionTitle(folder_scan_.kind == data_input::FolderKind::Images  ? "2. Use as Images"
@@ -442,8 +443,6 @@ void DataInputDialog::RenderTimeColumn() {
         return;
     }
     if (ColumnPicker("##timecol", time_column_, sizeof(time_column_), available_columns_, "(none: the file's order)")) {
-        for (size_t i = 0; i < available_columns_.size() && i < selected_columns_.size(); ++i)
-            if (available_columns_[i] == time_column_) selected_columns_[i] = true;
         has_changes_ = true;
     }
     if (time_column_[0] == '\0') {
@@ -468,134 +467,45 @@ void DataInputDialog::RenderTimeColumn() {
                                        : "Rows are used in the file's order (windows and the split follow it).");
 }
 
-void DataInputDialog::RenderLabelColumn() {
+// What the Columns tab holds, in a line, and the way there.
+void DataInputDialog::RenderColumnsLine() {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    FieldLabel("Label column");
-    char label[256] = {};
-    if (label_column_idx_ >= 0 && label_column_idx_ < static_cast<int>(available_columns_.size()))
-        std::strncpy(label, available_columns_[static_cast<size_t>(label_column_idx_)].c_str(), sizeof(label) - 1);
-    if (available_columns_.empty()) {
-        ImGui::TextColored(t.text_faint, "The columns show once the file is read (Preview or Apply).");
-        return;
-    }
-    const bool picked = ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)");
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "How training reads a class label: from the Train rows, whole numbers 0 to K-1 (K: the model's class\n"
-            "outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted\n"
-            "order (texts that are all numbers as numbers: 1, 2, 10). A fraction, more different values than the K\n"
-            "outputs, or a Validation / Test class the Train rows lack stops the run, naming the value and its rows.\n"
-            "A regression loss reads the values as they are, one per row: its last layer has one output.\n"
-            "When the table is loaded in memory and no step runs before the Data Split, compiling the graph\n"
-            "already checks every row (a fraction, more different values than outputs) and says so on this node.");
-    }
-    if (picked) {
-        label_column_idx_ = -1;
-        for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            if (available_columns_[static_cast<size_t>(i)] == label) {
-                label_column_idx_ = i;
-                if (static_cast<size_t>(i) < selected_columns_.size()) selected_columns_[static_cast<size_t>(i)] = true;
-            }
-        }
-        has_changes_ = true;
-    }
-    if (label_column_idx_ < 0) {
-        // A column named like a label: offer it. Only an offer: "(none)" is
-        // no label, and nothing else picks a column by its name.
-        for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            if (cyxwiz::LooksLikeLabelColumnName(available_columns_[static_cast<size_t>(i)])) {
-                ImGui::SameLine();
-                const std::string& name = available_columns_[static_cast<size_t>(i)];
-                ImGui::TextColored(t.text_dim, "'%s' looks like the label", name.c_str());
-                ImGui::SameLine();
-                if (cyxwiz::ui::LinkButton("Use it")) {
-                    label_column_idx_ = i;
-                    if (static_cast<size_t>(i) < selected_columns_.size())
-                        selected_columns_[static_cast<size_t>(i)] = true;
-                    has_changes_ = true;
-                }
-                break;
-            }
-        }
-    }
-    ImGui::TextColored(t.text_dim, "%s",
-                       label_column_idx_ < 0
-                           ? "No label: every column is an input feature. A graph with a loss needs a label column."
-                           : "Every other column is an input feature.");
-    if (label_column_idx_ >= 0) RenderEventColumn();
+    FieldLabel("Columns");
+    const std::string& label = columns_page_->Saved().label;
+    ImGui::TextUnformatted(label.empty() ? "No column is the label" : ("The label is '" + label + "'").c_str());
+    ImGui::SameLine();
+    if (cyxwiz::ui::LinkButton("Open Columns")) show_columns_ = true;
+    ImGui::TextColored(t.text_dim, "Each column's type, what it is used for and which ones are read: on the Columns tab.");
 }
 
-void DataInputDialog::RenderEventColumn() {
+void DataInputDialog::RenderRowLimits() {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    FieldLabel("Event column");
-    if (ColumnPicker("##eventcol", event_column_, sizeof(event_column_), available_columns_, "(none)")) {
-        for (size_t i = 0; i < available_columns_.size() && i < selected_columns_.size(); ++i)
-            if (available_columns_[i] == event_column_) selected_columns_[i] = true;
+    FieldLabel("Skip first rows");
+    if (cyxwiz::ui::NumberField("##skip", &skip_rows_, 0, INT_MAX, 0, 90.0f, "Rows of the source left out before it is read")) {
+        RefreshColumnList();
         has_changes_ = true;
     }
-    cyxwiz::ui::Tooltip(
-        "Optional. 1 = the event happened, 0 = censored (followed up to this time, no event yet).\n"
-        "With an event column the Label column is the time (a number above 0): a time-to-event target\n"
-        "(also called survival analysis), used when the graph's loss is a time-to-event loss (Cox Loss).\n"
-        "Every row needs both a time and an event: rows with either missing are refused (fill or drop them first).\n"
-        "It is not an input feature. The graph's Data Split can override both columns, as it does the label.");
-    const std::string time = available_columns_[static_cast<size_t>(label_column_idx_)];
-    ImGui::PushTextWrapPos(0.0f);
-    if (event_column_[0] == '\0') {
-        ImGui::TextColored(t.text_dim, "No event column: %s is a plain regression label.", time.c_str());
-        ImGui::TextColored(t.text_faint,
-                           "A Cox loss in the graph needs an event column: Compile says so and names this field.");
-        ImGui::PopTextWrapPos();
-        return;
+    ImGui::SameLine();
+    ImGui::TextColored(t.text_dim, "%s", has_header_ ? "the row after them is the header" : "before the file is read");
+    FieldLabel("Limit rows");
+    bool limited = max_rows_ > 0;
+    bool changed = ImGui::Checkbox("##limit_rows", &limited);
+    if (changed) max_rows_ = limited ? 1000 : 0;
+    if (limited) {
+        ImGui::SameLine();
+        changed = cyxwiz::ui::NumberField("##maxrows", &max_rows_, 1, INT_MAX, 0, 90.0f, "Rows loaded from the file") || changed;
     }
-    const std::string event = event_column_;
-    // The loaded table's two columns, checked once per choice.
-    const std::string key = loaded_dataset_name_ + '\n' + time + '\n' + event;
-    if (event_summary_.key != key) {
-        event_summary_ = {};
-        event_summary_.key = key;
-        if (time == event) {
-            event_summary_.checked = true;
-            event_summary_.problem = "The event column must differ from the Label column (the time).";
-        } else if (const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(loaded_dataset_name_)) {
-            if (const auto table = dataset->GetArrowTable()) {
-                cyxwiz::TimeToEventCounts counts;
-                std::string error;
-                event_summary_.checked = true;
-                if (!cyxwiz::CheckTimeToEventTable(*table, time, event, counts, error)) {
-                    event_summary_.problem = error;
-                } else {
-                    event_summary_.problem = cyxwiz::TimeToEventCheck(time, event).Problem(counts, "the table");
-                    event_summary_.missing = counts.missing > 0;
-                    event_summary_.summary = cyxwiz::TimeToEventCheck::Summary(counts);
-                }
-                if (!event_summary_.problem.empty())
-                    event_summary_.problem[0] = static_cast<char>(
-                        std::toupper(static_cast<unsigned char>(event_summary_.problem[0])));
-            }
-        }
+    if (changed) {
+        ResetPreviewPaging();
+        preview_loaded_ = false;
+        has_changes_ = true;
     }
-    if (!event_summary_.problem.empty()) {
-        ImGui::TextColored(t.warning, "%s", event_summary_.problem.c_str());
-        ImGui::TextColored(t.text_dim, "%s",
-                           event_summary_.missing
-                               ? "Every row needs a time and an event: fill or drop the rows without one in Data "
-                                 "Studio before this column is used. Training refuses until then."
-                               : "An event column takes 1 (event) and 0 (censored). Map the codes with a Map Values or "
-                                 "SQL step before this column is used. Training refuses until then.");
-    } else {
-        ImGui::TextColored(t.success, "Time-to-event target: %s is the time, %s marks whether the event happened.",
-                           time.c_str(), event.c_str());
-        if (event_summary_.checked) {
-            ImGui::TextColored(t.text_dim, "%s", event_summary_.summary.c_str());
-        } else {
-            ImGui::TextColored(t.text_dim, "The values are checked when the table is read (Preview or Apply), and "
-                                           "again when training starts.");
-        }
-        ImGui::TextColored(t.text_faint, "Used when the graph's loss is a time-to-event loss (Cox). The graph's Data "
-                                         "Split can override both columns, as it does the label.");
-    }
-    ImGui::PopTextWrapPos();
+    ImGui::SameLine();
+    ImGui::TextColored(t.text_dim, "%s", limited ? "only these rows are loaded, to split and to train on" : "every row is loaded");
+    cyxwiz::ui::Tooltip("A limit of the load, not of the preview (Preview > Rows/page). To keep only some rows, filter them in Data "
+                        "Studio's Prepare step or with a Filter or SQL node.");
+    if (limited && file_category_ == FileCategory::Text && !IsTextFileSource())
+        ImGui::TextColored(t.warning, "A file used as Text is read whole: the limit does not reduce its rows.");
 }
 
 void DataInputDialog::RenderTextColumns() {

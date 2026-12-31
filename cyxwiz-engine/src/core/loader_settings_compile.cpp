@@ -98,7 +98,6 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
     if (const auto schema = settings.weight_column.empty() ? nullptr : TableSchema(config.dataset_name)) {
         const std::string& column = settings.weight_column;
         const auto field = schema->GetFieldByName(column);
-        const auto& kept_out = config.excluded_feature_columns;
         if (!field && config.training_data_needs_pipeline_run) {
             report(IssueLevel::Warning, "The Weight column '" + column + "' is not in '" + config.dataset_name +
                                             "': a step before the Data Split has to make it. It is looked for again when "
@@ -110,10 +109,6 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
             report(IssueLevel::Error, "The Weight column '" + column + "' holds " + field->type()->ToString() +
                                           " values, and how often a row is drawn is a number: choose a number column, or "
                                           "leave it empty");
-        } else if (column != config.dataset_roles.train.label_column &&
-                   std::find(kept_out.begin(), kept_out.end(), column) == kept_out.end()) {
-            report(IssueLevel::Warning, "The Weight column '" + column + "' is an input of the model too. If the model "
-                                        "must not learn from it, give it the role Weight in the Data Input's Columns");
         }
     }
 

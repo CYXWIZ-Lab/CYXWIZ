@@ -10,6 +10,7 @@
 // a filter before its steps.
 
 #include "audio_graph_test_util.h"
+#include "paired_speech_graph_test_util.h"
 
 #include "../src/core/image_recipe_presentation.h"
 #include "../src/core/leave_out.h"
@@ -32,6 +33,7 @@
 using namespace cyxwiz::test::audio_graph;
 namespace recipe = cyxwiz::recipe;
 namespace sr = cyxwiz::sound_recipe;
+namespace paired = cyxwiz::test::paired_graph;
 using recipe::Group;
 
 namespace {
@@ -229,6 +231,14 @@ void TestAdditions() {
     Check(filters >= 5, "every filter it offers runs on the index");
 }
 
+void Apply(Graph& g, const cyxwiz::LeaveOutEdit& edit) {
+    using What = cyxwiz::LeaveOutEdit::What;
+    if (edit.what == What::Add) AddAfter(g, edit.node_id, T::FilterRows, cyxwiz::kLeaveOutName, edit.parameters);
+    if (edit.what == What::Set)
+        for (const auto& [name, value] : edit.parameters) g.Node(edit.node_id).parameters[name] = value;
+    if (edit.what == What::Remove) Remove(g, edit.node_id);
+}
+
 void TestFilters() {
     std::cout << "filters\n";
     Graph g = Voices();
@@ -241,17 +251,20 @@ void TestFilters() {
     Check(Has(page.Rows()[1].what, "a/c0.wav") && Has(page.Rows()[1].what, "1 of 21 recordings left out"), page.Rows()[1].what);
     Check(Drag(g, "Leave out", "").empty() && Named(g, "Leave out") == PageOf(g).Rows()[0].node_id, "they change places");
     Check(Has(Drag(g, "Loud enough", "Voice Activity"), "used at all"), Drag(g, "Loud enough", "Voice Activity"));
+
+    // A filter on another way out of the Data Input is not one of the run's.
+    Graph branched = g;
+    const int aside = branched.Add(T::FilterRows, "Aside", {{"condition", cyxwiz::LeaveOutCondition({"a/c3.wav"})}});
+    branched.Link(kInput, aside);
+    const size_t run = Compile(branched).excluded_files.size();
+    Check(PageOf(branched).Filters() == 2 && !RowOf(PageOf(branched), "Aside") && run == Compile(g).excluded_files.size(),
+          "a filter that no training reads is not on the page: " + Names(PageOf(branched)));
+    const auto more = cyxwiz::PlanLeaveOut({"b/c1.wav"}, true, kInput, branched.nodes, branched.links);
+    Apply(branched, more);
+    Check(Compile(branched).excluded_files.size() == run + 1, "and Leave out goes to the one the run reads");
     Check(Has(Drag(g, "Voice Activity", ""), "comes after the steps that leave recordings out"), Drag(g, "Voice Activity", ""));
     Check(Drag(g, "Voice Activity", "Loud enough") == "nothing" && Drag(g, "Even Out the Level", "Loud enough").empty(),
           "the other steps move among themselves behind them");
-}
-
-void Apply(Graph& g, const cyxwiz::LeaveOutEdit& edit) {
-    using What = cyxwiz::LeaveOutEdit::What;
-    if (edit.what == What::Add) AddAfter(g, edit.node_id, T::FilterRows, cyxwiz::kLeaveOutName, edit.parameters);
-    if (edit.what == What::Set)
-        for (const auto& [name, value] : edit.parameters) g.Node(edit.node_id).parameters[name] = value;
-    if (edit.what == What::Remove) Remove(g, edit.node_id);
 }
 
 void TestLeaveOut() {
@@ -351,6 +364,87 @@ void TestPictures() {
           "the filter stays before the Resize, and that before the steps");
     const auto offers = page.Additions(Group::First);
     Check(!offers.empty() && offers[0].type == T::FilterRows && offers[0].after == 9, "another filter goes after the first");
+
+    // Resize, an OpenCV step, a random one: dropped on itself, on either half,
+    // each says nothing and changes nothing.
+    cyxwiz::image_recipe::View view;
+    view.known = true;
+    const auto step = [&view](int id, const char* name, cyxwiz::image_recipe::Group group, bool opencv, bool random) {
+        cyxwiz::image_recipe::Row row;
+        row.node_id = id;
+        row.name = name;
+        row.group = group;
+        row.opencv = opencv;
+        row.random = random;
+        view.rows.push_back(row);
+    };
+    step(2, "Resize", cyxwiz::image_recipe::Group::Resize, false, false);
+    step(3, "Contrast", cyxwiz::image_recipe::Group::Once, true, false);
+    step(4, "Flip", cyxwiz::image_recipe::Group::PerBatch, false, true);
+    const recipe::Recipe three(1, {filter}, cyxwiz::image_recipe::StepsOf(view, 2));
+    std::string said;
+    bool still = three.Rows().size() == 4;
+    for (size_t row = 0; row < three.Rows().size(); ++row)
+        for (const long long after : {static_cast<long long>(row) - 1, static_cast<long long>(row)}) {
+            said += three.MoveRefusal(row, after);
+            still = still && three.MoveChangesNothing(row, after);
+        }
+    Check(still && said.empty(), "a step dropped on itself stays, without a reason: " + said);
+    Check(Has(three.MoveRefusal(3, 1), "Contrast"), "a real move is still refused: " + three.MoveRefusal(3, 1));
+}
+
+// The recordings of paired speech leave its Data Loader by a pin of their own,
+// after the text's: a step goes on that one, added or moved.
+void TestPairedSpeech() {
+    std::cout << "recordings with their text\n";
+    paired::InstallPairedSpeechSet("recipe", 8, true);
+    const auto page_of = [](const paired::Graph& g, const cyxwiz::TrainingConfiguration& config) {
+        sr::Input in;
+        in.config = &config;
+        in.nodes = &g.nodes;
+        in.links = &g.links;
+        return sr::StepsOf(in);
+    };
+    const auto put = [](paired::Graph& g, int step, int after, int output) {
+        if (output < 0) output = g.Node(after).outputs.at(0).id;
+        for (auto& link : g.links)
+            if (link.from_pin == output) link.from_node = step, link.from_pin = g.Node(step).outputs.at(0).id;
+        g.LinkPins(after, output, step, g.Node(step).inputs.at(0).id);
+    };
+    paired::Graph g = paired::AcceptanceGraph().g;
+    const auto before = paired::Compile(g);
+    Check(!before.HasErrors(), "it compiles " + paired::ErrorsOf(before));
+    for (const T type : {T::EvenLevel, T::VoiceActivity}) {
+        const auto steps = page_of(g, paired::Compile(g));
+        const auto offers = steps->Additions(Group::Once);
+        const auto* offer = Offered(offers, type);
+        if (!offer || !offer->refusal.empty()) return Check(false, "a step can be added");
+        paired::Graph on_text = g;
+        put(on_text, on_text.Add(type, "Step"), on_text.loader, -1);
+        const std::string said = paired::ErrorsOf(paired::Compile(on_text));
+        Check(Has(said, "'Step' reads 'text'") && Has(said, "the Data Loader's audio pin"), "on the text it is refused: " + said);
+        put(g, g.Add(type, type == T::EvenLevel ? "Level" : "Silence"), offer->after, steps->OutputOf(offer->after));
+        const auto config = paired::Compile(g);
+        Check(!config.HasErrors() && (type == T::EvenLevel ? config.audio_preprocessing.level.has_value() : config.audio_preprocessing.voice_activity.has_value()),
+              "added on the recordings: " + paired::ErrorsOf(config));
+    }
+    // The level to before the silence, as the page moves it.
+    const auto config = paired::Compile(g);
+    const auto steps = page_of(g, config);
+    const auto& rows = steps->Rows();
+    const bool two = rows.size() >= 2 && rows[0].name == "Silence" && rows[1].name == "Level";
+    Check(two && steps->MoveRefusal(1, -1).empty(), "the silence first, then the level");
+    if (!two) return;
+    const int level = rows[1].node_id, after = steps->NodeBefore(-1), output = steps->OutputOf(after);
+    const int in = g.Node(level).inputs.at(0).id, out = g.Node(level).outputs.at(0).id;
+    const auto fed = *std::find_if(g.links.begin(), g.links.end(), [&](const auto& l) { return l.to_pin == in; });
+    std::erase_if(g.links, [&](const auto& l) { return l.to_pin == in; });
+    for (auto& link : g.links)
+        if (link.from_pin == out) link.from_node = fed.from_node, link.from_pin = fed.from_pin;
+    put(g, level, after, output);
+    const auto moved = paired::Compile(g);
+    Check(!moved.HasErrors() && moved.audio_preprocessing.level && !moved.audio_preprocessing.level->after_voice_activity,
+          "they change places on the recordings: " + paired::ErrorsOf(moved));
 }
 
 }  // namespace
@@ -380,6 +474,7 @@ int main() {
         TestProposals();
         TestSavedGraph();
         TestPictures();
+        TestPairedSpeech();  // the last: its set answers for every name
         registry.UnregisterAudioDataset(kDataset);
         registry.UnregisterTabularDataset(cyxwiz::DataRegistry::ImageIndexName(kDataset));
     } catch (const std::exception& e) {

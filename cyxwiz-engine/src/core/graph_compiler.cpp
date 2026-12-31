@@ -4303,6 +4303,16 @@ void CheckRecordingStepPlaces(TrainingConfiguration& config, const std::vector<g
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
             continue;
         }
+        // The recordings of a paired speech Data Loader leave by one of its pins.
+        const auto taken = std::find_if(from->outputs.begin(), from->outputs.end(),
+                                        [&](const gui::NodePin& pin) { return pin.id == recordings->from_pin; });
+        if (gui::IsPairedSpeechDataLoader(*from) && taken != from->outputs.end() && taken->name != kSpeechAudioField) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' reads '" + taken->name + "', and a run " + words(node.type).does +
+                         " of the recordings: wire it from the Data Loader's audio pin",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
         if (!after_step) {
             if (on_the_recordings) {
                 AddIssue(config, IssueLevel::Error,
@@ -6390,6 +6400,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          "every numeric column is a feature",
                          dataset_node->id, dataset_node->name, errors::Compiler::InvalidParameter);
             }
+        }
+        // The Data Loader draws the rows by its Weight column: how much a row
+        // counts, not something to learn from.
+        if (const gui::MLNode* loader = FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader)) {
+            auto& kept_out = config.excluded_feature_columns;
+            const auto drawn = loader->parameters.find(loader_keys::kWeightColumn);
+            if (drawn != loader->parameters.end() && !drawn->second.empty() && drawn->second != resolved_label_col &&
+                std::find(kept_out.begin(), kept_out.end(), drawn->second) == kept_out.end())
+                kept_out.push_back(drawn->second);
         }
 
         if (!config.target.IsGeneratedByGraph()) {

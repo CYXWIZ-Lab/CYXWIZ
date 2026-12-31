@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - index.md
   - prepare-your-own-data.md
@@ -39,8 +39,8 @@ about 20 minutes. The finished graph, for comparison, is
 
 If you skipped lesson 3, start from an empty canvas: in **Data Studio >
 Bring in**, select **Add Data Input...**, pick
-`examples/datasets/patients_missing.csv`, use the rows as **Table** with
-**Label column** `diagnosis`, and select **OK**. Part 6 then deals with the
+`examples/datasets/patients_missing.csv`, use the rows as **Table**, on the
+**Columns** tab use `diagnosis` as the **Label**, and select **OK**. Part 6 then deals with the
 missing values.
 
 ## 1. Add the data nodes

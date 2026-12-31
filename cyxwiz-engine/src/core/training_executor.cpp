@@ -65,6 +65,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -656,6 +657,24 @@ TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& roun
     result.train_seconds = round_seconds_;
     return result;
 }
+
+namespace {
+
+// What a resumed run would leave out that its first part did not, or the other
+// way; empty when nothing. The same steps leave other files out once the labels
+// file, or what the index measured, says something else of them.
+std::string LeftOutFilesChange(const CheckpointDataSplit& recorded, const std::vector<std::string>& now) {
+    if (!recorded.known) return {};
+    const std::set<std::string> then(recorded.excluded_files.begin(), recorded.excluded_files.end());
+    const std::set<std::string> out(now.begin(), now.end());
+    std::vector<std::string> differ;
+    std::set_symmetric_difference(then.begin(), then.end(), out.begin(), out.end(), std::back_inserter(differ));
+    if (differ.empty()) return {};
+    return "the graph's steps leave other files out than the checkpoint's run did: '" + differ.front() + "' is " +
+           (out.contains(differ.front()) ? "left out now, and was not then" : "used now, and was left out then");
+}
+
+}  // namespace
 
 void TrainingExecutor::Train(
     int epochs,
@@ -1913,6 +1932,8 @@ void TrainingExecutor::Train(
             plan_check = CheckResumePlan(checkpoint->Identity(), checkpoint->Runtime().plan, run_identity, run_plan_);
             if (plan_check.refusal.empty())
                 plan_check.refusal = CheckpointAudioRefusal(checkpoint->Preparation().audio, config_);
+            if (plan_check.refusal.empty())
+                plan_check.refusal = LeftOutFilesChange(checkpoint->Preparation().data_split, config_.excluded_files);
             if (!plan_check.refusal.empty()) {
                 fail_run("resume_failed: " + plan_check.refusal);
                 return;

@@ -18,6 +18,17 @@
 #include <set>
 
 namespace gui {
+
+namespace {
+
+// `output`, when it is one of the node's output pins, else its first.
+int OutputOrFirst(const MLNode& node, int output) {
+    const bool has = std::any_of(node.outputs.begin(), node.outputs.end(), [output](const NodePin& pin) { return pin.id == output; });
+    return has ? output : node.outputs.front().id;
+}
+
+}  // namespace
+
 // ===== Subgraph Encapsulation =====
 
 void NodeEditor::CreateSubgraphFromSelection(const std::string& name) {
@@ -670,7 +681,7 @@ void NodeEditor::InsertStepAfter(const PendingStepAfter& request) {
 
     SaveUndoState();
     if (properties_panel_) properties_panel_->ClearNodeReferences();
-    const int after_out = after->outputs.front().id;
+    const int after_out = OutputOrFirst(*after, request.output);
     // To the step's right, as far as the node after it already is (the
     // graph's own spacing); the nodes after it move right by as much, so the
     // links stay straight.
@@ -883,7 +894,7 @@ void NodeEditor::MoveOrRemoveStep(const PendingStepMove& move) {
         span = index_of(chain(source, source_pin), move.after);  // moving down
         if (span == 0) {                                          // moving up
             span_from = move.after;
-            span_pin = after->outputs.front().id;
+            span_pin = OutputOrFirst(*after, move.output);
             span = index_of(chain(span_from, span_pin), step_id);
         }
     }
@@ -908,7 +919,7 @@ void NodeEditor::MoveOrRemoveStep(const PendingStepMove& move) {
     } else {
         // Put it back after `after`: it takes over what read after's result.
         const MLNode* target = FindNodeById(move.after);
-        const int after_out = target->outputs.front().id;
+        const int after_out = OutputOrFirst(*target, move.output);
         for (auto& link : links_)
             if (link.from_node == move.after && link.from_pin == after_out) {
                 link.from_node = step_id;

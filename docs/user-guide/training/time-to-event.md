@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - classic-cox-model.md
   - combine-predictions.md
@@ -43,10 +43,10 @@ is expected sooner. Training ranks the rows; the Training Dashboard and
 
 ## Steps
 
-1. On the **Data Input** node, open the settings and set **Label column** to
-   the time (`duration`).
-2. Set **Event column** to the event (`event`). The dialog checks the loaded
-   table and shows, for example, *919 events · 581 censored (39%) · time 0.1
+1. On the **Data Input** node, open the settings and the **Columns** tab.
+   Select the type of the time (`duration`) and choose **Label** under it.
+2. Select the type of the event (`event`) and choose **Event**. The page checks
+   the loaded table and shows, for example, *919 events · 581 censored (39%) · time 0.1
    to 219.7*, or which values are not 0 or 1.
 3. Build the model so its last layer is a **Dense** with **Units** 1 and no
    activation after it: that value is the log risk.

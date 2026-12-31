@@ -144,11 +144,13 @@ void TestWeightColumn() {
           "a Weight column the table does not have" + said.all);
     said = Compile(OnTable({{"weight_column", "note"}}));
     Check(said.errors && said.Has(IssueLevel::Error, "'note' holds string values"), "one that holds texts" + said.all);
-    said = Compile(OnTable({{"weight_column", "importance"}}));
-    Check(!said.errors && said.Has(IssueLevel::Warning, "'importance' is an input of the model too"),
-          "one the model also learns from is said" + said.all);
-    // What that message asks for: the role Weight, which on its own says that
-    // training does not use the column.
+    cyxwiz::TrainingConfiguration drawn;
+    said = Compile(OnTable({{"weight_column", "importance"}}), &drawn);
+    Check(!said.errors && !said.Mentions("'importance' is") && drawn.excluded_feature_columns == std::vector<std::string>{"importance"},
+          "one the table has: the rows are drawn by it, and it is no input" + said.all);
+    (void)Compile(OnTable({{"weight_column", "label"}}, T::MSELoss), &drawn);
+    Check(drawn.excluded_feature_columns.empty(), "the label stays the label when the rows are drawn by it");
+    // The role Weight on its own says that training does not use the column.
     const auto with_role = [](const Params& loader) {
         TableGraph t = OnTable(loader);
         t.g.nodes.front().parameters["column_roles"] = R"({"importance":"weight"})";

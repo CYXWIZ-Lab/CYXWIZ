@@ -135,6 +135,11 @@ int main() {
               "round trip");
         store.ClearRole("D:/data/spotify.csv", "album_id");
         Check(store.RolesFor("D:/data/spotify.csv").size() == 1 && store.RolesFor("other").empty(), "clear a role; other datasets empty");
+        const std::map<std::string, ColumnRole> of_graph = {{"album_id", ColumnRole::Id}};
+        Check(store.TakeRoles("D:/data/spotify.csv", of_graph) && store.RolesFor("D:/data/spotify.csv") == of_graph &&
+                  !store.Find("D:/data/spotify.csv")->missing_text.empty() && !store.TakeRoles("D:/data/spotify.csv", of_graph),
+              "the roles a graph has take the place of the saved ones, and nothing else changes");
+        Check(!store.TakeRoles("other", {}) && !store.Find("other"), "no roles for a dataset without any: nothing is made");
     }
     std::ofstream(file, std::ios::trunc) << "{ not json";
     {

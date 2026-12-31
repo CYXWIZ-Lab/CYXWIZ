@@ -71,8 +71,9 @@ public:
     // The graph's Data Input node this table is (TOFIX129 D7a G1), -1 for a
     // table that is not one: the roles set here are written into it
     // (`column_roles`, through the node writer) so training follows them.
-    // `node_roles` is what the node holds now; roles saved with the project
-    // before the node had them are written as soon as they differ.
+    // `node_roles` is what the node holds now, and what Profile shows: training
+    // reads the node. A node seen for the first time without any gets the roles
+    // saved with the project.
     void SetDataInputNode(int node_id, const std::string& node_roles);
     // "Make them empty in Prepare" under Treat as missing: adds a step that
     // turns the column's missing texts into empty cells; returns what happened.
@@ -114,6 +115,7 @@ private:
     std::unique_ptr<ImageProfileView> image_;
     std::unique_ptr<SoundProfileView> sound_;
     enum class Own { None, Images, Recordings } own_ = Own::None;
+    std::string node_known_as_;  // the data whose roles the node and the project agreed on
     const LiveGraphCompile* live_compile_ = nullptr;
     NodeWriter node_writer_;
     std::function<void(int)> show_node_;

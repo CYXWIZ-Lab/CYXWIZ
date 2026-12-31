@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - index.md
   - build-a-graph-yourself.md
@@ -47,8 +47,9 @@ have no `diagnosis`.
 3. Under **1. Source**, select **Browse file...** and pick
    `examples/datasets/patients_missing.csv` in the Engine's folder.
    **Detected** shows a CSV table with 6 columns.
-4. Under **2. Use the rows as**, select **Table**, and set **Label column**
-   to `diagnosis`. Every other column becomes an input feature.
+4. Under **2. Use the rows as**, select **Table**. Open the **Columns** tab,
+   select the type of `diagnosis`, and choose **Label** under it. Every other
+   column is an input.
 5. Select **Apply**. The strip at the top of the dialog reads *Loaded*.
    The **Preview** tab shows the first rows; some cells are empty.
 6. Select **OK**.

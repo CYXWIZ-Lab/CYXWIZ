@@ -46,6 +46,8 @@ class ImageGalleryView;
 
 namespace gui {
 
+class DataInputColumnsPage;
+
 /**
  * NodeConfigDialog - Base class for KNIME-style node configuration dialogs
  */
@@ -237,7 +239,7 @@ class DataInputDialog : public NodeConfigDialog {
     friend struct CloudLifetimeTestAccess;
 public:
     DataInputDialog(MLNode* node);
-    ~DataInputDialog() override;  // profile_view_ and image_preview_ are complete in data_input_dialog_profile.cpp
+    ~DataInputDialog() override;  // the views it holds are complete in data_input_dialog_profile.cpp
     void Apply() override;
     void Reset() override;
     ImVec2 GetDefaultSize() const override { return ImVec2(1120, 760); }
@@ -285,8 +287,21 @@ private:
     void RenderPreviewPanel();
     // The data strip above the tabs: source, load state, facts (B-2).
     void RenderDataStrip();
-    // Rows and columns tab: the column choice, then the row limits.
-    void RenderRowsAndColumnsTab();
+    // The Columns tab (data_input_columns_page.h): a row for each column, with
+    // its type and what it is used for. FollowColumns tells the page what the
+    // dialog is set to read, a few times a second.
+    void FollowColumns();
+    bool LoadedAsSet() const;  // the loaded table is what the settings read
+    // The columns a use names itself, for the page and for the list to load.
+    std::vector<std::string> ColumnsOfUse() const;
+    void WriteColumns();
+    // What the columns are used for, in the project's record of its files too
+    // (Data Studio's Profile reads it), once the data is loaded.
+    void KeepRolesInProject();
+    std::unique_ptr<DataInputColumnsPage> columns_page_;
+    std::map<std::string, std::string> roles_before_;  // on the node, before an Apply that changed them
+    bool roles_changed_ = false;
+    bool show_columns_ = false;  // a link on the Source tab opens the page
 
     // File source sub-renderers
     // Source tab (B-10): one file-or-folder field; a folder's files say what
@@ -295,8 +310,8 @@ private:
     void RescanFolder();
     void RenderFormatOptions();
     void RenderTimeColumn();
-    void RenderLabelColumn();
-    void RenderEventColumn();
+    void RenderColumnsLine();
+    void RenderRowLimits();
     void RenderTextColumns();
     void RenderImageLabels();
     void RenderImageClassNames();
@@ -417,8 +432,6 @@ private:
     void RenderPreprocessingNodes();
 
     // KNIME-style tabs
-    void RenderTransformationTab();
-    void RenderLimitRowsTab();
     void RenderMemoryTab();
     void RenderAuditTab();
 
@@ -511,18 +524,6 @@ private:
     char text_column_[128] = "text";
     char text_label_column_[128] = "label";
     char time_column_[128] = {};  // time series: rows sorted by it on load ("" = file order)
-    // Time to event (TOFIX269 269.1): the event column beside the label (the
-    // time); "" = none, the label is a plain regression label. The summary
-    // of the loaded table's two columns is worked out once per choice.
-    char event_column_[256] = {};
-    struct EventColumnSummary {
-        std::string key;      // dataset, time column, event column
-        std::string summary;  // "n events · m censored (p%) · time a to b"
-        std::string problem;  // what is wrong with the values, when anything is
-        bool checked = false;  // false: the table is not in memory (checked when training starts)
-        bool missing = false;  // rows with no time or no event
-    };
-    EventColumnSummary event_summary_;
 
     AudioLayout audio_layout_ = AudioLayout::ClassSubdirs;
 
@@ -540,11 +541,8 @@ private:
     char audio_label_col_[64] = {};      // empty = auto-detect
     char audio_group_col_[64] = {};      // empty = none (never guessed)
 
-    // STATE: Column selection
-    bool select_all_columns_ = true;
+    // The names of the data's columns; empty: not known yet.
     std::vector<std::string> available_columns_;
-    std::vector<bool> selected_columns_;
-    int label_column_idx_ = -1;  // Index of label/target column (-1 = none selected)
     bool sequence_tagging_ = false;  // "Sequence (token tagging)" category chosen
     // Paired speech chosen (file_category_ is then Audio: the audio loader
     // reads it), its settings, the file's start and the loaded set's rows.

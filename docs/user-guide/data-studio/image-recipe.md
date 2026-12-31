@@ -87,6 +87,11 @@ off the list.
 The images stay on disk and in `cache/images`, so changing a filter prepares
 nothing again.
 
+A filter knows the images that were there at **Apply**. Training a graph with a
+filter stops with the name of an image that came later: select **Apply** on the
+Data Input again. An image the set lists twice is left out with both of its rows.
+A run resumes only while the filters leave the same images out.
+
 ## Match predictions to images
 
 Run Test uses the original image row IDs to look up file names. Excluding an

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - index.md
   - tour-the-main-window.md
@@ -45,7 +45,7 @@ left to right:
 
 | Node | What it does here |
 | --- | --- |
-| **Data Input** | Reads `digits_8x8.csv`: 1,797 rows, 64 pixel columns (grey levels 0 to 16) and the label column `class` (0 to 9). Double-click it to see its dialog: the file, **Table**, and the **Label column**. |
+| **Data Input** | Reads `digits_8x8.csv`: 1,797 rows, 64 pixel columns (grey levels 0 to 16) and the label column `class` (0 to 9). Double-click it to see its dialog: the file and **Table**, and on the **Columns** tab the type of each column and the **Label**. |
 | **Train/Val/Test Split** | Splits the rows 80 / 10 / 10 into training, validation and test parts, keeping each digit's share the same in every part (**Stratified**), with seed 42. |
 | **DataLoader** | Serves the training rows in shuffled batches of 128, for 10 epochs. Its second output carries the labels to the loss. |
 | **Normalize** | Divides every pixel by 16 (mean 0, std 16), so the values run from 0 to 1. |
