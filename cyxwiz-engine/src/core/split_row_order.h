@@ -79,6 +79,11 @@ public:
     const std::vector<size_t>& Part(BatcherPhase phase) const {
         return phase == BatcherPhase::Val ? parts_.val : phase == BatcherPhase::Test ? parts_.test : parts_.train;
     }
+    // The rows a part's batches are made of: of Train, those Rows to use keeps.
+    size_t RowsRead(BatcherPhase phase) const {
+        const size_t kept = phase == BatcherPhase::Train ? train_.UsedRows().size() : 0;
+        return kept > 0 ? kept : Part(phase).size();
+    }
 
 private:
     void SetTrainRows();

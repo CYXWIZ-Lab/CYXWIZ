@@ -809,6 +809,7 @@ bool PrepareSequenceEvaluationVocabulary(
     TrainingConfiguration build_config = config;
     build_config.dataset_roles.dev = {};
     build_config.dataset_roles.test = {};
+    build_config.loader = {};  // no row trains: its vocabulary is read
     auto sequence = BuildSequenceBatcherFromArrowDataset(
         dataset, build_config, std::max(1, config.batch_size));
     if (!sequence.success()) {
