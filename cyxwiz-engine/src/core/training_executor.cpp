@@ -2767,11 +2767,13 @@ void TrainingExecutor::Train(
 
     // Mark complete. A range test that has its curve completed (TOFIX242
     // 2.2e, TRN-23: it ended as a stop, "cancelled / user_cancelled").
-    if (terminal_status.empty()) {
-        terminal_status = stop_requested_.load() ? "cancelled" : "completed";
-        terminal_reason = stop_requested_.load() ? "user_cancelled"
-                          : range_test_done_      ? "range_test_finished"
-                                                  : "completed_all_epochs";
+    // A Stop that comes while the last epoch ends (its preview, its checkpoint)
+    // is a Stop, whatever ended the epochs: what follows a run is left out.
+    if (const bool stopped = stop_requested_.load(); stopped || terminal_status.empty()) {
+        terminal_status = stopped ? "cancelled" : "completed";
+        terminal_reason = stopped            ? "user_cancelled"
+                          : range_test_done_ ? "range_test_finished"
+                                             : "completed_all_epochs";
     }
     const std::string limit_words = RunLimitWords(terminal_reason);
     if (!limit_words.empty()) {
@@ -4131,9 +4133,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
     double wait_total_ms = 0.0;  // of the fetches, what the loop stood waiting (a queued batch: nothing)
+    LoaderSample made;           // how the last batch was made
     bool last_batch_reported = false;
     int last_checked_batch = 0;
-    LoaderSample made;           // how the last batch was made
     const auto read_epoch_sums = [&]() {
         pass.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
         current_loss = pass.Total();
@@ -4338,9 +4340,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
         wait_total_ms += loader.wait_ms >= 0.0f ? loader.wait_ms : fetch_ms;
+        made = loader;
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
-        made = loader;
         // The step, its error named once with the batch (TOFIX251 251.13,
         // the named error): "Batch 3 of epoch 1 (<its parts' shapes>): ...".
         // Preference Loss (DPO): the pair step runs its three policy forwards
@@ -4720,9 +4722,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     UpdateMetrics([&](TrainingMetrics& m) {
         publish(m);
         m.data_wait_share = wait_share;
+        m.last_batch_made = made;
         if (train_measure) m.train_measure = std::move(*train_measure);
     });
-        m.last_batch_made = made;
     if (batch_num > 0) {
         spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms, "
                      "waited={:.0f}% of the pass", epoch, batch_num, sample_count,

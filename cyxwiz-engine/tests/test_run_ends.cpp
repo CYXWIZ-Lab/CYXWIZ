@@ -319,6 +319,27 @@ struct TurnedClock {
     }
 };
 
+// Stop pressed while the epoch that ended the run is being closed.
+void TestStopAsItEnds() {
+    for (const bool plateau : {false, true}) {
+        auto config = Config();
+        if (plateau) {
+            config.learning_rate = 0.0f;
+            config.early_stopping_patience = 1;
+        } else {
+            config.loader.stop_after_steps = 8;
+        }
+        TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(Rows(), "label"));
+        executor.Train(config.epochs, config.batch_size, {}, [&](int epoch, float, float, float, float, float) {
+            if (epoch == 2) executor.Stop();
+        });
+        const auto metrics = executor.GetMetrics();
+        Check(metrics.current_epoch == 2 && metrics.terminal_status == "cancelled" && metrics.terminal_reason == "user_cancelled",
+              std::string(plateau ? "a plateau" : "the last step") + " and a Stop at once are a stopped run (" + metrics.terminal_status +
+                  " " + metrics.terminal_reason + ")");
+    }
+}
+
 void TestStopAfterMinutes(const fs::path& work) {
     auto config = Config();
     const Run straight = Train(config);
@@ -525,3 +546,4 @@ int main() {
     std::printf(failures ? "%d check(s) failed\n" : "Run ends passed\n", failures);
     return failures ? 1 : 0;
 }
+        TestStopAsItEnds();
