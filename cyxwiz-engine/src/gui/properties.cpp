@@ -3,6 +3,7 @@
 // their truth on each row), the AS COMPILED and fusion cards, Advanced. The
 // view is rebuilt only when the node, the graph, the compile or an edit
 // changes; every other frame draws the cached one.
+#include "../core/preference_presentation.h"
 #include "properties.h"
 #include "../core/dense_optimizer_node.h"
 #include "../core/label_vocabulary.h"
@@ -290,6 +291,16 @@ void Properties::RefreshView(MLNode& node) {
     if (view_valid_ && key == view_key_) return;
 
     BuildView(node, view_metadata_, view_);
+    preference_tokenizer_ = -1;
+    if (node.type == NodeType::PreferencePairLoss && node_editor_) {
+        // Resolve the selected loss on a graph revision, never by array order.
+        std::vector<std::pair<int, int>> edges;
+        for (const auto& link : node_editor_->GetLinks()) edges.emplace_back(link.from_node, link.to_node);
+        std::vector<int> tokenizers;
+        for (const auto& candidate : node_editor_->GetNodes())
+            if (candidate.type == NodeType::TextTokenizer) tokenizers.push_back(candidate.id);
+        preference_tokenizer_ = cyxwiz::preference::UniqueTokenizer(node.id, edges, tokenizers);
+    }
     view_key_ = key;
     view_valid_ = true;
 }
@@ -409,6 +420,7 @@ void Properties::Render() {
 
 void Properties::RenderGenericSections(MLNode& node) {
     RenderHeader(node);
+    if (node.type == NodeType::PreferencePairLoss) RenderPreferenceSetup(node);
     RenderSettings(node);
     RenderInsideLayer();
     RenderLastRun(node);
@@ -416,6 +428,48 @@ void Properties::RenderGenericSections(MLNode& node) {
     RenderCompiledCard(node);
     RenderFusionCard(node);
     RenderAdvanced(node);
+}
+
+void Properties::RenderPreferenceSetup(const MLNode& node) {
+    if (!ImGui::CollapsingHeader("Preference setup", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const auto* cfg = live_compile_ && live_compile_->State() == cyxwiz::LiveCompileState::Compiled
+                          ? live_compile_->Config() : nullptr;
+    if (cfg && cfg->loss_node_id != node.id) cfg = nullptr;
+    ImGui::PushTextWrapPos(0);
+    auto* tokenizer = node_editor_ && preference_tokenizer_ >= 0
+                          ? node_editor_->GetNodeForConfiguration(preference_tokenizer_) : nullptr;
+    if (tokenizer && tokenizer->type == NodeType::TextTokenizer) {
+        const auto response = ParamOrEmpty(*tokenizer, "target_text_col");
+        const auto rejected = ParamOrEmpty(*tokenizer, "rejected_text_col");
+        if (ParamOrEmpty(*tokenizer, "output_mode") != "causal_windows" || response.empty() || rejected.empty())
+            ImGui::TextWrapped("In Tokenizer > Length, choose causal windows and set both response columns.");
+        else
+            ImGui::TextWrapped("Chosen   %s\nRejected   %s", response.c_str(), rejected.c_str());
+        if (cyxwiz::ui::SecondaryButton("Edit tokenizer")) ConfigureNode(tokenizer);
+    } else {
+        ImGui::TextWrapped("Check the input for paired causal windows. No unique upstream tokenizer was found.");
+    }
+    std::string reference = ParamOrEmpty(node, "reference_checkpoint");
+    if (reference.find_first_not_of(" \t\r\n") == std::string::npos)
+        reference = cfg ? cfg->initialize_from_checkpoint : std::string{};
+    if (reference.empty() && cfg && !cfg->initialize_from_weights_file.empty())
+        ImGui::TextWrapped("The initial weights are frozen for this run. Set a Reference checkpoint "
+                           "to reuse it for Resume and Run Test.");
+    else if (reference.empty())
+        ImGui::TextWrapped("Set Reference checkpoint or initialize from a Data Loader checkpoint. "
+                           "Resume can recover the saved reference.");
+    else
+        ImGui::TextWrapped("Frozen reference   %s\nIdentity is checked when the run starts.", reference.c_str());
+    if (cfg && cfg->is_valid) {
+        const auto& sequence = cfg->sequence_batch;
+        const double mib = cyxwiz::preference::LogitMiB(cfg->batch_size, sequence.max_sequence_length, cfg->output_size);
+        if (mib > 0) {
+            ImGui::TextWrapped("%d pairs per batch   /   %.2f MiB per FP32 logits tensor", cfg->batch_size, mib);
+            cyxwiz::ui::Tooltip("Batch size times context times vocabulary. Model weights, gradients and "
+                                "other activations use additional memory.");
+        }
+    }
+    ImGui::PopTextWrapPos();
 }
 
 void Properties::RenderEmpty() {

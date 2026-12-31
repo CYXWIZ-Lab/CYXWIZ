@@ -15,11 +15,13 @@
 
 #include <cyxwiz/optimizers/sgd.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -125,6 +127,61 @@ int main() {
 
         // (2) Steps on the batch through the run's optimizer step: the margin
         // rises, the loss falls below log 2 and the reference stays as it was.
+        {
+            for (const float beta : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
+                                     std::numeric_limits<float>::quiet_NaN()}) {
+                bool refused = false;
+                try {
+                    RunPreferenceBatch(*policy, *reference, batch, beta, -100, false);
+                } catch (const std::invalid_argument&) {
+                    refused = true;
+                }
+                Require(refused, "reject a nonpositive or nonfinite DPO beta");
+            }
+            SequenceSample a, b;
+            a.word_ids = {1, 2, 3, 4};
+            a.rejected_word_ids = {1, 2, 4};
+            b.word_ids = {4, 1, 2};
+            b.rejected_word_ids = {4, 1, 3};
+            a.row = b.row = 7;  // source row IDs do not identify token windows
+            SequenceBatcherConfig options;
+            options.batch_size = 1;
+            options.max_sequence_length = kTokens;
+            options.create_causal_lm_targets = true;
+            SequenceBatcher windows({a, b}, options);
+            PreferenceScoreCache scores(cfg, &windows, reference.get(), 2);
+            for (int epoch = 0; epoch < 2; ++epoch) {
+                windows.Reset();
+                for (int i = 0; i < 2; ++i) {
+                    const auto window = windows.GetNextBatch();
+                    const auto plain = RunPreferenceBatch(*policy, *reference, window, kBeta, -100, true);
+                    const auto cached = RunPreferenceBatch(*policy, *reference, window, kBeta, -100, true,
+                                                           [] {}, &scores);
+                    Require(HostValues(plain.margins) == HostValues(cached.margins) &&
+                                HostValues(plain.chosen_logits) == HostValues(cached.chosen_logits) &&
+                                HostValues(plain.loss) == HostValues(cached.loss),
+                            "cached and uncached scores and token metrics agree");
+                    for (const auto& [key, grad] : plain.gradients)
+                        Require(HostValues(grad) == HostValues(cached.gradients.at(key)), "cached gradient " + key);
+                }
+            }
+            const auto plain_margins = RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, false).margins;
+            PreferenceMarginAccumulator accumulated;
+            accumulated.Add(plain_margins);
+            accumulated.Add(plain_margins);
+            PreferenceMarginSummary latest;
+            const auto totals = accumulated.Read("PreferenceTest", &latest);
+            const auto direct = SummarizePreferenceMargins(plain_margins);
+            Require(totals.pairs == 4 && latest.mean_margin == direct.mean_margin &&
+                        latest.reward_accuracy == direct.reward_accuracy,
+                    "combined read reports the latest batch separately from epoch totals");
+            Require(scores.Hits() == 2, "only the second pass reuses the two immutable windows");
+            options.shuffle = true;
+            SequenceBatcher shuffled({a, b}, options);
+            PreferenceScoreCache varying(cfg, &shuffled, reference.get(), 2);
+            const auto pair = shuffled.GetNextBatch();
+            Require(!varying.ForBatch(*reference, pair, -100), "shuffled readers bypass the batch cache");
+        }
         BuiltExecutableModel built = BuildExecutableFromConfig(cfg);
         std::unique_ptr<Optimizer> optimizer = std::move(built.optimizer);
         if (!optimizer) throw std::runtime_error("no optimizer");
@@ -140,6 +197,23 @@ int main() {
             if (step > 0 && summary.mean_margin < previous_margin - 1e-6f) rising = false;
             previous_margin = summary.mean_margin;
             ApplyOptimizerStep(*policy, *optimizer, result.gradients, settings);
+        }
+        // At z = 20, subtracting sigmoid(z) from one rounds to zero in FP32.
+        // There is still a small, representable gradient on the weaker pair.
+        const auto gains = HostValues(RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, false).margins);
+        const auto least_gain = *std::min_element(gains.begin(), gains.end());
+        Require(least_gain > 0.0f, "both pairs gained against the reference");
+        if (least_gain > 0.0f) {
+            const auto saturated = RunPreferenceBatch(*policy, *reference, batch, 20.0f / least_gain, -100, true);
+            bool nonzero = false;
+            for (const auto& entry : saturated.gradients) {
+                const auto values = HostValues(entry.second);
+                for (const float value : values) {
+                    if (!std::isfinite(value)) throw std::runtime_error("nonfinite saturated gradient");
+                    nonzero = nonzero || value != 0.0f;
+                }
+            }
+            Require(nonzero, "a positive margin must retain its small FP32 gradient");
         }
         const float trained_loss = LossOf(*policy, *reference, batch);
         Require(rising, "the mean margin rises step after step");
@@ -322,6 +396,44 @@ int main() {
             auto start_reference_model = BuildPreferenceTestReference(started, *policy, "", start_error);
             Require(start_reference_model != nullptr,
                     "Run Test's reference loads from Initialize from checkpoint: " + start_error);
+            PreferenceReferenceIdentity recorded;
+            std::string check_error;
+            auto pinned = BuildRunPreferenceReference(from_folder, *policy, true, "", nullptr, recorded, check_error);
+            Require(pinned && recorded.digest.size() == 64, "pin the model payload loaded for DPO");
+            auto shared_start = from_folder;
+            shared_start.initialize_from_checkpoint = folder.string();
+            PreferenceReferenceIdentity copied;
+            auto frozen = BuildRunPreferenceReference(shared_start, *policy, true, "", nullptr, copied,
+                                                      check_error, recorded.digest);
+            Require(frozen && copied.digest == recorded.digest && fs::equivalent(copied.folder, folder),
+                    "the same warm-start reference preserves its verified identity");
+            const auto copied_result = RunPreferenceBatch(*policy, *frozen, batch, kBeta, -100, false);
+            Require(std::fabs(SummarizePreferenceMargins(copied_result.margins).mean_margin) < 1e-6,
+                    "the frozen warm-start policy starts with zero margin");
+            auto trained = cfg;
+            recorded.AttachForTesting(trained);
+            Require(BuildPreferenceTestReference(cfg, *policy, "", check_error, &trained) != nullptr,
+                    "Run Test uses the recorded checkpoint when the graph omits it");
+            auto saved = state;
+            saved.runtime.plan.loss = "PreferencePairLoss";
+            recorded.Record(saved.runtime.plan);
+            const auto pin_path = folder.parent_path() / "cyxwiz_preference_pinned_test";
+            fs::remove_all(pin_path);
+            Require(SaveTrainingCheckpoint(pin_path, CheckpointKind::Resume, *policy, *optimizer, saved, check_error),
+                    "record the frozen reference with the run");
+            const auto run = OpenCheckpoint(pin_path, check_error);
+            Require(run.has_value(), "open pinned run");
+            PreferenceReferenceIdentity restored;
+            Require(run && BuildRunPreferenceReference(cfg, *policy, false, "", &*run, restored, check_error) &&
+                        restored.digest == recorded.digest, "resume resolves the recorded original reference");
+            fs::remove_all(folder);
+            Require(SaveTrainingCheckpoint(folder, CheckpointKind::Best, *reference, *optimizer, state, check_error),
+                    "replace the original with a different valid model of the same shape");
+            Require(!BuildPreferenceTestReference(from_folder, *policy, "", check_error, &trained) &&
+                        check_error.find("weights changed") != std::string::npos, "Run Test refuses replaced weights");
+            Require(run && !BuildRunPreferenceReference(cfg, *policy, false, "", &*run, restored, check_error) &&
+                        check_error.find("weights changed") != std::string::npos, "resume refuses replaced weights");
+            fs::remove_all(pin_path);
             fs::remove_all(folder);
 
             // A checkpoint taken inside an epoch keeps the epoch's margins so far

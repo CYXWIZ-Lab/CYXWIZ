@@ -730,7 +730,9 @@ set(ENGINE_SOURCES
     src/gui/panels/create_node_dialog.cpp
     src/gui/panels/training_dashboard.cpp
     src/gui/panels/training_plot_panel.cpp
+    src/gui/panels/training_preference.cpp
     src/core/training_dashboard_presentation.cpp
+    src/core/preference_presentation.cpp
     src/gui/panels/training_word_vector_runs.cpp
     src/core/word_vector_runs.cpp
     src/core/series_decimation.cpp
@@ -6300,6 +6302,11 @@ configure_training_executor_harness(test_checkpoint_tokenizer)
 add_test(NAME CheckpointTokenizer COMMAND test_checkpoint_tokenizer)
 
 # ===== Test: Preference tuning step (DPO, next to test_sequence_logprob's math) =====
+add_executable(test_preference_presentation tests/test_preference_presentation.cpp src/core/preference_presentation.cpp)
+target_include_directories(test_preference_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(test_preference_presentation PRIVATE cxx_std_17)
+add_test(NAME PreferencePresentation COMMAND test_preference_presentation)
+
 add_executable(test_preference_step tests/test_preference_step.cpp)
 configure_training_executor_harness(test_preference_step)
 add_test(NAME PreferenceStep COMMAND test_preference_step)
@@ -6311,6 +6318,13 @@ configure_training_executor_harness(test_preference_decoder)
 add_executable(test_preference_graph EXCLUDE_FROM_ALL tests/test_preference_graph.cpp)
 configure_training_executor_harness(test_preference_graph)
 target_link_libraries(test_preference_graph PRIVATE cyxwiz-build-info)
+if(TARGET cyxwiz-route-probe)
+    target_sources(test_preference_graph PRIVATE src/core/route_qualification_service.cpp)
+    target_link_libraries(test_preference_graph PRIVATE cyxwiz-runtime-bootstrap)
+    target_compile_definitions(test_preference_graph PRIVATE
+        CYXWIZ_PREFERENCE_ROUTE_PROBE="$<TARGET_FILE:cyxwiz-route-probe>")
+    add_dependencies(test_preference_graph cyxwiz-route-probe)
+endif()
 
 # ===== Test: sequence batches padded to their longest row =====
 add_executable(test_sequence_batch_padding tests/test_sequence_batch_padding.cpp)
@@ -11104,6 +11118,15 @@ file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/oracle")
 # Builds only the oracle tests (and what they need): the per-push job
 # (.github/workflows/oracle-cpu.yml) builds this, not the whole Engine.
 add_custom_target(cyxwiz-oracle-tests)
+# The standalone LM evaluator includes the raw Arrow prompt, chosen and
+# rejected path. Generation checks sampling parity and preview cancellation.
+add_test(NAME CausalLMTesting COMMAND test_causal_lm_testing)
+add_test(NAME LanguageModelGenerationCPU COMMAND test_language_model_generation cpu)
+add_dependencies(cyxwiz-oracle-tests test_preference_presentation test_preference_step
+    test_sequence_batch_padding test_causal_lm_testing test_language_model_generation)
+set_tests_properties(PreferencePresentation PreferenceStep SequenceBatchPadding
+    CausalLMTesting LanguageModelGenerationCPU PROPERTIES
+    LABELS "oracle;cpu" ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
 foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_TESTS)
     if(NOT TARGET ${_oracle_test})
         message(FATAL_ERROR "CYXWIZ_ORACLE_TESTS names ${_oracle_test}, which is not a target")

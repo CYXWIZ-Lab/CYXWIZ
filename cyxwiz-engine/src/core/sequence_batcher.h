@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -280,6 +281,14 @@ public:
     }
 
     size_t GetNumSamples() const override { return ActiveIndices().size(); }
+
+    // The immutable sample positions consumed by the synchronous training pass.
+    // Row IDs are user data and may repeat. This view expires at the next reset.
+    std::span<const size_t> FixedTrainingPositions(size_t rows) const {
+        if (config_.shuffle || !config_.create_causal_lm_targets || current_phase_ != BatcherPhase::Train ||
+            rows == 0 || current_index_ < rows || current_index_ > ActiveIndices().size()) return {};
+        return std::span<const size_t>(ActiveIndices()).subspan(current_index_ - rows, rows);
+    }
 
     // The length every batch is padded to: the batcher's (the context).
     size_t SequenceLength() const { return sequence_length_; }

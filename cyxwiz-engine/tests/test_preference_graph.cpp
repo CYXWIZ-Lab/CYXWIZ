@@ -1,5 +1,6 @@
 // Opt-in graph/executor qualification on an externally tokenized causal decoder.
 // See prepare_preference_decoder.py --graph. No network access or test model adapter.
+#include "core/route_qualification_service.h"
 #include "oracle/training_oracle_test.h"
 #include "core/debug_run_paths.h"
 #include "core/graph_compiler.h"
@@ -127,7 +128,9 @@ TrainingConfiguration Compile(const Layout& d, const fs::path& initial, bool pre
     Args settings{{"ignore_index", "-100"}, {"reduction", "mean"}};
     if (preference) {
         settings["beta"] = "0.1";
-        settings["reference_checkpoint"] = initial.string();
+        // A fresh run names the reference. Resume must recover the same
+        // verified weights even if the graph no longer supplies the path.
+        if (!resume) settings["reference_checkpoint"] = initial.string();
     }
     auto loss = add(preference ? Node::PreferencePairLoss : Node::CrossEntropyLoss, "Loss", settings);
     link(prev, pin(loss, true, 1, Pin::Tensor, "Predictions"));
@@ -314,6 +317,14 @@ Outcome Train(const Fixture& f, const fs::path& folder, const fs::path& initial,
         const std::string expected_loss = preference ? "PreferencePairLoss" : "CrossEntropy";
         Require(view->Runtime().plan.loss == expected_loss && view->Identity().loss_type == expected_loss,
                 "checkpoint names the wrong training loss");
+        if (preference) {
+            const auto reference = OpenCheckpoint(initial, error);
+            const auto& params = view->Runtime().plan.loss_parameters;
+            Require(reference && !reference->ModelPayloadDigest().empty() &&
+                        params.at("reference_model_sha256") == reference->ModelPayloadDigest() &&
+                        params.at("reference_checkpoint") == initial.string(),
+                    "the checkpoint must preserve its frozen reference");
+        }
     }
     if (interrupt)
         Require(m.optimizer_step_count == std::min(3, expected - 1), "did not interrupt mid-epoch");
@@ -385,6 +396,29 @@ void Run(const fs::path& inputs, const fs::path& work) {
 
 int main(int argc, char** argv) try {
     Require(argc == 3, "usage: test_preference_graph FIXTURE NEW_RUN_DIRECTORY");
+    // PinTrainingDevice installs synthetic qualification evidence. Unlike the
+    // editor, this would let an unverified oneAPI JIT abort the host at the
+    // first Philox draw. Exercise the real probe before installing the fixture.
+    const auto requested = cyxwiz::test::TrainingTestDevice();
+    if (requested.type == cyxwiz::DeviceType::ONEAPI) {
+#ifdef CYXWIZ_PREFERENCE_ROUTE_PROBE
+        cyxwiz::RouteProbeInvocation probe;
+        probe.executable = CYXWIZ_PREFERENCE_ROUTE_PROBE;
+        probe.type = requested.type;
+        probe.device_id = requested.id;
+        probe.operation = "randu,randu_scaled";
+        probe.timeout = std::chrono::seconds(90);
+        const auto result = cyxwiz::RunIsolatedRouteProbe(probe, {});
+        if (result.status != cyxwiz::RouteProbeStatus::Passed)
+            throw std::runtime_error("oneAPI random initialization failed on device " +
+                                     std::to_string(requested.id) + " in the isolated route probe at " +
+                                     result.last_probe_stage + " (exit " + std::to_string(result.exit_code) +
+                                     "). " + result.infrastructure_error +
+                                     " Verify this device in Preferences before training.");
+#else
+        throw std::runtime_error("oneAPI training requires the isolated route probe in this build");
+#endif
+    }
     if (!cyxwiz::test::BeginTrainingOracleTest("test_preference_graph")) return 1;
     Run(std::filesystem::absolute(argv[1]), std::filesystem::absolute(argv[2]));
     return 0;

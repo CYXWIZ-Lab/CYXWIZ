@@ -326,7 +326,9 @@ bool FitHistory(SplitSelection& s, const History* h, const st::Facts& facts) {
         }
         if (!c.bins.empty()) {
             Note("Observed Train distribution");
-            const std::vector<float> bins(c.bins.begin(), c.bins.end());
+            std::vector<float> bins;
+            bins.reserve(c.bins.size());
+            for (const auto count : c.bins) bins.push_back(static_cast<float>(count));
             ImGui::PlotHistogram("##train", bins.data(), int(bins.size()), 0, nullptr, 0.f, FLT_MAX, {-1, 50});
             Fact("Range", Number(c.low) + " to " + Number(c.high));
         }

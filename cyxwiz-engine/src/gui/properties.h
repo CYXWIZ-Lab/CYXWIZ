@@ -189,6 +189,8 @@ private:
     // Header, settings, AS COMPILED, fusion, Advanced and executor: the panel
     // for every node without a view of its own, and the SQL step's Details.
     void RenderGenericSections(MLNode& node);
+    void RenderPreferenceSetup(const MLNode& node);
+    int preference_tokenizer_ = -1;
 
     // SQL step (TOFIX146 board 1, gui/properties_sql_step.cpp): replaces the
     // generic sections for SQLQuery nodes; they stay under its Details.

@@ -1227,6 +1227,11 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     return view;
 }
 
+std::string CheckpointView::ModelPayloadDigest() const {
+    const auto* payload = FindPayload(manifest_, CheckpointPayloadKind::ModelParameters);
+    return payload ? payload->sha256 : std::string{};
+}
+
 bool CheckpointView::LoadModel(IExecutableModel& model, std::string& error) const {
     if (summary_.format == 1) return LoadFormatOneModel(path_, model, error);
     const auto* payload = FindPayload(manifest_, CheckpointPayloadKind::ModelParameters);
@@ -1449,6 +1454,17 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
         std::set<std::string> names;
         for (const auto& [name, value] : plan.loss_parameters) names.insert(name);
         for (const auto& [name, value] : was.loss_parameters) names.insert(name);
+        if (plan.loss == "PreferencePairLoss") {
+            // A relocated copy is valid only if the verified model payload matches.
+            const auto old = was.loss_parameters.find("reference_model_sha256");
+            const auto now = plan.loss_parameters.find("reference_model_sha256");
+            if (old == was.loss_parameters.end()) {
+                // Legacy runs still have to match the original explicit folder.
+                names.erase("reference_model_sha256");
+            } else if (now != plan.loss_parameters.end() && !old->second.empty() && now->second == old->second) {
+                names.erase("reference_checkpoint");
+            }
+        }
         // The Weight as a number: unset and "1" are the same weight.
         names.erase(kLossWeightParameter);
         const float now_weight = LossWeightOf(plan.loss_parameters).value_or(1.0f);

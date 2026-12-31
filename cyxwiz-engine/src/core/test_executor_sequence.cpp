@@ -49,7 +49,8 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
         const std::string tokenizer_sha256 =
             tokenizer.empty() ? std::string{} : Utilities::HashText(tokenizer, "sha256").sha256_hash;
         std::string error;
-        reference = BuildPreferenceTestReference(config_, *model_, tokenizer_sha256, error);
+        reference = BuildPreferenceTestReference(config_, *model_, tokenizer_sha256, error,
+                                                 trained_ ? &trained_->config : nullptr);
         if (!reference) throw std::runtime_error(error);
         beta = ResolveLossConfiguration(config_, labels_.get()).beta.value_or(0.1f);
     }
