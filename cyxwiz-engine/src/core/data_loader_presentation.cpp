@@ -257,16 +257,25 @@ std::string AlsoStopsAfter(const Settings& settings) {
 }
 
 std::string BatchesAnEpochText(const Settings& settings, const Facts& facts) {
-    if (settings.Text(keys::kRowsToUse) == "one_batch") return "1 batch per epoch";
+    // As row_order.h makes an epoch: one batch, or one round of the rows, is
+    // gone through again when more batches are asked for.
     if (const int batches = settings.Int(keys::kBatchesPerEpoch); batches > 0)
         return CountText(static_cast<uint64_t>(batches)) + (batches == 1 ? " batch per epoch" : " batches per epoch");
-    const int batch_size = settings.Int("batch_size");
+    if (settings.Text(keys::kRowsToUse) == "one_batch") return "1 batch per epoch";
+    int batch_size = settings.Int("batch_size");
     if (facts.rows <= 0 || batch_size < 1) return {};
     if (settings.Text(keys::kBatchBy) == "length") return "as many batches per epoch as the lengths fill";
     double rows = static_cast<double>(facts.rows) * facts.train_share;
     if (settings.Text(keys::kRowsToUse) == "share") rows *= settings.Number(keys::kRowsShare);
-    const double batches = settings.On("drop_last") ? std::floor(rows / batch_size) : std::ceil(rows / batch_size);
-    return "about " + CountText(static_cast<uint64_t>(std::max(0.0, batches))) + (batches == 1.0 ? " batch per epoch" : " batches per epoch");
+    bool drop_last = settings.On("drop_last");
+    const int per_class = settings.Int(keys::kRowsPerClass);
+    if (per_class > 0) {
+        batch_size = std::max(1, batch_size / per_class) * per_class;  // whole classes, and every batch is full
+        drop_last = false;
+    }
+    const double batches = drop_last ? std::floor(rows / batch_size) : std::ceil(rows / batch_size);
+    // Data of fewer classes than fit in a batch makes more, smaller ones.
+    return (per_class > 0 ? "at least " : "about ") + CountText(static_cast<uint64_t>(std::max(0.0, batches))) + (batches == 1.0 ? " batch per epoch" : " batches per epoch");
 }
 
 std::string SimilarLengthsText(double as_they_come, double similar) {
@@ -276,6 +285,10 @@ std::string SimilarLengthsText(double as_they_come, double similar) {
     if (as_they_come >= 0.0) return "without it " + percent(as_they_come) + " of this data's batches is filler (see the batch)";
     if (similar >= 0.0) return "with it " + percent(similar) + " of this data's batches is filler (see the batch)";
     return "rows of about one length share a batch, so less of it is filler; See a batch measures it";
+    // The weighted sampler alone draws as many rows as there are.
+    if (const std::string balance = BalanceMode(settings);
+        balance != "none" && balance != "weighted_sampler" && facts.no_classes.empty())
+        return "as many batches per epoch as the balanced classes fill";
 }
 
 std::string DescriptionText(const Settings& settings) {

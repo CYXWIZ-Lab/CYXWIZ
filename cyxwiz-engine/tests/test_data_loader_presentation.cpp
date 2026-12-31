@@ -157,6 +157,18 @@ void TestBatchesAnEpoch() {
     Check(text({{keys::kRowsToUse, "share"}, {keys::kRowsShare, "0.1"}}) == "about 1 batch per epoch", "of a share of the rows");
     Check(text({{keys::kRowsToUse, "one_batch"}}) == "1 batch per epoch" && text({{keys::kBatchesPerEpoch, "40"}}) == "40 batches per epoch",
           "one batch, and a number chosen");
+    Check(text({{keys::kRowsToUse, "one_batch"}, {keys::kBatchesPerEpoch, "40"}}) == "40 batches per epoch", "one batch 40 times is 40 batches");
+    // 288 Train rows, 32 a batch: with 5 rows a class there are 6 classes in it.
+    Check(text({{keys::kRowsPerClass, "5"}, {"drop_last", "true"}}) == "at least 10 batches per epoch",
+          "whole classes: 30 rows a batch or fewer, and none is short: " + text({{keys::kRowsPerClass, "5"}, {"drop_last", "true"}}));
+    Facts classes = facts;
+    classes.no_classes.clear();
+    for (const char* mode : {"oversample", "undersample"}) {
+        const std::string balanced = BatchesAnEpochText(Settings(Parameters{{"balance_classes", "true"}, {"balance_mode", mode}}), classes);
+        Check(!Has(balanced, "about 9"), std::string(mode) + " changes the rows of an epoch: " + balanced);
+    }
+    Check(BatchesAnEpochText(Settings(Parameters{{"balance_classes", "true"}, {"balance_mode", "weighted_sampler"}}), classes) == "about 9 batches per epoch",
+          "the weighted sampler draws as many rows as there are");
     Check(BatchesAnEpochText(Settings(Parameters{}), {}).empty(), "nothing is said of data that is not loaded");
 }
 
@@ -276,6 +288,10 @@ void TestThePinsOfANode() {
     loader.parameters[kPinsParameter] = "text: ";
     const NodePins broken = PinsOf(loader, facts);
     Check(broken.saved && !broken.pins.empty() && Has(broken.problem, "cannot be read"), "a list that cannot be read says so: " + broken.problem);
+    loader.parameters[kPinsParameter] = "text: text(text) pad=3; file: sound(file)";
+    const NodePins newer = PinsOf(loader, facts);
+    Check(newer.pins.size() == 2 && newer.pins[0].name == "text" && newer.pins[1].columns == std::vector<std::string>{"file"} && Has(newer.problem, "pad=3"),
+          "and shows the pins it can read, at their places: " + newer.problem);
 }
 
 void TestEditsAsOneChange() {
@@ -288,10 +304,6 @@ void TestEditsAsOneChange() {
     draft.Take(RemovePin(draft.Pins(), 1));
     draft.Take(AddPin(draft.Pins(), PinFor(facts.set[0])));
     DataPin renamed = draft.Pins()[1];
-    loader.parameters[kPinsParameter] = "text: text(text) pad=3; file: sound(file)";
-    const NodePins newer = PinsOf(loader, facts);
-    Check(newer.pins.size() == 2 && newer.pins[0].name == "text" && newer.pins[1].columns == std::vector<std::string>{"file"} && Has(newer.problem, "pad=3"),
-          "and shows the pins it can read, at their places: " + newer.problem);
     renamed.name = "words";
     draft.Edit(1, renamed);
     Check(draft.Before() == std::vector<int>{3, 1, 2, -1}, "each pin knows where it was");

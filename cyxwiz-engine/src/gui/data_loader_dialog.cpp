@@ -288,7 +288,7 @@ void DataLoaderDialog::RenderBatches() {
     Whole("Prefetch", "prefetch_factor", 0, 64,
           settings_.Int("prefetch_factor") > 0 ? "batches queued ahead" : "0 = no queue ahead");
     {
-        const Row row(*this, "Count by", keys::kBatchBy, "or total length: a batch holds so many seconds or characters");
+        const Row row(*this, "Count by", keys::kBatchBy, "or total length: a batch holds so many seconds or tokens");
         const char* const words[] = {"Rows", "Length"};
         int choice = settings_.Text(keys::kBatchBy) == "length" ? 1 : 0;
         ImGui::SetNextItemWidth(130.0f);
@@ -302,7 +302,7 @@ void DataLoaderDialog::RenderBatches() {
         options.max = 1e9;
         options.format = "%.6g";
         options.width = 100.0f;
-        options.hint = "Seconds of sound, or characters of text";
+        options.hint = "Seconds of sound, or tokens of text";
         if (ui::NumberField("##length", &length, options)) settings_.Set(keys::kBatchLength, length);
     }
     const std::string similar = view::SimilarLengthsText(filler_[0], filler_[1]);
