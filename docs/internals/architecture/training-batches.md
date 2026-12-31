@@ -147,16 +147,13 @@ Its owner gives it the rows of a part and, by row number, what the settings
 need: classes, lengths, weights (`RowFacts`). It works in this order, each step
 off unless its setting is on:
 
-1. the rows used (a share, or one batch, which takes no row of weight 0), fixed
-   by the loader's seed;
+1. the rows used (a share, or one batch), fixed by the loader's seed;
 2. how often each comes: class balancing, or the weight column;
 3. the shuffle;
 4. rows of about one length together: pools of 50 batches (two pools in a set
    of fewer than 100) sorted by length, then the batches shuffled;
 5. in place of steps 2 to 4, so many rows of each class in every batch;
-6. the batches: so many rows each, or as many as fit a length. Sorted rows are
-   cut by length from another place each epoch, or the short batch at the end,
-   which **Drop last** leaves out, would always hold the longest or the shortest;
+6. the batches: so many rows each, or as many as fit a length;
 7. so many batches an epoch, going round the rows again in a new order when
    they run out;
 8. each row's views, one beside the other.
@@ -195,6 +192,10 @@ when the run has a queue length (Prefetch above 0). The Train, Validation and
 Test roles of a set share that one wrapper, since they share the batcher. An
 image batcher then works a batch out when it is made (`SetReadAhead`);
 otherwise its device arrays would only be computed when the model reads them.
+
+The batches in the queue hold device memory beside the one trained on. The
+memory estimate counts their inputs (`ModelMemoryEstimate::batches_ahead`), and
+a try of a batch size holds the room of as many (`RepeatedBatch`).
 
 ## Where it is tested
 

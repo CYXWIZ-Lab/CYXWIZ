@@ -2237,8 +2237,14 @@ void TrainingExecutor::Train(
                 return stop_requested_.load() || std::chrono::steady_clock::now() >= reading_ends;
             });
             if (stop_requested_.load()) break;
+            // A run's batches made ahead (Prefetch) wait beside this one, any
+            // of them as large, as far as the epoch has more; the reader's own
+            // queue is ended and given back.
+            const size_t more = active_sequence_batcher ? 0 : std::max<size_t>(1, source.GetNumBatches()) - 1;
+            source.Reset();
             tried_batch.emplace(source, std::move(largest),
-                                size_t{2} * static_cast<size_t>(std::max(1, config_.grad_accum_steps)));
+                                size_t{2} * static_cast<size_t>(std::max(1, config_.grad_accum_steps)),
+                                std::min(more, static_cast<size_t>(std::max(0, config_.prefetch_factor))));
             af::deviceGC();  // the sizes the reading left in ArrayFire's cache
         }
 

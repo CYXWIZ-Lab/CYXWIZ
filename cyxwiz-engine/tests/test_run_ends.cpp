@@ -440,9 +440,25 @@ size_t HeldBytes() {
 }
 
 void TestOneTry() {
+    LengthsBatcher source({1000, 1000}, 2, false);
+    const size_t one = 2 * 1000 * 2 * sizeof(float), start = HeldBytes();
+    {
+        const cyxwiz::RepeatedBatch alone(source, source.GetNextBatch(), 1, 0);
+        const size_t held = HeldBytes();
+        source.Reset();
+        const cyxwiz::RepeatedBatch with_two(source, source.GetNextBatch(), 1, 2);
+        const size_t more = HeldBytes() - held;
+        Check(more >= 2 * one && more < 4 * one,
+              "a try holds the room of the batches a run makes ahead (" + std::to_string(more) + " bytes for two of " +
+                  std::to_string(one) + ")");
+    }
+    Check(HeldBytes() == start, "and gives it back");
+
     const auto dataset = Rows();
     const size_t before = HeldBytes();
-    TrainingExecutor executor(Config(), cyxwiz::RunBatchers::Table(dataset, "label"));
+    auto config = Config();
+    config.prefetch_factor = 2;
+    TrainingExecutor executor(std::move(config), cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TriedRows rows;
     const auto tried = executor.TryBatchSize(12, rows);
     Check(tried.ok && tried.steps == 2 && tried.samples == 24 && rows.every_row == 0,
