@@ -38,6 +38,7 @@ struct Facts {
     bool table = false;          // the rows of a table, not a folder of files
     bool one_length = false;     // every recording is cut or filled to one length before the batches
     std::vector<std::string> number_columns;  // of a table, for the Weight column
+    std::string weight_column;   // the node's; never an input
     int64_t rows = -1;           // -1: not known
     double train_share = 0.8;    // the Data Split's
     std::string no_classes;      // why no row has a class, for what the graph learns; empty: they have, or not known
@@ -182,7 +183,7 @@ struct PinRow {
     std::string name;
     std::string type;          // its word; the id of a type that is not there
     size_t type_place = 0;     // in the list of types, for its colour; its size for one that is not there
-    std::string reads;         // "column 'text'", "11 number columns", "no column chosen"
+    std::string reads;         // "column 'text'", "11 columns", "the label column 'time', with 'event'"
     std::string stored_as;
     std::string in_a_batch;    // "32 x tokens"
     std::string shorter_rows;  // "filled up to the longest"; "one value a row"

@@ -285,6 +285,7 @@ int main() {
         std::vector<gui::MLNode> nodes{MakeNode(1, gui::NodeType::DataLoader, "Loader"), MakeNode(2, gui::NodeType::Dense, "Dense")};
         nodes[0].parameters[cyxwiz::kPinsParameter] = "text: text(words); Labels: category(*label)";
         int next_pin = 100;
+        nodes[0].inputs.push_back({10, gui::PinType::Dataset, "Partitions", true});
         gui::BuildDataLoaderOutputs(nodes[0], next_pin);
         nodes[1].inputs.push_back({});
         nodes[1].inputs.back().id = 20;

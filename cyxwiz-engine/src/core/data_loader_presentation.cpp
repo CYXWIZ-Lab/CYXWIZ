@@ -82,8 +82,16 @@ bool HasFilledRows(const Settings& settings, const Facts& facts) {
 std::string ReadsText(const std::vector<DataPin>& pins, size_t at, const SetColumns& set) {
     const DataPin& pin = pins[at];
     if (pin.from == DataPin::From::Label) {
-        const SetColumn* label = LabelOf(set);
-        return label ? "the label column " + Quoted(label->name) : "the label column";
+        const std::vector<int> columns = ColumnsOfPin(pins, at, set);
+        if (columns.empty()) return "the label column";
+        std::vector<std::string> names;
+        for (const int column : columns) names.push_back(set[static_cast<size_t>(column)].name);
+        std::string text = "the label column " + Quoted(names.front());
+        names.erase(names.begin());
+        // What the loss reads after it.
+        if (names.size() > 8) text += ", with " + CountText(names.size()) + " more, " + Quoted(names.front()) + " to " + Quoted(names.back());
+        else if (!names.empty()) text += ", with " + NamesText(names);
+        return text;
     }
     if (pin.from == DataPin::From::Together) {
         const std::vector<int> columns = ColumnsOfPin(pins, at, set);
@@ -369,7 +377,9 @@ std::vector<ColumnChoice> ColumnChoices(const std::vector<DataPin>& pins, size_t
         // Of columns of one name a pin reads the first.
         if (IsRunsOwn(column.name) || ColumnAt(facts.set, column.name) != static_cast<int>(i)) continue;
         std::string note = column.type.empty() ? "no type reads it" : WordAndPlace(column.type).first;
-        if (!column.in_use) note += ", not in use on the Data Input";
+        if (column.name == facts.weight_column) note += ", the Weight column";
+        else if (column.target > 0) note += ", read by the loss with the label";
+        else if (!column.in_use) note += ", not in use on the Data Input";
         const bool chosen = pin.from == From::Columns && std::find(pin.columns.begin(), pin.columns.end(), column.name) != pin.columns.end();
         choices.push_back({column.name, From::Columns, column.name, chosen, std::move(note)});
     }
@@ -491,7 +501,9 @@ PinsView BuildPins(const std::vector<DataPin>& pins, const std::vector<int>& out
         unused.name = column.name;
         unused.column = i;
         if (!column.type.empty()) std::tie(unused.type, unused.type_place) = WordAndPlace(column.type);
-        if (column.type.empty()) unused.note = "No type of data reads it.";
+        if (column.name == facts.weight_column) unused.note = "It is the Weight column (Balance): it says how often a row is drawn.";
+        else if (column.target > 0) unused.note = "The loss reads it with the label column, at the label's pin.";
+        else if (column.type.empty()) unused.note = "No type of data reads it.";
         else if (!column.in_use) unused.note = "It is not in use on the Data Input. Turn it on there.";
         else if (ColumnAt(facts.set, column.name) != static_cast<int>(i))
             unused.note = "Another column has the same name, and a pin reads the first.";

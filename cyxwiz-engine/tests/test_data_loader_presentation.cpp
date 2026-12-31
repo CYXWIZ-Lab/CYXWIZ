@@ -245,6 +245,28 @@ void TestARowAPin() {
     Check(unknown.type == "acme.scan" && unknown.stored_as.empty(), "a type that is not here keeps its name");
 }
 
+// What the loss reads after the label, and the column of the weights: never inputs.
+void TestTargetsAndWeights() {
+    Facts facts = Numbers();
+    facts.set[1].target = 1;
+    facts.set.push_back({"w", kNumbersType, SetColumn::Known::Stored, false, false});
+    facts.set.push_back({"y_2", kNumbersType, SetColumn::Known::Stored, true, false, 2});
+    facts.weight_column = "w";
+    const std::vector<DataPin> pins = DataAndLabels(facts.set);
+    Graph graph = GraphOf(pins);
+    const PinsView view = BuildPins(pins, {0, 1}, graph.Loader(), graph.nodes, graph.links, facts, 32);
+    Check(view.rows[0].reads == "column 'a'", "Data has the one input left: " + view.rows[0].reads);
+    Check(view.rows[1].reads == "the label column 'y', with 'b', 'y_2'" && Has(view.rows[1].in_a_batch, "3"),
+          "the label's pin names all it reads: " + view.rows[1].reads + ", " + view.rows[1].in_a_batch);
+    Check(view.unused.size() == 1 && Has(view.unused[0].note, "Weight column"), "the weights are not an input to turn on: " + view.unused[0].note);
+    const PinsView without = BuildPins({pins[0]}, {0}, graph.Loader(), graph.nodes, graph.links, facts, 32);
+    Check(without.unused.size() == 4 && !without.unused[0].note.empty() && without.unused[1].note.empty(),
+          "without that pin the label can have one, its further targets not");
+    for (int i = 3; i < 12; ++i) facts.set.push_back({"y_" + std::to_string(i), kNumbersType, SetColumn::Known::Stored, true, false, static_cast<size_t>(i)});
+    const std::string many = BuildPins(pins, {0, 1}, graph.Loader(), graph.nodes, graph.links, facts, 32).rows[1].reads;
+    Check(many == "the label column 'y', with 11 more, 'b' to 'y_11'", "many are counted: " + many);
+}
+
 void TestThePinsOfANode() {
     const Facts facts = Recordings();
     gui::MLNode loader;
@@ -305,7 +327,7 @@ void TestTypesAndColumns() {
     Check(from_speaker.type == kNumbersType && from_speaker.columns == std::vector<std::string>{"seconds"}, "one it cannot brings its own");
     DataPin waiting = text;
     waiting.columns.clear();
-    Check(WithColumn(waiting, columns[4], facts).type == kCategoryType, "a pin that waited for a column takes the type found for it");
+    Check(WithColumn(waiting, columns[3], facts).type == kCategoryType, "a pin that waited for a column takes the type found for it");
     Check(WithColumn(text, columns[0], facts).from == DataPin::From::Label && WithColumn(text, columns[0], facts).type == kCategoryType,
           "the label column brings the label's type");
 
@@ -353,7 +375,8 @@ int main() {
         TestBatchesAnEpoch();
         TestWhatASettingMeansHere();
         TestARowAPin();
-        TestThePinsOfANode();
+        TestTargetsAndWeights();
+    TestThePinsOfANode();
         TestEditsAsOneChange();
         TestTypesAndColumns();
         TestSimilarLengths();

@@ -144,6 +144,8 @@ cyxwiz::TrainingConfiguration TableConfig(const std::string& name) {
     config.input_size = 1;
     config.output_size = 2;
     config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.target.required_by_objective = true;
+    config.target.origin = cyxwiz::TargetOrigin::DatasetColumn;
     config.batch_size = 6;
     config.dataloader_seed = 7;
     return config;

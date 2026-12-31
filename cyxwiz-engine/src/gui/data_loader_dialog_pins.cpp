@@ -231,9 +231,13 @@ void DataLoaderDialog::RenderUnusedColumns() {
 void DataLoaderDialog::RenderMatch() {
     const auto& t = ui::CurrentTokens();
     ui::BeginCard("##match");
-    ImGui::TextUnformatted(match_->lines.empty() ? "The pins fit the data: nothing would change." : "Matching the pins to the data would do this:");
+    // It can say what is wrong and have nothing to change.
+    const bool changes = match_->change.pins != pins_.Pins();
+    ImGui::TextUnformatted(changes                 ? "Matching the pins to the data would do this:"
+                           : match_->lines.empty() ? "The pins fit the data: nothing would change."
+                                                   : "The pins would stay as they are:");
     for (const std::string& line : match_->lines) Wrapped(t.text, line);
-    if (match_->lines.empty()) {
+    if (!changes) {
         if (ui::SecondaryButton("Close##match")) match_.reset();
     } else {
         ImGui::TextColored(t.text_dim, "The wires of the pins that stay are kept. Apply writes it into the graph.");

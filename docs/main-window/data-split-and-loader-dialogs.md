@@ -83,12 +83,16 @@ answer for the loss.
 
 A plugin can add a type.
 
+The type of the label's pin comes from the loss: *Category* when it learns
+classes, *Numbers* when it learns values. The Weight column and the further
+targets of a loss are never inputs, so **Data** leaves them out.
+
 | Column of the table | What it shows or sets |
 | --- | --- |
 | **use** | On: the pin is there. Taking it off removes the pin and its wires. A tick on a column that is not used yet gives it a pin |
 | **pin** | The name on the canvas |
 | **type** | How the column is read. A type that cannot read the cells is off in the list, with the reason |
-| **column** | The column the pin reads, or the label column chosen on the Data Input |
+| **column** | The column the pin reads, or the label column chosen on the Data Input. When the loss reads more columns with the label (several targets, or a time and its event), the label's pin names them all |
 | **stored as** | The number type of the values in a batch |
 | **in a batch** | The shape, with the batch size set now |
 | **shorter rows** | How a row with fewer steps than its batch's longest is filled up |

@@ -13,6 +13,7 @@
 #include "node_value_reader.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
+#include "training_batcher_setup.h"
 
 #include <arrow/api.h>
 #include <spdlog/spdlog.h>
@@ -103,6 +104,13 @@ std::string WhyNoClasses(const TrainingConfiguration& config) {
     }
 }
 
+// How the loss reads a table's label, however the column is stored. Empty: a
+// tag for each token, which is as its column.
+std::string LabelType(const TrainingConfiguration& config) {
+    if (config.sequence_batch.enabled) return {};
+    return RunLabelMode(config) == LabelMode::None ? kNumbersType : kCategoryType;
+}
+
 std::vector<std::vector<std::string>> TypesThatRead(const std::vector<ColumnSample>& samples) {
     std::vector<std::vector<std::string>> types(samples.size());
     for (size_t i = 0; i < samples.size(); ++i)
@@ -132,7 +140,15 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         ReadColumnTypes(Parameter(*input, kColumnTypesParameter), settings.types, error);
         for (auto& [column, role] : RoleKeptOutColumns(*input, settings.label, nullptr)) settings.kept_out.push_back(std::move(column));
     }
-    if (settings.label.empty() && graph.compiled) settings.label = graph.compiled->dataset_roles.train.label_column;
+    std::string label_type;
+    if (const TrainingConfiguration* latest = graph.compiled ? graph.compiled : graph.latest; latest && latest->loss_node_id >= 0) {
+        if (settings.label.empty()) settings.label = latest->dataset_roles.train.label_column;
+        settings.more_targets = TrainingTargetColumns(*latest, TrainingLabelColumn(*latest, settings.label));
+        if (!settings.more_targets.empty()) settings.more_targets.erase(settings.more_targets.begin());  // the label
+        label_type = LabelType(*latest);
+    }
+    const std::string weight_column = Parameter(loader, loader_keys::kWeightColumn);
+    if (!weight_column.empty()) settings.kept_out.push_back(weight_column);
     const double train_share = TrainShare(loader, graph);
 
     // What the facts are made of; the compile's part is short enough to say.
@@ -143,6 +159,8 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
                    std::to_string(memory ? memory->GetNumRows() : disk->GetNumRows()) + "\n" + settings.label + "\n" +
                    ColumnTypesText(settings.types) + "\n" + std::to_string(TypesOfData::Instance().Generation());
         for (const std::string& column : settings.kept_out) look_key += "\n" + column;
+        look_key += "\ntargets";
+        for (const std::string& column : settings.more_targets) look_key += "\n" + column;
     }
     const std::optional<bool> random = graph.compiled ? ChangesRowsAtRandom(*graph.compiled) : std::nullopt;
     std::string no_classes = graph.compiled ? WhyNoClasses(*graph.compiled) : std::string();
@@ -153,6 +171,7 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     if (input) facts.source = input->name;
     facts.train_share = train_share;
     facts.random = random;
+    facts.weight_column = weight_column;
     if (memory || disk) {
         facts.loaded = facts.table = true;
         facts.rows = memory ? memory->GetNumRows() : disk->GetNumRows();
@@ -182,7 +201,7 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     }
     facts.no_classes = std::move(no_classes);
     key += "\n" + dataset + "\n" + std::to_string(facts.rows) + "\n" + std::to_string(train_share) + "\n" + facts.no_classes + "\n" +
-           (random ? *random ? "random" : "fixed" : "") + "\n" + look_key + "\n" + std::to_string(facts.set.size()) +
+           (random ? *random ? "random" : "fixed" : "") + "\n" + label_type + "\n" + weight_column + "\n" + look_key + "\n" + std::to_string(facts.set.size()) +
            (facts.one_length ? "\none length" : "") + "\n" + recordings.audio + "\n" + recordings.text + "\n" + recordings.speaker + "\n" +
            recordings.durations;
 
@@ -222,6 +241,8 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         } else if (schema) {
             facts.set = TableColumns(*schema, settings);
         }
+        for (SetColumn& column : facts.set)
+            if (column.label && !label_type.empty()) column.type = label_type;
         for (int i = 0; schema && i < schema->num_fields(); ++i) {
             const auto& field = schema->field(i);
             if (arrow::is_numeric(field->type()->id()) && field->name().rfind("__", 0) != 0) facts.number_columns.push_back(field->name());

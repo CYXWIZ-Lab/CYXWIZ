@@ -30,6 +30,9 @@ public:
         const std::vector<gui::NodeLink>& links;
         // The graph as compiled; null: not compiled, or with errors.
         const TrainingConfiguration* compiled = nullptr;
+        // The last compile, also of the graph before an edit or with errors:
+        // what its loss reads is what the label is.
+        const TrainingConfiguration* latest = nullptr;
         // The table a step made in its latest run ("": it has not run).
         std::function<std::string(int node_id)> step_result;
     };

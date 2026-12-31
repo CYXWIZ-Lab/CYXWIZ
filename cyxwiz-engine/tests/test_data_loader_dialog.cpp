@@ -7,6 +7,7 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
+#include "../src/core/data_loader_facts.h"
 #include "../src/core/data_parts.h"
 #include "../src/core/live_graph_compile.h"
 #include "../src/gui/data_loader_dialog.h"
@@ -18,7 +19,9 @@
 #include <arrow/api.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imnodes.h>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -48,6 +51,13 @@ void Check(bool ok, const std::string& what) {
 }
 
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// What the screen says, for a check that failed.
+std::string OnOneLine(std::string text) {
+    std::replace(text.begin(), text.end(), '\r', ' ');
+    std::replace(text.begin(), text.end(), '\n', '|');
+    return text.substr(0, 1200);
+}
 
 ImGuiID Id(ImGuiID seed, const char* label) { return ImHashStr(label, 0, seed); }
 ImGuiID Id(ImGuiID seed, int n) { return ImHashData(&n, sizeof(n), seed); }
@@ -155,8 +165,8 @@ Graph TableGraph() {
     g.split = g.Add(T::DataSplit, "Split");
     g.loader = g.Add(T::DataLoader, "Loader");
     Params& saved = g.Node(g.loader).parameters;
-    const std::string contract = saved.at("data_boundary_pin_contract");
-    saved = {{"data_boundary_pin_contract", contract}, {"batch_size", "6"}};
+    std::erase_if(saved, [](const auto& setting) { return setting.first != "data_boundary_pin_contract"; });
+    saved["batch_size"] = "6";
     const int scores = g.Add(T::Dense, "Scores", {{"units", "2"}});
     g.loss = g.Add(T::CrossEntropyLoss, "Loss");
     const int adam = g.Add(T::Adam, "Adam");
@@ -270,13 +280,80 @@ void TestPins(const Graph& graph) {
     Check(s.Node()->parameters == before, "and leaves the pins when told to");
 }
 
+// The pins a node without a list has, from what is known of its data.
+std::string PinsShown(Screen& s) {
+    cyxwiz::DataLoaderFacts facts;
+    const auto* live = s.editor.GetLiveCompile();
+    const auto refresh = [&] {
+        facts.Refresh(*s.Node(), {s.editor.GetNodes(), s.editor.GetLinks(), live->CleanConfig(), live->Config(), {}});
+        return facts.Facts().looking;
+    };
+    for (int i = 0; refresh() && i < 500; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return cyxwiz::PinsText(cyxwiz::loader_view::PinsOf(*s.Node(), facts.Facts()).pins);
+}
+
+// Two answers for a loss on numbers, and a column of weights.
+void TestTargetsAndWeights() {
+    std::cout << "Two targets and a weight column\n";
+    constexpr const char* kNumbers = "data_loader_dialog_numbers";
+    arrow::Int64Builder a, b, w, y, y_1;
+    for (int i = 0; i < 20; ++i)
+        if (!a.Append(i).ok() || !b.Append(2 * i + 1000).ok() || !w.Append(1 + i % 3).ok() || !y.Append(i % 4).ok() || !y_1.Append(i % 2).ok())
+            throw std::runtime_error("the table");
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    for (const char* name : {"a", "b", "w", "y", "y_1"}) fields.push_back(arrow::field(name, arrow::int64()));
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        arrow::Table::Make(arrow::schema(fields), {*a.Finish(), *b.Finish(), *w.Finish(), *y.Finish(), *y_1.Finish()}), kNumbers);
+    Graph g = TableGraph();
+    for (auto& node : g.nodes) {
+        if (node.type == T::DataInput) node.parameters["dataset_name"] = kNumbers, node.parameters["label_column"] = "y";
+        if (node.type == T::DataLoader) node.parameters["weight_column"] = "w";
+    }
+    const int loss = g.Add(T::MSELoss, "Numbers loss"), adam = g.Add(T::Adam, "Adam 2");
+    for (auto& link : g.links) {
+        for (size_t i = 0; i < 2; ++i)
+            if (link.to_node == g.loss && link.to_pin == g.Node(g.loss).inputs.at(i).id) {
+                link.to_node = loss;
+                link.to_pin = g.Node(loss).inputs.at(i).id;
+                break;
+            }
+        if (link.from_node == g.loss) {
+            link.from_node = loss;
+            link.from_pin = g.Node(loss).outputs.at(0).id;
+            link.to_node = adam;
+            link.to_pin = g.Node(adam).inputs.at(0).id;
+        }
+    }
+    std::erase_if(g.nodes, [&](const gui::MLNode& node) { return node.id == g.loss || node.name == "Adam"; });
+    Screen s(g, g.loader);
+    s.Frame();
+    s.Tab("Pins");
+    const bool both = s.Until([&] { return !Has(s.text, "Finding the types") && Has(s.text, "the label column 'y', with 'y_1'"); });
+    Check(both, both ? "the label's pin names both" : "it does not: " + OnOneLine(s.text));
+    std::string pins = PinsShown(s);
+    Check(pins == "Data: numbers(*); Labels: numbers(*label)", "a whole number a loss reads as a number is one: " + pins);
+
+    // The same whole numbers as classes, in a graph that still lacks its optimizer.
+    Graph unfinished = TableGraph();
+    for (auto& node : unfinished.nodes)
+        if (node.type == T::DataInput) node.parameters["dataset_name"] = kNumbers, node.parameters["label_column"] = "y";
+    std::erase_if(unfinished.links, [&](const gui::NodeLink& link) { return link.from_node == unfinished.loss; });
+    std::erase_if(unfinished.nodes, [](const gui::MLNode& node) { return node.type == T::Adam; });
+    Screen u(unfinished, unfinished.loader);
+    u.Frame();
+    const auto* live = u.editor.GetLiveCompile();
+    Check(u.Until([&] { return live->UpToDate(); }) && !live->CleanConfig(), "a graph without an optimizer does not compile");
+    pins = PinsShown(u);
+    Check(pins == "Data: numbers(*); Labels: category(*label)", "its loss says all the same that the label is a class: " + pins);
+}
+
 void TestBatch(const Graph& graph) {
     std::cout << "See a batch\n";
     Screen s(graph, graph.loader);
     s.Frame();
     s.Tab("See a batch");
     const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 3, training, 6 rows"); });
-    Check(came, came ? "the first of the three batches of 16 Train rows" : "no batch came: " + s.text);
+    Check(came, came ? "the first of the three batches of 16 Train rows" : "no batch came: " + OnOneLine(s.text));
     Check(Has(s.text, "Float32 [6, 2]") && (Has(s.text, "even") || Has(s.text, "odd")) && Has(s.text, "Every row has one size"),
           "its values, its classes by name, its shape, and no filler");
     s.Node()->parameters["batch_size"] = "16";
@@ -331,8 +408,8 @@ void TestRecordings() {
     s.Tab("Pins");
     Check(Has(s.text, "These four pins are the parts of the recordings"), "the four pins are shown and say why they are fixed");
     s.Tab("See a batch");
-    const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 2, training, 8 rows") && Has(s.text, "Filler in this batch"); });
-    Check(came, came ? "a batch with its filler" : "no batch came: " + s.text);
+    const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 4, training, 8 rows") && Has(s.text, "Filler in this batch"); });
+    Check(came, came ? "the first of the four batches of 32 Train recordings, with its filler" : "no batch came: " + OnOneLine(s.text));
     Check(Has(s.text, "striped = filler") && Has(s.text, ".wav"), "each recording by its file, the filler marked");
     const std::regex seconds("[0-9]\\.[0-9][0-9] s");
     Check(s.Until([&] { return std::regex_search(s.text, seconds); }), "with its seconds once it is read");
@@ -350,6 +427,7 @@ int main() {
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     ImGui::CreateContext();
+    ImNodes::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.DisplaySize = {1600.0f, 1000.0f};
@@ -360,6 +438,7 @@ int main() {
         TestTabs(graph);
         TestApply(graph);
         TestPins(graph);
+        TestTargetsAndWeights();
         TestBatch(graph);
         TestNotReady();
         TestLargestBatch(graph);
@@ -369,6 +448,7 @@ int main() {
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
+    ImNodes::DestroyContext();
     ImGui::DestroyContext();
     cyxwiz::SetProjectCacheRoot({});
     std::error_code ignored;

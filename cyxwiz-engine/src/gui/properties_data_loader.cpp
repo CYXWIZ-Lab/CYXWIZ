@@ -27,6 +27,7 @@ void Properties::RefreshLoaderFacts(const MLNode& node) {
     loader_facts_time_ = now;
     if (!loader_facts_) loader_facts_ = std::make_unique<cyxwiz::DataLoaderFacts>();
     if (loader_facts_->Refresh(node, {node_editor_->GetNodes(), node_editor_->GetLinks(), live_compile_ ? live_compile_->CleanConfig() : nullptr,
+                                      live_compile_ ? live_compile_->Config() : nullptr,
                                       [this](int id) { return node_editor_->LastRunResult(id).value_or(std::string()); }}))
         ++facts_serial_;
 }
