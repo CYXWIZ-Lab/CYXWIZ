@@ -96,6 +96,7 @@ private:
     void ChooseRows();
     void GroupByClass();
     void WeighRows();
+    [[noreturn]] void ThrowNoWeight() const;
 
     void CountEpoch();
     size_t RoundBatches() const;

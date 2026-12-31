@@ -97,12 +97,18 @@ void RowOrder::ChooseRows() {
     const auto class_of = [&](size_t i) {  // 0: none
         return facts_.classes.empty() ? size_t{0} : static_cast<size_t>(std::max(facts_.classes[rows_[i]], -1) + 1);
     };
+    // The one batch is not drawn by weight, but a row of weight 0 never comes.
+    const auto comes = [&](size_t i) {
+        return loader.rows != Rows::OneBatch || loader.weight_column.empty() || facts_.weights[rows_[i]] > 0.0f;
+    };
     std::vector<uint32_t> left;
     for (size_t i = 0; i < rows_.size(); ++i) {
+        if (!comes(i)) continue;
         const size_t c = class_of(i);
         if (c >= left.size()) left.resize(c + 1, 0);
         ++left[c];
     }
+    if (left.empty()) ThrowNoWeight();
 
     std::seed_seq seed{settings_.seed, uint32_t{1}};
     std::mt19937 rng(seed);
@@ -120,7 +126,7 @@ void RowOrder::ChooseRows() {
         for (const uint32_t c : classes) take[c] = std::min(left[c], static_cast<uint32_t>(loader.rows_per_class));
     } else {
         // The classes' shares of one batch, the rows over to the largest remainders.
-        const uint64_t n = rows_.size(), wanted = std::min<uint64_t>(batch, n);
+        const uint64_t n = std::accumulate(left.begin(), left.end(), uint64_t{0}), wanted = std::min<uint64_t>(batch, n);
         std::vector<uint32_t> by_remainder(left.size());
         std::iota(by_remainder.begin(), by_remainder.end(), 0u);
         uint64_t over = wanted;
@@ -135,6 +141,7 @@ void RowOrder::ChooseRows() {
 
     used_.reserve(std::accumulate(take.begin(), take.end(), size_t{0}));
     for (size_t i = 0; i < rows_.size(); ++i) {
+        if (!comes(i)) continue;
         const size_t c = class_of(i);
         if (portable::Below(rng, left[c]--) >= take[c]) continue;
         --take[c];
@@ -174,6 +181,11 @@ void RowOrder::GroupByClass() {
         if (const int c = class_of(i); c >= 0) class_rows_[at[static_cast<size_t>(c)]++] = RowAt(i);
 }
 
+void RowOrder::ThrowNoWeight() const {
+    throw std::invalid_argument("the Weight column '" + settings_.loader.weight_column +
+                                "' is 0 for every Train row: no row would be drawn.");
+}
+
 void RowOrder::WeighRows() {
     const std::string column = "the Weight column '" + settings_.loader.weight_column + "'";
     const size_t n = Count();
@@ -185,7 +197,7 @@ void RowOrder::WeighRows() {
                                         " in row " + std::to_string(RowAt(i)) + ": a weight is a number, 0 or more.");
         sum += weight;
     }
-    if (!(sum > 0.0)) throw std::invalid_argument(column + " is 0 for every Train row: no row would be drawn.");
+    if (!(sum > 0.0)) ThrowNoWeight();
 
     // Vose's table: each row below the mean is filled up by one above it.
     std::vector<double> share(n);

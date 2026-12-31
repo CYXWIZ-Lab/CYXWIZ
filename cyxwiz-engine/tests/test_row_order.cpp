@@ -483,6 +483,9 @@ void TestWeights() {
     Check(Refusal(settings, rows, {}).find("cannot be read") != std::string::npos, "and data without the column");
     const std::vector<float> single = {0.0f, 3.0f, 0.0f};
     Check(Text(Epoch(settings, FirstRows(3), {{}, {}, single}, 1)) == "1 1 1", "one row with all the weight is every draw");
+    settings.loader.rows = LoaderSettings::Rows::OneBatch;
+    Check(Text(Epoch(settings, FirstRows(3), {{}, {}, single}, 1)) == "1", "nor is a row of weight 0 in the one batch");
+    Check(Refusal(settings, rows, {{}, {}, none}).find("no row would be drawn") != std::string::npos, "which a column of zeros leaves empty: refused");
 }
 
 double Filler(const Batches& batches, const std::vector<float>& lengths) {

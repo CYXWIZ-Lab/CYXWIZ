@@ -147,7 +147,8 @@ Its owner gives it the rows of a part and, by row number, what the settings
 need: classes, lengths, weights (`RowFacts`). It works in this order, each step
 off unless its setting is on:
 
-1. the rows used (a share, or one batch), fixed by the loader's seed;
+1. the rows used (a share, or one batch, which takes no row of weight 0), fixed
+   by the loader's seed;
 2. how often each comes: class balancing, or the weight column;
 3. the shuffle;
 4. rows of about one length together: pools of 50 batches (two pools in a set
