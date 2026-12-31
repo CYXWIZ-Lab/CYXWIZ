@@ -159,7 +159,9 @@ The **Health** gradient sizes are taken at the same points.
 
 **Prefetch** (Batches) is how many batches are made ahead of the one being
 trained on, on a thread of their own, for every type of data; 0 makes each batch
-when the model asks for it. **Worker threads** (Advanced) depends on the data:
+when the model asks for it. They wait in the training device's memory, and the
+Compile report's estimate counts them. **Worker threads** (Advanced) depends on
+the data:
 
 | Data | Worker threads |
 | --- | --- |

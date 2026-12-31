@@ -302,6 +302,10 @@ void CheckStepSettings() {
           "the total is what is held and the larger moment");
 
     auto changed = config;
+    changed.prefetch_factor = 3;
+    Check(EstimateTrainingMemory(changed).total_bytes == plain.total_bytes + 3 * 2 * 1000 * 4,
+          "three batches of 2 rows made ahead wait on the device beside the one trained on");
+    changed.prefetch_factor = 0;
     changed.optimizer_type = T::Adam;
     const auto adam = EstimateTrainingMemory(changed);
     auto reduced = config;
