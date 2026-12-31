@@ -48,6 +48,7 @@ class PipelineExecutionTracker;
 class AsyncTask;
 struct TaskInfo;
 struct TrainingNodeProgress;
+struct PinsChange;
 namespace studio_hover { struct Evidence; }
 namespace guided { struct CheckNode; }
 }
@@ -338,6 +339,9 @@ public:
     // Data Input whose category the Data Input dialog just changed; the Data
     // Loaders it reaches take their parts even when wired.
     std::vector<std::string> SyncParameterDrivenPins(int category_changed = -1);
+    // A Data Loader's list of pins changed: each link follows its pin, one Undo
+    // step. The links of a pin that is gone, named as above.
+    std::vector<std::string> ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change);
     // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
     // the graph as it is, with that node's parameters as they were before.
     void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);

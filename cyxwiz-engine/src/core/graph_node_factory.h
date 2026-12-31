@@ -9,6 +9,11 @@
 #include <string>
 #include <vector>
 
+namespace cyxwiz {
+struct DataPin;
+struct PinsChange;
+}  // namespace cyxwiz
+
 namespace gui {
 
 NodeCategory GetNodeCategoryForType(NodeType type);
@@ -25,7 +30,7 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 
 // Data Input / Data Split / Data Loader pins: the dataset.v2 contract, or the
 // preserved legacy pins for an unmigrated graph. A dataset.v2 Data Loader's
-// outputs follow its batch_parts (BuildDataLoaderOutputs).
+// outputs follow its saved pins (BuildDataLoaderOutputs).
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id);
 
 // A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b), on
@@ -41,13 +46,17 @@ inline constexpr const char* kBatchPartsParameter = "batch_parts";
 inline constexpr const char* kPairedSpeechBatchParts = "paired_speech";
 bool IsPairedSpeechDataInput(const MLNode& node);
 // A saved parameter the node's own pins are built from (the data nodes' pin
-// contract and migration mark, a Data Loader's batch_parts): current state,
-// though no metadata declares it.
+// contract and migration mark, a Data Loader's pins and batch_parts): current
+// state, though no metadata declares it.
 bool IsPinContractParameter(const MLNode& node, const std::string& key);
 // A Data Loader of the dataset.v2 contract (its input is the Partitions
 // Dataset pin): its pins follow its data. A legacy one keeps its preserved pins.
 bool IsDatasetContractDataLoader(const MLNode& node);
-// A Data Loader that gives a paired speech set's parts (its batch_parts).
+// A Data Loader whose pins are the list it saved (cyxwiz::kPinsParameter,
+// core/data_parts.h). The list wins over batch_parts, and no source changes it.
+bool HasSavedPins(const MLNode& node);
+// A Data Loader that gives a paired speech set's parts: its batch_parts, and no
+// saved pins.
 bool IsPairedSpeechDataLoader(const MLNode& node);
 // The Data Input upstream of `node`: the paired speech one when one is, else
 // the first in node order; null when none is.
@@ -65,13 +74,23 @@ std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::ve
 // when they do: Data and Labels from paired speech, the four parts from a
 // Data Input that is not paired speech, or the parts wired with no Data
 // Input upstream. Compile refuses it on the Data Loader; its Properties say
-// the same.
+// the same. Saved pins are matched column by column instead (WiredPinProblems).
 std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
                                     const std::vector<NodeLink>& links);
-// A dataset.v2 Data Loader's outputs from its batch_parts: the four parts, or
-// Data and Labels. Outputs only, with new ids: its Partitions input and the
-// link into it stay.
+// A dataset.v2 Data Loader's outputs: its saved pins; else the four parts of its
+// batch_parts, or Data and Labels (also for a list that cannot be read).
+// Outputs only, with new ids: its Partitions input and the link into it stay.
 void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id);
+
+// For each output of a Data Loader, by position, whether a link leaves it.
+std::vector<bool> WiredOutputs(const MLNode& node, const std::vector<NodeLink>& links);
+// Gives a Data Loader the pins of `change`, a change of the list its outputs now
+// show, and saves the list. A pin keeps its id, and so its links, through the
+// position it moved to; a pin that is gone takes its own links and no other.
+// Returns those links, named as SyncParameterDrivenPins names them.
+std::vector<std::string> ApplyPinsChange(MLNode& loader, const cyxwiz::PinsChange& change,
+                                         const std::vector<MLNode>& nodes, std::vector<NodeLink>& links,
+                                         int& next_pin_id);
 
 // A pin a parameter-driven sync removed.
 struct RemovedPin {
@@ -84,7 +103,9 @@ struct RemovedPin {
 std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id);
 
 // Every parameter-driven pin set brought in line, every frame in the editor:
-// a SQL step's inputs with its parameters; a dataset.v2 Data Loader's parts
+// a SQL step's inputs with its parameters; a Data Loader's outputs with its
+// saved pins, by their names (a preset or a reset changed the parameter);
+// without saved pins, a dataset.v2 Data Loader's parts
 // with the Data Input upstream (paired speech: the four parts; another Data
 // Input: Data and Labels; none: unchanged), only while none of its outputs
 // is linked: a wired Data Loader keeps its pins and Compile names a mismatch.

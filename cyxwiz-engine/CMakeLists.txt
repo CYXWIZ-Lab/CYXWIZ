@@ -256,9 +256,6 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/loader_settings.cpp
-    src/core/data_types.cpp
-    src/core/data_parts.cpp
-    src/core/part_reader.cpp
     src/core/data_columns_presentation.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
@@ -629,7 +626,6 @@ set(ENGINE_SOURCES
     src/core/html_table.cpp
     src/core/language_results.cpp
     src/core/variables_presentation.cpp
-    src/core/paired_columns.cpp
     src/core/plot_script.cpp
     src/core/script_keys.cpp
     src/core/editor/text_document.cpp
@@ -10666,6 +10662,11 @@ target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core
 add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
 target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
 add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
+
+# ===== Test: a Data Loader's pins from its saved list, on load and through every change of it, with their links (TOFIX222) =====
+add_executable(test_data_loader_pins tests/test_data_loader_pins.cpp)
+target_link_libraries(test_data_loader_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_loader_pins COMMAND test_data_loader_pins)
 
 # ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
 add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)

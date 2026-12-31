@@ -306,6 +306,16 @@ std::vector<std::string> NodeEditor::SyncParameterDrivenPins(int category_change
     return result.removed_links;
 }
 
+std::vector<std::string> NodeEditor::ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change) {
+    const auto loader = std::find_if(nodes_.begin(), nodes_.end(), [loader_id](const MLNode& node) { return node.id == loader_id; });
+    if (loader == nodes_.end()) return {};
+    SaveUndoState();
+    auto removed = gui::ApplyPinsChange(*loader, change, nodes_, links_, next_pin_id_);
+    for (const auto& link : removed) spdlog::warn("{}", link);
+    RebuildPinLookup();
+    return removed;
+}
+
 void NodeEditor::SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters) {
     GraphSnapshot snapshot = CaptureSnapshot();
     for (auto& node : snapshot.nodes)

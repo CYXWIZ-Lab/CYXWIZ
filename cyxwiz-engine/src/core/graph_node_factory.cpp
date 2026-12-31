@@ -4,6 +4,7 @@
 
 #include "graph_node_factory.h"
 
+#include "data_parts.h"
 #include "graph_topology_utils.h"
 #include "node_metadata_registry.h"
 #include "sql_step_contract.h"
@@ -1605,7 +1606,7 @@ namespace {
 // the part's contract, as the dialog's Output pins card does; where the
 // durations come from depends on the Data Input's Durations setting, so the
 // canvas hover adds it (audio_input_view::CanvasPinLabels).
-void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
+void AddPairedSpeechFieldPins(std::vector<NodePin>& outputs) {
     static constexpr const char* kDescriptions[] = {
         "The transcript's character ids, Int64 [batch, tokens], 0 after each row's text, with each row's length",
         "The speaker's number in the Train rows' map, Int64 [batch]",
@@ -1617,14 +1618,156 @@ void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
     static_assert(std::size(kDescriptions) == std::size(kPairedSpeechFieldPins));
     for (size_t i = 0; i < std::size(kPairedSpeechFieldPins); ++i) {
         NodePin pin;
-        pin.id = next_pin_id++;
         pin.type = PinType::Tensor;
         pin.name = kPairedSpeechFieldPins[i];
         pin.is_input = false;
         pin.is_required = false;
         pin.description = kDescriptions[i];
-        node.outputs.push_back(std::move(pin));
+        outputs.push_back(std::move(pin));
     }
+}
+
+// What a saved pin gives, for its hover.
+std::string PinDescription(const cyxwiz::DataPin& pin) {
+    const auto type = cyxwiz::TypesOfData::Instance().Find(pin.type);
+    std::string text = type ? type->word : "The type '" + pin.type + "', whose plugin is not there";
+    using From = cyxwiz::DataPin::From;
+    if (pin.from == From::Label) text += " from the label column chosen on the Data Input";
+    else if (pin.from == From::Together) text += ": every column of this type that no other pin reads";
+    else if (pin.columns.empty()) text += ": no column chosen yet";
+    else {
+        text += pin.columns.size() == 1 ? " from the column " : " from the columns ";
+        for (size_t i = 0; i < pin.columns.size(); ++i) text += (i ? ", '" : "'") + pin.columns[i] + "'";
+    }
+    if (!type) return text;
+    text += "; [rows";
+    for (const std::string& axis : type->axes) text += ", " + axis;
+    text += "]";
+    if (type->join == cyxwiz::TypeOfData::Join::Fill) text += ", with each row's own length";
+    return text;
+}
+
+// The list a Data Loader saved; empty when it has none that can be read.
+std::vector<cyxwiz::DataPin> SavedPins(const MLNode& node) {
+    std::vector<cyxwiz::DataPin> pins;
+    std::string error;
+    if (HasSavedPins(node)) cyxwiz::ParsePins(node.parameters.at(cyxwiz::kPinsParameter), pins, error);
+    return pins;
+}
+
+std::vector<NodePin> OutputsOf(const std::vector<cyxwiz::DataPin>& pins) {
+    std::vector<NodePin> outputs;
+    outputs.reserve(pins.size());
+    for (const cyxwiz::DataPin& pin : pins) {
+        NodePin output;
+        output.type = pin.from == cyxwiz::DataPin::From::Label ? PinType::Labels : PinType::Tensor;
+        output.name = pin.name;
+        output.is_input = false;
+        output.is_required = false;
+        output.description = PinDescription(pin);
+        outputs.push_back(std::move(output));
+    }
+    return outputs;
+}
+
+// The outputs a dataset.v2 Data Loader's parameters say, without ids.
+std::vector<NodePin> DataLoaderOutputs(const MLNode& node) {
+    std::vector<NodePin> outputs = OutputsOf(SavedPins(node));
+    if (!outputs.empty()) return outputs;
+    if (IsPairedSpeechDataLoader(node)) {
+        AddPairedSpeechFieldPins(outputs);
+        return outputs;
+    }
+    for (const auto& [type, name, required, description] :
+         {std::tuple{PinType::Tensor, cyxwiz::kDataPin, true, "Batched feature tensor for the model."},
+          std::tuple{PinType::Labels, cyxwiz::kLabelsPin, false, "Batched labels for supervised loss targets."}}) {
+        NodePin pin;
+        pin.type = type;
+        pin.name = name;
+        pin.is_input = false;
+        pin.is_required = required;
+        pin.description = description;
+        outputs.push_back(std::move(pin));
+    }
+    return outputs;
+}
+
+// A pin a sync or a change took off its node, and why.
+struct GonePin {
+    int node_id;
+    RemovedPin pin;
+    std::string reason;
+};
+
+// Removes the links on the pins of `gone`, and names each.
+std::vector<std::string> RemoveLinksOn(const std::vector<GonePin>& gone, const std::vector<MLNode>& nodes,
+                                       std::vector<NodeLink>& links) {
+    std::vector<std::string> removed_links;
+    const auto node_named = [&nodes](int id) -> const MLNode* {
+        for (const auto& node : nodes)
+            if (node.id == id) return &node;
+        return nullptr;
+    };
+    // One side of a link: "'Node' pin", the pin's name read from the node
+    // (or from the removed pin, no longer on it).
+    const auto side = [&](int node_id, int pin_id, bool input, const GonePin* removed) {
+        const MLNode* node = node_named(node_id);
+        std::string text = "'" + (node ? node->name : std::to_string(node_id)) + "'";
+        if (removed) return text + " " + removed->pin.name;
+        if (node)
+            for (const auto& pin : input ? node->inputs : node->outputs)
+                if (pin.id == pin_id) return text + " " + pin.name;
+        return text;
+    };
+    std::erase_if(links, [&](const NodeLink& link) {
+        for (const GonePin& g : gone) {
+            const bool on_pin = g.pin.is_input ? link.to_node == g.node_id && link.to_pin == g.pin.id
+                                               : link.from_node == g.node_id && link.from_pin == g.pin.id;
+            if (!on_pin) continue;
+            removed_links.push_back(
+                "Removed the link " + side(link.from_node, link.from_pin, false, g.pin.is_input ? nullptr : &g) +
+                " -> " + side(link.to_node, link.to_pin, true, g.pin.is_input ? &g : nullptr) + " (link #" +
+                std::to_string(link.id) + "): " + g.reason);
+            return true;
+        }
+        return false;
+    });
+    return removed_links;
+}
+
+// `wanted` with the ids of the outputs there are, `origin[i]` the position of
+// wanted[i] among them (-1: a new pin). What no pin takes is gone.
+void TakeOutputs(MLNode& loader, std::vector<NodePin> wanted, const std::vector<int>& origin, int& next_pin_id,
+                 std::vector<GonePin>& gone) {
+    std::vector<bool> kept(loader.outputs.size(), false);
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        const bool stays = origin[i] >= 0 && !kept[static_cast<size_t>(origin[i])];
+        wanted[i].id = stays ? loader.outputs[static_cast<size_t>(origin[i])].id : next_pin_id++;
+        if (stays) kept[static_cast<size_t>(origin[i])] = true;
+    }
+    for (size_t i = 0; i < kept.size(); ++i)
+        if (!kept[i])
+            gone.push_back({loader.id, {loader.outputs[i].id, loader.outputs[i].name, false},
+                            "'" + loader.name + "' no longer gives " + loader.outputs[i].name});
+    loader.outputs = std::move(wanted);
+}
+
+// The outputs brought in line with the saved list when another way than
+// ApplyPinsChange changed it: a pin keeps its id by its name. True: changed.
+bool SyncSavedPins(MLNode& loader, int& next_pin_id, std::vector<GonePin>& gone) {
+    std::vector<NodePin> wanted = DataLoaderOutputs(loader);
+    const auto same = [](const NodePin& a, const NodePin& b) {
+        return a.name == b.name && a.type == b.type && a.description == b.description;
+    };
+    if (std::equal(wanted.begin(), wanted.end(), loader.outputs.begin(), loader.outputs.end(), same)) return false;
+    std::vector<int> origin;
+    for (const NodePin& pin : wanted) {
+        const auto at = std::find_if(loader.outputs.begin(), loader.outputs.end(),
+                                     [&](const NodePin& output) { return output.name == pin.name; });
+        origin.push_back(at == loader.outputs.end() ? -1 : static_cast<int>(at - loader.outputs.begin()));
+    }
+    TakeOutputs(loader, std::move(wanted), origin, next_pin_id, gone);
+    return true;
 }
 
 // The paired speech Data Input among `ancestors` when one is, else the first
@@ -1655,11 +1798,17 @@ bool IsPinContractParameter(const MLNode& node, const std::string& key) {
     const bool data_node =
         node.type == NodeType::DataInput || node.type == NodeType::DataSplit || node.type == NodeType::DataLoader;
     if (data_node && (key == "data_boundary_pin_contract" || key == "data_boundary_migration_required")) return true;
-    return node.type == NodeType::DataLoader && key == kBatchPartsParameter;
+    return node.type == NodeType::DataLoader && (key == cyxwiz::kPinsParameter || key == kBatchPartsParameter);
+}
+
+bool HasSavedPins(const MLNode& node) {
+    if (node.type != NodeType::DataLoader) return false;
+    const auto pins = node.parameters.find(cyxwiz::kPinsParameter);
+    return pins != node.parameters.end() && !pins->second.empty();
 }
 
 bool IsPairedSpeechDataLoader(const MLNode& node) {
-    if (node.type != NodeType::DataLoader) return false;
+    if (node.type != NodeType::DataLoader || HasSavedPins(node)) return false;
     const auto parts = node.parameters.find(kBatchPartsParameter);
     return parts != node.parameters.end() && parts->second == kPairedSpeechBatchParts;
 }
@@ -1687,7 +1836,7 @@ std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::ve
 
 std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
                                     const std::vector<NodeLink>& links) {
-    if (loader.type != NodeType::DataLoader) return {};
+    if (loader.type != NodeType::DataLoader || HasSavedPins(loader)) return {};
     const auto quoted = [](const MLNode& node) { return "'" + node.name + "'"; };
     const MLNode* source = DataInputUpstreamOf(loader, nodes, links);
     if (!IsPairedSpeechDataLoader(loader)) {
@@ -1711,23 +1860,33 @@ std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNo
 }
 
 void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id) {
-    node.outputs.clear();
-    if (IsPairedSpeechDataLoader(node)) {
-        AddPairedSpeechFieldPins(node, next_pin_id);
-        return;
+    node.outputs = DataLoaderOutputs(node);
+    for (NodePin& pin : node.outputs) pin.id = next_pin_id++;
+}
+
+std::vector<bool> WiredOutputs(const MLNode& node, const std::vector<NodeLink>& links) {
+    std::vector<bool> wired(node.outputs.size(), false);
+    for (const NodeLink& link : links)
+        for (size_t i = 0; i < wired.size(); ++i)
+            if (node.outputs[i].id == link.from_pin) wired[i] = true;
+    return wired;
+}
+
+std::vector<std::string> ApplyPinsChange(MLNode& loader, const cyxwiz::PinsChange& change,
+                                         const std::vector<MLNode>& nodes, std::vector<NodeLink>& links,
+                                         int& next_pin_id) {
+    std::vector<int> origin(change.pins.size(), -1);
+    for (size_t before = 0; before < loader.outputs.size(); ++before) {
+        const auto move = std::find_if(change.moves.begin(), change.moves.end(),
+                                       [&](const cyxwiz::PinMove& m) { return m.from == static_cast<int>(before); });
+        const int after = move == change.moves.end() ? static_cast<int>(before) : move->to;
+        if (after >= 0 && static_cast<size_t>(after) < origin.size()) origin[static_cast<size_t>(after)] = static_cast<int>(before);
     }
-    for (const auto& [type, name, required, description] :
-         {std::tuple{PinType::Tensor, "Data", true, "Batched feature tensor for the model."},
-          std::tuple{PinType::Labels, "Labels", false, "Batched labels for supervised loss targets."}}) {
-        NodePin pin;
-        pin.id = next_pin_id++;
-        pin.type = type;
-        pin.name = name;
-        pin.is_input = false;
-        pin.is_required = required;
-        pin.description = description;
-        node.outputs.push_back(std::move(pin));
-    }
+    loader.parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(change.pins);
+    loader.parameters.erase(kBatchPartsParameter);
+    std::vector<GonePin> gone;
+    TakeOutputs(loader, OutputsOf(change.pins), origin, next_pin_id, gone);
+    return RemoveLinksOn(gone, nodes, links);
 }
 
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id) {
@@ -1842,12 +2001,7 @@ std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id) {
 PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id,
                                       int category_changed) {
     PinSyncResult result;
-    struct Gone {
-        int node_id;
-        RemovedPin pin;
-        std::string reason;
-    };
-    std::vector<Gone> gone;
+    std::vector<GonePin> gone;
     std::vector<MLNode*> loaders;
     for (auto& node : nodes) {
         const size_t inputs = node.inputs.size();
@@ -1866,7 +2020,11 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
                 gone.push_back({node.id, {id, "State", state_out},
                                 "the Mode of '" + node.name + "' moved its State pin"});
         }
-        if (IsDatasetContractDataLoader(node)) loaders.push_back(&node);
+        if (!IsDatasetContractDataLoader(node)) continue;
+        // The saved pins are the node's own; so are Data and Labels once they
+        // took the place of a list that was removed.
+        if (SyncSavedPins(node, next_pin_id, gone)) result.pins_changed = true;
+        if (!HasSavedPins(node)) loaders.push_back(&node);
     }
     // A Data Loader's parts follow the Data Input upstream (TOFIX251 251.13b,
     // design 2.2). Every frame: with no dataset.v2 Data Loader, nothing more
@@ -1899,36 +2057,7 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
             result.pins_changed = true;
         }
     }
-    if (gone.empty()) return result;
-    const auto node_named = [&nodes](int id) -> const MLNode* {
-        for (const auto& node : nodes)
-            if (node.id == id) return &node;
-        return nullptr;
-    };
-    // One side of a link: "'Node' pin", the pin's name read from the node
-    // (or from the removed pin, no longer on it).
-    const auto side = [&](int node_id, int pin_id, bool input, const Gone* removed) {
-        const MLNode* node = node_named(node_id);
-        std::string text = "'" + (node ? node->name : std::to_string(node_id)) + "'";
-        if (removed) return text + " " + removed->pin.name;
-        if (node)
-            for (const auto& pin : input ? node->inputs : node->outputs)
-                if (pin.id == pin_id) return text + " " + pin.name;
-        return text;
-    };
-    std::erase_if(links, [&](const NodeLink& link) {
-        for (const Gone& g : gone) {
-            const bool on_pin = g.pin.is_input ? link.to_node == g.node_id && link.to_pin == g.pin.id
-                                               : link.from_node == g.node_id && link.from_pin == g.pin.id;
-            if (!on_pin) continue;
-            result.removed_links.push_back(
-                "Removed the link " + side(link.from_node, link.from_pin, false, g.pin.is_input ? nullptr : &g) +
-                " -> " + side(link.to_node, link.to_pin, true, g.pin.is_input ? &g : nullptr) + " (link #" +
-                std::to_string(link.id) + "): " + g.reason);
-            return true;
-        }
-        return false;
-    });
+    if (!gone.empty()) result.removed_links = RemoveLinksOn(gone, nodes, links);
     return result;
 }
 
