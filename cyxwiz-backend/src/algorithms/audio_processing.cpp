@@ -15,6 +15,8 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 
 #ifdef CYXWIZ_HAS_SNDFILE
@@ -45,21 +47,43 @@ struct SndfileCloser {
 };
 using Sndfile = std::unique_ptr<SNDFILE, SndfileCloser>;
 
-// libsndfile's error for `file` (nullptr: the last open), without the line break
-// system errors end with.
+// libsndfile keeps why a file did not open in one place for the whole process,
+// and any other thread's open clears it: a failed open is done again alone, and
+// its reason kept for the thread that asked.
+std::shared_mutex opening;
+thread_local std::string not_opened;
+
+// libsndfile's error for `file` (nullptr: this thread's last open that failed),
+// without the line break system errors end with.
 std::string SndfileError(SNDFILE* file) {
-    std::string text = sf_strerror(file);
+    std::string text = file ? sf_strerror(file) : not_opened;
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
     return text;
 }
 
+Sndfile Open(const std::filesystem::path& path, int mode, SF_INFO& info) {
+    const SF_INFO asked = info;
+    const auto open = [&] {
+        info = asked;
+#ifdef _WIN32
+        return Sndfile(sf_wchar_open(path.c_str(), mode, &info));
+#else
+        return Sndfile(sf_open(path.c_str(), mode, &info));
+#endif
+    };
+    {
+        const std::shared_lock<std::shared_mutex> with_others(opening);
+        if (Sndfile file = open()) return file;
+    }
+    const std::unique_lock<std::shared_mutex> alone(opening);
+    Sndfile file = open();
+    if (!file) not_opened = sf_strerror(nullptr);
+    return file;
+}
+
 Sndfile OpenForReading(const std::filesystem::path& path, SF_INFO& info) {
     info = SF_INFO{};
-#ifdef _WIN32
-    return Sndfile(sf_wchar_open(path.c_str(), SFM_READ, &info));
-#else
-    return Sndfile(sf_open(path.c_str(), SFM_READ, &info));
-#endif
+    return Open(path, SFM_READ, info);
 }
 // Decodes up to `wanted` frames from where the file is, a block at a time, and
 // hands each frame's channel average to `take`. Returns the frames decoded.
@@ -111,11 +135,7 @@ std::string SampleFormatWord(int format) {
 }
 
 Sndfile OpenForWriting(const std::filesystem::path& path, SF_INFO info) {
-#ifdef _WIN32
-    return Sndfile(sf_wchar_open(path.c_str(), SFM_WRITE, &info));
-#else
-    return Sndfile(sf_open(path.c_str(), SFM_WRITE, &info));
-#endif
+    return Open(path, SFM_WRITE, info);
 }
 
 // `samples` as 16-bit values, a block at a time; false when the file takes
@@ -403,7 +423,7 @@ AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath
     SF_INFO info;
     const Sndfile file = OpenForReading(filepath, info);
     if (!file) {
-        facts.error_message = std::string("the file cannot be opened as audio (") + sf_strerror(nullptr) + ")";
+        facts.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
         return facts;
     }
     return Scan(file, info, [](float) {});

@@ -15,8 +15,10 @@
 #include "../src/core/sound_index.h"
 
 #include <arrow/api.h>
+#include <cyxwiz/audio_processing.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -25,6 +27,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -250,6 +253,23 @@ void TestCategories(const fs::path& project) {
     Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
 }
 
+// libsndfile has one place for why a file did not open, which every open clears.
+void TestReasons(const fs::path& set) {
+    std::printf("Why a file cannot be read, while others are opened\n");
+    const std::string alone = cyxwiz::AudioProcessing::CheckAudio(set / "b/broken.wav").error_message;
+    std::atomic<int> other{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 1500; ++i) {
+                if ((i + t) % 2) cyxwiz::AudioProcessing::ReadAudioHeader(set / "b/short.wav");
+                else other += cyxwiz::AudioProcessing::CheckAudio(set / "b/broken.wav").error_message != alone;
+            }
+        });
+    for (auto& thread : threads) thread.join();
+    Check(other == 0, "always what it says alone (" + alone + "): " + std::to_string(other) + " of 6000 said something else");
+}
+
 void TestTexts(const fs::path& set) {
     std::printf("What the page says\n");
     const sg::Recordings recordings(BuildSoundIndex(Load(set)));
@@ -344,6 +364,7 @@ int main() {
         const fs::path set = project / cyxwiz::PathFromText("T\xC3\xB6ne");
         WriteSet(set);
         TestFacts(set);
+        TestReasons(set);
         TestTexts(set);
         TestKept(set);
         TestCategories(project);
