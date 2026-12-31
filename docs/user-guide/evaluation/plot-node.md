@@ -47,6 +47,8 @@ The node is not a pipeline step: training skips it.
 - A Preparation Recipe runs as its steps, as the Data Pipeline runs it: the
   plot reads the recipe's result, and the header names its last step
   (*Data at Check: nothing admitted*).
+- A loaded folder of recordings is read as the list of its files, with each
+  one's class, length, level and what was found in it.
 - A table kept on disk is plotted from a sample of its row groups; the
   node says *N of M rows (sample)*.
 - The data itself is never saved in the graph; it is read again when the
