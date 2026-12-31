@@ -599,9 +599,6 @@ private:
     BatcherPhase split_phase_ = BatcherPhase::Train;
 
     std::vector<size_t> part_rows_;  // this part's rows of the table, in file order
-    // What the loader's settings read of them, by the table's row (RowFacts).
-    std::vector<int> row_classes_;
-    std::vector<float> row_weights_;
     RowOrder order_;
     size_t next_batch_ = 0;
 

@@ -293,17 +293,17 @@ void ArrowDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
     order_ = RowOrder(settings);
     next_batch_ = 0;
     DropResidentFeatures();  // of the rows read before
-    row_classes_ = {};
-    row_weights_ = {};
+    std::vector<int> classes;
+    std::vector<float> weights;
     const auto table = dataset_ && !part_rows_.empty() ? dataset_->GetArrowTable() : nullptr;
     if (table && settings.ReadsClasses() && LabelIsClass()) {
-        auto classes = TableRowClasses(table, label_col_idx_, label_policy_.get(), part_rows_, BatcherPhaseName(split_phase_));
-        if (classes.ok()) row_classes_ = classes.MoveValueUnsafe();
-        else spdlog::warn("ArrowDatasetBatcher: the classes of the rows could not be read ({})", classes.status().ToString());
+        auto read = TableRowClasses(table, label_col_idx_, label_policy_.get(), part_rows_, BatcherPhaseName(split_phase_));
+        if (read.ok()) classes = read.MoveValueUnsafe();
+        else spdlog::warn("ArrowDatasetBatcher: the classes of the rows could not be read ({})", read.status().ToString());
     }
     if (table && !settings.loader.weight_column.empty())
-        row_weights_ = TableRowWeights(*table, settings.loader.weight_column, part_rows_);
-    order_.SetRows(part_rows_, {row_classes_, {}, row_weights_});
+        weights = TableRowWeights(*table, settings.loader.weight_column, part_rows_);
+    order_.SetRows(part_rows_, {classes, {}, weights});
     if (!order_.Note().empty()) spdlog::warn("ArrowDatasetBatcher: {}", order_.Note());
     order_.BeginEpoch();
     if (settings.Balances() || settings.loader.ChangesBatches())

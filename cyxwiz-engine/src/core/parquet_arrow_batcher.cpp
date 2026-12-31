@@ -528,16 +528,16 @@ void ParquetArrowBatcher::SetLoader(const RowOrderSettings& settings) {
                                     "set Count by to Rows.");
     batch_size_ = static_cast<size_t>(std::max(1, settings.batch_size));
     shuffle_ = settings.shuffle;
-    drop_last_ = settings.drop_last && loader.rows != LoaderSettings::Rows::OneBatch;
+    one_batch_ = loader.rows == LoaderSettings::Rows::OneBatch;
+    SetDropLast(settings.drop_last);
     views_ = static_cast<size_t>(std::max(1, loader.views_per_row));
     batches_per_epoch_ = static_cast<size_t>(std::max(0, loader.batches_per_epoch));
     rng_.seed(settings.seed);
     balancing_ = false;
     ChooseRows(settings);
-    weight_column_ = loader.weight_column;
-    if (!weight_column_.empty()) SumWeights();
     // One batch again and again: each of its rows comes once.
-    if (loader.rows == LoaderSettings::Rows::OneBatch) weight_column_.clear();
+    weight_column_ = one_batch_ ? std::string() : loader.weight_column;
+    if (!weight_column_.empty()) SumWeights();
     balance_rng_.seed(settings.balance_seed);
     if (settings.Balances()) SetClassBalancing(settings.balance_mode, settings.balance_target, settings.balance_seed);
     Reset();
@@ -561,7 +561,7 @@ void ParquetArrowBatcher::ChooseRows(const RowOrderSettings& settings) {
     const bool by_class = label_col_idx_ >= 0 && !(role_transform_ && role_transform_->form == TargetForm::Float &&
                                                    role_transform_->target_width > 0);
     // A row of weight 0 is not in the one batch either.
-    const bool weighed = settings.loader.rows == LoaderSettings::Rows::OneBatch && !settings.loader.weight_column.empty();
+    const bool weighed = one_batch_ && !settings.loader.weight_column.empty();
     if (weighed) CheckWeightColumn(*dataset_->GetSchema(), settings.loader.weight_column);
     const uint64_t needed = part_rows_ * (sizeof(size_t) + sizeof(uint32_t)) +
                             file_rows * ((by_class ? sizeof(int) : 0) + (weighed ? sizeof(float) : 0));
@@ -571,8 +571,7 @@ void ParquetArrowBatcher::ChooseRows(const RowOrderSettings& settings) {
     std::vector<int> classes(by_class ? file_rows : 0, -1);
     std::vector<float> weights(weighed ? file_rows : 0, 0.0f);
     std::vector<double> numbers;
-    std::unordered_map<std::string, uint32_t> ids;
-    std::vector<uint32_t> class_ids;
+    NumberedClasses numbered(label_column_);
     std::vector<int64_t> asked;
     std::vector<int32_t> found;
     std::string problem;
@@ -587,18 +586,18 @@ void ParquetArrowBatcher::ChooseRows(const RowOrderSettings& settings) {
             ColumnNumbersAt(*column, 0, asked, numbers);
             for (size_t i = 0; i < own.size(); ++i) weights[first + own[i]] = static_cast<float>(numbers[i]);
         }
-        const auto labels = by_class && !own.empty() ? dataset_->ReadRowGroupColumn(g, label_column_) : nullptr;
+        const auto labels = !classes.empty() && !own.empty() ? dataset_->ReadRowGroupColumn(g, label_column_) : nullptr;
         if (!labels) continue;
         if (label_policy_) {
             found.assign(own.size(), -1);
             ClassesOfRows(*label_policy_, *labels, asked.data(), asked.size(), found.data(), BatcherPhaseName(split_phase_));
             for (size_t i = 0; i < own.size(); ++i) classes[first + own[i]] = found[i];
-        } else {
-            class_ids.clear();
-            for (const auto& chunk : labels->chunks()) AppendClassIds(*chunk, ids, class_ids);
-            for (const size_t row : own) classes[first + row] = static_cast<int>(class_ids[row]);
+        } else if (const auto read = numbered.Read(*labels, own, std::span(classes).subspan(first)); !read.ok()) {
+            spdlog::warn("ParquetArrowBatcher: the classes of the rows could not be read ({})", read.ToString());
+            classes.clear();
         }
     }
+    if (!label_policy_) numbered.Finish(classes);
 
     const std::vector<uint32_t> used = ChooseUsedRows(settings, rows, {classes, {}, weights});
     used_.assign(file_rows, false);
@@ -632,17 +631,13 @@ void ParquetArrowBatcher::SumWeights() {
         weights.clear();
         ColumnNumbersAt(*column, 0, rows, weights);
         for (size_t i = 0; i < rows.size(); ++i) {
-            if (!(weights[i] >= 0.0) || !std::isfinite(weights[i]))
-                throw std::invalid_argument("the Weight column '" + weight_column_ + "' holds " +
-                                            (std::isnan(weights[i]) ? "no number" : std::to_string(weights[i])) + " in row " +
-                                            std::to_string(dataset_->GetRowGroupFirstRow(g) + rows[i]) +
-                                            ": a weight is a number, 0 or more.");
-            weight_sum_ += weights[i];
-            weighed_rows_ += weights[i] > 0.0;
+            const auto weight = static_cast<float>(weights[i]);  // as in memory
+            CheckWeight(weight, weight_column_, static_cast<uint64_t>(dataset_->GetRowGroupFirstRow(g) + rows[i]));
+            weight_sum_ += weight;
+            weighed_rows_ += weight > 0.0f;
         }
     }
-    if (num_samples_ > 0 && weighed_rows_ == 0)
-        throw std::invalid_argument("the Weight column '" + weight_column_ + "' is 0 for every Train row: no row would be drawn.");
+    if (num_samples_ > 0 && weighed_rows_ == 0) ThrowNoWeight(weight_column_);
 }
 
 // The round keeps its length: its draws, each from all the rows used, dealt
@@ -654,11 +649,12 @@ void ParquetArrowBatcher::WeighGroupRows(ResidentGroup& group) {
     std::vector<size_t> drawn;
     drawn.reserve(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) {
-        if (!(weights[i] > 0.0)) continue;
+        const double weight = static_cast<float>(weights[i]);
+        if (!(weight > 0.0)) continue;
         // The sum left is rounded: it may fall below this weight before the last row.
-        const double share = weight_left_ > weights[i] ? weights[i] / weight_left_ : 1.0;
+        const double share = weight_left_ > weight ? weight / weight_left_ : 1.0;
         const uint64_t mine = --weighed_rows_left_ == 0 ? draws_left_ : portable::Binomial(balance_rng_, draws_left_, share);
-        weight_left_ -= weights[i];
+        weight_left_ -= weight;
         draws_left_ -= mine;
         drawn.insert(drawn.end(), static_cast<size_t>(mine), group.rows[i]);
     }
@@ -862,31 +858,13 @@ void ParquetArrowBatcher::FillWindow() {
 }
 
 size_t ParquetArrowBatcher::CountPartitionRowsInGroup(int row_group_idx) const {
-    auto table = dataset_->ReadRowGroup(row_group_idx);
-    if (!table) {
+    const auto partition = dataset_->ReadRowGroupColumn(row_group_idx, partition_column_);
+    if (!partition && dataset_->GetSchema()->GetFieldIndex(partition_column_) >= 0) {
         throw std::runtime_error("ParquetArrowBatcher: row group " + std::to_string(row_group_idx) + " of '" +
                                  dataset_->GetFilePath() + "' could not be read");
     }
-    auto column = table->GetColumnByName(partition_column_);
-    if (!column || column->num_chunks() == 0) {
-        return 0;
-    }
-
-    size_t count = 0;
-    for (int c = 0; c < column->num_chunks(); ++c) {
-        auto chunk = column->chunk(c);
-        if (chunk->type_id() != arrow::Type::INT8) {
-            return 0;
-        }
-        auto arr = std::static_pointer_cast<arrow::Int8Array>(chunk);
-        const int8_t* data = arr->raw_values();
-        for (int64_t i = 0; i < chunk->length(); ++i) {
-            if (static_cast<int>(data[i]) == partition_value_) {
-                ++count;
-            }
-        }
-    }
-    return count;
+    std::string problem;
+    return PartRowsOfGroup(row_group_idx, dataset_->GetRowGroupSize(row_group_idx), partition.get(), problem).size();
 }
 
 // -----------------------------------------------------------------------------

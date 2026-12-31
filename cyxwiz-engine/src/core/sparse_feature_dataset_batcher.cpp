@@ -216,13 +216,19 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
 void SparseFeatureDatasetBatcher::SetRows(const RowOrderSettings& settings) {
     order_ = RowOrder(settings);
     next_batch_ = 0;
-    row_classes_ = {};
+    std::vector<int> classes;
     if (settings.ReadsClasses() && dataset_->GetLabels() && !continuous_target_ && !part_rows_.empty()) {
-        std::vector<int64_t> labels(static_cast<size_t>(dataset_->GetNumRows()), 0);
-        for (const size_t row : part_rows_) labels[row] = ReadLabel(static_cast<int64_t>(row), true).class_index;
-        row_classes_ = NumberClasses(labels, part_rows_);
+        classes.assign(static_cast<size_t>(dataset_->GetNumRows()), -1);
+        NumberedClasses numbered(dataset_->GetLabelName());
+        const auto read = numbered.Read(*dataset_->GetLabels(), part_rows_, classes);
+        if (read.ok()) {
+            numbered.Finish(classes);
+        } else {
+            classes.clear();
+            spdlog::warn("SparseFeatureDatasetBatcher: the classes of the rows could not be read ({})", read.ToString());
+        }
     }
-    order_.SetRows(part_rows_, {row_classes_, {}, {}});
+    order_.SetRows(part_rows_, {classes, {}, {}});
     if (!order_.Note().empty()) spdlog::warn("SparseFeatureDatasetBatcher: {}", order_.Note());
     order_.BeginEpoch();
 }
