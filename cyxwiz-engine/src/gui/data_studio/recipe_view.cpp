@@ -46,21 +46,21 @@ RecipeKind* RecipeView::KindOf(const ::gui::NodeEditor* editor) const {
     return nullptr;
 }
 
-void RecipeView::AddStep(::gui::NodeEditor* editor, const recipe::Addition& addition) {
+void RecipeView::AddStep(::gui::NodeEditor* editor, const recipe::Recipe& recipe, const recipe::Addition& addition) {
     added_before_ = editor->LastAddedStep();
     open_added_ = addition.opens_dialog;
-    editor->RequestStepAfter(addition.after, addition.type, addition.name, addition.parameters);
+    editor->RequestStepAfter(addition.after, addition.type, addition.name, addition.parameters, recipe.Type().OutputOf(addition.after));
     Say("Added " + (addition.name.empty() ? LabelOf(addition) : addition.name) + " (Ctrl+Z on the canvas undoes it).");
 }
 
-void RecipeView::RenderAddMenu(::gui::NodeEditor* editor, const std::vector<recipe::Addition>& additions) {
+void RecipeView::RenderAddMenu(::gui::NodeEditor* editor, const recipe::Recipe& recipe, const std::vector<recipe::Addition>& additions) {
     const auto& registry = NodeMetadataRegistry::Instance();
     const auto item = [&](const recipe::Addition& addition) {
         const auto* meta = registry.GetMetadata(addition.type);
         if (!meta || meta->status != NodeImplementationStatus::Implemented) return;
         ImGui::PushID(&addition);
         if (ImGui::MenuItem((meta->icon + "  " + LabelOf(addition)).c_str(), nullptr, false, addition.refusal.empty()))
-            AddStep(editor, addition);
+            AddStep(editor, recipe, addition);
         const std::string& tip = !addition.refusal.empty() ? addition.refusal
                                  : !addition.tip.empty()   ? addition.tip
                                                            : meta->brief_description;
@@ -117,7 +117,7 @@ void RecipeView::DropTarget(::gui::NodeEditor* editor, const recipe::Recipe& rec
         if (payload->IsDelivery() && !same) {
             const int target = refusal.empty() ? recipe.NodeBefore(from, after) : -1;
             if (target >= 0) {
-                editor->RequestMoveStep(node, target);
+                editor->RequestMoveStep(node, target, recipe.Type().OutputOf(target));
                 Say("Moved " + rows[from].name + " (Ctrl+Z on the canvas undoes it).");
             } else if (!refusal.empty()) {
                 Say(refusal, true);
@@ -232,7 +232,7 @@ void RecipeView::RenderGroup(::gui::NodeEditor* editor, const recipe::Recipe& re
         const char* add = group == Group::PerBatch ? "+ Add an augmentation" : filters_only ? "+ Add a filter" : "+ Add a step";
         if (ui::SecondaryButton(add)) ImGui::OpenPopup("##add_menu");
         if (ImGui::BeginPopup("##add_menu")) {
-            RenderAddMenu(editor, additions);
+            RenderAddMenu(editor, recipe, additions);
             ImGui::EndPopup();
         }
     }
@@ -286,7 +286,7 @@ void RecipeView::RenderProposal(::gui::NodeEditor* editor, const recipe::Recipe&
             const bool can = addition.refusal.empty();
             if (i == 0 ? ui::PrimaryButton(label.c_str(), can, addition.refusal.c_str(), ui::ButtonSize::Small)
                        : ui::SecondaryButton(label.c_str(), can, addition.refusal.c_str())) {
-                AddStep(editor, addition);
+                AddStep(editor, recipe, addition);
                 done = true;
             }
             if (can) ui::Tooltip(!addition.tip.empty() || !meta ? addition.tip.c_str() : meta->brief_description.c_str());

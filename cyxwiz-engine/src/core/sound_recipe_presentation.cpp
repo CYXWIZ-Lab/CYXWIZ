@@ -4,6 +4,7 @@
 #include "audio_input_presentation.h"
 #include "count_text.h"
 #include "graph_compiler.h"
+#include "graph_node_factory.h"
 #include "sound_index.h"
 #include "sound_presentation.h"
 
@@ -82,6 +83,7 @@ public:
     int NodeBefore(long long after) const override {
         return after < 0 || after >= static_cast<long long>(whole_) ? source_ : rows_[static_cast<size_t>(after)].node_id;
     }
+    int OutputOf(int node_id) const override { return node_id == source_ ? source_pin_ : -1; }
     std::vector<Addition> Additions(Group group) const override;
     std::vector<Addition> Filters() const override;
 
@@ -96,6 +98,7 @@ private:
     std::vector<NodeType> types_;  // of rows_
     size_t whole_ = 0;             // the first rows: steps on whole recordings
     int source_ = -1;              // the node the recordings come from: the Data Loader
+    int source_pin_ = -1;          // the output they leave it by
     int feature_ = -1;             // the feature node
     bool batch_features_ = false;  // they are computed with each batch
 };
@@ -127,13 +130,19 @@ SoundSteps::SoundSteps(const Input& in) {
     const gui::MLNode* augment = nullptr;
     for (const auto& node : nodes)
         if (node.type == NodeType::AudioAugmentation && !augment && Before(node, nodes, links) && HasReader(node, links)) augment = &node;
-    const gui::MLNode* source = !steps.empty() ? Before(*steps.front(), nodes, links)
-                                : augment      ? Before(*augment, nodes, links)
-                                : feature      ? Before(*feature, nodes, links)
-                                               : nullptr;
-    if (!source)
+    const gui::MLNode* first = !steps.empty() ? steps.front() : augment ? augment : feature;
+    const gui::MLNode* source = first ? Before(*first, nodes, links) : nullptr;
+    if (source) {
+        for (const auto& link : links)
+            if (link.to_node == first->id && link.to_pin == first->inputs.front().id) source_pin_ = link.from_pin;
+    } else {
         for (const auto& node : nodes)
             if (node.type == NodeType::DataLoader && HasReader(node, links) && !source) source = &node;
+        // Paired speech: its text leaves by the first pin.
+        if (source && gui::IsPairedSpeechDataLoader(*source))
+            for (const auto& pin : source->outputs)
+                if (pin.name == "audio") source_pin_ = pin.id;
+    }
     source_ = source ? source->id : -1;
 
     for (const gui::MLNode* step : steps) {

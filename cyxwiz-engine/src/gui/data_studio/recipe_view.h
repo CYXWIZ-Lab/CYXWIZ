@@ -87,8 +87,8 @@ private:
     void RenderProposal(::gui::NodeEditor* editor, const recipe::Recipe& recipe);
     void RenderGroup(::gui::NodeEditor* editor, const recipe::Recipe& recipe, recipe::Group group);
     void RenderRow(::gui::NodeEditor* editor, const recipe::Recipe& recipe, size_t index);
-    void RenderAddMenu(::gui::NodeEditor* editor, const std::vector<recipe::Addition>& additions);
-    void AddStep(::gui::NodeEditor* editor, const recipe::Addition& addition);
+    void RenderAddMenu(::gui::NodeEditor* editor, const recipe::Recipe& recipe, const std::vector<recipe::Addition>& additions);
+    void AddStep(::gui::NodeEditor* editor, const recipe::Recipe& recipe, const recipe::Addition& addition);
     void DropTarget(::gui::NodeEditor* editor, const recipe::Recipe& recipe, size_t index);
     void Say(std::string message, bool error = false) {
         message_ = std::move(message);

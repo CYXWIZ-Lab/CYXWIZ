@@ -4303,6 +4303,16 @@ void CheckRecordingStepPlaces(TrainingConfiguration& config, const std::vector<g
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
             continue;
         }
+        // The recordings of a paired speech Data Loader leave by one of its pins.
+        const auto taken = std::find_if(from->outputs.begin(), from->outputs.end(),
+                                        [&](const gui::NodePin& pin) { return pin.id == recordings->from_pin; });
+        if (gui::IsPairedSpeechDataLoader(*from) && taken != from->outputs.end() && taken->name != kSpeechAudioField) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' reads '" + taken->name + "', and a run " + words(node.type).does +
+                         " of the recordings: wire it from the Data Loader's audio pin",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
         if (!after_step) {
             if (on_the_recordings) {
                 AddIssue(config, IssueLevel::Error,

@@ -81,6 +81,8 @@ public:
     // The node a row placed after row `after` comes after on the canvas; -1:
     // there is none.
     virtual int NodeBefore(long long after) const = 0;
+    // The output pin of `node_id` that a step after it reads; -1: its first.
+    virtual int OutputOf(int /*node_id*/) const { return -1; }
 
     virtual std::vector<Addition> Additions(Group group) const = 0;
     // Conditions about this type's files, offered as Row Filters: the label,
