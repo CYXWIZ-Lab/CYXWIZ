@@ -1,14 +1,20 @@
 // The Data Input's Columns page as data (core/data_columns_presentation.h):
-// what each row says of its column, what turning it off or giving it another
-// type writes, and that a type registered only here gets its row, its pin and
-// its place in the saved list without another file knowing it.
+// what each row says of its column, what a click writes to the node, that a
+// node nothing was changed on keeps its parameters to the byte, and that a type
+// registered only here gets its row, its pin and its place in the saved list
+// without another file knowing it.
 
 #include "data_column_test_util.h"
 
+#include "core/column_role_exclusions.h"
 #include "core/data_columns_presentation.h"
 #include "core/dataset_profiler.h"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <tuple>
 
 using namespace cyxwiz;
 using namespace cyxwiz::data_columns_view;
@@ -16,12 +22,12 @@ using namespace data_columns_test;
 
 namespace {
 
+using Parameters = std::map<std::string, std::string>;
+
 ColumnsFacts FactsOf(const std::vector<std::pair<std::string, Column>>& columns, const std::string& label = "") {
     ColumnsFacts facts;
-    ColumnSampleOptions options;
-    options.label = label;
-    facts.samples = SampleColumns(*TableOf(columns), options);
-    facts.label = label;
+    facts.looks = LookAtColumns(*TableOf(columns));
+    facts.saved.label = label;
     return facts;
 }
 
@@ -30,6 +36,16 @@ const ColumnRow& Row(const ColumnsView& view, const std::string& name) {
         if (row.name == name) return row;
     throw std::runtime_error("no row " + name);
 }
+
+ColumnRow RowOf(const ColumnsFacts& facts, const std::string& name) { return Row(BuildColumnsView(facts), name); }
+
+const TypeChoiceRow& Choice(const std::vector<TypeChoiceRow>& choices, const std::string& id) {
+    for (const TypeChoiceRow& choice : choices)
+        if (choice.id == id) return choice;
+    throw std::runtime_error("no type " + id);
+}
+
+std::string First(const std::vector<std::string>& texts) { return texts.empty() ? std::string("(none)") : texts.front(); }
 
 std::vector<std::optional<std::string>> Repeat(const std::vector<std::string>& cells, size_t count) {
     std::vector<std::optional<std::string>> all;
@@ -48,20 +64,26 @@ std::vector<std::pair<std::string, Column>> Recordings() {
 }
 
 void TestTheDrawing() {
-    const ColumnsView view = BuildColumnsView(FactsOf(Recordings()));
+    const ColumnsFacts facts = FactsOf(Recordings());
+    const ColumnsView view = BuildColumnsView(facts);
     Check(view.rows.size() == 4 && view.warnings.empty(), "a row a column, and nothing to warn about");
     Check(Row(view, "file").type.word == "Sound" && Row(view, "text").type.word == "Text" && Row(view, "speaker").type.word == "Category" &&
               Row(view, "durations").type.word == "Number list",
           "Sound, Text, Category and Number list");
     Check(Row(view, "speaker").in_the_file == "high, low, mid" && Row(view, "file").in_the_file == "wavs/u0.wav: sound files", "each says what its cells hold");
-    Check(Row(view, "speaker").pin == "speaker" && Row(view, "file").preview == TypeOfData::Preview::Sound, "its pin, and how a cell is shown");
+    Check(Row(view, "speaker").pin == "speaker" && Row(view, "speaker").in_use && Row(view, "speaker").can_turn, "its pin, and that it can be turned off");
     Check(Row(view, "speaker").distinct == "3" && Row(view, "speaker").missing == "0", "its different and missing values");
     Check(Row(view, "speaker").type.best && Has(Row(view, "speaker").type.reason, "3 different values in 360 rows"), "and why it is what it is: " + Row(view, "speaker").type.reason);
-    const auto& options = Row(view, "speaker").options;
-    Check(options.size() == 2 && options[1].word == "Text" && !options[1].best, "with the other types it can have");
     Check(view.summary == "4 of 4 columns in use, 4 pins", view.summary);
     Check(PinsText(view.pins) == "file: sound(file); text: text(text); speaker: category(speaker); durations: number_list(durations)", PinsText(view.pins));
-    Check(view.how_found.size() == TypesOfData::Instance().All().size() && view.how_found.front().first == "Numbers", "the help is a line for each type");
+
+    const auto choices = TypeChoicesOf(facts, Row(view, "speaker"));
+    Check(choices.size() == TypesOfData::Instance().All().size(), "a button for every type there is");
+    Check(Choice(choices, kCategoryType).can_read && Choice(choices, kTextType).can_read, "the types that can read the column can be chosen");
+    const TypeChoiceRow& sound = Choice(choices, kSoundType);
+    Check(!sound.can_read && Has(sound.words, "cannot read this column") && Has(sound.words, "sound files"), "another is shown with the reason: " + sound.words);
+    Check(Has(HowFoundText(), "Number list: several numbers in one cell.") && Has(HowFoundText(), "share one pin") && Has(HowFoundText(), "A plugin can add a type."),
+          "the help says how each type is found: " + HowFoundText());
 }
 
 void TestUse() {
@@ -71,65 +93,167 @@ void TestUse() {
     ColumnsView view = BuildColumnsView(facts);
     Check(view.rows.size() == 5, "the run's own columns have no row");
     Check(Row(view, "a").pin == "Data" && Row(view, "b").pin == "Data" && Row(view, "y").pin == "Labels", "one input and an answer are Data and Labels");
-    Check(!Row(view, "y").can_turn_off && Has(Row(view, "y").use_note, "label"), "the label is turned off by choosing another one");
+    Check(!Row(view, "y").can_turn && Has(Row(view, "y").use_note, "label") && Row(view, "y").use_word == "Label", "the label is named, and turned off by choosing another one");
     const ColumnRow text = Row(view, "t");
     Check(!text.in_use && text.pin == "not used" && text.type.word == "Numbers" && Has(text.use_note, "stored as text"), "numbers stored as text are off, and say why: " + text.use_note);
     Check(!Row(view, "day").in_use && Row(view, "day").type.id.empty() && Has(Row(view, "day").use_note, "date32"), "a column no type reads says so: " + Row(view, "day").use_note);
     const std::string before = PinsText(view.pins);
 
-    SetUse(facts, text, true);
-    Check(facts.types.at("t") == kNumbersType, "turned on, its type is chosen");
+    SetUse(facts, text, ColumnUse::Input);
+    Check(facts.saved.types.at("t") == kNumbersType, "turned on, its type is chosen");
+    Check(RowOf(facts, "t").in_use && RowOf(facts, "t").chosen && RowOf(facts, "t").pin == "Data", "and it is one of Data's columns");
+    SetUse(facts, RowOf(facts, "t"), ColumnUse::Off);
+    SetUse(facts, RowOf(facts, "b"), ColumnUse::Off);
+    Check(!RowOf(facts, "t").in_use && !RowOf(facts, "b").in_use && facts.saved.roles == Parameters{{"b", "ignore"}, {"t", "ignore"}}, "turned off is the role ignore");
+    SetUse(facts, RowOf(facts, "b"), ColumnUse::Input);
+    SetUse(facts, RowOf(facts, "t"), ColumnUse::Input);
     view = BuildColumnsView(facts);
-    Check(Row(view, "t").in_use && Row(view, "t").chosen && Row(view, "t").pin == "Data", "and it is one of Data's columns");
-    SetUse(facts, Row(view, "t"), false);
-    SetUse(facts, Row(view, "b"), false);
-    view = BuildColumnsView(facts);
-    Check(!Row(view, "t").in_use && !Row(view, "b").in_use && facts.kept_out.size() == 2 && facts.kept_out[1].second == "ignore", "turned off is the role ignore");
-    SetUse(facts, Row(view, "b"), true);
-    SetUse(facts, Row(view, "t"), true);
-    SetUse(facts, Row(BuildColumnsView(facts), "y"), false);
-    view = BuildColumnsView(facts);
-    Check(Row(view, "b").in_use && Row(view, "t").in_use && facts.kept_out.empty(), "and on again");
+    Check(Row(view, "b").in_use && Row(view, "t").in_use && facts.saved.roles.empty(), "and on again");
     Check(PinsText(view.pins) == before, "the pins are the same list all along");
 
-    facts.more_targets = {"b"};
-    view = BuildColumnsView(facts);
-    Check(Row(view, "b").pin == "Labels" && !Row(view, "b").can_turn_off && Has(Row(view, "b").use_note, "with the label"), "a further target is shown at Labels, not as an input: " + Row(view, "b").use_note);
-    facts.more_targets.clear();
+    for (const auto& [use, role, word] : std::vector<std::tuple<ColumnUse, std::string, std::string>>{
+             {ColumnUse::Id, "id", "ID"}, {ColumnUse::Group, "group", "Group"}, {ColumnUse::Weight, "weight", "Weight"}}) {
+        SetUse(facts, RowOf(facts, "a"), use);
+        const ColumnRow row = RowOf(facts, "a");
+        Check(facts.saved.roles.at("a") == role && !row.in_use && row.use == use && row.use_word == word && Has(row.use_note, word), word + " is a role that keeps the column out: " + row.use_note);
+    }
+    SetUse(facts, RowOf(facts, "a"), ColumnUse::Input);
+    Check(facts.saved.roles.empty() && RowOf(facts, "a").in_use, "and Input takes it away");
 
-    facts.kept_out = {{"a", "id"}};
-    view = BuildColumnsView(facts);
-    Check(!Row(view, "a").in_use && Has(Row(view, "a").use_note, "ID"), "a role that keeps a column out is named: " + Row(view, "a").use_note);
+    facts.saved.roles = {{"a", "numeric"}};
+    SetUse(facts, RowOf(facts, "a"), ColumnUse::Input);
+    Check(RowOf(facts, "a").in_use && facts.saved.roles.size() == 1, "a role that keeps nothing out stays as Data Studio saved it");
+    facts.weight_column = "a";
+    Check(!RowOf(facts, "a").in_use && !RowOf(facts, "a").can_turn && Has(RowOf(facts, "a").use_note, "Weight column"), "the Data Loader's weight column is no input, and says where that is set");
+}
+
+// The label and the event as they were set on the Source tab.
+void TestLabel() {
+    ColumnsFacts facts = FactsOf({{"time", Reals({1.5, 2.5, 3.5, 9})}, {"event", Whole({0, 1, 0, 1})}, {"kind", Texts({"x", "y", "x", "y"})}, {"a", Reals({1, 2, 3, 4})}});
+    facts.has_loader = true;
+    Check(!UseChoicesOf(facts, RowOf(facts, "event"))[2].problem.empty(), "without a label no column is read with it: " + UseChoicesOf(facts, RowOf(facts, "event"))[2].problem);
+    SetUse(facts, RowOf(facts, "time"), ColumnUse::Label);
+    SetUse(facts, RowOf(facts, "event"), ColumnUse::Event);
+    Check(facts.saved.label == "time" && facts.saved.event == "event", "the label and the event are the node's own parameters");
+    ColumnRow event = RowOf(facts, "event");
+    Check(event.pin == "Labels" && !event.can_turn && event.use_word == "Event" && Has(event.use_note, "with the label"), "the event comes with the label, and is no input: " + event.use_note);
+    facts.more_targets.emplace();
+    event = RowOf(facts, "event");
+    Check(event.in_use && event.can_turn && event.pin == "Data" && Has(event.use_note, "reads no event"), "a loss that reads none leaves it an input, and the page says so: " + event.use_note);
+    facts.more_targets.reset();
+    SetUse(facts, RowOf(facts, "kind"), ColumnUse::Label);
+    Check(facts.saved.label == "kind" && RowOf(facts, "time").in_use && RowOf(facts, "time").pin == "Data", "another label gives the former one back as an input");
+    SetUse(facts, RowOf(facts, "kind"), ColumnUse::Off);
+    Check(facts.saved.label.empty() && facts.saved.event.empty() && facts.saved.roles == Parameters{{"kind", "ignore"}}, "without a label there is no event");
+    facts.saved.label = "gone";
+    Check(Has(First(BuildColumnsView(facts).warnings), "'gone' is not a column"), "a label the file lacks is named: " + First(BuildColumnsView(facts).warnings));
+
+    ColumnsFacts none = FactsOf({{"a", Reals({1, 2, 3})}, {"target", Whole({0, 1, 0})}});
+    ColumnsView offer = BuildColumnsView(none);
+    Check(offer.label_offer == 1u && Has(offer.label_line, "No column is the label"), "a column named like a label is offered, and nothing is chosen: " + offer.label_line);
+    none.split_label = "target";
+    offer = BuildColumnsView(none);
+    Check(!offer.label_offer && Has(offer.label_line, "The Data Split of the graph takes 'target'"), "not when the Data Split names one: " + offer.label_line);
+
+    // As stored: text, whole, decimal; and what the graph's loss makes of it.
+    for (const auto& [label, type] : std::vector<std::pair<Column, std::string>>{{Texts(Repeat({"cat", "dog"}, 40)), "Category"},
+                                                                                {Whole(std::vector<std::optional<int64_t>>(40, 1)), "Category"},
+                                                                                {Reals({0.25, 1.5, 7.125, 3.5}), "Numbers"},
+                                                                                {Texts({"0.25", "1.5", "7.125", "3.5"}), "Numbers"}}) {
+        const ColumnRow row = RowOf(FactsOf({{"y", label}}, "y"), "y");
+        Check(row.in_use && row.type.word == type && row.pin == "Labels" && row.type_note.empty(), "a label stored as " + label->type()->ToString() + " is " + row.type.word + ": " + row.in_the_file);
+    }
+    ColumnsFacts read = FactsOf({{"y", Whole({0, 1, 0, 1})}, {"a", Reals({1, 2.5, 3, 4})}}, "y");
+    read.label_type = kNumbersType;
+    Check(RowOf(read, "y").type.word == "Numbers" && Has(RowOf(read, "y").type_note, "The loss"), "a loss for numbers reads whole numbers as numbers: " + RowOf(read, "y").type_note);
+    read.label_type = kCategoryType;
+    Check(RowOf(read, "y").type.word == "Category" && read.saved.types.empty(), "and one for classes as classes; nothing is saved for it");
+}
+
+// Between the Data Input and the Data Loader a step makes other columns.
+void TestSteps() {
+    ColumnsFacts facts = FactsOf({{"a", Reals({1, 2.5})}, {"t", Texts({"x", "y"})}});
+    facts.has_loader = facts.steps_between = true;
+    SetUse(facts, RowOf(facts, "t"), ColumnUse::Off);
+    const ColumnsView view = BuildColumnsView(facts);
+    Check(Row(view, "a").pin == kNextStep && Row(view, "a").use_note.empty() && Row(view, "t").pin == kNotUsed && view.warnings.empty() && view.summary == "1 of 2 columns in use",
+          "the columns go to the step, and no pin is said to read them: " + view.summary);
 }
 
 void TestType() {
     ColumnsFacts facts = FactsOf({{"code", Whole({3, 5, 3, 5})}, {"a", Reals({1, 2.5, 3, 4})}});
+    Check(RowOf(facts, "code").type.word == "Numbers" && !RowOf(facts, "code").chosen, "whole numbers are Numbers first");
+    SetType(facts, RowOf(facts, "code"), kCategoryType);
     ColumnsView view = BuildColumnsView(facts);
-    Check(Row(view, "code").type.word == "Numbers" && !Row(view, "code").chosen, "whole numbers are Numbers first");
-    SetType(facts, Row(view, "code"), kCategoryType);
-    view = BuildColumnsView(facts);
     Check(Row(view, "code").type.word == "Category" && Row(view, "code").chosen && Row(view, "code").pin == "code" && Row(view, "a").pin == "a", "read as Category it has a pin of its own");
-    SetType(facts, Row(view, "code"), kNumbersType);
-    Check(facts.types.empty(), "the type its cells say takes the choice away");
-    SetType(facts, Row(view, "code"), kSoundType);
+    facts.has_loader = true;
+    Check(PinsText(BuildColumnsView(facts).pins) == "Data: numbers(*); Labels: category(*label)" && Has(RowOf(facts, "code").use_note, "no pin reads it"),
+          "a Data Loader without a list keeps Data and Labels, and the page says which column has no pin");
+    Check(BuildColumnsView(facts).summary == "1 of 2 columns in use, 2 pins", "and does not count it: " + BuildColumnsView(facts).summary);
+    facts.has_loader = false;
+    SetType(facts, RowOf(facts, "code"), kNumbersType);
+    Check(facts.saved.types.empty(), "the type its cells say takes the choice away");
+    SetType(facts, RowOf(facts, "code"), kSoundType);
     view = BuildColumnsView(facts);
-    Check(Row(view, "code").type.word == "Sound" && !Row(view, "code").warnings.empty(), "a type its cells do not look like is kept, with a warning: " +
-                                                                                        (Row(view, "code").warnings.empty() ? "" : Row(view, "code").warnings[0]));
-    facts.types["code"] = "gone_type";
+    Check(Row(view, "code").type.word == "Sound" && !Row(view, "code").warnings.empty(), "a type its cells do not look like is kept, with a warning: " + First(Row(view, "code").warnings));
+    facts.saved.types["code"] = "gone_type";
     view = BuildColumnsView(facts);
     Check(Has(Row(view, "code").type.warning, "plugin") && Row(view, "code").type.word == "gone_type", "a type whose plugin is gone is named");
-    Check(!view.warnings.empty() && Has(view.warnings[0], "gone_type"), "and so on the page: " + (view.warnings.empty() ? "" : view.warnings[0]));
+    Check(Has(First(view.warnings), "gone_type"), "and so on the page: " + First(view.warnings));
 
     ColumnsFacts text = FactsOf({{"n", Texts({"1", "2"})}, {"a", Whole({1, 2})}});
-    SetUse(text, Row(BuildColumnsView(text), "n"), true);
-    SetType(text, Row(BuildColumnsView(text), "n"), kNumbersType);
-    Check(Row(BuildColumnsView(text), "n").in_use, "choosing the same type again does not turn a column off");
+    SetUse(text, RowOf(text, "n"), ColumnUse::Input);
+    SetType(text, RowOf(text, "n"), kNumbersType);
+    Check(RowOf(text, "n").in_use, "choosing the same type again does not turn a column off");
+}
+
+// "Which columns are read from the file at all": selected_columns.
+void TestLoaded() {
+    ColumnsFacts facts = FactsOf({{"a", Reals({1, 2})}, {"b", Reals({1, 2})}, {"c", Reals({1, 2})}, {"y", Whole({0, 1})}}, "y");
+    SetLoaded(facts, RowOf(facts, "b"), false);
+    Check(facts.saved.loaded == std::vector<std::string>{"a", "c", "y"}, "a column left in the file: the others are read, in the file's order");
+    Check(!RowOf(facts, "b").in_use && Has(RowOf(facts, "b").use_note, "not read from the file") && RowOf(facts, "b").can_turn, "its row stays and says so");
+    Check(!WhyLoaded(facts, RowOf(facts, "y")).empty() && WhyLoaded(facts, RowOf(facts, "a")).empty(), "the label is always read: " + WhyLoaded(facts, RowOf(facts, "y")));
+    SetLoaded(facts, RowOf(facts, "a"), false);
+    SetUse(facts, RowOf(facts, "a"), ColumnUse::Label);
+    Check(facts.saved.loaded == std::vector<std::string>{"a", "c", "y"} && facts.saved.label == "a", "a column made the label is read again");
+    SetUse(facts, RowOf(facts, "b"), ColumnUse::Input);
+    Check(facts.saved.loaded.empty() && RowOf(facts, "b").in_use, "turned on again, every column is read, and the list is empty as before");
+    facts.time_column = "c";
+    facts.saved.loaded = {"a", "b"};
+    Check(RowOf(facts, "c").in_use && !WhyLoaded(facts, RowOf(facts, "c")).empty(), "the column the rows are sorted by is always read: " + WhyLoaded(facts, RowOf(facts, "c")));
+    ColumnsFacts one = FactsOf({{"a", Reals({1, 2})}});
+    Check(!WhyLoaded(one, RowOf(one, "a")).empty(), "the only column cannot be left out: " + WhyLoaded(one, RowOf(one, "a")));
+    SetLoaded(one, RowOf(one, "a"), false);
+    Check(one.saved.loaded.empty(), "and is not");
+}
+
+// Another file, or the same one with other columns, under the choices saved.
+void TestAnotherFile() {
+    SavedColumns saved;
+    saved.label = "y";
+    saved.event = "e";
+    saved.loaded = {"gone", "b"};
+    Check(KeepColumnsThere(saved, {"y", "b", "e", "c"}) && saved.loaded == std::vector<std::string>{"y", "b", "e"}, "the label and the event are read whatever the list says, in the file's order");
+    SavedColumns other = saved;
+    Check(!KeepColumnsThere(other, {"p", "q"}) && other.label.empty() && other.loaded == saved.loaded, "a file with none of them is said, not read whole");
+    Check(KeepColumnsThere(saved, {"y", "b", "e", "day"}, {"day"}) && saved.loaded == std::vector<std::string>{"y", "b", "e", "day"}, "so is a column another setting needs");
+    SavedColumns all;
+    all.label = "y";
+    all.types = {{"gone", kTextType}};
+    Check(KeepColumnsThere(all, {"y"}) && all.label == "y" && all.loaded.empty() && all.types.size() == 1, "without a list every column is read, and a type for a column that may come back stays");
+
+    ColumnsFacts facts = FactsOf({{"label", Whole({0, 1})}, {"a", Reals({1, 2})}}, "label");
+    facts.label_note = "The label is chosen on Source.";
+    bool locked = true;
+    for (const UseChoice& choice : UseChoicesOf(facts, RowOf(facts, "label"))) locked = locked && choice.problem == facts.label_note;
+    const auto of_input = UseChoicesOf(facts, RowOf(facts, "a"));
+    Check(locked && of_input[1].problem == facts.label_note && of_input[0].problem.empty(), "a label chosen elsewhere is not chosen here");
 }
 
 void TestCounts() {
     ColumnsFacts facts = FactsOf({{"t", Texts({"a", "b", "", std::nullopt, "a"})}, {"x", Reals({1, 1, 1, 1, std::nan("")})}});
-    ColumnsView view = BuildColumnsView(facts);
-    Check(Row(view, "t").distinct == "2" && Row(view, "t").missing == "2 (40.0%)", "of a short table every cell is counted: " + Row(view, "t").missing);
+    Check(RowOf(facts, "t").distinct == "2" && RowOf(facts, "t").missing == "2 (40.0%)", "of a short table every cell is counted: " + RowOf(facts, "t").missing);
     DatasetProfile profile;
     profile.rows = 1234567;
     profile.exact = false;
@@ -140,10 +264,10 @@ void TestCounts() {
     profile.columns[0].empty_text = 23;
     profile.columns[1].facts.name = "x";
     facts.profile = &profile;
-    view = BuildColumnsView(facts);
-    Check(Row(view, "t").distinct == "54,321 (about)" && Row(view, "t").missing == "123 (under 0.1%)", "the profile's counts are of every row: " + Row(view, "t").distinct + ", " + Row(view, "t").missing);
+    const ColumnRow counted = RowOf(facts, "t");
+    Check(counted.distinct == "54,321 (about)" && counted.missing == "123 (under 0.1%)", "the profile's counts are of every row: " + counted.distinct + ", " + counted.missing);
     profile.error = "stopped";
-    Check(Row(BuildColumnsView(facts), "t").distinct == "2", "a profile that failed is not shown");
+    Check(RowOf(facts, "t").distinct == "2", "a profile that failed is not shown");
 
     std::vector<std::optional<int64_t>> many(5000, 7);
     for (size_t i = 0; i < many.size(); i += 2) many[i].reset();
@@ -156,7 +280,7 @@ void TestWarnings() {
     ColumnsFacts facts = FactsOf({{"note", Texts({"a b", "c d"})}, {"note", Texts({"e f", "g h"})}, {"Gr\xC3\xB6\xC3\x9F" "e \"x\"", Texts({std::nullopt, std::nullopt})}});
     const ColumnsView view = BuildColumnsView(facts);
     Check(view.rows.size() == 3 && view.rows[0].in_the_file != view.rows[1].in_the_file, "two columns of one name each show their own cells");
-    Check(view.warnings.size() == 1 && Has(view.warnings[0], "2 columns are named 'note'"), "and are named: " + (view.warnings.empty() ? "" : view.warnings[0]));
+    Check(view.warnings.size() == 1 && Has(view.warnings[0], "2 columns are named 'note'"), "and are named: " + First(view.warnings));
     Check(view.rows[0].pin == "note" && view.rows[1].pin == "not used" && view.rows[1].in_use, "the second has no pin");
     Check(!view.rows[2].warnings.empty() && Has(view.rows[2].warnings[0], "every cell is empty"), "an empty column is warned about");
     std::string error;
@@ -167,6 +291,148 @@ void TestWarnings() {
     Check(Has(saved.rows[2].use_note, "no pin reads it"), "a column the saved pins do not read says how to get one");
     const ColumnsView none = BuildColumnsView({});
     Check(none.rows.empty() && none.summary == "0 of 0 columns in use, 2 pins", "a set without columns: " + none.summary);
+    const ColumnsView no_rows = BuildColumnsView(FactsOf({{"a", Reals({})}, {"t", Texts({})}}));
+    Check(no_rows.rows.size() == 2 && Row(no_rows, "a").in_use, "a table without rows still has its columns");
+    Check(BuildColumnsView(FactsOf({{"a", Reals({1})}, {"t", Texts({"x"})}})).rows.size() == 2, "and so has one of one row");
+}
+
+// Every way Arrow stores a column gets a row: a type, or the reason for none.
+void TestStorage() {
+    const auto cast = [](const std::shared_ptr<arrow::DataType>& type) {
+        const auto made = arrow::MakeArrayOfNull(type, 2);
+        Must(made.status());
+        return std::make_shared<arrow::ChunkedArray>(*made);
+    };
+    std::vector<std::pair<std::string, Column>> columns = {
+        {"int8", Cells<arrow::Int8Builder, int8_t>({1, 2})},       {"int16", Cells<arrow::Int16Builder, int16_t>({1, 2})},
+        {"int32", Cells<arrow::Int32Builder, int32_t>({1, 2})},    {"int64", Whole({1, 2})},
+        {"uint8", Cells<arrow::UInt8Builder, uint8_t>({1, 2})},    {"uint64", Cells<arrow::UInt64Builder, uint64_t>({1, 2})},
+        {"float", Cells<arrow::FloatBuilder, float>({1.5f, 2})},   {"double", Reals({1.5, 2})},
+        {"bool", Flags({true, false})},                            {"text", Texts({"a b", "c"})},
+        {"large_text", Cells<arrow::LargeStringBuilder, std::string>({"a", "b"})}, {"names", Names({"a", "b"})},
+        {"list", Lists<arrow::DoubleBuilder, double>({{{1, 2}}, {{3}}})},          {"date", Cells<arrow::Date32Builder, int32_t>({1, 2})},
+        {"decimal", cast(arrow::decimal128(10, 2))},               {"time", cast(arrow::timestamp(arrow::TimeUnit::SECOND))},
+        {"struct", cast(arrow::struct_({arrow::field("x", arrow::int32())}))},     {"bytes", cast(arrow::binary())},
+        {"nothing", cast(arrow::null())}};
+    const ColumnsView view = BuildColumnsView(FactsOf(columns));
+    std::map<std::string, std::string> words;
+    bool explained = view.rows.size() == columns.size();
+    for (const ColumnRow& row : view.rows) {
+        words[row.name] = row.type.word;
+        if (row.type.id.empty()) explained = explained && !row.use_note.empty() && !row.in_use;
+    }
+    Check(explained, "a column of every storage has a row, and one no type reads says why");
+    bool numbers = true;
+    for (const char* name : {"int8", "int16", "int32", "int64", "uint8", "uint64", "float", "double"}) numbers = numbers && words[name] == "Numbers";
+    Check(numbers && words["bool"] == "Category" && words["names"] == "Category" && words["list"] == "Number list" && words["text"] == "Text",
+          "numbers are Numbers, true / false and names Category, lists Number list");
+    Check(words["date"].empty() && words["time"].empty() && words["struct"].empty() && words["bytes"].empty() && words["nothing"].empty(), "dates, structs, bytes and nothing at all have no type");
+}
+
+void TestFiles() {
+    std::vector<std::optional<std::string>> pictures, sounds;
+    for (int i = 0; i < 12; ++i) {
+        pictures.push_back("scans/p" + std::to_string(i) + ".png");
+        sounds.push_back("wavs/s" + std::to_string(i) + ".wav");
+    }
+    const auto folder = std::filesystem::temp_directory_path() / "cyxwiz_columns_files";
+    std::filesystem::create_directories(folder / "wavs");
+    for (const auto& name : sounds) std::ofstream(folder / *name) << "x";
+    ColumnSampleOptions options;
+    options.folder = folder.string();
+    ColumnsFacts facts;
+    facts.looks = LookAtColumns(*TableOf({{"scan", Texts(pictures)}, {"sound", Texts(sounds)}}), options);
+    const ColumnsView view = BuildColumnsView(facts);
+    Check(Row(view, "scan").type.word == "Picture" && Row(view, "sound").type.word == "Sound" && Row(view, "scan").pin == "scan", "columns of file names are Picture and Sound, a pin each");
+    Check(!Row(view, "scan").warnings.empty() && Row(view, "sound").warnings.empty(), "files that are not there are warned about before training: " + First(Row(view, "scan").warnings));
+    Check(TypeChoicesOf(facts, Row(view, "scan")).size() == TypesOfData::Instance().All().size() && Choice(TypeChoicesOf(facts, Row(view, "scan")), kTextType).can_read &&
+              !Choice(TypeChoicesOf(facts, Row(view, "scan")), kSoundType).can_read,
+          "names of pictures can be read as text, and not as sounds");
+    std::filesystem::remove_all(folder);
+}
+
+// A folder of files, or another set whose kind says what its columns are.
+void TestFixed() {
+    ColumnsFacts facts;
+    facts.fixed = FolderColumns(kPictureType, true);
+    facts.fixed_note = "A folder of files has these two columns.";
+    facts.looks.resize(2);
+    facts.looks[0].name = kFilesColumn;
+    facts.looks[0].example = "cat/1.png: 360 files";
+    facts.looks[1].name = kFolderColumn;
+    facts.saved.roles = {{"file", "id"}};
+    const ColumnsView view = BuildColumnsView(facts);
+    Check(Row(view, "file").type.word == "Picture" && Row(view, "file").pin == "Data" && Row(view, "folder").pin == "Labels" && Row(view, "folder").use_word == "Label",
+          "a folder of pictures is a column of pictures, and its folders the label");
+    Check(!Row(view, "file").can_turn && Row(view, "file").use_note == facts.fixed_note && Row(view, "file").type_note == facts.fixed_note && Row(view, "file").use_word.empty(),
+          "nothing of it is chosen on the page, and it says why");
+    Check(Row(view, "file").in_the_file == "cat/1.png: 360 files" && Row(view, "file").warnings.empty(), "with what the folder holds");
+
+    // A table of which a use names the columns.
+    ColumnsFacts named = FactsOf(Recordings());
+    named.fixed = SetColumns{{"text", kTextType, SetColumn::Known::Chosen}, {"speaker", kCategoryType, SetColumn::Known::Chosen, true, true}};
+    named.fixed_note = "Text reads two columns.";
+    ColumnsView read = BuildColumnsView(named);
+    Check(read.rows.size() == 4 && Row(read, "text").in_use && Row(read, "speaker").use == ColumnUse::Label && !Row(read, "file").in_use && !Row(read, "durations").in_use &&
+              Row(read, "file").type.word == "Sound" && read.summary == "2 of 4 columns in use, 2 pins",
+          "every column has its row, and only the named ones are in use: " + read.summary);
+    Check(!WhyLoaded(named, Row(read, "text")).empty() && WhyLoaded(named, Row(read, "file")).empty(), "the others can be left in the file");
+    (*named.fixed)[0].name = "words";
+    Check(Has(First(BuildColumnsView(named).warnings), "'words' is not a column"), "a name the file lacks is said: " + First(BuildColumnsView(named).warnings));
+}
+
+// What a click leaves on the node is what the old screens left there.
+void TestSaved() {
+    const std::string odd = "Gr\xC3\xB6\xC3\x9F" "e, \"x\"; (*) = a:b\\c\t";
+    const Parameters old = {{"label_column", "y"}, {"event_column", "e"}, {"selected_columns", "[ \"a\",\"y\" ]"}, {"column_roles", "{\"b\" : \"id\", \"a\":\"numeric\"}"},
+                            {"column_types", "{ \"a\":\"category\"}"}, {"file_path", "x.csv"}};
+    std::vector<std::string> problems;
+    const SavedColumns read = ReadSavedColumns(old, problems);
+    Check(problems.empty() && read.label == "y" && read.event == "e" && read.loaded == std::vector<std::string>{"a", "y"} && read.roles.at("b") == "id" &&
+              read.types.at("a") == kCategoryType,
+          "a node saved by the old screens is read");
+    Parameters now = old;
+    WriteSavedColumns(read, read, now);
+    Check(now == old, "nothing changed: its parameters are the same to the byte");
+    Parameters bare = {{"file_path", "x.csv"}};
+    WriteSavedColumns(ReadSavedColumns(bare, problems), ReadSavedColumns(bare, problems), bare);
+    Check(bare == Parameters{{"file_path", "x.csv"}}, "and a node without them gets none");
+
+    SavedColumns edited = read;
+    edited.roles.erase("b");
+    edited.roles.erase("a");
+    WriteSavedColumns(read, edited, now);
+    Check(!now.count("column_roles") && now.at("column_types") == old.at("column_types"), "only what changed is written, and an empty one is taken off");
+
+    ColumnsFacts facts = FactsOf({{odd, Texts({"1", "2", "3"})}, {"b", Reals({1, 2, 3})}, {"y", Whole({0, 1, 0})}}, "y");
+    const SavedColumns first = facts.saved;
+    SetUse(facts, RowOf(facts, odd), ColumnUse::Input);
+    SetUse(facts, RowOf(facts, "b"), ColumnUse::Off);
+    Parameters written = {{"label_column", "y"}};
+    WriteSavedColumns(first, facts.saved, written);
+    Check(ReadSavedColumns(written, problems) == facts.saved && problems.empty(), "a name with every special character is saved and read back: " + written.at("column_types"));
+    gui::MLNode node;
+    node.parameters = written;
+    bool readable = false;
+    const auto kept_out = RoleKeptOutColumns(node, "y", &readable);
+    std::map<std::string, std::string> types;
+    std::string error;
+    Check(readable && kept_out == std::vector<std::pair<std::string, std::string>>{{"b", "ignore"}} && ReadColumnTypes(written.at(kColumnTypesParameter), types, error) &&
+              types.at(odd) == kNumbersType,
+          "Compile and the Data Loader read the same choices from it");
+
+    facts.saved.types["bad\xFFname"] = kTextType;
+    facts.saved.loaded = {"bad\xFFname"};
+    WriteSavedColumns(first, facts.saved, written);
+    Check(!ReadSavedColumns(written, problems).types.empty(), "a name that is not UTF-8 does not stop the page");
+
+    problems.clear();
+    const Parameters broken = {{"column_roles", "[1]"}, {"column_types", "{\"a\":3}"}, {"selected_columns", "a,b"}};
+    const SavedColumns none = ReadSavedColumns(broken, problems);
+    Check(problems.size() == 3 && none == SavedColumns{}, "what cannot be read is said, one sentence each: " + First(problems));
+    now = broken;
+    WriteSavedColumns(none, none, now);
+    Check(now == broken, "and is not written over until something is chosen");
 }
 
 // The design's rule: a type only a plugin knows takes part everywhere.
@@ -187,11 +453,13 @@ void TestTypeFromOutside() {
     Check(TypesOfData::Instance().Register(cloud, &error), "a type from outside is taken");
 
     const auto columns = std::vector<std::pair<std::string, Column>>{{"scan", Texts({"a.ply", "b.ply", "c.ply"})}, {"kind", Texts({"car", "tree", "car"})}, {"h", Reals({1, 2.5, 3})}};
-    ColumnsFacts facts = FactsOf(columns, "kind");
+    const ColumnsFacts facts = FactsOf(columns, "kind");
     const ColumnsView view = BuildColumnsView(facts);
     const ColumnRow& scan = Row(view, "scan");
     Check(scan.type.word == "Point cloud" && scan.in_the_file == "a.ply: point files" && scan.pin == "scan" && scan.type.place == 6, "it is recognised, shown and gets a pin");
-    Check(view.how_found.back().second == "the cells name point files", "and a line in the help");
+    Check(Has(HowFoundText(), "Point cloud: the cells name point files.") && Choice(TypeChoicesOf(facts, scan), "point_cloud").can_read &&
+              !Choice(TypeChoicesOf(facts, Row(view, "h")), "point_cloud").can_read,
+          "a line in the help and a button on every column");
     std::vector<DataPin> pins = view.pins;
     pins[0].cut_after = 2048;
     pins[0].shorter_rows = "zero";
@@ -204,20 +472,36 @@ void TestTypeFromOutside() {
     Check(PinsForSet(FolderColumns("point_cloud", true)).size() == 2, "a folder of its files is Data and Labels");
 
     TypesOfData::Instance().RemoveByProvider("com.example.points");
-    Check(Row(BuildColumnsView(facts), "scan").type.word == "Text", "without its plugin the column is a text again");
+    Check(RowOf(FactsOf(columns, "kind"), "scan").type.word == "Text", "without its plugin the column is a text again");
     Check(ParsePins(text, back, error) && back == pins && Has(PinsProblem(back), "point_cloud"), "and its saved pin is kept and named");
 }
 
-void TestCost() {
-    std::vector<std::pair<std::string, Column>> columns;
-    const auto recordings = Recordings();
-    for (int c = 0; c < 200; ++c) columns.emplace_back("c" + std::to_string(c), recordings[static_cast<size_t>(c % 4)].second);
-    const ColumnsFacts facts = FactsOf(columns);
+double Milliseconds(const std::function<void()>& run) {
     const auto start = std::chrono::steady_clock::now();
-    const ColumnsView view = BuildColumnsView(facts);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    std::printf("the page of 200 columns: %.1f ms\n", ms);
-    Check(view.rows.size() == 200 && view.pins.size() == 200, "200 columns of four types");
+    run();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void TestCost() {
+    for (const bool numbers : {true, false}) {
+        std::vector<std::pair<std::string, Column>> columns;
+        const auto recordings = Recordings();
+        std::vector<std::optional<double>> values;
+        for (int i = 0; i < 360; ++i) values.push_back(i * 0.37);
+        const Column real = Reals(values);
+        for (int c = 0; c < 2000; ++c) columns.emplace_back("c" + std::to_string(c), numbers ? real : recordings[static_cast<size_t>(c % 4)].second);
+        const auto table = TableOf(columns);
+        ColumnsFacts facts;
+        const double look = Milliseconds([&] { facts.looks = LookAtColumns(*table); });
+        ColumnsView view;
+        const double build = Milliseconds([&] { view = BuildColumnsView(facts); });
+        const double click = Milliseconds([&] {
+            SetUse(facts, view.rows[1000], ColumnUse::Off);
+            view = BuildColumnsView(facts);
+        });
+        std::printf("2,000 columns of %s: the look %.1f ms (on a worker), the page %.1f ms, a click %.1f ms\n", numbers ? "numbers" : "four types", look, build, click);
+        Check(view.rows.size() == 2000 && view.pins.size() == (numbers ? 2u : 1999u) && !view.rows[1000].in_use, "2,000 columns each have their row");
+    }
 }
 
 }  // namespace
@@ -226,9 +510,17 @@ int main() {
     try {
         TestTheDrawing();
         TestUse();
+        TestLabel();
+        TestSteps();
         TestType();
+        TestLoaded();
+        TestAnotherFile();
         TestCounts();
         TestWarnings();
+        TestStorage();
+        TestFiles();
+        TestFixed();
+        TestSaved();
         TestTypeFromOutside();
         TestCost();
     } catch (const std::exception& e) {

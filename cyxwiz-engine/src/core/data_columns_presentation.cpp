@@ -2,18 +2,27 @@
 
 #include "count_text.h"
 #include "dataset_profiler.h"
+#include "label_column_resolver.h"
 
-#include <arrow/type.h>
+#include <arrow/api.h>
 #include <fmt/format.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <optional>
+#include <span>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace cyxwiz::data_columns_view {
 
 namespace {
 
-const char* const kNotUsed = "not used";
+using Types = std::vector<std::shared_ptr<const TypeOfData>>;
+using FirstOfName = std::unordered_map<std::string_view, size_t>;
+
+const char* const kDrawnBy = "the Data Loader draws the rows by it: change its Weight column there";
+const char* const kStoredAsText = "numbers stored as text are not an input until you turn them on";
 
 std::string CountOfRows(size_t count, size_t rows) {
     if (count == 0) return "0";
@@ -28,162 +37,445 @@ const ProfiledColumn* ProfiledAt(const DatasetProfile* profile, size_t column, c
     return profile->Find(name);
 }
 
-void CountValues(ColumnRow& row, const ColumnSample& sample, const DatasetProfile* profile) {
-    if (const ProfiledColumn* counted = ProfiledAt(profile, row.column, row.name)) {
-        row.distinct = CountText(counted->facts.distinct) + (profile->exact && counted->facts.distinct_exact ? "" : " (about)");
-        // Training refuses an empty text as it does an empty cell.
-        row.missing = CountOfRows(counted->missing + counted->empty_text, profile->rows);
-        return;
-    }
+void CountValues(ColumnLook& look, const ColumnSample& sample) {
     const bool counted = !sample.texts.empty() || !sample.numbers.empty() || sample.Present() == 0;
-    const std::string more = sample.AllRows() ? "" : " or more";
-    row.distinct = counted ? CountText(sample.facts.distinct) + more : "";
-    if (sample.AllRows()) row.missing = CountOfRows(sample.missing, sample.rows);
-    else if (sample.missing == 0) row.missing = "none in " + CountText(sample.looked_at) + " rows";
-    else row.missing = fmt::format("about {:.1f}%", 100.0 * static_cast<double>(sample.missing) / static_cast<double>(sample.looked_at));
+    look.distinct = counted ? CountText(sample.facts.distinct) + (sample.AllRows() ? "" : " or more") : "";
+    if (sample.AllRows()) look.missing = CountOfRows(sample.missing, sample.rows);
+    else if (sample.missing == 0) look.missing = "none in " + CountText(sample.looked_at) + " rows";
+    else look.missing = fmt::format("about {:.1f}%", 100.0 * static_cast<double>(sample.missing) / static_cast<double>(sample.looked_at));
 }
 
-std::vector<TypeOption> OptionsOf(const ColumnSample& sample, const std::vector<std::shared_ptr<const TypeOfData>>& types) {
+std::vector<TypeOption> OptionsOf(const ColumnSample& sample, const Types& types) {
     std::vector<TypeOption> options;
     for (const TypeChoice& choice : TypesOfColumn(sample)) {
         const auto at = std::find(types.begin(), types.end(), choice.type);
         options.push_back({choice.type->id, choice.type->word, choice.guess.reason, choice.guess.warning,
-                           static_cast<size_t>(at - types.begin()), options.empty()});
+                           DescribeColumn(*choice.type, sample), static_cast<size_t>(at - types.begin()), options.empty()});
     }
     return options;
 }
 
-const std::pair<std::string, std::string>* RoleOf(const ColumnsFacts& facts, const std::string& name) {
-    const auto role = std::find_if(facts.kept_out.begin(), facts.kept_out.end(), [&](const auto& r) { return r.first == name; });
-    return role == facts.kept_out.end() ? nullptr : &*role;
+const std::string* Role(const SavedColumns& saved, const std::string& column) {
+    const auto role = saved.roles.find(column);
+    return role == saved.roles.end() ? nullptr : &role->second;
 }
 
-std::string RoleWord(const std::string& id) {
-    const auto role = RoleFromId(id);
-    return role ? RoleLabel(*role) : id;
+struct RoleOfUse {
+    ColumnUse use;
+    const char* id;
+};
+constexpr RoleOfUse kKeepingRoles[] = {{ColumnUse::Group, "group"}, {ColumnUse::Weight, "weight"}, {ColumnUse::Id, "id"}, {ColumnUse::Off, "ignore"}};
+
+ColumnUse UseOfRole(const std::string* role) {
+    for (const RoleOfUse& keeping : kKeepingRoles)
+        if (role && *role == keeping.id) return keeping.use;
+    return ColumnUse::Input;
+}
+
+const char* UseWord(ColumnUse use) {
+    switch (use) {
+        case ColumnUse::Input: return "Input";
+        case ColumnUse::Label: return "Label";
+        case ColumnUse::Event: return "Event";
+        case ColumnUse::Group: return "Group";
+        case ColumnUse::Weight: return "Weight";
+        case ColumnUse::Id: return "ID";
+        case ColumnUse::Off: return "Not used";
+    }
+    return "";
+}
+
+ColumnSettings SettingsOf(const ColumnsFacts& facts) {
+    ColumnSettings settings;
+    settings.types = facts.saved.types;
+    settings.label = facts.saved.label;
+    if (facts.more_targets) settings.more_targets = *facts.more_targets;
+    else if (!facts.saved.event.empty()) settings.more_targets = {facts.saved.event};
+    for (const auto& [column, role] : facts.saved.roles)
+        if (UseOfRole(&role) != ColumnUse::Input) settings.kept_out.push_back(column);
+    if (!facts.weight_column.empty()) settings.kept_out.push_back(facts.weight_column);
+    if (!facts.saved.loaded.empty()) {
+        const std::unordered_set<std::string_view> loaded(facts.saved.loaded.begin(), facts.saved.loaded.end());
+        for (const ColumnLook& look : facts.looks)
+            if (!loaded.count(look.name) && look.name != facts.time_column) settings.kept_out.push_back(look.name);
+    }
+    return settings;
+}
+
+const std::vector<TypeOption>& OptionsAs(const ColumnLook& look, bool label) { return label ? look.as_label : look.options; }
+
+SetColumns SetOfLooks(std::span<const ColumnLook> looks, const ColumnSettings& settings) {
+    arrow::FieldVector fields;
+    fields.reserve(looks.size());
+    for (const ColumnLook& look : looks) fields.push_back(arrow::field(look.name, look.stored));
+    return TableColumns(arrow::Schema(std::move(fields)), settings, [&](size_t i) {
+        const auto& options = OptionsAs(looks[i], !settings.label.empty() && looks[i].name == settings.label);
+        return options.empty() ? std::string() : options.front().id;
+    });
+}
+
+// The row's column alone, as the page gives it: nothing is worked out again for
+// the others.
+SetColumn ColumnOf(const ColumnsFacts& facts, const ColumnRow& row) {
+    return SetOfLooks(std::span(facts.looks).subspan(row.look, 1), SettingsOf(facts)).front();
+}
+
+// The type of a column that none of its options is: one it was given.
+TypeOption TypeGiven(const std::string& id, const Types& types, bool by_user) {
+    const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t->id == id; });
+    TypeOption given;
+    given.id = id;
+    given.word = type != types.end() ? (*type)->word : id;
+    given.place = static_cast<size_t>(type - types.begin());
+    if (!by_user) return given;
+    given.reason = "chosen by you";
+    given.warning = type != types.end() ? "its cells do not look like " + (*type)->word + ": training may refuse them"
+                                        : "nothing loaded adds this type: turn on its plugin, or choose another type";
+    return given;
 }
 
 }  // namespace
 
+std::vector<ColumnLook> LookAtColumns(const arrow::Table& table, ColumnSampleOptions options) {
+    options.label.clear();
+    const Types types = TypesOfData::Instance().All();
+    const std::vector<int64_t> rows = SampleRowsOf(static_cast<size_t>(table.num_rows()));
+    std::vector<ColumnLook> looks(static_cast<size_t>(table.num_columns()));
+    for (size_t i = 0; i < looks.size(); ++i) {
+        ColumnLook& look = looks[i];
+        const int column = static_cast<int>(i);
+        ColumnSample sample = SampleColumn(table.schema()->field(column)->name(), table.column(column), rows, options);
+        look.name = sample.name;
+        look.stored = sample.stored;
+        look.options = OptionsOf(sample, types);
+        if (look.options.empty()) look.no_type = NoTypeReason(sample);
+        if (!sample.examples.empty()) look.example = sample.examples.front();
+        CountValues(look, sample);
+        sample.label = true;
+        look.as_label = OptionsOf(sample, types);
+    }
+    return looks;
+}
+
+// --- What the node saves ---------------------------------------------------
+
+bool SavedColumns::Loads(const std::string& column) const {
+    return loaded.empty() || std::find(loaded.begin(), loaded.end(), column) != loaded.end();
+}
+
+SavedColumns ReadSavedColumns(const std::map<std::string, std::string>& parameters, std::vector<std::string>& problems) {
+    SavedColumns saved;
+    const auto text = [&](const char* key) {
+        const auto value = parameters.find(key);
+        return value == parameters.end() ? std::string() : value->second;
+    };
+    saved.label = text(kLabelParameter);
+    saved.event = text(kEventParameter);
+    if (std::string error; !ReadColumnTypes(text(kColumnTypesParameter), saved.types, error)) problems.push_back(error);
+    if (const std::string loaded = text(kLoadedParameter); !loaded.empty()) {
+        const auto names = nlohmann::json::parse(loaded, nullptr, false);
+        bool readable = names.is_array();
+        if (readable)
+            for (const auto& name : names) {
+                readable = readable && name.is_string();
+                if (readable) saved.loaded.push_back(name.get<std::string>());
+            }
+        if (!readable) {
+            saved.loaded.clear();
+            problems.push_back("The list of the columns to read from the file cannot be read (selected_columns), so every column is read.");
+        }
+    }
+    if (const std::string roles = text(kRolesParameter); !roles.empty()) {
+        const auto parsed = nlohmann::json::parse(roles, nullptr, false);
+        if (parsed.is_object()) {
+            for (const auto& [column, role] : parsed.items())
+                if (role.is_string()) saved.roles[column] = role.get<std::string>();
+        } else {
+            problems.push_back("What the columns are used for cannot be read (column_roles), so none is kept out of the inputs. Choose it again here.");
+        }
+    }
+    return saved;
+}
+
+void WriteSavedColumns(const SavedColumns& before, const SavedColumns& now, std::map<std::string, std::string>& parameters) {
+    const auto write = [&](const char* key, std::string text) {
+        if (text.empty()) parameters.erase(key);
+        else parameters[key] = std::move(text);
+    };
+    // A name that is not UTF-8 cannot be written in JSON as it is.
+    const auto json = [](const auto& value) {
+        return nlohmann::json(value).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    };
+    if (now.label != before.label) parameters[kLabelParameter] = now.label;
+    if (now.event != before.event) write(kEventParameter, now.event);
+    if (now.loaded != before.loaded) parameters[kLoadedParameter] = json(now.loaded);
+    if (now.types != before.types) write(kColumnTypesParameter, ColumnTypesText(now.types));
+    if (now.roles != before.roles) write(kRolesParameter, now.roles.empty() ? std::string() : json(now.roles));
+}
+
+bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there, const std::vector<std::string>& needed) {
+    const std::unordered_set<std::string_view> names(there.begin(), there.end());
+    if (!names.count(saved.label)) saved.label.clear();
+    if (saved.loaded.empty()) return true;
+    const std::unordered_set<std::string_view> loaded(saved.loaded.begin(), saved.loaded.end());
+    std::unordered_set<std::string_view> always(needed.begin(), needed.end());
+    always.insert(saved.label);
+    always.insert(saved.event);
+    std::vector<std::string> now;
+    bool any = false;
+    for (const std::string& name : there) {
+        const bool chosen = loaded.count(name) > 0;
+        any = any || chosen;
+        if (chosen || (!name.empty() && always.count(name))) now.push_back(name);
+    }
+    if (any) saved.loaded = std::move(now);
+    return any;
+}
+
+// --- The page --------------------------------------------------------------
+
 SetColumns SetOf(const ColumnsFacts& facts) {
-    arrow::FieldVector fields;
-    for (const ColumnSample& sample : facts.samples) fields.push_back(arrow::field(sample.name, sample.stored));
-    ColumnSettings settings;
-    settings.types = facts.types;
-    settings.label = facts.label;
-    settings.more_targets = facts.more_targets;
-    for (const auto& [column, role] : facts.kept_out) settings.kept_out.push_back(column);
-    return TableColumns(arrow::Schema(std::move(fields)), settings, &facts.samples);
+    if (facts.fixed) {
+        SetColumns read(facts.looks.size());
+        for (size_t i = 0; i < read.size(); ++i) {
+            const ColumnLook& look = facts.looks[i];
+            read[i] = {look.name, look.options.empty() ? std::string() : look.options.front().id, SetColumn::Known::Guessed, false};
+        }
+        for (const SetColumn& column : *facts.fixed) {
+            const auto at = std::find_if(read.begin(), read.end(), [&](const SetColumn& c) { return c.name == column.name; });
+            if (at == read.end()) continue;
+            const auto& options = OptionsAs(facts.looks[static_cast<size_t>(at - read.begin())], column.label);
+            *at = column;
+            if (at->type.empty() && !options.empty()) at->type = options.front().id;
+        }
+        return read;
+    }
+    SetColumns set = SetOfLooks(facts.looks, SettingsOf(facts));
+    for (SetColumn& column : set)
+        if (column.label && !facts.label_type.empty()) column.type = facts.label_type;
+    return set;
 }
 
 ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     ColumnsView view;
-    const auto types = TypesOfData::Instance().All();
-    for (const auto& type : types) view.how_found.emplace_back(type->word, type->how_found);
-
+    const Types types = TypesOfData::Instance().All();
     const SetColumns set = SetOf(facts);
-    view.pins = facts.pins.empty() ? PinsForSet(set) : facts.pins;
-    std::vector<std::string> pin_of(set.size());
-    for (size_t p = 0; p < view.pins.size(); ++p)
-        for (const int column : ColumnsOfPin(view.pins, p, set)) {
-            std::string& pins = pin_of[static_cast<size_t>(column)];
-            pins += (pins.empty() ? "" : ", ") + view.pins[p].name;
-        }
+    if (!facts.steps_between) view.pins = !facts.pins.empty() ? facts.pins : facts.has_loader ? DataAndLabels(set) : PinsForSet(set);
 
-    std::map<std::string, size_t> names;
-    for (const SetColumn& column : set) ++names[column.name];
-    size_t in_use = 0;
+    FirstOfName first;
+    std::unordered_map<std::string_view, size_t> count;
+    first.reserve(set.size());
+    count.reserve(set.size());
     for (size_t i = 0; i < set.size(); ++i) {
-        const ColumnSample& sample = facts.samples[i];
+        first.emplace(set[i].name, i);
+        ++count[set[i].name];
+    }
+    std::vector<std::string> pin_of(set.size());
+    for (size_t p = 0; p < view.pins.size(); ++p) {
+        const auto read = [&](size_t column) { pin_of[column] += (pin_of[column].empty() ? "" : ", ") + view.pins[p].name; };
+        if (view.pins[p].from == DataPin::From::Columns) {
+            for (const std::string& name : view.pins[p].columns)
+                if (const auto at = first.find(name); at != first.end()) read(at->second);
+        } else {
+            for (const int column : ColumnsOfPin(view.pins, p, set)) read(static_cast<size_t>(column));
+        }
+    }
+
+    size_t in_use = 0;
+    view.rows.reserve(set.size());
+    for (size_t i = 0; i < set.size(); ++i) {
+        const ColumnLook& look = facts.looks[i];
         const SetColumn& column = set[i];
         if (column.name.rfind("__", 0) == 0) continue;  // the run's own, never an input
         ColumnRow row;
-        row.column = i;
+        row.look = i;
         row.name = column.name;
-        row.options = OptionsOf(sample, types);
-        row.chosen = column.known == SetColumn::Known::Chosen;
-        const auto option = std::find_if(row.options.begin(), row.options.end(), [&](const TypeOption& o) { return o.id == column.type; });
-        if (option != row.options.end()) {
-            row.type = *option;
-        } else if (!column.type.empty()) {
-            const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t->id == column.type; });
-            row.type.id = column.type;
-            row.type.word = type != types.end() ? (*type)->word : column.type;
-            row.type.reason = "chosen by you";
-            row.type.warning = type != types.end() ? "its cells do not look like " + (*type)->word + ": training may refuse them"
-                                                   : "nothing loaded adds this type: turn on its plugin, or choose another type";
-            row.type.place = static_cast<size_t>(type - types.begin());
-            row.options.push_back(row.type);
+        row.chosen = !facts.fixed && facts.saved.types.count(column.name) > 0 && column.known == SetColumn::Known::Chosen;
+        const auto& options = OptionsAs(look, column.label);
+        const auto option = std::find_if(options.begin(), options.end(), [&](const TypeOption& o) { return o.id == column.type; });
+        if (option != options.end()) row.type = *option;
+        else if (!column.type.empty()) row.type = TypeGiven(column.type, types, row.chosen);
+        row.in_the_file = row.type.in_the_file.empty() ? look.example : row.type.in_the_file;
+        if (const ProfiledColumn* counted = ProfiledAt(facts.profile, i, row.name)) {
+            row.distinct = CountText(counted->facts.distinct) + (facts.profile->exact && counted->facts.distinct_exact ? "" : " (about)");
+            // Training refuses an empty text as it does an empty cell.
+            row.missing = CountOfRows(counted->missing + counted->empty_text, facts.profile->rows);
+        } else {
+            row.distinct = look.distinct;
+            row.missing = look.missing;
         }
-        if (const auto type = TypesOfData::Instance().Find(column.type)) {
-            row.preview = type->preview;
-            row.in_the_file = DescribeColumn(*type, sample);
-        } else if (!sample.examples.empty()) {
-            row.in_the_file = sample.examples.front();
-        }
-        CountValues(row, sample, facts.profile);
 
         row.in_use = column.in_use && !column.type.empty();
-        row.pin = row.in_use && !pin_of[i].empty() ? pin_of[i] : kNotUsed;
-        const auto* role = RoleOf(facts, column.name);
-        if (column.label) {
-            row.can_turn_off = false;
-            row.use_note = "the label, chosen on the Data Input";
+        row.pin = !row.in_use ? kNotUsed : facts.steps_between ? kNextStep : pin_of[i].empty() ? kNotUsed : pin_of[i];
+        const std::string* role = Role(facts.saved, column.name);
+        const bool of_name = first.at(column.name) == i;  // of two columns of one name the first is the label
+        if (column.label) row.use = ColumnUse::Label;
+        else if (!facts.fixed) row.use = of_name && !facts.saved.event.empty() && column.name == facts.saved.event ? ColumnUse::Event : UseOfRole(role);
+        if (row.use != ColumnUse::Input && row.use != ColumnUse::Off) row.use_word = UseWord(row.use);
+        if (facts.fixed) {
+            row.can_turn = false;
+            row.use_note = row.type_note = facts.fixed_note;
+        } else if (column.label) {
+            row.can_turn = false;
+            row.use_note = "the label: choose another one, or another use for this column";
+            if (!facts.label_type.empty()) row.type_note = "The loss of the graph says how the label is read: " + row.type.word + ".";
         } else if (column.target > 0) {
-            row.can_turn_off = false;
+            row.can_turn = false;
             row.use_note = "the loss reads it with the label";
         } else if (column.type.empty()) {
-            row.type.reason = row.use_note = NoTypeReason(sample);
-        } else if (role && role->second != "ignore") {
-            row.use_note = "kept out by its role: " + RoleWord(role->second);
-        } else if (!role && !column.in_use) {
-            row.use_note = "numbers stored as text are not an input until you turn them on";
-        } else if (row.in_use && pin_of[i].empty()) {
-            row.use_note = "no pin reads it: match the pins to the data again, or add one";
+            row.type.reason = row.use_note = look.no_type;
+        } else if (!facts.saved.Loads(column.name) && column.name != facts.time_column) {
+            row.use_note = "not read from the file: turn it on to read it";
+        } else if (column.name == facts.weight_column) {
+            row.can_turn = false;
+            row.use_note = kDrawnBy;
+        } else if (UseOfRole(role) != ColumnUse::Input) {
+            if (*role != "ignore") row.use_note = std::string("kept out of the inputs: its use is ") + UseWord(row.use);
+        } else if (!column.in_use) {
+            row.use_note = kStoredAsText;
+        } else if (pin_of[i].empty() && !facts.steps_between) {
+            row.use_note = "no pin reads it: match the pins to the data again on the Data Loader, or add one";
+        } else if (row.use == ColumnUse::Event) {
+            row.use_note = "the loss of the graph reads no event, so it is an input";
         }
         if (!row.type.warning.empty() && (row.in_use || column.type.empty())) row.warnings.push_back(row.type.warning);
-        if (names[column.name] > 1) {
+        if (count.at(column.name) > 1)
             row.warnings.push_back("another column has the same name: rename one, or a pin of that name reads the first");
-        }
-        in_use += row.in_use;
+        in_use += row.pin != kNotUsed;
         view.rows.push_back(std::move(row));
     }
 
-    for (const auto& [name, count] : names)
-        if (count > 1) view.warnings.push_back(CountText(count) + " columns are named '" + name + "'. Rename them, so each can be told from the others.");
-    if (const std::string problem = PinsProblem(view.pins); !problem.empty()) view.warnings.push_back(problem);
-    for (std::string& problem : WiredPinProblems(view.pins, set, facts.wired)) view.warnings.push_back(std::move(problem));
-    view.summary = CountText(in_use) + " of " + CountText(view.rows.size()) + (view.rows.size() == 1 ? " column" : " columns") + " in use, " +
-                   CountText(view.pins.size()) + (view.pins.size() == 1 ? " pin" : " pins");
+    for (size_t i = 0; i < set.size(); ++i)
+        if (const size_t same = count.at(set[i].name); same > 1 && first.at(set[i].name) == i)
+            view.warnings.push_back(CountText(same) + " columns are named '" + set[i].name + "'. Rename them, so each can be told from the others.");
+    if (facts.fixed && !facts.looks.empty())
+        for (const SetColumn& column : *facts.fixed)
+            if (!first.count(column.name))
+                view.warnings.push_back("'" + column.name + "' is not a column of this data. Choose another one on the Source tab.");
+    if (!facts.fixed && !facts.looks.empty()) {
+        const auto missing = [&](const std::string& name) { return !name.empty() && !first.count(name); };
+        if (missing(facts.saved.label))
+            view.warnings.push_back("The label '" + facts.saved.label + "' is not a column of this data. Choose another one, or it is taken off when you apply.");
+        if (missing(facts.saved.event))
+            view.warnings.push_back("The event column '" + facts.saved.event + "' is not a column of this data. Choose another one.");
+    }
+    view.summary = CountText(in_use) + " of " + CountText(view.rows.size()) + (view.rows.size() == 1 ? " column" : " columns") + " in use";
+    if (!facts.steps_between) {
+        if (const std::string problem = PinsProblem(view.pins); !problem.empty()) view.warnings.push_back(problem);
+        for (std::string& problem : WiredPinProblems(view.pins, set, facts.wired)) view.warnings.push_back(std::move(problem));
+        view.summary += ", " + CountText(view.pins.size()) + (view.pins.size() == 1 ? " pin" : " pins");
+    }
+
+    if (view.rows.empty()) return view;
+    const auto label = std::find_if(view.rows.begin(), view.rows.end(), [](const ColumnRow& row) { return row.use == ColumnUse::Label; });
+    if (label != view.rows.end()) view.label_line = "The label is '" + label->name + "'.";
+    else if (!facts.fixed) view.label_line = "No column is the label: every column in use is an input. A graph with a loss needs one.";
+    if (!facts.split_label.empty() && (label == view.rows.end() || label->name != facts.split_label))
+        view.label_line += " The Data Split of the graph takes '" + facts.split_label + "' instead.";
+    else if (label == view.rows.end() && !facts.fixed && facts.label_note.empty())
+        for (size_t i = 0; i < view.rows.size() && !view.label_offer; ++i)
+            if (!view.rows[i].type.id.empty() && LooksLikeLabelColumnName(view.rows[i].name)) view.label_offer = i;
     return view;
 }
 
-// The row's column alone, as SetOf gives it: the guess is not made again for
-// every other one.
-static SetColumn ColumnOf(const ColumnsFacts& facts, const ColumnRow& row) {
-    ColumnsFacts one;
-    one.samples = {facts.samples[row.column]};
-    one.types = facts.types;
-    one.kept_out = facts.kept_out;
-    if (!row.can_turn_off) {
-        one.label = facts.label;
-        one.more_targets = facts.more_targets;
-    }
-    return SetOf(one).front();
+std::string HowFoundText() {
+    std::string text;
+    for (const auto& type : TypesOfData::Instance().All()) text += type->word + (type->how_found.empty() ? "" : ": " + type->how_found) + ". ";
+    return text + "A plugin can add a type.";
 }
 
-void SetUse(ColumnsFacts& facts, const ColumnRow& row, bool in_use) {
-    if (!row.can_turn_off || row.in_use == in_use) return;
-    std::erase_if(facts.kept_out, [&](const auto& role) { return role.first == row.name; });
-    if (!in_use) facts.kept_out.emplace_back(row.name, "ignore");
-    else if (!ColumnOf(facts, row).in_use && !row.type.id.empty()) facts.types[row.name] = row.type.id;
+std::vector<TypeChoiceRow> TypeChoicesOf(const ColumnsFacts& facts, const ColumnRow& row) {
+    std::vector<TypeChoiceRow> choices;
+    const auto& options = OptionsAs(facts.looks[row.look], row.use == ColumnUse::Label);
+    for (const auto& type : TypesOfData::Instance().All()) {
+        const auto option = std::find_if(options.begin(), options.end(), [&](const TypeOption& o) { return o.id == type->id; });
+        const bool reads = option != options.end();
+        choices.push_back({type->id, type->word, choices.size(), reads,
+                           reads ? option->reason + (option->warning.empty() ? "" : ". " + option->warning)
+                                 : "It cannot read this column. " + type->word + ": " + type->how_found + "."});
+    }
+    return choices;
+}
+
+std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& row) {
+    const std::string no_type = row.type.id.empty() ? facts.looks[row.look].no_type : std::string();
+    const bool drawn_by = !facts.weight_column.empty() && row.name == facts.weight_column;
+    const std::string label_first = facts.saved.label.empty() ? "Choose the label first: the loss reads the event with it." :
+                                    row.use == ColumnUse::Label ? "This column is the label. Choose another label first." : "";
+    std::vector<UseChoice> choices = {
+        {ColumnUse::Input, UseWord(ColumnUse::Input), "The model reads it.", drawn_by ? kDrawnBy : no_type},
+        {ColumnUse::Label, UseWord(ColumnUse::Label),
+         "What the model learns to give. One column; the one that was the label is an input again.\n\n"
+         "A loss for classes reads, from the Train rows, whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole "
+         "numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (texts that are all numbers as numbers: 1, 2, 10). A "
+         "fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming "
+         "the value and its rows.\n"
+         "A loss for numbers reads the values as they are, one a row: its last layer has one output.\n"
+         "Of a table in memory with no step before the Data Split, compiling the graph already checks every row.",
+         no_type},
+        {ColumnUse::Event, UseWord(ColumnUse::Event),
+         "Read with the label by a loss that takes both (Cox Loss): 1 = the event happened, 0 = it had not when the row was followed for "
+         "the last time. The label is then the time, a number above 0. Every row needs both. With another loss it is an input.\n"
+         "The Data Split of the graph can name another label and event.",
+         label_first},
+        {ColumnUse::Group, UseWord(ColumnUse::Group), "Kept out of the inputs: the rows of one group belong together, as those of one person do.", ""},
+        {ColumnUse::Weight, UseWord(ColumnUse::Weight),
+         "Kept out of the inputs: how much a row counts. To draw rows by it, choose it as the Weight column on the Data Loader.", ""},
+        {ColumnUse::Id, UseWord(ColumnUse::Id), "Kept out of the inputs: it names the row.", ""},
+        {ColumnUse::Off, UseWord(ColumnUse::Off), "Kept out of the inputs.", ""},
+    };
+    if (!facts.label_note.empty())
+        for (UseChoice& choice : choices)
+            if (choice.use == ColumnUse::Label || row.use == ColumnUse::Label) choice.problem = facts.label_note;
+    return choices;
+}
+
+// --- Edits -----------------------------------------------------------------
+
+void SetLoaded(ColumnsFacts& facts, const ColumnRow& row, bool loaded) {
+    SavedColumns& saved = facts.saved;
+    if (saved.Loads(row.name) == loaded) return;
+    // In the order of the file, as the load takes them.
+    std::unordered_set<std::string_view> names(saved.loaded.begin(), saved.loaded.end());
+    std::vector<std::string> now;
+    for (const ColumnLook& look : facts.looks)
+        if (look.name == row.name ? loaded : names.empty() || names.count(look.name)) now.push_back(look.name);
+    if (now.empty()) return;  // an empty list means all of them
+    saved.loaded = now.size() == facts.looks.size() ? std::vector<std::string>() : std::move(now);
+}
+
+std::string WhyLoaded(const ColumnsFacts& facts, const ColumnRow& row) {
+    if (row.use == ColumnUse::Label) return "The label is read from the file.";
+    if (row.use == ColumnUse::Event) return "The loss reads it with the label.";
+    if (facts.fixed && row.in_use) return "Its use on the Source tab reads it.";
+    if (!facts.time_column.empty() && row.name == facts.time_column) return "The rows are put in its order: change the time column on the Source tab.";
+    if (!facts.weight_column.empty() && row.name == facts.weight_column) return "The Data Loader draws the rows by it: change its Weight column there.";
+    const auto others = std::count_if(facts.looks.begin(), facts.looks.end(),
+                                      [&](const ColumnLook& look) { return look.name != row.name && facts.saved.Loads(look.name); });
+    return others == 0 ? "It is the only column that is read." : "";
+}
+
+void SetUse(ColumnsFacts& facts, const ColumnRow& row, ColumnUse use) {
+    if (row.use == use && (use != ColumnUse::Input || row.in_use)) return;
+    SavedColumns& saved = facts.saved;
+    if (saved.label == row.name) saved.label.clear();
+    if (saved.event == row.name) saved.event.clear();
+    if (UseOfRole(Role(saved, row.name)) != ColumnUse::Input) saved.roles.erase(row.name);
+    for (const RoleOfUse& keeping : kKeepingRoles)
+        if (keeping.use == use) saved.roles[row.name] = keeping.id;
+    if (use == ColumnUse::Label) saved.label = row.name;
+    if (use == ColumnUse::Event) saved.event = row.name;
+    // The loss reads the event with the label, and never alone.
+    if (saved.label.empty()) saved.event.clear();
+    if (use == ColumnUse::Off) return;
+    SetLoaded(facts, row, true);
+    if (use == ColumnUse::Input && !row.type.id.empty() && !ColumnOf(facts, row).in_use) saved.types[row.name] = row.type.id;
 }
 
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type) {
-    const bool was_in_use = row.in_use;
-    facts.types.erase(row.name);
+    facts.saved.types.erase(row.name);
     const SetColumn found = ColumnOf(facts, row);
-    if (found.type != type || found.in_use != was_in_use) facts.types[row.name] = type;
+    if (found.type != type || (found.in_use && !found.type.empty()) != row.in_use) facts.saved.types[row.name] = type;
 }
 
 }  // namespace cyxwiz::data_columns_view

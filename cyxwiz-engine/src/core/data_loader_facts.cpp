@@ -32,9 +32,6 @@ struct DataLoaderFacts::Look {
 
 namespace {
 
-// The rows of a file on disk a look takes its cells from.
-constexpr int64_t kRowsReadFromDisk = 20000;
-
 const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
     const auto node = std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
     return node == nodes.end() ? nullptr : &*node;
@@ -43,20 +40,6 @@ const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
 std::string Parameter(const gui::MLNode& node, const char* key) {
     const auto value = node.parameters.find(key);
     return value == node.parameters.end() ? std::string() : value->second;
-}
-
-// The node whose table the loader's rows come from: the Data Input, or the last
-// step before the Data Split. Null: nothing is linked.
-const gui::MLNode* FeederOf(const gui::MLNode& loader, const DataLoaderFacts::Graph& graph) {
-    const gui::MLNode* at = &loader;
-    for (size_t steps = 0; steps <= graph.nodes.size(); ++steps) {
-        if (at->inputs.empty()) return nullptr;
-        const auto link = std::find_if(graph.links.begin(), graph.links.end(),
-                                       [&](const gui::NodeLink& l) { return l.to_pin == at->inputs.front().id; });
-        at = link == graph.links.end() ? nullptr : NodeById(graph.nodes, link->from_node);
-        if (!at || at->type != gui::NodeType::DataSplit) return at;
-    }
-    return nullptr;
 }
 
 double TrainShare(const gui::MLNode& loader, const DataLoaderFacts::Graph& graph) {
@@ -71,13 +54,6 @@ double TrainShare(const gui::MLNode& loader, const DataLoaderFacts::Graph& graph
     return loader_view::Facts{}.train_share;
 }
 
-// How the loss reads a table's label, however the column is stored. Empty: a
-// tag for each token, which is as its column.
-std::string LabelType(const TrainingConfiguration& config) {
-    if (config.sequence_batch.enabled) return {};
-    return RunLabelMode(config) == LabelMode::None ? kNumbersType : kCategoryType;
-}
-
 std::vector<std::vector<std::string>> TypesThatRead(const std::vector<ColumnSample>& samples) {
     std::vector<std::vector<std::string>> types(samples.size());
     for (size_t i = 0; i < samples.size(); ++i)
@@ -87,13 +63,34 @@ std::vector<std::vector<std::string>> TypesThatRead(const std::vector<ColumnSamp
 
 }  // namespace
 
+const gui::MLNode* FeederOf(const gui::MLNode& loader, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    const gui::MLNode* at = &loader;
+    for (size_t steps = 0; steps <= nodes.size(); ++steps) {
+        if (at->inputs.empty()) return nullptr;
+        const auto link = std::find_if(links.begin(), links.end(), [&](const gui::NodeLink& l) { return l.to_pin == at->inputs.front().id; });
+        at = link == links.end() ? nullptr : NodeById(nodes, link->from_node);
+        if (!at || at->type != gui::NodeType::DataSplit) return at;
+    }
+    return nullptr;
+}
+
+std::optional<LossColumns> LossColumnsOf(const TrainingConfiguration* config, const std::string& label) {
+    if (!config || config->loss_node_id < 0) return std::nullopt;
+    LossColumns loss;
+    loss.label = label.empty() ? config->dataset_roles.train.label_column : label;
+    loss.more_targets = TrainingTargetColumns(*config, TrainingLabelColumn(*config, loss.label));
+    if (!loss.more_targets.empty()) loss.more_targets.erase(loss.more_targets.begin());  // the label
+    if (!config->sequence_batch.enabled) loss.label_type = RunLabelMode(*config) == LabelMode::None ? kNumbersType : kCategoryType;
+    return loss;
+}
+
 DataLoaderFacts::DataLoaderFacts() = default;
 DataLoaderFacts::~DataLoaderFacts() = default;
 
 bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     auto& registry = DataRegistry::Instance();
     const gui::MLNode* input = gui::DataInputUpstreamOf(loader, graph.nodes, graph.links);
-    const gui::MLNode* feeder = FeederOf(loader, graph);
+    const gui::MLNode* feeder = FeederOf(loader, graph.nodes, graph.links);
     std::string dataset;
     if (feeder) dataset = feeder->type == gui::NodeType::DataInput ? Parameter(*feeder, "dataset_name")
                           : graph.step_result ? graph.step_result(feeder->id) : std::string();
@@ -108,11 +105,10 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         for (auto& [column, role] : RoleKeptOutColumns(*input, settings.label, nullptr)) settings.kept_out.push_back(std::move(column));
     }
     std::string label_type;
-    if (const TrainingConfiguration* latest = graph.compiled ? graph.compiled : graph.latest; latest && latest->loss_node_id >= 0) {
-        if (settings.label.empty()) settings.label = latest->dataset_roles.train.label_column;
-        settings.more_targets = TrainingTargetColumns(*latest, TrainingLabelColumn(*latest, settings.label));
-        if (!settings.more_targets.empty()) settings.more_targets.erase(settings.more_targets.begin());  // the label
-        label_type = LabelType(*latest);
+    if (auto loss = LossColumnsOf(graph.compiled ? graph.compiled : graph.latest, settings.label)) {
+        settings.label = std::move(loss->label);
+        settings.more_targets = std::move(loss->more_targets);
+        label_type = std::move(loss->label_type);
     }
     const std::string weight_column = Parameter(loader, loader_keys::kWeightColumn);
     if (!weight_column.empty()) settings.kept_out.push_back(weight_column);

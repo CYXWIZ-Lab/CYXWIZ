@@ -11,12 +11,29 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
 
 struct TrainingConfiguration;
+
+// The rows of a file on disk a look takes its cells from.
+inline constexpr int64_t kRowsReadFromDisk = 20000;
+
+// The node whose table the loader's rows come from: the Data Input, or the last
+// step before the Data Split. Null: nothing is linked.
+const gui::MLNode* FeederOf(const gui::MLNode& loader, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// What the graph's loss reads of a table, however its columns are stored.
+struct LossColumns {
+    std::string label;       // as the run names it, when the Data Input chose none
+    std::string label_type;  // a type's id; empty: as its column (a tag for each token)
+    std::vector<std::string> more_targets;  // what it reads after the label
+};
+// Nothing for a graph without a loss.
+std::optional<LossColumns> LossColumnsOf(const TrainingConfiguration* config, const std::string& label);
 
 class DataLoaderFacts {
 public:

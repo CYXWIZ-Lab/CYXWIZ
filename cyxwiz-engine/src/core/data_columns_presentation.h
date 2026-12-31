@@ -1,16 +1,20 @@
 #pragma once
 
 // The Columns page of the Data Input as data (TOFIX222): a row for each column
-// with its type, why it was chosen and what else it can be, what its cells
-// hold, its distinct and missing values and the pin it becomes. Built from a
-// look at some cells (data_types.h), or from the column profile when there is
-// one (dataset_profiler.h), which counts every row. Pure: the page draws it.
+// with its type, why it was chosen, what its cells hold, what the column is
+// used for and the pin it becomes. A look at the table's cells is made once, on
+// a worker (LookAtColumns), and keeps no cell; the rows are built again from it
+// at every edit. What the user chose is held by the node's parameters alone
+// (SavedColumns), the same ones Data Studio and Compile read. Pure: the page
+// draws it.
 
 #include "data_parts.h"
 #include "data_types.h"
 
 #include <cstddef>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,39 +27,104 @@ namespace cyxwiz::data_columns_view {
 
 inline constexpr const char* kHeading =
     "Each column has a type, found from its cells. Change it here if it was read wrong. A column in use becomes a pin on the Data Loader.";
+inline constexpr const char* kNotUsed = "not used";
+inline constexpr const char* kNextStep = "to the next step";
 
-struct ColumnsFacts {
-    std::vector<ColumnSample> samples;        // one a column (SampleColumns)
-    const DatasetProfile* profile = nullptr;  // when the table was profiled
-    std::map<std::string, std::string> types;                    // chosen by the user (ReadColumnTypes)
-    std::vector<std::pair<std::string, std::string>> kept_out;  // column, role id (RoleKeptOutColumns)
-    std::string label;
-    std::vector<std::string> more_targets;  // ColumnSettings::more_targets
-    // The Data Loader's (DataAndLabels for one that saved none); empty: there
-    // is no loader yet, and the page shows the pins the columns give.
-    std::vector<DataPin> pins;
-    std::vector<bool> wired;    // by pin
-};
+// --- What was found in the columns ----------------------------------------
 
 struct TypeOption {
     std::string id, word, reason, warning;
+    std::string in_the_file;  // what the cells hold, read as this type
     size_t place = 0;    // in the list of types, for its colour; its size for a type that is not there
     bool best = false;   // the one its cells say
 };
 
-struct ColumnRow {
-    size_t column = 0;  // its position in the table
+struct ColumnLook {
     std::string name;
-    bool in_use = false;
-    bool can_turn_off = true;  // the label is turned off by choosing another label
-    std::string use_note;      // why it is not in use, or cannot be turned off
+    std::shared_ptr<arrow::DataType> stored;
+    std::vector<TypeOption> options;   // the types that can read it, best first
+    std::vector<TypeOption> as_label;  // the same when it is the label
+    std::string example;
+    std::string distinct, missing;     // of the rows looked at, in words
+    std::string no_type;               // why no type reads it, when none does
+};
+// One a column of `table`, in order. `options.label` is not needed: a column is
+// looked at as an input and as the label.
+std::vector<ColumnLook> LookAtColumns(const arrow::Table& table, ColumnSampleOptions options = {});
+
+// --- What the node saves of its columns -----------------------------------
+
+inline constexpr const char* kLabelParameter = "label_column";
+inline constexpr const char* kEventParameter = "event_column";
+inline constexpr const char* kLoadedParameter = "selected_columns";
+inline constexpr const char* kRolesParameter = "column_roles";
+
+struct SavedColumns {
+    std::string label;
+    std::string event;                         // the loss reads it with the label
+    std::vector<std::string> loaded;           // the columns read from the file; empty: all
+    std::map<std::string, std::string> types;  // column -> type of data, chosen by the user
+    std::map<std::string, std::string> roles;  // column -> role id, every one as saved
+
+    bool Loads(const std::string& column) const;
+    bool operator==(const SavedColumns&) const = default;
+};
+// `problems`: a sentence for each parameter that cannot be read; it is then
+// taken as not set, and stays on the node until the user changes it.
+SavedColumns ReadSavedColumns(const std::map<std::string, std::string>& parameters, std::vector<std::string>& problems);
+// Writes only what differs between the two, so a node nothing was changed on
+// keeps its parameters to the byte.
+void WriteSavedColumns(const SavedColumns& before, const SavedColumns& now, std::map<std::string, std::string>& parameters);
+// Fits the choices to the columns the data has, in its order: a label or a
+// column to read that it lacks goes, and the label, the event and `needed` are
+// read whatever the list says. False: none of the columns to read is there (the
+// list is then left as it was).
+bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there, const std::vector<std::string>& needed = {});
+
+// --- The page -------------------------------------------------------------
+
+struct ColumnsFacts {
+    std::vector<ColumnLook> looks;
+    const DatasetProfile* profile = nullptr;  // when the table was profiled: it counts every row
+    SavedColumns saved;
+    std::string weight_column;  // the Data Loader's: it draws rows by it
+    // The loss's, when the graph was compiled: how it reads the label (a type's
+    // id; empty: as its column), and what it reads after it.
+    std::string label_type;
+    std::string label_note;  // why the label is not chosen here; empty: it is
+    std::optional<std::vector<std::string>> more_targets;
+    bool has_loader = false;     // a Data Loader without pins of its own has Data and Labels
+    bool steps_between = false;  // a step reads the columns before the Data Loader: its pins are not these
+    std::string split_label;     // the label the Data Split of the graph names itself
+    std::vector<DataPin> pins;   // the Data Loader's own; empty: it saved none
+    std::vector<bool> wired;     // by pin
+    // The columns read by a use that names them itself (a folder of files, a
+    // text and its label), one without a type as its cells say: the others are
+    // not in use, and nothing of them is chosen here. The note says why.
+    std::optional<SetColumns> fixed;
+    std::string fixed_note;
+    bool can_leave = true;    // the load can leave columns in the file
+    std::string time_column;  // the rows are sorted by it, so it is always read
+};
+
+// What a column is for. Off, Id, Group and Weight are roles that keep it out of
+// the inputs.
+enum class ColumnUse { Input, Label, Event, Group, Weight, Id, Off };
+
+struct ColumnRow {
+    size_t look = 0;  // its position in the looks
+    std::string name;
+    ColumnUse use = ColumnUse::Input;
+    std::string use_word;      // "Label"; empty for an input and a column that is off
+    bool in_use = false;       // it is given to the graph; `pin` says whether anything reads it
+    bool can_turn = true;      // the Use box can be clicked
+    std::string use_note;      // why it is not in use, or cannot be turned
     TypeOption type;           // id empty: no type reads it
     bool chosen = false;       // the user chose the type
-    std::vector<TypeOption> options;  // best first, `type` among them
-    TypeOfData::Preview preview = TypeOfData::Preview::Value;
+    std::string type_note;     // why its type is not chosen here; empty: it is
     std::string in_the_file;   // "mu naf: 3 to 11 characters"
     std::string distinct, missing;
-    std::string pin;           // the pin that reads it; "not used"
+    std::string pin;           // the pin that reads it, else kNotUsed
     std::vector<std::string> warnings;
 };
 
@@ -63,19 +132,48 @@ struct ColumnsView {
     std::vector<ColumnRow> rows;
     std::vector<std::string> warnings;  // of the page: equal names, wired pins without a column
     std::vector<DataPin> pins;          // the Data Loader's, else those the columns give
-    std::string summary;                // "3 of 5 columns in use, 2 pins"
-    std::vector<std::pair<std::string, std::string>> how_found;  // the help: a type's word, how it is found
+    std::string summary;                // "3 of 5 columns in use, 2 pins": those a pin reads
+    std::string label_line;             // what is the label, or what it means that none is
+    // The row of a column named like a label, when none is chosen: an offer,
+    // nothing picks a label by its name.
+    std::optional<size_t> label_offer;
 };
 
 SetColumns SetOf(const ColumnsFacts& facts);
 ColumnsView BuildColumnsView(const ColumnsFacts& facts);
 
-// What the Use box and the Type list write, on the facts they were drawn from.
-// Off is the role "ignore"; on takes a role that keeps the column out away, and
-// for a column that is off because its type is only a guess it chooses that type.
-void SetUse(ColumnsFacts& facts, const ColumnRow& row, bool in_use);
+// The help under the rows: how each type is found.
+std::string HowFoundText();
+
+// The types for a row's buttons, every one that is there in the order they were
+// registered; one that cannot read the column says why.
+struct TypeChoiceRow {
+    std::string id, word;
+    size_t place = 0;
+    bool can_read = false;
+    std::string words;  // the reason for it, or against it
+};
+std::vector<TypeChoiceRow> TypeChoicesOf(const ColumnsFacts& facts, const ColumnRow& row);
+
+struct UseChoice {
+    ColumnUse use = ColumnUse::Input;
+    std::string word, help;
+    std::string problem;  // why it cannot be chosen; empty: it can
+};
+std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& row);
+
+// --- Edits, on the facts the row was drawn from ---------------------------
+
+// The label and the event column are one column each: choosing another gives the
+// former one back as an input. Input chooses the type of a column that is off
+// because its type is only a guess, and reads one that was not loaded.
+void SetUse(ColumnsFacts& facts, const ColumnRow& row, ColumnUse use);
 // The best guess chosen again takes the choice away, unless the column is in
 // use only because it was chosen.
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type);
+// Whether the column is read from the file at all. WhyLoaded: why it must be;
+// empty: it can be left there.
+void SetLoaded(ColumnsFacts& facts, const ColumnRow& row, bool loaded);
+std::string WhyLoaded(const ColumnsFacts& facts, const ColumnRow& row);
 
 }  // namespace cyxwiz::data_columns_view
