@@ -71,6 +71,7 @@ SetColumns SetOf(const ColumnsFacts& facts) {
     ColumnSettings settings;
     settings.types = facts.types;
     settings.label = facts.label;
+    settings.more_targets = facts.more_targets;
     for (const auto& [column, role] : facts.kept_out) settings.kept_out.push_back(column);
     return TableColumns(arrow::Schema(std::move(fields)), settings, &facts.samples);
 }
@@ -128,6 +129,9 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
         if (column.label) {
             row.can_turn_off = false;
             row.use_note = "the label, chosen on the Data Input";
+        } else if (column.target > 0) {
+            row.can_turn_off = false;
+            row.use_note = "the loss reads it with the label";
         } else if (column.type.empty()) {
             row.type.reason = row.use_note = NoTypeReason(sample);
         } else if (role && role->second != "ignore") {
