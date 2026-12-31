@@ -151,6 +151,11 @@ for the selected event or watch.
 
 ### Identify the weights used for evaluation
 
+Use **Runtime > Timeline > Find stalls** to inspect a retained batch,
+queue waits and host timing. **Events** keeps the thread timeline.
+**Capture cost** and **Startup** use separate logs. See
+[Find a slow training step](../../tutorials/studio-debugger.md#find-a-slow-training-step).
+
 Check the run ID in **Overview** and **Runtime > Execution**. A historical
 trace can belong to an earlier training run. **Training** and **Validation**
 give the latest measurements for each split. **Best saved** identifies

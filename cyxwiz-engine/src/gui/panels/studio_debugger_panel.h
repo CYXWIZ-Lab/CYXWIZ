@@ -470,6 +470,10 @@ private:
     void PrepareHealth(const StudioRecording& graph);
     void RenderLoader();
     void RenderEventPicker();
+    int timeline_page_ = 0;
+    struct StallsState;
+    std::shared_ptr<StallsState> stalls_;
+    void RenderStalls(bool inspector);
     void RenderEventList();
     int backend_view_ = 0;
     void RenderEvidenceInspector();

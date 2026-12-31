@@ -484,7 +484,8 @@ bool StudioDebuggerPanel::ViewingCaptureHistory() const {
         return rolling_open_ && rolling_view_ && rolling_view_->show_archive &&
                !TrainingManager::Instance().IsTrainingActive();
     return active_section_ == StudioDebuggerSection::Replay ||
-           (active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9)) ||
+           (active_section_ == StudioDebuggerSection::Runtime && (view == 2 || view == 9 ||
+             (view == 1 && timeline_page_ == 1))) ||
            (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
            (active_section_ == StudioDebuggerSection::Model &&
             (section_view_[static_cast<int>(active_section_)] == 0 ||

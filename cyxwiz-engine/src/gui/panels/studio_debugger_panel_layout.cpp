@@ -692,7 +692,7 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
         return;
     }
     if (ViewingCaptureHistory() && active_section_ == StudioDebuggerSection::Runtime &&
-        section_view_[int(active_section_)] == 2) {
+        (section_view_[int(active_section_)] == 2 || section_view_[int(active_section_)] == 1)) {
         // This view only needs graph metadata. Do not load a tensor snapshot or
         // fall back to the current debugger graph when a training run is selected.
         ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  Recorded graph");
@@ -1023,6 +1023,14 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             switch (view) {
                 case 0: RenderTrainingTrace(); break;
                 case 1:
+                    {
+                        static const char* const pages[] = {"Events", "Find stalls", "Capture cost", "Startup"};
+                        SubViewSelector("TimelinePages", pages, 4, &timeline_page_);
+                    }
+                    if (timeline_page_ != 0) {
+                        RenderStalls(false);
+                        break;
+                    }
                     ImGui::BeginChild("StudioDebuggerRuntimeTimelineView", ImVec2(0.0f, 0.0f), false);
                     RenderEventPicker();
                     RenderRuntimeTimeline(session_.training_trace);
@@ -1128,6 +1136,10 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
 
 void StudioDebuggerPanel::RenderInspectorPane() {
     const int evidence_view = section_view_[static_cast<int>(active_section_)];
+    if (active_section_ == StudioDebuggerSection::Runtime && evidence_view == 1 && timeline_page_ != 0) {
+        RenderStalls(true);
+        return;
+    }
     if (active_section_ == StudioDebuggerSection::Runtime && evidence_view == 2) {
         RenderPreparation(true);
         return;

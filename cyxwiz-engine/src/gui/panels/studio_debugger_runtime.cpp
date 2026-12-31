@@ -293,6 +293,7 @@ void StudioDebuggerPanel::RenderLoader() {
         event_filter_[0] = 0;
         timed_only_ = false;
         timeline_zoom_.reset();
+        timeline_page_ = 0;
         section_view_[static_cast<int>(active_section_)] = 1;
     }
     Timing("Consumer fetch", e.duration_ms, "Elapsed host time in the training fetch, including any wait");

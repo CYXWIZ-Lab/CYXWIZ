@@ -353,6 +353,62 @@ could not be calculated. **Not recorded** means the evidence is missing
 or the metric type is unknown. You can still inspect the loss when it
 was saved.
 
+### Find a slow training step
+
+Open **Runtime > Timeline > Find stalls**. The **Events** page still
+shows the thread timeline. Start with **All samples** and check the
+training ID. A sample here is one retained batch request, not a single
+image or table row. **Preparation** belongs to the run.
+
+1. Select the link beside **Longest queue wait**. Check **Queue at
+   request** and **Share of fetch** in the inspector. In a narrow panel,
+   choose **Inspect** and return with **Back to timeline**.
+2. Choose the epoch and batch in the sample list. The arrows move between
+   retained samples. Use the stage list, **Timed only** or a search such
+   as `#42` to narrow the event list. **Clear** restores the full window.
+3. Select a bar to inspect the measured interval. A numbered group opens
+   a searchable list of nearby events. Choose a specific ID. **Zoom**
+   shows that interval across lanes. **This batch** isolates the selected
+   request. A host read is a point with approximate
+   batch context. A recording without a clock shows event order only.
+4. For a loader request, open **Data Loader** to check the worker limits
+   and queue. **Open in Events** follows the same request to the thread
+   timeline when the session retains it. Under **Browse graph**, follow
+   an input or output and choose **Owner** to return. The timing stays
+   with the original request. Editing the graph can disable these links.
+
+For example, if a 10 ms fetch waited 8 ms, the consumer spent 80% of
+that fetch waiting. Check other batches before changing prefetch depth.
+Producer preparation can overlap computation. Adding it to the fetch
+would count some work twice. A measured 0 ms wait differs from an
+unobserved queue.
+
+**Covered / span** counts overlapping host intervals once. Gaps do not
+prove the GPU was idle. GPU dispatch can return before work finishes.
+Host read and upload totals cover the whole run, including events that
+have expired. A saved recording can have layer snapshots without a
+matching retained trace. Select another run or record fresh training
+when **No matching events** appears.
+
+### Separate capture cost from launch delays
+
+- **Capture cost** opens a local paired benchmark log. In a developer
+  build, save the standard output of `test_regularization_node_training --capture-benchmark-long`
+  to a text file. Choose **Open log** or **Use path** to load one complete
+  log at a time. Each trial compares
+  training with capture off and on, with matching final weights and
+  equal step counts. Select a trial to inspect evaluation, file work,
+  tensor reads and stored bytes. The median uses each pair's percentage
+  change. Run-to-run noise can make an individual change negative.
+- **Startup** reads paired timestamps from the current engine log and
+  recent rotated logs. **Open log** accepts an archived debug log. Select
+  a row for its start and end. A Studio bar to frame gap measures the
+  time between two messages. Compare launches of the same graph at the
+  same width. Overlapping background tasks can help narrow an investigation,
+  but the timestamps alone cannot identify a blocked thread. This view
+  examines up to the first 2 MiB and 128 matched intervals per log.
+  It stops at the first graph training launch message.
+
 ## 4. Follow a value through the recording
 
 1. In **Model > Graph path**, follow the saved connections from **LSTM**

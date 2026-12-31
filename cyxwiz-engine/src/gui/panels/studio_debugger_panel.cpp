@@ -2375,22 +2375,27 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
     ImGui::AlignTextToFramePadding();
     ImGui::Text("Runtime Timeline");
     if (layout.timed) {
-        ImGui::SameLine();
         const double run_span = layout.run_end_ms - layout.run_start_ms;
+        auto range = TimelineAxisText(layout.start_ms, span) + " - " + TimelineAxisText(layout.end_ms, span);
         if (layout.zoomed) {
-            ImGui::TextColored(DebuggerMuted(), "%s - %s of %s - %s", TimelineAxisText(layout.start_ms, span).c_str(),
-                               TimelineAxisText(layout.end_ms, span).c_str(),
-                               TimelineAxisText(layout.run_start_ms, run_span).c_str(),
-                               TimelineAxisText(layout.run_end_ms, run_span).c_str());
-            ImGui::SameLine();
-            if (ui::SecondaryButton("Whole run##timeline_whole")) timeline_zoom_.reset();
+            range += " of " + TimelineAxisText(layout.run_start_ms, run_span) + " - " +
+                     TimelineAxisText(layout.run_end_ms, run_span);
         } else {
-            ImGui::TextColored(DebuggerMuted(), "%s - %s into the run", TimelineAxisText(layout.start_ms, span).c_str(),
-                               TimelineAxisText(layout.end_ms, span).c_str());
-            if (!trace.recent_events.empty()) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("Drag across the lanes to zoom in");
-            }
+            range += " into the run";
+        }
+        SameLineIfFits(ImGui::CalcTextSize(range.c_str()).x);
+        ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+        ImGui::TextWrapped("%s", range.c_str());
+        ImGui::PopStyleColor();
+        if (layout.zoomed) {
+            SameLineIfFits(ui::ButtonWidth("Whole run", ui::ButtonSize::Small));
+            if (ui::SecondaryButton("Whole run##timeline_whole")) timeline_zoom_.reset();
+        } else if (!trace.recent_events.empty()) {
+            constexpr const char* hint = "Drag across the lanes to zoom in";
+            SameLineIfFits(ImGui::CalcTextSize(hint).x);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", hint);
+            ImGui::PopStyleColor();
         }
     }
     // As tall as its lanes (up to 220 px, then it scrolls), so the legend sits under them.
