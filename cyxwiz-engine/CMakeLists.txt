@@ -257,6 +257,10 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_set.cpp
     src/core/loader_settings.cpp
     src/core/data_columns_presentation.cpp
+    src/core/data_loader_presentation.cpp
+    src/core/data_loader_facts.cpp
+    src/core/batch_view_presentation.cpp
+    src/core/batch_preview_source.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
@@ -6575,6 +6579,22 @@ target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_columns_presentation)
 
+# ===== Test: the Data Loader as its screens show it: edits, what a setting means for the data, a row a pin (TOFIX222) =====
+add_executable(test_data_loader_presentation
+    tests/test_data_loader_presentation.cpp
+)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_loader_presentation)
+
+# ===== Test: a batch for the screen: a cell a pin, the filler measured, and the rows a run's own batchers give (TOFIX222) =====
+add_executable(test_batch_preview
+    tests/test_batch_preview.cpp
+)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_batch_preview)
+
 # ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
 add_executable(test_speech_batcher
     tests/test_speech_batcher.cpp
@@ -11113,6 +11133,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_data_parts
     test_part_reader
     test_data_columns_presentation
+    test_data_loader_presentation
+    test_batch_preview
     test_speech_batcher
     test_speech_training
     test_matching_pairs_training
