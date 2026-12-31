@@ -1,0 +1,378 @@
+// The Data Loader's dialog drawn without a window: its eight tabs keep every
+// setting it had, nothing reaches the graph before Apply and then only what was
+// changed, a pin added in it leaves the wires where they were and Undo takes it
+// back, and See a batch shows the rows a run would read.
+
+#include "matching_pairs_run_test_util.h"
+
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/async_task_manager.h"
+#include "../src/core/data_parts.h"
+#include "../src/core/live_graph_compile.h"
+#include "../src/gui/data_loader_dialog.h"
+#include "../src/gui/node_editor.h"
+#include "../src/gui/node_import_guardrails.h"
+#include "../src/gui/subgraph_document.h"
+#include "../src/gui/ui_widgets.h"
+
+#include <arrow/api.h>
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <chrono>
+#include <functional>
+#include <iostream>
+#include <regex>
+#include <thread>
+
+namespace gui {
+struct SavedGraphTestAccess {
+    static bool CanUndo(const NodeEditor& editor) { return editor.CanUndo(); }
+    static void Undo(NodeEditor& editor) { editor.Undo(); }
+};
+}  // namespace gui
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace runs = cyxwiz::test::pair_runs;
+using Graph = runs::paired::Graph;
+using T = gui::NodeType;
+using Params = std::map<std::string, std::string>;
+
+int failures = 0;
+
+void Check(bool ok, const std::string& what) {
+    std::cout << (ok ? "  [PASS] " : "  [FAIL] ") << what << "\n";
+    if (!ok) ++failures;
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+ImGuiID Id(ImGuiID seed, const char* label) { return ImHashStr(label, 0, seed); }
+ImGuiID Id(ImGuiID seed, int n) { return ImHashData(&n, sizeof(n), seed); }
+
+// The dialog over an editor, a frame at a time; what a frame wrote is in `text`.
+class Screen {
+public:
+    Screen(const Graph& graph, int loader, gui::DataLoaderRunHooks hooks = {}) : loader_(loader) {
+        auto document = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(document, graph.nodes, graph.links, {}, {});
+        if (!editor.LoadGraphFromString(document.dump())) throw std::runtime_error("the graph does not open");
+        live_.debounce = std::chrono::milliseconds(0);
+        editor.SetLiveCompile(&live_);
+        dialog = std::make_unique<gui::DataLoaderDialog>(Node());
+        dialog->SetNodeEditor(&editor);
+        dialog->SetRunHooks(std::move(hooks));
+        dialog->Open();
+    }
+
+    gui::MLNode* Node() { return editor.GetNodeForConfiguration(loader_); }
+
+    void Frame() {
+        cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();
+        live_.Update(editor.GetNodes(), editor.GetLinks(), false);
+        dialog->RebindNode(Node());
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        dialog->Render();
+        text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+    }
+    bool Until(const std::function<bool()>& done) {
+        for (int i = 0; i < 3000; ++i) {
+            Frame();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+    // Opens a tab; what its fields hang from.
+    ImGuiID Tab(const char* name) {
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        for (int b = 0; b < g.TabBars.GetMapSize(); ++b) {
+            ImGuiTabBar* bar = g.TabBars.TryGetMapData(b);
+            for (int i = 0; bar && i < bar->Tabs.Size; ++i) {
+                ImGuiTabItem* tab = &bar->Tabs[i];
+                if (std::string(ImGui::TabBarGetTabName(bar, tab)) != name) continue;
+                const ImGuiID id = tab->ID;
+                ImGui::TabBarQueueFocus(bar, tab);
+                Frame();
+                Frame();
+                return id;
+            }
+        }
+        throw std::runtime_error(std::string("no tab ") + name);
+    }
+    void Press(ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        Frame();
+        Frame();
+    }
+
+    bool CanUndo() const { return gui::SavedGraphTestAccess::CanUndo(editor); }
+    void Undo() {
+        gui::SavedGraphTestAccess::Undo(editor);
+        Frame();
+    }
+    // A button inside a card.
+    void PressInCard(ImGuiID tab, const char* card, const char* label) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "/##card_%08X", Id(Id(tab, card), "##card"));
+        for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+            if (window->Active && std::string(window->Name).ends_with(name)) return Press(Id(window->ID, label));
+        throw std::runtime_error(std::string("no card ") + card);
+    }
+
+    gui::NodeEditor editor;
+    std::unique_ptr<gui::DataLoaderDialog> dialog;
+    std::string text;
+
+private:
+    cyxwiz::LiveGraphCompile live_;
+    int loader_;
+};
+
+constexpr const char* kTable = "data_loader_dialog_table";
+
+// 20 rows: two numbers, a text, and the label "even" or "odd"; into a Dense
+// and a Cross Entropy Loss, by a Data Loader saved before most settings.
+Graph TableGraph() {
+    arrow::DoubleBuilder x, y;
+    arrow::StringBuilder note, kind;
+    for (int i = 0; i < 20; ++i)
+        if (!x.Append(i).ok() || !y.Append(i * 0.5).ok() || !note.Append("note number " + std::to_string(i) + " of this table").ok() ||
+            !kind.Append(i % 2 ? "odd" : "even").ok())
+            throw std::runtime_error("the table");
+    const auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64()),
+                                       arrow::field("note", arrow::utf8()), arrow::field("kind", arrow::utf8())});
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(arrow::Table::Make(schema, {*x.Finish(), *y.Finish(), *note.Finish(), *kind.Finish()}),
+                                                        kTable);
+    Graph g;
+    const int input = g.Add(T::DataInput, "Table", {{"file_category", "tabular"}, {"file_type", "csv"}, {"dataset_name", kTable},
+                                                    {"data_loaded", "true"}, {"configured", "true"}, {"label_column", "kind"}});
+    g.split = g.Add(T::DataSplit, "Split");
+    g.loader = g.Add(T::DataLoader, "Loader");
+    Params& saved = g.Node(g.loader).parameters;
+    const std::string contract = saved.at("data_boundary_pin_contract");
+    saved = {{"data_boundary_pin_contract", contract}, {"batch_size", "6"}};
+    const int scores = g.Add(T::Dense, "Scores", {{"units", "2"}});
+    g.loss = g.Add(T::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(T::Adam, "Adam");
+    g.Link(input, g.split);
+    g.Link(g.split, g.loader);
+    g.Link(g.loader, scores, 0, 0);
+    g.Link(scores, g.loss, 0, 0);
+    g.Link(g.loader, g.loss, 1, 1);
+    g.Link(g.loss, adam);
+    return g;
+}
+
+void TestTabs(const Graph& graph) {
+    std::cout << "Eight tabs, with everything the dialog had\n";
+    Screen s(graph, graph.loader);
+    s.Frame();
+    const Params before = s.Node()->parameters;
+    const std::string description = s.Node()->description;
+    const std::pair<const char*, std::vector<const char*>> tabs[] = {
+        {"Pins", {"One pin for each column you use", "stored as", "in a batch", "shorter rows", "cut after", "wired to", "Add a pin",
+                  "Match to the data again"}},
+        {"See a batch", {}},  // TestBatch
+        {"Training", {"Epochs", "Stop after", "Validate every", "the last one always validates", "Batch size", "Find the largest that fits",
+                      "Rows to use", "Batches an epoch", "Batch size to validate", "Seed", "batch order, balancing, augmentation", "Model seed",
+                      "-1 draws one and records it", "Shuffle every epoch", "Drop the last short batch"}},
+        {"Batches", {"Accumulate gradients", "one more at each epoch's end", "Prefetch", "Count by", "Length of a batch",
+                     "Similar lengths together", "Rows per class", "Views of a row"}},
+        {"Balance", {"Balance training classes", "validation and test keep their distribution", "Mode", "Target per class", "Balance seed",
+                     "Weight column"}},
+        {"Checkpoints", {"Save the best validation checkpoint", "Early stop patience", "Keep resume checkpoints", "Checkpoint every (minutes)",
+                         "Checkpoint folder", "Start from", "Every layer starts from random weights"}},
+        {"Generation", {"Generate samples while training"}},
+        {"Advanced", {"Worker threads", "Pin memory", "Report every", "a NaN loss stops at the next", "Waited for data"}},
+    };
+    s.Until([&] { return s.editor.GetLiveCompile()->CleanConfig() != nullptr; });
+    for (const auto& [tab, words] : tabs) {
+        s.Tab(tab);
+        std::string missing;
+        for (const char* word : words)
+            if (!Has(s.text, word)) missing += std::string(missing.empty() ? "" : ", ") + word;
+        Check(missing.empty(), std::string(tab) + (missing.empty() ? "" : " lacks: " + missing));
+        Check(Has(s.text, "one place batching is"), std::string(tab) + " has the line under it, and Apply");
+    }
+    s.dialog->Apply();
+    Check(s.Node()->parameters == before && s.Node()->description == description && !s.CanUndo(),
+          "an old Data Loader that was only looked at is as it was saved");
+}
+
+void TestApply(const Graph& graph) {
+    std::cout << "Apply writes what was changed\n";
+    Screen s(graph, graph.loader);
+    s.Frame();
+    const Params before = s.Node()->parameters;
+    ImGuiID tab = s.Tab("Training");
+    const ImGuiID drop = Id(Id(tab, "drop_last"), "Drop the last short batch");
+    s.Press(drop);
+    Check(s.Node()->parameters == before, "a tick is the dialog's until Apply");
+    s.dialog->Reset();
+    s.dialog->Apply();
+    Check(s.Node()->parameters == before && !s.CanUndo(), "Cancel drops it");
+    s.Press(drop);
+    s.dialog->Apply();
+    Params expected = before;
+    expected["drop_last"] = "true";
+    Check(s.Node()->parameters == expected, "Apply writes that one setting, and no other");
+    s.Undo();
+    Check(s.Node()->parameters == before && !s.CanUndo(), "in one Undo step");
+
+    tab = s.Tab("Balance");
+    s.Press(Id(Id(tab, "balance_classes"), "Balance training classes"));
+    s.dialog->Apply();
+    expected = before;
+    expected["balance_classes"] = "true";
+    expected["balance_mode"] = "oversample";
+    Check(s.Node()->parameters == expected && Has(s.Node()->description, "balanced=oversample"), "balancing starts with oversampling, as before");
+}
+
+void TestPins(const Graph& graph) {
+    std::cout << "A pin for another column\n";
+    Screen s(graph, graph.loader);
+    const ImGuiID tab = [&] {
+        s.Frame();
+        return s.Tab("Pins");
+    }();
+    Check(s.Until([&] { return !Has(s.text, "Finding the types"); }), "the types of the columns are found");
+    Check(Has(s.text, "Scores") && Has(s.text, "Loss") && Has(s.text, "note") && Has(s.text, "not used"),
+          "each pin names the node it is wired to, and the note is not used");
+    const Params before = s.Node()->parameters;
+    const auto links = s.editor.GetLinks();
+    const auto outputs = s.Node()->outputs;
+    const ImGuiID first_unused = Id(Id(Id(tab, "##pins"), 1000000), "##use");
+    s.Press(first_unused);
+    Check(s.Node()->parameters == before && Has(s.text, "nothing yet"), "a tick gives it a pin, on the screen first");
+    s.dialog->Apply();
+    s.Frame();
+    const auto& now = *s.Node();
+    Check(now.parameters.at("pins") == "Data: numbers(*); Labels: category(*label); note: text(note)" && now.outputs.size() == 3,
+          "Apply saves the list: " + (now.parameters.count("pins") ? now.parameters.at("pins") : "none"));
+    bool same = s.editor.GetLinks().size() == links.size();
+    for (size_t i = 0; same && i < links.size(); ++i)
+        same = s.editor.GetLinks()[i].from_pin == links[i].from_pin && s.editor.GetLinks()[i].to_pin == links[i].to_pin;
+    Check(same && now.outputs[0].id == outputs[0].id && now.outputs[1].id == outputs[1].id, "every wire is where it was");
+    s.Undo();
+    Check(s.Node()->parameters == before && s.Node()->outputs.size() == 2 && s.editor.GetLinks().size() == links.size(),
+          "one Undo takes the pin back");
+    s.Press(Id(tab, "Match to the data again"));
+    Check(Has(s.text, "Pin 'note' is added") && s.Node()->parameters == before, "matching says what it would do, and does nothing yet");
+    s.PressInCard(tab, "##match", "Leave them as they are");
+    Check(!Has(s.text, "Pin 'note' is added"), "the question goes");
+    s.dialog->Apply();
+    Check(s.Node()->parameters == before, "and leaves the pins when told to");
+}
+
+void TestBatch(const Graph& graph) {
+    std::cout << "See a batch\n";
+    Screen s(graph, graph.loader);
+    s.Frame();
+    s.Tab("See a batch");
+    const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 3, training, 6 rows"); });
+    Check(came, came ? "the first of the three batches of 16 Train rows" : "no batch came: " + s.text);
+    Check(Has(s.text, "Float32 [6, 2]") && (Has(s.text, "even") || Has(s.text, "odd")) && Has(s.text, "Every row has one size"),
+          "its values, its classes by name, its shape, and no filler");
+    s.Node()->parameters["batch_size"] = "16";
+    Check(s.Until([&] { return Has(s.text, "Batch 1 of 1, training, 16 rows"); }) && Has(s.text, "The first 8 rows of 16"),
+          "another batch size, another batch");
+}
+
+void TestNotReady() {
+    std::cout << "What to do first\n";
+    Graph g;
+    g.loader = g.Add(T::DataLoader, "Loader");
+    Screen s(g, g.loader);
+    s.Frame();
+    s.Tab("See a batch");
+    Check(Has(s.text, "Link a Data Input"), "a Data Loader without data says to link it");
+    const ImGuiID tab = s.Tab("Training");
+    s.Press(Id(tab, "Find the largest that fits"));
+    s.dialog->Apply();
+    Check(!s.CanUndo(), "a button that has nothing behind it does nothing");
+}
+
+void TestLargestBatch(const Graph& graph) {
+    std::cout << "Find the largest that fits\n";
+    gui::DataLoaderRunHooks hooks;
+    hooks.find_largest_batch = [](int, int first) {
+        gui::DataLoaderRunHooks::BatchSizeSearch search;
+        search.run = [first](const std::function<bool()>& stopped, const std::function<void(int)>& trying) {
+            trying(first * 2);
+            return gui::DataLoaderRunHooks::BatchSizeSearch::Found{stopped() ? 0 : first * 2, "24 rows do not."};
+        };
+        return search;
+    };
+    hooks.waited_for_data = [](int) { return std::string("3.1 % of the time"); };
+    Screen s(graph, graph.loader, std::move(hooks));
+    s.Frame();
+    const ImGuiID tab = s.Tab("Training");
+    s.Press(Id(tab, "Find the largest that fits"));
+    Check(s.Until([&] { return Has(s.text, "12 rows fit; it was 6. 24 rows do not."); }), "what was found is said");
+    Check(s.Node()->parameters.at("batch_size") == "6", "and is the dialog's until Apply");
+    s.dialog->Apply();
+    Check(s.Node()->parameters.at("batch_size") == "12", "Apply takes it");
+    s.Tab("Advanced");
+    Check(Has(s.text, "3.1 % of the time"), "the last run's wait for data is shown");
+}
+
+void TestRecordings() {
+    std::cout << "Recordings with their texts\n";
+    const auto graph = runs::PairsGraph("softmax", 1, 8);
+    Screen s(graph.g, graph.g.loader);
+    s.Frame();
+    const Params before = s.Node()->parameters;
+    s.Tab("Pins");
+    Check(Has(s.text, "These four pins are the parts of the recordings"), "the four pins are shown and say why they are fixed");
+    s.Tab("See a batch");
+    const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 2, training, 8 rows") && Has(s.text, "Filler in this batch"); });
+    Check(came, came ? "a batch with its filler" : "no batch came: " + s.text);
+    Check(Has(s.text, "striped = filler") && Has(s.text, ".wav"), "each recording by its file, the filler marked");
+    const std::regex seconds("[0-9]\\.[0-9][0-9] s");
+    Check(s.Until([&] { return std::regex_search(s.text, seconds); }), "with its seconds once it is read");
+    s.dialog->Apply();
+    Check(s.Node()->parameters == before, "the graph is as it was");
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_data_loader_dialog")) return 1;
+    const fs::path root = fs::temp_directory_path() /
+                          ("cyxwiz_data_loader_dialog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    cyxwiz::SetProjectCacheRoot(root / "project");
+    (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1600.0f, 1000.0f};
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    try {
+        const Graph graph = TableGraph();
+        TestTabs(graph);
+        TestApply(graph);
+        TestPins(graph);
+        TestBatch(graph);
+        TestNotReady();
+        TestLargestBatch(graph);
+        const runs::Entry entry = runs::WritePairs(root / "pairs");
+        const runs::Registered registered("speech", entry);
+        TestRecordings();
+    } catch (const std::exception& e) {
+        Check(false, std::string("threw: ") + e.what());
+    }
+    ImGui::DestroyContext();
+    cyxwiz::SetProjectCacheRoot({});
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    std::cout << (failures ? "FAIL" : "PASS") << " (" << failures << " failures)\n";
+    return failures ? 1 : 0;
+}

@@ -8,6 +8,7 @@
 // facts (truth report, dataset facts, compile result) and hands them in.
 
 #include "compiled_node_presentation.h"
+#include "data_loader_presentation.h"
 #include "layer_inside_presentation.h"
 #include "node_metadata.h"
 #include "sequence_fusion_presentation.h"
@@ -94,6 +95,10 @@ struct Setting {
     bool differs_from_default = false;
     std::string validation_error;   // empty when valid
     const Truth* truth = nullptr;   // the matching truth, if any
+    std::string meaningless;        // why it does nothing for the data at hand; its row is dimmed
+    bool locked = false;            // and cannot be changed
+    std::string part;               // the heading it stands under in a long group; empty: none
+    std::vector<std::string> columns;  // the ones to choose from, when not every column will do
 };
 
 // A line of text among a group's rows: what its settings come to, or why the
@@ -138,6 +143,12 @@ struct RawRow {
 // else its first non-empty line cut to a width, with a note ("89 lines").
 RawRow MakeRawRow(std::string key, const std::string& value);
 
+// A Data Loader's pins, above its groups.
+struct LoaderPins {
+    loader_view::NodePins node;
+    loader_view::PinsView view;
+};
+
 struct View {
     Header header;
     SettingsRoute route = SettingsRoute::Metadata;
@@ -147,6 +158,7 @@ struct View {
     std::string settings_note;               // "" when none; above the rows, or under a dialog-only node's facts
     bool settings_note_warns = false;        // the note says what Compile refuses (the warning colour)
     std::optional<DataFact> data;
+    std::optional<LoaderPins> loader_pins;
 
     LayerInside inside;                      // inside.applies when the node has steps inside
 
@@ -171,6 +183,9 @@ struct Inputs {
     bool custom_editor = false;     // metadata says Custom
     bool dialog_only = false;       // metadata says Dialog
     const CompiledNodeInputs* compiled = nullptr;  // nullptr: no compile facts
+    // Of a Data Loader (data_loader_facts.h); null: nothing is known of its data.
+    const loader_view::Facts* loader_data = nullptr;
+    const RecordingColumns* recordings = nullptr;
 };
 
 View Build(const Inputs& inputs);
@@ -180,14 +195,6 @@ View Build(const Inputs& inputs);
 inline constexpr const char* kPairedSpeechLoaderNote =
     "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
     "epochs, shuffle and drop-last are set here.";
-
-// The notes of the other Data Loaders: why this one has the pins it has.
-inline constexpr const char* kUnlinkedLoaderNote =
-    "No data reaches this Data Loader yet. Its pins follow the Data Input linked to it, through a Data Split or "
-    "straight: Data and Labels, or text, speaker, audio and durations for paired speech.";
-inline constexpr const char* kLoaderNote =
-    "The pins follow the data: this set leaves by Data and Labels. A paired speech set leaves by text, speaker, audio "
-    "and durations.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {
