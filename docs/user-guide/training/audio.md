@@ -278,6 +278,39 @@ A paired speech set can use the node when its durations are found by a
 **Monotonic Alignment**; durations read from a column count the whole
 recordings, so they refuse it.
 
+## Even out the level
+
+Recordings made at different distances or with other microphones differ in
+level, and a Mel Spectrogram shows that as clearly as the sound. Put an **Even
+Out the Level** node straight after the **Data Loader**, or straight before or
+after a **Voice Activity**. It makes each recording louder or softer by one gain
+of its own, so the sound keeps its shape.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **Level (dB)** | The level each recording is brought to: the root mean square of its samples, in dB of full scale | -23 |
+| **Peak limit (dB)** | No sample goes above this. A recording with loud peaks stays below the level for it. | -1 |
+| **Most gain (dB)** | No recording is raised by more than this, so one that holds almost nothing does not become a loud hiss. | 40 |
+
+The gain is the smallest of the three. Digital silence stays as it is.
+
+After a Voice Activity, the level is that of the sound that is left. Before it,
+the silence counts too, so a recording that is half silence is raised more. Data
+Studio adds the node after a Voice Activity; [drag it](../data-studio/sound-recipe.md#move-a-step)
+to change that.
+
+Train, Validation and Test recordings are evened out alike, once, when the
+recordings are prepared. In `examples/datasets/spoken_digits`, the recordings of
+theo are at -44 dB on average and the others between -22 and -25 dB; after the
+node all 400 are within about 1 dB of -23 dB.
+
+Use the node or Normalize's **Per clip**, not both, to take the level out.
+**Per clip** scales the finished features and hides how one recording differs
+from another in more than its level.
+
+The example `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph` has the node
+in a whole recipe.
+
 ## Scale the features
 
 Nothing scales audio features unless the graph says so. Add a **Normalize**
@@ -649,6 +682,11 @@ or is at a rate that cannot be taken to the sample rate.
 They are taken out before the Data Split, so the parts and the batches keep
 their sizes. A class without one usable recording is refused.
 
+A **Row Filter** between the Data Input and the Data Split leaves out more, by a
+condition or by name: see
+[Prepare recordings with a recipe](../data-studio/sound-recipe.md#leave-recordings-out-by-a-condition).
+Compile says how many of how many it left out.
+
 **silent_audio_files** counts the recordings that hold only silence, or
 almost (below -60 dBFS). Silence is data: they are used as they are.
 
@@ -663,7 +701,7 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 
 A model only understands the features it learned from, so a run's checkpoints
 record them: the sample rate, the clip mode and length, every setting of the
-feature node (its **Deltas** and window, PCEN and extra values included), the settings of a **Voice Activity**, the Normalize statistics and, for **Per bin**, the fitted
+feature node (its **Deltas** and window, PCEN and extra values included), the settings of a **Voice Activity** and an **Even Out the Level** and which comes first, the Normalize statistics and, for **Per bin**, the fitted
 values. **Run Test**, a warm start and a resumed run compare them with
 the graph and the recordings as they are now, and stop when one differs, with
 its name: "the Mel Spectrogram's scale is now log; the model trained with db".
@@ -689,7 +727,7 @@ name in the same folder avoids adding extra length to deep project paths.
 
 The next run reads the set and decodes nothing ("Reading the 11704 prepared
 recordings from ..."), as long as the recordings, the clip mode and length,
-every setting of the feature node, a **Voice Activity**'s settings and the device are the same. **Run Test**,
+every setting of the feature node, the settings and the order of a **Voice Activity** and an **Even Out the Level**, and the device are the same. **Run Test**,
 **Local Debug**, a warm start, a resumed run and the **Per bin** statistics
 read the same set. Change one of these, and the next run prepares a new set.
 
@@ -814,6 +852,9 @@ before anything else reads them"**, **"... reads the recordings before 'Voice
 Activity'"**: a **Voice Activity** has one place, straight after the Data
 Loader, and every node that read the Data Loader's recordings reads it
 instead. See [Leave the silence out](#leave-the-silence-out).
+
+The same holds for an **Even Out the Level**: these two come first, in the order
+you choose.
 
 **"... leaves the shortest recording of '...' without its silence no step"**:
 with **Whole clip**, a recording is too short for the named layer once a Voice

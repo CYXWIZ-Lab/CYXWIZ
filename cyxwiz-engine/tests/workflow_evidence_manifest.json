@@ -184,6 +184,13 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_sound_recipe",
+      "path": "examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on recordings that two Row Filters choose and Even Out the Level brings to one level before their silence is taken out.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_drone_sound_detector",
       "path": "examples/cyxgraph/drone_sound_detector.cyxgraph",
       "workflow_lane": "audio",
