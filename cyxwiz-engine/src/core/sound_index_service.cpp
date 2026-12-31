@@ -37,7 +37,8 @@ bool Update(const std::string& dataset, uint64_t generation, F&& f) {
 
 }  // namespace
 
-void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry::AudioDatasetEntry& entry, bool again) {
+void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry::AudioDatasetEntry& entry, bool again,
+                                 std::shared_ptr<HeardSounds> heard) {
     auto stop = std::make_shared<std::atomic<bool>>(false);
     uint64_t generation = 0;
     {
@@ -49,7 +50,7 @@ void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry:
     }
     AsyncTaskManager::Instance().RunAsync(
         "Indexing recordings " + dataset,
-        [dataset, entry, again, stop, generation](LambdaTask& task) {
+        [dataset, entry, again, stop, generation, heard = std::move(heard)](LambdaTask& task) {
             const auto started = std::chrono::steady_clock::now();
             const auto index = BuildSoundIndex(
                 entry,
@@ -64,7 +65,7 @@ void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry:
                                             std::to_string(done) + " of " + std::to_string(total));
                     return !stop->load();
                 },
-                again);
+                again, 0, heard.get());
             const auto table = index ? SoundIndexTable(*index) : nullptr;
             // Only while this build is current and the recordings are still
             // the ones loaded.

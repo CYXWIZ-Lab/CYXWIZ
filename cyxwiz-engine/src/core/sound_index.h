@@ -24,8 +24,10 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace arrow {
@@ -58,7 +60,7 @@ struct SoundFacts {
     float peak = 0.0f;       // the largest |sample|
     int64_t silent_start = 0, silent_end = 0;  // samples
     int64_t clipped = 0;     // samples in runs of kClippedRun or more at full scale
-    std::array<uint8_t, 16> digest{};  // of the samples and their rate
+    std::array<uint8_t, 16> digest{};  // of the samples and their rate, to tell copies
     // The lowest and highest sample of each column, 127 at the peak; a
     // recording of fewer samples than columns leaves the last ones 0.
     std::array<int8_t, 2 * kSoundWaveColumns> wave{};
@@ -109,16 +111,25 @@ struct SoundIndex {
 // `error`; never throws.
 SoundFacts ReadSoundFacts(const std::filesystem::path& file);
 
+// What LoadAudioManifest's check of the recordings found out for their index, in
+// the one decode of each; by their path inside the folder.
+struct HeardSounds {
+    std::mutex mutex;
+    std::unordered_map<std::string, SoundFacts> facts;
+};
+AudioFileCheck HearWhileChecking(std::shared_ptr<HeardSounds> heard);
+
 // Files read of those to read; return false to stop.
 using SoundIndexProgress = std::function<bool(size_t done, size_t total)>;
 
 // The index of a loaded audio dataset, on `threads` threads (0: a quarter of
 // the cores, at most 4, so work in front goes on). `again`: reads every file,
-// whatever was kept. Null when `progress` stopped it; what was read until then
-// is kept. Throws when the entry has no manifest.
+// whatever was kept. `heard`: what the check of these recordings found, taken
+// out of it; those files are not read again. Null when `progress` stopped it;
+// what was read until then is kept. Throws when the entry has no manifest.
 std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
                                                   const SoundIndexProgress& progress = {}, bool again = false,
-                                                  int threads = 0);
+                                                  int threads = 0, HeardSounds* heard = nullptr);
 
 // The index as a table, a row per recording: path, file, label and label_name
 // (a set with classes), the other categories, text, seconds, sample_rate,

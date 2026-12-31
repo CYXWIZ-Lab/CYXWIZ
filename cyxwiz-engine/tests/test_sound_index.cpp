@@ -253,6 +253,39 @@ void TestCategories(const fs::path& project) {
     Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
 }
 
+// A sample at full scale is another number in each format: 8 bits end at 127
+// of 128, u-law and A-law below that.
+void TestFullScale(const fs::path& project) {
+    std::printf("Clipping in every format\n");
+    const fs::path set = project / "full_scale";
+    auto loud = Tone(8000, 200.0, 8000, 1.6);
+    for (float& v : loud) v = std::clamp(v, -1.0f, 1.0f);
+    std::vector<float> above = Tone(8000, 200.0, 8000, 0.9);  // cut off at the top alone
+    for (float& v : above) v = std::clamp(v + 0.4f, -1.0f, 1.0f);
+    const std::pair<const char*, int> formats[] = {
+        {"8bit", SF_FORMAT_PCM_U8},   {"16bit", SF_FORMAT_PCM_16}, {"24bit", SF_FORMAT_PCM_24}, {"32bit", SF_FORMAT_PCM_32},
+        {"float", SF_FORMAT_FLOAT},   {"ulaw", SF_FORMAT_ULAW},    {"alaw", SF_FORMAT_ALAW}};
+    for (const auto& [name, format] : formats) {
+        WriteAudio(set / "a" / (std::string(name) + ".wav"), SF_FORMAT_WAV | format, 8000, loud);
+        WriteAudio(set / "a" / (std::string(name) + "_above.wav"), SF_FORMAT_WAV | format, 8000, above);
+        WriteAudio(set / "b" / (std::string(name) + "_below.wav"), SF_FORMAT_WAV | format, 8000, Tone(8000, 200.0, 8000, 0.9));
+    }
+    const auto index = BuildSoundIndex(Load(set));
+    for (const auto& [name, format] : formats) {
+        const auto& both = index->facts[RowOf(*index, "a/" + std::string(name) + ".wav")];
+        const auto& top = index->facts[RowOf(*index, "a/" + std::string(name) + "_above.wav")];
+        // 40 samples a period; a sine of 1.6 is above 1 for 0.57 of them.
+        Check(both.clipped >= 4000 && both.clipped <= 4800, std::string(name) + ": both sides are counted: " + std::to_string(both.clipped));
+        Check(top.clipped >= 1800 && top.clipped <= 2600, std::string(name) + ": the top alone too: " + std::to_string(top.clipped));
+        Check(index->facts[RowOf(*index, "b/" + std::string(name) + "_below.wav")].clipped == 0, std::string(name) + ": and none below it");
+    }
+    // The start of a FLAC file: samples it had, none that decode.
+    WriteAudio(set / "b/cut.flac", kFlac, 8000, Tone(8000, 440.0, 8000));
+    fs::resize_file(set / "b/cut.flac", 200);
+    const auto cut = BuildSoundIndex(Load(set));
+    Check(Found(*cut, "b/cut.flac") == "Cannot be read", "a file cut short is damaged, not empty: " + cut->Problem(RowOf(*cut, "b/cut.flac")));
+}
+
 // A file that could not be opened for a moment (another program had it) is
 // read by the next index: the loaded set trains with it.
 void TestOutOfReach(const fs::path& project) {
@@ -293,6 +326,37 @@ void TestNamesWithoutExtension(const fs::path& project) {
     Check(index->files_read == 5, "each file is read once, the two rows without one are looked at: " + std::to_string(index->files_read));
     index = BuildSoundIndex(entry);
     Check(index->files_read == 2, "and only those two again: " + std::to_string(index->files_read));
+}
+
+// One decode for the check of a set and for its index.
+void TestHeardWhileChecked(const fs::path& project) {
+    std::printf("Listened to while they are checked\n");
+    const fs::path set = project / "heard";
+    WriteSet(set);
+    WriteAudio(set / "b/song.mp3", SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III, 44100, Tone(30000, 440.0, 44100));
+    const Entry known = Load(set);
+    const auto alone = BuildSoundIndex(known, {}, true);
+    // Checked again: what the project kept of it goes.
+    for (const auto& file : fs::directory_iterator(cyxwiz::ProjectCacheDir("audio"))) fs::remove(file.path());
+    Entry entry = known;
+    const auto heard = std::make_shared<cyxwiz::HeardSounds>();
+    cyxwiz::LoadAudioManifest(entry, {}, cyxwiz::HearWhileChecking(heard));
+    const auto index = BuildSoundIndex(entry, {}, false, 0, heard.get());
+    Check(alone->files_read == 12 && index->files_read == 0, "no file is read for the index: " + std::to_string(index->files_read));
+    std::string other = entry.manifest->fingerprint == known.manifest->fingerprint ? "" : "fingerprint";
+    for (size_t r = 0; r < index->Count(); ++r) {
+        const auto& a = index->facts[r];
+        const auto& b = alone->facts[r];
+        const auto& row = entry.manifest->rows[r];
+        const auto& was = known.manifest->rows[r];
+        if (a.error != b.error || a.frames != b.frames || a.rms != b.rms || a.peak != b.peak || a.clipped != b.clipped ||
+            a.silent_start != b.silent_start || a.silent_end != b.silent_end || a.digest != b.digest || a.wave != b.wave)
+            other += " " + row.path;
+        if (row.frames != was.frames || row.rms != was.rms || row.unusable != was.unusable || a.frames != row.frames)
+            other += " row of " + row.path + " (" + was.unusable + "|" + row.unusable + ")";
+    }
+    Check(other.empty(), "the index and the check say what each says alone" + other);
+    Check(BuildSoundIndex(Load(set))->files_read == 0, "and it is kept");
 }
 
 // libsndfile has one place for why a file did not open, which every open clears.
@@ -410,8 +474,10 @@ int main() {
         TestTexts(set);
         TestKept(set);
         TestCategories(project);
+        TestFullScale(project);
         TestOutOfReach(project);
         TestNamesWithoutExtension(project);
+        TestHeardWhileChecked(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());

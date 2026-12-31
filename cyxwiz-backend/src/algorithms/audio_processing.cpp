@@ -134,6 +134,16 @@ std::string SampleFormatWord(int format) {
     }
 }
 
+float FullScale(int format) {
+    switch (format & SF_FORMAT_SUBMASK) {
+        case SF_FORMAT_PCM_S8:
+        case SF_FORMAT_PCM_U8: return 127.0f / 128.0f;
+        case SF_FORMAT_ULAW: return 32124.0f / 32768.0f;
+        case SF_FORMAT_ALAW: return 32256.0f / 32768.0f;
+        default: return 1.0f;
+    }
+}
+
 Sndfile OpenForWriting(const std::filesystem::path& path, SF_INFO info) {
     return Open(path, SFM_WRITE, info);
 }
@@ -191,7 +201,7 @@ AudioFileFacts Scan(const Sndfile& file, const SF_INFO& info, const Consume& con
     if (sf_error(file.get()) != SF_ERR_NO_ERROR)
         facts.error_message = "decoding stopped after " + std::to_string(facts.frames) + " frames (" + sf_strerror(file.get()) + ")";
     else if (facts.frames == 0)
-        facts.error_message = "the file holds no audio";
+        facts.error_message = audio::kNoSamples;
     else if (states_length && info.frames != facts.frames)
         facts.error_message = "its header says " + std::to_string(info.frames) + " frames, it holds " + std::to_string(facts.frames);
     else if (!std::isfinite(facts.rms))
@@ -412,26 +422,63 @@ void audio::SequentialMonoReader::Read(std::span<float> output) {
 #endif
 }
 
-AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
-    AudioFileFacts facts;
+namespace {
+
 #ifdef CYXWIZ_HAS_SNDFILE
+// What `scan` says of the opened file, or why it cannot be opened.
+template <typename ScanFile>
+AudioFileFacts CheckOpened(const std::filesystem::path& path, const ScanFile& scan) {
+    AudioFileFacts facts;
     std::error_code size_error;
-    if (std::filesystem::file_size(filepath, size_error) == 0 && !size_error) {
-        facts.error_message = "the file is empty (0 bytes)";
+    if (std::filesystem::file_size(path, size_error) == 0 && !size_error) {
+        facts.error_message = audio::kNoBytes;
         return facts;
     }
     SF_INFO info;
-    const Sndfile file = OpenForReading(filepath, info);
+    const Sndfile file = OpenForReading(path, info);
     if (!file) {
         facts.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
         return facts;
     }
-    return Scan(file, info, [](float) {});
+    return scan(file, info);
+}
+#endif
+
+}  // namespace
+
+AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
+#ifdef CYXWIZ_HAS_SNDFILE
+    return CheckOpened(filepath, [](const Sndfile& file, const SF_INFO& info) { return Scan(file, info, [](float) {}); });
 #else
     (void)filepath;
+    AudioFileFacts facts;
     facts.error_message = "reading audio files requires libsndfile (not available in this build)";
-#endif  // CYXWIZ_HAS_SNDFILE
     return facts;
+#endif  // CYXWIZ_HAS_SNDFILE
+}
+
+AudioFileFacts audio::CheckAudio(const std::filesystem::path& path, const std::function<void(const AudioFileStart&)>& start,
+                                 const std::function<void(std::span<const float>)>& hear) {
+#ifdef CYXWIZ_HAS_SNDFILE
+    return CheckOpened(path, [&](const Sndfile& file, const SF_INFO& info) {
+        start({info.samplerate, info.channels, info.frames == SF_COUNT_MAX || info.frames < 0 ? -1 : info.frames,
+               FullScale(info.format)});
+        std::array<float, 4096> block;
+        size_t used = 0;
+        const AudioFileFacts facts = Scan(file, info, [&](float v) {
+            block[used++] = v;
+            if (used < block.size()) return;
+            hear(block);
+            used = 0;
+        });
+        if (used > 0) hear(std::span<const float>(block.data(), used));
+        return facts;
+    });
+#else
+    (void)start;
+    (void)hear;
+    return AudioProcessing::CheckAudio(path);
+#endif  // CYXWIZ_HAS_SNDFILE
 }
 
 AudioFileHeader AudioProcessing::ReadAudioHeader(const std::filesystem::path& filepath) {

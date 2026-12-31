@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -32,28 +33,29 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr float kFullScale = 0.9999f;  // 16 bits reach 0.99997
-constexpr size_t kBlock = 16384;       // samples read at a time
-constexpr const char* kFormat = "sound_facts_v1";
+constexpr float kFullScale = 0.9999f;  // of the format's own; 16 bits reach 0.99997
+constexpr const char* kFormat = "sound_facts_v2";
 // A labels file's other column groups the recordings when it has at most this
 // many values, each of them twice or more on average.
 constexpr size_t kMostCategoryValues = 200;
 
 double Decibels(double value) { return 20.0 * std::log10(value); }  // -infinity for 0
 
-// What is found sample by sample.
+// What is found sample by sample in a file of `frames` samples.
 class Listener {
 public:
-    Listener(const AudioFileFacts& file, SoundFacts& facts)
-        : facts_(facts), piece_(std::max(1, file.sample_rate / 100)), frames_(file.frames),
-          columns_(std::min<int64_t>(file.frames, kSoundWaveColumns)) {
-        loudness_.reserve(static_cast<size_t>(frames_ / piece_) + 1);
+    Listener(const audio::AudioFileStart& file, int64_t frames, SoundFacts& facts)
+        : facts_(facts), full_scale_(kFullScale * file.full_scale), piece_(std::max(1, file.sample_rate / 100)), frames_(frames),
+          columns_(std::min<int64_t>(frames, kSoundWaveColumns)),
+          sums_{static_cast<uint64_t>(file.sample_rate), static_cast<uint64_t>(frames)} {
         low_.fill(0.0f);
         high_.fill(0.0f);
         NextColumn();
     }
 
+    // Every part but the last has an even number of samples.
     void Hear(std::span<const float> samples) {
+        Sum(samples);
         for (const float v : samples) {
             if (at_ == column_end_) NextColumn();
             float& low = low_[column_ - 1];
@@ -65,7 +67,7 @@ public:
                 low = std::min(low, v);
                 high = std::max(high, v);
             }
-            if (std::abs(v) >= kFullScale) {
+            if (std::abs(v) >= full_scale_) {
                 ++run_;
             } else if (run_ > 0) {
                 EndRun();
@@ -82,6 +84,8 @@ public:
 
     void Finish() {
         EndRun();
+        facts_.clipped = clipped_;
+        std::memcpy(facts_.digest.data(), sums_.data(), facts_.digest.size());
         for (int64_t c = 0; c < columns_; ++c)
             facts_.peak = std::max({facts_.peak, std::abs(low_[static_cast<size_t>(c)]), std::abs(high_[static_cast<size_t>(c)])});
         if (facts_.peak > 0.0f) {
@@ -111,57 +115,78 @@ private:
         column_empty_ = true;
     }
     void EndRun() {
-        if (run_ >= kClippedRun) facts_.clipped += run_;
+        if (run_ >= kClippedRun) clipped_ += run_;
         run_ = 0;
+    }
+    // Two sums over the samples, two at a time, each in a way of its own: 128
+    // bits that say whether two sounds are the same. SHA-256 took longer than
+    // the decode.
+    void Sum(std::span<const float> samples) {
+        const auto add = [this](uint64_t word) {
+            sums_[0] = (sums_[0] ^ word) * 0x9E3779B97F4A7C15ull;
+            sums_[0] ^= sums_[0] >> 32;
+            sums_[1] = (sums_[1] + word) * 0xC2B2AE3D27D4EB4Full;
+            sums_[1] ^= sums_[1] >> 29;
+        };
+        size_t i = 0;
+        for (; i + 2 <= samples.size(); i += 2) {
+            uint64_t word = 0;
+            std::memcpy(&word, &samples[i], sizeof(word));
+            add(word);
+        }
+        if (i < samples.size()) {
+            uint32_t word = 0;
+            std::memcpy(&word, &samples[i], sizeof(word));
+            add(word);
+        }
     }
 
     SoundFacts& facts_;
+    const float full_scale_;
     const int piece_;       // samples of 10 ms
     const int64_t frames_;
     const int64_t columns_;
     std::array<float, kSoundWaveColumns> low_, high_;
     int64_t at_ = 0, column_ = 0, column_end_ = 0;
     bool column_empty_ = true;
-    int64_t run_ = 0;
+    int64_t run_ = 0, clipped_ = 0;
+    std::array<uint64_t, 2> sums_;
     double energy_ = 0.0;
     int in_piece_ = 0;
     std::vector<float> loudness_;  // the mean square of each whole piece
 };
 
-// `known`: what the manifest found in the file; without a valid one the file is
-// checked first. Never throws.
-SoundFacts ReadKnownFile(const fs::path& file, const AudioFileFacts& known) {
-    SoundFacts facts;
-    try {
-        const AudioFileFacts checked = known.valid ? known : AudioProcessing::CheckAudio(file);
+// AudioProcessing::CheckAudio, and `facts` found in the same decode. A file whose
+// header gives another length than it has (an MP3) is decoded twice.
+AudioFileFacts Hear(const fs::path& file, SoundFacts& facts) {
+    AudioFileFacts checked;
+    int64_t frames = -1;
+    for (int time = 0; time < 2; ++time) {
+        facts = {};
+        std::optional<Listener> listener;
+        checked = audio::CheckAudio(
+            file,
+            [&](const audio::AudioFileStart& start) {
+                if (time == 0) frames = start.frames;
+                if (frames > 0) listener.emplace(start, frames, facts);
+            },
+            [&](std::span<const float> samples) {
+                if (listener) listener->Hear(samples);
+            });
         facts.sample_rate = checked.sample_rate;
         facts.channels = checked.channels;
         facts.frames = checked.frames;
         facts.rms = checked.rms;
         facts.error = checked.error_message;
-        if (!checked.valid) return facts;
-        audio::SequentialMonoReader reader(file, checked);
-        Listener listener(checked, facts);
-        Sha256Hasher hasher;
-        std::string digest, error;
-        const int32_t rate = checked.sample_rate;
-        bool hashed = hasher.Update({reinterpret_cast<const char*>(&rate), sizeof(rate)}, error);
-        std::vector<float> block(static_cast<size_t>(std::min<int64_t>(kBlock, checked.frames)));
-        for (int64_t left = checked.frames; left > 0;) {
-            const std::span<float> part(block.data(), static_cast<size_t>(std::min<int64_t>(left, static_cast<int64_t>(block.size()))));
-            reader.Read(part);
-            listener.Hear(part);
-            hashed = hashed && hasher.Update({reinterpret_cast<const char*>(part.data()), part.size_bytes()}, error);
-            left -= static_cast<int64_t>(part.size());
+        if (!checked.valid) break;
+        if (checked.frames == frames) {
+            listener->Finish();
+            break;
         }
-        listener.Finish();
-        if (!hashed || !hasher.Finish(digest, error)) throw std::runtime_error("its samples cannot be compared: " + error);
-        for (size_t i = 0; i < facts.digest.size(); ++i)
-            facts.digest[i] = static_cast<uint8_t>(std::stoi(digest.substr(2 * i, 2), nullptr, 16));
-    } catch (const std::exception& e) {
-        facts.error = e.what();
+        if (time > 0) facts.error = "its length changed while it was read";
+        frames = checked.frames;
     }
-    return facts;
+    return checked;
 }
 
 // ---- What was kept ----
@@ -419,9 +444,7 @@ void Judge(SoundIndex& index) {
         const SoundFacts& f = index.facts[r];
         uint32_t& checks = index.checks[r];
         if (!f.error.empty()) {
-            const bool there = rows[r].bytes > 0 || rows[r].modified != 0;
-            const bool empty = there && (rows[r].bytes == 0 || (f.sample_rate > 0 && f.frames == 0));
-            checks = empty ? kSoundEmpty : kSoundUnreadable;
+            checks = f.error == audio::kNoBytes || f.error == audio::kNoSamples ? kSoundEmpty : kSoundUnreadable;
             continue;
         }
         if (!(f.LevelDb() >= kQuietDb)) checks |= kSoundQuiet;
@@ -464,7 +487,25 @@ std::string_view SoundIndex::File(size_t row) const {
     return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
 
-SoundFacts ReadSoundFacts(const fs::path& file) { return ReadKnownFile(file, {}); }
+SoundFacts ReadSoundFacts(const fs::path& file) {
+    SoundFacts facts;
+    try {
+        Hear(file, facts);
+    } catch (const std::exception& e) {
+        facts.error = e.what();
+    }
+    return facts;
+}
+
+AudioFileCheck HearWhileChecking(std::shared_ptr<HeardSounds> heard) {
+    return [heard = std::move(heard)](const std::string& path, const fs::path& file) {
+        SoundFacts facts;
+        AudioFileFacts checked = Hear(file, facts);
+        const std::lock_guard<std::mutex> lock(heard->mutex);
+        heard->facts.insert_or_assign(path, std::move(facts));
+        return checked;
+    };
+}
 
 fs::path SoundIndex::Path(size_t row) const {
     return (folder / PathFromText(Inside(row))).make_preferred();
@@ -480,7 +521,8 @@ std::string SoundIndex::Problem(size_t row) const {
 }
 
 std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
-                                                  const SoundIndexProgress& progress, bool again, int threads) {
+                                                  const SoundIndexProgress& progress, bool again, int threads,
+                                                  HeardSounds* heard) {
     if (!entry.manifest) throw std::runtime_error("the recordings are not loaded: press Apply on the Data Input");
     auto index = std::make_shared<SoundIndex>();
     index->folder = entry.folder_path;
@@ -516,16 +558,28 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
     const auto can_keep = [&](size_t r) { return index->bytes[r] > 0 || written[r] != 0; };
     const fs::path path = KeptPath(entry);
     Kept kept = again ? Kept{} : ReadKept(path);
+    size_t used = 0;     // of those kept
+    bool fresh = false;  // something to keep that was not
     for (const size_t r : files) {
+        if (heard) {
+            if (const auto it = heard->facts.find(index->Inside(r)); it != heard->facts.end()) {
+                index->facts[r] = std::move(it->second);
+                fresh = fresh || can_keep(r);
+                continue;
+            }
+        }
         const auto it = kept.find(index->Inside(r));
-        if (it != kept.end() && can_keep(r) && it->second.bytes == index->bytes[r] && it->second.modified == written[r])
+        if (it != kept.end() && can_keep(r) && it->second.bytes == index->bytes[r] && it->second.modified == written[r]) {
             index->facts[r] = std::move(it->second.facts);
-        else
+            ++used;
+        } else {
             to_read.push_back(r);
+            fresh = fresh || can_keep(r);
+        }
     }
-    // Files that are gone or changed, or new ones to keep.
-    const bool outdated = kept.size() + to_read.size() != files.size() || std::any_of(to_read.begin(), to_read.end(), can_keep);
+    const bool outdated = fresh || used != kept.size();  // or files are gone
     kept.clear();
+    if (heard) heard->facts.clear();
 
     std::atomic<bool> stopped{false};
     std::mutex progress_mutex;
@@ -539,13 +593,11 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
         if (stopped) return;
         const size_t r = to_read[i];
         const AudioManifestRow& row = rows[r];
-        AudioFileFacts known;
-        known.sample_rate = row.sample_rate;
-        known.channels = row.channels;
-        known.frames = row.frames;
-        known.rms = row.rms;
-        known.valid = row.Usable() && row.frames > 0;
-        index->facts[r] = ReadKnownFile(index->Path(r), known);
+        SoundFacts& facts = index->facts[r];
+        facts = ReadSoundFacts(index->Path(r));
+        if (row.Usable() && facts.error.empty() &&
+            (facts.frames != row.frames || facts.sample_rate != row.sample_rate || facts.channels != row.channels))
+            facts.error = "it is another recording than the one that was loaded: press Apply on the Data Input";
         read[r] = 1;
         const std::lock_guard<std::mutex> lock(progress_mutex);
         ++done;

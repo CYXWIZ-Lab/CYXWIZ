@@ -150,7 +150,8 @@ void Keep(const fs::path& path, const AudioManifest& manifest) {
 
 // Decodes every listed file once (a file several rows name, once) and fills
 // what each holds.
-void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress) {
+void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
+                const AudioFileCheck& check) {
     std::map<std::string, std::vector<size_t>> rows_of;  // file -> its rows
     for (size_t i = 0; i < rows.size(); ++i)
         if (rows[i].Usable()) rows_of[rows[i].path].push_back(i);
@@ -164,7 +165,8 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
     WorkerPool pool(static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
     pool.Run(files.size(), [&](size_t i) {
         if (stopped) return;
-        const AudioFileFacts facts = AudioProcessing::CheckAudio(list.clips[files[i]->front()].path);
+        const AudioClip& clip = list.clips[files[i]->front()];
+        const AudioFileFacts facts = check ? check(clip.name, clip.path) : AudioProcessing::CheckAudio(clip.path);
         for (const size_t r : *files[i]) {
             rows[r].sample_rate = facts.sample_rate;
             rows[r].channels = facts.channels;
@@ -181,7 +183,7 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
 
 }  // namespace
 
-void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress) {
+void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress, const AudioFileCheck& check) {
     const auto started = std::chrono::steady_clock::now();
     const fs::path folder = ProjectCacheDir("audio");
     AudioClipList list = ListAudioClips(entry);
@@ -192,14 +194,14 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     const bool kept = ReadKept(path, list, *manifest);
     if (!kept) {
         for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
-        CheckFiles(list, manifest->rows, progress);
+        CheckFiles(list, manifest->rows, progress, check);
         Keep(path, *manifest);
     }
     manifest->class_names = std::move(list.class_names);
     manifest->paired = list.paired;
+    manifest->file_of = std::move(list.file_of);
     if (!list.group_column.empty()) {
         // Numbered by name, not by row: the same CSV in another row order
-    manifest->file_of = std::move(list.file_of);
         // splits alike (AssignGroupedSplitPartitions).
         manifest->group_column = list.group_column;
         for (const auto& clip : list.clips)
