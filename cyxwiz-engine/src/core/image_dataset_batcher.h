@@ -59,7 +59,7 @@ public:
     void SetFlatten(bool flatten) override;
     void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
     // The run's Data Loader (SplitRowOrder::SetLoader): an image's class is its
-    // label, and it has no length.
+    // label, and all are of one size: Count by Length changes nothing.
     void SetLoader(const RowOrderSettings& settings);
     // Batches are made ahead of the step that reads them: each is worked out
     // when it is made, not when the model first asks for its values.

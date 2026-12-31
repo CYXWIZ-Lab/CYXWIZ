@@ -363,17 +363,12 @@ void TestLengths(const std::vector<Media>& all, const fs::path& root) {
             s.loader.batch_by = LoaderSettings::CountBy::Length;
             s.loader.batch_length = 0.05;
         });
-        std::string refused;
-        size_t batches = 0;
-        try {
-            const auto batcher = all[m].make(by_length, false);
-            Begin(*batcher, 1);
-            batches = Batches(test::ReadPass(*batcher).rows)[0].size();
-        } catch (const std::exception& e) {
-            refused = e.what();
-        }
-        if (m == 0) Check(refused.find("set Count by to Rows") != std::string::npos, "pictures have no length to count by: " + refused);
-        else Check(batches == 2, "clips cut to 0.02 s count as 0.02 s each: two to 0.05 s");
+        // As Compile says of them: a batch holds batch_size rows.
+        const auto batcher = all[m].make(by_length, false), by_rows = all[m].make(Loader(), false);
+        Begin(*batcher, 1);
+        Begin(*by_rows, 1);
+        Check(test::ReadPass(*batcher).rows == test::ReadPass(*by_rows).rows,
+              all[m].name + ", all of one size: Count by Length changes nothing");
     }
     std::string refused;
     try {

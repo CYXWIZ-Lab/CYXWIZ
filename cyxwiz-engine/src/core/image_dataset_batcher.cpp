@@ -98,7 +98,11 @@ void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
 }
 
 void ImageDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
-    if (images_) order_.SetLoader(settings, {images_->Labels(), {}, {}});
+    if (!images_) return;
+    // Images of one size: as many rows as ever, whatever length was asked for.
+    RowOrderSettings by_rows = settings;
+    by_rows.loader.batch_by = LoaderSettings::CountBy::Rows;
+    order_.SetLoader(by_rows, {images_->Labels(), {}, {}});
 }
 
 const std::vector<std::string>& ImageDatasetBatcher::Files() const {
