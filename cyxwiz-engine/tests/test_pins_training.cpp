@@ -578,6 +578,7 @@ void TestExport() {
     const std::string code = cyxwiz::ExportGraphCodeChecked(m.g.nodes, m.g.links, cyxwiz::CodeFramework::PyTorch, error);
     Check(error.empty() && Has(code, "def forward(self, left_ear, right_ear"), "the PyTorch script's forward takes the pins, by names Python can read " + error);
     Check(!Has(code, "left ear") || Has(code, "# "), "a space in a pin's name stays out of its code");
+    Check(cyxwiz::ExportPartNames({"text", "text lengths"}) == std::vector<std::string>{"text", "pin_text_lengths"}, "nor is a pin called as another's lengths are");
     error.clear();
     const std::string text = cyxwiz::ExportGraphCodeChecked(PictureWithText().g.nodes, PictureWithText().g.links, cyxwiz::CodeFramework::PyTorch, error);
     Check(error.empty() && Has(text, "def forward(self, picture, text"), "a picture with its text " + error);

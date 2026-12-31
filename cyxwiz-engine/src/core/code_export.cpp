@@ -845,7 +845,8 @@ std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins) {
             if (kept) name += c;
             else if (name.empty() || name.back() != '_') name += '_';
         }
-        if (name.empty() || (name.front() >= '0' && name.front() <= '9') || kTaken.count(name) > 0 || name == "_")
+        // "<part>_lengths" is what the script calls a part's lengths.
+        if (name.empty() || (name.front() >= '0' && name.front() <= '9') || kTaken.count(name) > 0 || name == "_" || name.ends_with("_lengths"))
             name = "pin_" + name;
         const std::string base = name;
         for (size_t n = 2; std::find(names.begin(), names.end(), name) != names.end(); ++n) name = base + "_" + std::to_string(n);
