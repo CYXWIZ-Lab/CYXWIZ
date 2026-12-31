@@ -12,3 +12,5 @@ page: main-window/data-input-dialog.md
 Graphs saved before open with their label and roles, and train as before.
 
 Fixed on the way: a Parquet, Feather, Arrow or JSON Lines file of which only some columns were read got all of them back when Train loaded it again; the label of a file without a header row was dropped on Apply (its columns are now `f0`, `f1`, ... in Preview too, the names the load gives them); the message for an empty choice of columns named a tab that did not exist; and opening Data Studio's Profile put the project's column roles in place of the graph's, so a graph from another computer could lose its own. Profile now shows the graph's.
+
+- A column without a name, such as the index pandas writes, was trained on in a graph without a label although its role kept it out.

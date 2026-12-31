@@ -249,6 +249,11 @@ These are the same settings as the roles in Data Studio's
 here, and the other way round. A Data Split that names its own label column
 goes first, and the page says so.
 
+A column can have no name: pandas writes the index of a table so. It can be
+an input, be turned off or take a role; to use it as the label or the event,
+give it a name in the file first. A column whose cells no type can read
+stays off, and says why.
+
 **Read it from the file**, off, leaves the column in the file: it takes no
 memory, and no step of the graph can read it. Its row stays, so that you can
 turn it on again; **Read every column** does it for all.

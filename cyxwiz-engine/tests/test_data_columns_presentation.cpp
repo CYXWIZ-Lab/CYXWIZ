@@ -127,6 +127,24 @@ void TestUse() {
     Check(!RowOf(facts, "a").in_use && !RowOf(facts, "a").can_turn && Has(RowOf(facts, "a").use_note, "Weight column"), "the Data Loader's weight column is no input, and says where that is set");
 }
 
+// pandas writes the index of a table as a column without a name.
+void TestNoName() {
+    ColumnsFacts facts = FactsOf({{"", Whole({0, 1, 2})}, {"a", Reals({1.5, 2.5, 3.5})}, {"y", Whole({0, 1, 0})}});
+    ColumnRow row = RowOf(facts, "");
+    Check(row.in_use && row.can_turn && row.use_note.empty(), "a column without a name is an input that can be turned off: " + row.use_note);
+    for (const UseChoice& choice : UseChoicesOf(facts, row)) {
+        const bool by_name = choice.use == ColumnUse::Label || choice.use == ColumnUse::Event;
+        Check(Has(choice.problem, "no name") == by_name, choice.word + (by_name ? " asks for a name" : " needs none") + ": " + choice.problem);
+    }
+    SetUse(facts, row, ColumnUse::Off);
+    row = RowOf(facts, "");
+    Check(!row.in_use && row.can_turn && facts.saved.roles == Parameters{{"", "ignore"}}, "turned off it stays off: " + row.use_note);
+    gui::MLNode node;
+    WriteSavedColumns({}, facts.saved, node.parameters);
+    Check(RoleKeptOutColumns(node, "", nullptr).size() == 1 && RoleKeptOutColumns(node, "y", nullptr).size() == 1,
+          "and training leaves it out, with a label and without one");
+}
+
 // The label and the event as they were set on the Source tab.
 void TestLabel() {
     ColumnsFacts facts = FactsOf({{"time", Reals({1.5, 2.5, 3.5, 9})}, {"event", Whole({0, 1, 0, 1})}, {"kind", Texts({"x", "y", "x", "y"})}, {"a", Reals({1, 2, 3, 4})}});
@@ -537,6 +555,7 @@ int main() {
     try {
         TestTheDrawing();
         TestUse();
+        TestNoName();
         TestLabel();
         TestSteps();
         TestType();

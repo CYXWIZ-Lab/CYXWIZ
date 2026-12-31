@@ -22,6 +22,7 @@ using Types = std::vector<std::shared_ptr<const TypeOfData>>;
 using FirstOfName = std::unordered_map<std::string_view, size_t>;
 
 const char* const kDrawnBy = "the Data Loader draws the rows by it: change its Weight column there";
+const char* const kNoName = "the column has no name to choose it by: give it one in the file first";
 const char* const kStoredAsText = "numbers stored as text are not an input until you turn them on";
 
 std::string CountOfRows(size_t count, size_t rows) {
@@ -347,7 +348,7 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
             row.type.reason = row.use_note = look.no_type;
         } else if (!loaded.empty() && !loaded.count(column.name) && column.name != facts.time_column) {
             row.use_note = "not read from the file: turn it on to read it";
-        } else if (column.name == facts.weight_column) {
+        } else if (!facts.weight_column.empty() && column.name == facts.weight_column) {
             row.can_turn = false;
             row.use_note = kDrawnBy;
         } else if (UseOfRole(role) != ColumnUse::Input) {
@@ -421,7 +422,9 @@ std::vector<TypeChoiceRow> TypeChoicesOf(const ColumnsFacts& facts, const Column
 std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& row) {
     const std::string no_type = row.type.id.empty() ? facts.looks[row.look].no_type : std::string();
     const bool drawn_by = !facts.weight_column.empty() && row.name == facts.weight_column;
-    const std::string label_first = facts.saved.label.empty() ? "Choose the label first: the loss reads the event with it." :
+    const std::string no_name = row.name.empty() ? kNoName : "";
+    const std::string label_first = !no_name.empty() ? no_name :
+                                    facts.saved.label.empty() ? "Choose the label first: the loss reads the event with it." :
                                     row.use == ColumnUse::Label ? "This column is the label. Choose another label first." : "";
     std::vector<UseChoice> choices = {
         {ColumnUse::Input, UseWord(ColumnUse::Input), "The model reads it.", drawn_by ? kDrawnBy : no_type},
@@ -433,7 +436,7 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
          "the value and its rows.\n"
          "A loss for numbers reads the values as they are, one a row: its last layer has one output.\n"
          "Of a table in memory with no step before the Data Split, compiling the graph already checks every row.",
-         no_type},
+         no_name.empty() ? no_type : no_name},
         {ColumnUse::Event, UseWord(ColumnUse::Event),
          "Read with the label by a loss that takes both (Cox Loss): 1 = the event happened, 0 = it had not when the row was followed for "
          "the last time. The label is then the time, a number above 0. Every row needs both. With another loss it is an input.\n"

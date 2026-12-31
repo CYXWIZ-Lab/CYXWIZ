@@ -26,7 +26,7 @@ inline std::vector<std::pair<std::string, std::string>> RoleKeptOutColumns(
         return kept_out;
     }
     for (const auto& [column, role] : parsed.items()) {
-        if (!role.is_string() || column == label) continue;
+        if (!role.is_string() || (!label.empty() && column == label)) continue;  // a column can have no name
         const std::string id = role.get<std::string>();
         if (id == "id" || id == "group" || id == "weight" || id == "ignore") kept_out.emplace_back(column, id);
     }
