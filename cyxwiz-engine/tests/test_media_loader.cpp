@@ -8,18 +8,23 @@
 #include "media_set_test_util.h"
 #include "oracle/training_oracle_test.h"
 
+#include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/speech_batcher.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 
 #include <spdlog/sinks/callback_sink.h>
 #include <spdlog/spdlog.h>
 
+#include <arrayfire.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -28,6 +33,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -363,17 +369,12 @@ void TestLengths(const std::vector<Media>& all, const fs::path& root) {
             s.loader.batch_by = LoaderSettings::CountBy::Length;
             s.loader.batch_length = 0.05;
         });
-        std::string refused;
-        size_t batches = 0;
-        try {
-            const auto batcher = all[m].make(by_length, false);
-            Begin(*batcher, 1);
-            batches = Batches(test::ReadPass(*batcher).rows)[0].size();
-        } catch (const std::exception& e) {
-            refused = e.what();
-        }
-        if (m == 0) Check(refused.find("set Count by to Rows") != std::string::npos, "pictures have no length to count by: " + refused);
-        else Check(batches == 2, "clips cut to 0.02 s count as 0.02 s each: two to 0.05 s");
+        // As Compile says of them: a batch holds batch_size rows.
+        const auto batcher = all[m].make(by_length, false), by_rows = all[m].make(Loader(), false);
+        Begin(*batcher, 1);
+        Begin(*by_rows, 1);
+        Check(test::ReadPass(*batcher).rows == test::ReadPass(*by_rows).rows,
+              all[m].name + ", all of one size: Count by Length changes nothing");
     }
     std::string refused;
     try {
@@ -466,6 +467,71 @@ void TestMadeAhead(const std::vector<Media>& all) {
         }
 }
 
+size_t HeldBytes() {
+    size_t allocated = 0, buffers = 0, held = 0, held_buffers = 0;
+    af::sync();
+    af::deviceMemInfo(&allocated, &buffers, &held, &held_buffers);
+    return held;
+}
+
+// While batches are made ahead the model computes on the same device, and the
+// debugger asks the same source for rows of its own.
+void TestBesideTheModel(const std::vector<Media>& all) {
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    for (const Media& media : all) {
+        const size_t before = HeldBytes();
+        {
+            const auto one_by_one = media.make(Loader(), false);
+            const auto expected = RunPasses(*one_by_one, media);
+            const std::vector<size_t> asked = {3, 0};
+            const auto rows = one_by_one->GetSourceSamples(asked);
+            const uint64_t shown = rows ? test::BatchHash(*rows) : 0;
+            std::atomic<int> wrong_steps{0}, wrong_rows{0}, steps{0};
+            const auto beside = [&](auto work, std::atomic<int>& wrong, const std::atomic<bool>& over) {
+                return std::thread([&, work] {
+                    try {
+                        af::setBackend(backend);
+                        af::setDevice(device);
+                        do {
+                            wrong += work() ? 0 : 1;
+                            ++steps;
+                        } while (!over);
+                    } catch (const std::exception& e) {
+                        std::printf("beside the batches: %s\n", e.what());
+                        ++wrong;
+                    }
+                });
+            };
+            const auto step = [] {
+                const af::array x = af::moddims(af::range(af::dim4(64 * 64)), 64, 64) / 4096.0f;
+                return af::sum<float>(af::matmul(x.T(), x)) + af::sum<float>(af::abs(af::fft(x)));
+            };
+            const float value = step();
+            int differ = 0;
+            for (int i = 0; i < 5; ++i) {
+                cyxwiz::PrefetchBatcher prefetch(media.make(Loader(), true), 3, media.name);
+                std::atomic<bool> over{false};
+                std::thread model = beside([&] { return step() == value; }, wrong_steps, over);
+                std::thread debugger = beside([&] {
+                    const auto again = prefetch.GetSourceSamples(asked);
+                    return again.has_value() == rows.has_value() && (!again || test::BatchHash(*again) == shown);
+                }, wrong_rows, over);
+                differ += RunPasses(prefetch, media) != expected;
+                over = true;
+                model.join();
+                debugger.join();
+            }
+            Check(differ == 0 && wrong_steps == 0 && wrong_rows == 0,
+                  media.name + ": made ahead beside a model at work and rows asked for, all three are right (" +
+                      std::to_string(differ) + ", " + std::to_string(wrong_steps) + " and " + std::to_string(wrong_rows) +
+                      " wrong of 5 rounds and " + std::to_string(steps) + " steps)");
+        }
+        Check(HeldBytes() == before, media.name + ": nothing stays on the device (" + std::to_string(HeldBytes()) + " bytes, " +
+                                         std::to_string(before) + " before)");
+    }
+}
+
 cyxwiz::TrainingConfiguration RunOf(const std::string& name, std::vector<size_t> input, const fs::path& root) {
     cyxwiz::TrainingConfiguration config;
     config.is_valid = true;
@@ -507,7 +573,8 @@ cyxwiz::TrainingConfiguration RunOf(const std::string& name, std::vector<size_t>
 // batch and Validation's, with batches made ahead and without, on every core and
 // on two Worker threads.
 void TestRuns(const Sets& sets, const fs::path& root) {
-    size_t queues = 0;  // batch queues started, as the log says
+    size_t queues = 0;   // batch queues started, as the log says
+    size_t stop_at = 0;  // stopped after so many losses; 0: not
     const auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>([&queues](const spdlog::details::log_msg& line) {
         queues += std::string_view(line.payload.data(), line.payload.size()).find("started async queue") != std::string_view::npos;
     });
@@ -522,7 +589,11 @@ void TestRuns(const Sets& sets, const fs::path& root) {
         Check(executor != nullptr, "the run is made " + error);
         if (!executor) return losses;
         executor->Train(
-            3, 4, [&](int, int, int, float loss, float) { losses.push_back(loss); },
+            3, 4,
+            [&](int, int, int, float loss, float) {
+                losses.push_back(loss);
+                if (losses.size() == stop_at) executor->Stop();
+            },
             [&](int, float loss, float, float val_loss, float, float) { losses.insert(losses.end(), {loss, val_loss}); }, nullptr);
         return losses;
     };
@@ -543,6 +614,14 @@ void TestRuns(const Sets& sets, const fs::path& root) {
         Check(plain.size() == 3 * (3 + 2) && ahead == plain, name + ": the same losses made ahead (" +
                                                                  std::to_string(plain.size()) + " of them)");
         Check(train(recipes[i], *configs[i], 2, 2) == plain, name + ": and with two Worker threads");
+        const size_t before = HeldBytes();
+        train(recipes[i], *configs[i], 2);
+        stop_at = 2;
+        const auto stopped = train(recipes[i], *configs[i], 2);
+        stop_at = 0;
+        Check(stopped.size() >= 2 && stopped.size() < plain.size() && HeldBytes() == before,
+              name + ": ended or stopped, it leaves nothing on the device (" + std::to_string(HeldBytes()) + " bytes, " +
+                  std::to_string(before) + " before)");
         auto balanced = *configs[i];
         balanced.balance_classes = true;
         balanced.balance_mode = "oversample";
@@ -551,6 +630,80 @@ void TestRuns(const Sets& sets, const fs::path& root) {
               name + ": Balance classes adds the rows it draws (" + std::to_string(more.size()) + " losses)");
     }
     spdlog::default_logger()->sinks().pop_back();
+}
+
+// Batches cut by length: epochs differ in how many they have, and the
+// optimizer's schedule was laid by the first one's. The run goes to its end,
+// the rate staying the last one if it takes more steps, and a run resumed at
+// an epoch of another number of batches goes on with the same schedule.
+void TestScheduleByLength(const Sets& sets, const fs::path& root) {
+    auto config = RunOf("whole sounds", {static_cast<size_t>(cyxwiz::AudioSetClipSamples(sets.whole)), 1}, root);
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    config.audio_preprocessing.clip_samples = cyxwiz::AudioSetClipSamples(sets.whole);
+    config.layers[0].type = gui::NodeType::GlobalAvgPool;
+    config.layers[0].input_shape = config.input_shape;
+    config.layers[0].output_shape = config.layers[1].input_shape = {1};
+    config.layers[1].output_shape = {3};
+    config.batch_size = 100;
+    config.loader.batch_by = LoaderSettings::CountBy::Length;
+    config.loader.batch_length = 0.4;
+    config.epochs = 12;
+    config.warmup_ratio = 0.25f;
+    const auto recipe = cyxwiz::AudioTrainingRecipe(sets.whole);
+    struct Ran {
+        std::vector<int> batches;   // by epoch
+        std::vector<float> losses;  // by epoch
+        cyxwiz::TrainingMetrics metrics;
+    };
+    const auto train = [&](const std::string& schedule, const std::string& folder, const fs::path& resume) {
+        auto run = config;
+        run.lr_schedule = schedule;
+        std::string error;
+        Ran ran;
+        const auto executor = recipe.make(std::move(run), 100, error);
+        Check(executor != nullptr, "the run is made " + error);
+        if (!executor) return ran;
+        cyxwiz::RunIdentity identity;
+        identity.run_id = "by-length";
+        executor->SetRunFolder(root / folder);
+        executor->EnableResumeCheckpoints(identity, 100);
+        if (!resume.empty()) executor->SetResumeFrom(resume);
+        executor->Train(
+            12, 100,
+            [&](int epoch, int, int total, float, float) {
+                ran.batches.resize(12);
+                ran.batches[static_cast<size_t>(epoch - 1)] = total;
+            },
+            [&](int, float loss, float, float, float, float) { ran.losses.push_back(loss); }, nullptr);
+        ran.metrics = executor->GetMetrics();
+        return ran;
+    };
+    for (const std::string schedule : {"one_cycle", "warmup_cosine"}) {
+        const Ran straight = train(schedule, "by_length_" + schedule, {});
+        int steps = 0, other = 0;  // `other`: the last epoch of another number of batches than the first
+        std::string counts;
+        for (size_t e = 0; e < straight.batches.size(); ++e) {
+            steps += straight.batches[e];
+            counts += " " + std::to_string(straight.batches[e]);
+            if (straight.batches[e] != straight.batches[0]) other = static_cast<int>(e) + 1;
+        }
+        const int laid = straight.batches.empty() ? 0 : 12 * straight.batches[0];
+        Check(other > 1 && steps > laid, schedule + ": the epochs have" + counts + " batches, more than 12 times the first's");
+        Check(straight.metrics.terminal_status == "completed" && straight.metrics.optimizer_step_count == steps &&
+                  straight.metrics.scheduler_step_count == laid,
+              schedule + ": the run goes past the schedule's end to its own (" + std::to_string(straight.metrics.optimizer_step_count) +
+                  " steps, a schedule of " + std::to_string(straight.metrics.scheduler_step_count) + ") " +
+                  straight.metrics.terminal_reason);
+        const fs::path from = root / ("by_length_" + schedule) / cyxwiz::TrainingResumeCheckpointName(other, 0);
+        const Ran resumed = train(schedule, "by_length_resumed_" + schedule, from);
+        const std::vector<float> rest(straight.losses.begin() + std::min<std::ptrdiff_t>(other - 1, std::ssize(straight.losses)),
+                                      straight.losses.end());
+        Check(resumed.metrics.terminal_status == "completed" && !rest.empty() && resumed.losses == rest &&
+                  resumed.metrics.learning_rate == straight.metrics.learning_rate,
+              schedule + ": resumed at epoch " + std::to_string(other) + " it goes on as the straight run did " +
+                  resumed.metrics.terminal_reason);
+    }
 }
 
 }  // namespace
@@ -573,7 +726,9 @@ int main() {
         TestValidationBatchSize(all);
         TestLengths(all, root);
         TestMadeAhead(all);
+        TestBesideTheModel(all);
         TestRuns(sets, root);
+        TestScheduleByLength(sets, root);
     } catch (const std::exception& e) {
         Check(false, std::string("no exception: ") + e.what());
     }

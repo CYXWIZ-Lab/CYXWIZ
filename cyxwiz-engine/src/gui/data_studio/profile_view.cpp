@@ -250,6 +250,7 @@ void ProfileView::Render() {
     if (own_ == Own::Images) return own(*image_);
     if (own_ == Own::Recordings) {
         sound_->SetShowCheck(on_samples);
+        sound_->SetFix(on_fix);
         return own(*sound_);
     }
     RenderOverview();

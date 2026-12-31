@@ -9,6 +9,7 @@
 #include "graph_label_column.h"
 #include "graph_node_factory.h"
 #include "loader_settings_compile.h"
+#include "media_row_filter.h"
 #include "node_value_reader.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
@@ -46,7 +47,8 @@ std::string Parameter(const gui::MLNode& node, const char* key) {
 }
 
 // The node whose table the loader's rows come from: the Data Input, or the last
-// step before the Data Split. Null: nothing is linked.
+// step before the Data Split. One that only says which files train makes no
+// table: its rows are those of the node before it. Null: nothing is linked.
 const gui::MLNode* FeederOf(const gui::MLNode& loader, const DataLoaderFacts::Graph& graph) {
     const gui::MLNode* at = &loader;
     for (size_t steps = 0; steps <= graph.nodes.size(); ++steps) {
@@ -54,7 +56,7 @@ const gui::MLNode* FeederOf(const gui::MLNode& loader, const DataLoaderFacts::Gr
         const auto link = std::find_if(graph.links.begin(), graph.links.end(),
                                        [&](const gui::NodeLink& l) { return l.to_pin == at->inputs.front().id; });
         at = link == graph.links.end() ? nullptr : NodeById(graph.nodes, link->from_node);
-        if (!at || at->type != gui::NodeType::DataSplit) return at;
+        if (!at || (at->type != gui::NodeType::DataSplit && !ReadsMediaFiles(*at, graph.nodes, graph.links))) return at;
     }
     return nullptr;
 }
@@ -166,6 +168,9 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
             facts.one_length = sounds->clip_mode != AudioClipMode::Whole;
         }
     }
+    // The files the graph leaves out are in no batch.
+    if (!facts.table && graph.compiled && graph.compiled->dataset_name == dataset)
+        facts.rows = std::max<int64_t>(0, facts.rows - static_cast<int64_t>(graph.compiled->excluded_files.size()));
     facts.no_classes = std::move(no_classes);
     key += "\n" + dataset + "\n" + std::to_string(facts.rows) + "\n" + std::to_string(train_share) + "\n" + facts.no_classes + "\n" +
            (random ? *random ? "random" : "fixed" : "") + "\n" + label_type + "\n" + weight_column + "\n" + look_key + "\n" + std::to_string(facts.set.size()) +
@@ -178,8 +183,11 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         look_ = look_key.empty() ? nullptr : std::make_shared<Look>();
         if (look_) {
             const std::string folder = input ? PathText(PathFromText(Parameter(*input, "file_path")).parent_path()) : std::string();
+            // Whichever way the task ends, stopped before it began or by an
+            // error too: the types are then those the storage says.
+            const std::shared_ptr<void> ends(nullptr, [look = look_](void*) { look->done = true; });
             AsyncTaskManager::Instance().RunAsync("Finding the types of the columns of " + dataset,
-                [look = look_, memory, disk, settings, folder](LambdaTask&) {
+                [look = look_, ends, memory, disk, settings, folder](LambdaTask&) {
                     ColumnSampleOptions options;
                     options.label = settings.label;
                     options.folder = folder;
@@ -191,7 +199,6 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
                         look->set = TableColumns(*table->schema(), settings, &samples);
                         look->readable_as = TypesThatRead(samples);
                     }
-                    look->done = true;
                 });
         }
     }

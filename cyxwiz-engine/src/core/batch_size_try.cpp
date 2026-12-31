@@ -47,6 +47,11 @@ TrainingConfiguration TryConfiguration(TrainingConfiguration config, const std::
     config.loader.batches_per_epoch = 0;
     config.loader.stop_after_steps = 0;
     config.loader.stop_after_minutes = 0;
+    // Every row once, and as many in a batch as were asked for: Rows per class
+    // holds a batch to the classes there are, and drawn rows may miss the longest.
+    config.loader.rows_per_class = 0;
+    config.loader.weight_column.clear();
+    config.balance_classes = false;
     config.drop_last = false;
     // Gradients added up beside a batch's own: the second batch has both.
     config.grad_accum_steps = std::min(config.grad_accum_steps, 2);
@@ -135,6 +140,19 @@ Batch TakeLargestBatch(IBatcher& source, TriedRows& rows, const std::function<bo
     }
     rows.took_longest = true;
     return largest;
+}
+
+RepeatedBatch::RepeatedBatch(const IBatcher& source, Batch batch, size_t times, size_t ahead)
+    : source_(source), batch_(std::move(batch)), times_(times) {
+    const auto hold = [this](const Tensor& tensor) {
+        if (TensorHasValues(tensor)) ahead_.emplace_back(static_cast<dim_t>(tensor.NumBytes()), u8);
+    };
+    for (; ahead > 0; --ahead) {
+        hold(batch_.data);
+        hold(batch_.labels);
+        hold(batch_.paired_data);
+        for (const BatchField& field : batch_.fields) hold(field.values);
+    }
 }
 
 LargestBatchOutcome FindLargestBatch(const TrainingRecipe& recipe, TrainingConfiguration config, int first,

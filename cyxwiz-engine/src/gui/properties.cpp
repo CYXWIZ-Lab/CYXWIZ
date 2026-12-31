@@ -322,7 +322,8 @@ void Properties::BuildView(MLNode& node, std::optional<cyxwiz::NodeMetadata>& me
     in.node = &node;
     in.metadata = metadata;
     in.nodes = node_editor_ ? &node_editor_->GetNodes() : nullptr;
-    in.links = node_editor_ ? &node_editor_->GetLinks() : nullptr;
+    std::vector<NodeLink> links;
+    in.links = node_editor_ ? &node_editor_->LinksOn(node.id, links) : nullptr;
     in.truth = properties_truth::ResolveNodeTruth(node, truth_context);
     const std::string dataset_name = ParamOrEmpty(node, "dataset_name").empty() ? ParamOrEmpty(node, "dataset") : ParamOrEmpty(node, "dataset_name");
     for (const auto& fact : dataset_facts_) {

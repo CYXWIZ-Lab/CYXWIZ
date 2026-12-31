@@ -246,6 +246,7 @@ void TestSpokenDigits() {
     Check(view.balance == "Balanced.", "balanced");
     const sp::Finding* quiet = FindingOf(view, "quiet");
     Check(quiet && Has(quiet->text, "100 are very quiet, and all are of speaker theo: about 2"), quiet ? quiet->text : "no finding");
+    Check(quiet && quiet->count == 100 && quiet->fix, "a step of Prepare can help with them");
     const sp::Finding* silence = FindingOf(view, "long_silence");
     Check(silence && Has(silence->text, "58 have silence in more than 30 % of their length, 48 of them of speaker lucas"),
           silence ? silence->text : "no finding");

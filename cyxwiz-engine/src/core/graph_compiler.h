@@ -226,6 +226,28 @@ struct AudioFrameValues {
 };
 
 /**
+ * What one Row Filter over a set of recordings or pictures did
+ * (media_row_filter.h), in the order the rows pass them.
+ */
+struct MediaRowFilterResult {
+    int node_id = -1;
+    std::string node;
+    size_t read = 0;      // the rows the filters before it kept
+    size_t left_out = 0;  // of these
+};
+
+/**
+ * The Even Out the Level node's settings: the preparation brings each
+ * recording, whole, to one level before a clip is cut from it.
+ */
+struct AudioLevel {
+    audio::LevelSpec spec;
+    // The node comes after a Voice Activity: the level is the sound's that is
+    // left, not that of the recording with its silence.
+    bool after_voice_activity = false;
+};
+
+/**
  * The Voice Activity node's settings (TOFIX251 251.21b): the preparation takes
  * the silence out of each recording, whole, before a clip is cut from it.
  */
@@ -280,6 +302,8 @@ struct AudioPreprocessingConfig {
     AudioFeatureOptions options;
     // The Voice Activity node's (TOFIX251 251.21b); unset without one.
     std::optional<AudioVoiceActivity> voice_activity;
+    // The Even Out the Level node's; unset without one.
+    std::optional<AudioLevel> level;
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 
@@ -802,10 +826,13 @@ struct TrainingConfiguration {
     cyxwiz::ImageChannelLayout image_channels;
     // The Advanced Augment node that set image_augmentation.mix (mixup / cutmix).
     int image_mix_node_id = -1;
-    // The Quality Analyzer node and the files its analysis leaves out of
-    // training (the image batcher skips them; they stay on disk).
+    // The Quality Analyzer node (image graphs).
     int image_quality_node_id = -1;
-    std::vector<std::string> image_excluded_files;
+    // The files of the training set that no part of the split holds, by the
+    // paths its index lists: what a Quality Analyzer and the Row Filters leave
+    // out of a set of pictures or recordings. They stay on disk.
+    std::vector<std::string> excluded_files;
+    std::vector<MediaRowFilterResult> row_filters;  // what each of those Row Filters did
     // The images the image index found unreadable (the training dataset's and
     // any wired role's): training leaves them out before the split, as the
     // compile counted, so its parts are the counted ones (TOFIX178 1.5).

@@ -11,6 +11,7 @@
 #include "audio_file_test_util.h"
 #include "audio_graph_test_util.h"
 #include "oracle/oracle_test.h"
+#include "algorithms/sequential_mono_reader.h"
 #include "role_transform_test_util.h"
 
 #include "../src/core/audio_clip_list.h"
@@ -19,6 +20,7 @@
 #include "../src/core/sha256_digest.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/path_text.h"
+#include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/gui/loaders/audio_loader.h"
 
@@ -36,6 +38,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -334,6 +337,36 @@ void TestKeptCheck(const fs::path& root) {
     std::ofstream(kept) << "{ broken";
     cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
     Check(calls > 0 && again.num_samples == 40, "a kept check that cannot be read is made again");
+
+    // Another program has one file during an Apply: the next one looks at it again, and at no other.
+    fs::remove(kept);
+    size_t looked = 0;
+    std::mutex mutex;
+    bool held = true;
+    const auto check = [&](const std::string& path, const fs::path& file) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++looked;
+        if (!held || path != "a/7.wav") return cyxwiz::AudioProcessing::CheckAudio(file);
+        cyxwiz::AudioFileFacts facts;
+        facts.error_message = std::string(cyxwiz::audio::kNotOpened) + " (System error.)";
+        return facts;
+    };
+    cyxwiz::PreparedAudioSpec spec;
+    spec.sample_rate = 8000;
+    const auto key = [&] { return cyxwiz::PreparedAudioSetKey(again, spec, "cpu"); };
+    const std::string whole = key();
+    cyxwiz::LoadAudioManifest(again, {}, check);
+    Check(looked == 40 && again.num_samples == 39 && key() != whole, "a file that does not open is left out, of the prepared set's name too");
+    looked = 0;
+    cyxwiz::LoadAudioManifest(again, {}, check);
+    Check(looked == 1 && again.num_samples == 39, "the next Apply looks at that file alone (" + std::to_string(looked) + ")");
+    held = false;
+    looked = 0;
+    cyxwiz::LoadAudioManifest(again, {}, check);
+    Check(looked == 1 && again.num_samples == 40 && key() == whole, "it opens now, and is a recording like the others");
+    looked = 0;
+    cyxwiz::LoadAudioManifest(again, {}, check);
+    Check(looked == 0 && again.num_samples == 40, "which is kept");
 }
 
 // A labels CSV with a group column (TOFIX251 251.11): 4 speakers x 3 classes x

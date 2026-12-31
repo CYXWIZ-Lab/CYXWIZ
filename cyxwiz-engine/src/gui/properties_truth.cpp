@@ -3247,7 +3247,7 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         if (from->inputs.empty()) return {};
         at = from->id;
         pin = from->inputs.front().id;
-        if (from->type != NodeType::VoiceActivity) reader = at;
+        if (!cyxwiz::IsRecordingStepNode(from->type)) reader = at;
     }
     return {};
 }

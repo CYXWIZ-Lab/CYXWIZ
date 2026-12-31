@@ -270,6 +270,29 @@ void CheckRecipeFingerprint() {
     Check(EditorModelFingerprint({f.source, f.sink}, {}, {}) == cyxwiz::ModelGraphFingerprint({f.source, f.sink}, {}),
           "a graph without subgraphs keeps its fingerprint");
 }
+// A node inside an expanded subgraph loses the pin that led out of it, or into it.
+void CheckGoneBoundaryPin() {
+    for (const bool input : {false, true}) {
+        Fixture f;
+        f.group.expanded = true;
+        f.nodes.push_back(f.first);
+        f.nodes.push_back(f.second);
+        f.links.push_back(f.internal);
+        std::vector<SubgraphData> groups{f.group};
+        Check(DropGoneBoundaryPins(f.nodes, f.links, groups).empty() && f.links.size() == 3, "a boundary whose pins are there stays");
+        if (input) f.nodes[3].inputs = {Pin(29, true)};
+        else f.nodes[4].outputs = {Pin(39, false)};
+        Reject([&] { f.Save(); }, "the graph cannot be saved with a boundary on a pin that went");
+        const auto removed = DropGoneBoundaryPins(f.nodes, f.links, groups);
+        Check(removed.size() == 1 && removed[0].find(input ? "'Node 5' Data from 'Node 1'" : "'Node 5' Result to 'Node 4'") != std::string::npos,
+              "the link that went is named");
+        f.group = groups.front();
+        const json saved = f.Save();
+        Check(saved["subgraphs"][0]["inputs"].size() == (input ? 0u : 1u) && saved["subgraphs"][0]["outputs"].size() == (input ? 1u : 0u) &&
+                  saved["links"].size() == 1 && saved["links"][0]["id"] == (input ? 3 : 1),
+              "the graph is saved with the rest of the boundary and its link");
+    }
+}
 int main(int argc, char** argv) {
     try {
         if (argc == 3 && std::string(argv[1]) == "--read") {
@@ -280,6 +303,7 @@ int main(int argc, char** argv) {
             CheckGraphRemoval();
             CheckGraphEdits();
             CheckRecipeFingerprint();
+            CheckGoneBoundaryPin();
             Fixture f;
             const json original = f.Save();
             Check(original["nodes"].size() == 3, "collapsed root contains wrapper and external nodes");

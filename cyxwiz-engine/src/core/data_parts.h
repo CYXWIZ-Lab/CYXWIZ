@@ -113,6 +113,10 @@ std::string PinsText(const std::vector<DataPin>& pins);
 // is then left as it was. A type nobody registered is kept (its plugin may come
 // back): PinsProblem names it.
 bool ParsePins(const std::string& text, std::vector<DataPin>& pins, std::string& error);
+// The pins of a list as far as it can be read, each at its place in it: one with
+// a setting this version does not know keeps its name, type and columns, and
+// the wires saved by the places stay on their pins. ParsePins' for a whole list.
+std::vector<DataPin> ReadablePins(const std::string& text);
 
 // A list that cannot be used, whatever the data: no pins, a pin without a name,
 // two of one name, a type that is not there, a setting the type does not have.

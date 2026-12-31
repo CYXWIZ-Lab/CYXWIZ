@@ -16,10 +16,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
+
+class LeaveOutAction;
 
 // What a tile says over its picture (each may be null or empty).
 struct SampleTileText {
@@ -59,8 +62,6 @@ public:
     virtual void RenderPreview(size_t row, float width) = 0;
     // Under the grid, about the picked sample.
     virtual void RenderUnderGrid(size_t /*row*/) {}
-    // More things to do with it, on the line of "Show in folder".
-    virtual void RenderActions(size_t /*row*/) {}
 
     // The viewer's own controls, right aligned in the toolbar.
     virtual float ViewerControlsWidth() const = 0;
@@ -83,6 +84,8 @@ void RenderIndexWaiting(const char* many, const ImageIndexStatus& status, const 
 
 class SamplesView {
 public:
+    // `leave_out` outlives the page.
+    explicit SamplesView(LeaveOutAction& leave_out) : leave_out_(leave_out) {}
     ~SamplesView() { Leave(); }
     // A type of data the page can show.
     void Add(std::unique_ptr<SampleKind> kind) { kinds_.push_back(std::move(kind)); }
@@ -117,13 +120,26 @@ private:
     void Pick(const samples::View& view, long long row);
     void Open(Layout from);
     void SetPick(const std::string& category, const std::string& value);
+    // A click on a sample: with Ctrl it joins those picked, or leaves them.
+    void Click(size_t row);
+    bool Picked(const samples::View& view, size_t row) const {
+        return static_cast<long long>(row) == view.selected || with_.contains(static_cast<uint32_t>(row));
+    }
+    void RenderLeaveOut(const samples::View& view, size_t row);
 
+    LeaveOutAction& leave_out_;
     std::vector<std::unique_ptr<SampleKind>> kinds_;
     SampleKind* kind_ = nullptr;
     std::string dataset_;
     samples::Input input_;
+    std::set<uint32_t> with_;              // picked beside input_.selected (Ctrl)
     samples::View view_;
-    std::string view_key_;
+    std::string view_key_;       // the rows of view_
+    struct Turned {              // and what is shown of them
+        size_t page = 0, per_page = 0;
+        long long selected = -1;
+        bool operator==(const Turned&) const = default;
+    } turned_;
     uint64_t samples_seen_ = 0;
     char search_[128] = {};
     bool sorted_by_header_ = false;        // the list's, not the toolbar's Sort

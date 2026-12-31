@@ -494,6 +494,7 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     scheduler_controller_.reset();
     ConfigureWeightDecayExclusions();
     graph_schedule_pending_ = false;
+    graph_schedule_steps_ = 0;
     range_test_.reset();
     range_test_done_ = false;
     health_.reset();
@@ -2237,8 +2238,14 @@ void TrainingExecutor::Train(
                 return stop_requested_.load() || std::chrono::steady_clock::now() >= reading_ends;
             });
             if (stop_requested_.load()) break;
+            // A run's batches made ahead (Prefetch) wait beside this one, any
+            // of them as large, as far as the epoch has more; the reader's own
+            // queue is ended and given back.
+            const size_t more = active_sequence_batcher ? 0 : std::max<size_t>(1, source.GetNumBatches()) - 1;
+            source.Reset();
             tried_batch.emplace(source, std::move(largest),
-                                size_t{2} * static_cast<size_t>(std::max(1, config_.grad_accum_steps)));
+                                size_t{2} * static_cast<size_t>(std::max(1, config_.grad_accum_steps)),
+                                std::min(more, static_cast<size_t>(std::max(0, config_.prefetch_factor))));
             af::deviceGC();  // the sizes the reading left in ArrayFire's cache
         }
 
@@ -2767,11 +2774,13 @@ void TrainingExecutor::Train(
 
     // Mark complete. A range test that has its curve completed (TOFIX242
     // 2.2e, TRN-23: it ended as a stop, "cancelled / user_cancelled").
-    if (terminal_status.empty()) {
-        terminal_status = stop_requested_.load() ? "cancelled" : "completed";
-        terminal_reason = stop_requested_.load() ? "user_cancelled"
-                          : range_test_done_      ? "range_test_finished"
-                                                  : "completed_all_epochs";
+    // A Stop that comes while the last epoch ends (its preview, its checkpoint)
+    // is a Stop, whatever ended the epochs: what follows a run is left out.
+    if (const bool stopped = stop_requested_.load(); stopped || terminal_status.empty()) {
+        terminal_status = stopped ? "cancelled" : "completed";
+        terminal_reason = stopped            ? "user_cancelled"
+                          : range_test_done_ ? "range_test_finished"
+                                             : "completed_all_epochs";
     }
     const std::string limit_words = RunLimitWords(terminal_reason);
     if (!limit_words.empty()) {
@@ -3414,7 +3423,11 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
         ++m.optimizer_step_count;
     });
     ++round_steps_;
-    if (scheduler_controller_) {
+    // Batches cut by length: later epochs can have more of them than the first,
+    // which the schedule was laid by. Past its end its last rate stays.
+    const bool schedule_over = graph_schedule_steps_ > 0 && scheduler_controller_ &&
+                               scheduler_controller_->GetCompletedOptimizerSteps() >= graph_schedule_steps_;
+    if (scheduler_controller_ && !schedule_over) {
         ApplySchedulerAdvance(
             scheduler_controller_->OnOptimizerStep());
     }
@@ -3647,7 +3660,7 @@ CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config) {
     split.stratified = config.stratified && split.group_column.empty() && !split.whole_classes;
     split.seed = config.split_seed;
     split.shuffle = config.dataset_roles.policy.shuffle;
-    split.excluded_files = config.image_excluded_files;
+    split.excluded_files = config.excluded_files;
     return split;
 }
 
@@ -3887,7 +3900,14 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     if (config_.loader.stop_after_steps > 0 && !round_run_) total = std::min<long long>(total, config_.loader.stop_after_steps);
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
+    // Cut by length, this epoch can have another number of batches than the
+    // run's first: a resumed run keeps the schedule its checkpoint was laid by.
+    if (resume_state && config_.loader.batch_by == LoaderSettings::CountBy::Length) {
+        const auto& saved = resume_state->scheduler_state.hyperparameters;
+        if (const auto steps = saved.find("total_steps"); steps != saved.end()) total = static_cast<long long>(steps->second);
+    }
     const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
+    graph_schedule_steps_ = static_cast<int>(total);
     scheduler_controller_ = std::make_unique<TrainingSchedulerController>(spec);
     if (!scheduler_controller_->Attach(*optimizer_, resume_state, error)) {
         scheduler_controller_.reset();
@@ -4131,6 +4151,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
     double wait_total_ms = 0.0;  // of the fetches, what the loop stood waiting (a queued batch: nothing)
+    LoaderSample made;           // how the last batch was made
     bool last_batch_reported = false;
     int last_checked_batch = 0;
     const auto read_epoch_sums = [&]() {
@@ -4337,6 +4358,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
         wait_total_ms += loader.wait_ms >= 0.0f ? loader.wait_ms : fetch_ms;
+        made = loader;
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
         // The step, its error named once with the batch (TOFIX251 251.13,
@@ -4718,6 +4740,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     UpdateMetrics([&](TrainingMetrics& m) {
         publish(m);
         m.data_wait_share = wait_share;
+        m.last_batch_made = made;
         if (train_measure) m.train_measure = std::move(*train_measure);
     });
     if (batch_num > 0) {

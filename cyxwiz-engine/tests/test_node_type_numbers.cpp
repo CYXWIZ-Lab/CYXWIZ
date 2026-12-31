@@ -441,9 +441,10 @@ static_assert(Number(NodeType::Rprop) == 420);
 static_assert(Number(NodeType::LARS) == 421);
 static_assert(Number(NodeType::PairedEmbeddings) == 422);
 static_assert(Number(NodeType::MatchingPairsLoss) == 423);
+static_assert(Number(NodeType::EvenLevel) == 424);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 424);
+static_assert(Number(NodeType::Unknown) == 425);
 
 }  // namespace
 

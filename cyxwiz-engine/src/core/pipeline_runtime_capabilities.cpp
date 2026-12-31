@@ -438,6 +438,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::Chroma, std::nullopt, false},
         {"VoiceActivity", "VoiceActivity takes the silence out of the recordings when training prepares them (Train, Run Test, Local Debug); a pipeline run does not read recordings",
          gui::NodeType::VoiceActivity, std::nullopt, false},
+        {"EvenLevel", "EvenLevel brings the recordings to one level when training prepares them (Train, Run Test, Local Debug); a pipeline run does not read recordings",
+         gui::NodeType::EvenLevel, std::nullopt, false},
         {"ReLU", "ReLU is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
          gui::NodeType::ReLU, std::nullopt, false},
         {"Sigmoid", "Sigmoid is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
@@ -1595,6 +1597,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::VoiceActivity, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set takes each recording's silence out once on the training device, before a clip is cut from "
+         "it, read in Train, Run Test and Local Debug"},
+        {gui::NodeType::EvenLevel, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set brings each recording to one level once on the training device, before a clip is cut from "
          "it, read in Train, Run Test and Local Debug"},
         {gui::NodeType::Pitch, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set measures it once on the training device, one value a Mel frame, and the speech batch "

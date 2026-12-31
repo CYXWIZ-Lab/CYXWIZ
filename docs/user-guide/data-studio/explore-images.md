@@ -99,6 +99,15 @@ When an image exceeds the display device's texture limit, the Viewer
 averages the pixels down to fit. Its longer side reaches the limit exactly.
 The cursor readout and histograms still use the full-size decoded image.
 
+## Leave images out of training
+
+**Leave it out** beside a picked image takes it out of Train, Validation and
+Test. To take several, hold Ctrl and click each one, or show those of one check
+and select **Pick all N shown by the filter**; the button then says **Leave
+these N out**. The files stay where they are: the graph on the canvas gets a
+[Row Filter](image-recipe.md#leave-images-out) that names them, and Ctrl+Z on
+the canvas undoes that. **Use it again** takes an image back.
+
 ## See what the model sees
 
 **What the model sees**, folded under the grid (click it to open), runs the
@@ -114,7 +123,7 @@ on the ArrayFire device:
 A graph without random transforms says every epoch sees the same images.
 Normalize is left out so the pictures stay viewable. The section runs again
 when the graph's image steps change. To change the steps, see
-[Prepare images with the image recipe](image-recipe.md).
+[Prepare images with the recipe](image-recipe.md).
 
 Changed in 1.0.8: the view was named *Images*.
 

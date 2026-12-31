@@ -86,7 +86,7 @@ public:
     // Of the last Batch: the rows of this epoch before it, and a number for
     // its row `i` to draw that row's random changes from: the row's own, or,
     // where a row can come twice in an epoch, one no other place has.
-    size_t Place() const { return place_; }
+    size_t Place() const { return before_; }
     int64_t DrawKey(size_t i) const;
 
     const RowOrderSettings& Settings() const { return settings_; }
@@ -100,10 +100,12 @@ private:
     void ChooseRows();
     void GroupByClass();
     void WeighRows();
+    [[noreturn]] void ThrowNoWeight() const;
 
     void CountEpoch();
     size_t RoundBatches() const;
     void GoToRoundOf(size_t b);
+    std::span<const uint32_t> RowsOf(size_t at) const;  // the round's batch read `at`th
     void DrawRound(std::mt19937& rng, std::mt19937& balance_rng);
     void DrawBalanced(std::mt19937& rng);
     void DrawWeighed(std::mt19937& rng);
@@ -146,7 +148,9 @@ private:
     std::vector<uint32_t> batch_order_;  // which full batch is read when; empty: as they lie
     std::vector<uint32_t> views_;
     std::span<const uint32_t> batch_;
-    size_t place_ = 0;
+    size_t at_ = 0;                         // the last Batch's number in the round
+    size_t round_before_ = 0, before_ = 0;  // the epoch's rows before the round, and before that batch
+    size_t place_ = 0;                      // where its first row lies, over all rounds: no other batch has it
     bool comes_again_ = false;  // a row can come twice in the epoch
 
     // Working space, kept so that no epoch after the first allocates.

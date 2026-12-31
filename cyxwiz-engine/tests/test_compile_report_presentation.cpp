@@ -269,10 +269,14 @@ void CheckTrainingMemory() {
               Contains(group.rows[5].second, "the optimizer step, which adds 5.00 MB") &&
               !Contains(group.rows[5].second, "Not counted"),
           "total row: " + group.rows[5].second);
+    Check(group.rows[4].second.find("made ahead") == std::string::npos, "no batch is made ahead: " + group.rows[4].second);
+    m.batches_ahead = 2;
     m.backward_bytes = 9ull * 1024 * 1024;
     m.gradient_bytes += 4096;
     m.not_counted = {"the output of 'A'", "the output of 'B'"};
     r = BuildReport(in);
+    Check(Contains(r.config.back().rows[4].second, "the inputs of 2 batches made ahead"),
+          "the batches made ahead: " + r.config.back().rows[4].second);
     Check(Contains(r.config.back().rows[5].second, "the backward pass, which adds 9.00 MB") &&
               Contains(r.config.back().rows[5].second, "not known: the output of 'A', the output of 'B'") &&
               Contains(r.config.back().rows[1].second, "frozen layers keep theirs too"),

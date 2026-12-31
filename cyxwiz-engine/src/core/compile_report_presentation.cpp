@@ -282,7 +282,12 @@ void AddConfig(Report& r, const ConfigFacts& c) {
                                                        " (kept but not trained: frozen layers and BatchNorm running statistics)");
         memory.rows.emplace_back("Activations", FormatCompiledBytes(m.activation_bytes) + " (batch " +
                                                     std::to_string(m.batch_size) +
-                                                    ": each layer's output and what it keeps for the backward pass)");
+                                                    ": each layer's output and what it keeps for the backward pass" +
+                                                    (m.batches_ahead > 0 ? "; with the inputs of " +
+                                                                               Count(static_cast<size_t>(m.batches_ahead),
+                                                                                     "batch", "batches") + " made ahead"
+                                                                         : std::string()) +
+                                                    ")");
         std::string total = "about " + FormatCompiledBytes(m.total_bytes) + " at the peak, " +
                             (m.PeaksInOptimizerStep() ? "the optimizer step, which adds "
                                                       : "the backward pass, which adds ") +

@@ -342,6 +342,9 @@ public:
     // A Data Loader's list of pins changed: each link follows its pin, one Undo
     // step. The links of a pin that is gone, named as above.
     std::vector<std::string> ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change);
+    // The links as node `node_id` has them: inside an expanded subgraph those on
+    // the subgraph's own pins are on the pins they lead to, made in `room`.
+    const std::vector<NodeLink>& LinksOn(int node_id, std::vector<NodeLink>& room) const;
     // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
     // the graph as it is, with that node's parameters as they were before.
     void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);
@@ -1321,6 +1324,7 @@ private:
     // the reason when the subgraph does not qualify.
     bool SetSubgraphPreparationRecipe(int node_id, bool recipe);
     bool IsSubgraphMember(int node_id) const;
+    void DropGoneBoundaryPins(std::vector<std::string>& removed_links);  // adds those it removed
 
     const MLNode* FindNodeById(int node_id) const;
     MLNode* FindNodeById(int node_id);  // Non-const version

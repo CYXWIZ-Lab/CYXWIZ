@@ -21,6 +21,7 @@
 #include "debug_numerics.h"
 #include "error_codes.h"
 #include "graph_training_prep.h"
+#include "media_row_filter.h"
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
@@ -298,6 +299,7 @@ SmokeRunResult SmokeRunExecutor::Run(
         } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
             auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
             if (!entry || entry->paired) throw std::runtime_error("Load a single-input audio dataset.");
+            *entry = WithoutExcludedFiles(std::move(*entry), config.dataset_name, config);
             stage = "Prepare audio features";
             auto audio = MakeAudioTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config), &label_policy);
             ApplyAudioInputShape(audio->FeatureShape(), config);

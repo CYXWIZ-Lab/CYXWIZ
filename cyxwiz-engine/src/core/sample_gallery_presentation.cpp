@@ -173,6 +173,27 @@ View Build(const Input& in) {
     Sort(in, order);
     v.matching = order.size();
     v.matching_text = CountText(order.size()) + " of " + CountText(count) + " " + source.Many();
+    v.matches = std::move(order);
+    Turn(in, v);
+    return v;
+}
+
+void Turn(const Input& in, View& v) {
+    if (!in.source) return;
+    const Source& source = *in.source;
+    const size_t count = source.Count();
+    const auto& categories = source.Categories();
+    const auto& checks = source.Checks();
+    const std::vector<uint32_t>& order = v.matches;
+    v.shown.clear();
+    for (auto* texts : {&v.files, &v.tags, &v.flags, &v.sizes}) texts->clear();
+    v.groups.clear();
+    v.cells.clear();
+    v.selected = v.previous = v.next = -1;
+    v.detail_title.clear();
+    v.detail.clear();
+    v.position.clear();
+    v.strip.clear();
 
     // The page.
     const size_t per_page = std::max<size_t>(1, in.per_page);
@@ -228,8 +249,6 @@ View Build(const Input& in) {
         const size_t to = std::min(order.size(), place + in.strip_radius + 1);
         v.strip.assign(order.begin() + static_cast<std::ptrdiff_t>(from), order.begin() + static_cast<std::ptrdiff_t>(to));
     }
-    v.matches = std::move(order);
-    return v;
 }
 
 }  // namespace cyxwiz::samples

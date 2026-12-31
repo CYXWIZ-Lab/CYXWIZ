@@ -97,12 +97,18 @@ void RowOrder::ChooseRows() {
     const auto class_of = [&](size_t i) {  // 0: none
         return facts_.classes.empty() ? size_t{0} : static_cast<size_t>(std::max(facts_.classes[rows_[i]], -1) + 1);
     };
+    // The one batch is not drawn by weight, but a row of weight 0 never comes.
+    const auto comes = [&](size_t i) {
+        return loader.rows != Rows::OneBatch || loader.weight_column.empty() || facts_.weights[rows_[i]] > 0.0f;
+    };
     std::vector<uint32_t> left;
     for (size_t i = 0; i < rows_.size(); ++i) {
+        if (!comes(i)) continue;
         const size_t c = class_of(i);
         if (c >= left.size()) left.resize(c + 1, 0);
         ++left[c];
     }
+    if (left.empty()) ThrowNoWeight();
 
     std::seed_seq seed{settings_.seed, uint32_t{1}};
     std::mt19937 rng(seed);
@@ -120,7 +126,7 @@ void RowOrder::ChooseRows() {
         for (const uint32_t c : classes) take[c] = std::min(left[c], static_cast<uint32_t>(loader.rows_per_class));
     } else {
         // The classes' shares of one batch, the rows over to the largest remainders.
-        const uint64_t n = rows_.size(), wanted = std::min<uint64_t>(batch, n);
+        const uint64_t n = std::accumulate(left.begin(), left.end(), uint64_t{0}), wanted = std::min<uint64_t>(batch, n);
         std::vector<uint32_t> by_remainder(left.size());
         std::iota(by_remainder.begin(), by_remainder.end(), 0u);
         uint64_t over = wanted;
@@ -135,6 +141,7 @@ void RowOrder::ChooseRows() {
 
     used_.reserve(std::accumulate(take.begin(), take.end(), size_t{0}));
     for (size_t i = 0; i < rows_.size(); ++i) {
+        if (!comes(i)) continue;
         const size_t c = class_of(i);
         if (portable::Below(rng, left[c]--) >= take[c]) continue;
         --take[c];
@@ -174,6 +181,11 @@ void RowOrder::GroupByClass() {
         if (const int c = class_of(i); c >= 0) class_rows_[at[static_cast<size_t>(c)]++] = RowAt(i);
 }
 
+void RowOrder::ThrowNoWeight() const {
+    throw std::invalid_argument("the Weight column '" + settings_.loader.weight_column +
+                                "' is 0 for every Train row: no row would be drawn.");
+}
+
 void RowOrder::WeighRows() {
     const std::string column = "the Weight column '" + settings_.loader.weight_column + "'";
     const size_t n = Count();
@@ -185,7 +197,7 @@ void RowOrder::WeighRows() {
                                         " in row " + std::to_string(RowAt(i)) + ": a weight is a number, 0 or more.");
         sum += weight;
     }
-    if (!(sum > 0.0)) throw std::invalid_argument(column + " is 0 for every Train row: no row would be drawn.");
+    if (!(sum > 0.0)) ThrowNoWeight();
 
     // Vose's table: each row below the mean is filled up by one above it.
     std::vector<double> share(n);
@@ -215,7 +227,7 @@ void RowOrder::BeginEpoch(uint64_t seed) {
 }
 
 void RowOrder::BeginEpoch() {
-    round_ = round_first_ = place_ = 0;
+    round_ = round_first_ = round_before_ = at_ = before_ = place_ = 0;
     batch_ = {};
     DrawRound(rng_, balance_rng_);
     if (settings_.loader.batches_per_epoch > 0) later_rounds_ = portable::Bits64(rng_);
@@ -246,17 +258,25 @@ std::span<const uint32_t> RowOrder::Batch(size_t b) {
     if (b >= batches_) return batch_ = {};
     if (b < round_first_) throw std::logic_error("RowOrder: a batch was asked for after a later round's");
     GoToRoundOf(b);
-    size_t at = b - round_first_;
-    if (at < batch_order_.size()) at = batch_order_[at];
-    const size_t first = batch_start_.empty() ? at * width_ : batch_start_[at];
-    const size_t end = batch_start_.empty() ? std::min(first + width_, order_.size()) : batch_start_[at + 1];
-    place_ = round_ * order_.size() + first;
-    batch_ = std::span<const uint32_t>(order_).subspan(first, end - first);
+    if (b - round_first_ < at_) {
+        at_ = 0;
+        before_ = round_before_;
+    }
+    for (; at_ < b - round_first_; ++at_) before_ += RowsOf(at_).size();
+    batch_ = RowsOf(at_);
+    place_ = round_ * order_.size() + static_cast<size_t>(batch_.data() - order_.data());
     const int views = settings_.loader.views_per_row;
     if (views <= 1) return batch_;
     views_.clear();
     for (const uint32_t row : batch_) views_.insert(views_.end(), static_cast<size_t>(views), row);
     return batch_ = views_;
+}
+
+std::span<const uint32_t> RowOrder::RowsOf(size_t at) const {
+    if (at < batch_order_.size()) at = batch_order_[at];
+    const size_t first = batch_start_.empty() ? at * width_ : batch_start_[at];
+    const size_t end = batch_start_.empty() ? std::min(first + width_, order_.size()) : batch_start_[at + 1];
+    return std::span<const uint32_t>(order_).subspan(first, end - first);
 }
 
 int64_t RowOrder::DrawKey(size_t i) const {
@@ -269,6 +289,9 @@ void RowOrder::GoToRoundOf(size_t b) {
     while (b - round_first_ >= RoundBatches()) {
         // Cut by length, rounds can differ in their number of batches.
         const size_t rounds = batch_start_.empty() ? (b - round_first_) / RoundBatches() : 1;
+        round_before_ += rounds * (batch_start_.empty() ? std::min(RoundBatches() * width_, order_.size()) : batch_start_[RoundBatches()]);
+        before_ = round_before_;
+        at_ = 0;
         round_first_ += rounds * RoundBatches();
         round_ += rounds;
         std::seed_seq seed{static_cast<uint32_t>(later_rounds_ >> 32), static_cast<uint32_t>(later_rounds_),
@@ -311,6 +334,10 @@ void RowOrder::DrawRound(std::mt19937& rng, std::mt19937& balance_rng) {
     const bool similar = loader.similar_lengths && lengths_vary_;
     if (similar) SortBySimilarLength();
     if (CountsLength()) {
+        // Begun anywhere in the sorted rows, or the short batch at the end
+        // would hold the longest of them, or the shortest, in every epoch.
+        if (similar && settings_.shuffle)
+            std::rotate(order_.begin(), order_.begin() + portable::Below(rng, order_.size()), order_.end());
         CutByLength();
         round_total_ = batch_start_.size() - 1;
     } else {
@@ -437,15 +464,15 @@ void RowOrder::DealClasses(std::mt19937& rng) {
 }
 
 // The next rows of class `c`; its rows are shuffled again when all were dealt,
-// those already in this batch behind the others. A class of fewer rows gives
-// some twice.
+// those this batch has once more than the others behind them. A class of fewer
+// rows gives each as often as another, or once more.
 void RowOrder::DealRowsOf(uint32_t c, std::mt19937& rng) {
     const auto wanted = static_cast<size_t>(settings_.loader.rows_per_class);
     const auto deck = deck_.begin() + class_start_[c];
     const size_t own = class_start_[c + 1] - class_start_[c];
     for (size_t taken = 0; taken < wanted; ++taken) {
         if (dealt_[c] == own) {
-            const size_t others = taken < own ? own - taken : own;
+            const size_t others = own - taken % own;
             portable::Shuffle(deck, deck + static_cast<std::ptrdiff_t>(others), rng);
             if (others < own)
                 portable::Shuffle(deck + static_cast<std::ptrdiff_t>(std::min(wanted - taken, others)),

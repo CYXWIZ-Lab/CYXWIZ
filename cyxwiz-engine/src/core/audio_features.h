@@ -82,6 +82,16 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
 // Reads a Voice Activity node into config.voice_activity; as above.
 std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
+// Reads an Even Out the Level node into config.level; as above. Whether it
+// comes after a Voice Activity is Compile's (after_voice_activity).
+std::string ReadEvenLevelNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// The nodes whose step is done once on every recording, whole, before anything
+// else reads it (recording_steps.h).
+inline bool IsRecordingStepNode(::gui::NodeType type) {
+    return type == ::gui::NodeType::VoiceActivity || type == ::gui::NodeType::EvenLevel;
+}
+
 // The frames voice activity is judged on, the same whatever the feature node's
 // are: 25 ms through a Hann window every 10 ms, centred. So a recording is
 // trimmed alike for every feature.

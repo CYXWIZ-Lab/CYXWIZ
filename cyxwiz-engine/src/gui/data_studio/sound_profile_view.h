@@ -32,6 +32,8 @@ public:
     void SetShowNode(std::function<void(int node_id)> show) { show_node_ = std::move(show); }
     // Explore > Samples with a check's recordings; unset, not offered.
     void SetShowCheck(std::function<void(const std::string& check)> show) { show_check_ = std::move(show); }
+    // Prepare with a step for these recordings proposed; unset, not offered.
+    void SetFix(std::function<void(const std::string& check, size_t count)> fix) { fix_ = std::move(fix); }
     void Render();
 
 private:
@@ -50,6 +52,7 @@ private:
     NodeWriter node_writer_;
     std::function<void(int)> show_node_;
     std::function<void(const std::string&)> show_check_;
+    std::function<void(const std::string&, size_t)> fix_;
     int norm_node_id_ = -1;
     sound_profile::Input input_;
     sound_profile::View view_;

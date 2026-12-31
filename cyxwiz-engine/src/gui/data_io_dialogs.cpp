@@ -15,6 +15,7 @@
 #include "../core/data_studio_publish.h"
 #include "../core/project_manager.h"
 #include "../core/graph_compiler.h"
+#include "../core/live_graph_compile.h"
 #include "../core/parquet_backed_dataset.h"
 
 #include <algorithm>
@@ -968,6 +969,11 @@ UpstreamData FindUpstreamData(NodeEditor* editor, int node_id) {
             frontier.push_back(it->id);
         }
     }
+    // Recordings and pictures a Row Filter leaves out are in no part.
+    const cyxwiz::LiveGraphCompile* live = editor->GetLiveCompile();
+    if (const cyxwiz::TrainingConfiguration* config = live ? live->CleanConfig() : nullptr; config && found.rows >= 0)
+        for (const cyxwiz::MediaRowFilterResult& filter : config->row_filters)
+            found.rows -= std::min(found.rows, static_cast<int64_t>(filter.left_out));
     return found;
 }
 

@@ -4713,13 +4713,17 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
     search.run = [launch, first](const std::function<bool()>& stopped, const std::function<void(int)>& trying) {
         ::gui::DataLoaderRunHooks::BatchSizeSearch::Found found;
         std::optional<cyxwiz::TrialSetup> setup;
+        bool ended = false;
         {
             std::unique_lock lock(launch->mutex);
             while (!launch->ended && !stopped()) launch->changed.wait_for(lock, std::chrono::milliseconds(100));
+            ended = launch->ended;
             setup = std::exchange(launch->setup, std::nullopt);
-            found.words = !launch->ended ? "Stopped before a size was tried." : launch->refused;
-            if (!launch->ended || !setup) return found;
+            found.words = !ended ? "Stopped before a size was tried." : launch->refused;
         }
+        // Its data is still being prepared, and Train waits for that.
+        if (!ended) ::gui::CancelGraphTrainingPreparation();
+        if (!ended || !setup) return found;
         cyxwiz::LargestBatchHooks hooks;
         hooks.cancelled = stopped;
         hooks.on_try = [&trying](int batch_size, int) { trying(batch_size); };
@@ -7184,7 +7188,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             trained.split_seed != config.split_seed ||
             trained.dataset_roles.policy.shuffle != config.dataset_roles.policy.shuffle ||
             trained.dataset_roles.policy.whole_classes != config.dataset_roles.policy.whole_classes ||
-            trained.image_excluded_files != config.image_excluded_files)
+            trained.excluded_files != config.excluded_files)
             spdlog::warn("Run Test: the Data Split changed since the model trained; testing the test part of the "
                          "split it trained with ({:.2f} / {:.2f} / {:.2f}, seed {})", trained.train_ratio, trained.val_ratio,
                          trained.test_ratio, trained.split_seed);
@@ -7195,7 +7199,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         config.split_seed = trained.split_seed;
         config.dataset_roles.policy.shuffle = trained.dataset_roles.policy.shuffle;
         config.dataset_roles.policy.whole_classes = trained.dataset_roles.policy.whole_classes;
-        config.image_excluded_files = trained.image_excluded_files;
+        config.excluded_files = trained.excluded_files;
     }
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision

@@ -188,6 +188,7 @@ struct TrainingRunLive {
     // The share of the latest epoch's training pass spent waiting for its
     // batches, 0 to 1 (below 0: no epoch yet). In words: DataWaitWords.
     float data_wait_share = -1.0f;
+    LoaderSample last_batch_made;      // how the epoch's last batch was made
     std::string try_note;              // why the scores are not the model's (TryRunNote); empty for a whole run
 
     // State
@@ -697,6 +698,7 @@ private:
     // Graph lr_schedule (optimizer node): attached when the first epoch knows
     // its batch count, because the schedule is defined over optimizer updates.
     bool graph_schedule_pending_ = false;
+    int graph_schedule_steps_ = 0;  // the updates it was laid over; 0: not attached
     // Resume checkpoints (TOFIX118 P4e) and the run folder (2.6d).
     bool resume_enabled_ = false;
     std::filesystem::path run_folder_override_;

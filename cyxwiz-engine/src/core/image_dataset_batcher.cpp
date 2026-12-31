@@ -98,7 +98,11 @@ void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
 }
 
 void ImageDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
-    if (images_) order_.SetLoader(settings, {images_->Labels(), {}, {}});
+    if (!images_) return;
+    // Images of one size: as many rows as ever, whatever length was asked for.
+    RowOrderSettings by_rows = settings;
+    by_rows.loader.batch_by = LoaderSettings::CountBy::Rows;
+    order_.SetLoader(by_rows, {images_->Labels(), {}, {}});
 }
 
 const std::vector<std::string>& ImageDatasetBatcher::Files() const {
@@ -121,7 +125,7 @@ void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
     const size_t left_out = images_->Count() - kept.size();
     Split(kept);
     Reset();
-    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's, or unreadable in "
+    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's or a Row Filter's, or unreadable in "
                  "the image index); split: {} train / {} "
                  "validation / {} test", left_out, images_->Count(), SamplesIn(BatcherPhase::Train),
                  SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test));

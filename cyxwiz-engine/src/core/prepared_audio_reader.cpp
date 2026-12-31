@@ -120,6 +120,10 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
         if (const std::string whole = VoiceActivityKeptWholeText(*activity); !whole.empty())
             spdlog::warn("{}: Voice Activity: {}", name_, whole);
     }
+    // PrepareAudioSet evened it out, or read a set made with these settings: they are in its key.
+    if (const auto& level = preprocessing_.level; level && preprocessing_.feature_type != AudioFeatureType::Pitch)
+        spdlog::info("{}: Even Out the Level: every recording to {:g} dB, no sample above {:g} dB", name_, level->spec.target_db,
+                     level->spec.peak_db);
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);
@@ -557,7 +561,7 @@ void PreparedAudioReader::RecordAugmentationDevice() {
 AudioEpochOrder::AudioEpochOrder(const DataRegistry::AudioDatasetEntry& entry, const SampleSplitSettings& split,
                                  int batch_size, bool shuffle, uint32_t shuffle_seed, const char* name)
     : manifest_(entry.manifest), paired_(entry.paired),
-      clip_seconds_(entry.clip_mode == AudioClipMode::Whole ? 0.0f : entry.max_duration),
+      one_length_(entry.clip_mode != AudioClipMode::Whole && entry.max_duration > 0.0f),
       rows_(name, batch_size, shuffle, shuffle_seed),
       augmentation_seed_(shuffle_seed ^ 0x9E3779B9u)  // as image augmentation
 {
@@ -577,17 +581,20 @@ void AudioEpochOrder::SetLoader(const RowOrderSettings& settings) {
         for (const auto& row : manifest_->rows)
             classes_.push_back(row.speaker.empty() ? -1 : speakers.emplace(row.speaker, static_cast<int>(speakers.size())).first->second);
     }
-    if (settings.ReadsLengths()) {
+    RowOrderSettings read = settings;
+    if (one_length_) {
+        // As many rows as ever, whatever length was asked for.
+        read.loader.batch_by = LoaderSettings::CountBy::Rows;
+    } else if (settings.ReadsLengths()) {
         // The files' own counts, read when the entry was loaded.
         seconds_.reserve(manifest_->rows.size());
-        for (const auto& row : manifest_->rows)
-            seconds_.push_back(clip_seconds_ > 0.0f ? clip_seconds_ : static_cast<float>(row.Seconds()));
+        for (const auto& row : manifest_->rows) seconds_.push_back(static_cast<float>(row.Seconds()));
     }
-    rows_.SetLoader(settings, {classes_, seconds_, {}});
+    rows_.SetLoader(read, {classes_, seconds_, {}});
 }
 
 void AudioEpochOrder::ReadPreparedLengths(const PreparedAudioSet& set, double step_seconds) {
-    if (seconds_.empty() || clip_seconds_ > 0.0f || !set.Activity()) return;
+    if (seconds_.empty() || !set.Activity()) return;
     for (size_t i = 0; i < set.Count(); ++i)
         seconds_[static_cast<size_t>(set.RowId(i))] = static_cast<float>(set.Length(i) * step_seconds);
     rows_.SetLoader(rows_.Loader(), {classes_, seconds_, {}});

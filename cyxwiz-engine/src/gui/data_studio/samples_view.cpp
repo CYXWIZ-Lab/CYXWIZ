@@ -1,5 +1,6 @@
 #include "samples_view.h"
 
+#include "leave_out_action.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_platform.h"
@@ -86,6 +87,7 @@ void SamplesView::SetDataset(const std::string& dataset) {
     dataset_ = dataset;
     kind_ = kind;
     input_ = {};
+    with_.clear();
     view_key_.clear();
     search_[0] = '\0';
     layout_ = Layout::Grid;
@@ -99,18 +101,22 @@ void SamplesView::ShowCheck(const std::string& check) {
     input_.check = check;
     input_.page = 0;
     input_.selected = -1;
+    with_.clear();
     if (layout_ == Layout::Viewer) layout_ = Layout::List;
 }
 
 const samples::View& SamplesView::CurrentView() {
     std::string key = std::to_string(samples_seen_) + '|' + input_.check + '|' + input_.search + '\n' + input_.sort + '|' +
-                      (input_.descending ? "d" : "a") + std::to_string(input_.page) + '|' + std::to_string(input_.per_page) + '|' +
-                      std::to_string(input_.selected);
+                      (input_.descending ? "d" : "a");
     for (const samples::Pick& pick : input_.picks) key += '\n' + pick.category + '=' + pick.value;
+    const Turned turned{input_.page, input_.per_page, input_.selected};
     if (key != view_key_) {
         view_ = samples::Build(input_);
         view_key_ = std::move(key);
+    } else if (turned != turned_) {
+        samples::Turn(input_, view_);
     }
+    turned_ = turned;
     return view_;
 }
 
@@ -118,9 +124,28 @@ const samples::View& SamplesView::CurrentView() {
 void SamplesView::Pick(const samples::View& view, long long row) {
     if (row < 0) return;
     input_.selected = row;
+    with_.clear();
     const auto it = std::find(view.matches.begin(), view.matches.end(), static_cast<uint32_t>(row));
     if (it != view.matches.end())
         input_.page = static_cast<size_t>(it - view.matches.begin()) / std::max<size_t>(1, input_.per_page);
+}
+
+void SamplesView::Click(size_t row) {
+    const auto clicked = static_cast<uint32_t>(row);
+    if (!ImGui::GetIO().KeyCtrl || input_.selected < 0) {
+        with_.clear();
+    } else if (static_cast<long long>(row) == input_.selected) {
+        // The one shown leaves: another of them is shown.
+        if (with_.empty()) return;
+        input_.selected = *with_.begin();
+        with_.erase(with_.begin());
+        return;
+    } else if (with_.erase(clicked) > 0) {
+        return;
+    } else {
+        with_.insert(static_cast<uint32_t>(input_.selected));
+    }
+    input_.selected = static_cast<long long>(row);
 }
 
 void SamplesView::Open(Layout from) {
@@ -329,8 +354,8 @@ void SamplesView::RenderGrid(const samples::View& view, float width, float heigh
         text.size = show_size_ ? &view.sizes[k] : nullptr;
         text.flag = show_flags_ ? &view.flags[k] : nullptr;
         bool opened = false;
-        const bool clicked = kind_->Tile(row, size, text, static_cast<long long>(row) == view.selected, &opened);
-        if (clicked || opened) input_.selected = static_cast<long long>(row);
+        const bool clicked = kind_->Tile(row, size, text, Picked(view, row), &opened);
+        if (clicked || opened) Click(row);
         if (opened) Open(Layout::Grid);
         ImGui::PopID();
     }
@@ -388,15 +413,15 @@ void SamplesView::RenderList(const samples::View& view, float width, float heigh
             ImGui::PushID(static_cast<int>(row));
             ImGui::TableNextRow(ImGuiTableRowFlags_None, picture.y + 4.0f);
             ImGui::TableNextColumn();
-            if (ImGui::Selectable("##row", static_cast<long long>(row) == view.selected,
+            if (ImGui::Selectable("##row", Picked(view, row),
                                   ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick |
                                       ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0.0f, picture.y))) {
-                input_.selected = static_cast<long long>(row);
+                Click(row);
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) Open(Layout::List);
             }
             ImGui::SameLine(0.0f, 0.0f);
-            if (kind_->ListPicture(row, picture)) input_.selected = static_cast<long long>(row);
+            if (kind_->ListPicture(row, picture)) Click(row);
             const auto cell = [&](const std::string& text, const ImVec4& colour) {
                 ImGui::TableNextColumn();
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (picture.y - ImGui::GetTextLineHeight()) * 0.5f);
@@ -412,13 +437,29 @@ void SamplesView::RenderList(const samples::View& view, float width, float heigh
     ImGui::EndTable();
 }
 
+// What the open graph does with the picked samples, and with all the page's
+// filter shows.
+void SamplesView::RenderLeaveOut(const samples::View& view, size_t row) {
+    const samples::Source& source = *input_.source;
+    std::vector<std::string> paths{source.Path(row)};
+    for (const uint32_t other : with_)
+        if (other != row && other < source.Count()) paths.push_back(source.Path(other));
+    leave_out_.Render(dataset_, paths, source.One(), source.Many());
+    const bool filtered = !input_.check.empty() || !input_.search.empty() || !input_.picks.empty();
+    if (!filtered || !with_.empty() || view.matches.size() < 2) return;
+    ImGui::PushID("matching");
+    if (ui::LinkButton(("Pick all " + std::to_string(view.matches.size()) + " shown by the filter").c_str()))
+        with_ = {view.matches.begin(), view.matches.end()};
+    ImGui::PopID();
+}
+
 void SamplesView::RenderDetails(const samples::View& view, float width) {
     const ui::Tokens& t = ui::CurrentTokens();
     const std::string one = input_.source->One();
     const std::string article = std::string("aeiou").find(one[0]) == std::string::npos ? "a " : "an ";
     std::string keys = "Arrow keys move the pick; Enter opens it in the viewer";
     if (const char* space = kind_->SpaceHint()) keys += std::string("; ") + space;
-    keys += '.';
+    keys += ". Ctrl+click picks several to leave out together.";
     ImGui::BeginGroup();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
     if (view.selected < 0) {
@@ -448,7 +489,7 @@ void SamplesView::RenderDetails(const samples::View& view, float width) {
         ImGui::EndTable();
     }
     if (ui::SecondaryButton("Open in viewer")) Open(layout_);
-    kind_->RenderActions(row);
+    RenderLeaveOut(view, row);
     if (ui::LinkButton("Show in folder")) ui::ShowInFileManager(input_.source->Path(row));
     if (on_open_index) {
         ImGui::SameLine(0.0f, 12.0f);

@@ -5,12 +5,15 @@
 // are prepared, the ones drawn per batch on training images, the batch mix,
 // Normalize - each with its node, in words, with its output size. Built from
 // the live compile, so the groups are training's own (SplitFixedImageTransforms:
-// fixed until the first random step). Pure data; gui/data_studio/image_recipe_view
-// draws it.
+// fixed until the first random step). Pure data; StepsOf gives the page
+// (recipe_presentation.h) its rows, and gui/data_studio/picture_recipe the
+// pictures.
 
 #include "graph_compiler.h"
+#include "recipe_presentation.h"
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -87,8 +90,7 @@ bool CanMove(const Row& row);
 // one (it is done once with the images; the compiler refuses that graph).
 std::string MoveRefusal(const View& view, size_t from, long long after);
 
-// True when moving `rows[from]` to just after `rows[after]` leaves the order
-// as it is (after itself, or after the row already before it).
-bool MoveChangesNothing(const View& view, size_t from, long long after);
+// The view as the Recipe page reads it.
+std::shared_ptr<const recipe::Steps> StepsOf(View view, int resize_node_id);
 
 }  // namespace cyxwiz::image_recipe

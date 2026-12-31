@@ -139,7 +139,7 @@ void TestHeard(Entry entry) {
         Check(off < 1e-6, "the samples of the prepared set, to " + std::to_string(off));
     }
     features.voice_activity = cyxwiz::AudioVoiceActivity{};
-    const auto trimmed = cyxwiz::HearClip(entry, features.voice_activity, same);
+    const auto trimmed = cyxwiz::HearClip(entry, features, same);
     const auto stored = Stored(entry, features, same);
     Check(Furthest(*trimmed.sound.samples, stored) < 1e-6 && stored.size() < 16000,
           "without its silence too, " + std::to_string(stored.size()) + " of 16000 samples: " + trimmed.what);

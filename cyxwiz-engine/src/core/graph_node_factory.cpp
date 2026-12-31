@@ -1039,6 +1039,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::KaldiFilterbank:
         case NodeType::Chroma:
         case NodeType::VoiceActivity:
+        case NodeType::EvenLevel:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
@@ -1647,12 +1648,9 @@ std::string PinDescription(const cyxwiz::DataPin& pin) {
     return text;
 }
 
-// The list a Data Loader saved; empty when it has none that can be read.
+// The list a Data Loader saved, as far as it can be read; empty when it has none.
 std::vector<cyxwiz::DataPin> SavedPins(const MLNode& node) {
-    std::vector<cyxwiz::DataPin> pins;
-    std::string error;
-    if (HasSavedPins(node)) cyxwiz::ParsePins(node.parameters.at(cyxwiz::kPinsParameter), pins, error);
-    return pins;
+    return HasSavedPins(node) ? cyxwiz::ReadablePins(node.parameters.at(cyxwiz::kPinsParameter)) : std::vector<cyxwiz::DataPin>();
 }
 
 std::vector<NodePin> OutputsOf(const std::vector<cyxwiz::DataPin>& pins) {
@@ -1762,9 +1760,12 @@ bool SyncSavedPins(MLNode& loader, int& next_pin_id, std::vector<GonePin>& gone)
     if (std::equal(wanted.begin(), wanted.end(), loader.outputs.begin(), loader.outputs.end(), same)) return false;
     std::vector<int> origin;
     for (const NodePin& pin : wanted) {
-        const auto at = std::find_if(loader.outputs.begin(), loader.outputs.end(),
-                                     [&](const NodePin& output) { return output.name == pin.name; });
-        origin.push_back(at == loader.outputs.end() ? -1 : static_cast<int>(at - loader.outputs.begin()));
+        // Of two pins with one name the second is the second.
+        size_t at = 0;
+        while (at < loader.outputs.size() &&
+               (loader.outputs[at].name != pin.name || std::find(origin.begin(), origin.end(), static_cast<int>(at)) != origin.end()))
+            ++at;
+        origin.push_back(at == loader.outputs.size() ? -1 : static_cast<int>(at));
     }
     TakeOutputs(loader, std::move(wanted), origin, next_pin_id, gone);
     return true;

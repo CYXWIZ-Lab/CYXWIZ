@@ -30,11 +30,16 @@
 // first, in both kinds: the recording is decoded and resampled whole, judged
 // and trimmed on the device, and the clip is cut from what is left (from a
 // waveform set by the batches). One with nothing above its background stays
-// whole. The file holds what was left of each part (Activity).
+// whole. The file holds what was left of each part (Activity). An Even Out the
+// Level node brings each recording to one level there too, before or after its
+// silence goes, as the graph has them (recording_steps.h).
+//
+// The recordings a graph leaves out are in the set all the same: which they are
+// is the split's business, and leaving out another one prepares nothing again.
 //
 // The file's name is its key: a hash of the format, the recordings (the
-// manifest's fingerprint), the sample rate, the Voice Activity's settings when
-// there is one, the clip mode and length, the feature node's spec and kind
+// manifest's fingerprint), the sample rate, the settings of those two nodes when
+// there are any, the clip mode and length, the feature node's spec and kind
 // (features only), the DSP version and the device that computes it. Each record
 // batch carries a checksum of its
 // buffers; a file that is not whole, or whose bytes do not match, is refused
@@ -102,6 +107,7 @@ struct PreparedAudioActivity {
     size_t kept_whole = 0;  // recordings with nothing above their background
     int64_t shortest = 0;   // what is left of the one with the least, and with the most
     int64_t longest = 0;
+    int64_t shorter = 0;    // recordings it took something out of; -1: a set made before this was counted
 };
 
 // What this session's prepared sets (made or opened) of the recordings with

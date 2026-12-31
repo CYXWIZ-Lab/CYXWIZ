@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 
 namespace cyxwiz {
 
@@ -47,7 +48,6 @@ public:
     ImVec2 ListPictureSize() const override;
     bool ListPicture(size_t row, const ImVec2& size) override;
     void RenderPreview(size_t row, float width) override;
-    void RenderActions(size_t row) override;
     float ViewerControlsWidth() const override { return 330.0f; }
     void RenderViewerControls() override;
     void RenderViewer(size_t row, const samples::Facts& detail, float strip_height, const std::function<void()>& strip) override;
@@ -100,6 +100,7 @@ private:
     std::unique_ptr<sound_gallery::Recordings> recordings_;
     uint64_t generation_ = 0;    // counts the recordings_ made
     std::string parts_key_;      // what the parts of recordings_ were made from
+    std::unordered_set<size_t> left_out_;  // the rows the graph leaves out
 
     long long row_ = -1;         // the one read
     bool play_when_read_ = false;
