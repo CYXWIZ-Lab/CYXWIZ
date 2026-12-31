@@ -602,6 +602,14 @@ alone, its level does not matter, five minutes of sound are marked right across
 the edge of a block, and the samples left after trimming are compared by a
 checksum of their bytes.
 
+`test_oracle_audio_level` (ctest `oracle_oracle_audio_level_<device>`) checks
+`EvenLevel` against torch's root mean square and peak in float64 and
+`torchaudio.functional.gain` (`fixtures/audio_level_reference.json`,
+`reference/generate_audio_level_fixtures.py`): five sets of level, peak limit and
+most gain on six clips, each computed alone. Then: what follows a clip's own samples
+is not read, a clip in a batch is the clip alone, and twenty minutes are measured
+right across the edges of the runs.
+
 The tolerances of these tests are about ten times the error of the same steps in
 numpy's float32; marks, noise pieces and trimmed clips must be equal.
 
@@ -794,6 +802,7 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_level_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_apply_mask_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_sound_loss_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
@@ -801,7 +810,7 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_row_search_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json matching_pairs_pytorch.json pair_verification_numpy.json row_search_numpy.json speaker_graph_pytorch.json
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json audio_level_reference.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json matching_pairs_pytorch.json pair_verification_numpy.json row_search_numpy.json speaker_graph_pytorch.json
 ```
 
 `generate_audio_measures_fixtures.py` needs librosa: a venv of its own with

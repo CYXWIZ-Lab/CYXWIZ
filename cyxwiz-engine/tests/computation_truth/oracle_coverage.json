@@ -3880,6 +3880,22 @@
     }
    ]
   },
+  "audio::EvenLevel": {
+   "checks": "each clip against torch's sqrt(mean(x^2)) and max(|x|) in float64 and torchaudio.functional.gain, computed alone: gains within 2e-5 dB, level and peak after it within 5e-5 dB, samples within 2e-6; five sets of level, peak limit and most gain on six clips (a sound in pink noise, a clipped tone, a click over a hiss, digital silence, a hiss at -90 dB, one sample); NaN after a clip's own samples, a clip alone, clips without a sample; twenty minutes across the runs' edges; settings that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_level",
+     "fixture": "audio_level_reference.json",
+     "cases": [
+      "level/defaults",
+      "level/loud",
+      "level/peak_at_the_level",
+      "level/never_louder",
+      "level/soft"
+     ]
+    }
+   ]
+  },
   "audio::MeasurePitch": {
    "checks": "YIN's minima and the path of least cost through them against the same sums and recurrence as straight loops in float64: the same frames voiced and Hz within 1e-3, 22 cases: octave jumps up and down, sounds voiced to the clip's end, tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; a jump of an octave followed at four hops; the 400 spoken digits against librosa pYIN: at most 3 % of the frames both call voiced more than 20 % apart, at most 10 % wrong voicing where pYIN is sure, for the speakers the path's costs were chosen on, those held out, and all; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [
