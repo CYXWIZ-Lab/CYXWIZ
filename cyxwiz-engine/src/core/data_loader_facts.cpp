@@ -178,8 +178,11 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         look_ = look_key.empty() ? nullptr : std::make_shared<Look>();
         if (look_) {
             const std::string folder = input ? PathText(PathFromText(Parameter(*input, "file_path")).parent_path()) : std::string();
+            // Whichever way the task ends, stopped before it began or by an
+            // error too: the types are then those the storage says.
+            const std::shared_ptr<void> ends(nullptr, [look = look_](void*) { look->done = true; });
             AsyncTaskManager::Instance().RunAsync("Finding the types of the columns of " + dataset,
-                [look = look_, memory, disk, settings, folder](LambdaTask&) {
+                [look = look_, ends, memory, disk, settings, folder](LambdaTask&) {
                     ColumnSampleOptions options;
                     options.label = settings.label;
                     options.folder = folder;
@@ -191,7 +194,6 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
                         look->set = TableColumns(*table->schema(), settings, &samples);
                         look->readable_as = TypesThatRead(samples);
                     }
-                    look->done = true;
                 });
         }
     }

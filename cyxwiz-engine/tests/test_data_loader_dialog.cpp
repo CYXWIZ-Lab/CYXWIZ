@@ -22,6 +22,7 @@
 #include <imnodes.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -358,6 +359,40 @@ std::string PinsShown(Screen& s) {
     return cyxwiz::PinsText(cyxwiz::loader_view::PinsOf(*s.Node(), facts.Facts()).pins);
 }
 
+// The look at the columns stopped from the Tasks panel before a worker took it.
+void TestLookStopped(const Graph& graph) {
+    std::cout << "The look at the columns is stopped\n";
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    std::atomic<bool> go{false};
+    std::atomic<unsigned> busy{0};
+    const unsigned workers = std::max(2u, std::thread::hardware_concurrency());
+    for (unsigned i = 0; i < workers; ++i)
+        tasks.RunAsync("busy", [&](cyxwiz::LambdaTask&) {
+            ++busy;
+            while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            --busy;
+        });
+    const auto wait = [](const std::function<bool()>& done) {
+        for (int i = 0; i < 3000 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return done();
+    };
+    const bool full = wait([&] { return busy == workers; });
+    cyxwiz::DataLoaderFacts facts;
+    const gui::MLNode& loader = *std::find_if(graph.nodes.begin(), graph.nodes.end(), [&](const gui::MLNode& n) { return n.id == graph.loader; });
+    const cyxwiz::DataLoaderFacts::Graph what{graph.nodes, graph.links, nullptr, nullptr, {}};
+    facts.Refresh(loader, what);
+    const bool looking = facts.Facts().looking;
+    for (const auto& task : tasks.GetActiveTasks())
+        if (Has(task.name, "Finding the types")) tasks.Cancel(task.id);
+    go = true;
+    wait([&] { return busy == 0; });
+    const bool ended = wait([&] {
+        facts.Refresh(loader, what);
+        return !facts.Facts().looking;
+    });
+    Check(full && looking && ended && facts.Facts().set.size() == 4, "the columns are shown by how they are stored, and nothing waits for the look");
+}
+
 // A time with its event, a loss on numbers, and a column of weights.
 void TestTargetsAndWeights() {
     std::cout << "Two targets and a weight column\n";
@@ -521,6 +556,7 @@ int main() {
         TestPins(graph);
         TestPinsBecomeFixed(graph);
         TestPinsInASubgraph(graph);
+        TestLookStopped(graph);
         TestTargetsAndWeights();
         TestBatch(graph);
         TestNotReady();
