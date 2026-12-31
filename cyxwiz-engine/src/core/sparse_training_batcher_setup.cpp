@@ -89,7 +89,7 @@ std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
     }
     batcher->SetRoleTransform(
         SuppliedRoleTransform(config, train_transform, role, phase == BatcherPhase::Test ? "Test" : "Validation"));
-    batcher->SetLoader(HeldOutOrder(TableRowOrder(config, batch_size)));
+    batcher->SetLoader(HeldOutOrder(TableLoaderOrder(config, batch_size)));
     return batcher;
 }
 
@@ -164,7 +164,7 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
     for (auto* batcher : {result.sparse_train.get(), result.sparse_val.get(), result.sparse_test.get()})
         batcher->SetRoleTransform(transform);
-    const RowOrderSettings order = TableRowOrder(config, batch_size);
+    const RowOrderSettings order = TableLoaderOrder(config, batch_size);
     result.sparse_train->SetLoader(order);
     result.sparse_val->SetLoader(HeldOutOrder(order));
     result.sparse_test->SetLoader(HeldOutOrder(order));

@@ -117,8 +117,9 @@ struct ResolvedTabularDatasets {
 };
 
 // The Data Loader's order of a table's Train rows (LoaderRowOrder): targets read
-// as values have no classes to balance.
-RowOrderSettings TableRowOrder(const TrainingConfiguration& config, int batch_size);
+// as values have no classes to balance, and rows of one size are counted, not
+// measured (rows of padded tokens are not of one size).
+RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch_size);
 
 // The shared split rule's options for an unmarked table of `config`, as the
 // Arrow training batchers mark it: the graph's shares, shuffle and seed,

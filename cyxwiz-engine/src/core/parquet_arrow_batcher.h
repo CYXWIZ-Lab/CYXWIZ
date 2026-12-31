@@ -125,7 +125,7 @@ public:
     //     its row group is read (SetClassBalancing, WeighGroupRows).
     //   Views of a row, batches an epoch, the batch size to validate: as there.
     //   Rows per class (rows of the whole table in each batch) and Count by
-    //     Length (its rows are of one length) are refused.
+    //     Length (its rows are read without one) are refused.
     void SetLoader(const RowOrderSettings& settings);
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;

@@ -524,7 +524,7 @@ void ParquetArrowBatcher::SetLoader(const RowOrderSettings& settings) {
                                     "read from disk a part at a time: raise the data budget so that it is kept in "
                                     "memory, or set Rows per class to 0.");
     if (loader.batch_by == LoaderSettings::CountBy::Length)
-        throw std::invalid_argument("Count by is Length, and the rows of a table on disk are read as rows of one length: "
+        throw std::invalid_argument("Count by is Length, and the rows of a table on disk are read without a length: "
                                     "set Count by to Rows.");
     batch_size_ = static_cast<size_t>(std::max(1, settings.batch_size));
     shuffle_ = settings.shuffle;

@@ -8,6 +8,7 @@
 #include "role_transform_test_util.h"
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/batch_size_try.h"
 #include "../src/core/parquet_arrow_batcher.h"
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/sequence_arrow_batcher.h"
@@ -15,6 +16,7 @@
 #include "../src/core/split_row_order.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_recipe.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -296,7 +298,7 @@ void TestAsBefore(const fs::path& root) {
         config.balance_classes = std::string(mode) != "none";
         config.balance_mode = mode;
         config.balance_target = target;
-        const RowOrderSettings order = cyxwiz::TableRowOrder(config, 7);
+        const RowOrderSettings order = cyxwiz::TableLoaderOrder(config, 7);
         batcher->SetLoader(phase == kTrain ? order : cyxwiz::HeldOutOrder(order));
         return batcher;
     };
@@ -541,8 +543,15 @@ void TestLengths(const std::vector<Source>& tables) {
     auto config = Run();
     config.loader.batch_by = LoaderSettings::CountBy::Length;
     config.loader.batch_length = 40;
-    for (const Source& table : tables)
-        CheckRefused([&] { (void)table.build(config, 60); }, "set Count by to Rows", table.name + ", batches by length");
+    for (const Source& table : tables) {
+        const auto by_length = table.build(config, 60), by_rows = table.build(Run(), 60);
+        Check(Epoch(*by_length.train, 1) == Epoch(*by_rows.train, 1) && Epoch(*by_length.val, 1) == Epoch(*by_rows.val, 1),
+              table.name + ", batches by length: rows of one size are counted, so nothing changes");
+    }
+    config.token_padding.emplace();
+    const auto padded = std::make_shared<cyxwiz::ArrowDataset>(Rows(60, [](int64_t) { return 1.0; }), "padded");
+    CheckRefused([&] { (void)cyxwiz::BuildArrowTrainingBatchers(config, padded, "label", 7); }, "set Count by to Rows",
+                 "a table of padded tokens, batches by length");
 
     const auto length = [](int64_t row) { return 1 + row * 7 % 13; };
     const auto filler = [&](const Batches& batches) {
@@ -708,9 +717,9 @@ void TestRuns(const fs::path& root) {
     const auto table = Rows(60, [](int64_t row) { return row % 2 ? 2.0 : 1.0; });
     const auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "runs");
     const auto disk = OnDisk(*table, root, 6);
-    const auto train = [&](cyxwiz::TrainingConfiguration config, bool on_disk) {
-        config.input_size = config.loader.weight_column.empty() ? 2 : 1;  // x, and w unless it weighs the rows
-        config.input_shape = {config.input_size};
+    const auto prepared = [&](cyxwiz::TrainingConfiguration config, size_t inputs) {
+        config.input_size = inputs;
+        config.input_shape = {inputs};
         config.loss_type = gui::NodeType::CrossEntropyLoss;
         config.optimizer_type = gui::NodeType::SGD;
         config.learning_rate = 0.001f;
@@ -721,6 +730,10 @@ void TestRuns(const fs::path& root) {
         dense.type = gui::NodeType::Dense;
         dense.units = 3;
         config.layers.push_back(dense);
+        return config;
+    };
+    const auto train = [&](const cyxwiz::TrainingConfiguration& run, bool on_disk) {
+        const auto config = prepared(run, run.loader.weight_column.empty() ? 2 : 1);  // x, and w unless it weighs the rows
         cyxwiz::TrainingExecutor executor(config, on_disk ? cyxwiz::RunBatchers::Table(disk, "label") : cyxwiz::RunBatchers::Table(memory, "label"));
         size_t batches = 0;
         executor.Train(2, config.batch_size, [&](int, int, int, float, float) { ++batches; }, nullptr, nullptr);
@@ -741,9 +754,24 @@ void TestRuns(const fs::path& root) {
         config.loader = {};
         config.loader.batch_by = LoaderSettings::CountBy::Length;
         config.loader.batch_length = 10;
-        const auto refused = train(config, on_disk);
-        Check(refused.first == 0 && refused.second.find("set Count by to Rows") != std::string::npos, name + ", batches by length: refused before it trains (" + refused.second + ")");
+        Check(train(config, on_disk).first == 12, name + ", batches by length: 6 batches an epoch too");
+        config.loader = {};
+        config.loader.rows_per_class = 2;
+        const auto classes = train(config, on_disk);
+        Check(on_disk ? classes.first == 0 && classes.second.find("set Rows per class to 0") != std::string::npos : classes.first > 0,
+              name + ", 2 rows per class: " + (on_disk ? "refused before it trains (" : "it trains (") + classes.second + ")");
     }
+
+    // The search for the largest batch trains on the inputs of the run.
+    auto weighed = Run();
+    weighed.loader.weight_column = "w";
+    cyxwiz::TrainingRecipe recipe;
+    recipe.make = [&](cyxwiz::TrainingConfiguration config, int, std::string&) {
+        return std::make_unique<cyxwiz::TrainingExecutor>(prepared(config, 1), cyxwiz::RunBatchers::Table(memory, "label"));
+    };
+    const cyxwiz::LargestBatchOutcome found = cyxwiz::FindLargestBatch(recipe, weighed, 8, {});
+    Check(found.end == cyxwiz::LargestBatchOutcome::End::EveryRow && found.batch_size == 36,
+          "the largest batch of a weighed table: tried on one input column (" + cyxwiz::LargestBatchWords(found) + ")");
 }
 
 }  // namespace

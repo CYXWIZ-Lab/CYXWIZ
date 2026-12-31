@@ -512,9 +512,10 @@ bool SequenceBatchesPadToLongest(const TrainingConfiguration& config, std::strin
     return true;
 }
 
-RowOrderSettings TableRowOrder(const TrainingConfiguration& config, int batch_size) {
+RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch_size) {
     RowOrderSettings order = LoaderRowOrder(config, batch_size);
     if (UsesValueTargets(config)) order.balance_mode = "none";
+    if (!config.token_padding) order.loader.batch_by = LoaderSettings::CountBy::Rows;
     return order;
 }
 
@@ -587,7 +588,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     // no input (KeptOutColumns), Normalize. Then the rows of the part's batches,
     // as the Data Loader says.
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
-    const RowOrderSettings train_order = TableRowOrder(config, batch_size);
+    const RowOrderSettings train_order = TableLoaderOrder(config, batch_size);
     const RowOrderSettings held_out_order = HeldOutOrder(train_order);
     const auto make_part = [&](BatcherPhase phase, int partition, const RowOrderSettings& order) {
         auto batcher = std::make_unique<ArrowDatasetBatcher>(
@@ -701,7 +702,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     }
 
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
-    const RowOrderSettings train_order = TableRowOrder(config, batch_size);
+    const RowOrderSettings train_order = TableLoaderOrder(config, batch_size);
     const RowOrderSettings held_out_order = HeldOutOrder(train_order);
     const auto make_part = [&](BatcherPhase phase, int partition, const RowOrderSettings& order) {
         auto batcher = std::make_unique<ParquetArrowBatcher>(
@@ -838,7 +839,7 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
     // Train's transform already.
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     const RoleTransform train_transform = BuildRoleTransform(config, label_policy);
-    const RowOrderSettings held_out_order = HeldOutOrder(TableRowOrder(config, batch_size));
+    const RowOrderSettings held_out_order = HeldOutOrder(TableLoaderOrder(config, batch_size));
     try {
         const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
                                          const DatasetSourceRef& role, const char* role_name) {

@@ -195,11 +195,11 @@ before it trains and says what to change:
 | **Rows per class** | Yes | Refused | Yes | Refused: a sequence has no class |
 | **Weight column** | Yes | Yes | Refused: there is no column of numbers | In memory; refused for windows read from disk |
 | **Similar lengths together** | No effect: every row has one size | No effect | No effect | Yes; from disk, among the rows read together |
-| **Count by: Length** | Refused | Refused | Refused | In memory, in tokens; refused for windows read from disk |
+| **Count by: Length** | No effect: every row has one size. Refused for columns of padded tokens | As in memory | No effect | In memory, in tokens; refused for windows read from disk |
 
 A table on disk is read a part at a time, within the data budget. **Rows per
-class** and **Count by: Length** would need all of its rows at hand. Raise the data
-budget so that the table is read into memory, and they work. A windowed time
+class**, and **Count by: Length** for token windows, would need all of its rows at
+hand. Raise the data budget so that the table is read into memory, and they work. A windowed time
 series is a table of numbers; its rows have no classes.
 
 A Weight column with a negative value or an empty one is refused, with the row's
