@@ -81,7 +81,7 @@ A graph with branches (Split, Add, Concatenate) is tested like any other:
 the model it trained in this session is the one tested.
 
 A graph on the named pins of a paired speech set's Data Loader reads the Data Split's
-Test rows with the vocabulary and speaker map the model trained with, and
+Test rows with the vocabulary and speakers' numbers the model trained with, and
 reports the test loss and accuracy. It keeps no per-row results, so the
 Results view has no predictions or confusion matrix for it: *Per-row
 results are not kept for a graph that reads several inputs: the loss and

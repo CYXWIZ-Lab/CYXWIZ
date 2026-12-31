@@ -115,8 +115,9 @@ lists what it would do, and does it when you choose **Match them**. A pin
 that is wired is never removed this way: when its column is gone, the row and
 Compile say so.
 
-A graph saved before pins could be chosen has **Data** and **Labels**, or the
-four parts of recordings with their text, and trains as before. Properties
+A graph saved before pins could be chosen has **Data** and **Labels**, and
+trains as before. Recordings with their texts start with a pin for each of their
+columns: see [Speech data](../user-guide/training/speech-data.md#the-data-loaders-pins). Properties
 shows the same list, without the columns that need a wide window.
 
 ### See a batch
