@@ -235,6 +235,20 @@ void TestLoaderSettings() {
     const auto [again, together] = filled(true);
     Check(read == 432 && again == 432 && together * 4 < apart, "Similar lengths together leaves less to fill up: " + std::to_string(together) + " cells for " + std::to_string(apart));
 
+    // At most 6 characters a batch: the rows of 1 and 2 together, those of 3 and of 4 alone.
+    const auto counted = [&](const std::string& pins) {
+        RowOrderSettings by_length = Order(4);
+        by_length.loader.batch_by = LoaderSettings::CountBy::Length;
+        by_length.loader.batch_length = 6;
+        auto batcher = Batches(table, pins, {"", {}, by_length});
+        batcher->PrepareFittedSteps({}, true);
+        std::vector<size_t> sizes;
+        for (const Ids& batch : Pass(*batcher)) sizes.push_back(batch.size());
+        return sizes;
+    };
+    Check(counted("t: text(t); x: numbers(x)") == std::vector<size_t>{2, 1, 1, 2, 1, 1, 2, 1, 1}, "Count by Length ends a batch by the texts' lengths");
+    Check(counted("x: numbers(x); who: category(who)") == std::vector<size_t>{4, 4, 4}, "and counts rows where every part has one size");
+
     // What the pins say of the rows is read after an epoch was begun and gone on with.
     const auto drawn_by = [&](size_t skip) {
         auto batcher = Batches(table, "x: numbers(x); who: category(who)", {"", {}, balance, "who"});

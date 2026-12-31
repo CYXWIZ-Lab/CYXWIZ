@@ -178,6 +178,7 @@ void PinsBatcher::RefuseRowsWithoutSteps() const {
 void PinsBatcher::ReadRowFacts() {
     PartScratch scratch;
     RowFacts facts;
+    RowOrderSettings order = settings_;
     if (settings_.ReadsClasses()) {
         if (const PartReader* reader = classes_ ? classes_.get() : readers_.Find(classes_pin_)) {
             row_classes_.assign(parts_.size(), -1);
@@ -212,6 +213,9 @@ void PinsBatcher::ReadRowFacts() {
                 std::copy(lengths.begin(), lengths.end(), row_lengths_.begin() + static_cast<std::ptrdiff_t>(first));
             });
             facts.lengths = row_lengths_;
+        } else {
+            // Every part has one size: as many rows as ever, whatever length was asked for.
+            order.loader.batch_by = LoaderSettings::CountBy::Rows;
         }
     }
     if (weights_) {
@@ -222,7 +226,7 @@ void PinsBatcher::ReadRowFacts() {
         facts.weights = row_weights_;
     }
     // It begins the pass anew: an epoch begun with a seed keeps it.
-    order_.SetLoader(settings_, facts);
+    order_.SetLoader(order, facts);
     if (begun_with_) {
         order_.SetEpochSeed(*begun_with_);
         order_.Reset();
