@@ -6,6 +6,7 @@
 #include <arrow/api.h>
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -78,9 +79,23 @@ Column Lists(const std::vector<std::optional<std::vector<Value>>>& cells) {
 
 // Texts held once and named by their number (pandas' category).
 inline Column Names(const std::vector<std::optional<std::string>>& cells) {
-    arrow::StringDictionaryBuilder builder;
-    for (const auto& cell : cells) Must(cell ? builder.Append(*cell) : builder.AppendNull());
-    return std::make_shared<arrow::ChunkedArray>(Finished(builder));
+    // By hand: Arrow's dictionary builder warns of unreachable code when inlined.
+    std::map<std::string, int8_t> numbers;
+    arrow::StringBuilder names;
+    arrow::Int8Builder rows;
+    for (const auto& cell : cells) {
+        if (!cell) {
+            Must(rows.AppendNull());
+            continue;
+        }
+        const auto [name, added] = numbers.emplace(*cell, static_cast<int8_t>(numbers.size()));
+        if (added) Must(names.Append(*cell));
+        if (numbers.size() > 127) throw std::runtime_error("too many names for this helper");
+        Must(rows.Append(name->second));
+    }
+    const auto made = arrow::DictionaryArray::FromArrays(Finished(rows), Finished(names));
+    Must(made.status());
+    return std::make_shared<arrow::ChunkedArray>(*made);
 }
 
 // The same cells in several chunks, an empty one among them, each a slice of
