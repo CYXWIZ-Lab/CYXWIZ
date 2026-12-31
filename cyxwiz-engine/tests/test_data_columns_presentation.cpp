@@ -96,7 +96,7 @@ void TestUse() {
     Check(!Row(view, "y").can_turn && Has(Row(view, "y").use_note, "label") && Row(view, "y").use_word == "Label", "the label is named, and turned off by choosing another one");
     const ColumnRow text = Row(view, "t");
     Check(!text.in_use && text.pin == "not used" && text.type.word == "Numbers" && Has(text.use_note, "stored as text"), "numbers stored as text are off, and say why: " + text.use_note);
-    Check(!Row(view, "day").in_use && Row(view, "day").type.id.empty() && Has(Row(view, "day").use_note, "date32"), "a column no type reads says so: " + Row(view, "day").use_note);
+    Check(!Row(view, "day").in_use && Row(view, "day").type.id.empty() && !Row(view, "day").can_turn && Has(Row(view, "day").use_note, "date32"), "a column no type reads says so: " + Row(view, "day").use_note);
     const std::string before = PinsText(view.pins);
 
     SetUse(facts, text, ColumnUse::Input);
@@ -154,6 +154,13 @@ void TestLabel() {
     none.split_label = "target";
     offer = BuildColumnsView(none);
     Check(!offer.label_offer && Has(offer.label_line, "The Data Split of the graph takes 'target'"), "not when the Data Split names one: " + offer.label_line);
+
+    // Numbers stored as text: classes as the label, numbers as an input.
+    ColumnsFacts former = FactsOf({{"code", Texts(Repeat({"1", "2", "3"}, 60))}}, "code");
+    const std::string as_label = RowOf(former, "code").type.id, as_input = former.looks[0].options.front().id;
+    SetUse(former, RowOf(former, "code"), ColumnUse::Input);
+    Check(as_label != as_input && RowOf(former, "code").in_use && RowOf(former, "code").type.id == as_input,
+          "a former label turned on has the type of an input: " + RowOf(former, "code").type.id + ", not " + as_label);
 
     // As stored: text, whole, decimal; and what the graph's loss makes of it.
     for (const auto& [label, type] : std::vector<std::pair<Column, std::string>>{{Texts(Repeat({"cat", "dog"}, 40)), "Category"},
@@ -226,6 +233,26 @@ void TestLoaded() {
     Check(!WhyLoaded(one, RowOf(one, "a")).empty(), "the only column cannot be left out: " + WhyLoaded(one, RowOf(one, "a")));
     SetLoaded(one, RowOf(one, "a"), false);
     Check(one.saved.loaded.empty(), "and is not");
+
+    // The list names a column: of two of one name it reads the first, once.
+    ColumnsFacts twice = FactsOf({{"a", Whole({1, 2})}, {"a", Reals({3, 4})}, {"b", Reals({1, 2})}, {"y", Whole({0, 1})}}, "y");
+    SetLoaded(twice, RowOf(twice, "b"), false);
+    Check(twice.saved.loaded == std::vector<std::string>{"a", "y"}, "a name is listed once");
+    SetLoaded(twice, RowOf(twice, "b"), true);
+    Check(twice.saved.loaded.empty(), "and every column is every column");
+    SavedColumns listed;
+    listed.loaded = {"a", "y"};
+    Check(KeepColumnsThere(listed, {"a", "a", "b", "y"}) && listed.loaded == std::vector<std::string>{"a", "y"}, "also when the names of the data come twice");
+    // Written by hand in another order, which is the one the load takes them in.
+    listed.loaded = {"y", "b", "a"};
+    Check(KeepColumnsThere(listed, {"a", "b", "c", "y"}) && listed.loaded == std::vector<std::string>{"y", "b", "a"}, "a list that fits the data stays as it is");
+    // Only the loaded part could be looked at.
+    ColumnsFacts part = FactsOf({{"a", Reals({1, 2})}, {"b", Reals({1, 2})}});
+    part.looks_whole = false;
+    part.saved.loaded = {"a", "b"};
+    SetLoaded(part, RowOf(part, "b"), false);
+    SetLoaded(part, RowOf(part, "b"), true);
+    Check(part.saved.loaded == std::vector<std::string>{"a", "b"}, "a column taken back does not read the ones that are not shown");
 }
 
 // Another file, or the same one with other columns, under the choices saved.

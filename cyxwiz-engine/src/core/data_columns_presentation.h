@@ -75,16 +75,20 @@ SavedColumns ReadSavedColumns(const std::map<std::string, std::string>& paramete
 // Writes only what differs between the two, so a node nothing was changed on
 // keeps its parameters to the byte.
 void WriteSavedColumns(const SavedColumns& before, const SavedColumns& now, std::map<std::string, std::string>& parameters);
-// Fits the choices to the columns the data has, in its order: a label or a
-// column to read that it lacks goes, and the label, the event and `needed` are
-// read whatever the list says. False: none of the columns to read is there (the
-// list is then left as it was).
+// `now` with what `edited` changed of `before`: the node was written elsewhere
+// while its page was edited.
+SavedColumns EditsOn(const SavedColumns& before, const SavedColumns& edited, SavedColumns now);
+// Fits the choices to the columns the data has: a label or a column to read
+// that it lacks goes, and the label, the event and `needed` are read whatever
+// the list says. A list that changes is in the data's order. False: none of the
+// columns to read is there (the list is then left as it was).
 bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there, const std::vector<std::string>& needed = {});
 
 // --- The page -------------------------------------------------------------
 
 struct ColumnsFacts {
     std::vector<ColumnLook> looks;
+    bool looks_whole = true;  // every column of the data has a look; false: those that were loaded
     const DatasetProfile* profile = nullptr;  // when the table was profiled: it counts every row
     SavedColumns saved;
     std::string weight_column;  // the Data Loader's: it draws rows by it
