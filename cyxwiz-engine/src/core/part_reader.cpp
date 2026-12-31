@@ -265,7 +265,10 @@ public:
     bool Prepare(const PartPreparation& preparation) override {
         // The label's numbers that are its classes are read where they lie.
         if (policy_ && policy_->classes.empty() && !IsText(Column())) return true;
-        if (!policy_) policy_ = Values(preparation);
+        if (!policy_) {
+            RefuseNumbersNotToldApart(preparation);
+            policy_ = Values(preparation);
+        }
         return Number(preparation);
     }
 
@@ -284,6 +287,24 @@ public:
     }
 
 private:
+    // Categories are told apart as doubles, and from 2^53 on two whole numbers
+    // can be one double.
+    void RefuseNumbersNotToldApart(const PartPreparation& preparation) const {
+        const auto stored = Column().type()->id();
+        if (stored != arrow::Type::INT64 && stored != arrow::Type::UINT64) return;
+        int64_t start = 0;
+        for (const auto& chunk : Column().chunks()) {
+            WithNumbers(*chunk, [&](const auto* numbers) {
+                for (int64_t i = 0; i < chunk->length(); ++i) {
+                    if (Fits(static_cast<double>(numbers[i]), DataType::Int64) || !preparation.Uses(static_cast<size_t>(start + i))) continue;
+                    throw std::runtime_error(Here() + "row " + std::to_string(start + i) + " holds " + std::to_string(numbers[i]) +
+                                             ", and numbers this large are not told apart. Make text of the column with a step: each is a category of its own then.");
+                }
+            });
+            start += chunk->length();
+        }
+    }
+
     // The Train rows' values by class number, from the fitted step or fitted now.
     std::shared_ptr<const LabelPolicy> Values(const PartPreparation& preparation) const {
         auto policy = std::make_shared<LabelPolicy>();

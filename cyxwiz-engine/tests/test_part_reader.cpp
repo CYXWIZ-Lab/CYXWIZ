@@ -119,6 +119,10 @@ void TestCategory() {
     const auto ids = TableOf({{"id", Whole({900, 17, 23, 17})}});
     Loader numbered(ids, "id: category(id)");
     Check(Is(numbered.Read({0, 1, 2, 3})[0], DataType::Int64, {4}, {2, 0, 1, 0}), "ids are numbered from 0 in number order, so none is past the last class");
+    const std::string large = Refusal([] { Loader(TableOf({{"id", Whole({5, 9007199254740992, 9007199254740993})}}), "id: category(id)"); });
+    Check(Has(large, "row 1 holds 9007199254740992") && Has(large, "Make text"), "ids too large to be told apart are refused, not made one category: " + large);
+    Loader large_texts(TableOf({{"id", Texts({"9007199254740993", "9007199254740992"})}}), "id: category(id)");
+    Check(Is(large_texts.Read({0, 1})[0], DataType::Int64, {2}, {1, 0}), "as texts each is a category of its own");
     Loader ten(TableOf({{"n", Texts({"10", "9", "10"})}}), "n: category(n)");
     Check(Is(ten.Read({0, 1})[0], DataType::Int64, {2}, {1, 0}), "whole numbers stored as text too: 9 before 10");
     Loader flags(TableOf({{"won", Flags({true, false})}}), "won: category(won)");
