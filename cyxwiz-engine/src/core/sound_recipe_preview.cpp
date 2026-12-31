@@ -7,6 +7,8 @@
 #include "sound_feature_stats.h"
 #include "sound_presentation.h"
 
+#include "algorithms/arrayfire_host_materialization.h"
+
 #include <cyxwiz/tensor.h>
 
 #include <arrayfire.h>
@@ -33,7 +35,8 @@ std::shared_ptr<AudioAugmentationSource> PinRecordings(const std::string& datase
 
 clip::Sound SoundOf(const af::array& wave, int sample_rate) {
     std::vector<float> samples(static_cast<size_t>(wave.elements()));
-    af::flat(wave).as(f32).host(samples.data());
+    MaterializeArrayFireToHost(af::flat(wave).as(f32), samples.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                               "Recipe preview", "arrayfire_sound_preview");
     clip::Sound sound;
     sound.sample_rate = sample_rate;
     sound.peaks = PeaksOf(samples);
