@@ -1538,8 +1538,8 @@ void TrainingManager::TrainingThreadFunc(
             panel->SetTrainingState(true, epoch, epochs, epoch_time, samples_per_sec);
             const auto& run_config = exec->GetConfig();
             panel->SetRunNotes(objective_metrics.try_note,
-                               DataWaitWords(objective_metrics.data_wait_share, run_config.num_workers,
-                                             run_config.prefetch_factor, GetDefaultNumWorkers()));
+                               DataWaitWords(objective_metrics.data_wait_share, objective_metrics.last_batch_made,
+                                             !run_config.sequence_batch.enabled, GetDefaultNumWorkers()));
             if (sequence_mode) {
                 panel->AddCustomMetric("Train Token Accuracy", epoch,
                     static_cast<double>(seq_metrics.train_token_accuracy) * 100.0);

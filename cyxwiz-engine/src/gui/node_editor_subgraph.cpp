@@ -1043,6 +1043,23 @@ SubgraphData* NodeEditor::GetSubgraphData(int node_id) {
     return nullptr;
 }
 
+void NodeEditor::DropGoneBoundaryPins(std::vector<std::string>& removed_links) {
+    auto dropped = detail::DropGoneBoundaryPins(nodes_, links_, subgraphs_);
+    removed_links.insert(removed_links.end(), std::make_move_iterator(dropped.begin()), std::make_move_iterator(dropped.end()));
+}
+
+const std::vector<NodeLink>& NodeEditor::LinksOn(int node_id, std::vector<NodeLink>& room) const {
+    const bool inside = std::any_of(subgraphs_.begin(), subgraphs_.end(), [node_id](const SubgraphData& data) {
+        return data.expanded && std::any_of(data.internal_nodes.begin(), data.internal_nodes.end(),
+                                            [node_id](const MLNode& node) { return node.id == node_id; });
+    });
+    if (!inside) return links_;
+    room.clear();
+    for (const NodeLink& link : links_)
+        if (auto shown = detail::DisplaySubgraphLink(link, nodes_, subgraphs_)) room.push_back(*shown);
+    return room;
+}
+
 bool NodeEditor::IsSubgraphMember(int node_id) const {
     for (const auto& data : subgraphs_)
         for (const auto& node : data.internal_nodes)

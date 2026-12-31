@@ -188,6 +188,7 @@ struct TrainingRunLive {
     // The share of the latest epoch's training pass spent waiting for its
     // batches, 0 to 1 (below 0: no epoch yet). In words: DataWaitWords.
     float data_wait_share = -1.0f;
+    LoaderSample last_batch_made;      // how the epoch's last batch was made
     std::string try_note;              // why the scores are not the model's (TryRunNote); empty for a whole run
 
     // State

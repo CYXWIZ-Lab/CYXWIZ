@@ -65,18 +65,22 @@ std::string TryRunNote(const LoaderSettings& settings) {
     return {};
 }
 
-std::string DataWaitWords(double share, int workers, int batches_ahead, int most_workers) {
+std::string DataWaitWords(double share, const LoaderSample& made, bool can_be_ahead, int most_workers) {
     if (!(share >= 0.0)) return {};
     share = std::min(share, 1.0);
     const std::string waited =
         "The model waited for its batches " + std::to_string(std::lround(share * 100.0)) + "% of the training time";
     if (share < kWaitWorthAChange) return waited + ".";
-    if (batches_ahead <= 0)
-        return waited + ": set Batches ahead to 2, so the next batches are read while the model trains.";
-    if (workers < most_workers)
-        return waited + ": raise Worker threads, so more rows are prepared at once.";
-    return waited + ": the data steps are slower than the model, and Worker threads is at its most here. Do less work on "
-                    "each row, or keep the prepared data in memory.";
+    if (can_be_ahead && made.wait_ms < 0.0f)  // it came from no queue
+        return waited + ": set Prefetch to 2, so the next batches are made while the model trains.";
+    // Threads share only the columns of a table, and only while each batch is
+    // converted from them: files are read once, before the first batch.
+    const bool shared = made.allowed >= 0 && !made.resident && made.columns > std::max(1, made.allowed);
+    if (shared && made.allowed < most_workers)
+        return waited + ": raise Worker threads, so more of the table's columns are converted at once.";
+    return waited + ": the data steps are slower than the model" +
+           (shared ? ", and Worker threads is at its most here" : "") +
+           ". Do less work on each row, or keep the prepared data in memory.";
 }
 
 }  // namespace cyxwiz

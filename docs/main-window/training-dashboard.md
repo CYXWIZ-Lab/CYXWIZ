@@ -142,10 +142,14 @@ stood still because its next batch was not ready. A batch that was already
 waiting in the queue costs nothing. From 10% on, the line says what helps, in
 this order:
 
-1. **Batches ahead** (the Data Loader's **Advanced** tab), when it is 0: the next
-   batches are read while the model trains.
-2. **Worker threads**, while there are fewer than this computer allows: more rows
-   are prepared at once.
+1. **Prefetch** (the Data Loader's **Batches** tab), when it is 0: the next
+   batches are made while the model trains. Rows with an answer for each token
+   are not made ahead, so it is not proposed for them.
+2. **Worker threads** (**Advanced**), for a table whose columns are converted for
+   every batch, while there are fewer threads than columns and than this computer
+   allows. It is not proposed for images and audio: their files are read once,
+   before the first batch, and one thread makes the batches. A table held on the
+   device has nothing to convert either.
 3. Otherwise the data steps themselves are slower than the model.
 
 ### A run on part of the rows

@@ -7,9 +7,11 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
+#include "../src/core/audio_player.h"
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_parts.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/path_text.h"
 #include "../src/gui/data_loader_dialog.h"
 #include "../src/gui/node_editor.h"
 #include "../src/gui/node_import_guardrails.h"
@@ -22,6 +24,7 @@
 #include <imnodes.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -32,6 +35,7 @@ namespace gui {
 struct SavedGraphTestAccess {
     static bool CanUndo(const NodeEditor& editor) { return editor.CanUndo(); }
     static void Undo(NodeEditor& editor) { editor.Undo(); }
+    static const std::vector<SubgraphData>& Subgraphs(const NodeEditor& editor) { return editor.subgraphs_; }
 };
 }  // namespace gui
 
@@ -65,9 +69,10 @@ ImGuiID Id(ImGuiID seed, int n) { return ImHashData(&n, sizeof(n), seed); }
 // The dialog over an editor, a frame at a time; what a frame wrote is in `text`.
 class Screen {
 public:
-    Screen(const Graph& graph, int loader, gui::DataLoaderRunHooks hooks = {}) : loader_(loader) {
+    Screen(const Graph& graph, int loader, gui::DataLoaderRunHooks hooks = {}, const std::vector<gui::SubgraphData>& subgraphs = {})
+        : loader_(loader) {
         auto document = gui::detail::CreateSerializedGraphDocument("2.1");
-        gui::detail::WriteEditorGraphContent(document, graph.nodes, graph.links, {}, {});
+        gui::detail::WriteEditorGraphContent(document, graph.nodes, graph.links, subgraphs, {});
         if (!editor.LoadGraphFromString(document.dump())) throw std::runtime_error("the graph does not open");
         live_.debounce = std::chrono::milliseconds(0);
         editor.SetLiveCompile(&live_);
@@ -280,6 +285,70 @@ void TestPins(const Graph& graph) {
     Check(s.Node()->parameters == before, "and leaves the pins when told to");
 }
 
+// The Data Input becomes one of recordings while a pin was being added.
+void TestPinsBecomeFixed(const Graph& graph) {
+    std::cout << "The node takes other pins while the dialog is open\n";
+    Screen s(graph, graph.loader);
+    s.Frame();
+    const ImGuiID tab = s.Tab("Pins");
+    s.Until([&] { return !Has(s.text, "Finding the types"); });
+    s.Press(Id(Id(Id(tab, "##pins"), 1000000), "##use"));
+    const gui::MLNode* input = nullptr;
+    for (const auto& node : s.editor.GetNodes())
+        if (node.type == T::DataInput) input = &node;
+    s.editor.GetNodeForConfiguration(input->id)->parameters["file_category"] = "paired_speech";
+    s.editor.SyncParameterDrivenPins(input->id);
+    const auto outputs = s.Node()->outputs;
+    Check(outputs.size() == 4 && s.Until([&] { return Has(s.text, "These four pins are the parts of the recordings"); }), "the four parts are shown");
+    s.dialog->Apply();
+    s.Frame();
+    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == outputs[2].name && s.Node()->parameters.count("pins") == 0,
+          "and Apply does not put the older edit over them");
+}
+
+// The Data Loader alone in an expanded subgraph: its wires are on the subgraph's pins.
+void TestPinsInASubgraph(const Graph& table) {
+    std::cout << "A Data Loader inside an expanded subgraph\n";
+    Graph graph = table;
+    const int group = graph.Add(T::Subgraph, "Group");
+    gui::SubgraphData data;
+    data.subgraph_node_id = group;
+    data.expanded = true;
+    data.internal_nodes = {graph.Node(graph.loader)};
+    const gui::MLNode loader = graph.Node(graph.loader);
+    gui::MLNode& wrapper = graph.Node(group);
+    wrapper.inputs = {loader.inputs.at(0)};
+    wrapper.outputs = loader.outputs;
+    wrapper.inputs[0].id = 9001;
+    for (size_t i = 0; i < wrapper.outputs.size(); ++i) wrapper.outputs[i].id = 9010 + static_cast<int>(i);
+    data.input_pin_mappings = {loader.inputs.at(0).id};
+    for (const auto& pin : loader.outputs) data.output_pin_mappings.push_back(pin.id);
+    for (auto& link : graph.links) {
+        if (link.to_node == loader.id) link.to_node = group, link.to_pin = 9001;
+        for (size_t i = 0; i < loader.outputs.size(); ++i)
+            if (link.from_pin == loader.outputs[i].id) link.from_node = group, link.from_pin = wrapper.outputs[i].id;
+    }
+    Screen s(graph, graph.loader, {}, {data});
+    s.Frame();
+    const ImGuiID tab = s.Tab("Pins");
+    const bool wired = s.Until([&] { return !Has(s.text, "Finding the types") && Has(s.text, "note"); }) && Has(s.text, "Scores") &&
+                       Has(s.text, "Loss") && !Has(s.text, "nothing yet");
+    Check(wired, wired ? "its pins name the nodes outside they are wired to" : "they do not: " + OnOneLine(s.text));
+    s.Press(Id(Id(Id(tab, "##pins"), 1), "##use"));
+    s.dialog->Apply();
+    s.Frame();
+    std::string again;
+    try {
+        auto document = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(document, s.editor.GetNodes(), s.editor.GetLinks(), gui::SavedGraphTestAccess::Subgraphs(s.editor), {});
+    } catch (const std::exception& error) {
+        again = error.what();
+    }
+    Check(s.Node()->outputs.size() == 1 && again.empty(), "without its Labels pin the graph can still be saved" + (again.empty() ? "" : ": " + again));
+    s.Undo();
+    Check(s.Node()->outputs.size() == 2 && s.editor.GetLinks().size() == graph.links.size(), "and Undo brings the pin and its wire back");
+}
+
 // The pins a node without a list has, from what is known of its data.
 std::string PinsShown(Screen& s) {
     cyxwiz::DataLoaderFacts facts;
@@ -292,7 +361,41 @@ std::string PinsShown(Screen& s) {
     return cyxwiz::PinsText(cyxwiz::loader_view::PinsOf(*s.Node(), facts.Facts()).pins);
 }
 
-// Two answers for a loss on numbers, and a column of weights.
+// The look at the columns stopped from the Tasks panel before a worker took it.
+void TestLookStopped(const Graph& graph) {
+    std::cout << "The look at the columns is stopped\n";
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    std::atomic<bool> go{false};
+    std::atomic<unsigned> busy{0};
+    const unsigned workers = std::max(2u, std::thread::hardware_concurrency());
+    for (unsigned i = 0; i < workers; ++i)
+        tasks.RunAsync("busy", [&](cyxwiz::LambdaTask&) {
+            ++busy;
+            while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            --busy;
+        });
+    const auto wait = [](const std::function<bool()>& done) {
+        for (int i = 0; i < 3000 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return done();
+    };
+    const bool full = wait([&] { return busy == workers; });
+    cyxwiz::DataLoaderFacts facts;
+    const gui::MLNode& loader = *std::find_if(graph.nodes.begin(), graph.nodes.end(), [&](const gui::MLNode& n) { return n.id == graph.loader; });
+    const cyxwiz::DataLoaderFacts::Graph what{graph.nodes, graph.links, nullptr, nullptr, {}};
+    facts.Refresh(loader, what);
+    const bool looking = facts.Facts().looking;
+    for (const auto& task : tasks.GetActiveTasks())
+        if (Has(task.name, "Finding the types")) tasks.Cancel(task.id);
+    go = true;
+    wait([&] { return busy == 0; });
+    const bool ended = wait([&] {
+        facts.Refresh(loader, what);
+        return !facts.Facts().looking;
+    });
+    Check(full && looking && ended && facts.Facts().set.size() == 4, "the columns are shown by how they are stored, and nothing waits for the look");
+}
+
+// A time with its event, a loss on numbers, and a column of weights.
 void TestTargetsAndWeights() {
     std::cout << "Two targets and a weight column\n";
     constexpr const char* kNumbers = "data_loader_dialog_numbers";
@@ -304,34 +407,49 @@ void TestTargetsAndWeights() {
     for (const char* name : {"a", "b", "w", "y", "y_1"}) fields.push_back(arrow::field(name, arrow::int64()));
     cyxwiz::DataRegistry::Instance().RegisterArrowTable(
         arrow::Table::Make(arrow::schema(fields), {*a.Finish(), *b.Finish(), *w.Finish(), *y.Finish(), *y_1.Finish()}), kNumbers);
-    Graph g = TableGraph();
-    for (auto& node : g.nodes) {
-        if (node.type == T::DataInput) node.parameters["dataset_name"] = kNumbers, node.parameters["label_column"] = "y";
-        if (node.type == T::DataLoader) node.parameters["weight_column"] = "w";
-    }
-    const int loss = g.Add(T::MSELoss, "Numbers loss"), adam = g.Add(T::Adam, "Adam 2");
-    for (auto& link : g.links) {
-        for (size_t i = 0; i < 2; ++i)
-            if (link.to_node == g.loss && link.to_pin == g.Node(g.loss).inputs.at(i).id) {
-                link.to_node = loss;
-                link.to_pin = g.Node(loss).inputs.at(i).id;
-                break;
+    for (const bool time : {true, false}) {
+        Graph g = TableGraph();
+        for (auto& node : g.nodes) {
+            if (node.type == T::DataInput) {
+                node.parameters["dataset_name"] = kNumbers;
+                node.parameters["label_column"] = "y";
+                if (time) node.parameters["event_column"] = "y_1";
             }
-        if (link.from_node == g.loss) {
-            link.from_node = loss;
-            link.from_pin = g.Node(loss).outputs.at(0).id;
-            link.to_node = adam;
-            link.to_pin = g.Node(adam).inputs.at(0).id;
+            if (node.type == T::DataLoader) node.parameters["weight_column"] = "w";
+            if (node.type == T::Dense) node.parameters["units"] = "1";
         }
+        const int loss = g.Add(time ? T::CoxLoss : T::MSELoss, "Numbers loss"), adam = g.Add(T::Adam, "Adam 2");
+        for (auto& link : g.links) {
+            for (size_t i = 0; i < 2; ++i)
+                if (link.to_node == g.loss && link.to_pin == g.Node(g.loss).inputs.at(i).id) {
+                    link.to_node = loss;
+                    link.to_pin = g.Node(loss).inputs.at(i).id;
+                    break;
+                }
+            if (link.from_node == g.loss) {
+                link.from_node = loss;
+                link.from_pin = g.Node(loss).outputs.at(0).id;
+                link.to_node = adam;
+                link.to_pin = g.Node(adam).inputs.at(0).id;
+            }
+        }
+        std::erase_if(g.nodes, [&](const gui::MLNode& node) { return node.id == g.loss || node.name == "Adam"; });
+        Screen s(g, g.loader);
+        s.Frame();
+        s.Tab("Pins");
+        const auto* live = s.editor.GetLiveCompile();
+        // As training_batcher_setup.cpp reads the table: one number a row for a
+        // loss on numbers, and the event beside the time.
+        const bool read = s.Until([&] {
+            return live->UpToDate() && !Has(s.text, "Finding the types") &&
+                   Has(s.text, time ? "{ the label column 'y', with 'y_1' }" : "{ the label column 'y' }") &&
+                   Has(s.text, time ? "{ 2 columns }" : "{ 3 columns }");
+        });
+        Check(read, std::string(time ? "a time's event is the label's, not the data's" : "a second number is one of the data's") +
+                        (read ? "" : ", but not here: " + OnOneLine(s.text)));
+        const std::string pins = PinsShown(s);
+        Check(pins == "Data: numbers(*); Labels: numbers(*label)", "a whole number a loss reads as a number is one: " + pins);
     }
-    std::erase_if(g.nodes, [&](const gui::MLNode& node) { return node.id == g.loss || node.name == "Adam"; });
-    Screen s(g, g.loader);
-    s.Frame();
-    s.Tab("Pins");
-    const bool both = s.Until([&] { return !Has(s.text, "Finding the types") && Has(s.text, "the label column 'y', with 'y_1'"); });
-    Check(both, both ? "the label's pin names both" : "it does not: " + OnOneLine(s.text));
-    std::string pins = PinsShown(s);
-    Check(pins == "Data: numbers(*); Labels: numbers(*label)", "a whole number a loss reads as a number is one: " + pins);
 
     // The same whole numbers as classes, in a graph that still lacks its optimizer.
     Graph unfinished = TableGraph();
@@ -343,7 +461,7 @@ void TestTargetsAndWeights() {
     u.Frame();
     const auto* live = u.editor.GetLiveCompile();
     Check(u.Until([&] { return live->UpToDate(); }) && !live->CleanConfig(), "a graph without an optimizer does not compile");
-    pins = PinsShown(u);
+    const std::string pins = PinsShown(u);
     Check(pins == "Data: numbers(*); Labels: category(*label)", "its loss says all the same that the label is a class: " + pins);
 }
 
@@ -399,10 +517,13 @@ void TestLargestBatch(const Graph& graph) {
     Check(Has(s.text, "3.1 % of the time"), "the last run's wait for data is shown");
 }
 
-void TestRecordings() {
+void TestRecordings(const fs::path& folder) {
     std::cout << "Recordings with their texts\n";
     const auto graph = runs::PairsGraph("softmax", 1, 8);
-    Screen s(graph.g, graph.g.loader);
+    cyxwiz::AudioPlayer player(cyxwiz::AudioPlayer::Output::Silent);
+    gui::DataLoaderRunHooks hooks;
+    hooks.player = &player;
+    Screen s(graph.g, graph.g.loader, hooks);
     s.Frame();
     const Params before = s.Node()->parameters;
     s.Tab("Pins");
@@ -413,8 +534,19 @@ void TestRecordings() {
     Check(Has(s.text, "striped = filler") && Has(s.text, ".wav"), "each recording by its file, the filler marked");
     const std::regex seconds("[0-9]\\.[0-9][0-9] s");
     Check(s.Until([&] { return std::regex_search(s.text, seconds); }), "with its seconds once it is read");
+    std::smatch file;
+    Check(std::regex_search(s.text, file, std::regex("r[0-9]+\\.wav")), "the first recording has a name");
+    const auto play = [&] {
+        const std::string id = cyxwiz::PathText(folder / ("wavs/" + file.str()));
+        return player.Play(std::make_shared<const std::vector<float>>(80000, 0.1f), 8000, id) && player.Playing(id);
+    };
+    Check(play(), "it plays");
+    s.Frame();
+    Check(player.Playing(), "while its batch is on the screen");
     s.dialog->Apply();
     Check(s.Node()->parameters == before, "the graph is as it was");
+    s.dialog.reset();
+    Check(!player.Playing(), "and stops when the window with its Stop button closes");
 }
 
 }  // namespace
@@ -438,13 +570,16 @@ int main() {
         TestTabs(graph);
         TestApply(graph);
         TestPins(graph);
+        TestPinsBecomeFixed(graph);
+        TestPinsInASubgraph(graph);
+        TestLookStopped(graph);
         TestTargetsAndWeights();
         TestBatch(graph);
         TestNotReady();
         TestLargestBatch(graph);
         const runs::Entry entry = runs::WritePairs(root / "pairs");
         const runs::Registered registered("speech", entry);
-        TestRecordings();
+        TestRecordings(root / "pairs");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
