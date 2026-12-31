@@ -187,6 +187,10 @@ int LabelColumn(const SetColumns& set) {
     return -1;
 }
 
+// An input a pin can name. A second column of one name cannot be told from the
+// first, which may be the label.
+bool IsNamedInput(const SetColumns& set, size_t at) { return IsInput(set[at]) && FindColumn(set, set[at].name) == static_cast<int>(at); }
+
 // The columns pins read by name, by position in the set.
 std::vector<bool> NamedColumns(const std::vector<DataPin>& pins, const SetColumns& set) {
     std::vector<bool> named(set.size(), false);
@@ -229,8 +233,7 @@ void AddUnread(std::vector<DataPin>& pins, const SetColumns& set) {
             pin.name = columns == 1 ? PinNameOf(column, i) : word;
             pin.from = DataPin::From::Together;
         } else {
-            // A second column of one name cannot be told from the first.
-            if (FindColumn(set, column.name) != static_cast<int>(i)) continue;
+            if (!IsNamedInput(set, i)) continue;
             pin.name = PinNameOf(column, i);
             pin.columns = {column.name};
         }
@@ -301,7 +304,7 @@ std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns
                 const SetColumn& column = set[i];
                 const bool fits = by_name ? column.name == pin.name && (column.type == pin.type || column.known == SetColumn::Known::Guessed)
                                           : column.type == pin.type;
-                if (!fits || named[i] || !IsInput(column) || FindColumn(set, column.name) != static_cast<int>(i)) continue;
+                if (!fits || named[i] || !IsNamedInput(set, i)) continue;
                 taken[p] = static_cast<int>(i);
                 named[i] = true;
                 break;
@@ -432,12 +435,14 @@ std::vector<DataPin> DataAndLabels(const SetColumns& set) {
     data.type = kNumbersType;
     data.from = DataPin::From::Together;
     const auto together = std::find_if(set.begin(), set.end(), GoesTogether);
-    const auto input = together != set.end() ? together : std::find_if(set.begin(), set.end(), IsInput);
-    if (input != set.end()) {
-        data.type = input->type;
-        if (together == set.end()) {
+    if (together != set.end()) {
+        data.type = together->type;
+    } else {
+        for (size_t i = 0; i < set.size() && data.columns.empty(); ++i) {
+            if (!IsNamedInput(set, i)) continue;
+            data.type = set[i].type;
             data.from = DataPin::From::Columns;
-            data.columns = {input->name};
+            data.columns = {set[i].name};
         }
     }
     return {std::move(data), LabelPin(kLabelsPin, set)};

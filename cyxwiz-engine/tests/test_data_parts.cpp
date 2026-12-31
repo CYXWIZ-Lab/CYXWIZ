@@ -124,6 +124,8 @@ void TestDataAndLabels() {
     Check(usual(PinsForSet({})) && usual(DataAndLabels({})), "and so does a set without columns");
     const SetColumns mixed = {Col("note", "text"), Col("a", "numbers", Known::Stored), Label("y", "numbers")};
     Check(usual(DataAndLabels(mixed)) && DataAndLabels(mixed)[0].type == kNumbersType, "an old graph on a table with a text column reads its numbers, as before");
+    const SetColumns twice = {Label("y", "category"), Col("y", "text"), Col("note", "text")};
+    Check(DataAndLabels(twice)[0].columns == Names{"note"}, "a column with the label's name is not read as Data: by that name the pin would read the label");
     gui::MLNode loader;
     loader.type = gui::NodeType::DataLoader;
     int next = 1;
