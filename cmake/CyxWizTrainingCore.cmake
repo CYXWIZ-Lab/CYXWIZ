@@ -149,7 +149,6 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sparse_training_batcher_setup.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher_balancing.cpp
     ${_cyxwiz_engine_src}/core/classification_decision.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp

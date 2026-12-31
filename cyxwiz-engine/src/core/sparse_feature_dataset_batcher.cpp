@@ -1,14 +1,13 @@
 #include "sparse_feature_dataset_batcher.h"
-#include "batch_cursor.h"
 #include "sample_transform_history.h"
 #include "batch_uploads.h"
 #include "split_partitioning.h"
 #include "class_label_range.h"
 #include "label_policy.h"
 #include "normalize_divisor.h"
+#include "table_row_facts.h"
 
 #include "materialization_memory_guard.h"
-#include "cyxwiz/portable_random.h"
 
 #include <arrow/api.h>
 #include <spdlog/spdlog.h>
@@ -18,6 +17,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -86,23 +86,14 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
     bool sparse_feature_output,
     SparseSplitRule split_rule)
     : dataset_(std::move(dataset))
-    , batch_size_(batch_size)
-    , shuffle_(shuffle)
-    , is_training_(is_training)
     , split_phase_(split_phase)
-    , rng_(seed)
-    , balance_rng_(balance_seed)
-    , balance_seed_(balance_seed)
-    , balance_classes_(balance_classes)
-    , balance_mode_(balance_mode)
-    , balance_target_(balance_target)
     , sparse_feature_output_(sparse_feature_output)
     , memory_context_(std::move(memory_context)) {
     if (!dataset_) {
         throw std::invalid_argument(
             "SparseFeatureDatasetBatcher requires a dataset");
     }
-    if (batch_size_ == 0) {
+    if (batch_size == 0) {
         throw std::invalid_argument(
             "SparseFeatureDatasetBatcher batch_size must be at least 1");
     }
@@ -111,22 +102,20 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
     const float safe_train_split = std::clamp(train_split, 0.0f, 1.0f);
     const float safe_val_split = std::clamp(val_split, 0.0f, 1.0f);
     if (val_split <= 0.0f && split_phase_ == BatcherPhase::Train &&
-        !is_training_) {
+        !is_training) {
         split_phase_ = BatcherPhase::Val;
     }
 
     if (full_dataset) {
-        indices_.reserve(static_cast<size_t>(num_rows));
-        for (int64_t row = 0; row < num_rows; ++row) {
-            indices_.push_back(row);
-        }
+        part_rows_.resize(static_cast<size_t>(num_rows));
+        std::iota(part_rows_.begin(), part_rows_.end(), size_t{0});
     } else if (!dataset_->GetPartition().empty()) {
         // Marked by the pipeline run: the rows the vectorizer learned from
         // are the Train rows (TOFIX178 S0-g2).
         const auto& partitions = dataset_->GetPartition();
         const int8_t want = split_phase_ == BatcherPhase::Val ? 1 : split_phase_ == BatcherPhase::Test ? 2 : 0;
         for (int64_t row = 0; row < num_rows; ++row)
-            if (partitions[static_cast<size_t>(row)] == want) indices_.push_back(row);
+            if (partitions[static_cast<size_t>(row)] == want) part_rows_.push_back(static_cast<size_t>(row));
     } else if (stratified || split_rule.shared) {
         // The shared split rule: every phase's batcher marks the same rows.
         std::vector<uint32_t> class_of_row;
@@ -163,7 +152,7 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
             split_rule.shuffle, split_rule.seed);
         const int8_t want = split_phase_ == BatcherPhase::Val ? 1 : split_phase_ == BatcherPhase::Test ? 2 : 0;
         for (int64_t row = 0; row < num_rows; ++row)
-            if (partitions[static_cast<size_t>(row)] == want) indices_.push_back(row);
+            if (partitions[static_cast<size_t>(row)] == want) part_rows_.push_back(static_cast<size_t>(row));
     } else {
         const int64_t train_count =
             static_cast<int64_t>(num_rows * safe_train_split);
@@ -181,19 +170,21 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
             begin = val_end;
             end = num_rows;
         }
-        indices_.reserve(
-            static_cast<size_t>(std::max<int64_t>(0, end - begin)));
-        for (int64_t row = begin; row < end; ++row) {
-            indices_.push_back(row);
-        }
+        part_rows_.resize(static_cast<size_t>(std::max<int64_t>(0, end - begin)));
+        std::iota(part_rows_.begin(), part_rows_.end(), static_cast<size_t>(begin));
     }
-    base_indices_ = indices_;
-    RebuildBalancedIndices();
-    if (shuffle_) {
-        ShuffleIndices();
+    RowOrderSettings order;
+    order.batch_size = static_cast<int>(std::min<size_t>(batch_size, std::numeric_limits<int>::max()));
+    order.shuffle = shuffle;
+    order.seed = seed;
+    if (balance_classes && is_training && split_phase_ == BatcherPhase::Train && dataset_->GetLabels()) {
+        order.balance_mode = balance_mode;
+        order.balance_target = balance_target;
+        order.balance_seed = balance_seed;
     }
+    SetRows(order);
 
-    const size_t planned_rows = std::min(batch_size_, indices_.size());
+    const size_t planned_rows = LargestBatch();
     dense_batch_memory_estimate_ = EstimateSparseBatchDensificationMemory(
         static_cast<uint64_t>(planned_rows),
         static_cast<uint64_t>(dataset_->GetNumFeatures()));
@@ -214,11 +205,36 @@ SparseFeatureDatasetBatcher::SparseFeatureDatasetBatcher(
         "batch_size={}, shuffle={}, output={}, batch_dense_peak={}",
         PhaseName(split_phase_),
         !full_dataset && !dataset_->GetPartition().empty() ? " (rows marked by the pipeline run)" : "",
-        indices_.size(), dataset_->GetNumFeatures(),
-        batch_size_, shuffle_,
+        GetNumSamples(), dataset_->GetNumFeatures(),
+        batch_size, shuffle,
         sparse_feature_output_ ? "sparse CSR" : "dense Tensor",
         FormatMaterializationBytes(
             dense_batch_memory_estimate_.estimated_peak_bytes));
+}
+
+void SparseFeatureDatasetBatcher::SetRows(const RowOrderSettings& settings) {
+    order_ = RowOrder(settings);
+    next_batch_ = 0;
+    row_classes_ = {};
+    if (settings.ReadsClasses() && dataset_->GetLabels() && !continuous_target_ && !part_rows_.empty()) {
+        std::vector<int64_t> labels(static_cast<size_t>(dataset_->GetNumRows()), 0);
+        for (const size_t row : part_rows_) labels[row] = ReadLabel(static_cast<int64_t>(row), true).class_index;
+        row_classes_ = NumberClasses(labels, part_rows_);
+    }
+    order_.SetRows(part_rows_, {row_classes_, {}, {}});
+    if (!order_.Note().empty()) spdlog::warn("SparseFeatureDatasetBatcher: {}", order_.Note());
+    order_.BeginEpoch();
+}
+
+void SparseFeatureDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
+    SetRows(settings);
+    if (!sparse_feature_output_) ValidateDenseBatchMemory(LargestBatch());
+}
+
+size_t SparseFeatureDatasetBatcher::LargestBatch() const {
+    const RowOrderSettings& settings = order_.Settings();
+    return std::min(static_cast<size_t>(settings.batch_size), order_.Rows()) *
+           static_cast<size_t>(std::max(1, settings.loader.views_per_row));
 }
 
 SparseFeatureDatasetBatcher::LabelValue
@@ -360,16 +376,15 @@ Batch SparseFeatureDatasetBatcher::GetNextBatch() {
     if (IsEpochComplete()) {
         return {};
     }
-    const size_t remaining = indices_.size() - current_index_;
-    const size_t actual_batch_size = std::min(batch_size_, remaining);
-    Batch batch = AssembleBatch(indices_.data() + current_index_, actual_batch_size);
-    current_index_ += actual_batch_size;
+    const auto rows = order_.Batch(next_batch_);
+    Batch batch = AssembleBatch({rows.begin(), rows.end()});
+    ++next_batch_;
     batch.last = IsEpochComplete();
     return batch;
 }
 
 void SparseFeatureDatasetBatcher::SkipBatches(size_t batches) {
-    current_index_ = AdvanceBatchCursor(current_index_, indices_.size(), batch_size_, batches);
+    next_batch_ += std::min(batches, order_.Batches() - std::min(next_batch_, order_.Batches()));
 }
 
 size_t SparseFeatureDatasetBatcher::SourceSampleCount() const {
@@ -386,7 +401,7 @@ std::optional<Batch> SparseFeatureDatasetBatcher::GetSourceSamples(const std::ve
                                     std::to_string(dataset_->GetNumRows()) + " rows");
         rows.push_back(static_cast<int64_t>(index));
     }
-    return AssembleBatch(rows.data(), rows.size());
+    return AssembleBatch(std::move(rows));
 }
 
 int64_t SparseFeatureDatasetBatcher::ClassOfRow(int64_t row) const {
@@ -396,15 +411,15 @@ int64_t SparseFeatureDatasetBatcher::ClassOfRow(int64_t row) const {
 
 std::optional<BatcherPhase> SparseFeatureDatasetBatcher::SourceSamplePart(size_t index) const {
     // This batcher holds one part of the split.
-    return std::find(base_indices_.begin(), base_indices_.end(), static_cast<int64_t>(index)) != base_indices_.end()
-               ? std::optional<BatcherPhase>(split_phase_)
-               : std::nullopt;
+    return std::binary_search(part_rows_.begin(), part_rows_.end(), index) ? std::optional<BatcherPhase>(split_phase_)
+                                                                           : std::nullopt;
 }
 
 // These rows as one batch: CSR or dense features, Normalize, the label form
 // and the inspection.
-Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t actual_batch_size) {
-
+Batch SparseFeatureDatasetBatcher::AssembleBatch(std::vector<int64_t> batch_rows) {
+    const int64_t* const rows = batch_rows.data();
+    const size_t actual_batch_size = batch_rows.size();
     const size_t num_features =
         static_cast<size_t>(dataset_->GetNumFeatures());
     const auto& offsets = dataset_->GetRowOffsets();
@@ -541,11 +556,11 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
     batch.size = actual_batch_size;
     // Each sample's dataset row, as the Arrow batcher gives it: a test run
     // keeps them, and the level 3 oracle reads the epoch order from them.
-    batch.row_ids.assign(rows, rows + actual_batch_size);
+    batch.row_ids = std::move(batch_rows);  // `rows` goes on reading them
     if (TakeTrace(actual_batch_size)) try {
         auto trace=std::make_shared<backward_history::BatchReceipt>();
         trace->rows=batch.row_ids;
-        trace->origin={backward_history::ReaderKind::Sparse,current_index_};
+        trace->origin={backward_history::ReaderKind::Sparse,order_.Place()};
         trace->Add("Read sparse row","Sparse features",batch.HasSparseFeatures()?"CSR":"Dense batch",[&](size_t i) {
             const auto row=static_cast<size_t>(rows[i]);
             return std::to_string(offsets[row+1]-offsets[row])+" stored entries   "+
@@ -554,37 +569,6 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
         batch.trace=std::move(trace);
     } catch (...) { /* Recording must not change the feature path. */ }
     return batch;
-}
-
-void SparseFeatureDatasetBatcher::Reset() {
-    current_index_ = 0;
-    if (pending_epoch_seed_) {
-        rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-        balance_rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull));
-        pending_epoch_seed_.reset();
-    }
-    indices_ = base_indices_;
-    RebuildBalancedIndices();
-    if (shuffle_) {
-        ShuffleIndices();
-    }
-}
-
-bool SparseFeatureDatasetBatcher::IsEpochComplete() const {
-    if (current_index_ >= indices_.size()) {
-        return true;
-    }
-    return drop_last_ && indices_.size() - current_index_ < batch_size_;
-}
-
-size_t SparseFeatureDatasetBatcher::GetNumBatches() const {
-    if (indices_.empty()) {
-        return 0;
-    }
-    if (drop_last_) {
-        return indices_.size() / batch_size_;
-    }
-    return 1 + (indices_.size() - 1) / batch_size_;
 }
 
 std::vector<std::string> SparseFeatureDatasetBatcher::ClassNames() const {
@@ -635,7 +619,7 @@ void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transfor
     norm_std_ = NormalizeDivisor(std_dev);
     if (sparse_feature_output_ && norm_mean_ != 0.0f) {
         sparse_feature_output_ = false;
-        ValidateDenseBatchMemory(std::min(batch_size_, indices_.size()));
+        ValidateDenseBatchMemory(LargestBatch());
         spdlog::info(
             "SparseFeatureDatasetBatcher: non-zero mean normalization "
             "requires the guarded dense batch path");
@@ -645,12 +629,8 @@ void SparseFeatureDatasetBatcher::SetRoleTransform(const RoleTransform& transfor
 void SparseFeatureDatasetBatcher::SetSparseFeatureOutput(bool enable) {
     sparse_feature_output_ = enable && (!normalize_ || norm_mean_ == 0.0f);
     if (!sparse_feature_output_) {
-        ValidateDenseBatchMemory(std::min(batch_size_, indices_.size()));
+        ValidateDenseBatchMemory(LargestBatch());
     }
-}
-
-void SparseFeatureDatasetBatcher::ShuffleIndices() {
-    cyxwiz::portable::Shuffle(indices_.begin(), indices_.end(), rng_);
 }
 
 void SparseFeatureDatasetBatcher::PopulateInspection(
