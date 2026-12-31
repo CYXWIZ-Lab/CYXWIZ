@@ -10,7 +10,6 @@
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
@@ -47,18 +46,6 @@ TargetForm RunTargetForm(const TrainingConfiguration& config) {
     return TargetForm::OneHot;
 }
 
-std::vector<std::string> KeptOutColumns(const TrainingConfiguration& config) {
-    std::vector<std::string> columns = config.excluded_feature_columns;
-    const std::string& weight = config.loader.weight_column;
-    if (!weight.empty() && std::find(columns.begin(), columns.end(), weight) == columns.end()) columns.push_back(weight);
-    return columns;
-}
-
-void DropLoaderSettings(TrainingConfiguration& config) {
-    config.excluded_feature_columns = KeptOutColumns(config);
-    config.loader = {};
-}
-
 RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::shared_ptr<const LabelPolicy> labels) {
     RoleTransform transform;
     transform.labels = std::move(labels);
@@ -79,7 +66,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.per_column = config.preprocessing.norm_per_column;
         if (transform.per_column) transform.norm_columns = config.preprocessing.norm_channel_names;
     }
-    transform.excluded_columns = KeptOutColumns(config);
+    transform.excluded_columns = config.excluded_feature_columns;
     transform.token_padding = config.token_padding;
     return transform;
 }

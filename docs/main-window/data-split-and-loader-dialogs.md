@@ -199,8 +199,8 @@ before it trains and says what to change:
 
 A table on disk is read a part at a time, within the data budget. **Rows per
 class**, and **Count by: Length** for token windows, would need all of its rows at
-hand. Raise the data budget so that the table is read into memory, and they work. A windowed time
-series is a table of numbers; its rows have no classes.
+hand. Raise the data budget so that the table is read into memory, and they work.
+A windowed time series is a table of numbers; its rows have no classes.
 
 A Weight column with a negative value or an empty one is refused, with the row's
 number.

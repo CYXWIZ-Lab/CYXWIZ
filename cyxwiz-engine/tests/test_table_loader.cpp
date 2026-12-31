@@ -484,6 +484,13 @@ void TestRowsPerClass(const std::vector<Source>& tables) {
           }), "a class with no Train rows takes no place in a batch");
     }
 
+// What Compile makes of the Weight column: the rows are drawn by it, and it is
+// kept out of the inputs.
+void DrawBy(cyxwiz::TrainingConfiguration& config, const char* column) {
+    config.loader.weight_column = column;
+    config.excluded_feature_columns = {column};
+}
+
 void TestWeights(const fs::path& root) {
     const auto weight = [](int64_t row) { return row % 10 == 0 ? 0.0 : row % 2 ? 1.0 : 3.0; };
     const auto table = Rows(1000, weight);
@@ -493,7 +500,7 @@ void TestWeights(const fs::path& root) {
                           config, std::make_shared<cyxwiz::ArrowDataset>(of.Slice(0), "weights"), "label", 7);
     };
     auto config = Run();
-    config.loader.weight_column = "w";
+    DrawBy(config, "w");
     for (const bool disk : {false, true}) {
         const std::string name = disk ? "on disk" : "in memory";
         const auto set = build(config, *table, disk);
@@ -734,7 +741,7 @@ void TestRuns(const fs::path& root) {
         return config;
     };
     const auto train = [&](const cyxwiz::TrainingConfiguration& run, bool on_disk) {
-        const auto config = prepared(run, run.loader.weight_column.empty() ? 2 : 1);  // x, and w unless it weighs the rows
+        const auto config = prepared(run, run.excluded_feature_columns.empty() ? 2 : 1);  // x, and w unless it weighs the rows
         cyxwiz::TrainingExecutor executor(config, on_disk ? cyxwiz::RunBatchers::Table(disk, "label") : cyxwiz::RunBatchers::Table(memory, "label"));
         size_t batches = 0;
         executor.Train(2, config.batch_size, [&](int, int, int, float, float) { ++batches; }, nullptr, nullptr);
@@ -747,12 +754,12 @@ void TestRuns(const fs::path& root) {
         auto config = Run();
         config.loader.rows = LoaderSettings::Rows::OneBatch;
         Check(train(config, on_disk).first == 2, name + ", one batch: 1 an epoch");
-        config.loader = {};
+        config = Run();
         config.loader.batches_per_epoch = 10;
-        config.loader.weight_column = "w";
+        DrawBy(config, "w");
         const auto weighed = train(config, on_disk);
         Check(weighed.first == 20, name + ", weighed, 10 batches an epoch: 20 in two, on one input column (" + weighed.second + ")");
-        config.loader = {};
+        config = Run();
         config.loader.batch_by = LoaderSettings::CountBy::Length;
         config.loader.batch_length = 10;
         Check(train(config, on_disk).first == 12, name + ", batches by length: 6 batches an epoch too");
@@ -765,7 +772,7 @@ void TestRuns(const fs::path& root) {
 
     // The search for the largest batch trains on the inputs of the run.
     auto weighed = Run();
-    weighed.loader.weight_column = "w";
+    DrawBy(weighed, "w");
     cyxwiz::TrainingRecipe recipe;
     recipe.make = [&](cyxwiz::TrainingConfiguration config, int, std::string&) {
         return std::make_unique<cyxwiz::TrainingExecutor>(prepared(config, 1), cyxwiz::RunBatchers::Table(memory, "label"));

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "graph_compiler.h"
-#include "role_transform.h"
 
 namespace cyxwiz {
 
@@ -31,7 +30,7 @@ inline TrainingConfiguration ConfigureTestDatasetScope(
     config.shuffle = false;
     config.drop_last = false;
     config.balance_classes = false;
-    DropLoaderSettings(config);
+    config.loader = {};
     return config;
 }
 

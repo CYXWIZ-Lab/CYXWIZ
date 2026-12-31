@@ -1,7 +1,6 @@
 #include "batch_size_try.h"
 
 #include "probe_diagnostics.h"
-#include "role_transform.h"
 #include "training_activity.h"
 #include "training_failure.h"
 #include "training_recipe.h"
@@ -51,7 +50,6 @@ TrainingConfiguration TryConfiguration(TrainingConfiguration config, const std::
     // Every row once, and as many in a batch as were asked for: Rows per class
     // holds a batch to the classes there are, and drawn rows may miss the longest.
     config.loader.rows_per_class = 0;
-    config.excluded_feature_columns = KeptOutColumns(config);  // the Weight column is no input of a try either
     config.loader.weight_column.clear();
     config.balance_classes = false;
     config.drop_last = false;

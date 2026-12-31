@@ -223,7 +223,7 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     if (a.has_normalization != b.has_normalization || a.norm_mean != b.norm_mean || a.norm_std != b.norm_std ||
         a.norm_channel_mean != b.norm_channel_mean || a.norm_channel_std != b.norm_channel_std)
         return "the Normalize node's settings changed";
-    if (KeptOutColumns(trained) != KeptOutColumns(now))
+    if (trained.excluded_feature_columns != now.excluded_feature_columns)
         return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
     if (was_audio && is_audio) return AudioPreparationChange(*was_audio, *is_audio);

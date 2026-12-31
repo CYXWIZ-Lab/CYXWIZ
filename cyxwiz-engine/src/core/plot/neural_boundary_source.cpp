@@ -304,7 +304,7 @@ TrainingConfiguration NeuralBoundaryReadConfig(const TrainingConfiguration& trai
     raw.preprocessing.has_normalization = false;
     raw.preprocessing.norm_measured = false;
     raw.balance_classes = false;
-    DropLoaderSettings(raw);
+    raw.loader = {};
     raw.num_workers = 0;
     return raw;
 }

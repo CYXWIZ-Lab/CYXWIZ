@@ -268,7 +268,7 @@ std::vector<std::string> TrainingFeatureColumnNames(const TrainingConfiguration&
         if (index >= 0) labels.push_back(index);
     }
     // The builders' partition column is the run's own (kSplitPartitionColumn) or none.
-    return NumericBatchFeatureColumnNames(schema, labels, kSplitPartitionColumn, KeptOutColumns(config));
+    return NumericBatchFeatureColumnNames(schema, labels, kSplitPartitionColumn, config.excluded_feature_columns);
 }
 
 TrainingInputSizeResolution ResolveTabularTrainingInputSize(
@@ -287,7 +287,7 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     TrainingInputSizeResolution resolution;
     resolution.input_size = label_index >= 0
         ? TrainingFeatureColumnNames(config, schema, label_column).size()
-        : NumericBatchFeatureColumnNames(schema, {}, {}, KeptOutColumns(config)).size();
+        : NumericBatchFeatureColumnNames(schema, {}, {}, config.excluded_feature_columns).size();
     resolution.has_separate_label_column = label_index >= 0;
     resolution.label_column_missing = !label.empty() && label_index < 0;
     return resolution;
@@ -585,8 +585,8 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     }
 
     // One role transform for every part: the target form, the columns that are
-    // no input (KeptOutColumns), Normalize. Then the rows of the part's batches,
-    // as the Data Loader says.
+    // no input (excluded_feature_columns), Normalize. Then the rows of the
+    // part's batches, as the Data Loader says.
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
     const RowOrderSettings train_order = TableLoaderOrder(config, batch_size);
     const RowOrderSettings held_out_order = HeldOutOrder(train_order);
