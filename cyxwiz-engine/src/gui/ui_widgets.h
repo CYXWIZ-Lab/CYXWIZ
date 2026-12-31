@@ -34,8 +34,9 @@ void SectionHeader(const char* title, const char* subtitle = nullptr);
 // content. Always pair with EndCard. `id` must be a stable identity (a
 // device name, a pack id), never a loop index. `raised`: a step lighter than a
 // popup's surface (a card inside a popup or a panel card, which would otherwise
-// share its tone).
-void BeginCard(const char* id, bool raised = false);
+// share its tone). `width` 0: the full width; else that width (a card of a
+// few lines that would read badly stretched across a wide panel).
+void BeginCard(const char* id, bool raised = false, float width = 0.0f);
 void EndCard();
 // Header line inside a card: title, muted subtitle, optional status at the right.
 void CardHeader(const char* title, const char* subtitle = nullptr, const StatusStyle* status = nullptr);
@@ -84,6 +85,10 @@ void KpiCard(const char* id, const char* label, const ImVec4& dot, const char* v
 // when it can, else between characters. ImGui's wrap leaves such a word
 // running past the edge. One item (a group), so hover and click see all of it.
 void TextWrapAnywhere(const std::string& text, const ImVec4& colour);
+
+// `text` as it fits in `width`: too long, its middle gives way to an ellipsis
+// (the names of a folder's files often differ at their ends).
+std::string FitInMiddle(const std::string& text, float width);
 
 // Shown after the usual delay, also over disabled items, wrapped at 420 px.
 void Tooltip(const char* text);
@@ -144,6 +149,8 @@ struct NumberFieldOptions {
     float width = 80.0f;          // the field, without the buttons
     const char* hint = nullptr;   // hover text before the range
 };
+// A NaN is a number nobody has given yet: the field is empty, and its buttons
+// start from 0.
 bool NumberField(const char* id, double* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, float* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, int* value, int min, int max, int step = 0, float width = 60.0f, const char* hint = nullptr);
@@ -172,7 +179,8 @@ struct DialogOptions {
     bool resizable = true;
     bool* open = nullptr;                      // title-bar close box when set
 };
-enum class DialogResult { None, Primary, Secondary };
+// Danger: the destructive answer of a ChoiceDialog ("Don't save").
+enum class DialogResult { None, Primary, Secondary, Danger };
 
 // Call ImGui::OpenPopup(title) once, then every frame:
 //   if (BeginDialog(title, options)) { ...body... ; result = EndDialog("Save"); }
@@ -188,6 +196,14 @@ DialogResult EndDialog(const char* primary_label, const char* secondary_label = 
 // (Primary, or Danger when `danger`) and Cancel. Call OpenPopup(title) once.
 DialogResult ConfirmDialog(const char* title, const char* message, const char* confirm_label,
                            bool danger = false, const std::vector<std::string>& bullets = {});
+// One-call question with three answers, in the Close dialog's order: the
+// action (Primary) and the destructive answer (Danger) on the left, the way
+// back (Secondary, also Escape) on the right; for example Save, Don't save
+// and Keep working. `error`, when not empty, says above the buttons why the
+// last answer did not work. Any answer closes the dialog; to ask again, call
+// OpenPopup(title) again. Call OpenPopup(title) once to show it.
+DialogResult ChoiceDialog(const char* title, const char* message, const char* primary_label,
+                          const char* danger_label, const char* secondary_label, const std::string& error = {});
 // An image that is neither grey nor RGB is a sheet of tiles: the colour
 // picture, then each further channel in grey with its name.
 struct SheetTile {

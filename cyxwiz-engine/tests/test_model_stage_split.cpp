@@ -6,8 +6,8 @@
 // 64->64, ReLU, Dense 64->10, Cross Entropy, Adam) trains 20 steps on fixed
 // rows, unsplit with the trainer's own building blocks (ForwardRows,
 // StepLossForward, BackwardStep, ApplyOptimizerStep), then cut at several
-// places (right after a Dense, right after an activation, before the head,
-// and into three stages), each stage starting from the whole model's initial
+// places (each place between two layers, into three stages and into one a
+// layer), each stage starting from the whole model's initial
 // weights through the whole model's parameter names: per-step losses, final
 // weights and Adam's moments match; the stages' states one after the other
 // have the whole model's layout and hash, and written into a whole model
@@ -42,8 +42,11 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -482,6 +485,56 @@ void CheckSplitEqualsUnsplit(const cyxwiz::TrainingConfiguration& config, const 
     for (size_t c = 0; c < cut_sets.size(); ++c) Compare(config, whole, cut_sets[c], initial, graph, c == 0);
 }
 
+// A projection that shares its Embedding's table, both in one stage or both
+// before it: the stage has the whole model's names and starting values.
+void CheckTiedStages() {
+    using gui::NodeType;
+    const auto layer = [](NodeType type, const char* name, std::map<std::string, std::string> parameters) {
+        cyxwiz::CompiledLayer compiled;
+        compiled.type = type;
+        compiled.name = name;
+        compiled.parameters = std::move(parameters);
+        return compiled;
+    };
+    cyxwiz::TrainingConfiguration config;
+    config.input_size = 6;
+    config.layers = {layer(NodeType::ReLU, "Ids", {}),
+                     layer(NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+                     layer(NodeType::LayerNorm, "Norm", {}),
+                     layer(NodeType::TimeDistributed, "Tied head", {{"units", "20"}, {"tie_embedding", "true"}}),
+                     layer(NodeType::TimeDistributed, "Classes", {{"units", "4"}})};
+    const auto build = [&config](const std::optional<cyxwiz::ModelStageRange>& stage) {
+        cyxwiz::SeedCurrentArrayFireRandomEngine(kSeed);
+        return cyxwiz::BuildSequentialFromConfig(config, nullptr, stage);
+    };
+    const auto whole = build(std::nullopt);
+    Check(whole.ok(), "the tied model builds: " + whole.error_message);
+    if (!whole.ok()) return;
+    const auto values = whole.model->GetParameters();
+    const std::vector<std::pair<cyxwiz::ModelStageRange, std::set<std::string>>> stages{
+        {{1, 4}, {"layer1.weight", "layer2.beta", "layer2.gamma"}}, {{4, 5}, {"layer4.weight", "layer4.bias"}}};
+    for (const auto& [range, names] : stages) {
+        const std::string what = "layers " + std::to_string(range.first_layer) + " to " + std::to_string(range.end_layer) +
+                                 " of the tied model";
+        const auto stage = build(range);
+        Check(stage.ok(), what + " build: " + stage.error_message);
+        if (!stage.ok()) continue;
+        Check(stage.model->FirstModuleIndex() == range.first_layer && stage.module_provenance.front().module_index == range.first_layer,
+              what + ": its first module is the whole model's");
+        std::set<std::string> held;
+        for (const auto& [name, tensor] : stage.model->GetParameters()) {
+            held.insert(name);
+            const auto found = values.find(name);
+            Check(found != values.end() && Worst(tensor, found->second) == 0.0, what + ": " + name + " starts as the whole model's");
+        }
+        Check(held == names, what + ": it holds its own tensors, the shared table once");
+    }
+    const auto apart = build(cyxwiz::ModelStageRange{3, 5});
+    Check(!apart.ok() && apart.error_message.find("an Embedding in an earlier stage") != std::string::npos,
+          "a tied projection without its Embedding does not build (" + apart.error_message + ")");
+    std::printf("a tied projection in one stage with its Embedding: checked\n");
+}
+
 // ------------------------------------------------------------------ refusals
 
 void CheckRefused(const cyxwiz::TrainingConfiguration& config, const cyxwiz::ModelStageRange& range,
@@ -537,9 +590,9 @@ void CheckRefusals(const cyxwiz::TrainingConfiguration& mlp) {
         projection.parameters = {{"units", "20"}, {"tie_embedding", "true"}};
         tied.layers = {embedding, norm, projection};
         tied.input_size = 6;
-        CheckRefused(tied, {0, 2}, "a cut between a tied output projection and its Embedding",
+        CheckRefused(tied, {0, 2}, "'Tied head' shares the table of 'Embed': both must be in one part",
                      "a cut between the Embedding and its tied projection (first stage)");
-        CheckRefused(tied, {1, 3}, "a cut between a tied output projection and its Embedding",
+        CheckRefused(tied, {1, 3}, "'Tied head' shares the table of 'Embed': both must be in one part",
                      "a cut between the Embedding and its tied projection (last stage)");
     }
 
@@ -590,9 +643,10 @@ int main() {
     try {
         const cyxwiz::TrainingConfiguration mlp = MlpConfig();
         // Layers: 0 Dense A, 1 ReLU A, 2 Dense B, 3 ReLU B, 4 Head
-        CheckSplitEqualsUnsplit(mlp, "Dense stack", {{1}, {2}, {4}, {2, 4}});
+        CheckSplitEqualsUnsplit(mlp, "Dense stack", {{1}, {2}, {3}, {4}, {2, 4}, {1, 2, 3, 4}});
         // Layers: 0 Conv, 1 ReLU, 2 Flatten, 3 Head (the second stage takes [4, 4, 3] images)
-        CheckSplitEqualsUnsplit(ImageConfig(), "image graph", {{1}, {2}});
+        CheckSplitEqualsUnsplit(ImageConfig(), "image graph", {{1}, {2}, {3}, {1, 2, 3}});
+        CheckTiedStages();
         if (mlp.is_valid) CheckRefusals(mlp);
     } catch (const std::exception& e) {
         std::printf("FAIL: the test threw: %s\n", e.what());

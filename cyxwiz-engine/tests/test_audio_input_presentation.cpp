@@ -6,7 +6,9 @@
 // per pin with what it is wired to and which layers read its lengths).
 // Pure strings, no device.
 
+#include "paired_speech_graph_test_util.h"
 #include "../src/core/audio_input_presentation.h"
+#include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/paired_speech_text.h"
@@ -254,7 +256,25 @@ void TestNormalize() {
     Check(view::ScalingFacts("per_bin") == "per bin, fitted on the Train clips", "the Data Input's Scaling row");
 }
 
+void TestPitchWords() {
+    const auto computes = [](const std::map<std::string, std::string>& settings) {
+        gui::MLNode pitch;
+        pitch.id = 9;
+        pitch.type = gui::NodeType::Pitch;
+        pitch.parameters = settings;
+        const auto rows = view::WhatItDoes(pitch, nullptr);
+        return rows.empty() ? std::string() : rows.front().value;
+    };
+    const std::string own = computes({}), whole = computes({{"fmin", "80"}, {"fmax", "400"}, {"normalization", "whole_set"}});
+    Check(own.find("from 65 to 600 Hz") != std::string::npos && own.find("each speaker's own mean") != std::string::npos,
+          "Pitch says its range and its scale: " + own);
+    Check(whole.find("from 80 to 400 Hz") != std::string::npos && whole.find("the whole set") != std::string::npos,
+          "and those that were set: " + whole);
+    Check(computes({{"normalization", "loud"}}).empty(), "a setting that is wrong gets no words of what it does");
+}
+
 void TestWhatItDoes() {
+    TestPitchWords();
     std::cout << "what it does\n";
     gui::MLNode mel;
     mel.id = 4;
@@ -312,7 +332,7 @@ void TestWhatItDoes() {
     Check(aug.size() == 4 && Has(value(aug, "Computes"), "gain -6 to 6 dB (p 0.5)") &&
               Has(value(aug, "Computes"), "a resumed run draws the same"),
           "the Audio Augmentation computes: " + value(aug, "Computes"));
-    Check(Has(value(aug, "Runs on"), "gain then noise on each batch's waveforms, before the feature node") &&
+    Check(Has(value(aug, "Runs on"), "the steps before the masks, in that order, on each batch's waveforms, before the feature node") &&
               Has(value(aug, "Runs on"), "the mean after a per-clip or per-bin Normalize") &&
               Has(value(aug, "Runs on"), "0 is a loud value for dB, log or MFCC features"),
           "where it runs, and what a mask's 0 is: " + value(aug, "Runs on"));
@@ -485,6 +505,7 @@ void TestPairedSettings() {
     s.group_column = "voice";
     s.durations_column = "frames";
     s.durations = cyxwiz::AudioDurationsMode::Column;
+    s.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 300, 24000};
     s.lowercase = false;
     s.delimiter = '\t';
     s.has_header = false;
@@ -498,6 +519,25 @@ void TestPairedSettings() {
     Check(params.at("delimiter") == "\t" && params.at("quote_char").empty() && params.at("has_header") == "false" &&
               params.at("audio_durations") == "column" && params.at("audio_lowercase") == "false",
           "the keys hold the delimiter, no quote, no header, the durations' way and the case");
+
+    Check(params.at("audio_durations_unit") == "frames" && params.at("audio_durations_hop") == "300" &&
+              params.at("audio_durations_rate") == "24000",
+          "what the durations count, with their hop and rate");
+    auto bad = params;
+    bad["audio_durations_hop"] = "0";
+    bad["audio_durations_rate"] = "fast";
+    bad["audio_durations_unit"] = "beats";
+    const auto kept = view::ReadPairedSpeechSettings(bad).durations_count;
+    Check(kept.unit == cyxwiz::AudioDurationsUnit::MelFrames && kept.hop == 256 && kept.rate == 22050,
+          "a unit, hop or rate that is not one keeps the default");
+    for (int unit = 0; unit < 4; ++unit) {
+        view::PairedSpeechSettings each;
+        each.durations_count.unit = static_cast<cyxwiz::AudioDurationsUnit>(unit);
+        view::Parameters saved;
+        view::WritePairedSpeechSettings(each, saved);
+        Check(view::ReadPairedSpeechSettings(saved) == each && saved.at("audio_durations_hop").empty() == (unit != 1),
+              std::string("counted in ") + view::kPairedCountedInLabels[unit] + ": read back as written");
+    }
 
     view::PairedSpeechSettings own;
     own.text_column = "sentence";
@@ -640,6 +680,18 @@ void TestPairedDurations() {
     const std::string column = view::PairedDurationsText(s);
     Check(Has(column, "'frames'") && Has(column, "within 2") && !Has(column, "aligner") && !Has(column, "cannot"),
           "From a column: the column and the tolerance, nothing it cannot do: " + column);
+    using Unit = cyxwiz::AudioDurationsUnit;
+    const auto text = [&s](Unit unit) {
+        s.durations_count.unit = unit;
+        return view::PairedDurationsText(s);
+    };
+    Check(Has(text(Unit::Frames), "counted at another hop or sample rate. The Engine converts them") &&
+              Has(text(Unit::Seconds), "such as 0.081. Use 3 decimals or more") &&
+              Has(text(Unit::Milliseconds), "such as 81. The Engine converts them") &&
+              !Has(text(Unit::MelFrames), "converts"),
+          "each unit says what a number is: " + text(Unit::Seconds));
+    Check(view::FrameLengthText(256, 22050) == "11.61 ms" && view::FrameLengthText(0, 22050) == "-",
+          "a frame's length: " + view::FrameLengthText(256, 22050));
 }
 
 cyxwiz::AudioManifestRow SpeechRow(const std::string& path, const std::string& text, const std::string& speaker,
@@ -694,6 +746,60 @@ void TestPairedChecks() {
     Check(Has(checks.note, "Audit") && Has(checks.note, "line number"), "the note: " + checks.note);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     Check(view::MakePairedChecks(m, s).rows.size() == checks.rows.size(), "From a column: the durations count instead");
+    const auto column = view::MakePairedChecks(m, s);
+    Check(std::any_of(column.rows.begin(), column.rows.end(),
+                      [](const view::CheckRow& r) { return r.label == "Durations that cannot be read" && r.value == "0"; }),
+          "the row counts the durations left out, not those that add up");
+}
+
+// The durations column against the Mel's frames, at Apply (TOFIX251 251.16b).
+void TestPairedDurationsView() {
+    std::cout << "paired speech: the durations against the Mel frames after Apply\n";
+    using Unit = cyxwiz::AudioDurationsUnit;
+    cyxwiz::AudioManifest m;
+    m.paired = true;
+    // 8000 samples: 63 frames of 128 at 8000 Hz; 87 frames of 256 at 22050 Hz.
+    m.rows = {SpeechRow("a.wav", "abc", "", 1.0), SpeechRow("b.wav", "de", "", 1.0),
+              SpeechRow("gone.wav", "", "", 0, "line 4: the row gives no text"), SpeechRow("c.wav", "fgh", "", 1.016)};
+    m.rows[0].durations = {40, 30, 17};
+    m.rows[1].durations = {50, 37};
+    m.rows[3].durations = {60, 1, 26};  // 64 frames: moved by 1; the second character has 0
+    for (size_t i = 0; i < m.rows.size(); ++i) m.rows[i].line = i + 2;
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.n_fft = 256;
+    mel.spec.hop_length = 128;
+    view::PairedSpeechSettings s;
+    Check(view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8).checks.empty(),
+          "aligned: no durations are checked");
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    const auto off = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8);
+    Check(off.checks.size() == 3 && off.checks[0].label == "Durations add up to the recording" && off.checks[0].value == "0 of 3" &&
+              off.checks[0].tone == view::Tone::Error,
+          "read as Mel frames, no row adds up");
+    Check(off.refused == "3 recordings are more than 2 frames off, so training will not start. Line 2 adds up to 87 frames "
+                         "for a recording of 63.",
+          "what training would refuse: " + off.refused);
+    Check(off.suggested && *off.suggested == cyxwiz::AudioDurationsCount{Unit::Frames, 256, 22050} &&
+              off.hint == "Every row adds up at 256 samples and 22050 Hz (11.61 ms a frame)." && off.use_hint == "Use 256 at 22050",
+          "the hint: " + off.hint);
+    Check(off.rows.rows.size() == 3 && off.rows.rows[0] == std::vector<std::string>{"abc", "40 30 17", "-", "87 / 63, off"},
+          "a row that is off shows both numbers and no frames");
+    s.durations_count = *off.suggested;
+    const auto read = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8);
+    Check(read.checks[0].value == "3 of 3" && read.checks[0].tone == view::Tone::Ok && read.checks[1].value == "1" &&
+              read.checks[2].value == "1" && read.refused.empty() && !read.suggested,
+          "taken: every row adds up, 1 moved, 1 character with 0 frames");
+    Check(read.rows.rows[0] == std::vector<std::string>{"abc", "40 30 17", "29 22 12", "63 / 63"} &&
+              read.rows.rows[2] == std::vector<std::string>{"fgh", "60 1 26", "44 0 20", "64 / 64 (moved 1)"},
+          "the frames the model reads: " + read.rows.rows[2][2] + ", " + read.rows.rows[2][3]);
+    Check(view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 1).rows.rows.size() == 1,
+          "as many rows as asked for");
+    const auto unknown = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::None, mel, 8000, 8);
+    Check(unknown.checks.size() == 1 && Has(unknown.checks[0].value, "Mel Spectrogram") && unknown.refused.empty() &&
+              unknown.rows.rows.empty(),
+          "no feature node: the check says what is missing");
 }
 
 void TestPairedFacts() {
@@ -785,6 +891,10 @@ void TestPairedLoadedSet() {
     entry.quote = '\0';
     entry.target_sr = 22050;
     const view::PairedLoadedSet loaded = view::PairedSettingsOf(entry);
+    auto counted = entry;
+    counted.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 300, 24000};
+    Check(view::PairedSettingsOf(counted).settings.durations_count == counted.durations_count,
+          "a loaded set shows what its durations were read as");
     const auto& s = loaded.settings;
     Check(loaded.file == "speech/metadata.csv" || loaded.file == "speech\\metadata.csv", "the file: " + loaded.file);
     Check(loaded.sample_rate == 22050, "the rate it was read at");
@@ -814,6 +924,11 @@ void TestPairedLoadedSet() {
           "durations mode");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations_column = "durations"; }).empty(),
           "the durations column, read from a column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations_count.unit = cyxwiz::AudioDurationsUnit::Seconds; }).empty(),
+          "what the durations count");
+    Check(changed([](view::PairedLoadedSet& n) { n.settings.durations_count.hop = 300; }).empty() &&
+              s.durations_count == entry.durations_count,
+          "a hop that Mel frames do not read: no line");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.lowercase = true; }).empty(),
           "lower case: the set keeps it for the vocabulary");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.delimiter = '\0'; }).empty(), "delimiter");
@@ -1185,6 +1300,57 @@ void TestPairedHovers() {
 
 }  // namespace
 
+// A Mel to Audio node's rows (approved mockup M2), after a compile.
+void TestMelToAudio() {
+    std::cout << "a Mel to Audio node\n";
+    namespace paired = cyxwiz::test::paired_graph;
+    const auto rows = [](const std::string& from, const std::map<std::string, std::string>& mel_params, bool compile,
+                         bool loaded) {
+        auto speech = paired::SpeechFramesGraph(16, 24);
+        paired::Graph& g = speech.g;
+        for (const auto& [key, value] : mel_params) g.Node(speech.mel).parameters[key] = value;
+        const int sound = g.Add(gui::NodeType::MelToAudio, "Speech");
+        for (const int id : {speech.frames_head, speech.regulator, speech.mel, g.loader})
+            if (g.Node(id).name == from) g.Link(id, sound);
+        cyxwiz::TrainingConfiguration config = cyxwiz::GraphCompiler{}.Compile(
+            g.nodes, g.links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        if (loaded) {  // what the recordings give
+            config.audio_preprocessing.spec.sample_rate = 8000;
+            config.audio_preprocessing.clip_samples = 1950;
+        }
+        std::map<std::string, std::string> values;
+        for (const auto& row : view::WhatItDoes(g.Node(sound), compile ? &config : nullptr, &g.nodes))
+            values[row.label] = row.value;
+        return values;
+    };
+    const auto is = [](const std::map<std::string, std::string>& values, const std::string& label,
+                       const std::string& expected) {
+        const auto found = values.find(label);
+        const std::string value = found == values.end() ? "(no row)" : found->second;
+        Check(value == expected, label + ": " + value);
+    };
+    const std::string dot = " \xC2\xB7 ", mel = "24 bins" + dot + "n_fft 256" + dot + "hop 128" + dot;
+    const auto good = rows("Frames head", {}, true, true);
+    is(good, "Reads", "'Frames head', 24 values a frame");
+    is(good, "Mel settings", mel + "8000 Hz" + dot + "dB, from the node 'Mel'");
+    is(good, "Undoes first", "dB, back to power. A Normalize node too, when the graph has one");
+    is(good, "Gives", "One sound per text, 8000 Hz: 128 samples a frame");
+    is(good, "Runs in", "Speak only");
+    is(good, "In training", "Does nothing: no loss reads it, so results and speed stay the same");
+    is(rows("Regulator", {}, true, true), "Reads", "'Regulator', 16 values a frame");
+    is(rows("Mel", {}, true, true), "Reads", "'Mel', the recording's own");
+    is(rows("Loader", {}, true, true), "Reads", "'Loader', not made by the model");
+    is(rows("", {}, true, true), "Reads", "Nothing yet");
+    const auto unloaded = rows("Frames head", {}, true, false);
+    is(unloaded, "Mel settings", mel + "dB, from the node 'Mel'");
+    is(unloaded, "Gives", "One sound per text: 128 samples a frame");
+    const auto linear = rows("Frames head", {{"scale", "linear"}}, true, true);
+    is(linear, "Undoes first", "Nothing: the Mel is linear. A Normalize node too, when the graph has one");
+    const auto before = rows("Frames head", {}, false, false);
+    is(before, "Reads", "Known when the graph compiles");
+    is(before, "Mel settings", "Known when the graph compiles");
+}
+
 int main() {
     TestFormats();
     TestClipViews();
@@ -1193,10 +1359,12 @@ int main() {
     TestNormalize();
     TestWhatItDoes();
     try {
+        TestMelToAudio();
         TestPairedSettings();
         TestPairedColumns();
         TestLjSpeechHint();
         TestPairedDurations();
+        TestPairedDurationsView();
         TestPairedChecks();
         TestPairedFacts();
         TestPairedMelAndRows();

@@ -1,6 +1,7 @@
 #include "debug_executor.h"
 #include "debug_numerics.h"
 #include "error_codes.h"
+#include "loss_node_types.h"
 #include "model_builder.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
@@ -224,10 +225,17 @@ DebugExecutor::~DebugExecutor() = default;
 
 void DebugExecutor::SetInputSample(Tensor features, Tensor labels, std::string description,
                                    std::shared_ptr<const LabelPolicy> label_policy) {
+    named_sample_.reset();
     input_features_ = std::move(features);
     input_labels_ = std::move(labels);
     input_description_ = std::move(description);
     label_policy_ = std::move(label_policy);
+}
+
+void DebugExecutor::SetNamedSample(std::shared_ptr<const Batch> batch, std::string description) {
+    named_sample_ = std::move(batch);
+    input_description_ = std::move(description);
+    label_policy_.reset();
 }
 
 void DebugExecutor::SetLayerCapture(LayerCaptureOptions options) {
@@ -242,10 +250,15 @@ DebugResult DebugExecutor::Run() {
     try {
         // ---- Stage: BuildModel --------------------------------------------
         result.reached = DebugStage::BuildModel;
-        // A graph on named pins has no one input to step (its sample and a
-        // synthetic one are both one tensor).
-        if (config_.HasFields()) {
-            result.failure_summary = kLocalDebugOneInput;
+        if (LossComparesRows(config_.loss_type) && input_description_.empty() && !named_sample_) {
+            result.failure_summary = "Gradient check unavailable. This loss requires real rows from one split.";
+            result.issues.push_back({IssueLevel::Warning, config_.loss_node_id, config_.GetLossName(),
+                                     result.failure_summary, errors::Runtime::UnsupportedNode});
+            return result;
+        }
+        // Never substitute a synthetic single tensor for a named batch.
+        if (config_.HasFields() && (!named_sample_ || !named_sample_->HasFields())) {
+            result.failure_summary = kMissingDebugFields;
             result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
                                      errors::Training::ModelBuildFailed});
             return result;
@@ -295,7 +308,12 @@ DebugResult DebugExecutor::Run() {
 
         // ---- Synthetic batch ----------------------------------------------
         SyntheticBatch batch;
-        if (!input_description_.empty()) {
+        TrainingStepInput step;
+        Tensor target_storage;
+        if (config_.HasFields()) {
+            step = TrainingPassBatches::SampleStep(*named_sample_, config_, target_storage);
+            result.input_description = input_description_;
+        } else if (!input_description_.empty()) {
             // Batchers hand out batch-first rows; a spatial model takes them
             // through the same conversion training's Forward makes.
             batch.features = UsesSpatialSequentialInput(config_)
@@ -307,8 +325,16 @@ DebugResult DebugExecutor::Run() {
             batch = MakeSyntheticBatch(config_, /*seed=*/1337);
             result.input_description = "a synthetic sample (seed 1337)";
         }
-        spdlog::info("DebugExecutor: {} features[{}] labels[{}]", result.input_description,
-                     batch.features.NumElements(), batch.labels.NumElements());
+        Batch rows;
+        if (!config_.HasFields()) {
+            rows.data = std::move(batch.features);
+            rows.labels = std::move(batch.labels);
+            rows.size = rows.labels.Shape().empty() ? 1 : rows.labels.Shape().front();
+            step.batch = &rows;
+            step.targets = &rows.labels;
+            step.size = rows.size;
+            step.last = true;
+        }
 
         // ---- Stage: Forward (per-layer shape capture) ---------------------
         result.reached = DebugStage::Forward;
@@ -390,14 +416,16 @@ DebugResult DebugExecutor::Run() {
 
             result.layer_traces.push_back(std::move(trace));
             previous_provenance = provenance;
-            if (capture) capture->RecordForward(i, input, output);
         });
         struct ObserverReset {
             IExecutableModel& model;
             ~ObserverReset() { model.SetLayerForwardObserver(nullptr); }
         } observer_reset{*model_};  // the observer refers to this frame
         auto fstart = std::chrono::steady_clock::now();
-        Tensor current = model_->Forward(batch.features);
+        auto forward = [&] {
+            return config_.HasFields() ? ForwardStep(*model_, config_, step) : model_->Forward(rows.data);
+        };
+        Tensor current = capture ? capture->ObserveForward(*model_, forward) : forward();
         auto fend = std::chrono::steady_clock::now();
         result.forward_total_ms =
             std::chrono::duration<float, std::milli>(fend - fstart).count();
@@ -408,21 +436,25 @@ DebugResult DebugExecutor::Run() {
         // and the optimizer step a training run takes on one batch.
         result.reached = DebugStage::Loss;
         result.loss_prediction_shape = current.Shape();
-        result.loss_target_shape = batch.labels.Shape();
+        TrainingPassBatches::ResolveSampleTarget(*model_, config_, step, target_storage);
+        spdlog::info("DebugExecutor: {} items[{}] targets[{}]", result.input_description,
+                     step.size, step.targets->NumElements());
+        result.loss_target_shape = step.targets->Shape();
         result.loss_target_compatibility = CheckDebugPredictionTargetShapes(
             result.loss_prediction_shape,
             result.loss_target_shape,
             config_.loss_type);
-        Batch rows;
-        rows.data = batch.features;
-        rows.labels = batch.labels;
-        rows.size = batch.labels.Shape().empty() ? 1 : batch.labels.Shape().front();
-        TrainingStepInput step;
-        step.batch = &rows;
-        step.targets = &rows.labels;
-        step.size = rows.size;
-        step.last = true;
-        const Tensor loss_tensor = loss_->Forward(current, batch.labels);
+        const Tensor loss_tensor = StepLossForward(*loss_, current, step);
+        result.loss_batch = InspectDebugLossBatch(config_.loss_type, *step.targets);
+        const bool informative = result.loss_batch.unavailable.empty();
+        if (result.loss_batch.rows) {
+            result.input_description += " · " + std::to_string(result.loss_batch.events) + " events";
+            if (!informative) {
+                const std::string reason = "Gradient check unavailable. " + result.loss_batch.unavailable;
+                result.input_description += ". " + reason;
+                result.issues.push_back({IssueLevel::Info, config_.loss_node_id, config_.GetLossName(), reason, ""});
+            }
+        }
         MetricAccumulator loss_sum;
         const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
         loss_sum.AddLoss(loss_tensor, loss_weight.device, loss_weight.host);
@@ -469,6 +501,8 @@ DebugResult DebugExecutor::Run() {
         // Track which layers produced any grad so we can warn on
         // dead subgraphs (learnable layer with every grad == 0).
         std::map<int, bool> layer_any_nonzero;
+        const auto* head = IsTimeToEventLossType(config_.loss_type)
+            ? FeedingNode(config_.graph_plan, config_.loss_node_id) : nullptr;
 
         for (const auto& [param_name, param_tensor] : params) {
             if (frozen_names.count(param_name)) {
@@ -528,6 +562,16 @@ DebugResult DebugExecutor::Run() {
                 entry.grad_parameter_ratio = RelativeNorm(
                     entry.l2_norm, entry.parameter_l2_norm);
                 entry.is_zero = (entry.l2_norm == 0.0f);
+                // Adding the same offset to every log risk cancels from the
+                // partial likelihood. Only the direct scalar output bias has
+                // this guarantee. Keep its actual norm for inspection.
+                if (IsTimeToEventLossType(config_.loss_type) && param_tensor.NumElements() == 1 &&
+                    param_name == "layer" + std::to_string(layer_idx) + ".bias" && entry.compiled_layer_index < config_.layers.size()) {
+                    const auto& layer = config_.layers[entry.compiled_layer_index];
+                    entry.score_shift = layer.type == gui::NodeType::Dense && layer.units == 1 &&
+                        (head ? entry.node_id == head->node_id :
+                         !config_.RunsOnGraphRuntime() && &layer == &config_.layers.back());
+                }
                 ++result.params_with_grad;
                 if (entry.is_nan) {
                     result.issues.push_back({IssueLevel::Error, -1,
@@ -540,12 +584,9 @@ DebugResult DebugExecutor::Run() {
                                              "Gradient contains Inf",
                                              errors::Training::TrainingExecutionFailed});
                 }
-                if (!entry.is_zero) {
-                    layer_any_nonzero[layer_idx] = true;
-                } else if (layer_any_nonzero.find(layer_idx) ==
-                           layer_any_nonzero.end()) {
-                    // Record as dead-so-far; later nonzero grads flip it.
-                    layer_any_nonzero[layer_idx] = false;
+                if (informative && !entry.score_shift) {
+                    layer_any_nonzero.try_emplace(layer_idx, false);
+                    if (!entry.is_zero) layer_any_nonzero[layer_idx] = true;
                 }
             }
 
@@ -568,9 +609,10 @@ DebugResult DebugExecutor::Run() {
                                          provenance && !provenance->node_name.empty()
                                              ? provenance->node_name
                                              : "layer" + std::to_string(layer_idx),
-                                         "All gradients are zero for this "
-                                         "layer (possible dead subgraph or "
-                                         "vanishing gradient at init)",
+                                         IsTimeToEventLossType(config_.loss_type)
+                                             ? "Zero data gradient for this layer. Check the feature variation and loss path."
+                                             : "All gradients are zero for this layer (possible dead subgraph or "
+                                               "vanishing gradient at init)",
                                          errors::Training::TrainingExecutionFailed});
             }
         }
@@ -578,13 +620,27 @@ DebugResult DebugExecutor::Run() {
         // ---- Stage: OptimizerStep -----------------------------------------
         result.reached = DebugStage::OptimizerStep;
         const auto optimizer_start = std::chrono::steady_clock::now();
-        if (!grads.empty()) ApplyOptimizerStep(*model_, *optimizer_, grads, OptimizerStepSettingsFor(config_));
+        auto settings = OptimizerStepSettingsFor(config_);
+        if (settings.regularization_l1 > 0 || settings.regularization_l2 > 0) {
+            settings.on_gradients = [&](const auto& regularized) {
+                for (auto& entry : result.grad_norms) {
+                    if (!entry.is_zero) continue;
+                    const auto it = regularized.find(entry.param_name);
+                    if (it == regularized.end()) continue;
+                    const float norm = L2Norm(it->second);
+                    entry.penalty_only = std::isfinite(norm) && norm > 0;
+                }
+            };
+        }
+        if (!grads.empty()) ApplyOptimizerStep(*model_, *optimizer_, grads, settings);
         result.optimizer_step_ms =
             std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - optimizer_start).count();
 
         const auto updated_params = model_->GetParameters();
         for (auto& entry : result.grad_norms) {
+            const bool penalty_gradient = entry.penalty_only;
+            entry.penalty_only = false;
             const auto before = params.find(entry.param_name);
             const auto after = updated_params.find(entry.param_name);
             if (before == params.end() || after == updated_params.end() ||
@@ -596,6 +652,7 @@ DebugResult DebugExecutor::Run() {
             entry.update_parameter_ratio = RelativeNorm(
                 entry.update_l2_norm, entry.parameter_l2_norm);
             entry.update_observed = true;
+            entry.penalty_only = penalty_gradient && std::isfinite(entry.update_l2_norm) && entry.update_l2_norm > 0;
         }
 
         // ---- Complete -----------------------------------------------------

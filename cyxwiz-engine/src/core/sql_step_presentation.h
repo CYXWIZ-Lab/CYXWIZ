@@ -68,6 +68,9 @@ int ErrorLine(std::string_view error);
 // "15349" -> "15,349"
 std::string FormatCount(int64_t value);
 
+// A superseded result has run, but its figures no longer describe the current inputs.
+std::string LastRunLabel(std::string_view finished_at, bool stale);
+
 // A Check's rule in plain words, from its parameters:
 // "exactly 3,712 rows where source_id = pg41633",
 // "between 10 and 20 rows", "at least 5 rows where training_admitted is true".

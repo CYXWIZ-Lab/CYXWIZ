@@ -1,15 +1,17 @@
 ---
 title: Run a server node
-description: Start the server node daemon and GUI, put the machine on the network, set its options, and follow how a reserved job runs.
+description: Start the server node, put the machine on the network from its window or with commands, set its options, and follow how a reserved job runs.
 type: how-to
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-27
 related:
   - install.md
+  - commands.md
+  - start-with-the-computer.md
   - sign-in.md
   - settings.md
   - ../ports.md
@@ -18,7 +20,7 @@ redirect_from:
   - cyxwiz-server-node/docs/usage/running.md
 ---
 
-Use this when the daemon and the GUI are built and `--doctor` passes (see
+Use this when the node's programs are built and `--doctor` passes (see
 [Build and install a server node](install.md)), and you want the machine
 listed for others to reserve.
 
@@ -30,7 +32,7 @@ listed for others to reserve.
 
 - **The server address**: where the central server and sign-in are. Set it
   with `--server=ADDR`, or as `network.cyxwiz_server` in the config file, or
-  in the GUI under **Settings > Network**. The forms are on
+  in the window under **Settings > CyxWiz server**. The forms are on
   [The server address](../server-address.md). `--central-server=ADDR` sets
   the central server alone (default `localhost:50051`).
 - **The P2P secret file** (`--p2p-secret-file=PATH`, or
@@ -40,8 +42,8 @@ listed for others to reserve.
   Windows the file must be readable by its owner only. A secret on the
   command line (`--p2p-secret=`) is refused, because every user of the
   machine can read the process list.
-- **A CyxWiz account**: you sign in to it in the GUI, and the node is
-  registered to it.
+- **A CyxWiz account**: you sign in to it in the window or with
+  `cyxwiz-node sign-in`, and the node is registered to it.
 
 ## Start the node
 
@@ -61,14 +63,56 @@ listed for others to reserve.
    .\cyxwiz-server-daemon.exe --server=https://cloud.example.com --p2p-secret-file=p2p.secret
    ```
 
-   It logs the address of each service it opens, then "not connected -
-   waiting for user allocation", and ends with "Server Daemon is ready!".
-3. Start the GUI in a second window: `.\cyxwiz-server-gui.exe`.
-4. In the GUI, sign in with your CyxWiz account. See [Sign in](sign-in.md).
-5. On the **Allocation** page, choose the devices, memory and cores to lend
-   and press **Apply**. The node registers with the central server and
-   starts its heartbeat; from then on it is listed in the Engine's **Server
-   Connection** window.
+   It logs the address of each service it opens and ends with "Server Daemon
+   is ready!".
+3. Start the window: `.\cyxwiz-server-gui.exe`. When no node runs yet, it
+   says so, and **Start the node** starts it in the background. It uses only the
+   settings file that step 2 would find in this folder, and none of the options of
+   step 2. So write the secret's file and the server into the settings file
+   (`config/server_config.yaml`) first:
+
+   ```yaml
+   network:
+     cyxwiz_server: https://cloud.example.com
+     p2p_secret_file: ../p2p.secret   # from the folder of this file
+   ```
+
+4. Sign in with your CyxWiz account. See [Sign in](sign-in.md).
+5. On the **Devices** page, choose the devices, memory and threads to lend
+   and click **Apply**. The node registers with the central server; from
+   then on it is listed in the Engine's **Server Connection** window. Jobs
+   train only on what you lend: see [What you lend](settings.md#what-you-lend).
+
+Without a desktop, use the commands in place of steps 3 to 5; see
+[Server node commands](commands.md):
+
+```bash
+./cyxwiz-node sign-in
+./cyxwiz-node devices
+./cyxwiz-node lend gpu
+```
+
+`sign-in` shows a [code](sign-in.md#sign-in-with-a-code) that you enter on the
+website, from any device; no password is typed on this machine.
+
+You do this once. The node remembers its sign-in and what you lend: after a
+restart it goes online by itself, also without the window and after weeks off.
+[How long a sign-in lasts](sign-in.md#how-long-a-sign-in-lasts) names what ends
+it.
+
+The window only shows the node and steers it: close it, and the node goes on.
+The daemon is the node. When you started it in a console window, that one has
+to stay open; started from the window or
+[with the computer](start-with-the-computer.md), it needs no window at all. The
+node also
+[keeps the computer awake](start-with-the-computer.md#the-computer-stays-awake)
+while it is on its cable.
+
+To use the machine yourself for a while, [go offline](#online-or-offline). To take
+it off the network for longer, lend none of its devices.
+
+`cyxwiz-node service on` starts the node with the computer from then on: see
+[Start the server node with the computer](start-with-the-computer.md).
 
 On another machine of your network, start the daemon there with the same
 server address and its own copy of the secret file.
@@ -77,33 +121,81 @@ server address and its own copy of the secret file.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--server=ADDR` | none | The one server address (sets central and sign-in) |
+| `--server=ADDR` | none | The one server address (sets central and sign-in). The window then shows it and offers [no other one](settings.md#the-windows-settings) |
 | `--central-server=ADDR` | `localhost:50051` | The central server alone; overrides `--server` for central |
 | `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
-| `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon. |
-| `--ipc-address=ADDR` | `localhost:50054` | Where the GUI connects |
-| `--http-port=PORT` | `8082` | The HTTP API for deployed models |
-| `--inference-addr=ADDR` | `0.0.0.0:50057` | The gRPC inference service |
-| `--tls`, `--tls-cert=`, `--tls-key=`, `--tls-ca=`, `--tls-auto` | off | TLS for the node service (port 50055) only; see [Security notes](../security.md#what-is-not-protected-yet) |
-| `--group-coordinator=ADDR`, `--group-ticket-file=PATH` | | Join a training group (both or neither); see [Join a training group](../../distributed-training/join-a-training-group.md) |
-| `--verify-devices` | | Check which devices train correctly, save the result, exit |
-| `--doctor` | | Check whether the node can take jobs, then exit |
+| `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon, and so does a settings file that cannot be read. |
+| `--ipc-address=ADDR` | `localhost:50054` | Where the window and the commands connect. It does not check who asks, so [keep it on this machine](../../security/server-node-hardening.md#harden-the-node-now) |
+| `--http-port=PORT` | `8082` | The [HTTP API](http-api.md) for the models it serves, on this machine only unless `network.http_api_address` says otherwise |
+| `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |
 | `--help` | | Print the options |
 
 The ports the daemon opens are listed on [Ports](../ports.md); the config
 file keys on [Server node settings](settings.md).
 
-## GUI and terminal client options
+## The window
 
-`cyxwiz-server-gui` is the control client: it connects to the daemon and
-shows its jobs, models and settings. It also runs in a terminal, which suits
-a machine with no desktop, such as a headless Linux node.
+`cyxwiz-server-gui` shows and controls the node that runs on this machine. You
+can close it at any time: the node goes on in the background, and the window
+shows it again when you open it. The navigation at the left has six pages, and
+at its foot how the node is doing and what the machine is called, or **Start**
+while no node runs.
+
+| Page | What it shows |
+| --- | --- |
+| **Overview** | How the node is doing, with the buttons for what you can do now; the running job with its time left and the curve of its loss; what you lend; how busy the machine is; the last three jobs |
+| **Devices** | Each device with its check, and how much of it you lend. See [What you lend](settings.md#what-you-lend). Under it what the machine has and how busy it is |
+| **Jobs** | The running job, with **Stop this job**, and every job the node remembers |
+| **Models** | The models that [your own programs](serve-models.md) can ask: their address, a command to try each, the memory they share with the jobs, and **Stop** |
+| **Logs** | The last 500 lines of the node's log, from the level you choose, with a search |
+| **Settings** | See [The window's settings](settings.md#the-windows-settings) |
+
+While the node is signed out, the window shows the [sign-in](sign-in.md) instead.
+While no node runs, it says so and offers **Start the node**, and **Start** at the
+foot of the navigation from every page. That starts it for now, without a window; `cyxwiz-node service on` starts it
+[with the computer](start-with-the-computer.md) from then on.
+
+**Settings > Stop the node** ends it. The window stays, and starts it again when
+you want. It asks first, and says what is lost when
+[somebody uses the machine](#leaving-a-reservation-early).
+
+### The icon on Windows
+
+On Windows the node has an icon at the clock of the taskbar, among the hidden icons:
+the small arrow beside the clock opens them, and you can drag the icon out of there
+to keep it in sight. It belongs to the node and not to the window: while the node
+runs it is there, and when it is gone no node runs. It is grey while nobody can use
+the machine.
+
+| What you do | What happens |
+| --- | --- |
+| Point at it | It says how the node is doing, in the words of the **Overview** page |
+| Click it | The window opens. A node has one window: an open one comes to the front |
+| Right-click, **Go offline** or **Go online** | See [Online or offline](#online-or-offline) |
+| Right-click, **Exit** | The node ends, its window closes and the icon goes. It asks first, and says what is lost when [somebody uses the machine](#leaving-a-reservation-early) |
+
+A node that runs where there is no taskbar, such as in an ssh session, has no icon
+and works the same. On macOS and Linux there is none: the window and
+`cyxwiz-node status` say how the node is doing, and `cyxwiz-node stop` ends it.
+
+### What an open window costs
+
+A window asks only for what its page shows, more rarely while you work in another
+window, and nothing while it is minimised. It draws when something changed, so a
+window that stays open costs next to nothing.
+A node that answers slowly does not hold it up: every page then says since when the
+node has not answered and shows how it was then, and the times on it stand still.
+
+## Options of the window, and the terminal interface
+
+`cyxwiz-server-gui` also runs in a terminal, which suits a machine with no
+desktop, such as a headless Linux node.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--tui`, or `--mode=tui` | | The terminal interface |
-| `--gui`, or `--mode=gui` | the GUI | The graphical interface |
+| `--gui`, or `--mode=gui` | the window | The window |
 | `--daemon=ADDR` | `network.ipc_address` from the config file, else `localhost:50054` | The daemon to connect to; match the daemon's `--ipc-address` |
 | `--help`, `-h` | | Print the options |
 
@@ -111,15 +203,37 @@ a machine with no desktop, such as a headless Linux node.
 ./cyxwiz-server-gui --tui
 ```
 
-The terminal interface has six views: **Dashboard**, **Jobs**, **Models**,
-**Deploy**, **Settings** and **Logs**. Press `1` to `6` (or `Tab`) to
-switch views, `r` to refresh, `h` for help and `q` to quit. It has no
-sign-in or **Allocation** page: sign in and lend the machine from the GUI.
+The terminal interface has four views: **Dashboard**, **Jobs**, **Settings**
+and **Logs**. Press `1` to `4` (or `Tab`) to switch views, `r` to refresh
+and `q` to quit. It cannot sign in or change what you lend: use
+[`cyxwiz-node`](commands.md) or the window for that.
 
 The terminal interface is part of every build of `cyxwiz-server-gui` on
 Windows, Linux and macOS while the CMake option `CYXWIZ_BUILD_TUI` is on
 (the default). A client built with only one of the two interfaces starts
 that one, whichever is asked for.
+
+## How the node is doing
+
+The node says its state in one line, the same on the window's **Overview** page,
+in `cyxwiz-node status` and in the header of the terminal interface. The window
+shows the reason under it, and a button for what you can do.
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
+| Training for someone, Reserved for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
+| Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
+| Offline, by your choice | You took it offline: nobody can reserve it | **Go online**, or `cyxwiz-node online`, when others may use it again |
+| Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
+| No connection | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
+| Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices (**Check devices**, or `cyxwiz-node check-devices`), change the setting, or sign in with the account the machine belongs to |
+| Not set up | Signed in, and the machine is not offered to others: nothing is lent | On a new machine check the devices first (**Check devices**, or `cyxwiz-node check-devices`); then choose what you lend and **Apply** |
+| Signed out | Nobody signed in, or the sign-in ended, with the reason: the machine was removed from its account on the website, the password was changed, or the account is suspended | [Sign in](sign-in.md) |
+
+"Offline" is always your own choice; a server or a network that does not answer is
+"No connection". "Online" is the server's last answer, at most 10 seconds old. While the server
+is away the log says so once, and then once an hour.
 
 ## How a reserved job runs
 
@@ -142,23 +256,132 @@ that one, whichever is asked for.
    stays on the node (under the job data folder), so the job resumes when it
    is sent again in a new reservation and continues from that batch. An extension
    bought in the Engine moves the node's deadline at once.
-5. The node reports each job's result and the end of the reservation to the
-   central server.
+5. When a training has finished, the node writes the model to its disk, tells the
+   Engine, and only then removes the job's checkpoints. If it cannot write the
+   model, because the disk is full for example, the Engine shows the reason. Then,
+   and when the connection was lost in that moment, the checkpoints stay, and the
+   job goes on from the last one when it is sent again.
+6. The node reports each job's result and the end of the reservation to the
+   central server. The next job does not wait for that. While the server is away the
+   node keeps the reports and sends them when it answers again, until a day after the
+   reservation's end. It keeps them in memory: a node that is stopped before then
+   says in its log how many the server has not heard of.
+
+**When the connection is lost**, the job stops with a checkpoint and the
+reservation keeps its place on the node until its end. The Engine connects
+again with the same reservation and sends the job again, and it goes on from
+that batch; it can also send another job. Whatever it sends takes over from
+the earlier run, which never stands in its way.
+
+**When the node is stopped** (`cyxwiz-node stop`, Ctrl+C, its console closed,
+you signed out, or the computer shut down), a running job stops with a
+checkpoint too, and the Engine shows "The node was stopped". With gradient
+accumulation it first finishes the step it is in.
+The checkpoint stays on the node. Windows gives a program only
+[about 5 seconds](start-with-the-computer.md#when-the-computer-shuts-down)
+when a console closes or the computer shuts down. For the central server
+the node has then [left the reservation early](#leaving-a-reservation-early).
+
+**When the power fails**, the job goes on from its last checkpoint once it is sent
+again. A job keeps one at each epoch end, and inside a long epoch as often as the
+Data Loader's [Checkpoint every (minutes)](../../user-guide/training/checkpoints-and-early-stopping.md)
+says, 15 minutes unless it was changed.
 
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
 [Data bigger than memory](../../concepts/data-bigger-than-memory.md).
 
+### The jobs a node had
+
+The node keeps one list of its jobs: the ones that wait, fetch their data or
+train, and the last 200 that ended. Each entry has the job's name (the graph's
+file name, as its Engine sends it), the reservation, the Engine's address, the
+device and compute path, the epochs, the last loss and accuracy, the curve of
+the loss (of each epoch; of every second, fourth and so on in a job of more
+than 200 epochs), when it came, started and ended, and how long its data took.
+A job that did not finish says why: "The reservation ended.", "Its Engine
+stopped it.", "The connection to its Engine was lost.", "The node was stopped.",
+the reason it was refused, or the error of its training. A job that an Engine sent
+and did not start within a minute leaves the node: "Its Engine sent the job and did
+not come back for it."
+
+The list survives a restart. A job that was there when the machine lost its
+power or the node crashed says "The node ended without
+stopping this job". The list is the file `jobs.jsonl` in the node's user folder,
+beside its log; delete the file while the node is stopped to forget the old
+jobs.
+
+## Online or offline
+
+You decide whether others can have the machine: **Go offline** and **Go online** on
+the **Overview** page, or `cyxwiz-node offline` and `cyxwiz-node online`. The server
+is told at once. Offline, the node takes no new jobs, also after a restart, until you
+go online again.
+
+Whoever has the machine when you go offline keeps it. The node says until when their
+reservation goes on, and that this can move: they can still extend it.
+
+| What | Who can do it |
+| --- | --- |
+| Go offline, go online | You, at any time. A job that runs goes on |
+| Pause and resume a training | Only the person who sent it, from their Engine |
+| Extend the reservation | The person who has it, also after you went offline |
+| Stop a job, stop the node, sign out | You, at any time. While somebody has the machine this [lowers its reputation score](#leaving-a-reservation-early). The person who sent the job can stop it too |
+
+### Leaving a reservation early
+
+A reservation is a promise to the person who made it. You can break it: it is your
+machine. But the central server keeps a reputation score for each machine, people
+see it when they choose one, and it goes down when the node leaves them early. The
+window asks before each of these; the commands `stop`, `sign-out`, `stop-job` and
+`lend DEVICE off` (the last device) want `--now`:
+
+| What you do | The job that runs | The reservation |
+| --- | --- | --- |
+| Stop the node, or change its server | Ends with a checkpoint, and the sender is told | Ends early |
+| Sign out, or lend the last device no more | Goes on to its end | Ends early |
+| Restart the node | Ends with a checkpoint, and the sender is told | Goes on when the node is back before the server missed it, and ends early otherwise |
+| Stop a job | Ends with a checkpoint, and the sender is told | Goes on; the server counts the job as one that did not finish |
+
+These cost nothing, because whoever has the machine keeps it: going offline, lending
+another device less, and every change that only counts for the next job. The
+devices cannot be checked before the reservation is over.
+
+A job that did not finish counts against the score only when it is this machine's
+doing: you stopped it, or a device or the node itself failed. It does not count when
+the person who sent the job stopped it or lost the connection, when their
+reservation ran out, or when the job could not train at all: its graph has an error,
+its data did not come or does not fit the graph, or it needs more memory than it said.
+The node tells the server which it was, and the server keeps the reason with the job.
+However many jobs a device or the node fails in one reservation, they count once. Each
+job that you stop counts.
+
+**Stop this job** on the **Jobs** page (or `cyxwiz-node stop-job`) stops a job at
+any point, also while it still fetches its data. A job that trained keeps a
+checkpoint, the reservation goes on, and the Engine shows "The node's owner
+stopped this job".
+
 ## If something goes wrong
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, restart the GUI and **Apply** again. |
-| The node is not in the Engine's list | Not registered yet (**Apply** in the GUI), or the node cannot reach the central server. |
-| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-server-daemon --verify-devices` (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
-| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job does not fit, or its route is not verified. |
-| A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
+| Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, reserve it again. |
+| The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
+| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
+| A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
+| A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
+| Engine: "The training finished, but this node could not save the model: the disk of this node is full" | Make room on the disk that holds the node's data folder. Then the person who sent the job sends it again: it goes on from its last checkpoint. |
+| The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |
+| A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
+| `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |
+| A job is refused "Device problem" or "Out of memory" | The node's admission check: the job needs more memory than you lend and your [served models](serve-models.md) leave free, or its route is not verified. |
+| **Apply** says that a device "has not passed this machine's checks" | Check it with `cyxwiz-node check-devices`, or switch the device off. |
+| A model on the **Models** page could not be loaded | The page says why; [Serve your models from a server node](serve-models.md#if-something-goes-wrong) says what to do. |
+| The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
+| Nobody reaches the node when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
+| The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
-| The daemon exits: "Failed to start NodeService gRPC server on 0.0.0.0:50055; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |
-| **Apply** fails with "Failed to connect to Central Server", the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Check the network, then press **Retry**: it sends Apply again with your allocation and sign-in. |
+| The daemon exits: "Failed to start the service for the window and the commands on localhost:50054; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one (`cyxwiz-node stop`), or keep using it. |
+| The daemon exits: "Failed to start the job service on 0.0.0.0:50052; is the port in use ..." | Another program has the port for jobs. End it, or give the node another one with `network.p2p_address`. |
+| **Apply** says "The node is not online yet", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays without a connection, check the network and the server address. |

@@ -5,12 +5,16 @@ Writes ../fixtures/classic_ml_sklearn.json for test_computation_truth_classic_ml
 
 Classes are 0..k-1 (sklearn's sorted classes_). Each case carries the training rows, labels, held-out rows, the
 fitted parameters and predict / predict_proba on both.
+
+"boosted_numbers" (TOFIX274 274.2b1): Gradient Boosting with the objective numbers against
+GradientBoostingRegressor(loss="squared_error", criterion="squared_error", subsample=1.0, max_features=None).
 """
 import json
 from pathlib import Path
 
 import numpy as np
 from sklearn import __version__ as sklearn_version
+from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
@@ -172,6 +176,96 @@ def svr_case(label, x, t, x_test, **params):
     return case
 
 
+def boosted_numbers_case(label, x, t, x_test, held_out, n_estimators, learning_rate, max_depth,
+                         min_samples_split, min_samples_leaf):
+    """GradientBoostingRegressor on squared error, fitted with random_state 0..7.
+
+    The Engine's trees follow the classic boosting tree: a mean start, mean-residual leaves, squared-error
+    splits at the midpoint of neighbouring values, and the stop rules depth, rows < min_samples_split and
+    rows <= 2 * min_samples_leaf. The asserts below keep each case inside what both agree on: no split of a
+    node with exactly 2 * min_samples_leaf rows (scikit-learn splits it, the Engine does not), no split whose
+    gain is near the Engine's floor of 1e-9 of the node's sum of squared residuals, no two feature values
+    closer than scikit-learn's FEATURE_THRESHOLD (1e-7, it never splits between them).
+
+    scikit-learn orders the features at random (random_state) even with max_features=None, so a tie between
+    two features is broken differently from the Engine (first feature wins). A tie between features that cut
+    the training rows into the same two groups leaves the training predictions alone but moves held-out
+    ones. So every case asserts the 8 training prediction sets agree, and a case with held_out=True also
+    asserts the 8 held-out sets do: only then are its held-out rows compared. "Agree" is within 1e-12: the
+    feature order changes the order a sum is added in, so the same trees give predictions that differ in
+    the last digits (about 2e-15 here).
+    """
+    for column in np.asarray(x).T:
+        values = np.unique(column)
+        assert len(values) < 2 or np.diff(values).min() > 1e-6, f"{label}: two feature values closer than 1e-6"
+    params = dict(loss="squared_error", criterion="squared_error", n_estimators=n_estimators,
+                  learning_rate=learning_rate, max_depth=max_depth, min_samples_split=min_samples_split,
+                  min_samples_leaf=min_samples_leaf, subsample=1.0, max_features=None)
+    models = [GradientBoostingRegressor(random_state=seed, **params).fit(x, t) for seed in range(8)]
+    train = [m.predict(x) for m in models]
+    assert all(np.abs(train[0] - p).max() <= 1e-12 for p in train[1:]), \
+        f"{label}: training predictions depend on random_state"
+    if held_out:
+        test = [m.predict(x_test) for m in models]
+        assert all(np.abs(test[0] - p).max() <= 1e-12 for p in test[1:]), \
+            f"{label}: held-out predictions depend on random_state (a tie decides a split); compare training rows only"
+    for tree in (est[0].tree_ for est in models[0].estimators_):
+        for node in range(tree.node_count):
+            left, right = tree.children_left[node], tree.children_right[node]
+            if left < 0:
+                continue
+            rows = tree.n_node_samples[node]
+            assert rows > 2 * min_samples_leaf, f"{label}: a node of {rows} rows split (2 x min_samples_leaf)"
+            # impurity = variance of the node's residuals, value = their mean.
+            gain = rows * tree.impurity[node] - tree.n_node_samples[left] * tree.impurity[left] \
+                - tree.n_node_samples[right] * tree.impurity[right]
+            residual_squares = rows * (tree.impurity[node] + tree.value[node].ravel()[0] ** 2)
+            assert gain > 1e-6 * residual_squares, f"{label}: a split gains {gain}, near the Engine's floor"
+    case = {
+        "label": label,
+        "x": np.asarray(x).tolist(),
+        "y": np.asarray(t).tolist(),
+        "n_estimators": n_estimators,
+        "learning_rate": learning_rate,
+        "max_depth": max_depth,
+        "min_samples_split": min_samples_split,
+        "min_samples_leaf": min_samples_leaf,
+        "predict": train[0].tolist(),
+        "held_out": bool(held_out),
+    }
+    if held_out:
+        case["x_test"] = np.asarray(x_test).tolist()
+        case["predict_test"] = test[0].tolist()
+    else:
+        case["note"] = ("training rows only: with min_samples_leaf 1 small nodes let two features cut the rows "
+                        "into the same groups, and scikit-learn breaks such a tie at random")
+    return case
+
+
+def float32_values(values):
+    """Exact float32 values written as doubles: the Engine reads features as float32, so does scikit-learn's tree."""
+    return np.asarray(values, dtype=np.float32).astype(np.float64)
+
+
+def boosted_numbers_cases():
+    # Their own generator, so the cases above keep their data.
+    brng = np.random.default_rng(274)
+    x = float32_values(np.round(brng.uniform(-3, 3, size=(160, 4)), 3))
+    t = np.sin(x[:, 0]) + 0.5 * x[:, 1] ** 2 - 0.3 * x[:, 2] + 0.2 * x[:, 0] * x[:, 3] + brng.normal(0, 0.2, 160)
+    x_test = float32_values(np.round(brng.uniform(-3, 3, size=(40, 4)), 3))
+    return [
+        boosted_numbers_case("depth 1, min_samples_leaf 1, 60 rounds", x, t, x_test, False,
+                             n_estimators=60, learning_rate=0.1, max_depth=1, min_samples_split=2,
+                             min_samples_leaf=1),
+        boosted_numbers_case("depth 3, min_samples_leaf 5, 40 rounds", x, t, x_test, True,
+                             n_estimators=40, learning_rate=0.1, max_depth=3, min_samples_split=2,
+                             min_samples_leaf=5),
+        boosted_numbers_case("depth 3, min_samples_split 20, min_samples_leaf 5, learning rate 0.3", x, t, x_test,
+                             True, n_estimators=30, learning_rate=0.3, max_depth=3, min_samples_split=20,
+                             min_samples_leaf=5),
+    ]
+
+
 def main():
     rng = np.random.default_rng(145)
     cases = []
@@ -243,10 +337,12 @@ def main():
     cases.append(svc_proba_case("proba three classes rbf C=10", x, y, x_test, 42, kernel="rbf", C=10.0, gamma=0.5))
     cases.append(svc_proba_case("proba three classes linear C=1", x, y, x_test, 7, kernel="linear", C=1.0))
 
-    out = {"sklearn": sklearn_version, "cases": cases}
+    boosted = boosted_numbers_cases()
+    out = {"sklearn": sklearn_version, "cases": cases, "boosted_numbers": boosted}
     path = Path(__file__).resolve().parent.parent / "fixtures" / "classic_ml_sklearn.json"
     path.write_text(json.dumps(out, indent=1))
-    print(f"wrote {path} ({len(cases)} cases, scikit-learn {sklearn_version})")
+    print(f"wrote {path} ({len(cases)} cases and {len(boosted)} boosted numbers cases, "
+          f"scikit-learn {sklearn_version})")
 
 
 if __name__ == "__main__":

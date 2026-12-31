@@ -2,11 +2,19 @@
 // words, the figure cards, the updates CSV. The run: CartPole-v1, PPO x 8 on
 // the CPU, with the figures of a real run's updates (policy loss, value loss,
 // KL and clip fraction of its update 121) on a shorter, rounder schedule.
+#include "../src/core/async_task_manager.h"
 #include "../src/core/rl_dashboard_presentation.h"
+#include "../src/gui/rl_check_card.h"
+#include "../src/plugin/environment_plugin.h"
+#include "../src/plugin/registries/plugin_environment_registry.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -136,6 +144,16 @@ void CheckTraining() {
         Same(time->value, "2.4 s", "time: the updates' own time");
         Same(time->line2, "1,280 steps/s now, 1,280 on average", "time: speed");
         Same(time->line3, "at most 21.6 s for the other 27,648 steps; less if it reaches 100", "time: what is left");
+        Check(time->change.empty(), "time: a new run has one part");
+    }
+    {  // a run that went on from a checkpoint: its earlier updates count in the time, and the card says so
+        RunFacts resumed = f;
+        resumed.resumed = true;
+        const auto resumed_cards = BuildCards(resumed);
+        const Card* both = FindCard(resumed_cards, "##kpi_time");
+        Check(both && both->change == "both parts together" && both->direction == 0 && both->change_tone == Tone::Faint &&
+                  both->value == "2.4 s" && both->tooltip.find("resumed") != std::string::npos,
+              "time: a resumed run's card holds both parts and says so");
     }
     const Card* updates = FindCard(cards, "##kpi_updates");
     Check(updates != nullptr, "training: updates card");
@@ -447,6 +465,33 @@ void CheckOffPolicy() {
     cards = BuildCards(td3);
     Check(FindCard(cards, "##kpi_noise") && !FindCard(cards, "##kpi_alpha"), "TD3: exploration, no entropy weight");
 
+    // Only the latest batch can warn. Reaching both bounds can be deliberate.
+    auto samples = reports;
+    samples.back().policy_health = cyxwiz::rl::PolicyHealth{64, 2, 1.0f, 0.5f, 0.5f, 2.0f, 2.0f, 0.25f};
+    RunFacts probe = f;
+    probe.updates = samples;
+    cards = BuildCards(probe);
+    const auto* balanced = FindCard(cards, "##kpi_actor");
+    Check(balanced && balanced->change.empty() && balanced->line3 == "100.0% near limits" &&
+              balanced->tooltip.find("Sampled actions") != std::string::npos, "SAC can reach both limits");
+    probe.off_policy->td3 = true;
+    samples.back().policy_health->upper = 1.0f;
+    cards = BuildCards(probe);
+    const auto* actor = FindCard(cards, "##kpi_actor");
+    const auto* critic = FindCard(cards, "##kpi_critic");
+    Check(actor && actor->change_tone == Tone::Caution && actor->change == "Check action bias" &&
+              actor->line2 == "mean Q 3.25", "TD3 warns without losing mean Q");
+    Check(critic && critic->line3 == "Mean Q gap 0.25" && critic->tooltip.find("Q1 2") != std::string::npos,
+          "critic disagreement and values");
+    const auto csv = UpdatesCsv(samples, true);
+    Check(csv.find("concentrated,q1,q2,critic_gap") != std::string::npos &&
+              csv.find(",64,2,1,0.5,1,1,2,2,0.25") != std::string::npos, "health samples exported");
+    samples.back().policy_health.reset();
+    cards = BuildCards(probe);
+    actor = FindCard(cards, "##kpi_actor");
+    Check(actor && actor->change.empty() && actor->line3.empty(), "no stale warning without a policy update");
+    Check(UpdatesCsv(samples, true).find("critic_gap") == std::string::npos, "unchanged legacy export");
+
     // DQN: loss, exploration and mean Q of the chosen actions
     RunFacts dqn = f;
     dqn.learner = "DQN";
@@ -465,6 +510,21 @@ void CheckOffPolicy() {
     Same(BuildHeader(stopped).result, "Stopped at step 2,000, 2,000 of 4,000 steps.", "off-policy: stopped at its step");
 
     Same(UpdatesCsv(reports, true).substr(0, 39), "report,steps,gradient_steps,mean_return", "off-policy: CSV columns");
+
+    // Stop's hover text: a run that writes checkpoints is saved where it stops and can go on
+    Same(StopHelp(false, true),
+         "Stops after the update in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a PPO run that writes checkpoints");
+    Same(StopHelp(true, true),
+         "Stops after the step in progress and saves a resume checkpoint. The policy so far stays to play or save, "
+         "and Train > Resume a run... goes on with the run.",
+         "stop: a SAC, TD3 or DQN run stops after a step");
+    Same(StopHelp(false, false),
+         "Stops after the update in progress; the policy so far stays to play or save. The run writes no resume "
+         "checkpoints (Keep resume checkpoints is 0 on its learner node), so it cannot go on later.",
+         "stop: a run that writes no checkpoints");
+    Same(StopHelp(true, false).substr(0, 33), "Stops after the step in progress;", "stop: off-policy without checkpoints");
 }
 
 // Where the return comes from (TOFIX257 A3): the walking task's run on screen (2026-12-14): mean
@@ -580,9 +640,57 @@ void CheckReturnParts() {
           "return parts: an environment that names only its endings shows only them, with no title about reward terms");
 }
 
+// A plugin that stops waits for a Check task that is making copies of its environment
+class SlowProvider final : public cyxwiz::plugin::IEnvironmentProvider {
+public:
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> GetEnvironments() override {
+        cyxwiz::plugin::PluginEnvironmentInfo info;
+        info.id = "Slow-v0";
+        info.name = "Slow";
+        info.observation = {{"State", 1}};
+        info.actions = {{.low = -1.0f, .high = 1.0f}};
+        return {info};
+    }
+    cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string&,
+                                                                     const std::map<std::string, std::string>&,
+                                                                     int) override {
+        inside = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        inside = false;
+        return {nullptr, "It makes none."};
+    }
+    std::atomic<bool> inside{false};
+};
+
+void CheckCardLetsGoOfItsPlugin() {
+    SlowProvider provider;
+    auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const cyxwiz::plugin::PluginEnvironments offered(provider);
+    Check(registry.Register("com.example.slow", offered.Api(), nullptr).listed == 1, "the slow environment is there");
+    {
+        ::gui::RLCheckCard card;
+        card.StopIfUses([](const std::string&) { return true; });  // no check yet: nothing to wait for
+        cyxwiz::rl_rules::Page page;
+        page.title = "Slow";
+        page.target.key = "com.example.slow:Slow-v0";
+        card.Start(page);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!provider.inside && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Check(provider.inside, "check card: the check makes its copies");
+        card.StopIfUses([](const std::string& key) { return key.rfind("com.example.other:", 0) == 0; });
+        Check(provider.inside, "check card: another plugin's stop does not wait for the check");
+        card.StopIfUses([](const std::string& key) { return key.rfind("com.example.slow:", 0) == 0; });
+        Check(!provider.inside, "check card: its own plugin's stop waits until the check is out of the plugin");
+    }
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
+    registry.RemoveByPlugin("com.example.slow");
+}
+
 }  // namespace
 
 int main() {
+    CheckCardLetsGoOfItsPlugin();
     CheckReturnParts();
     CheckTraining();
     CheckEnds();

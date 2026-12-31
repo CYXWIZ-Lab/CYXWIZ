@@ -9,6 +9,7 @@
 #include "debug_run_store.h"
 #include "debug_session.h"
 #include "engine_config.h"
+#include "layer_capture_plan.h"
 #include "smoke_run_executor.h"
 #include "training_trace_collector.h"
 
@@ -41,7 +42,8 @@ enum class StudioDebuggerOutcome {
     NeedsAttention,
     Failed,
     Stopped,
-    Unsupported
+    Unsupported,
+    Partial
 };
 
 enum class StudioDebuggerStepState {
@@ -89,9 +91,12 @@ struct StudioDebuggerRunInputs {
     std::filesystem::path project_root;
     // Re-prepare the data instead of reusing the cache (one run).
     bool rebuild_prepared_data = false;
+    int smoke_target = 100;
+    bool check_pipeline = false;
     // The debugger's layer capture settings when the run started (TOFIX178
     // 6.2d); empty = the user's defaults.
     std::optional<core::StudioDebuggerConfig> capture_settings;
+    layer_capture::Selection capture_selection;
     std::vector<StudioDebuggerNodeGroup> node_groups;
 };
 
@@ -104,6 +109,7 @@ struct StudioDebuggerSampleFacts {
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
 };
 
+namespace debug_prep { struct History; }
 struct StudioDebuggerSnapshot {
     bool success = false;
     bool has_debug_result = false;
@@ -120,6 +126,7 @@ struct StudioDebuggerSnapshot {
     bool training_trace_historical = false;
 
     uint64_t graph_hash = 0;
+    std::string studio_graph;
     size_t node_count = 0;
     size_t link_count = 0;
 
@@ -127,6 +134,7 @@ struct StudioDebuggerSnapshot {
     std::string preflight_summary;
     std::string sample_summary = "Synthetic sample 0 (POC)";
     StudioDebuggerSampleFacts sample_facts;
+    std::shared_ptr<debug_prep::History> preparation;
     std::vector<StudioDebuggerNodeGroup> node_groups;  // the canvas groups when the run started
     std::string failure_summary;
 

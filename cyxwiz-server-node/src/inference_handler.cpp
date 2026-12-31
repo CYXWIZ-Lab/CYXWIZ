@@ -2,133 +2,95 @@
 #include "inference_handler.h"
 #include "core/grpc_listen.h"
 #include "deployment_manager.h"
+#include "model_tensors.h"
 #include <spdlog/spdlog.h>
 #include <cyxwiz/tensor.h>
 #include <chrono>
+#include <limits>
+#include <optional>
 
 namespace cyxwiz::servernode {
 
-// Helper: Convert proto TensorData to cyxwiz::Tensor
-static cyxwiz::Tensor TensorFromProto(const protocol::TensorData& proto) {
-    // Extract shape
-    std::vector<size_t> shape;
-    shape.reserve(proto.shape_size());
-    for (int i = 0; i < proto.shape_size(); ++i) {
-        shape.push_back(static_cast<size_t>(proto.shape(i)));
+namespace {
+
+struct WireType {
+    protocol::DataType wire;
+    cyxwiz::DataType type;
+    size_t bytes;
+};
+constexpr WireType kTypes[] = {
+    {protocol::DATA_TYPE_FLOAT32, cyxwiz::DataType::Float32, 4}, {protocol::DATA_TYPE_FLOAT64, cyxwiz::DataType::Float64, 8},
+    {protocol::DATA_TYPE_INT32, cyxwiz::DataType::Int32, 4},     {protocol::DATA_TYPE_INT64, cyxwiz::DataType::Int64, 8},
+    {protocol::DATA_TYPE_UINT8, cyxwiz::DataType::UInt8, 1},
+};
+
+// Without a type they are float32, as before there was one. Empty: the numbers and the shape do not fit.
+std::optional<cyxwiz::Tensor> TensorFromProto(const protocol::TensorData& proto) {
+    const auto wire = proto.dtype() == protocol::DATA_TYPE_UNKNOWN ? protocol::DATA_TYPE_FLOAT32 : proto.dtype();
+    for (const auto& known : kTypes) {
+        if (known.wire != wire) continue;
+        std::vector<size_t> shape;
+        size_t left = proto.data().size() / known.bytes;
+        if (left == 0 || proto.data().size() % known.bytes != 0) return std::nullopt;
+        for (const auto size : proto.shape()) {
+            if (size <= 0 || left % static_cast<size_t>(size) != 0) return std::nullopt;
+            shape.push_back(static_cast<size_t>(size));
+            left /= static_cast<size_t>(size);
+        }
+        if (left != 1) return std::nullopt;
+        return cyxwiz::Tensor(shape, proto.data().data(), known.type);
     }
-
-    // Extract data (interpret bytes as float32)
-    const std::string& data_bytes = proto.data();
-    const float* data_ptr = reinterpret_cast<const float*>(data_bytes.data());
-
-    // Create tensor
-    return cyxwiz::Tensor(shape, data_ptr);
+    return std::nullopt;
 }
 
-// Helper: Convert cyxwiz::Tensor to proto TensorData
-static void TensorToProto(const cyxwiz::Tensor& tensor, const std::string& name,
-                          protocol::TensorData* proto) {
+void TensorToProto(const cyxwiz::Tensor& tensor, const std::string& name, protocol::TensorData* proto) {
     proto->set_name(name);
-
-    // Set shape
-    for (size_t dim : tensor.Shape()) {
-        proto->add_shape(static_cast<int64_t>(dim));
-    }
-
-    // Set dtype (assuming float32)
-    proto->set_dtype(protocol::DATA_TYPE_FLOAT32);
-
-    // Set data bytes
-    size_t num_elements = 1;
-    for (size_t dim : tensor.Shape()) {
-        num_elements *= dim;
-    }
-    size_t num_bytes = num_elements * sizeof(float);
-
-    const float* data_ptr = tensor.Data<float>();
-    if (data_ptr) {
-        proto->set_data(data_ptr, num_bytes);
+    for (const size_t dim : tensor.Shape()) proto->add_shape(static_cast<int64_t>(dim));
+    for (const auto& known : kTypes) {
+        if (known.type != tensor.GetDataType()) continue;
+        proto->set_dtype(known.wire);
+        proto->set_data(tensor.ReadData(), tensor.NumElements() * known.bytes);
     }
 }
 
-// ============================================================================
-// InferenceServiceImpl
-// ============================================================================
-
-InferenceServiceImpl::InferenceServiceImpl(DeploymentManager* manager)
-    : manager_(manager) {
-    spdlog::info("InferenceServiceImpl created");
+void SpecToProto(const TensorSpec& spec, protocol::TensorInfo* info) {
+    info->set_name(spec.name);
+    for (const auto dim : spec.shape) info->add_shape(dim);
+    if (const auto type = TypeNamed(spec.dtype)) {
+        for (const auto& known : kTypes) {
+            if (known.type == *type) info->set_dtype(known.wire);
+        }
+    }
 }
+
+template <class Response>
+grpc::Status Refuse(Response* response, const std::string& problem) {
+    response->set_status(protocol::STATUS_FAILED);
+    response->mutable_error()->set_message(problem);
+    return grpc::Status::OK;
+}
+
+}  // namespace
 
 grpc::Status InferenceServiceImpl::Infer(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const protocol::InferRequest* request,
     protocol::InferResponse* response) {
 
-    auto start_time = std::chrono::high_resolution_clock::now();
-
-    spdlog::debug("Infer request for deployment: {}", request->deployment_id());
-
-    // Check manager
-    if (!manager_) {
-        response->set_status(protocol::STATUS_ERROR);
-        response->mutable_error()->set_message("Deployment manager not available");
-        return grpc::Status::OK;
+    const auto start = std::chrono::steady_clock::now();
+    Tensors inputs;
+    for (const auto& given : request->inputs()) {
+        const std::string name = given.name().empty() ? "input" : given.name();
+        auto tensor = TensorFromProto(given);
+        if (!tensor) return Refuse(response, "The bytes of the input \"" + name + "\" do not fit its shape and type.");
+        inputs.insert_or_assign(name, std::move(*tensor));
     }
 
-    // Check deployment exists
-    if (!manager_->HasDeployment(request->deployment_id())) {
-        response->set_status(protocol::STATUS_FAILED);
-        response->mutable_error()->set_message("Deployment not found: " + request->deployment_id());
-        return grpc::Status::OK;
-    }
-
-    try {
-        // Convert proto inputs to cyxwiz::Tensor map
-        std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-        for (int i = 0; i < request->inputs_size(); ++i) {
-            const auto& tensor_data = request->inputs(i);
-            std::string tensor_name = tensor_data.name();
-            if (tensor_name.empty()) {
-                tensor_name = "input";  // Default name
-            }
-            inputs[tensor_name] = TensorFromProto(tensor_data);
-
-            spdlog::debug("Input tensor '{}': {} elements",
-                tensor_name, inputs[tensor_name].NumElements());
-        }
-
-        // Run inference
-        std::unordered_map<std::string, cyxwiz::Tensor> outputs;
-        bool success = manager_->RunInference(request->deployment_id(), inputs, outputs);
-
-        auto end_time = std::chrono::high_resolution_clock::now();
-        double latency_ms = std::chrono::duration<double, std::milli>(
-            end_time - start_time).count();
-        response->set_latency_ms(latency_ms);
-
-        if (success) {
-            // Convert outputs to proto
-            for (const auto& [name, tensor] : outputs) {
-                auto* output = response->add_outputs();
-                TensorToProto(tensor, name, output);
-            }
-            response->set_status(protocol::STATUS_SUCCESS);
-
-            spdlog::debug("Inference completed in {:.2f}ms with {} outputs",
-                latency_ms, outputs.size());
-        } else {
-            response->set_status(protocol::STATUS_FAILED);
-            response->mutable_error()->set_message("Inference execution failed");
-            spdlog::error("Inference failed for deployment: {}", request->deployment_id());
-        }
-
-    } catch (const std::exception& e) {
-        spdlog::error("Infer exception: {}", e.what());
-        response->set_status(protocol::STATUS_ERROR);
-        response->mutable_error()->set_message(e.what());
-    }
-
+    const auto answer = models_.Run(request->deployment_id(), std::move(inputs), [context] { return context->IsCancelled(); });
+    response->set_latency_ms(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    if (!answer.Given()) return Refuse(response, answer.problem);
+    for (const auto& [name, tensor] : answer.outputs) TensorToProto(tensor, name, response->add_outputs());
+    response->set_status(protocol::STATUS_SUCCESS);
     return grpc::Status::OK;
 }
 
@@ -137,139 +99,38 @@ grpc::Status InferenceServiceImpl::GetModelInfo(
     const protocol::GetModelInfoRequest* request,
     protocol::GetModelInfoResponse* response) {
 
-    spdlog::debug("GetModelInfo request for deployment: {}", request->deployment_id());
-
-    if (!manager_) {
-        response->set_status(protocol::STATUS_ERROR);
-        response->mutable_error()->set_message("Deployment manager not available");
-        return grpc::Status::OK;
-    }
-
-    if (!manager_->HasDeployment(request->deployment_id())) {
-        response->set_status(protocol::STATUS_FAILED);
-        response->mutable_error()->set_message("Deployment not found: " + request->deployment_id());
-        return grpc::Status::OK;
-    }
-
-    try {
-        // Get input specs
-        auto input_specs = manager_->GetInputSpecs(request->deployment_id());
-        for (const auto& spec : input_specs) {
-            auto* tensor_info = response->add_input_specs();
-            tensor_info->set_name(spec.name);
-            for (size_t dim : spec.shape) {
-                tensor_info->add_shape(static_cast<int64_t>(dim));
-            }
-            // Map dtype string to enum
-            if (spec.dtype == "float32") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_FLOAT32);
-            } else if (spec.dtype == "float64") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_FLOAT64);
-            } else if (spec.dtype == "int32") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_INT32);
-            } else if (spec.dtype == "int64") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_INT64);
-            } else {
-                tensor_info->set_dtype(protocol::DATA_TYPE_UNKNOWN);
-            }
+    for (const auto& info : models_.List()) {
+        if (info.model.id != request->deployment_id() && info.model.name != request->deployment_id()) continue;
+        if (info.state != ModelState::Answers) {
+            return Refuse(response, info.state == ModelState::Loading ? "This model still loads."
+                                                                      : "This model could not be loaded: " + info.problem);
         }
-
-        // Get output specs
-        auto output_specs = manager_->GetOutputSpecs(request->deployment_id());
-        for (const auto& spec : output_specs) {
-            auto* tensor_info = response->add_output_specs();
-            tensor_info->set_name(spec.name);
-            for (size_t dim : spec.shape) {
-                tensor_info->add_shape(static_cast<int64_t>(dim));
-            }
-            // Map dtype string to enum
-            if (spec.dtype == "float32") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_FLOAT32);
-            } else if (spec.dtype == "float64") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_FLOAT64);
-            } else if (spec.dtype == "int32") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_INT32);
-            } else if (spec.dtype == "int64") {
-                tensor_info->set_dtype(protocol::DATA_TYPE_INT64);
-            } else {
-                tensor_info->set_dtype(protocol::DATA_TYPE_UNKNOWN);
-            }
-        }
-
+        for (const auto& spec : info.inputs) SpecToProto(spec, response->add_input_specs());
+        for (const auto& spec : info.outputs) SpecToProto(spec, response->add_output_specs());
         response->set_status(protocol::STATUS_SUCCESS);
-        spdlog::debug("GetModelInfo: {} inputs, {} outputs",
-            input_specs.size(), output_specs.size());
-
-    } catch (const std::exception& e) {
-        spdlog::error("GetModelInfo exception: {}", e.what());
-        response->set_status(protocol::STATUS_ERROR);
-        response->mutable_error()->set_message(e.what());
+        return grpc::Status::OK;
     }
-
-    return grpc::Status::OK;
-}
-
-// ============================================================================
-// InferenceServer
-// ============================================================================
-
-InferenceServer::InferenceServer(const std::string& address, DeploymentManager* manager)
-    : address_(address)
-    , manager_(manager) {
-}
-
-InferenceServer::~InferenceServer() {
-    Stop();
+    return Refuse(response, "No model \"" + request->deployment_id() + "\" is served here.");
 }
 
 bool InferenceServer::Start() {
-    if (running_) {
-        spdlog::warn("InferenceServer already running on {}", address_);
-        return true;
-    }
-
-    try {
-        // Create service
-        service_ = std::make_unique<InferenceServiceImpl>(manager_);
-
-        // Build server
-        grpc::ServerBuilder builder;
-        cyxwiz::servernode::core::ListenExclusively(builder, address_, grpc::InsecureServerCredentials());
-        builder.RegisterService(service_.get());
-
-        server_ = builder.BuildAndStart();
-
-        if (!server_) {
-            spdlog::error("Failed to start InferenceServer on {}", address_);
-            return false;
-        }
-
-        running_ = true;
-        spdlog::info("InferenceServer started on {}", address_);
-        return true;
-
-    } catch (const std::exception& e) {
-        spdlog::error("InferenceServer Start exception: {}", e.what());
-        return false;
-    }
+    if (server_) return true;
+    service_ = std::make_unique<InferenceServiceImpl>(models_);
+    grpc::ServerBuilder builder;
+    core::ListenExclusively(builder, address_, grpc::InsecureServerCredentials(), &port_);
+    builder.RegisterService(service_.get());
+    // As the HTTP API, which has no limit of its own: a picture is more than the usual 4 MB
+    builder.SetMaxReceiveMessageSize(std::numeric_limits<int>::max());
+    server_ = builder.BuildAndStart();
+    if (!server_) spdlog::error("The inference service cannot listen on {}", address_);
+    return server_ != nullptr;
 }
 
 void InferenceServer::Stop() {
-    if (!running_) {
-        return;
-    }
-
-    spdlog::info("Stopping InferenceServer...");
-
-    if (server_) {
-        server_->Shutdown();
-        server_.reset();
-    }
-
+    if (!server_) return;
+    server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));  // an idle connection can stay open
+    server_.reset();
     service_.reset();
-    running_ = false;
-
-    spdlog::info("InferenceServer stopped");
 }
 
 } // namespace cyxwiz::servernode

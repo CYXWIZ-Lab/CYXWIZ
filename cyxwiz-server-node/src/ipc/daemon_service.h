@@ -1,126 +1,141 @@
 // daemon_service.h - gRPC service for daemon management (IPC)
 #pragma once
 
+#include "core/machine_capability.h"
+#include "core/node_options.h"
+#include "core/node_status.h"
+#include "core/start_with_computer.h"
+
 #include <grpcpp/grpcpp.h>
 #include <daemon.grpc.pb.h>
 #include <memory>
 #include <string>
 #include <atomic>
+#include <ctime>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 #include <functional>
 
 namespace cyxwiz::servernode {
 
+class DeviceCheck;
 class JobExecutor;
 class DeploymentManager;
+class MachineAccount;
 class NodeClient;
+struct DeviceAllocation;
 
 namespace core {
+    struct ChosenDevice;
+    class NodeMemoryFile;
     class MetricsCollector;
-    class StateManager;
     class ConfigManager;
 }
 
 namespace ipc {
 
-// Callback for shutdown request from GUI
-using ShutdownCallback = std::function<void(bool graceful)>;
+// Ends the daemon, and with `again` starts it anew
+using EndDaemon = std::function<void(bool again)>;
+// Stops a job for the node's owner; false: there is no such job
+using StopJob = std::function<bool(const std::string& job_id)>;
+// Opens the services for the models and loads those served before, or closes them.
+// `anew`: those are forgotten. Returns what failed; empty: done.
+using ServeModels = std::function<std::string(bool on, bool anew)>;
+// When the last running reservation ends (Unix time); 0: none runs. With `wait`
+// also one that gets in this moment; without, the answer never waits.
+using ReservedUntil = std::function<std::int64_t(bool wait)>;
 
 class DaemonServiceImpl final : public cyxwiz::daemon::DaemonService::Service {
 public:
     DaemonServiceImpl(
         const std::string& node_id,
-        JobExecutor* job_executor,
+        StopJob stop_job,
+        ReservedUntil reserved_until,
         DeploymentManager* deployment_manager,
         NodeClient* node_client,
+        core::NodeMemoryFile& memory,
         core::MetricsCollector* metrics,
-        core::StateManager* state,
         core::ConfigManager* config
     );
 
     ~DaemonServiceImpl();
 
-    // Set shutdown callback
-    void SetShutdownCallback(ShutdownCallback callback);
+    void SetEndDaemon(EndDaemon end);
+    // Before Start: for a start with the computer, which repeats it
+    void SetStarted(core::NodeStart start) {
+        start_ = std::move(start);
+        options_ = core::OptionsOf(start_.arguments);
+    }
+    // Before Start. Without one the devices cannot be checked from here.
+    void SetDeviceCheck(DeviceCheck& check) { device_check_ = &check; }
+    // Before Start. `address`: where programs ask the models; `only_this_machine`: no
+    // other computer reaches it.
+    void SetServeModels(ServeModels serve, std::string address, bool only_this_machine) {
+        serve_models_ = std::move(serve);
+        models_address_ = std::move(address);
+        models_for_this_machine_ = only_this_machine;
+    }
+    // Models for the owner's own programs, from now on or no more. What failed is also in
+    // the log and in the node's state: it goes on without them.
+    std::string Serve(bool on, bool anew = false);
+    // Whether the node shows its icon now
+    void SetHasIcon(bool has_icon) { has_icon_ = has_icon; }
+    // The owner's choice, for every way to it. Returns why not; empty: done.
+    std::string GoOffline(bool offline);
+    // Before Start: whether the owner's account lists this machine
+    void SetMachineAccount(MachineAccount& account) { machine_account_ = &account; }
+
+    // The node ends: a change now would not be kept, or would bring it back into
+    // the server's list. Everything else is answered until Stop.
+    void NodeEnds() { ending_ = true; }
+
+    // How the node is doing now
+    core::NodeStatus Status() const;
+    // This computer slept until now, and nobody could reserve it
+    void WasAsleep() { not_free_until_ = static_cast<std::int64_t>(std::time(nullptr)); }
+
+    // The devices this machine has, not chosen yet
+    std::vector<core::ChosenDevice> FindDevices() const;
+
+    // After a start and before any port opens, so that no job gets in on another
+    // device: lends what was lent before, and offers it when the node took part
+    // then. NodeClient::StartHeartbeat brings it online. Also after a check of the
+    // devices, which can change what passes and what is fastest, and after a change of
+    // what models take of the memory.
+    void GoOn();
 
     // Start the gRPC server
     bool Start(const std::string& address);
     void Stop();
     bool IsRunning() const { return running_.load(); }
 
-    // gRPC Service Methods - Status & Metrics
+    // gRPC Service Methods - Status
     grpc::Status GetStatus(grpc::ServerContext* context,
         const cyxwiz::daemon::GetStatusRequest* request,
         cyxwiz::daemon::GetStatusResponse* response) override;
-
-    grpc::Status GetMetrics(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetMetricsRequest* request,
-        cyxwiz::daemon::GetMetricsResponse* response) override;
-
-    grpc::Status StreamMetrics(grpc::ServerContext* context,
-        const cyxwiz::daemon::StreamMetricsRequest* request,
-        grpc::ServerWriter<cyxwiz::daemon::MetricsUpdate>* writer) override;
 
     // Jobs
     grpc::Status ListJobs(grpc::ServerContext* context,
         const cyxwiz::daemon::ListJobsRequest* request,
         cyxwiz::daemon::ListJobsResponse* response) override;
 
-    grpc::Status GetJob(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetJobRequest* request,
-        cyxwiz::daemon::GetJobResponse* response) override;
-
     grpc::Status CancelJob(grpc::ServerContext* context,
         const cyxwiz::daemon::CancelJobRequest* request,
         cyxwiz::daemon::CancelJobResponse* response) override;
 
-    grpc::Status StreamJobUpdates(grpc::ServerContext* context,
-        const cyxwiz::daemon::StreamJobUpdatesRequest* request,
-        grpc::ServerWriter<cyxwiz::daemon::JobUpdate>* writer) override;
-
-    // Deployments
-    grpc::Status ListDeployments(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListDeploymentsRequest* request,
-        cyxwiz::daemon::ListDeploymentsResponse* response) override;
-
-    grpc::Status DeployModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::DeployModelRequest* request,
-        cyxwiz::daemon::DeployModelResponse* response) override;
-
-    grpc::Status UndeployModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::UndeployModelRequest* request,
-        cyxwiz::daemon::UndeployModelResponse* response) override;
-
-    grpc::Status GetDeploymentStatus(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetDeploymentStatusRequest* request,
-        cyxwiz::daemon::GetDeploymentStatusResponse* response) override;
-
     // Models
-    grpc::Status ListLocalModels(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListLocalModelsRequest* request,
-        cyxwiz::daemon::ListLocalModelsResponse* response) override;
+    grpc::Status ListModels(grpc::ServerContext* context,
+        const cyxwiz::daemon::ListModelsRequest* request,
+        cyxwiz::daemon::ListModelsResponse* response) override;
 
-    grpc::Status ScanModels(grpc::ServerContext* context,
-        const cyxwiz::daemon::ScanModelsRequest* request,
-        cyxwiz::daemon::ScanModelsResponse* response) override;
+    grpc::Status StopModel(grpc::ServerContext* context,
+        const cyxwiz::daemon::StopModelRequest* request,
+        cyxwiz::daemon::StopModelResponse* response) override;
 
-    grpc::Status DeleteModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::DeleteModelRequest* request,
-        cyxwiz::daemon::DeleteModelResponse* response) override;
-
-    // API Keys
-    grpc::Status ListAPIKeys(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListAPIKeysRequest* request,
-        cyxwiz::daemon::ListAPIKeysResponse* response) override;
-
-    grpc::Status CreateAPIKey(grpc::ServerContext* context,
-        const cyxwiz::daemon::CreateAPIKeyRequest* request,
-        cyxwiz::daemon::CreateAPIKeyResponse* response) override;
-
-    grpc::Status RevokeAPIKey(grpc::ServerContext* context,
-        const cyxwiz::daemon::RevokeAPIKeyRequest* request,
-        cyxwiz::daemon::RevokeAPIKeyResponse* response) override;
+    grpc::Status TryModelAgain(grpc::ServerContext* context,
+        const cyxwiz::daemon::TryModelAgainRequest* request,
+        cyxwiz::daemon::TryModelAgainResponse* response) override;
 
     // Configuration
     grpc::Status GetConfig(grpc::ServerContext* context,
@@ -130,11 +145,6 @@ public:
     grpc::Status SetConfig(grpc::ServerContext* context,
         const cyxwiz::daemon::SetConfigRequest* request,
         cyxwiz::daemon::SetConfigResponse* response) override;
-
-    // Earnings
-    grpc::Status GetEarnings(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetEarningsRequest* request,
-        cyxwiz::daemon::GetEarningsResponse* response) override;
 
     // Logs
     grpc::Status GetLogs(grpc::ServerContext* context,
@@ -155,6 +165,34 @@ public:
         cyxwiz::daemon::RestartResponse* response) override;
 
     // Resource Allocation & Central Server Connection
+    grpc::Status SignIn(grpc::ServerContext* context,
+        const daemon::SignInRequest* request,
+        daemon::SignInResponse* response) override;
+
+    grpc::Status SignInWithCode(grpc::ServerContext* context,
+        const daemon::SignInWithCodeRequest* request,
+        grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override;
+
+    grpc::Status SignOut(grpc::ServerContext* context,
+        const daemon::SignOutRequest* request,
+        daemon::SignOutResponse* response) override;
+
+    grpc::Status GetDevices(grpc::ServerContext* context,
+        const daemon::GetDevicesRequest* request,
+        daemon::GetDevicesResponse* response) override;
+
+    grpc::Status CheckDevices(grpc::ServerContext* context,
+        const daemon::CheckDevicesRequest* request,
+        daemon::CheckDevicesResponse* response) override;
+
+    grpc::Status SetOffline(grpc::ServerContext* context,
+        const daemon::SetOfflineRequest* request,
+        daemon::SetOfflineResponse* response) override;
+
+    grpc::Status AskServer(grpc::ServerContext* context,
+        const daemon::AskServerRequest* request,
+        daemon::AskServerResponse* response) override;
+
     grpc::Status SetAllocations(grpc::ServerContext* context,
         const cyxwiz::daemon::SetAllocationsRequest* request,
         cyxwiz::daemon::SetAllocationsResponse* response) override;
@@ -164,40 +202,58 @@ public:
         cyxwiz::daemon::DisconnectFromCentralResponse* response) override;
 
 private:
+    // Jobs train on these devices from here on; in_service: as the central server
+    // hears of them. Returns why they cannot be lent; then nothing has changed.
+    // `next_step`: what the owner can do about a problem
+    std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
+                     std::string* next_step = nullptr);
+
+    // What this machine can do. Kept until GoOn, which follows each check of the devices,
+    // or until they are measured anew: the window asks for it every few seconds.
+    std::shared_ptr<const cyxwiz::MachineCapability> Capability();
+    // Offline or not, as the node remembers it: after a start, and after what makes it
+    // leave the server, which ends that choice
+    void OfflineAsRemembered();
+
     std::string node_id_;
-    JobExecutor* job_executor_;
+    StopJob stop_job_;
+    ReservedUntil reserved_until_;
+    // By a job's own sign-in, or as the central server says: it knows it before the first job
+    std::int64_t HeldUntil(bool wait) const;
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
+    core::NodeMemoryFile& memory_;
     core::MetricsCollector* metrics_;
-    core::StateManager* state_;
     core::ConfigManager* config_;
+    core::NodeStart start_;
+    core::NodeOptions options_;  // of these, those that decide over the settings
+    mutable std::atomic<std::int64_t> not_free_until_{0};  // seconds since 1970; the main loop asks every few seconds
+    DeviceCheck* device_check_ = nullptr;
+    MachineAccount* machine_account_ = nullptr;
+    ServeModels serve_models_;
+    std::string models_address_;
+    bool models_for_this_machine_ = true;
+    std::mutex serve_mutex_;  // closing waits for the requests that the models still answer
+    mutable std::mutex models_problem_mutex_;
+    std::string models_problem_;  // why they are not served though they should be
+    std::atomic<bool> ending_{false};
 
     std::unique_ptr<grpc::Server> server_;
     std::atomic<bool> running_{false};
-    int64_t start_time_;
+    const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 
-    ShutdownCallback shutdown_callback_;
+    EndDaemon end_daemon_;
+    std::atomic<bool> has_icon_{false};
     std::mutex callback_mutex_;
 
-    // Log buffer for streaming
-    std::vector<std::pair<int64_t, std::string>> log_buffer_;
-    std::mutex log_mutex_;
-    static constexpr size_t MAX_LOG_BUFFER = 1000;
-
-    // Auth failure state - when true, GUI should prompt re-login
-    std::atomic<bool> auth_failed_{false};
-    std::string auth_failure_reason_;
-    std::mutex auth_mutex_;
-
-public:
-    // Called by NodeClient when auth fails
-    void SetAuthFailed(bool failed, const std::string& reason = "") {
-        std::lock_guard<std::mutex> lock(auth_mutex_);
-        auth_failed_ = failed;
-        auth_failure_reason_ = reason;
-    }
-
-    bool IsAuthFailed() const { return auth_failed_; }
+    // One at a time: signing in, registering and leaving the central server. Whoever has
+    // it can wait for that server for some seconds.
+    std::mutex account_mutex_;
+    std::mutex capability_mutex_;
+    std::shared_ptr<const cyxwiz::MachineCapability> capability_;
+    std::filesystem::file_time_type measured_;  // the file with the speeds in it
+    // Grows with every sign-in, sign-out and new code: only the newest code signs in
+    std::atomic<std::uint64_t> account_changes_{0};
 };
 
 } // namespace ipc

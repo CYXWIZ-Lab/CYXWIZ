@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <functional>
@@ -37,6 +38,7 @@ class Table;
 namespace cyxwiz {
 
 class IBatcher;
+class ParquetBackedDataset;
 
 // The muted note under Per in Properties.
 extern const char* const kNormalizeFromTrainingNote;
@@ -95,16 +97,63 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 // most): the same table and columns are not read again (by Compile, or by
 // the new-node default: TableColumnSampleOf).
 inline constexpr size_t kColumnSampleValues = 1000000;
+// A table on disk (SampleParquetColumns): the sample's rows in at most this
+// many slices spread evenly over the whole file, fewer (never under 4) when
+// more would decompress more than kColumnSampleBytes.
+inline constexpr int kColumnSampleSlices = 16;
+inline constexpr int64_t kColumnSampleBytes = int64_t{64} << 20;
 struct TableColumnSample {
     std::vector<std::string> names;
     std::vector<ColumnSpread> columns;
     size_t rows = 0;  // rows read
     size_t of = 0;    // rows in the table
 };
+
+// What a profile of a whole table measured for one column (Data Studio's
+// Profile): `numeric` false for a column it gave no numbers for; `integer`
+// for a whole-number type, so its values are whole; `std` the sample std
+// (n - 1); `count` the values that are not missing.
+struct ProfiledColumnFacts {
+    std::string name;
+    bool numeric = false, integer = false;
+    double low = 0.0, high = 0.0, mean = 0.0, std = 0.0;
+    size_t count = 0;
+};
+// Keeps a profile of `dataset` for the column check, tied to the table it was
+// taken of (GraphTableIdentity when the profile started): the samplers below
+// use it, rather than reading the rows, while that table is still loaded.
+// It is used only when it settles the check: every feature column profiled
+// as numbers with a finite range, mean and std, and the values' wholeness
+// known where it matters (a decimal column within 0..255 leaves it unknown
+// unless every column lies within 0..1); otherwise the rows are read.
+void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const void>& table,
+                         std::vector<ProfiledColumnFacts> columns, size_t rows);
+
+// Counts what the column check can read without a graph edit: a profile
+// kept (KeepProfiledColumns) or a table a run of the steps before the Data
+// Split made (KeepTrainingInputTable, held_training_input.h), each when it
+// changes; and the samples, profiles and run tables of tables no longer
+// held anywhere, which the generation drops when asked for (a table
+// unloaded, or replaced by applying its Data Input again). The canvas's
+// background compile mixes it into its revision, so its notes follow.
+uint64_t ColumnCheckSourcesGeneration();
+void ColumnCheckSourcesChanged();
 // nullptr without a table, without columns, or when a column is not numbers.
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
                                                             const std::vector<std::string>& features);
+// The same look at a table on disk (Parquet): at most kColumnSampleValues
+// values, in up to kColumnSampleSlices slices of rows spread evenly over the
+// whole file (ParquetBackedDataset::ReadSpreadValues: only the pages that
+// hold a slice are decompressed); each column's lowest and highest value
+// from the file's row-group statistics when it has them, so a rare value
+// outside the rows read still counts. Kept as SampleTableColumns keeps its
+// samples. With read_file false (the GUI thread), only a profile or a sample
+// kept before: nullptr rather than reading the file.
+std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
+                                                              const std::shared_ptr<ParquetBackedDataset>& file,
+                                                              const std::vector<std::string>& features,
+                                                              bool read_file = true);
 
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images and tables (in memory or on disk)

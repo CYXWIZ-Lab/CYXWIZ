@@ -5,8 +5,8 @@
 // which rows are incomplete and which columns go missing together, the rows
 // missing a value, outliers by another rule than 1.5 x IQR with the rows
 // they are in, and a correlation matrix of chosen columns. Same semantics as
-// the profile (dataset_profiler.h): a value is missing when it is NULL or one
-// of the texts the project marks as missing for that column; correlations
+// the profile (dataset_profiler.h): a value is missing when it is NULL, NaN or
+// one of the texts the project marks as missing for that column; correlations
 // use the rows where both values are present. Everything runs as SQL through
 // a QueryRunner, so tables kept on disk are explored the same way.
 
@@ -23,8 +23,8 @@ namespace cyxwiz::explore {
 
 using MissingTexts = std::map<std::string, std::vector<std::string>>;
 
-// SQL that is true when `column` is missing (NULL, or one of `texts`); the
-// texts are appended to `params`.
+// SQL that is true when `column` is missing (NULL, NaN, or one of `texts`),
+// in brackets; the texts are appended to `params`.
 std::string MissingCondition(const std::string& column, const std::vector<std::string>& texts,
                              std::vector<QueryParam>& params);
 

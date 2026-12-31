@@ -103,7 +103,7 @@ uses the system's trusted roots. No client can skip certificate checks.
 | `cyxcloud` CLI | `cyxcloud login --server https://HOST --ca-cert ca.crt` (saved as `[server] ca_cert`; `config set server.ca_cert PATH`, empty clears; `CYXCLOUD_CA_CERT` for one run). `cyxcloud doctor` shows which CA is in use. |
 | Storage node | `[network] tls_ca_cert` in its config (written by `cyxcloud node init` from the CLI's CA), or `TLS_CA_CERT`. Used for the gateway, the dataset service and sign-in. |
 | Engine | **Preferences > Servers > Certificate authority (optional)** (saved as `servers.ca_file`; `CYXWIZ_CA_FILE` when empty). It shows the CA's SHA-256 to compare. |
-| Server node | **Settings > Network**, the same row (saved as `network.server_ca_file`). |
+| Server node | **Settings > CyxWiz server**, the same row (saved as `network.server_ca_file`). |
 | A browser on a test machine | Import `ca.crt` as a trusted authority (Windows: `certutil -addstore -f Root ca.crt` as administrator; macOS: Keychain Access, System, Always Trust; Linux: copy to `/usr/local/share/ca-certificates/` and run `update-ca-certificates`). Only on machines you control; remove it when the server is gone. |
 
 ## Switch a running server to TLS
@@ -121,7 +121,7 @@ uses the system's trusted roots. No client can skip certificate checks.
 5. Give every client the CA and the new address (`https://HOST` instead of
    `http://HOST:8000`) and check each: `cyxcloud doctor`, a dataset `put`
    and `get`, the Engine's **Preferences > Servers**, a server node's
-   **Settings > Network**, the website. The door's audit lines show
+   **Settings > CyxWiz server**, the website. The door's audit lines show
    `tls=true` for every outside client.
 
 To roll back, restore `front.toml` from the backup, publish 8000 again and

@@ -92,7 +92,10 @@ SubgraphFrameActions DrawExpandedSubgraphFrames(const std::vector<MLNode>& nodes
         for (const auto& member : data.internal_nodes) {
             const auto* node = FindNode(nodes, member.id);
             if (!node) continue;
-            const auto pos = ImNodes::GetNodeScreenSpacePos(node->id);
+            auto pos = ImNodes::GetNodeScreenSpacePos(node->id);
+            const auto offset = ImNodes::GetNodeDisplayOffset(node->id);
+            pos.x += offset.x * zoom;
+            pos.y += offset.y * zoom;
             const auto size = ImNodes::GetNodeDimensions(node->id);
             const auto label = ImGui::CalcTextSize(node->name.c_str());
             const float label_width = std::max(size.x, label.x);
@@ -157,14 +160,14 @@ SubgraphFrameActions DrawExpandedSubgraphFrames(const std::vector<MLNode>& nodes
 }
 
 ImVec4 EstimateExpandedFrame(const std::vector<ImVec2>& steps) {
-    // As DrawExpandedSubgraphFrames draws it at zoom 1: a step's label above
-    // it, its name below, the frame's padding and header around them all.
+    // Cover the tallest card about the original center (32,32), the
+    // label above it and the space below, then add the frame header.
     ImVec4 frame(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
     for (const ImVec2& p : steps) {
         frame.x = std::min(frame.x, p.x - 60.0f);
-        frame.y = std::min(frame.y, p.y - 30.0f);
+        frame.y = std::min(frame.y, p.y - 70.0f);
         frame.z = std::max(frame.z, p.x + 220.0f);
-        frame.w = std::max(frame.w, p.y + 110.0f);
+        frame.w = std::max(frame.w, p.y + 128.0f);
     }
     if (steps.empty()) return ImVec4(0, 0, 0, 0);
     frame.x -= 18.0f;

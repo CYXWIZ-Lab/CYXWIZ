@@ -88,7 +88,6 @@ flowchart TB
   E <-->|JobExecutionService stream| D
   E -->|DataStreamService| C
   D -->|NodeService, JobStatusService,<br/>JobReservationService| S
-  S -->|NodeService.AssignJob| D
   D -->|DataService| C
 ```
 
@@ -98,8 +97,9 @@ flowchart TB
 | `cyxwiz-backend` | Shared library: tensors on ArrayFire, layers, losses, optimizers, algorithms, devices, neural providers | `cyxwiz-backend/` |
 | `cyxwiz-training-core` | Static library shared by the Engine and the node: compiler, executors, batchers, checkpoints | `cmake/CyxWizTrainingCore.cmake` |
 | `pycyxwiz` | pybind11 module over the backend, used by scripts and Python nodes | `cyxwiz-backend/python/` |
-| `cyxwiz-server-daemon` | The worker process: job execution, deployment, inference, terminal, HTTP API, IPC | `cyxwiz-server-node/` |
+| `cyxwiz-server-daemon` | The worker process: job execution, deployment, inference, HTTP API, IPC | `cyxwiz-server-node/` |
 | `cyxwiz-server-gui` | The operator's front end, a GUI or a terminal UI, talking to the daemon over IPC | `cyxwiz-server-node/` |
+| `cyxwiz-node` | The same for a terminal and for scripts: one command each time | `cyxwiz-server-node/` |
 | `cyxwiz-installer` | Installs the Engine and manages GPU packs | `cmake/CyxWizInstallerTargets.cmake` |
 
 ## Level 3: inside the Engine

@@ -8,6 +8,10 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/optimizer_parameter.h"
+#include "../core/dense_optimizer_node.h"
+#include "../core/noise_removal.h"
+#include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
 #include "../core/graph_node_factory.h"
@@ -17,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <set>
+#include <sstream>
 
 namespace gui::properties_truth {
 namespace {
@@ -1036,7 +1041,6 @@ PropertyTruth ResolveLearningRateTruth(const MLNode& node,
         truth.effective_value = truth.default_value;
         AddStatus(truth, TruthStatus::Defaulted);
     }
-    RequireFloatAtLeast(truth, "learning_rate", 0.0, false);
     return truth;
 }
 
@@ -1062,93 +1066,119 @@ void AddUnsupportedOptimizerParameterTruth(NodeTruthReport& report,
 }
 
 void AddOptimizerTruth(NodeTruthReport& report, const MLNode& node) {
-    std::string default_lr = "0.001";
+    const auto dense = cyxwiz::DenseOptimizerType(node.type);
+    std::string default_lr = dense ? cyxwiz::GetDenseOptimizerSpec(*dense).rate : "0.001";
     if (node.type == NodeType::SGD || node.type == NodeType::Adagrad) {
         default_lr = "0.01";
     } else if (node.type == NodeType::NAdam) {
         default_lr = "0.002";
+    } else if (node.type == NodeType::Adadelta) {
+        default_lr = "1.0";
     }
-    report.properties.push_back(ResolveLearningRateTruth(node, default_lr));
-
-    const auto add_bounded = [&](const std::string& key,
-                                 const std::string& label,
-                                 const std::string& default_value,
-                                 double minimum,
-                                 bool include_minimum,
-                                 double maximum,
-                                 bool include_maximum) {
-        auto truth = ResolveFloatProperty(
-            node, label, key, default_value, TruthOwner::Runtime, true, false);
-        RequireFloatInRange(truth, key, minimum, maximum,
-                            include_minimum, include_maximum);
-        report.properties.push_back(std::move(truth));
+    // Preserve aliases and entered text, but validate exactly what training reads.
+    const auto validate = [](PropertyTruth& truth) {
+        std::string error;
+        auto value = cyxwiz::ParseOptimizerParameter(truth.canonical_key, truth.effective_value, error);
+        if (!value) {
+            truth.statuses.clear();
+            AddStatus(truth, TruthStatus::Missing);
+            truth.message = std::move(error);
+        }
+        return value;
     };
-    const auto add_positive = [&](const std::string& key,
-                                  const std::string& label,
-                                  const std::string& default_value) {
-        auto truth = ResolveFloatProperty(
-            node, label, key, default_value, TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(truth, key, 0.0, false);
+    auto rate = ResolveLearningRateTruth(node, default_lr);
+    const auto learning_rate = validate(rate);
+    report.properties.push_back(std::move(rate));
+
+    const auto add_number = [&](const std::string& key, const std::string& label,
+                                const std::string& default_value) {
+        auto truth = ResolveStringProperty(node, label, key, default_value,
+                                           TruthOwner::Runtime, true, false, false);
+        const auto value = validate(truth);
+        if (node.type == NodeType::AdamW && key == "weight_decay" && value && learning_rate &&
+            cyxwiz::AdamWDecayOverflows(*learning_rate, *value)) {
+            truth.statuses.clear();
+            AddStatus(truth, TruthStatus::Missing);
+            truth.message = "AdamW learning_rate times weight_decay exceeds Float32 range";
+        }
         report.properties.push_back(std::move(truth));
+        return value;
     };
 
     // Training recipe (every optimizer).
     report.properties.push_back(ResolveStringProperty(
         node, "LR schedule", "lr_schedule", "none", TruthOwner::Runtime, true, false, false));
-    add_bounded("warmup_ratio", "Warmup ratio", "0.02", 0.0, true, 1.0, false);
-    add_bounded("min_lr_ratio", "Minimum LR ratio", "0.1", 0.0, true, 1.0, true);
-    {
-        auto clip = ResolveFloatProperty(node, "Gradient clip norm", "grad_clip_norm", "0",
-                                         TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(clip, "grad_clip_norm", 0.0, true);
-        report.properties.push_back(std::move(clip));
-    }
+    add_number("warmup_ratio", "Warmup ratio", "0.02");
+    add_number("min_lr_ratio", "Minimum LR ratio", "0.1");
+    add_number("grad_clip_norm", "Gradient clip norm", "0");
     if (node.type == NodeType::AdamW || node.type == NodeType::SGD) {
         report.properties.push_back(ResolveStringProperty(
             node, "Weight decay exclude", "weight_decay_exclude", "none",
             TruthOwner::Runtime, true, false, false));
     }
 
+    if (dense) {
+        const auto& fields = cyxwiz::GetDenseOptimizerSpec(*dense).fields;
+        const size_t first = report.properties.size();
+        cyxwiz::DenseOptions options;
+        for (const auto& field : fields) {
+            if (const auto value = add_number(field.key, field.label, field.initial))
+                options.emplace(field.key, *value);
+        }
+        if (learning_rate && options.size() == fields.size()) {
+            try {
+                cyxwiz::ResolveDenseOptions(*dense, *learning_rate, options);
+            } catch (const std::invalid_argument& error) {
+                // Combined constraints (e.g. Rprop step bounds) affect more than one field.
+                const std::string message = error.what();
+                bool marked = false;
+                for (size_t i = first; i < report.properties.size(); ++i) {
+                    auto& field = report.properties[i];
+                    if (message.find(field.canonical_key) == std::string::npos) continue;
+                    field.statuses.clear();
+                    AddStatus(field, TruthStatus::Missing);
+                    field.message = message;
+                    marked = true;
+                }
+                if (!marked && first < report.properties.size()) {
+                    auto& field = report.properties[first];
+                    field.statuses.clear();
+                    AddStatus(field, TruthStatus::Missing);
+                    field.message = message;
+                }
+            }
+        }
+        return;
+    }
+
     switch (node.type) {
         case NodeType::SGD:
-            add_bounded("momentum", "Momentum", "0.9", 0.0, true,
-                        1.0, false);
-            {
-                auto decay = ResolveFloatProperty(node, "Weight decay", "weight_decay", "0",
-                                                  TruthOwner::Runtime, true, false);
-                RequireFloatAtLeast(decay, "weight_decay", 0.0, true);
-                report.properties.push_back(std::move(decay));
-            }
+            add_number("momentum", "Momentum", "0.9");
+            add_number("weight_decay", "Weight decay", "0");
             report.properties.push_back(ResolveBoolProperty(
                 node, "Nesterov", "nesterov", false, TruthOwner::Runtime, true, false));
             break;
+        case NodeType::Adadelta:
+            add_number("rho", "Rho", "0.9");
+            add_number("epsilon", "Epsilon", "1e-6");
+            break;
         case NodeType::Adam:
         case NodeType::NAdam:
-            add_bounded("beta1", "Beta1", "0.9", 0.0, true, 1.0, false);
-            add_bounded("beta2", "Beta2", "0.999", 0.0, true, 1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            break;
+        case NodeType::LAMB:
         case NodeType::AdamW:
-            add_bounded("beta1", "Beta1", "0.9", 0.0, true, 1.0, false);
-            add_bounded("beta2", "Beta2", "0.999", 0.0, true, 1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            {
-                auto weight_decay = ResolveFloatProperty(
-                    node, "Weight decay", "weight_decay", "0.01",
-                    TruthOwner::Runtime, true, false);
-                RequireFloatAtLeast(weight_decay, "weight_decay", 0.0, true);
-                report.properties.push_back(std::move(weight_decay));
-            }
+            add_number("beta1", "Beta1", "0.9");
+            add_number("beta2", "Beta2", "0.999");
+            add_number("epsilon", "Epsilon", node.type == NodeType::LAMB ? "1e-6" : "1e-8");
+            if (node.type == NodeType::AdamW || node.type == NodeType::LAMB)
+                add_number("weight_decay", "Weight decay", "0.01");
             break;
         case NodeType::RMSprop:
-            add_bounded("alpha", "RMSprop alpha", "0.99", 0.0, true,
-                        1.0, false);
-            add_positive("epsilon", "Epsilon", "1e-8");
-            add_bounded("momentum", "Momentum", "0.0", 0.0, true,
-                        1.0, false);
+            add_number("alpha", "RMSprop alpha", "0.99");
+            add_number("epsilon", "Epsilon", "1e-8");
+            add_number("momentum", "Momentum", "0.0");
             break;
         case NodeType::Adagrad:
-            add_positive("epsilon", "Epsilon", "1e-10");
+            add_number("epsilon", "Epsilon", "1e-10");
             AddUnsupportedOptimizerParameterTruth(
                 report, node, "lr_decay", "Learning-rate decay",
                 "The current Adagrad backend does not implement lr_decay.");
@@ -1172,7 +1202,55 @@ bool IsLossNode(NodeType type) {
            type == NodeType::CoxLoss ||
            type == NodeType::SoftDiceLoss ||
            type == NodeType::TverskyLoss ||
-           type == NodeType::JaccardLoss;
+           type == NodeType::JaccardLoss ||
+           cyxwiz::IsSoundLossType(type);
+}
+
+// The two losses on a sound (TOFIX251 251.21d): the mean over the batch's
+// clips, no reduction to choose.
+void AddSoundLossTruth(NodeTruthReport& report, const MLNode& node) {
+    if (node.type == NodeType::SISDRLoss) {
+        bool zero_mean = false;
+        const std::string refusal = cyxwiz::ReadSiSdrLoss(node.parameters, zero_mean);
+        auto mean = ResolveStringProperty(node, "Remove each clip's mean first", cyxwiz::kZeroMeanParameter, "false",
+                                          TruthOwner::Runtime, true, false, false);
+        if (!refusal.empty()) {
+            mean.statuses.clear();
+            AddStatus(mean, TruthStatus::Unsupported);
+            mean.message = refusal;
+        } else {
+            mean.message = zero_mean ? "Each clip's mean is taken off prediction and target, over its own samples, before "
+                                       "they are compared."
+                                     : "Prediction and target are compared as they are.";
+        }
+        report.properties.push_back(std::move(mean));
+        return;
+    }
+    cyxwiz::StftLossSettings settings;
+    const std::string refusal = cyxwiz::ReadStftLoss(node.parameters, settings);
+    const cyxwiz::StftLossSettings defaults;
+    const auto add = [&](const std::string& label, const char* key, float value, const std::string& message) {
+        std::ostringstream text;
+        text << value;
+        auto property = ResolveFloatProperty(node, label, key, text.str(), TruthOwner::Runtime, true, false);
+        property.message = message;
+        if (refusal.rfind(key, 0) == 0) {
+            property.statuses.clear();
+            AddStatus(property, TruthStatus::Unsupported);
+            property.message = refusal;
+        }
+        report.properties.push_back(std::move(property));
+    };
+    add("Shape of the spectrum", "convergence_weight", defaults.options.convergence_weight,
+        "The weight of |S - E| / |S| at each resolution, S and E the magnitudes of the clean sound and the prediction.");
+    add("Log magnitude", "magnitude_weight", defaults.options.magnitude_weight,
+        "The weight of the mean |log S - log E| at each resolution.");
+    for (const auto& resolution : defaults.resolutions) {
+        add(std::string(resolution.name) + " window (ms)", resolution.window, resolution.window_ms,
+            "Rounded to whole samples at the recordings' rate; the FFT is the next power of two at or above it.");
+        add(std::string(resolution.name) + " hop (ms)", resolution.hop, resolution.hop_ms,
+            "Rounded to whole samples at the recordings' rate.");
+    }
 }
 
 void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
@@ -1205,6 +1283,11 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false,
             false,
             "Empty: the Data Loader's Initialize from checkpoint is the reference model."));
+        return;
+    }
+
+    if (cyxwiz::IsSoundLossType(node.type)) {
+        AddSoundLossTruth(report, node);
         return;
     }
 
@@ -1333,7 +1416,7 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
         node.type == NodeType::HuberLoss) {
         auto beta = ResolveFloatProperty(
             node, "Beta", "beta", "1.0", TruthOwner::Runtime, true, false);
-        RequireFloatAtLeast(beta, "beta", 0.0, false);
+        RequireFloatAtLeast(beta, "beta", 0.0, node.type == NodeType::SmoothL1Loss);
         report.properties.push_back(std::move(beta));
         return;
     }
@@ -1482,7 +1565,7 @@ bool IsShapeOpNode(NodeType type) {
 }
 
 void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
-    const auto add_executable_configuration = [&]() {
+    const auto add_executable_configuration = [&](PropertyTruth* field = nullptr) {
         PropertyTruth configuration;
         configuration.label = "Executable configuration";
         configuration.canonical_key = "normalization_regularization_contract";
@@ -1495,6 +1578,13 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
             configuration.effective_value = "rejected";
             configuration.message = *error;
             AddStatus(configuration, TruthStatus::Unsupported);
+            // A rate can pass the double range check but round to a different
+            // dropout mode in Float32. Surface that error on the field too.
+            if (field && HasStatus(field->statuses, TruthStatus::OK)) {
+                field->statuses.clear();
+                AddStatus(*field, TruthStatus::Unsupported);
+                field->message = *error;
+            }
         } else {
             configuration.effective_value = "validated exact construction";
             AddStatus(configuration, TruthStatus::OK);
@@ -1561,7 +1651,7 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
             "Dropout preserves tensor shape and randomly zeros activations during training.");
         RequireFloatInRange(rate, "rate", 0.0, 1.0, true, true);
         report.properties.push_back(std::move(rate));
-        add_executable_configuration();
+        add_executable_configuration(&report.properties.back());
         return;
     }
 
@@ -2985,6 +3075,8 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::NLLLoss,
         NodeType::PreferencePairLoss,
         NodeType::CoxLoss,
+        NodeType::SISDRLoss,
+        NodeType::MultiResolutionStftLoss,
         NodeType::SoftDiceLoss,
         NodeType::TverskyLoss,
         NodeType::JaccardLoss,
@@ -2994,6 +3086,16 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::RMSprop,
         NodeType::Adagrad,
         NodeType::NAdam,
+        NodeType::Adadelta,
+        NodeType::LAMB,
+        NodeType::Lion,
+        NodeType::Adamax,
+        NodeType::RAdam,
+        NodeType::Adafactor,
+        NodeType::Muon,
+        NodeType::ASGD,
+        NodeType::Rprop,
+        NodeType::LARS,
         NodeType::Output,
         NodeType::CrossEntropyLoss,
         NodeType::ExportCSV,
@@ -3003,6 +3105,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::WordEmbeddings,
         NodeType::LengthRegulator,
         NodeType::MonotonicAlignment,
+        NodeType::MelToAudio,
     };
     return node_types;
 }
@@ -3121,12 +3224,14 @@ static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context
 
 // The Data Loader pin a node's input pin reads, walked up each node's first
 // input ("" when none is reached). `through`: the node just after the Data
-// Loader on the way (the input's own node when the pin is the loader's).
+// Loader on the way, or after the Voice Activity there (the input's own node
+// when the pin is the loader's).
 static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
                                   const MLNode** through = nullptr) {
     if (!context.links) return {};
     int at = node_id;
     int pin = pin_id;
+    int reader = node_id;
     std::set<int> walked;
     while (walked.insert(at).second) {
         const auto link = std::find_if(context.links->begin(), context.links->end(),
@@ -3135,13 +3240,14 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         const MLNode* from = CanvasNode(context, link->from_node);
         if (!from) return {};
         if (from->type == NodeType::DataLoader) {
-            if (through) *through = CanvasNode(context, at);
+            if (through) *through = CanvasNode(context, reader);
             const NodePin* out = FindPin(*from, link->from_pin);
             return out ? out->name : std::string();
         }
         if (from->inputs.empty()) return {};
         at = from->id;
         pin = from->inputs.front().id;
+        if (from->type != NodeType::VoiceActivity) reader = at;
     }
     return {};
 }
@@ -3233,6 +3339,23 @@ static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node,
         part.empty() ? TruthStatus::Missing : TruthStatus::OK);
 }
 
+// Mel to Audio (TOFIX251 251.18): what its Mel pin is wired from. Whether that
+// is an output Speak can use is Compile's to say (the AS COMPILED card).
+static void AddMelToAudioTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const NodeLink* mel = LinkIntoInput(node, 0, context);
+    if (mel) {
+        const MLNode* source = CanvasNode(context, mel->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        AddCompilerPinTruth(report, "Mel", "pin.mel", from, "The Mel frames Speak turns into sound, from '" + from + "'.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Mel", "pin.mel", "Not wired",
+                            "Mel to Audio '" + node.name + "' has nothing on its Mel pin: wire the layer trained against "
+                                                           "the Mel, or delete the node.",
+                            TruthStatus::Missing);
+    }
+}
+
 // A Monotonic Alignment's pins (TOFIX251 251.16a, design tofix251_s16
 // sections 12, 15, 17 and 22): where its Means and Frames come from, what
 // reads its Durations, and the prior loss that trains its Means, in
@@ -3252,14 +3375,12 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
                             TruthStatus::Missing);
     }
 
-    // Frames: the audio part through a feature node (the compiler's Mel
-    // Spectrogram, Spectrogram or MFCC), no layer of the model on the way.
+    // Frames: the audio part through a feature node, no layer of the model on
+    // the way.
     const MLNode* features = nullptr;
     const std::string part =
         node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
-    const bool through_features =
-        features && (features->type == NodeType::MelSpectrogram || features->type == NodeType::Spectrogram ||
-                     features->type == NodeType::MFCC);
+    const bool through_features = features && cyxwiz::IsAudioFeatureNode(features->type);
     if (part == cyxwiz::kSpeechAudioField && through_features) {
         AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
                             "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +
@@ -3399,6 +3520,13 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
             TruthStatus::Unsupported);
     else
         add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
+        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
+        add("Counted in", "audio_durations_unit",
+            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
+            mel ? "The column's numbers are read as they are."
+                : "The Engine converts the column's numbers to the Mel node's frames.");
+    }
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
 }
 
@@ -3568,6 +3696,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
 
     if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
     if (node.type == NodeType::MonotonicAlignment) AddMonotonicAlignmentTruth(report, node, context);
+    if (node.type == NodeType::MelToAudio) AddMelToAudioTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||
@@ -3650,12 +3779,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
         }
     }
 
-    if (node.type == NodeType::Adam ||
-        node.type == NodeType::SGD ||
-        node.type == NodeType::AdamW ||
-        node.type == NodeType::RMSprop ||
-        node.type == NodeType::Adagrad ||
-        node.type == NodeType::NAdam) {
+    if (cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
         AddOptimizerTruth(report, node);
     }
 

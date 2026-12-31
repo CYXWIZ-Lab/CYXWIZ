@@ -31,20 +31,37 @@ void ResultsView::RefreshRuns() {
     const double now = ImGui::GetTime();
     const auto& project = ProjectManager::Instance().GetProjectRoot();
     if (runs_project_ != project) {
+        run_scan_.Reset();
         runs_project_ = project;
+        runs_time_ = -1.0;
         runs_.clear();
         run_ = 0;
         preview_view_.SetFolder({});
-    } else if (runs_time_ >= 0.0 && now - runs_time_ < 5.0) {
-        return;
     }
+    if (project.empty() || run_scan_.Running()) return;
+    if (auto result = run_scan_.TakeAnswer(project)) {
+        // Keep the user's most recent choice, including changes during a scan.
+        const auto current = runs_.empty() ? std::filesystem::path{} : runs_[static_cast<size_t>(run_)].folder;
+        runs_ = std::move(result->runs);
+        run_ = 0;
+        for (size_t i = 0; i < runs_.size(); ++i)
+            if (runs_[i].folder == current) run_ = static_cast<int>(i);
+        if (runs_.empty()) preview_view_.SetFolder({});
+        runs_time_ = now;
+    }
+    if (runs_time_ >= 0.0 && now - runs_time_ < 5.0) return;
     runs_time_ = now;
-    const auto current = run_ < static_cast<int>(runs_.size()) ? runs_[static_cast<size_t>(run_)].folder
-                                                               : std::filesystem::path();
-    runs_ = FindGenerationPreviewRuns(ProjectManager::Instance().GetCheckpointsPath());
-    run_ = 0;
-    for (size_t i = 0; i < runs_.size(); ++i)
-        if (runs_[i].folder == current) run_ = static_cast<int>(i);
+    run_scan_.Reset();
+    const auto root = ProjectManager::Instance().GetCheckpointsPath();
+    run_scan_.Ask("Finding generation previews", project, [root](LambdaTask&) {
+        RunScan result;
+        try {
+            result.runs = FindGenerationPreviewRuns(root);
+        } catch (const std::exception& e) {
+            result.error = e.what();
+        }
+        return result;
+    });
 }
 
 void ResultsView::Render() {
@@ -77,7 +94,15 @@ void ResultsView::Render() {
 
 void ResultsView::RenderPreviews() {
     const ui::Tokens& t = ui::CurrentTokens();
+    if (!run_scan_.Error().empty()) {
+        ImGui::TextColored(t.error, "Cannot refresh generation previews. %s", run_scan_.Error().c_str());
+        if (runs_.empty()) return;
+    }
     if (runs_.empty()) {
+        if (run_scan_.Running()) {
+            ImGui::TextColored(t.text_dim, "Looking for generation previews...");
+            return;
+        }
         preview_view_.SetFolder({});
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "No training run of this project wrote generation previews. Turn them on in the "
@@ -96,7 +121,9 @@ void ResultsView::RenderPreviews() {
         for (size_t i = 0; i < runs_.size(); ++i) {
             const std::string label = runs_[i].graph + " \xC2\xB7 " + runs_[i].run_id + "  (" +
                                       std::to_string(runs_[i].files) + (runs_[i].files == 1 ? " pass)" : " passes)");
+            ImGui::PushID(static_cast<int>(i));
             if (ImGui::Selectable(label.c_str(), static_cast<int>(i) == run_)) run_ = static_cast<int>(i);
+            ImGui::PopID();
         }
         ImGui::EndCombo();
     }

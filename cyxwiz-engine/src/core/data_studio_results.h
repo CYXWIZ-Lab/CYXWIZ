@@ -37,7 +37,7 @@ struct TestRowErrors {
     bool classifier = true;
     std::string source_dataset;     // the tested table's name (schema metadata)
     std::vector<int64_t> row_ids;
-    std::vector<double> errors;
+    std::vector<double> errors;  // NaN when no target was measured for this row
 };
 TestRowErrors RowErrorsFromPredictions(const std::shared_ptr<arrow::Table>& table);
 
@@ -59,6 +59,7 @@ public:
     // The next piece of the column; false (with `error`) on a type that cannot
     // be sliced or a row id past the table's end at Finish.
     bool Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std::string& error);
+    bool Complete() const { return cursor_ == order_.size(); }
     bool Finish(GatheredColumn& out, std::string& error);
 
 private:
@@ -84,7 +85,8 @@ struct ValueSlice {
 };
 struct ErrorSlices {
     bool binned = false;        // numbers grouped in equal-count ranges
-    double overall = 0.0;       // the same measure over every test row
+    double overall = 0.0;       // mean over rows with at least one measured target
+    size_t measured_rows = 0;
     std::vector<ValueSlice> slices;  // highest error first
 };
 // At most `max_values` distinct values (the most common; the rest as

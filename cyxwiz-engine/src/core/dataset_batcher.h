@@ -1,4 +1,5 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
@@ -21,7 +22,8 @@
 #include <string>
 
 namespace cyxwiz {
-
+namespace sample_trace { struct Facts; }
+namespace backward_history { struct BatchReceipt; }
 
 /** Owning, batch-local CSR payload for a first Linear projection. */
 struct SparseFeatureBatch {
@@ -78,6 +80,17 @@ struct BatchField {
     bool HasLengths() const { return !lengths.Shape().empty(); }
 };
 
+// The steps a batch of padded rows is given: `longest_row` rounded up to a
+// multiple of `multiple`, at most `longest`, the most any batch can need (a set
+// whose `longest` is not past `above` has few lengths and is not rounded). A
+// device's buffer cache then holds a few sizes. With one per length the cache
+// fills the device's memory with buffers no later batch can use, and freeing
+// them stalls it for seconds.
+inline size_t PaddedBatchSteps(size_t longest_row, size_t longest, size_t multiple, size_t above) {
+    if (longest <= above || multiple <= 1) return std::min(longest, longest_row);
+    return std::min(longest, (longest_row + multiple - 1) / multiple * multiple);
+}
+
 /**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind
@@ -114,6 +127,7 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    LoaderSample loader;
     // A source with several named parts (paired speech) puts each here, with
     // its own lengths, and leaves data, labels and lengths empty. Empty for
     // every other batch, whose one input stays `data`.
@@ -125,6 +139,8 @@ struct Batch {
     Tensor paired_data;
     Tensor paired_labels;
     Tensor paired_lengths;
+    // Travels with the produced batch through prefetch, never keyed just by a row id.
+    std::shared_ptr<backward_history::BatchReceipt> trace;
 
     bool IsValid() const { return size > 0; }
     bool HasPair() const { return !paired_data.Shape().empty(); }
@@ -229,7 +245,16 @@ struct TrainChannelMoments {
 };
 
 class IBatcher {
+    size_t trace_rows_ = 0;
+protected:
+    bool TakeTrace(size_t rows) noexcept {
+        if (!trace_rows_ || !rows) return false;
+        trace_rows_ -= std::min(rows, trace_rows_);
+        return rows <= 65536;
+    }
 public:
+    // Only after Reset, before starting the producer.
+    void TracePrefix(size_t rows) noexcept { trace_rows_ = std::min<size_t>(rows, 128); }
     virtual ~IBatcher() = default;
 
     virtual Batch GetNextBatch() = 0;
@@ -313,6 +338,11 @@ public:
     // 6.0b, Local Debug's picked sample). nullopt: this batcher cannot reach
     // items by number. A number outside the data throws.
     virtual std::optional<Batch> GetSourceSamples(const std::vector<size_t>& /*indices*/) { return std::nullopt; }
+    // The current phase's items by those numbers, in the order an evaluation
+    // pass reads them, for a pass that reads some of them only (Pair Metrics
+    // over a part larger than it compares) or the Train part without its
+    // augmentation (Embedding Output); nullopt: not reached by number.
+    virtual std::optional<std::vector<size_t>> PhaseItems() const { return std::nullopt; }
     // How many items the source holds (every part of the split), the numbers
     // GetSourceSamples takes are below it; 0 when the batcher cannot tell.
     virtual size_t SourceSampleCount() const { return 0; }
@@ -504,6 +534,11 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
+    // Original split membership, before class balancing repeats or drops rows.
+    size_t PartitionRowCount() const { return base_indices_.size(); }
+    bool SharesSource(const ArrowDatasetBatcher& other) const { return dataset_ == other.dataset_; }
+    void DescribePartition(sample_trace::Facts& facts, bool whole_classes = false,
+                           const std::vector<double>& requested = {}) const;
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -548,7 +583,6 @@ private:
     std::mt19937 rng_;
     std::mt19937 balance_rng_;
     std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t balance_seed_ = 42;
     bool balance_classes_ = false;
     std::string balance_mode_ = "none";
     std::string balance_target_ = "max";
@@ -590,9 +624,9 @@ private:
     void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
-                        float* out) const;
+                        float* out, LoaderSample& sample) const;
     void NormalizeInPlace(std::vector<float>& values) const;
-    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table);
+    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample);
     void DropResidentFeatures();
 };
 

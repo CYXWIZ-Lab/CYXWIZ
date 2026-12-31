@@ -81,7 +81,12 @@ std::vector<OutputRow> OutputRows(const std::vector<GraphNode>& nodes, const std
             r.reads = from->name;
             r.reads_id = from->id;
         }
-        if (!n.error.empty()) {
+        if (n.stale) {
+            r.writes = OutputPath(n.type, n.parameters, project_root, exports_root);
+            r.last = "Rerun";
+            r.detail = "An input changed. Run the output again.";
+            r.tone = Tone::Warn;
+        } else if (!n.error.empty()) {
             r.writes = OutputPath(n.type, n.parameters, project_root, exports_root);
             r.last = "failed";
             r.detail = n.error;

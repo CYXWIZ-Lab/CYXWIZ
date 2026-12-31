@@ -65,9 +65,45 @@ int main() {
         Check(std::abs(DoubleAt(multi, "score_dog", 0) - 0.7) < 1e-6, "multi-class score per class");
     }
 
+    // The numeric fallback itself can already be a class name.
+    const std::vector<float> probs{0.75f, 0.25f, 0.0f, 0.0f, 0.25f, 0.75f};
+    const auto collision = BuildTestPredictionsTable({0, 2}, {0, 2}, {0.75f, 0.75f}, probs, 3, {"1", "1", "other"});
+    cyxwiz::TestingMetrics recovered;
+    std::string problem;
+    Check(collision && collision->schema()->HasDistinctFieldNames() &&
+              cyxwiz::MetricsFromPredictionsTable(*collision, recovered, problem) &&
+              recovered.class_probabilities == probs, "duplicate numeric class names retain independent score columns");
+
+    if (collision) {
+        auto fields = collision->schema()->fields();
+        fields[4] = fields[3];  // Legacy tables could contain two "score_1" fields.
+        const auto legacy = arrow::Table::Make(arrow::schema(fields, collision->schema()->metadata()), collision->columns());
+        Check(cyxwiz::MetricsFromPredictionsTable(*legacy, recovered, problem) && recovered.class_probabilities == probs,
+              "legacy duplicate score fields are read by position");
+        auto metadata = collision->schema()->metadata()->Copy();
+        metadata->Append(cyxwiz::kTestPredictionsClassNamesJsonKey, R"(["a",2])");
+        Check(!cyxwiz::MetricsFromPredictionsTable(*collision->ReplaceSchemaMetadata(metadata), recovered, problem) &&
+                  problem.find("class_names_json") != std::string::npos && !recovered.is_complete,
+              "malformed exact labels fail visibly");
+    }
+
     // Scores not kept: the class columns only.
     const auto plain = BuildTestPredictionsTable({0, 1}, {0, 1}, {1.0f, 1.0f}, {}, 0, {});
     Check(plain != nullptr && plain->num_columns() == 3, "no score columns without scores");
+
+    Check(plain && cyxwiz::MetricsFromPredictionsTable(*plain, recovered, problem) && std::isnan(recovered.test_loss),
+          "a table without a measured loss does not claim zero loss");
+    cyxwiz::TestPredictionsSource zero_loss;
+    zero_loss.loss = 0.0;
+    const auto exact = cyxwiz::BuildRegressionPredictionsTable({1}, {1}, 1, zero_loss);
+    Check(exact && cyxwiz::MetricsFromPredictionsTable(*exact, recovered, problem) && recovered.test_loss == 0.0f,
+          "a measured zero loss is preserved");
+    zero_loss.loss = NAN;
+    const auto unavailable = cyxwiz::BuildRegressionPredictionsTable({1}, {1}, 1, zero_loss);
+    Check(unavailable && (!unavailable->schema()->metadata() ||
+                          unavailable->schema()->metadata()->FindKey(cyxwiz::kTestPredictionsLossKey) < 0) &&
+              cyxwiz::MetricsFromPredictionsTable(*unavailable, recovered, problem) && std::isnan(recovered.test_loss),
+          "unavailable loss stays absent on save and reload");
 
     // Mismatched lengths are refused.
     Check(BuildTestPredictionsTable({0, 1}, {0}, {1.0f, 1.0f}, {}, 0, {}) == nullptr, "length mismatch refused");
@@ -176,6 +212,15 @@ int main() {
     Check(loaded && std::abs(read.test_mae - 2.2f) < 1e-6f &&
               std::abs(read.test_rmse - std::sqrt(31.0 / 5.0)) < 1e-6,
           "accumulate errors before float conversion and omit missing pairs");
+
+    const auto missing = cyxwiz::BuildRegressionPredictionsTable(
+        {1}, {std::numeric_limits<float>::quiet_NaN()}, 1);
+    Check(!cyxwiz::MetricsFromPredictionsTable(*missing, read, why) && !read.is_complete &&
+              why == "no row has both a true and a predicted value",
+          "a saved regression with no measurements cannot report zero MAE");
+    const auto negative = cyxwiz::BuildRegressionPredictionsTable({1, 2}, {1, 2}, 1, {{0, -2}, "ids"});
+    Check(cyxwiz::MetricsFromPredictionsTable(*negative, read, why) && read.row_ids.empty(),
+          "negative optional source IDs are discarded as a group");
 
     arrow::UInt64Builder wide;
     Check(wide.AppendValues({0, 1, uint64_t{1} << 63}).ok(), "build unsigned source IDs");

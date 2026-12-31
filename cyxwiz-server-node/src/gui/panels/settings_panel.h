@@ -1,55 +1,52 @@
-// settings_panel.h - Node configuration
+// settings_panel.h - the node's settings, which the node itself keeps, and how this
+// window looks
 #pragma once
-#include "gui/server_panel.h"
-#include "core/backend_manager.h"
-#include "ipc/daemon_client.h"
-#include "gui/server_probe.h"
+
 #include "common/server_ca_view.h"
+#include "core/window_settings.h"
+#include "gui/server_probe.h"
+#include "ipc/node_watch.h"
+
 #include <string>
 
 namespace cyxwiz::servernode::gui {
 
-class SettingsPanel : public ServerPanel {
+class SettingsPanel {
 public:
-    SettingsPanel() : ServerPanel("Settings") {}
-    void Render() override;
+    explicit SettingsPanel(ipc::NodeWatch& node) : node_(node) {}
+    // `window`: changed here when the owner chooses another look
+    void Render(core::WindowSettings& window);
 
 private:
-    void RenderRemoteConnectionTab();
-    void RenderNetworkTab();  // settings_network.cpp (TOFIX168 step 3b)
-    // The server's private CA under the address (TOFIX192 T1c), saved with
-    // the other settings.
-    void RenderServerCaRow(const std::string& address);
-    cyxwiz::protocol::ServerCaViewCache server_ca_view_;
-    bool ServerSettingsChanged() const;
-    void SaveChanges();
-    void RenderPricingTab();
-    void TestRemoteConnection();
+    void General();
+    void Server();
+    void AddressFields();
+    void SeparateAddresses();
+    void Training();
+    void Models();
+    void Account();
+    void ItsProgram();
+    void Appearance(core::WindowSettings& window);
+    void Changes();
+    void AskForSettings();
+    void Save();
+    // A server is another one when the node signs in somewhere else
+    bool OtherServer() const;
 
-    core::NodeConfig config_;
-    bool config_loaded_ = false;
-    bool config_changed_ = false;
-    std::string save_note_;  // where Save wrote, and when the daemon uses it
+    ipc::NodeWatch& node_;
+    cyxwiz::daemon::GetConfigResponse saved_, edited_;
+    int meeting_ = 0;  // the node whose they are
+    bool known_ = false, asked_ = false, saving_ = false;
+    bool due_ = false;        // they are to be asked for, because they can be others now
+    double ask_again_ = 0.0;  // not before, when it could not say them
+    std::string said_;        // how the last Save went
+    bool went_wrong_ = false;
+    std::string problem_;     // what does not work with the saved settings
 
-    // Settings > Network
-    ServerProbe server_probe_;
-    bool show_separate_addresses_ = false;
-
-    // Remote connection settings
-    char daemon_address_[256] = "localhost:50054";
-    ipc::TLSConnectionSettings tls_settings_;
-
-    // Path buffers for TLS certificate files
-    char ca_cert_path_[512] = "";
-    char client_cert_path_[512] = "";
-    char client_key_path_[512] = "";
-    char target_name_override_[256] = "";
-
-    // Connection test state
-    bool testing_connection_ = false;
-    bool test_result_valid_ = false;
-    bool test_result_success_ = false;
-    std::string test_result_message_;
+    ServerProbe probe_;
+    cyxwiz::protocol::ServerCaViewCache ca_;
+    bool separate_ = false;  // the two addresses are shown
+    float foot_ = 0.0f;      // how high what waits to be saved is, in the frame before
 };
 
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

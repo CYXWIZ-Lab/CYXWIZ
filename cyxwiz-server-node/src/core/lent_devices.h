@@ -1,0 +1,103 @@
+// lent_devices.h - what this node's owner lends, as the paths jobs train on.
+//
+// The owner chooses devices (a graphics card, the processor); a job trains on a
+// compute path (arrayfire_cuda:0). A card can have several paths, and only one
+// that passed this machine's check is used.
+#pragma once
+
+#include "core/machine_capability.h"
+#include "core/route_qualification_snapshot.h"
+
+#include <cyxwiz/device_type.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cyxwiz::servernode::core {
+
+// Allocation device types, as DeviceAllocation::device_type carries them to the
+// central server, which routes jobs by them.
+constexpr int kAllocCpu = 0;
+constexpr int kAllocCuda = 1;
+constexpr int kAllocOpenCl = 2;
+constexpr int kAllocMetal = 3;
+constexpr int kAllocNone = -1;
+
+// oneAPI devices are registered as OpenCL until the protocol carries oneAPI;
+// Vulkan is not a training runtime here.
+int AllocationTypeOf(cyxwiz::DeviceType type);
+
+// A device of this machine as the owner sees it, in the order of the window.
+struct OfferedDevice {
+    bool gpu = false;
+    std::string name;
+    bool lent = false;
+    std::uint64_t memory_total_mb = 0;  // a card's; 0: not given
+    std::uint64_t memory_lent_mb = 0;
+};
+
+// A path on a lent device that passed this machine's check.
+struct LentPath {
+    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
+    int device_id = 0;
+    bool gpu = false;
+    std::uint64_t memory_mb = 0;  // what its owner lends of a card's; 0: no limit
+    std::size_t device = 0;       // its place in the owner's choice
+};
+
+struct LentChoice {
+    std::vector<LentPath> paths;                // on lent devices, the best for training first
+    std::vector<std::optional<LentPath>> best;  // for each offered device; empty: not lent
+    std::string refusal;                        // why the choice cannot be taken over; empty: it can
+    std::string next_step;                      // and what its owner can do
+};
+
+// One name for one device: ArrayFire writes "NVIDIA_GeForce_GTX_1050_Ti", the
+// system "NVIDIA GeForce GTX 1050 Ti".
+std::string NameKey(const std::string& name);
+
+// This machine's paths as jobs may use them: one that fails the training
+// benchmark, or stops it, is not certified for jobs, though its check passed.
+std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);
+
+// The offered device behind each path, by its place in `offered`; -1: not known.
+std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered,
+                               const std::vector<cyxwiz::RouteQualificationRecord>& routes);
+
+// Which paths a choice of devices opens. A device is known by its name; of
+// several with one name the first is the first path of each backend, and so on.
+LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
+                              const std::vector<cyxwiz::RouteQualificationRecord>& routes);
+
+// The choice this process works with, for every thread: at least one path, or
+// nothing while the owner has not chosen since the daemon started.
+void SetLentPaths(std::vector<LentPath> paths);
+std::optional<std::vector<LentPath>> GetLentPaths();
+
+// Why what the owner lent before cannot be lent now. No job gets in meanwhile:
+// it would train on a device its owner did not lend. Empty: nothing is in the
+// way. SetLentPaths clears it.
+void SetLentProblem(std::string problem);
+std::string LentProblem();
+
+// The memory of this machine's devices, read once at start: reading it again
+// could switch the backend under a running job.
+struct NodeDeviceMemory {
+    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
+    int device_id = 0;
+    std::uint64_t bytes = 0;
+    std::string name;
+    bool gpu = false;
+};
+void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices);
+std::vector<NodeDeviceMemory> GetNodeDeviceMemory();
+std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id);  // 0: not known
+std::string NodeDeviceName(cyxwiz::DeviceType type, int device_id);     // empty: not known
+
+// What the owner lends of that memory; all of it while nothing is chosen.
+std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id);
+
+}  // namespace cyxwiz::servernode::core

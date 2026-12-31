@@ -5,6 +5,7 @@
 
 #include "graph_fingerprint.h"
 #include "graph_topology_utils.h"
+#include "loss_node_types.h"
 
 #include <set>
 #include <string>
@@ -50,7 +51,7 @@ public:
                 error = "Pipeline link " + std::to_string(link.id) + " references a missing node";
                 return false;
             }
-            if (IsVisualizationNode(from->type) || IsVisualizationNode(to->type)) continue;
+            if (IsOutsideTheModel(from->type) || IsOutsideTheModel(to->type)) continue;
             const int output = PinIndex(from->outputs, link.from_pin);
             const int input = PinIndex(to->inputs, link.to_pin);
             if (output < 0 || input < 0) {
@@ -70,36 +71,73 @@ inline bool IsSource(const gui::MLNode& node) {
     return node.type == gui::NodeType::DataInput;
 }
 
-// Time series graphs choose their own partitions. Share the split and
-// training-input selection between the executor and the Last run view.
-inline const gui::MLNode* FindTrainingSplit(const std::vector<gui::MLNode>& nodes) {
-    const gui::MLNode* split = nullptr;
+// Prefer the path reaching a loss, then a loader in a partially built
+// graph. An unfinished, unrelated split must not change a training run.
+inline const gui::MLNode* FindTrainingSplit(const std::vector<gui::MLNode>& nodes,
+                                            const std::vector<gui::NodeLink>& links) {
+    std::vector<int> losses, loaders;
     for (const auto& node : nodes) {
-        if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return nullptr;
-        if (node.type == gui::NodeType::DataSplit && !split) split = &node;
+        if (IsBuiltInLossNodeType(node.type)) losses.push_back(node.id);
+        if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
+    }
+    const auto incoming = BuildIncomingNodeMap(links);
+    const auto to_loss = CollectAncestorsOf(losses, incoming);
+    const auto to_loader = CollectAncestorsOf(loaders, incoming);
+    const gui::MLNode* split = nullptr;
+    int best = -1;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::DataSplit) continue;
+        const int rank = to_loss.count(node.id) ? 2 : to_loader.count(node.id) ? 1 : 0;
+        if (rank > best) {
+            split = &node;
+            best = rank;
+        }
+    }
+    if (!split || (!loaders.empty() && best == 0)) return nullptr;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TimeSeriesWindow && node.type != gui::NodeType::TimeSeriesSplit) continue;
+        if (CollectAncestorNodeIds(split->id, incoming).count(node.id) ||
+            CollectReachableNodeIds(split->id, links).count(node.id)) return nullptr;
     }
     return split;
 }
 
 inline int FindTrainingFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    const auto entry_of = [&](gui::NodeType type) -> int {
-        for (const auto& node : nodes) {
-            if (node.type != type) continue;
-            for (const auto& link : links) {
-                if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
-                const gui::MLNode* source = FindNode(nodes, link.from_node);
-                return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
-            }
+    const auto* split = FindTrainingSplit(nodes, links);
+    for (const auto& node : nodes) {
+        if (split ? &node != split : node.type != gui::NodeType::DataLoader) continue;
+        for (const auto& link : links) {
+            if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
+            const auto* source = FindNode(nodes, link.from_node);
+            return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
         }
-        return -1;
-    };
-    const int feeder = entry_of(gui::NodeType::DataSplit);
-    return feeder >= 0 ? feeder : entry_of(gui::NodeType::DataLoader);
+    }
+    return -1;
 }
 
 inline std::string DatasetName(const gui::MLNode& node) {
     const auto it = node.parameters.find("dataset_name");
     return it == node.parameters.end() ? std::string() : it->second;
+}
+
+// A time-to-event graph's event column (TOFIX269 269.1): the Data Split's
+// Event column when it names one, else the Data Input's, spaces trimmed.
+// The one rule for the compiler, the pipeline run's split policy and the
+// views (TOFIX272).
+inline std::string EventColumnOf(const gui::MLNode& data_input, const gui::MLNode* split) {
+    const auto trimmed = [](const gui::MLNode& node) {
+        const auto it = node.parameters.find("event_column");
+        if (it == node.parameters.end()) return std::string();
+        const std::string& value = it->second;
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    if (split) {
+        std::string event = trimmed(*split);
+        if (!event.empty()) return event;
+    }
+    return trimmed(data_input);
 }
 
 // `node` and every node before it.

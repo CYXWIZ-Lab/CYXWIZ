@@ -333,7 +333,8 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
         for (int layer = num_layers_ - 1; layer >= 0; --layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
             const af::array W_hh = W_hh_[layer].GetSemanticArray();
-            const af::array input_cache = cached_inputs_[layer].GetSemanticArray();
+            const auto level_input =
+                recurrent_detail::ReadLevelInput(cached_inputs_, cached_hidden_states_, dropout_masks_, layer);
             const af::array h_cache = cached_hidden_states_[layer].GetSemanticArray();
             const size_t in = cached_inputs_[layer].Shape()[2];
             const int in_i = CheckedIntDim(in, "layer_input_size");
@@ -345,7 +346,7 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
             af::array dh_next = af::constant(0.0f, af::dim4(batch_i, H));
 
             for (int t = seq_i - 1; t >= 0; --t) {
-                const af::array x_t = af::moddims(input_cache(t, af::span, af::span), af::dim4(batch_i, in_i));
+                const af::array x_t = level_input.At(t);
                 const af::array h_prev = af::moddims(h_cache(t, af::span, af::span), af::dim4(batch_i, H));
                 const af::array h_t = af::moddims(h_cache(t + 1, af::span, af::span), af::dim4(batch_i, H));
                 const af::array dh =

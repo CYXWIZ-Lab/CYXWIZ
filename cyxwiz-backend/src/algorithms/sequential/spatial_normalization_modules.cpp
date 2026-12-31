@@ -148,8 +148,8 @@ std::string BatchNorm2DModule::GetName() const {
         ", momentum=" + std::to_string(momentum_) + ")";
 }
 
-SequenceBatchNormModule::SequenceBatchNormModule(int num_features, float eps, float momentum)
-    : layer_(std::make_unique<SequenceBatchNormLayer>(num_features, eps, momentum))
+SequenceBatchNormModule::SequenceBatchNormModule(int num_features, float eps, float momentum, SequenceTimeAxis axis)
+    : layer_(std::make_unique<SequenceBatchNormLayer>(num_features, eps, momentum, axis))
     , num_features_(num_features)
     , eps_(eps)
     , momentum_(momentum) {}
@@ -158,8 +158,7 @@ Tensor SequenceBatchNormModule::Forward(const Tensor& input) {
     // Batch statistics while training, running statistics in eval; the
     // lengths serve this forward only (and its backward).
     layer_->SetTraining(IsTraining());
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -183,7 +182,8 @@ std::map<std::string, Tensor> SequenceBatchNormModule::GetGradients() {
 }
 
 std::string SequenceBatchNormModule::GetName() const {
-    return "SequenceBatchNorm(" + std::to_string(num_features_) + ")";
+    return "SequenceBatchNorm(" + std::to_string(num_features_) +
+           (layer_->Axis() == SequenceTimeAxis::BatchFirst ? ", batch first)" : ")");
 }
 
 } // namespace cyxwiz

@@ -1,0 +1,5 @@
+kind: added
+area: training
+page: user-guide/training/time-to-event.md
+
+**Gradient Boosting learns a time to event.** The node's **Objective** has a third choice, **time to event**: a time column and an event column (1 = the event happened, 0 = censored). One tree each round learns from the Cox partial likelihood with Breslow ties, the loss of xgboost's `survival:cox`, and the appended column is each row's risk, a Float64 where higher means the event sooner, marked as model output. The node learns from the Train rows when a Data Split marked them, and the outcome line gives the C-index of each part and the number of rounds. In **Properties**, **Event column** and **Min leaf weight** show only for this objective, and the target and prediction columns are then called **Time column** and **Risk column**. **Min leaf weight** (default 1) is the least total row weight a leaf may hold; a fit whose scores run away stops, with any objective, and names the round and the settings to change. The Tree Model Predictor gives the risk from a saved model, the Plot node names its trees *Round N*, and the decision boundary refuses it (it predicts numbers, not classes).

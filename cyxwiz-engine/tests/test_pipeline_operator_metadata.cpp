@@ -1,6 +1,7 @@
 #include "../src/core/node_executors/pipeline_operator_factory.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/fitted_state_link.h"
+#include "../src/core/dense_optimizer_node.h"
 #include "../src/core/data_convert_formats.h"
 #include "../src/core/activation_codegen_contract.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
@@ -11,6 +12,7 @@
 #include <cyxwiz/layers/transformer.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -28,6 +30,13 @@ void Check(bool condition, const std::string& message) {
         std::exit(1);
     }
 }
+
+constexpr gui::NodeType kOptimizerTypes[] = {
+    gui::NodeType::SGD, gui::NodeType::Adam, gui::NodeType::AdamW, gui::NodeType::RMSprop,
+    gui::NodeType::Adagrad, gui::NodeType::NAdam, gui::NodeType::Adadelta, gui::NodeType::LAMB,
+    gui::NodeType::Lion, gui::NodeType::Adamax, gui::NodeType::RAdam, gui::NodeType::Adafactor,
+    gui::NodeType::Muon, gui::NodeType::ASGD, gui::NodeType::Rprop, gui::NodeType::LARS,
+};
 
 std::string TypeId(gui::NodeType type) {
     return std::to_string(static_cast<int>(type));
@@ -794,15 +803,11 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
-        gui::NodeType::Adam,
-        gui::NodeType::SGD,
-        gui::NodeType::AdamW,
-        gui::NodeType::RMSprop,
-        gui::NodeType::Adagrad,
-        gui::NodeType::NAdam,
         gui::NodeType::Output,
         gui::NodeType::CrossEntropyLoss,
         gui::NodeType::ExportCSV,
@@ -810,6 +815,9 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::ExportJSON,
         gui::NodeType::TreeModelPredictor,
     };
+    for (const auto type : kOptimizerTypes) {
+        Check(ContainsNodeType(specialized, type), "optimizer should expose its settings: " + TypeId(type));
+    }
     for (const auto type : expected_specialized) {
         Check(ContainsNodeType(specialized, type),
               "the baseline specialized coverage misses node: " +
@@ -1780,6 +1788,104 @@ void CheckMonotonicAlignmentContract(cyxwiz::NodeMetadataRegistry& metadata) {
     Check(aligner->outputs.size() == 1 && aligner->outputs[0].name == "Durations" && !aligner->outputs[0].required,
           "Monotonic Alignment output: Durations (not required)");
     Check(aligner->parameters.empty(), "Monotonic Alignment has no settings");
+}
+
+// Pitch and Duration Average (TOFIX251 251.20b): their pins, which of them
+// a graph may leave unwired, and Pitch's four settings with their defaults.
+void CheckPitchContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* pitch = metadata.GetMetadata(gui::NodeType::Pitch);
+    const auto* average = metadata.GetMetadata(gui::NodeType::DurationAverage);
+    for (const auto* node : {pitch, average})
+        Check(node && node->status == cyxwiz::NodeImplementationStatus::Implemented && node->badge.empty() &&
+                  cyxwiz::CanAddNodeToGraph(*node),
+              "Pitch and Duration Average are implemented and can be added");
+    if (!pitch || !average) return;
+    Check(pitch->category == cyxwiz::NodeCategory::Audio && average->category == cyxwiz::NodeCategory::Layers,
+          "Pitch is an audio step (no model node), Duration Average a layer");
+    CheckSupportAxis(pitch, "Compile", "supported", true, TypeId(gui::NodeType::Pitch));
+    CheckSupportAxis(average, "Compile", "supported", true, TypeId(gui::NodeType::DurationAverage));
+    Check(pitch->inputs.size() == 1 && pitch->inputs[0].required && pitch->outputs.size() == 2 &&
+              pitch->outputs[0].name == "Pitch" && pitch->outputs[0].required && pitch->outputs[1].name == "Voiced" &&
+              !pitch->outputs[1].required,
+          "Pitch: the recordings in; Pitch and Voiced (not required) out");
+    const auto& in = average->inputs;
+    Check(in.size() == 4 && in[0].name == "Values" && in[0].required && in[1].name == "Weights" && !in[1].required &&
+              in[2].name == "Durations" && in[2].required && in[3].name == "Predicted" && !in[3].required,
+          "Duration Average inputs, in the module's order: Values, Weights (optional), Durations, Predicted (optional)");
+    Check(average->outputs.size() == 1 && average->outputs[0].required && average->parameters.empty(),
+          "Duration Average: one output that something must read, no settings");
+    const auto& p = pitch->parameters;
+    Check(p.size() == 4 && p[0].name == "fmin" && p[0].default_value == "65" && p[1].name == "fmax" &&
+              p[1].default_value == "600" && p[2].name == "voicing_threshold" && p[2].default_value == "0.3" &&
+              p[3].name == "normalization" && p[3].default_value == "per_speaker",
+          "Pitch settings: 65 to 600 Hz, threshold 0.3, per speaker");
+}
+
+// Mel to Audio (TOFIX251 251.18): one required input, no output, three typed
+// settings with Speak's defaults.
+void CheckMelToAudioContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* sound = metadata.GetMetadata(gui::NodeType::MelToAudio);
+    Check(sound && sound->status == cyxwiz::NodeImplementationStatus::Implemented && sound->badge.empty() &&
+              cyxwiz::CanAddNodeToGraph(*sound),
+          "Mel to Audio is implemented and can be added");
+    if (!sound) return;
+    Check(sound->category == metadata.GetMetadata(gui::NodeType::MelSpectrogram)->category,
+          "Mel to Audio is of the Mel Spectrogram's family");
+    CheckSupportAxis(sound, "Compile", "supported", true, TypeId(gui::NodeType::MelToAudio));
+    Check(sound->inputs.size() == 1 && sound->inputs[0].name == "Mel" && sound->inputs[0].required &&
+              sound->outputs.empty(),
+          "Mel to Audio: one required input, Mel, and no output");
+    const auto& p = sound->parameters;
+    Check(p.size() == 3 && p[0].name == "griffin_lim_steps" && p[0].type == "int" && p[0].default_value == "32" &&
+              p[1].name == "momentum" && p[1].type == "float" && p[1].default_value == "0.99" &&
+              p[2].name == "refine_steps" && p[2].type == "int" && p[2].default_value == "50",
+          "Mel to Audio settings: 32 Griffin-Lim steps, momentum 0.99, 50 refinement steps");
+}
+
+// Noise removal (TOFIX251 251.21d): the pins a saved graph names, and the
+// settings with their defaults.
+void CheckNoiseRemovalContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* mask = metadata.GetMetadata(gui::NodeType::ApplyMask);
+    const auto* sisdr = metadata.GetMetadata(gui::NodeType::SISDRLoss);
+    const auto* stft = metadata.GetMetadata(gui::NodeType::MultiResolutionStftLoss);
+    for (const auto* node : {mask, sisdr, stft}) {
+        Check(node && node->status == cyxwiz::NodeImplementationStatus::Implemented && node->badge.empty() &&
+                  cyxwiz::CanAddNodeToGraph(*node),
+              "Apply Mask, SI-SDR Loss and Multi-Resolution STFT Loss are implemented and can be added");
+        if (!node) return;
+        CheckSupportAxis(node, "Compile", "supported", true, TypeId(node->type));
+        for (const auto& parameter : node->parameters)
+            Check(!parameter.description.empty() && !parameter.display_name.empty(),
+                  node->name + ": '" + parameter.name + "' has a name on screen and hover text");
+    }
+    Check(mask->category == metadata.GetMetadata(gui::NodeType::Spectrogram)->category &&
+              sisdr->category == metadata.GetMetadata(gui::NodeType::MSELoss)->category &&
+              stft->category == sisdr->category,
+          "Apply Mask is of the Spectrogram's family, the two losses of the losses'");
+    Check(mask->inputs.size() == 2 && mask->inputs[0].name == "Mask" && mask->inputs[0].required &&
+              mask->inputs[1].name == "Sound" && mask->inputs[1].required && mask->outputs.size() == 1 &&
+              mask->outputs[0].name == "Sound",
+          "Apply Mask: Mask and Sound in, Sound out");
+    Check(mask->parameters.size() == 1 && mask->parameters[0].name == "mask" &&
+              mask->parameters[0].default_value == "magnitude" &&
+              mask->parameters[0].enum_values == std::vector<std::string>({"magnitude", "complex"}),
+          "Apply Mask has one setting, the mask's kind: its frames are the Spectrogram's");
+    for (const auto* loss : {sisdr, stft})
+        Check(loss->inputs.size() == 2 && loss->inputs[0].name == "Prediction" && loss->inputs[1].name == "Targets" &&
+                  loss->inputs[0].required && loss->inputs[1].required && loss->outputs.size() == 1 &&
+                  !loss->parameters.empty() && loss->parameters[0].name == "loss_weight" &&
+                  loss->parameters[0].default_value == "1",
+              loss->name + ": Prediction and Targets in, Loss out, the weight first");
+    Check(sisdr->parameters.size() == 2 && sisdr->parameters[1].name == "zero_mean" &&
+              sisdr->parameters[1].default_value == "false",
+          "SI-SDR Loss: remove each clip's mean first, off");
+    const std::vector<std::pair<std::string, std::string>> want = {
+        {"convergence_weight", "1"}, {"magnitude_weight", "1"}, {"short_window_ms", "10"}, {"short_hop_ms", "2"},
+        {"middle_window_ms", "25"},  {"middle_hop_ms", "5"},    {"long_window_ms", "50"},  {"long_hop_ms", "10"}};
+    std::vector<std::pair<std::string, std::string>> given;
+    for (size_t i = 1; i < stft->parameters.size(); ++i)
+        given.emplace_back(stft->parameters[i].name, stft->parameters[i].default_value);
+    Check(given == want, "Multi-Resolution STFT Loss: windows of 10, 25 and 50 ms every 2, 5 and 10 ms, both weights 1");
 }
 
 void CheckAttentionFamilyContract(
@@ -2777,11 +2883,36 @@ void CheckClassicalRegressionFamilyContract(
               HasInputType(cox, "Data", gui::PinType::Dataset) && cox->outputs.size() == 3 &&
               HasOutputType(cox, "Predictions", gui::PinType::Dataset) &&
               HasOutputType(cox, "Model", gui::PinType::Parameters) &&
-              HasOutputType(cox, "Coefficients", gui::PinType::Dataset) && cox->parameters.size() == 9 &&
+              HasOutputType(cox, "Coefficients", gui::PinType::Dataset) && cox->parameters.size() == 10 &&
               ParameterMatches(cox, "target_col", "column", "") && ParameterMatches(cox, "event_column", "column", "") &&
               ParameterMatches(cox, "penalizer", "float", "0.0") && ParameterMatches(cox, "ties", "enum", "efron") &&
               ParameterMatches(cox, "prediction_col", "string", "risk"),
           "CoxModel should expose the table contract and every consumed field");
+    // The penalizer has two parts (TOFIX274 274.3): its label says no longer
+    // "(L2)", and the L1 share follows it in the Model group, 0 to 1.
+    {
+        const auto* penalizer = FindParameter(cox, "penalizer");
+        const auto* l1_ratio = FindParameter(cox, "l1_ratio");
+        size_t penalizer_at = 0, l1_ratio_at = 0;
+        for (size_t i = 0; cox != nullptr && i < cox->parameters.size(); ++i) {
+            if (cox->parameters[i].name == "penalizer") penalizer_at = i;
+            if (cox->parameters[i].name == "l1_ratio") l1_ratio_at = i;
+        }
+        Check(penalizer != nullptr && penalizer->display_name == "Penalizer" && penalizer->group == "Model",
+              "CoxModel penalizer: expected the label 'Penalizer' in the Model group, found '" +
+                  (penalizer ? penalizer->display_name + "' in '" + penalizer->group : std::string("no parameter")) +
+                  "'");
+        Check(l1_ratio != nullptr && ParameterMatches(cox, "l1_ratio", "float", "0.0") &&
+                  l1_ratio->display_name == "L1 share" && l1_ratio->group == "Model" &&
+                  l1_ratio->validation == "0.0-1.0" && l1_ratio_at == penalizer_at + 1 &&
+                  l1_ratio->description.find("exactly 0") != std::string::npos,
+              "CoxModel l1_ratio: expected a float 'L1 share' (default 0.0, 0.0-1.0, Model group) right after the "
+              "penalizer, found " +
+                  (l1_ratio ? "'" + l1_ratio->display_name + "' of type " + l1_ratio->type + ", default " +
+                                  l1_ratio->default_value + ", at " + std::to_string(l1_ratio_at) + " (penalizer at " +
+                                  std::to_string(penalizer_at) + ")"
+                            : std::string("no parameter")));
+    }
     CheckRuntimeOwnerContract(
         cyxwiz::ResolvePipelineRuntimeSupport(gui::NodeType::CoxModel),
         cyxwiz::PipelineRuntimeSupportMode::OperatorBacked,
@@ -2792,8 +2923,11 @@ void CheckClassicalRegressionFamilyContract(
     Check(cox_op && cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}}, cox_error) &&
               !cox_op->Configure({{"target_col", "t"}}, cox_error) &&
               !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"penalizer", "-1"}}, cox_error) &&
-              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"ties", "exact"}}, cox_error),
-          "CoxModel configures from defaults and refuses no event column, a negative penalizer and unknown ties");
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"ties", "exact"}}, cox_error) &&
+              cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"l1_ratio", "1"}}, cox_error) &&
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"l1_ratio", "1.01"}}, cox_error),
+          "CoxModel configures from defaults and with an L1 share of 1, and refuses no event column, a negative "
+          "penalizer, unknown ties and an L1 share above 1");
 }
 
 // TOFIX145 Group C: the classic ML classifiers are table-path operators like
@@ -3114,11 +3248,62 @@ void CheckClassicalTreeFamilyContract(
               ParameterMatches(forest, "max_features", "enum", "sqrt") &&
               ParameterMatches(forest, "seed", "int", "42"),
           "RandomForest metadata should match every consumed operator field");
-    Check(boosting->parameters.size() == 9 &&
+    Check(boosting->parameters.size() == 16 &&
+              ParameterMatches(boosting, "objective", "enum", "classes") &&
+              ParameterMatches(boosting, "event_column", "string", "") &&
+              FindParameter(boosting, "event_column")->required &&
               ParameterMatches(boosting, "n_estimators", "int", "100") &&
               ParameterMatches(boosting, "learning_rate", "float", "0.1") &&
-              ParameterMatches(boosting, "max_depth", "int", "3"),
+              ParameterMatches(boosting, "max_depth", "int", "3") &&
+              ParameterMatches(boosting, "min_samples_split", "int", "2") &&
+              ParameterMatches(boosting, "min_samples_leaf", "int", "1") &&
+              ParameterMatches(boosting, "min_child_weight", "float", "1") &&
+              ParameterMatches(boosting, "l2", "float", "0") &&
+              ParameterMatches(boosting, "subsample", "float", "1") &&
+              ParameterMatches(boosting, "colsample", "float", "1") &&
+              ParameterMatches(boosting, "seed", "int", "42"),
           "GradientBoosting metadata should match every consumed operator field");
+    // Properties groups in the order Model, Columns, Output, Trees, Artifact
+    // (a group shows where its first field is), each field with its label.
+    {
+        const std::vector<std::array<std::string, 3>> expected = {
+            {"objective", "Objective", "Model"},
+            {"target_col", "Target column", "Columns"},
+            {"event_column", "Event column", "Columns"},
+            {"feature_cols", "Feature columns", "Columns"},
+            {"prediction_col", "Prediction column", "Output"},
+            {"n_estimators", "Rounds", "Trees"},
+            {"learning_rate", "Learning rate", "Trees"},
+            {"max_depth", "Max depth", "Trees"},
+            {"min_samples_split", "Min rows to split", "Trees"},
+            {"min_samples_leaf", "Min rows in a leaf", "Trees"},
+            {"min_child_weight", "Min leaf weight", "Trees"},
+            {"l2", "L2 on leaves", "Trees"},
+            {"subsample", "Row share per round", "Trees"},
+            {"colsample", "Column share per tree", "Trees"},
+            {"seed", "Seed", "Trees"},
+            {"model_path", "Save model path", "Artifact"},
+        };
+        Check(boosting->parameters.size() == expected.size(),
+              "GradientBoosting metadata lists every field once");
+        for (size_t i = 0; i < expected.size() && i < boosting->parameters.size(); ++i) {
+            const auto& parameter = boosting->parameters[i];
+            Check(parameter.name == expected[i][0] &&
+                      parameter.display_name == expected[i][1] &&
+                      parameter.group == expected[i][2],
+                  "GradientBoosting field " + std::to_string(i) + " should be " +
+                      expected[i][0] + " '" + expected[i][1] + "' in " +
+                      expected[i][2] + ", not " + parameter.name + " '" +
+                      parameter.display_name + "' in " + parameter.group);
+        }
+        const auto* objective = FindParameter(boosting, "objective");
+        Check(objective != nullptr &&
+                  objective->enum_values ==
+                      std::vector<std::string>{"classes", "numbers", "time_to_event"} &&
+                  objective->enum_labels ==
+                      std::vector<std::string>{"classes", "numbers", "time to event"},
+              "GradientBoosting objective offers classes, numbers and time to event");
+    }
     Check(predictor != nullptr && predictor->inputs.size() == 1 &&
               predictor->outputs.size() == 1 &&
               predictor->parameters.size() == 3 &&
@@ -3578,14 +3763,7 @@ void CheckLossFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
 }
 
 void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
-    for (const auto type : {
-             gui::NodeType::SGD,
-             gui::NodeType::Adam,
-             gui::NodeType::AdamW,
-             gui::NodeType::RMSprop,
-             gui::NodeType::Adagrad,
-             gui::NodeType::NAdam,
-         }) {
+    for (const auto type : kOptimizerTypes) {
         const auto* meta = metadata.GetMetadata(type);
         Check(meta != nullptr && meta->IsImplemented() &&
                   cyxwiz::CanAddNodeToGraph(*meta),
@@ -3599,6 +3777,20 @@ void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
                   !meta->outputs[0].required,
               "optimizer pins should expose one loss input and optional state output: " +
                   TypeId(type));
+        Check(HasParameter(meta, "learning_rate") && HasParameter(meta, "lr_schedule") &&
+                  HasParameter(meta, "warmup_ratio") && HasParameter(meta, "min_lr_ratio") &&
+                  HasParameter(meta, "grad_clip_norm"),
+              "optimizer exposes rate, schedule and clipping controls: " + TypeId(type));
+        if (const auto dense = cyxwiz::DenseOptimizerType(type)) {
+            const auto& spec = cyxwiz::GetDenseOptimizerSpec(*dense);
+            Check(ParameterMatches(meta, "learning_rate", "float", spec.rate),
+                  "optimizer default rate matches the backend: " + TypeId(type));
+            for (const auto& field : spec.fields) {
+                const bool iterations = std::string(field.key) == "ns_steps";
+                Check(ParameterMatches(meta, field.key, iterations ? "int" : "float", field.initial),
+                      "optimizer field matches backend: " + TypeId(type) + " " + field.key);
+            }
+        }
     }
 
     Check(ParameterMatches(metadata.GetMetadata(gui::NodeType::SGD),
@@ -3639,6 +3831,21 @@ void CheckOptimizerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
               ParameterMatches(adagrad, "epsilon", "float", "1e-10") &&
               !HasParameter(adagrad, "lr_decay"),
           "Adagrad should not advertise unsupported learning-rate decay");
+
+    const auto* adadelta = metadata.GetMetadata(gui::NodeType::Adadelta);
+    Check(ParameterMatches(adadelta, "learning_rate", "float", "1.0") &&
+              ParameterMatches(adadelta, "rho", "float", "0.9") &&
+              ParameterMatches(adadelta, "epsilon", "float", "1e-6"),
+          "Adadelta exposes its direct constructor defaults");
+
+    const auto* lamb = metadata.GetMetadata(gui::NodeType::LAMB);
+    Check(ParameterMatches(lamb, "learning_rate", "float", "0.001") &&
+              ParameterMatches(lamb, "beta1", "float", "0.9") &&
+              ParameterMatches(lamb, "beta2", "float", "0.999") &&
+              ParameterMatches(lamb, "epsilon", "float", "1e-6") &&
+              ParameterMatches(lamb, "weight_decay", "float", "0.01") &&
+              !HasParameter(lamb, "weight_decay_exclude"),
+          "LAMB exposes its supported parameters");
 }
 
 void CheckDenseActivationCodegenContract() {
@@ -3727,6 +3934,9 @@ int main() {
     CheckAttentionFamilyContract(metadata);
     CheckLengthRegulatorContract(metadata);
     CheckMonotonicAlignmentContract(metadata);
+    CheckMelToAudioContract(metadata);
+    CheckNoiseRemovalContract(metadata);
+    CheckPitchContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();
@@ -3964,24 +4174,49 @@ int main() {
                   "metric losses take the stacked embeddings and the class ids");
         }
         // Pair / Retrieval Metrics measure the trained encoder: side sinks.
-        for (const auto& [type, parameter, value] :
-             {std::tuple{gui::NodeType::PairMetrics, "threshold", "0.5"},
-              std::tuple{gui::NodeType::RetrievalMetrics, "k", "10"}}) {
+        for (const auto type : {gui::NodeType::PairMetrics, gui::NodeType::RetrievalMetrics}) {
             const auto* meta = metadata.GetMetadata(type);
             Check(meta != nullptr &&
                       meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
                       meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) &&
                       meta->outputs.empty() &&
                       HasInputType(meta, "Embeddings", gui::PinType::Tensor) &&
-                      HasInputType(meta, "Class IDs", gui::PinType::Labels) &&
-                      meta->parameters.size() == 1 &&
-                      meta->parameters.front().name == parameter &&
-                      meta->parameters.front().default_value == value,
-                  "Pair / Retrieval Metrics: implemented sinks on the encoder output");
+                      HasInputType(meta, "Class IDs", gui::PinType::Labels),
+                  "Pair / Retrieval Metrics: implemented sinks beside the model");
             const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
             Check(support.compile_supported && support.training_supported,
                   "Pair / Retrieval Metrics compile into the training evaluation");
         }
+        const auto* pair_metrics = metadata.GetMetadata(gui::NodeType::PairMetrics);
+        Check(pair_metrics->parameters.size() == 3 && ParameterMatches(pair_metrics, "pairs", "enum", "all") &&
+                  ParameterMatches(pair_metrics, "compare_by", "enum", "cosine") &&
+                  ParameterMatches(pair_metrics, "threshold", "float", "0.5"),
+              "Pair Metrics: a new node compares every pair of the part by cosine");
+        const auto* retrieval_metrics = metadata.GetMetadata(gui::NodeType::RetrievalMetrics);
+        Check(retrieval_metrics->parameters.size() == 1 && ParameterMatches(retrieval_metrics, "k", "int", "10"),
+              "Retrieval Metrics: k");
+
+        // Speaker recognition (TOFIX251 251.21e): two layers and a loss.
+        for (const auto type : {gui::NodeType::AttentivePool, gui::NodeType::CosineDense,
+                                gui::NodeType::AngularMarginLoss}) {
+            const auto* meta = metadata.GetMetadata(type);
+            Check(meta != nullptr && meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
+                      meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) && meta->outputs.size() == 1,
+                  "the speaker nodes should be implemented and addable: " + TypeId(type));
+            const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+            Check(support.compile_supported && support.training_supported,
+                  "the speaker nodes should compile and train: " + TypeId(type));
+        }
+        const auto* pool = metadata.GetMetadata(gui::NodeType::AttentivePool);
+        Check(ParameterMatches(pool, "attention_size", "int", "128") && ParameterMatches(pool, "context", "bool", "true"),
+              "Attentive Pool: attention size and context");
+        const auto* cosine = metadata.GetMetadata(gui::NodeType::CosineDense);
+        Check(ParameterMatches(cosine, "classes", "enum", "train") && ParameterMatches(cosine, "scale", "float", "30.0"),
+              "Cosine Dense: one output for each Train class, scale 30");
+        const auto* margin = metadata.GetMetadata(gui::NodeType::AngularMarginLoss);
+        Check(HasInputType(margin, "Predictions", gui::PinType::Tensor) &&
+                  ParameterMatches(margin, "margin", "float", "0.2"),
+              "Angular Margin Loss: margin 0.2");
     }
 
     {
@@ -5303,6 +5538,9 @@ int main() {
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
+        gui::NodeType::KaldiFilterbank,
+        gui::NodeType::Chroma,
+        gui::NodeType::VoiceActivity,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,
@@ -5325,6 +5563,8 @@ int main() {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5430,6 +5670,9 @@ int main() {
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
+        gui::NodeType::KaldiFilterbank,
+        gui::NodeType::Chroma,
+        gui::NodeType::VoiceActivity,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,
@@ -5452,6 +5695,8 @@ int main() {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5800,7 +6045,7 @@ int main() {
         gui::NodeType node_type;
         const char* role;
     };
-    const std::vector<TrainingRoleCase> training_role_cases = {
+    std::vector<TrainingRoleCase> training_role_cases = {
         {gui::NodeType::Dense, "model_layer"},
         {gui::NodeType::Dropout, "model_layer"},
         {gui::NodeType::BatchNorm, "model_layer"},
@@ -5832,16 +6077,13 @@ int main() {
         {gui::NodeType::NLLLoss, "loss"},
         {gui::NodeType::PreferencePairLoss, "loss"},
         {gui::NodeType::CoxLoss, "loss"},
+        {gui::NodeType::SISDRLoss, "loss"},
+        {gui::NodeType::MultiResolutionStftLoss, "loss"},
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},
-        {gui::NodeType::SGD, "optimizer"},
-        {gui::NodeType::Adam, "optimizer"},
-        {gui::NodeType::AdamW, "optimizer"},
-        {gui::NodeType::RMSprop, "optimizer"},
-        {gui::NodeType::Adagrad, "optimizer"},
-        {gui::NodeType::NAdam, "optimizer"},
     };
+    for (const auto type : kOptimizerTypes) training_role_cases.push_back({type, "optimizer"});
     for (const auto& role_case : training_role_cases) {
         const auto* meta = metadata.GetMetadata(role_case.node_type);
         Check(cyxwiz::IsPipelineSupportedTrainingRoleNode(role_case.node_type),
@@ -6531,6 +6773,32 @@ int main() {
         const auto op = cyxwiz::PipelineOperatorFactory::Instance().Create(type);
         Check(op && op->LearnsFromEveryRow() == cyxwiz::PipelineStepLearnsFromEveryRow(type),
               "PipelineStepLearnsFromEveryRow disagrees with operator " + (op ? op->GetName() : std::string("?")));
+        // A fit pass learns from the Train rows (a split that cannot be made
+        // then stops the run), and no step learns both ways.
+        Check(!op || !op->NeedsFitPass() || cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "PipelineStepLearnsFromTrainRows misses operator " + (op ? op->GetName() : std::string("?")));
+        Check(!(cyxwiz::PipelineStepLearnsFromEveryRow(type) && cyxwiz::PipelineStepLearnsFromTrainRows(type)),
+              "a step learns from every row and from the Train rows: " + (op ? op->GetName() : std::string("?")));
+    }
+    // The tree models fit on the Train rows (TOFIX274 274.2a), as the Cox
+    // Model does; the other classic models and the clustering steps still
+    // learn from every row.
+    for (const auto type : {gui::NodeType::DecisionTreeClassifier, gui::NodeType::RandomForestClassifier,
+                            gui::NodeType::GradientBoostingClassifier, gui::NodeType::CoxModel}) {
+        const auto op = cyxwiz::PipelineOperatorFactory::Instance().Create(type);
+        Check(op && !op->LearnsFromEveryRow() && !cyxwiz::PipelineStepLearnsFromEveryRow(type) &&
+                  cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "a tree model or the Cox Model learns from the Train rows: " + TypeId(type));
+    }
+    for (const auto type : {gui::NodeType::KMeansCluster, gui::NodeType::DBSCANCluster,
+                            gui::NodeType::HierarchicalCluster, gui::NodeType::GMMCluster,
+                            gui::NodeType::TSNENode, gui::NodeType::UMAPNode,
+                            gui::NodeType::LinearRegressionNode, gui::NodeType::PolynomialRegressionNode,
+                            gui::NodeType::NaiveBayesClassifier, gui::NodeType::KNNClassifier,
+                            gui::NodeType::LogisticRegressionNode, gui::NodeType::SVMClassifier,
+                            gui::NodeType::SVMRegressor}) {
+        Check(cyxwiz::PipelineStepLearnsFromEveryRow(type) && !cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "still learns from every row: " + TypeId(type));
     }
     std::cout << "Pipeline operator metadata drift guard passed\n";
     return 0;

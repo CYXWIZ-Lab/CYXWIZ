@@ -46,4 +46,16 @@ TEST_CASE("the job route is the process's device on every thread", "[node_job_ro
     REQUIRE(preferred.has_value());
     CHECK(preferred->type == DeviceType::CPU);
     CHECK(preferred->device_id == 0);
+
+    // What the owner lends decides: the preference holds only for a lent device
+    using cyxwiz::servernode::core::SetLentPaths;
+    SetLentPaths({{DeviceType::OPENCL, 1, true}, {DeviceType::OPENCL, 0, true}});
+    const auto lent = RouteOnANewThread();
+    REQUIRE(lent.has_value());
+    CHECK(lent->type == DeviceType::OPENCL);
+    CHECK(lent->device_id == 1);
+    SetLentPaths({{DeviceType::OPENCL, 1, true}, {DeviceType::CPU, 0, false}});
+    CHECK(RouteOnANewThread()->type == DeviceType::CPU);
+    SetLentPaths({});
+    CHECK(RouteOnANewThread()->type == DeviceType::CPU);
 }

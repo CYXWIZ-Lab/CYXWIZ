@@ -1,10 +1,14 @@
 #include "classic_control_environments.h"
 
+#include "../environment_plugin.h"
+
 #include <array>
 #include <charconv>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
-#include <cmath>
+#include <type_traits>
 #include <vector>
 
 namespace cyxwiz::plugin {
@@ -29,22 +33,42 @@ public:
         Random mix(seed ^ (0xD1B54A32D192ED03ull * (static_cast<uint64_t>(copy) + 1)));
         return mix.Next();
     }
+    // Where the stream is: Random(State()) goes on with the same numbers
+    uint64_t State() const { return state_; }
 
 private:
     uint64_t state_;
 };
 
+// Plain values to bytes and back, for a batch's saved copies
+template <class T> void Put(std::vector<uint8_t>& bytes, const T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto* from = reinterpret_cast<const uint8_t*>(&value);
+    bytes.insert(bytes.end(), from, from + sizeof(T));
+}
+template <class T> bool Take(const uint8_t*& at, const uint8_t* end, T& value) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (static_cast<size_t>(end - at) < sizeof(T)) return false;
+    std::memcpy(&value, at, sizeof(T));
+    at += sizeof(T);
+    return true;
+}
+
 constexpr const char* kCartPoleId = "CartPole-v1";
 constexpr int kCartPoleSteps = 500;
+constexpr int kLongestCartPoleCondition = 50000;  // steps; within what an evaluation plays (kMaxEvaluationSteps)
 // The quantities by name: the state's four numbers in the observation's order, then the steps
+constexpr int kCartPoleObservation = 4;
 constexpr int kCartPoleQuantityCount = 5;
 constexpr const char* kCartPoleQuantities[kCartPoleQuantityCount] = {"cart.position", "cart.speed", "pole.angle",
                                                                     "pole.speed", "episode.steps"};
+// What its saved copies start with: "CPB" and the number of their layout
+constexpr uint32_t kCartPoleSaved = 0x01425043u;
 
 // Gymnasium 1.2.3 classic_control/cartpole.py: Euler steps of 0.02 s; +1
 // every step, the last included; ends when the cart leaves [-2.4, 2.4] or
 // the pole leans past 12 degrees.
-class CartPoleBatch final : public IEnvironmentBatch {
+class CartPoleBatch final : public IEnvironmentBatch, public IEnvironmentBatchState {
 public:
     CartPoleBatch(int count, int max_steps)
         : count_(count),
@@ -57,7 +81,7 @@ public:
           ended_last_(count) {}
 
     int Count() const override { return count_; }
-    int ObservationSize() const override { return 4; }
+    int ObservationSize() const override { return kCartPoleObservation; }
     int ActionSize() const override { return 1; }
 
     bool Reset(uint64_t seed, float* observations) override {
@@ -160,6 +184,77 @@ public:
         return true;
     }
 
+    // The copies in the middle of their episodes (IEnvironmentBatchState): each one's four numbers, its
+    // random stream and its steps, and what ReadQuantities says of the last Step
+    bool SaveState(std::vector<uint8_t>& state) override {
+        state.clear();
+        if (!started_) {
+            error_ = "Reset the environments before their copies are saved.";
+            return false;
+        }
+        Put(state, kCartPoleSaved);
+        Put(state, static_cast<int32_t>(count_));
+        Put(state, static_cast<int32_t>(max_steps_));
+        for (int i = 0; i < count_; ++i) {
+            Put(state, state_[i]);
+            Put(state, random_[i].State());
+            Put(state, static_cast<int32_t>(steps_[i]));
+            Put(state, ended_state_[i]);
+            Put(state, static_cast<int32_t>(ended_steps_[i]));
+            Put(state, ended_last_[i]);
+        }
+        error_.clear();
+        return true;
+    }
+    // A refusal leaves the batch as it was
+    bool RestoreState(const uint8_t* state, size_t size) override {
+        const uint8_t* at = state;
+        const uint8_t* const end = state + size;
+        uint32_t saved = 0;
+        int32_t count = 0, max_steps = 0;
+        if (!state || !Take(at, end, saved) || saved != kCartPoleSaved || !Take(at, end, count) || !Take(at, end, max_steps)) {
+            error_ = "These are not the saved copies of a Cart Pole of this Engine.";
+            return false;
+        }
+        if (count != count_ || max_steps != max_steps_) {
+            error_ = "The saved copies are " + std::to_string(count) + " of episodes of " + std::to_string(max_steps) +
+                     " steps; these are " + std::to_string(count_) + " of " + std::to_string(max_steps_) + ".";
+            return false;
+        }
+        auto states = state_, ended_states = ended_state_;
+        auto steps = steps_, ended_steps = ended_steps_;
+        auto ended_last = ended_last_;
+        std::vector<uint64_t> streams(static_cast<size_t>(count_));
+        const auto finite = [](const std::array<double, 4>& numbers) {
+            for (const double number : numbers)
+                if (!std::isfinite(number)) return false;
+            return true;
+        };
+        bool whole = true;
+        for (int i = 0; i < count_ && whole; ++i) {
+            int32_t copy_steps = 0, copy_ended_steps = 0;
+            whole = Take(at, end, states[i]) && Take(at, end, streams[i]) && Take(at, end, copy_steps) &&
+                    Take(at, end, ended_states[i]) && Take(at, end, copy_ended_steps) && Take(at, end, ended_last[i]) &&
+                    copy_steps >= 0 && copy_steps < max_steps_ && copy_ended_steps >= 0 && copy_ended_steps <= max_steps_ &&
+                    finite(states[i]) && finite(ended_states[i]) && ended_last[i] <= 1;
+            steps[i] = copy_steps;
+            ended_steps[i] = copy_ended_steps;
+        }
+        if (!whole || at != end) {
+            error_ = "The saved copies of Cart Pole are damaged.";
+            return false;
+        }
+        state_ = std::move(states);
+        ended_state_ = std::move(ended_states);
+        steps_ = std::move(steps);
+        ended_steps_ = std::move(ended_steps);
+        ended_last_ = std::move(ended_last);
+        for (int i = 0; i < count_; ++i) random_[i] = Random(streams[i]);
+        started_ = true;
+        error_.clear();
+        return true;
+    }
+
 private:
     static float Quantity(int which, const std::array<double, 4>& state, int steps) {
         return which < 4 ? static_cast<float>(state[static_cast<size_t>(which)]) : static_cast<float>(steps);
@@ -186,7 +281,28 @@ private:
     std::string error_;
 };
 
-class ClassicControl final : public IEnvironmentProvider {
+// How many steps an episode takes with these settings. False with the reason.
+bool ReadCartPoleSettings(const std::map<std::string, std::string>& settings, int& max_steps, std::string& error) {
+    max_steps = kCartPoleSteps;
+    for (const auto& [key, text] : settings) {
+        if (key != "max_episode_steps") {
+            error = "Cart Pole has no setting '" + key + "'.";
+            return false;
+        }
+        int value = 0;
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (result.ec != std::errc() || result.ptr != text.data() + text.size() || value < 0) {
+            error = "Episode steps must be a whole number, 0 or more (got '" + text + "').";
+            return false;
+        }
+        if (value > 0) max_steps = value;
+    }
+    return true;
+}
+
+class ClassicControl final : public IEnvironmentProvider,
+                             public IEnvironmentRulesProvider,
+                             public IEnvironmentEvaluationProvider {
 public:
     std::vector<PluginEnvironmentInfo> GetEnvironments() override {
         PluginEnvironmentInfo cartpole;
@@ -196,10 +312,6 @@ public:
             "Balance a pole on a cart by pushing it left or right. +1 for each step until the pole leans past "
             "12 degrees or the cart leaves the track.";
         cartpole.category = "Classic Control";
-        cartpole.observation_size = 4;
-        cartpole.discrete_actions = true;
-        cartpole.action_size = 1;
-        cartpole.action_count = 2;
         cartpole.max_episode_steps = kCartPoleSteps;
         cartpole.step_seconds = 0.02;
         cartpole.settings = {{"max_episode_steps", "Episode steps", "0",
@@ -210,6 +322,12 @@ public:
             {kCartPoleQuantities[2], "Pole angle", "Pole", "How far the pole leans from upright", 1, "rad"},
             {kCartPoleQuantities[3], "Pole speed", "Pole", "How fast the pole turns", 1, "rad/s"},
             {kCartPoleQuantities[4], "Episode steps", "Episode", "The steps the copy's episode has taken", 1, "1"}};
+        // The observation is the first quantities, in their order
+        for (int k = 0; k < kCartPoleObservation; ++k) {
+            const auto& q = cartpole.quantities[static_cast<size_t>(k)];
+            cartpole.observation.push_back({q.label, q.size, q.unit});
+        }
+        cartpole.actions = {{.name = "Push", .choices = 2, .choice_names = {"left", "right"}}};
         cartpole.restarts_copies = true;
         return {cartpole};
     }
@@ -219,24 +337,80 @@ public:
                                                      int count) override {
         if (id != kCartPoleId) return {nullptr, "The Engine has no built-in environment '" + id + "'."};
         if (count < 1) return {nullptr, "Ask for at least one copy."};
-        int max_steps = kCartPoleSteps;
-        for (const auto& [key, text] : settings) {
-            if (key != "max_episode_steps") return {nullptr, "Cart Pole has no setting '" + key + "'."};
-            int value = 0;
-            const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-            if (result.ec != std::errc() || result.ptr != text.data() + text.size() || value < 0)
-                return {nullptr, "Episode steps must be a whole number, 0 or more (got '" + text + "')."};
-            if (value > 0) max_steps = value;
-        }
+        int max_steps = 0;
+        std::string error;
+        if (!ReadCartPoleSettings(settings, max_steps, error)) return {nullptr, error};
         return {new CartPoleBatch(count, max_steps), {}};
+    }
+
+    // Its step limit follows the setting
+    bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings,
+                             PluginEnvironmentInfo& info, std::string& error) override {
+        return IEnvironmentProvider::DescribeEnvironment(id, settings, info, error) &&
+               ReadCartPoleSettings(settings, info.max_episode_steps, error);
+    }
+
+    // As CartPoleBatch does it. The one setting changes the step limit only, which is no rule.
+    bool DescribeRules(const std::string& id, const std::map<std::string, std::string>& settings,
+                       PluginEnvironmentRules& rules, std::string& error) override {
+        PluginEnvironmentInfo cartpole;
+        if (!DescribeEnvironment(id, settings, cartpole, error)) return false;
+        rules.physics = "Cart-pole equations, Euler steps";
+        rules.source = "Gymnasium 1.2.3, classic_control/cartpole.py, ported into the Engine";
+        rules.rules = {{PluginRuleKind::Start, "Near rest",
+                        "The cart's position and speed and the pole's angle and speed are each drawn evenly from "
+                        "-0.05 to 0.05, from the run's seed.",
+                        "", 4}};
+        for (int k = 0; k < kCartPoleObservation; ++k) {
+            const auto& q = cartpole.quantities[static_cast<size_t>(k)];
+            rules.rules.push_back({PluginRuleKind::Observation, q.label, q.description, q.unit, q.size});
+        }
+        rules.rules.push_back(
+            {PluginRuleKind::Action, "Push", "0 pushes the cart left, 1 pushes it right, with 10 N either way", "", 1});
+        rules.rules.push_back({PluginRuleKind::Reward, "Each step", "+1, the last step of an episode included", "", 1});
+        rules.rules.push_back(
+            {PluginRuleKind::Ending, "Cart off the track", "The cart is more than 2.4 m from the middle", "", 1});
+        rules.rules.push_back(
+            {PluginRuleKind::Ending, "Pole down", "The pole leans more than 12 degrees from upright", "", 1});
+        return true;
+    }
+
+    // The step limit is all that can be changed: a policy that only slows its drift is found out past the
+    // steps it was trained on
+    bool DescribeEvaluation(const std::string& id, const std::map<std::string, std::string>& settings,
+                            PluginEnvironmentEvaluation& evaluation, std::string& error) override {
+        PluginEnvironmentInfo cartpole;
+        if (!DescribeEnvironment(id, settings, cartpole, error)) return false;
+        const int steps = cartpole.max_episode_steps;
+        evaluation.conditions = {{"As trained", "Episodes of the training's length, from new starts", {}}};
+        for (const int times : {2, 4}) {
+            if (steps > kLongestCartPoleCondition / times) break;
+            const std::string longer = std::to_string(steps * times);
+            evaluation.conditions.push_back({longer + " steps", "Keeps the pole up " + std::to_string(times) +
+                                                                    " times as long as an episode of its training",
+                                             {{"max_episode_steps", longer}}});
+        }
+        return true;
+    }
+
+    // Training meets every step up to its limit, so a shorter episode is nothing new
+    bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained,
+                             const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage,
+                             std::string& error) override {
+        PluginEnvironmentInfo before, now;
+        if (!DescribeEnvironment(id, trained, before, error) || !DescribeEnvironment(id, played, now, error)) return false;
+        coverage.covered = now.max_episode_steps <= before.max_episode_steps;
+        coverage.trained_on = "episodes of up to " + std::to_string(before.max_episode_steps) + " steps";
+        return true;
     }
 };
 
 }  // namespace
 
-IEnvironmentProvider& ClassicControlEnvironments() {
+const CyxwizEnvironmentApi* ClassicControlEnvironments() {
     static ClassicControl provider;
-    return provider;
+    static const PluginEnvironments environments(provider);
+    return environments.Api();
 }
 
 }  // namespace cyxwiz::plugin

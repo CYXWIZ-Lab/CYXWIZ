@@ -21,6 +21,7 @@
 #include "../src/core/model_input_normalization.h"
 #include "../src/core/normalize_divisor.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_batcher_setup.h"
@@ -28,6 +29,8 @@
 #include "../src/core/training_manager.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 
 #include <nlohmann/json.hpp>
 
@@ -198,31 +201,30 @@ double WorstAgainst(const std::vector<float>& engine, const json& reference, dou
     return worst;
 }
 
-// The values in the batchers and on the device against PyTorch.
-void CheckColumnsAgainstPyTorch(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
+// Each column measured on the Train rows of `set` (the fixture's table, `where`
+// it is read from) and every Train, Validation and Test row it scales,
+// against PyTorch; the measured values.
+cyxwiz::GraphPreprocessingConfig CheckBatchersAgainstPyTorch(const json& fixture, cyxwiz::TrainingBatcherSet& set,
+                                                             cyxwiz::GraphPreprocessingConfig pre,
+                                                             const std::string& where) {
     const auto& each = fixture.at("cases").at("each_column");
-    const auto& one = fixture.at("cases").at("one_value");
     const double stat_tolerance = each.at("tolerance").at("statistics_relative").get<double>();
     const double scaled_absolute = each.at("tolerance").at("scaled_absolute").get<double>();
     const double scaled_relative = each.at("tolerance").at("scaled_relative").get<double>();
     const auto& order = fixture.at("table").at("feature_order");
     const size_t features = order.size();
-    const auto config = ColumnsConfig(dataset->GetName(), features);
-
-    auto set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", 8);
-    cyxwiz::GraphPreprocessingConfig pre = config.preprocessing;
     std::string error;
     Check(cyxwiz::MeasureNormalizationOnTrain(*set.train, pre, error) &&
               pre.norm_measured_samples == each.at("train_rows").get<size_t>(),
-          "Each column measured on the fixture's Train rows: " + error);
+          "Each column measured on the fixture's Train rows " + where + ": " + error);
     bool means_within = false, scales_within = false;
     const double worst_mean =
         WorstAgainst(pre.norm_channel_mean, each.at("mean"), 0.0, stat_tolerance, means_within, true);
     const double worst_scale =
         WorstAgainst(pre.norm_channel_std, each.at("scale"), 0.0, stat_tolerance, scales_within, true);
-    std::printf("  each column vs torch: worst relative difference, mean %.3g, std %.3g (tolerance %g)\n", worst_mean,
-                worst_scale, stat_tolerance);
-    Check(means_within && scales_within, "each column's mean and std match PyTorch's");
+    std::printf("  each column %s vs torch: worst relative difference, mean %.3g, std %.3g (tolerance %g)\n",
+                where.c_str(), worst_mean, worst_scale, stat_tolerance);
+    Check(means_within && scales_within, "each column's mean and std " + where + " match PyTorch's");
     for (size_t c = 0; c < features; ++c)
         if (each.at("constant")[c].get<bool>())
             Check(pre.norm_channel_std[c] == 1.0f, "the constant column keeps std 1, as scikit-learn");
@@ -250,9 +252,26 @@ void CheckColumnsAgainstPyTorch(const json& fixture, const std::shared_ptr<cyxwi
         worst_row = std::max(worst_row, WorstAgainst(got, scaled[row], scaled_absolute, scaled_relative, within));
         rows_within = rows_within && within;
     }
-    std::printf("  every row in the batchers vs torch: worst difference %.3g (absolute %g + relative %g)\n", worst_row,
-                scaled_absolute, scaled_relative);
-    Check(rows_within, "every Train, Validation and Test row is scaled as PyTorch scales it");
+    std::printf("  every row in the batchers %s vs torch: worst difference %.3g (absolute %g + relative %g)\n",
+                where.c_str(), worst_row, scaled_absolute, scaled_relative);
+    Check(rows_within, "every Train, Validation and Test row " + where + " is scaled as PyTorch scales it");
+    return pre;
+}
+
+// The values in the batchers and on the device against PyTorch.
+void CheckColumnsAgainstPyTorch(const json& fixture, const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
+    const auto& each = fixture.at("cases").at("each_column");
+    const auto& one = fixture.at("cases").at("one_value");
+    const double scaled_absolute = each.at("tolerance").at("scaled_absolute").get<double>();
+    const double scaled_relative = each.at("tolerance").at("scaled_relative").get<double>();
+    const auto& order = fixture.at("table").at("feature_order");
+    const size_t features = order.size();
+    const auto& scaled = each.at("scaled");
+    const auto config = ColumnsConfig(dataset->GetName(), features);
+    auto set = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", 8);
+    const cyxwiz::GraphPreprocessingConfig pre =
+        CheckBatchersAgainstPyTorch(fixture, set, config.preprocessing, "in memory");
+    std::string error;
 
     // The trained model's own scaling of raw rows, on the device.
     std::vector<float> raw;
@@ -445,6 +464,25 @@ int main() {
     const json fixture = LoadColumnsFixture();
     const auto columns = ColumnsDataset(fixture);
     CheckColumnsAgainstPyTorch(fixture, columns);
+
+    // The same table on disk (Parquet, row groups of 16 rows): read through
+    // the Parquet batchers, the same values and rows.
+    {
+        const fs::path parquet = root / "normalize_columns.parquet";
+        fs::create_directories(root);
+        auto out = arrow::io::FileOutputStream::Open(parquet.string()).ValueOrDie();
+        const bool written =
+            parquet::arrow::WriteTable(*columns->GetArrowTable(), arrow::default_memory_pool(), out, 16).ok() &&
+            out->Close().ok();
+        const auto file = written ? cyxwiz::ParquetBackedDataset::Open(parquet.string(), "normalize_columns_disk")
+                                  : nullptr;
+        Check(file && file->GetNumRowGroups() == 4, "the fixture's table is written to disk in 4 row groups");
+        const auto disk_config = ColumnsConfig(file->GetName(), fixture.at("table").at("feature_order").size());
+        auto disk = cyxwiz::BuildParquetTrainingBatchers(disk_config, file, "label", 8);
+        Check(disk.parquet_train && disk.parquet_val && disk.parquet_test,
+              "the table on disk is read by the Parquet batchers");
+        (void)CheckBatchersAgainstPyTorch(fixture, disk, disk_config.preprocessing, "on disk");
+    }
 
     std::cout << "a run with Each column keeps the column values with its checkpoints\n";
     const size_t features = fixture.at("table").at("feature_order").size();

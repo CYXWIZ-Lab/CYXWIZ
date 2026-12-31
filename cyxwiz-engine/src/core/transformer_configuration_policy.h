@@ -43,7 +43,8 @@ inline std::optional<double> ParseFiniteDouble(const std::string& text) {
     char* end = nullptr;
     const double value = std::strtod(text.c_str(), &end);
     if (errno == ERANGE || end != text.c_str() + text.size() ||
-        !std::isfinite(value)) {
+        !std::isfinite(value) || std::abs(value) > (std::numeric_limits<float>::max)() ||
+        (value != 0.0 && static_cast<float>(value) == 0.0f)) {
         return std::nullopt;
     }
     return value;
@@ -92,6 +93,10 @@ inline std::optional<std::string> ValidatePositiveIntegerAliases(
         if (const auto error = inspect(alias)) return error;
     }
     if (observed) resolved = *observed;
+    // A default derived from another dimension (4 * d_model) must fit
+    // the same signed backend interface as an explicitly saved width.
+    if (resolved < 1 || resolved > (std::numeric_limits<int>::max)())
+        return std::string(layer_name) + " " + canonical + " must fit a positive int32.";
     return std::nullopt;
 }
 
@@ -106,7 +111,7 @@ inline std::optional<std::string> ResolveDropoutAliases(
         const std::string* text = FindNonEmpty(parameters, key);
         if (!text) continue;
         const auto parsed = ParseFiniteDouble(*text);
-        if (!parsed || *parsed < 0.0 || *parsed >= 1.0) {
+        if (!parsed || *parsed < 0.0 || *parsed >= 1.0 || static_cast<float>(*parsed) >= 1.0f) {
             return std::string(layer_name) + " " + key +
                 " must be a finite value in [0, 1).";
         }
@@ -240,7 +245,7 @@ inline std::optional<std::string> ResolveAttentionOptions(
     TransformerConfiguration& configuration) {
     if (const std::string* text = FindNonEmpty(parameters, "rope_base")) {
         const auto base = ParseFiniteDouble(*text);
-        if (!base || *base <= 1.0) {
+        if (!base || *base <= 1.0 || static_cast<float>(*base) <= 1.0f) {
             return std::string(layer_name) + " rope_base must be a finite value greater than 1.";
         }
         configuration.rope_base = static_cast<float>(*base);
@@ -254,7 +259,8 @@ inline std::optional<std::string> ResolveAttentionOptions(
     }
     const size_t head_width = configuration.model_width / configuration.num_heads;
     if (configuration.position_encoding == "rope") {
-        const size_t rotary = static_cast<size_t>(configuration.rope_fraction * head_width / 2.0f + 1e-6f) * 2;
+        const size_t rotary =
+            static_cast<size_t>(static_cast<double>(configuration.rope_fraction) * head_width / 2 + 1e-6) * 2;
         if (configuration.rope_fraction == 1.0f && head_width % 2 != 0) {
             return std::string(layer_name) +
                 " position_encoding=rope needs an even head width (d_model / num_heads).";

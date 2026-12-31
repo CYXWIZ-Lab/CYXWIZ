@@ -12,7 +12,8 @@
 //
 // Semantics are ArrayFire's: along dimension 0 (each column of a matrix is
 // one signal), the forward transform unnormalised, the inverse scaled by the
-// given factor. The real transform, DeviceRfft, is public (cyxwiz/audio_dsp.h).
+// given factor. The real transform, DeviceRfft, is public (cyxwiz/audio_dsp.h);
+// DeviceIrfft undoes it.
 
 #include <arrayfire.h>
 
@@ -20,6 +21,11 @@ namespace cyxwiz {
 
 af::array DeviceFft(const af::array& signal);
 af::array DeviceIfftNorm(const af::array& spectrum, double scale);
+// torch.fft.irfft along dimension 0: real signals of `length` samples from
+// their bins 0 .. length / 2, scaled by 1 / length. The imaginary parts of bin
+// 0 and, for an even length, of the last bin are not read. Each column on its
+// own, as DeviceRfft.
+af::array DeviceIrfft(const af::array& bins, dim_t length);
 af::array DeviceFft2(const af::array& image);
 af::array DeviceIfft2Norm(const af::array& spectrum, double scale);
 

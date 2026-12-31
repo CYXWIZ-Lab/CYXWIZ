@@ -202,6 +202,9 @@ void NodeEditor::ClearGraph() {
 
 void NodeEditor::ResetGraphContents() {
     ++graph_generation_;
+    // A replacement can reuse both the ID and type. The Info panel keeps
+    // independent browser pins when the canvas selection is removed.
+    PublishNodeSelection(nullptr, studio_cards::PanelAction::None);
     simulation_session_.ClearHistory();  // node ids of the next graph are not this one's Scopes
     ClearValidationState();  // Graph changed — stale compile results
 
@@ -226,7 +229,7 @@ void NodeEditor::ResetGraphContents() {
     ReleaseAllRunData();  // their run facts too: the next graph's ids start at 1
     // A completed task can remain in the task manager after its graph is
     // gone. Its tracker and canvas badges belong only to that graph.
-    pipeline_task_id_ = 0;
+    pipeline_task_.reset();
     pipeline_execution_tracker_.reset();
     pipeline_execution_active_ = false;
     pipeline_facts_final_ = true;

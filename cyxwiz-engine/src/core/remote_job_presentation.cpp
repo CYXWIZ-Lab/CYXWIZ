@@ -81,6 +81,13 @@ JobFitCard BuildJobFitCard(const JobFitInputs& inputs) {
                 card.note = "Connect to the node to measure the job. The node still checks before it starts.";
             }
             break;
+        case JobEstimateState::Waiting:
+            if (card.status.empty()) {
+                card.status = "Waiting to estimate";
+                card.kind = RemoteStatusKind::Pending;
+                card.note = "The estimate will run when local training is idle. The node still checks before starting.";
+            }
+            break;
         case JobEstimateState::Running:
             if (card.status.empty()) {
                 card.status = "Estimating...";

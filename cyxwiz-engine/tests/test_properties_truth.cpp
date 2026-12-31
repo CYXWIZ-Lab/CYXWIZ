@@ -1,7 +1,9 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/parameter_visibility.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -147,6 +149,70 @@ int main() {
     }
 
     {
+        // Gradient Boosting (TOFIX274 274.2b2): the event column and the least
+        // leaf weight are fields of the objective time to event, and the
+        // target and the prediction column read as the time and the risk.
+        auto boosting = MakeNode(104, gui::NodeType::GradientBoostingClassifier, "Gradient Boosting");
+        const auto hidden = [&](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(boosting, param);
+        };
+        const auto label = [&](const char* name) {
+            return cyxwiz::ParameterLabelFor(boosting.type, name, boosting.parameters);
+        };
+        // A node with no objective learns classes (the registry's default).
+        for (const char* objective : {"", "classes", "numbers"}) {
+            boosting.parameters["objective"] = objective;
+            const std::string with = std::string("objective '") + objective + "': ";
+            Check(hidden("event_column") && hidden("min_child_weight"),
+                  with + "no Event column and no Min leaf weight");
+            Check(!hidden("target_col") && !hidden("prediction_col") && !hidden("min_samples_leaf") && !hidden("l2"),
+                  with + "the other fields stay");
+            Check(label("target_col").empty() && label("prediction_col").empty(),
+                  with + "the target and the prediction column keep their labels");
+        }
+        boosting.parameters["objective"] = "time_to_event";
+        Check(!hidden("event_column") && !hidden("min_child_weight") && !hidden("target_col") && !hidden("min_samples_leaf"),
+              "time to event shows Event column and Min leaf weight");
+        Check(label("target_col") == "Time column" && label("prediction_col") == "Risk column",
+              "time to event names the Time column and the Risk column");
+        Check(label("event_column").empty() && label("l2").empty(), "the other fields keep their labels");
+        // A rule is about one node type.
+        Check(cyxwiz::ParameterShownFor(gui::NodeType::DecisionTreeClassifier, "event_column", {}),
+              "a parameter no rule names is shown");
+        // The words for a node type's texts, where no node says which it is.
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "event_column") == "Objective is time to event" &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "min_child_weight") == "Objective is time to event",
+              "the hover text of the node says when Event column shows");
+        Check(cyxwiz::ParameterShownWhen(boosting.type, "target_col").empty() &&
+                  cyxwiz::ParameterShownWhen(boosting.type, "l2").empty() &&
+                  cyxwiz::ParameterShownWhen(gui::NodeType::DecisionTreeClassifier, "event_column").empty(),
+              "a field that is always there, under one label or two, has no such words");
+        // Each rule names parameters its node has, and values the controller offers.
+        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        for (const auto& rule : cyxwiz::ParameterFollowRules()) {
+            const auto* metadata = registry.GetMetadata(rule.type);
+            Check(metadata != nullptr, std::string("a rule's node type is registered: ") + rule.parameter);
+            const auto find = [&](const char* name) -> const cyxwiz::ParameterDefinition* {
+                for (const auto& definition : metadata->parameters) {
+                    if (definition.name == name) return &definition;
+                }
+                return nullptr;
+            };
+            const auto* follows = find(rule.follows);
+            Check(find(rule.parameter) != nullptr && follows != nullptr,
+                  std::string("a rule names two parameters of its node: ") + rule.parameter + ", " + rule.follows);
+            for (const auto& value : rule.values) {
+                Check(std::find(follows->enum_values.begin(), follows->enum_values.end(), value) !=
+                          follows->enum_values.end(),
+                      std::string("a rule's value is one ") + rule.follows + " offers: " + value);
+            }
+        }
+    }
+
+    {
         // A file parameter's patterns become the Browse dialog's filter.
         cyxwiz::ParameterDefinition model_path(
             "model_path", "file", "", "", {}, "*.cyxclassic.json; *.json");
@@ -167,8 +233,10 @@ int main() {
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
         // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
-        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a).
-        Check(covered.size() == 89,
+        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18)
+        // + SI-SDR Loss and Multi-Resolution STFT Loss (TOFIX251 251.21d).
+        // Ten additional training optimizers (TOFIX260 pass 73).
+        Check(covered.size() == 102,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
               "Cox Loss should be in specialized truth coverage");
@@ -682,6 +750,17 @@ int main() {
                   speaker && speaker->effective_value == "found by its name, or none" && durations &&
                   durations->effective_value == "from the column 'frames'",
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        const auto* counted = FindProperty(unloaded, "audio_durations_unit");
+        auto counted_input = input;
+        counted_input.parameters["audio_durations_unit"] = "frames";
+        counted_input.parameters["audio_durations_hop"] = "256";
+        counted_input.parameters["audio_durations_rate"] = "22050";
+        const auto other = gui::properties_truth::ResolveNodeTruth(counted_input, gui::properties_truth::NodeTruthContext{});
+        const auto* converted = FindProperty(other, "audio_durations_unit");
+        Check(counted && counted->effective_value == "this Mel's frames" && converted &&
+                  converted->effective_value == "256-sample frames at 22050 Hz" &&
+                  converted->message.find("converts") != std::string::npos,
+              "paired speech: what the durations are counted in, and that the Engine converts them");
         Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
@@ -713,6 +792,7 @@ int main() {
         const auto align = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
+        Check(!FindProperty(align, "audio_durations_unit"), "paired speech, Align: no durations column is counted in anything");
         Check(aligned && aligned->effective_value == "align in the Engine" &&
                   !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
                   aligned->message == "Align: a Monotonic Alignment node in the graph finds each character's frames "
@@ -1152,6 +1232,26 @@ int main() {
     }
 
     {
+        using gui::properties_truth::TruthStatus;
+        auto adamw = MakeNode(2, gui::NodeType::AdamW, "AdamW");
+        auto rejected = [&](const std::string& key) {
+            const auto report = gui::properties_truth::ResolveNodeTruth(adamw);
+            const auto* setting = FindProperty(report, key);
+            return setting && HasStatus(*setting, TruthStatus::Missing);
+        };
+        adamw.parameters = {{"lr", "1e100"}, {"epsilon", "1e-100"},
+                            {"beta1", "0.9999999999"}, {"beta2", "0.99999994"}};
+        Check(rejected("learning_rate"), "legacy lr must fit Float32");
+        Check(rejected("epsilon"), "epsilon must stay positive in Float32");
+        Check(rejected("beta1"), "beta1 rounds to 1 in Float32");
+        Check(!rejected("beta2"), "Float32 just below 1 is valid");
+        adamw.parameters = {{"learning_rate", "1e20"}, {"weight_decay", "1e20"}};
+        Check(rejected("weight_decay"), "AdamW decay factor must fit Float32");
+        adamw.parameters["learning_rate"] = "1e-21";
+        Check(!rejected("weight_decay"), "AdamW accepts the corrected decay factor");
+    }
+
+    {
         auto sgd = MakeNode(2, gui::NodeType::SGD, "SGD");
         sgd.parameters["learning_rate"] = "0";
         sgd.parameters["momentum"] = "0.9";
@@ -1173,6 +1273,74 @@ int main() {
               "SGD should surface runtime momentum truth when present");
         Check(HasStatus(*momentum, gui::properties_truth::TruthStatus::OK),
               "SGD momentum should be runtime-owned after optimizer construction applies it");
+    }
+
+    {
+        using gui::NodeType;
+        using gui::properties_truth::TruthOwner;
+        using gui::properties_truth::TruthStatus;
+        struct Edit {
+            NodeType type;
+            const char* key;
+            const char* value;
+            const char* invalid;
+        };
+        const Edit edits[] = {
+            {NodeType::Adadelta, "rho", "0.88", "1"},
+            {NodeType::LAMB, "weight_decay", "0.02", "-1"},
+            {NodeType::Lion, "beta2", "0.995", "0.999999999"},
+            {NodeType::Adamax, "epsilon", "1.23e-9", "1e-100"},
+            {NodeType::RAdam, "beta1", "0.95", "nan"},
+            {NodeType::Adafactor, "epsilon", "2e-7", "1e-30"},
+            {NodeType::Muon, "ns_steps", "7", "2.5"},
+            {NodeType::ASGD, "t0", "100", "-2"},
+            {NodeType::Rprop, "min_step", "0.00002", "51"},
+            {NodeType::LARS, "trust_coefficient", "0.02", "0"}
+        };
+        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+        registry.Initialize();
+        int node_id = 1, pin_id = 1;
+        for (const auto& edit : edits) {
+            const auto* metadata = registry.GetMetadata(edit.type);
+            Check(metadata && gui::properties_truth::HasSpecializedTruthCoverage(edit.type),
+                  "optimizer is missing its Properties contract");
+            auto node = gui::CreateGraphNode(edit.type, metadata->name, node_id, pin_id);
+            const auto defaults = gui::properties_truth::ResolveNodeTruth(MakeNode(2, edit.type, metadata->name));
+            for (const auto& field : metadata->parameters) {
+                const auto* truth = FindProperty(defaults, field.name);
+                const auto where = metadata->name + "." + field.name;
+                Check(truth && truth->owner == TruthOwner::Runtime && truth->quick_editable &&
+                          !gui::properties_rules::ShouldHideGenericParameter(node, field),
+                      where + " should be visible and editable");
+                Check(HasStatus(*truth, TruthStatus::Defaulted) && truth->effective_value == field.default_value &&
+                          node.parameters.at(field.name) == field.default_value,
+                      where + " should agree between a new node and an omitted setting");
+            }
+            node.parameters[edit.key] = edit.value;
+            const auto edited = gui::properties_truth::ResolveNodeTruth(node);
+            const auto* setting = FindProperty(edited, edit.key);
+            Check(setting && setting->effective_value == edit.value && HasStatus(*setting, TruthStatus::OK),
+                  metadata->name + " should retain its edit to " + edit.key);
+            node.parameters[edit.key] = edit.invalid;
+            const auto rejected = gui::properties_truth::ResolveNodeTruth(node);
+            const auto* invalid = FindProperty(rejected, edit.key);
+            Check(invalid && HasStatus(*invalid, TruthStatus::Missing) && !invalid->message.empty(),
+                  metadata->name + " should diagnose invalid " + edit.key);
+            Check(!FindProperty(defaults, "weight_decay_exclude"), "no unsupported decay-exclusion field");
+        }
+
+        auto lion = MakeNode(3, NodeType::Lion, "Lion");
+        lion.parameters["beta1"] = gui::properties_rules::FormatOptimizerSetting(0.99999994);
+        lion.parameters["weight_decay"] = gui::properties_rules::FormatOptimizerSetting(1e-100);
+        const auto report = gui::properties_truth::ResolveNodeTruth(lion);
+        Check(HasStatus(*FindProperty(report, "beta1"), TruthStatus::OK),
+              "the last Float32 beta below one must not be stored as one");
+        Check(HasStatus(*FindProperty(report, "weight_decay"), TruthStatus::Missing),
+              "a tiny nonzero decay must remain distinguishable from zero until validated");
+        int parsed = 0;
+        Check(!gui::properties_rules::TryParseIntStrict("2147483648", parsed) &&
+                  !gui::properties_rules::TryParseIntStrict("-2147483649", parsed),
+              "the integer editor must reject strtol overflow on Windows");
     }
 
     {
@@ -1218,6 +1386,15 @@ int main() {
     // log(1 + target) says where it applies, another value is unsupported;
     // a loss that does not read lengths has no such row.
     {
+        for (const auto kind : {gui::NodeType::HuberLoss, gui::NodeType::SmoothL1Loss}) {
+            auto zero = MakeNode(2, kind, "Transition width");
+            zero.parameters["beta"] = "0";
+            const auto report = gui::properties_truth::ResolveNodeTruth(zero);
+            const auto* beta = FindProperty(report, "beta");
+            Check(beta && HasStatus(*beta, gui::properties_truth::TruthStatus::Missing) ==
+                              (kind == gui::NodeType::HuberLoss),
+                  "SmoothL1 permits beta zero for L1, Huber requires a positive transition width");
+        }
         auto loss = MakeNode(2, gui::NodeType::HuberLoss, "Durations loss");
         const auto plain = gui::properties_truth::ResolveNodeTruth(loss);
         const auto* as_is = FindProperty(plain, "targets");
@@ -1519,6 +1696,25 @@ int main() {
               "Dropout should surface rate truth");
         Check(HasStatus(*rate, gui::properties_truth::TruthStatus::OK),
               "Dropout rate=1 should remain the executable PyTorch boundary");
+        for (const char* text : {"0", "0.3", "0.99999994"}) {
+            dropout.parameters["rate"] = text;
+            const auto valid = gui::properties_truth::ResolveNodeTruth(dropout);
+            const auto* field = FindProperty(valid, "rate");
+            const auto* contract = FindProperty(valid, "normalization_regularization_contract");
+            Check(field && contract && HasStatus(*field, gui::properties_truth::TruthStatus::OK) &&
+                      HasStatus(*contract, gui::properties_truth::TruthStatus::OK),
+                  "explicit zero and representable probabilities should remain executable");
+        }
+        for (const char* text : {"1e-50", "0.999999999"}) {
+            dropout.parameters["rate"] = text;
+            const auto invalid = gui::properties_truth::ResolveNodeTruth(dropout);
+            const auto* field = FindProperty(invalid, "rate");
+            const auto* contract = FindProperty(invalid, "normalization_regularization_contract");
+            Check(field && contract && !HasStatus(*field, gui::properties_truth::TruthStatus::OK) &&
+                      HasStatus(*contract, gui::properties_truth::TruthStatus::Unsupported) &&
+                      contract->message.find("Float32") != std::string::npos,
+                  "rounding a probability to a different dropout mode must be visible");
+        }
     }
 
     {
@@ -2224,6 +2420,23 @@ int main() {
         gui::properties_truth::NodeTruthContext context;
         context.nodes = &nodes;
         context.links = &links;
+        {
+            auto sound = MakeNode(9, gui::NodeType::MelToAudio, "Sound");
+            AddInput(sound, 91, "Mel");
+            const auto loose = gui::properties_truth::ResolveNodeTruth(sound, context);
+            const auto* none = FindProperty(loose, "pin.mel");
+            Check(none && HasStatus(*none, gui::properties_truth::TruthStatus::Missing) &&
+                      none->message == "Mel to Audio 'Sound' has nothing on its Mel pin: wire the layer trained against "
+                                       "the Mel, or delete the node.",
+                  "Mel to Audio: nothing on its Mel pin is said");
+            const std::vector<gui::NodeLink> to_sound = {make_link(1, 5, 52, 9, 91)};
+            gui::properties_truth::NodeTruthContext wired = context;
+            wired.links = &to_sound;
+            const auto heard = gui::properties_truth::ResolveNodeTruth(sound, wired);
+            const auto* row = FindProperty(heard, "pin.mel");
+            Check(row && row->effective_value == "Means" && HasStatus(*row, gui::properties_truth::TruthStatus::OK),
+                  "Mel to Audio: the Mel row names its source");
+        }
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::MonotonicAlignment),
               "Monotonic Alignment has truth rows of its own");
         const auto report = gui::properties_truth::ResolveNodeTruth(aligner, context);

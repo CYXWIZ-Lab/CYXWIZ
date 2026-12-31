@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include "dataset_batcher.h"
 
@@ -40,7 +41,13 @@ public:
         , source_(owned_source_.get())
         , queue_depth_(std::max<size_t>(1, queue_depth))
         , name_(std::move(name))
-        , activate_device_(std::move(activate_device)) {}
+        , activate_device_(std::move(activate_device)) {
+        if (!source_) throw std::invalid_argument("PrefetchBatcher requires a source");
+    }
+
+    // Inspect the prepared source during setup, before GetNextBatch starts the worker.
+    const IBatcher* PreparedSource() const { return source_; }
+    void TraceSourcePrefix(size_t rows) { source_->TracePrefix(rows); }
 
     ~PrefetchBatcher() override {
         StopWorker();
@@ -50,12 +57,16 @@ public:
         StartWorker();
 
         std::unique_lock<std::mutex> lock(mutex_);
+        const auto ready = queue_.size();
+        const auto start = std::chrono::steady_clock::now();
         not_empty_cv_.wait(lock, [this]() {
             return stop_requested_ || !queue_.empty() || source_complete_ ||
                    worker_error_ != nullptr;
         });
 
-        if (worker_error_) {
+        // A later read can fail while earlier batches are queued. Preserve
+        // the same order of batches and errors as a synchronous reader.
+        if (queue_.empty() && worker_error_) {
             const auto error = worker_error_;
             lock.unlock();
             std::rethrow_exception(error);
@@ -66,6 +77,10 @@ public:
         }
 
         Batch batch = std::move(queue_.front());
+        batch.loader.ready = static_cast<int>(ready);
+        batch.loader.capacity = static_cast<int>(queue_depth_);
+        batch.loader.wait_ms = ready ? 0.f : std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
         queue_.pop();
         lock.unlock();
         not_full_cv_.notify_one();
@@ -127,6 +142,7 @@ public:
         std::lock_guard<std::mutex> lock(source_mutex_);
         return source_->GetSourceSamples(indices);
     }
+    std::optional<std::vector<size_t>> PhaseItems() const override { return source_->PhaseItems(); }
     size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override {
         return source_->SourceSamplePart(index);
@@ -288,7 +304,10 @@ private:
             Batch batch;
             try {
                 std::lock_guard<std::mutex> source_lock(source_mutex_);
+                const auto start = std::chrono::steady_clock::now();
                 batch = source_->GetNextBatch();
+                batch.loader.producer_ms = std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 worker_error_ = std::current_exception();
@@ -308,9 +327,14 @@ private:
                 return;
             }
 
+            // Publish the final batch and completion together. A second
+            // source read can start expensive work or throw past the end.
+            const bool last = batch.last;
             queue_.push(std::move(batch));
+            if (last) source_complete_ = true;
             lock.unlock();
             not_empty_cv_.notify_one();
+            if (last) return;
         }
     }
 

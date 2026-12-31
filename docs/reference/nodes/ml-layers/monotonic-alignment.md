@@ -80,3 +80,9 @@ Means [characters, F] and Frames [frames, F] in, Durations [characters] out. It 
 - Wire Frames from the Data Loader's audio pin through the Mel node, not through a layer of the model.
 - Leave the Data Loader's durations pin unwired in Align mode: this node gives the durations.
 - Every recording needs at least as many Mel frames as its text has characters; a smaller hop length on the Mel node gives more frames.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice

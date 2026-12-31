@@ -85,7 +85,9 @@ const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes
 
 bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                            const gui::MLNode& data_input) {
-    const auto sample = TableColumnSampleOf(nodes, links, data_input);
+    // No file is read here (the GUI thread): a table on disk is known once
+    // the background compile has looked at it.
+    const auto sample = TableColumnSampleOf(nodes, links, data_input, false);
     return sample && ColumnsOfOneKind(sample->columns) != ColumnsKind::Mixed;
 }
 

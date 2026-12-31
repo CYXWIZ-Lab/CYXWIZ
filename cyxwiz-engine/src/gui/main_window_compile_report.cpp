@@ -110,6 +110,13 @@ void MainWindow::ShowCompileReport(cyxwiz::compile_report::Mode mode, std::strin
     // The missing-values cards come from the fix's state (empty for any other report).
     compile_report_input_ = std::move(in);
     RefreshMissingValuesReport();
+    // Loading inputs or running the feeder can put the dashboard into
+    // Preparing before the final compile and device checks run.
+    if (mode == report::Mode::TrainBlocked && training_plot_panel_ && training_plot_panel_->IsPreparing()) {
+        const auto& findings = compile_report_.findings;
+        const bool has_error = !findings.empty() && findings.front().level == cyxwiz::IssueLevel::Error;
+        training_plot_panel_->SetPreparationFailed(has_error ? findings.front().message : compile_report_.verdict);
+    }
     compile_report_mode_ = mode;
     show_compile_result_popup_ = true;
 }
@@ -388,7 +395,7 @@ void MainWindow::RenderCompileResultPopup() {
         train_after_missing_values_fix_ = true;
         train_after_from_dashboard_ = false;
     }
-    if (train && node_editor_) {
+    if (train && node_editor_ && !TrainPressRefused()) {
         pending_resume_from_.clear();  // Train starts a new run
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
         if (training_plot_panel_) training_plot_panel_->SetVisible(true);

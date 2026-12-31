@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -109,6 +110,35 @@ void TestRecord(const fs::path& checkpoint) {
     const cyxwiz::AudioPreparation old = cyxwiz::AudioPreparationFromJson(before);
     Check(old.deltas == cyxwiz::AudioDeltas::None && cyxwiz::AudioPreparationChange(old, cyxwiz::AudioPreparationFromJson(audio)).empty(),
           "a record from before deltas reads as none and matches a graph without them");
+    // The pitch: no field without it, so older records stay as they are.
+    Check(!audio.contains("pitch") && !read->audio->pitch, "a run without pitch records none");
+    cyxwiz::AudioPreparation spoken = *read->audio;
+    spoken.pitch.emplace();
+    // None at its default: a setting that is not read back would be one.
+    cyxwiz::AudioPreparation set = spoken;
+    set.pitch->spec.f_min = 90.0f;
+    set.pitch->spec.f_max = 700.0f;
+    set.pitch->spec.threshold = 0.35f;
+    set.pitch->spec.pitch_version += 1;
+    set.pitch->per_speaker = false;
+    const auto kept = cyxwiz::AudioPreparationFromJson(cyxwiz::AudioPreparationToJson(set));
+    const std::string lost = kept.pitch ? cyxwiz::AudioPreparationChange(set, kept) : "no pitch";
+    Check(lost.empty(), "the pitch settings read back as they were: " + lost);
+    Check(Has(cyxwiz::AudioPreparationChange(*read->audio, spoken), "the model trained without it") &&
+              Has(cyxwiz::AudioPreparationChange(spoken, *read->audio), "the model trained with it"),
+          "a graph that reads pitch, or stops reading it, is refused");
+    const auto pitch_change = [&](const std::function<void(cyxwiz::AudioPitchConfig&)>& edit) {
+        cyxwiz::AudioPreparation now = spoken;
+        edit(*now.pitch);
+        return cyxwiz::AudioPreparationChange(spoken, now);
+    };
+    Check(pitch_change([](auto& p) { p.spec.f_min = 80.0f; }) ==
+                  "the Pitch's lowest pitch is now 80 Hz; the model trained with 65 Hz" &&
+              Has(pitch_change([](auto& p) { p.spec.f_max = 500.0f; }), "highest pitch is now 500 Hz") &&
+              Has(pitch_change([](auto& p) { p.spec.threshold = 0.2f; }), "voicing threshold is now 0.2") &&
+              Has(pitch_change([](auto& p) { p.per_speaker = false; }), "normalization is now whole set") &&
+              Has(pitch_change([](auto& p) { ++p.spec.pitch_version; }), "measures pitch by version"),
+          "each pitch setting is compared by name");
     json unknown = preparation;
     unknown["audio"]["feature"]["scale"] = "loud";
     Check(!cyxwiz::PreparationManifestFromJson(unknown.dump(), error) && Has(error, "unknown audio scale 'loud'"),

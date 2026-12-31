@@ -1,4 +1,5 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "crash_run_recorder.h"
 #include "training_randomness.h"
@@ -44,6 +45,8 @@ struct TrainingNodeProgress {
 };
 
 struct TrainingTraceEvent {
+    uint64_t sequence = 0;
+    std::optional<LoaderSample> loader;
     std::string timestamp;
     std::string run_id;
     std::string stage;
@@ -68,6 +71,9 @@ struct TrainingTraceEvent {
     std::string status = "ok";
     std::string message;
     std::string metric_scope;
+    // Allocated only for measured events. Task, device and transfer events carry no score.
+    std::shared_ptr<const RunScore> reading;
+    bool training_task = false;
     std::string checkpoint_path;
     bool is_best_checkpoint = false;
     std::string terminal_reason;
@@ -155,6 +161,33 @@ struct TrainingTraceHostSyncGroup {
     uint64_t bytes = 0;
 };
 
+// Device/status widgets do not need the event history or grouped diagnostics.
+struct TrainingDeviceTrace {
+    bool available = false;
+    std::string run_id;
+    std::string status;
+    std::string latest_timestamp;
+    std::string placement_fingerprint;
+    uint64_t placement_entry_count = 0;
+    std::string requested_backend;
+    int requested_device_id = 0;
+    std::string effective_backend;
+    int effective_device_id = 0;
+    std::string effective_device_name;
+    std::string physical_fingerprint;
+    std::string identity_confidence;
+    bool requested_qualification_evidence_available = false;
+    bool requested_route_qualified = false;
+    std::string requested_qualification_matrix_id;
+    bool effective_qualification_evidence_available = false;
+    bool effective_route_qualified = false;
+    std::string effective_qualification_matrix_id;
+    bool execution_validated = false;
+    bool selection_fallback_applied = false;
+    std::string preflight_stage;
+    std::string execution_policy;
+};
+
 struct TrainingTraceSummary {
     TrainingRandomness randomness;
     bool available = false;
@@ -167,7 +200,8 @@ struct TrainingTraceSummary {
     int latest_total_batches = 0;
     float latest_loss = 0.0f;
     float latest_accuracy = 0.0f;
-    std::vector<TrainingTraceEvent> recent_events;
+    TrainingRunScores scores;
+    std::vector<TrainingTraceEvent> recent_events, loader_events;
     std::vector<TrainingTraceEvent> materialization_events;
     std::vector<std::string> warnings;
     uint64_t transfer_event_count = 0;
@@ -275,7 +309,7 @@ public:
     TrainingTraceCollector(const TrainingTraceCollector&) = delete;
     TrainingTraceCollector& operator=(const TrainingTraceCollector&) = delete;
 
-    void StartRun(const std::string& run_id);
+    long long StartRun(const std::string& run_id);
     // Rebind an active preparation trace to the runtime's canonical run ID
     // without discarding already-recorded materialization evidence.
     bool ContinueRun(const std::string& run_id);
@@ -290,7 +324,8 @@ public:
                      float accuracy = 0.0f,
                      float duration_ms = 0.0f,
                      const std::string& status = "ok",
-                     const std::string& message = "");
+                     const std::string& message = "",
+                     const LoaderSample* loader = nullptr);
     // Adds a stage duration to the run's totals without recording an event.
     void RecordStageTiming(TrainingTraceStage stage, float duration_ms);
     // Same totals for a named span, e.g. "ModelForward 03 TransformerDecoder".
@@ -353,33 +388,26 @@ public:
                             uint64_t process_private_memory_bytes = 0,
                             uint64_t process_resident_growth_bytes = 0,
                             const std::string& process_private_memory_name = "",
-                            const std::string& process_memory_source = "");
-    void RecordValidationMetrics(int epoch,
-                                 float train_loss,
-                                 float train_accuracy,
-                                 float validation_loss,
-                                 float validation_accuracy,
-                                 float duration_ms = 0.0f);
-    void RecordCheckpointSaved(int epoch,
-                               const std::string& checkpoint_path,
-                               float validation_loss,
-                               float validation_accuracy,
-                               bool is_best_checkpoint);
-    void RecordCheckpointRestored(int epoch,
-                                  const std::string& checkpoint_path,
-                                  float validation_loss,
-                                  float validation_accuracy);
-    void RecordHeldOutTestMetrics(
-        int epoch,
-        float test_loss,
-        float test_accuracy,
-        const std::string& active_model_provenance,
-        const std::string& checkpoint_path);
+                            const std::string& process_memory_source = "",
+                            std::optional<long long> trace_start = {});
+    void RecordTaskEvent(TrainingTraceEvent event, std::optional<long long> trace_start,
+                         bool ends_preparation = false);
+    void SetRunMetric(RunMetric kind);
+    TrainingRunScores Scores() const;
+    void RecordEpochMetrics(RunScore train, RunScore validation, float duration_ms);
+    void RecordCheckpointSaved(int epoch, const std::string& checkpoint_path, float validation_loss,
+                               float validation_accuracy, bool is_best_checkpoint);
+    void RecordCheckpointRestored(int epoch, const std::string& checkpoint_path, float validation_loss,
+                                  float validation_accuracy, std::optional<float> best_c_index = {},
+                                  int64_t step = -1);
+    void RecordHeldOutTestMetrics(RunScore test, const std::string& active_model_provenance,
+                                  const std::string& checkpoint_path);
     void RecordTerminalEvent(const std::string& terminal_status,
                              const std::string& terminal_reason,
                              int epoch,
                              float loss,
-                             float accuracy);
+                             float accuracy,
+                             std::optional<long long> finish_if_active = {});
     void FinishRun(const std::string& status);
 
     void Configure(const TrainingTraceSettings& settings);
@@ -387,16 +415,20 @@ public:
     bool IsRunning() const;
     std::optional<TrainingNodeProgress> LatestNodeProgress() const;
     TrainingTraceSummary Snapshot() const;
+    // Each reader owns its cursor. Zero requests the first snapshot.
+    std::optional<TrainingTraceSummary> SnapshotIfChanged(uint64_t& cursor) const;
     // Returns when the trace file holds every snapshot handed to the writer
     // thread so far (a routine write still being made included).
     void FlushPersistedTrace();
     static TrainingTraceSummary LatestTrace();
+    static TrainingDeviceTrace LatestDeviceTrace();
     static std::optional<TrainingTraceSummary> LoadLastTrace();
 
 private:
     // Writes the trace file (training_trace_collector.cpp).
     class FileWriter;
 
+    friend class ScopedProbeDiagnostics;
     TrainingTraceCollector();
 
     // Snapshot() before the run-level fields derived from its events.
@@ -410,10 +442,13 @@ private:
     std::atomic<long long> run_started_ns_{0};
 
     mutable std::mutex mutex_;
+    uint64_t revision_ = 1;
     TrainingRandomness randomness_;
     std::string run_id_;
     std::string status_ = "idle";
-    std::deque<TrainingTraceEvent> events_;
+    TrainingRunScores scores_;
+    uint64_t next_sequence_ = 0;
+    std::deque<TrainingTraceEvent> events_, loader_events_;
     std::deque<TrainingTraceEvent> materialization_events_;
     std::vector<std::string> warnings_;
     TrainingTraceEvent execution_context_event_;

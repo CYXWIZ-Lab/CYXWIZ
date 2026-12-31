@@ -5,7 +5,8 @@
 
 #include "cyxwiz/optimization.h"
 
-#include "cyxwiz/optimizers/adam.h"
+#include "cyxwiz/optimizers/optimizer_limits.h"
+#include <limits>
 #include "cyxwiz/optimizers/adaptive.h"
 #include "cyxwiz/optimizers/sgd.h"
 
@@ -22,14 +23,11 @@ namespace {
 std::unique_ptr<Optimizer> Make(const OptimizerSetting& s, std::string& error) {
     switch (s.type) {
         case OptimizerType::SGD: return std::make_unique<SGDOptimizer>(s.learning_rate, s.momentum);
-        case OptimizerType::Adam: return std::make_unique<AdamOptimizer>(s.learning_rate);
-        case OptimizerType::AdamW: return std::make_unique<AdamWOptimizer>(s.learning_rate);
-        case OptimizerType::NAdam: return std::make_unique<NAdamOptimizer>(s.learning_rate);
         case OptimizerType::RMSprop: return std::make_unique<RMSpropOptimizer>(s.learning_rate, 0.99, 1e-8, s.momentum);
-        case OptimizerType::AdaGrad: return std::make_unique<AdaGradOptimizer>(s.learning_rate);
-        default: break;
+        default:
+            if (auto optimizer = CreateOptimizer(s.type, s.learning_rate)) return optimizer;
     }
-    error = "This optimizer is not offered for paths (SGD, Adam, AdamW, NAdam, RMSprop, AdaGrad are)";
+    error = "Unknown optimizer type";
     return nullptr;
 }
 
@@ -40,6 +38,7 @@ std::vector<double> ReadPoint(const Tensor& t, size_t n) {
 
 Tensor FloatTensor(const std::vector<double>& values) {
     std::vector<float> narrow(values.size());
+    // Start values and gradients have their own range checks below.
     std::transform(values.begin(), values.end(), narrow.begin(), [](double v) { return static_cast<float>(v); });
     return Tensor({values.size()}, narrow.data(), DataType::Float32);
 }
@@ -65,8 +64,10 @@ OptimizerPath Optimization::FollowOptimizer(const Expression& f, const std::vect
         path.error_message = "The start needs one value per variable";
         return path;
     }
-    if (!Finite(start)) {
-        path.error_message = "The start must be numbers";
+    if (!std::all_of(start.begin(), start.end(), [](double v) {
+            return optimizer_detail::ValidNonNegative(std::abs(v));
+        })) {
+        path.error_message = "The start must be numbers representable in Float32";
         return path;
     }
     if (steps < 0) {
@@ -121,6 +122,16 @@ OptimizerPath Optimization::FollowOptimizer(const Expression& f, const std::vect
             if (step == steps) break;
             if (stop && stop()) {
                 path.stopped = true;
+                break;
+            }
+            // One trajectory can leave the Float32 range while the other
+            // optimizers in the same comparison remain perfectly usable.
+            // Keep the last finite point and report the attempted step.
+            if (std::any_of(g.begin(), g.end(), [](double v) {
+                    return std::abs(v) > (std::numeric_limits<float>::max)();
+                })) {
+                path.diverged = true;
+                path.diverged_at = step + 1;
                 break;
             }
             std::map<std::string, Tensor> gradients{{"x", FloatTensor(g)}};

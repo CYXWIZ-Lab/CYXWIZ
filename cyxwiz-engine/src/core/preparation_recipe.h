@@ -6,9 +6,17 @@
 
 namespace gui {
 enum class NodeType;
+struct MLNode;
+struct SubgraphData;
 }
 
 namespace cyxwiz {
+
+struct SubgraphOrder;
+// Read-only training evidence for an editor snapshot. Execution still goes
+// through LowerPreparationRecipes and its saved-document validation.
+int PreparationRecipeOutput(const gui::MLNode& wrapper, const gui::SubgraphData& data,
+                            const SubgraphOrder& order);
 
 // Preparation Recipe, contract version 1 (TOFIX101 package B, data_studio_design.md).
 //

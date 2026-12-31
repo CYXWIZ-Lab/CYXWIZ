@@ -24,6 +24,7 @@ struct ParquetRowSplit {
     std::vector<uint8_t> bucket;        // per row, file order
     std::vector<int64_t> group_offset;  // first row of each row group
     std::array<size_t, 3> counts{};     // rows per split
+    std::array<uint64_t, 3> classes{};  // whole classes apart: classes per split
 };
 
 // ratios: train, validation, test. The rows split by the shared rule
@@ -33,12 +34,15 @@ struct ParquetRowSplit {
 // class, one to give each row a split from what its class still needs.
 // `quantile_bins`: a continuous target, stratified by its quantile bins
 // (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
-// in memory. Null with `error` set when the column cannot be read.
+// in memory. `whole_classes`: each class of `stratify_column` whole in one
+// split (AssignGroupParts), as in memory. Null with `error` set when the
+// column cannot be read, or the classes are fewer than the splits asked for.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
-                                                            std::string& error, bool quantile_bins = false);
+                                                            std::string& error, bool quantile_bins = false,
+                                                            bool whole_classes = false);
 
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the
@@ -104,6 +108,7 @@ public:
 
     // IBatcher interface
     Batch GetNextBatch() override;
+    void SkipBatches(size_t batches) override;
     void Reset() override;
     bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
@@ -125,6 +130,10 @@ public:
                           std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    bool SharesSource(const ParquetArrowBatcher& other) const {
+        return dataset_ && dataset_ == other.dataset_;
+    }
+    const ParquetRowSplit* RowSplit() const { return row_split_.get(); }
     // Not with a partition column (its values are not read here).
     std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
@@ -151,6 +160,7 @@ public:
     void SetClassBalancing(const std::string& mode, const std::string& target, uint32_t seed);
 
 private:
+    Batch ReadBatch(bool skip);
     // Configuration
     std::shared_ptr<ParquetBackedDataset> dataset_;
     std::string label_column_;
@@ -238,7 +248,7 @@ private:
     std::mt19937_64 balance_rng_;
     void FillRows(const arrow::Table& table, const int64_t* rows, size_t n, size_t dst,
                   std::vector<float>& batch_data, std::vector<int>& batch_labels,
-                  std::vector<float>& batch_labels_float) const;
+                  std::vector<float>& batch_labels_float, LoaderSample* sample = nullptr) const;
     void FinishBatch(Batch& batch, size_t rows_filled, std::vector<float>& batch_data,
                      const std::vector<int>& batch_labels, std::vector<float>& batch_labels_float) const;
     bool CountBalanceClasses();        // false: fewer than two classes, or the labels cannot be read

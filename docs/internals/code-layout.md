@@ -70,7 +70,7 @@ flowchart TD
 | Folder or file | Contents |
 | --- | --- |
 | `cyxwiz-backend/` | `include/cyxwiz/` (public headers, shipped in the SDK), `src/core/` (tensor, device, memory, engine start-up, C API), `src/algorithms/` (layers, losses, optimizers, activations, providers, text, signal, time series, classic ML, clustering, RL), `python/` (pybind11 bindings for `pycyxwiz`), `oneapi/` (SYCL kernels built with DPC++) |
-| `cyxwiz-engine/` | `src/` (below), `tests/` (Engine tests, the computation-truth and oracle harness), `python_tools/` (Python helpers the Engine runs: completion, variables, debugger, plot capture), `python/` (examples and requirements), `resources/`, `external/` (vendored ImNodes and others) |
+| `cyxwiz-engine/` | `src/` (below), `tests/` (Engine tests, the computation-truth and oracle harness), `python_tools/` (Python helpers the Engine runs: completion, variables, debugger, plot capture; `table_package/` holds the programs an exported table package runs), `python/` (examples and requirements), `resources/`, `external/` (vendored ImNodes and others) |
 | `cyxwiz-protocol/` | `proto/*.proto` and the CMake that generates C++ from them |
 | `cyxwiz-server-node/` | `src/` (daemon, GUI, TUI, job execution, deployment, security), `tests/`, `docs/` |
 | `plugins/` | `template/` (the starting point for a C++ plugin), `examples/` (activation nodes, data formats, image nodes, MLflow logger), `simulation/mujoco/`, `assistant/` (experimental) |
@@ -113,12 +113,17 @@ split when you add a screen ([Add a panel](add-a-panel.md)).
 | `cyxwiz-installer`, `cyxwiz-backend-pack-installer`, `cyxwiz-route-probe` | `cyxwiz-engine/src/backend_pack_manager_main.cpp`, `backend_pack_installer_main.cpp` | `cmake/CyxWizInstallerTargets.cmake` |
 | `cyxwiz-server-daemon` | `cyxwiz-server-node/src/daemon_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
 | `cyxwiz-server-gui` (GUI, and TUI with FTXUI) | `cyxwiz-server-node/src/gui_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
+| `cyxwiz-node` (commands) | `cyxwiz-server-node/src/cli/node_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
 | `pycyxwiz` | `cyxwiz-backend/python/bindings.cpp` | `cyxwiz-backend/CMakeLists.txt` |
 | Tools | `cyxwiz-graph-compile-check`, `cyxwiz-plugin-check`, `cyxwiz-training-profile` and the benchmarks | `cyxwiz-engine/CMakeLists.txt` |
 
 `cyxwiz-engine --export-code <pytorch|tensorflow|keras|pycyxwiz> <graph>
-<out>` writes a graph's generated code without opening a window, and
-`--package-smoke` checks an installed package's runtime; both exit after.
+<out>` writes a graph's generated code without opening a window,
+`--export-package <graph> <out>` writes a table graph as a folder that scores
+new rows without the Engine (`core/table_package.h`;
+[how to use it](../user-guide/deployment/run-a-table-model-without-the-engine.md)),
+and `--package-smoke` checks an installed package's runtime; all three exit
+after.
 
 ## Adding something
 

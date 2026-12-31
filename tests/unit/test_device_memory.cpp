@@ -5,7 +5,17 @@
 
 #include <arrayfire.h>
 
+#include <cstdlib>
+#include <string>
 #include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 // The CPU backend, whatever the machine's default is: these checks are about
 // the bookkeeping, not about a graphics card.
@@ -15,6 +25,27 @@ void UseCpu() {
     af::setBackend(AF_BACKEND_CPU);
 }
 }  // namespace
+
+TEST_CASE("ArrayFire opens no window", "[device_memory]") {
+    // On the device the tests were asked to use: the CPU never has one
+    cyxwiz::Initialize();
+    af::constant(1.0f, 4).eval();
+    CHECK(std::getenv("AF_DISABLE_GRAPHICS") != nullptr);
+#ifdef _WIN32
+    std::string windows;
+    EnumWindows(
+        [](HWND window, LPARAM found) -> BOOL {
+            DWORD owner = 0;
+            char name[100] = {};
+            GetWindowThreadProcessId(window, &owner);
+            GetClassNameA(window, name, sizeof(name));
+            if (owner == GetCurrentProcessId()) *reinterpret_cast<std::string*>(found) += std::string(name) + " ";
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&windows));
+    CHECK(windows.find("GLFW") == std::string::npos);
+#endif
+}
 
 TEST_CASE("Held device memory follows what ArrayFire allocates", "[device_memory]") {
     UseCpu();
@@ -54,6 +85,51 @@ TEST_CASE("Releasing unused device memory reports what it gave back", "[device_m
     }
     cyxwiz::ReleaseUnusedDeviceMemory();
     REQUIRE(cyxwiz::FreeUnusedDeviceMemory().freed_bytes() == 0);
+}
+
+TEST_CASE("What is kept for reuse is bounded by the device's memory", "[device_memory]") {
+    const auto too_much = [](std::uint64_t allocated_mb, std::uint64_t in_use_mb, std::uint64_t device_mb) {
+        cyxwiz::DeviceMemoryHeld held;
+        held.known = true;
+        held.allocated_bytes = allocated_mb << 20;
+        held.in_use_bytes = in_use_mb << 20;
+        return cyxwiz::KeptDeviceMemoryIsTooMuch(held, device_mb << 20);
+    };
+    REQUIRE_FALSE(too_much(2400, 1500, 4096));  // under 60 % of the device
+    REQUIRE(too_much(2500, 1500, 4096));
+    REQUIRE_FALSE(too_much(3000, 2700, 4096));  // little to free: the arrays themselves are large
+    REQUIRE_FALSE(too_much(1000, 0, 0));        // a device whose memory is not known
+    REQUIRE(too_much(1100, 0, 0));
+    REQUIRE_FALSE(too_much(5000, 3000, 0));
+    REQUIRE_FALSE(cyxwiz::KeptDeviceMemoryIsTooMuch({}, 0));
+}
+
+TEST_CASE("ArrayFire reuses buffers past its own count of 1000, and the bound frees them", "[device_memory]") {
+    UseCpu();
+    af::deviceGC();
+    std::vector<af::array> held;
+    for (int i = 0; i < 1100; ++i) {
+        held.push_back(af::constant(static_cast<float>(i), 16));
+        held.back().eval();
+    }
+    {
+        af::array block = af::constant(1.0f, 1 << 20);  // 4 MB
+        block.eval();
+    }
+    const auto kept = cyxwiz::ReadDeviceMemoryHeld();
+    af::array other = af::constant(2.0f, 32);
+    other.eval();
+    // The 4 MB buffer outlives another allocation.
+    REQUIRE(kept.allocated_bytes >= kept.in_use_bytes + (4u << 20));
+    REQUIRE(cyxwiz::ReadDeviceMemoryHeld().allocated_bytes >= kept.allocated_bytes);
+    REQUIRE_FALSE(cyxwiz::BoundKeptDeviceMemory());
+    held.clear();
+    {
+        af::array block = af::constant(1.0f, 300 << 20);  // 1.2 GB unused is past the bound
+        block.eval();
+    }
+    REQUIRE(cyxwiz::BoundKeptDeviceMemory());
+    REQUIRE(cyxwiz::ReadDeviceMemoryHeld().allocated_bytes < (64u << 20));
 }
 
 TEST_CASE("Another thread sees the last reading without touching ArrayFire", "[device_memory]") {

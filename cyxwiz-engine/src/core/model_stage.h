@@ -18,10 +18,11 @@
 //
 // Not split in this version, each refused with why (StageProblem): a graph
 // that runs on the graph runtime (merge / split ops, multi-input layers, a
-// source with named parts, several losses); a cut between a weight-tied
-// output projection and its Embedding; layers that read padded rows'
-// lengths; global-norm gradient clipping (it takes every stage's gradients);
-// gradient accumulation over several batches; weight decay exclusions.
+// source with named parts, several losses); a cut that the model cut contract
+// refuses (MayCutBetweenMachines: between a weight-tied output projection and
+// its Embedding, for one); layers that read padded rows' lengths; global-norm
+// gradient clipping (it takes every stage's gradients); gradient accumulation
+// over several batches; weight decay exclusions.
 // A stage runs on ArrayFire (no fused Dense chains), one micro-batch at a
 // time (each module keeps its last input for its backward).
 
@@ -100,10 +101,6 @@ public:
     // with the run's penalty; a plain Adam through the joint route while the
     // device's provider takes it).
     void Step();
-    // From here on each tensor is stepped on its own: the joint route writes
-    // every new tensor beside every old one, three times the parameters more
-    // at once, and leaves the same values. `why`: for the log.
-    void StepPerTensor(std::string why) { joint_adam_ = {false, std::move(why)}; }
 
 private:
     ModelStage(const TrainingConfiguration& config, const ModelStageRange& range);

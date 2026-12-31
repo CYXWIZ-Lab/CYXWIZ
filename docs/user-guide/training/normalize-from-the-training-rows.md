@@ -83,10 +83,9 @@ column** gives every column its own mean and std, so each one is centred at
   times (the largest column std over the smallest, constant columns left
   out), a note names the narrowest and widest columns and points to
   **Each column**. The run start logs it and Properties shows it under
-  the values; **Compile** shows it too when the table is in memory and no
-  step before the Data Split makes it (from a sample of at most 1,000,000
-  values, rows spread evenly over the table). The run goes on; it is a
-  note, not an error.
+  the values; **Compile** shows it too when it can look at the training
+  table (the look described under *Columns that share one range* below).
+  The run goes on; it is a note, not an error.
 - On a table of more than 12 columns, Properties lists the first 12 with
   *and K more columns*; **Show all** opens every column in a scrolled
   list.
@@ -114,14 +113,45 @@ and every one holds whole numbers from 0 to 255, or every one lies within
 
 The Engine looks at a bounded sample of the training table (at most
 1,000,000 values, spread evenly over the rows), the same one **Compile**
-reads. It can look only when the table is loaded in memory, no step
-before the Data Split makes it, and a chosen Label column is in the
-table.
+reads. It can look when the table is loaded, in memory or on disk, and a
+chosen Label column is in the table. A table kept on disk (Parquet) is
+read in up to 16 slices of rows spread evenly over the whole file, the
+last ending at its last row; only the pages that hold a slice are
+unpacked, and a file where that would mean unpacking more than 64 MB is
+read in fewer slices, never fewer than 4 (a wide file then unpacks what 4
+slices take). Each column's lowest and highest value come from
+the file's own statistics, so a rare value in the rows not read still
+counts.
+
+When steps before the Data Split make the training table (a Column
+Filter, an SQL Query), the Engine looks at the table their last run made
+(**Execute Pipeline** on the canvas, or the run a training start, a
+Smoke Run, the Debugger, a checkpoint test or a Plot makes of them),
+while it is current. A step edited, a Data Input
+reloaded or that table released since the run leaves nothing to look at
+until the steps run again. The run's table is matched to the steps'
+settings and the Data Inputs' tables only, not to other files a step
+reads by path (a lookup or join file, an extension that reads from
+disk): when such a file changes, the note and the new Normalize's
+default still follow the last run until that step runs again.
+
+When Data Studio's **Profile** has profiled the loaded table, the Engine
+reads each column's lowest and highest value, mean and std from that
+profile (every row) instead of a sample, while that table is still the
+one loaded. Whole numbers come from the column's type: a decimal column
+within 0..255 does not say whether it holds whole numbers, so unless
+every column lies within 0..1 the Engine reads the sample instead. A
+column with texts marked as missing is left to the sample too.
 
 - A new Normalize on such a table stays at **One value**. When the Engine
   cannot look (the Data Input not loaded yet, a Label column the table
   lacks), nothing is known: the Normalize starts at **Each column** like
-  any table, and the run start's note says that **One value** fits.
+  any table, and the run start's note says that **One value** fits. A new
+  Normalize never reads a file itself: a table on disk is known once the
+  canvas's background compile (a moment after each change) has looked at
+  it or Data Studio's **Profile** has profiled it. **Compile** from the
+  menu, a training start and the Debugger do not read the file for this
+  either: they use what those two found.
 - **One value** on such a table gets no spread note.
 - **Each column** on such a table gets a note, at the run start and in
   **Compile**, that **One value** scales them all by one mean and std.

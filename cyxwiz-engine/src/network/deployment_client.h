@@ -4,9 +4,6 @@
 #include <string>
 #include <memory>
 #include <vector>
-#include <functional>
-#include <atomic>
-#include <thread>
 
 // Fix Windows macro conflict with protobuf DeviceCapabilities message
 #ifdef _WIN32
@@ -24,12 +21,9 @@ namespace network {
  * Configuration for model deployment
  */
 struct DeploymentConfig {
-    std::string model_path;         // Path to .cyxmodel file
-    std::string model_name;         // Display name (optional, derived from path if empty)
-    int port = 8080;                // Inference server port
-    int gpu_layers = 0;             // GPU layers (0 = CPU only)
-    int context_size = 2048;        // Context window size
-    bool enable_terminal = false;   // Enable terminal access
+    std::string model_path;         // UTF-8; the node opens this file, so both run on one computer
+    int gpu_layers = 0;             // GPU layers of a language model (0 = CPU only)
+    int context_size = 2048;        // Context window size of a language model
 };
 
 /**
@@ -49,18 +43,17 @@ struct DeploymentSummary {
     std::string id;
     std::string model_name;
     std::string model_path;
-    int status;  // DeploymentStatus enum
-    int port;
-    int gpu_layers;
-    uint64_t request_count;
-    double avg_latency_ms;
+    int status = 0;              // DeploymentStatus enum
+    std::string status_message;  // why it could not be loaded
+    std::string endpoint_url;
+    uint64_t request_count = 0;
 };
 
 /**
  * DeploymentClient - Connect to Server Node and manage deployments
  *
  * Uses gRPC to communicate with the Server Node's DeploymentService
- * on port 50055 (default).
+ * on port 50056 (default).
  */
 class DeploymentClient {
 public:
@@ -73,7 +66,7 @@ public:
 
     /**
      * Connect to Server Node
-     * @param server_address Address in format "host:port" (e.g., "localhost:50055")
+     * @param server_address Address in format "host:port" (e.g., "localhost:50056")
      * @return true if connected successfully
      */
     bool Connect(const std::string& server_address);
@@ -101,14 +94,6 @@ public:
     DeploymentResult Deploy(const DeploymentConfig& config);
 
     /**
-     * Deploy a model asynchronously
-     * @param config Deployment configuration
-     * @param callback Called when deployment completes
-     */
-    void DeployAsync(const DeploymentConfig& config,
-                     std::function<void(const DeploymentResult&)> callback);
-
-    /**
      * List active deployments
      * @param deployments Output vector of deployment summaries
      * @return true if successful
@@ -116,26 +101,11 @@ public:
     bool ListDeployments(std::vector<DeploymentSummary>& deployments);
 
     /**
-     * Get deployment status
-     * @param deployment_id Deployment ID
-     * @param summary Output deployment summary
-     * @return true if found
-     */
-    bool GetDeployment(const std::string& deployment_id, DeploymentSummary& summary);
-
-    /**
      * Stop a deployment
      * @param deployment_id Deployment ID to stop
      * @return true if stopped successfully
      */
     bool StopDeployment(const std::string& deployment_id);
-
-    /**
-     * Delete a deployment (removes from server)
-     * @param deployment_id Deployment ID to delete
-     * @return true if deleted successfully
-     */
-    bool DeleteDeployment(const std::string& deployment_id);
 
     /**
      * Get last error message
@@ -163,16 +133,12 @@ private:
     void AddAuthMetadata(grpc::ClientContext& context);
 
     bool connected_ = false;
-    std::atomic<bool> shutdown_requested_{false};
     std::string server_address_;
     std::string last_error_;
     std::string auth_token_;  // JWT token for authentication
 
     std::shared_ptr<grpc::Channel> channel_;
     std::unique_ptr<cyxwiz::protocol::DeploymentService::Stub> stub_;
-
-    // Background thread for async operations (prevents use-after-free)
-    std::thread async_thread_;
 };
 
 } // namespace network

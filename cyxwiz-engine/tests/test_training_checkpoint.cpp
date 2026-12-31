@@ -23,14 +23,16 @@
 // not the newest sets the later checkpoints aside (older-<name>), writes its
 // own and ends on its own best; a best that cannot be saved is said loudly and
 // the run keeps comparing with the best it kept. A stop with a checkpoint
-// during a generation preview keeps the epoch; a stop inside a
-// gradient-accumulation window says no checkpoint holds that batch. A save
-// cut short does not block its position; names order by their numbers; a run
-// without the crash recorder's id still gets a folder of its own.
+// during a generation preview keeps the epoch; one inside a
+// gradient-accumulation window finishes the window first. By the clock, a long
+// epoch keeps a checkpoint inside it. A save cut short does not block its
+// position; names order by their numbers; a run without the crash recorder's
+// id still gets a folder of its own.
 
 #include "../src/core/arrow_dataset.h"
 #include "oracle/training_oracle_test.h"
 #include "../src/core/checkpoint_manifest.h"
+#include "../src/core/checkpoint_payload_io.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_builder.h"
@@ -41,6 +43,9 @@
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/studio_live_debug.h"
+#include "../src/core/studio_replay_scope.h"
+#include "../src/core/crash_run_recorder.h"
 #include "format_one_checkpoint_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -53,11 +58,14 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -400,6 +408,17 @@ void TestRunCheckpoint(const fs::path& work) {
     const auto latest = cyxwiz::FindRunCheckpoint(work / "resume", cyxwiz::RunCheckpoint::LatestResume);
     Check(latest.has_value() && latest->filename() == "resume-0003-0000000", "the newest checkpoint is after epoch 2");
     if (!latest) return;
+    Check(cyxwiz::ReadCheckpointGraph(*latest, identity.run_id) == identity.graph_json &&
+              cyxwiz::ReadCheckpointGraph(*latest, "unrelated").empty(),
+          "graph-only lookup verifies the run ID");
+    const auto graph_only = work / "graph-only";
+    fs::create_directories(graph_only);
+    for (const auto* file : {"manifest.json", "graph.cyxgraph"})
+        fs::copy_file(*latest / file, graph_only / file, fs::copy_options::overwrite_existing);
+    Check(cyxwiz::ReadCheckpointGraph(graph_only, identity.run_id) == identity.graph_json,
+          "recording lookup skips model and optimizer payloads");
+    std::ofstream(graph_only / "graph.cyxgraph", std::ios::app) << ' ';
+    Check(cyxwiz::ReadCheckpointGraph(graph_only, identity.run_id).empty(), "damaged graph is rejected");
 
     std::string error;
     const auto view = cyxwiz::OpenCheckpoint(*latest, error);
@@ -444,6 +463,29 @@ void TestRunCheckpoint(const fs::path& work) {
 
     std::string manifest_error;
     const auto manifest = cyxwiz::LoadCheckpointManifestV2(*latest, manifest_error);
+    if (manifest) {
+        cyxwiz::CheckpointPreview preview;
+        std::string problem;
+        const bool inspected = cyxwiz::ReadCheckpointPreview(*latest, *manifest, preview, problem);
+        Check(inspected && preview.step == view->Runtime().optimizer_step_count && !preview.model.empty(),
+              "checkpoint inspection agrees with the saved runtime: " + problem);
+        for (const auto& [key, slice] : preview.model)
+            Check(!slice.values.empty() && slice.values.size() <= 8, "bounded model preview for " + key);
+        for (const auto& [key, slice] : preview.state)
+            Check(slice.values.size() <= 8, "bounded optimizer preview for " + key);
+        for (const auto& [key, slice] : preview.model) {
+            cyxwiz::CheckpointPreview page;
+            Check(cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements-1) &&
+                  page.model.at(key).values.size() == 1 && page.model.at(key).start == slice.elements-1,
+                  "read final parameter scalar");
+            Check(!cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements),
+                  "reject one-past-end page");
+        }
+        auto wrong = *manifest;
+        ++wrong.optimizer_step;
+        Check(!cyxwiz::ReadCheckpointPreview(*latest, wrong, preview, problem),
+              "reject optimizer step mismatch");
+    }
     const auto validation = manifest ? cyxwiz::ValidateCheckpointManifestV2(*manifest) : cyxwiz::CheckpointManifestValidation{};
     std::string missing;
     for (const auto& item : validation.missing_exact_resume_state) missing += " " + item;
@@ -820,13 +862,15 @@ void TestBestRestoreAgainstPyTorch(const fs::path& work, const fs::path& fixture
 // A paused run stopped with a checkpoint keeps the batch it paused on (the
 // GUI's Pause, then Stop and keep a checkpoint): the stop ends the wait for
 // the pause, and that end saves the checkpoint as a stop between batches
-// does. Before, it ended the epoch with nothing saved.
-void TestStopWhilePaused(const fs::path& work) {
+// does. Before, it ended the epoch with nothing saved. Paused inside a
+// gradient-accumulation window, it finishes the window first.
+void TestStopWhilePaused(const fs::path& work, int accumulation, int kept_at) {
     auto config = MakeNoiseConfig();
     config.save_best_checkpoint = false;
     config.early_stopping_patience = 0;
+    config.grad_accum_steps = accumulation;
     const auto dataset = MakeNoiseDataset();
-    const fs::path folder = work / "paused";
+    const fs::path folder = work / ("paused_" + std::to_string(accumulation));
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     executor.SetRunFolder(folder);
     executor.EnableResumeCheckpoints({"paused"}, 100);
@@ -841,11 +885,58 @@ void TestStopWhilePaused(const fs::path& work) {
     });
     if (stopper.joinable()) stopper.join();
     const auto m = executor.GetMetrics();
-    const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, 2);
+    const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, kept_at);
     Check(m.terminal_status == "cancelled" && fs::exists(checkpoint / "manifest.json"),
           "a run paused at epoch 2's batch 2 and stopped with a checkpoint keeps " + checkpoint.filename().string() +
               " (" + m.terminal_status + ", last checkpoint '" +
               fs::path(m.last_resume_checkpoint).filename().string() + "')");
+}
+
+// A run held inside a batch by a Studio Debugger breakpoint and stopped with
+// a checkpoint trains that batch to its end and keeps it. Before, the stop
+// dropped the batch and left the epoch with nothing saved (a plain Stop still
+// drops it: test_training_executor_arrow_parquet).
+void TestStopAtABreakpoint(const fs::path& work) {
+    for (const bool backward : {false, true}) {
+        auto config = MakeNoiseConfig();
+        config.save_best_checkpoint = false;
+        config.early_stopping_patience = 0;
+        for (size_t i = 0; i < config.layers.size(); ++i) config.layers[i].node_id = 10 * (static_cast<int>(i) + 1);
+        cyxwiz::LiveMarker marker;
+        marker.watches = {{30, 2, backward, {0, 1.0f, true}}};  // the last layer, at its first call
+        const auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
+        const fs::path folder = work / (backward ? "breakpoint_backward" : "breakpoint_forward");
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeNoiseDataset(), "label"));
+        executor.SetRunFolder(folder);
+        executor.EnableResumeCheckpoints({"breakpoint"}, 100);
+        executor.SetStudioDebug({}, live);
+        std::atomic<bool> done{false}, held{false};
+        std::thread controls([&] {
+            for (; !done; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+                if (!live->Read().paused) continue;
+                held = true;
+                executor.StopWithCheckpoint();
+                return;
+            }
+        });
+        try {
+            executor.Train(3, config.batch_size, nullptr, nullptr, nullptr);
+        } catch (...) {
+            done = true;
+            controls.join();
+            throw;
+        }
+        done = true;
+        controls.join();
+        const auto m = executor.GetMetrics();
+        const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(1, 1);
+        Check(held && m.terminal_status == "cancelled" && m.optimizer_step_count == 1 &&
+                  fs::exists(checkpoint / "manifest.json"),
+              std::string("a run stopped with a checkpoint at a ") + (backward ? "backward" : "forward") +
+                  " breakpoint keeps its batch (held " + (held ? "yes" : "no") + ", " + m.terminal_status + ", steps " +
+                  std::to_string(m.optimizer_step_count) + ", last checkpoint '" +
+                  fs::path(m.last_resume_checkpoint).filename().string() + "')");
+    }
 }
 
 // The resume checks the plan (TOFIX242 2.6f). A first part trains 2 epochs of
@@ -1220,27 +1311,182 @@ void TestStopDuringGenerationPreview(const fs::path& work) {
     std::cout << "PASS: a stop during a generation preview keeps the epoch\n";
 }
 
-// A stop with a checkpoint inside a gradient-accumulation window keeps no
-// checkpoint at that batch (its gradients are not in the weights) and says so.
+// A stop with a checkpoint inside a gradient-accumulation window trains the
+// window's other batches first (no checkpoint can hold gradients that are in
+// no weights yet) and keeps the checkpoint at its end; the run continued from
+// it ends on the weights of the run that was never stopped. A plain Stop after
+// it ends the run at once, and the run says that nothing holds that batch.
 void TestStopInsideAccumulationWindow(const fs::path& work) {
-    auto config = MakeNoiseConfig();
+    auto config = MakeNoiseConfig();  // 6 batches an epoch: a window of 4 and one of 2
     config.save_best_checkpoint = false;
     config.early_stopping_patience = 0;
-    config.grad_accum_steps = 2;
-    const fs::path folder = work / "accumulation_stop";
-    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeNoiseDataset(), "label"));
+    config.grad_accum_steps = 4;
+    const auto dataset = MakeNoiseDataset();
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    straight.Train(3, config.batch_size, nullptr, nullptr, nullptr);
+    const auto straight_weights = Values(straight.GetModel()->GetParameters());
+
+    struct Case {
+        int stop_at;  // the batch of epoch 2 the stop lands on
+        int kept_at;  // the batch the checkpoint holds: its window's last
+    };
+    for (const Case c : {Case{1, 4}, Case{3, 4}, Case{4, 4}, Case{5, 6}}) {
+        const std::string name = "a stop with a checkpoint at batch " + std::to_string(c.stop_at) + " of windows of 4";
+        const fs::path folder = work / ("accumulation_stop_" + std::to_string(c.stop_at));
+        const fs::path checkpoint = folder / cyxwiz::TrainingResumeCheckpointName(2, c.kept_at);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        executor.SetRunFolder(folder);
+        executor.EnableResumeCheckpoints({"accumulation_stop"}, 100);
+        int last_batch = 0;
+        executor.Train(3, config.batch_size, [&](int epoch, int batch, int, float, float) {
+            if (epoch != 2) return;
+            last_batch = batch;
+            if (batch == c.stop_at) executor.StopWithCheckpoint();
+        });
+        const auto m = executor.GetMetrics();
+        Check(m.terminal_status == "cancelled" && last_batch == c.kept_at && fs::exists(checkpoint / "manifest.json") &&
+                  !HasWarning("ResumeCheckpoint.Skipped"),
+              name + " trains to batch " + std::to_string(c.kept_at) + " and keeps it (" + m.terminal_status +
+                  ", last batch " + std::to_string(last_batch) + ", last checkpoint '" +
+                  fs::path(m.last_resume_checkpoint).filename().string() + "')");
+        cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        resumed.EnableResumeCheckpoints({"accumulation_stop"}, 100);
+        resumed.SetResumeFrom(checkpoint);
+        resumed.Train(3, config.batch_size, nullptr, nullptr, nullptr);
+        const auto r = resumed.GetMetrics();
+        Check(r.terminal_status == "completed" && resumed.GetModel() &&
+                  Values(resumed.GetModel()->GetParameters()) == straight_weights,
+              name + ": the run continued from it ends on the unstopped run's weights, bit for bit (" +
+                  r.terminal_status + " " + r.terminal_reason + ")");
+    }
+
+    const fs::path folder = work / "accumulation_stop_now";
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     executor.SetRunFolder(folder);
     executor.EnableResumeCheckpoints({"accumulation_stop"}, 100);
+    int last_batch = 0;
     executor.Train(3, config.batch_size, [&](int epoch, int batch, int, float, float) {
-        if (epoch == 2 && batch == 1) executor.StopWithCheckpoint();
+        if (epoch != 2) return;
+        last_batch = batch;
+        if (batch == 1) executor.StopWithCheckpoint();
+        if (batch == 2) executor.Stop();
     });
     const auto m = executor.GetMetrics();
-    Check(m.terminal_status == "cancelled" &&
-              !fs::exists(folder / cyxwiz::TrainingResumeCheckpointName(2, 1)),
-          "a stop inside an accumulation window keeps no checkpoint at that batch (" + m.terminal_status + ")");
+    const auto newest = cyxwiz::FindRunCheckpoint(folder, cyxwiz::RunCheckpoint::LatestResume);
+    Check(m.terminal_status == "cancelled" && last_batch == 2 && newest &&
+              newest->filename().string() == cyxwiz::TrainingResumeCheckpointName(2, 0),
+          "a Stop after it ends the run at once, with the epoch end before it kept (last batch " +
+              std::to_string(last_batch) + ", newest '" + (newest ? newest->filename().string() : std::string()) + "')");
     Check(HasWarning("ResumeCheckpoint.Skipped: stopped inside a gradient-accumulation window"),
-          "a stop inside an accumulation window says no checkpoint holds that batch");
-    std::cout << "PASS: a stop inside an accumulation window says what is kept\n";
+          "a stop that cuts an accumulation window short says no checkpoint holds that batch");
+    std::cout << "PASS: a stop inside an accumulation window finishes it, a second one does not\n";
+}
+
+// With an interval, a finished step inside an epoch keeps a resume checkpoint
+// once the interval has passed since the last one. It comes on top of the
+// epoch ends the run keeps and the next checkpoint replaces it; a run
+// continued from one, as after a crash, ends on the weights of the run that
+// was never cut.
+void TestClockResumeCheckpoints(const fs::path& work) {
+    auto config = MakeNoiseConfig();  // 6 batches an epoch
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    const auto dataset = MakeNoiseDataset();
+    const auto kept = [](const fs::path& folder) {
+        std::set<std::string> names;
+        for (const auto& entry : fs::directory_iterator(folder)) {
+            const std::string name = entry.path().filename().string();
+            if (name.rfind("resume-", 0) == 0) names.insert(name);
+        }
+        return names;
+    };
+    const auto at = [](int epoch, int batch) { return cyxwiz::TrainingResumeCheckpointName(epoch, batch); };
+    using Saved = std::vector<std::pair<int, int>>;  // {epoch, batch}; batch 0: the epoch's end
+
+    // Each step takes longer than the interval.
+    const auto slow = [](int, int, int, float, float) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+    const fs::path folder = work / "clock", cut = work / "clock_cut";
+    Saved saved;
+    std::set<std::string> inside;
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    executor.SetRunFolder(folder);
+    executor.EnableResumeCheckpoints({"clock"}, 2);
+    executor.SetResumeCheckpointInterval(std::chrono::milliseconds(1));
+    executor.SetResumeCheckpointCallback([&](const fs::path& checkpoint, int epoch, int batch) {
+        saved.emplace_back(epoch, batch);
+        if (epoch != 3 || batch != 4) return;
+        inside = kept(folder);
+        fs::create_directories(cut);
+        fs::copy(checkpoint, cut / checkpoint.filename(), fs::copy_options::recursive);
+    });
+    executor.Train(3, config.batch_size, slow);
+    Saved every_step;
+    for (int epoch = 1; epoch <= 3; ++epoch)
+        for (const int batch : {1, 2, 3, 4, 5, 0}) every_step.emplace_back(epoch, batch);
+    Check(saved == every_step, "an interval shorter than a step keeps a checkpoint after every step (" +
+                                   std::to_string(saved.size()) + " of " + std::to_string(every_step.size()) + ")");
+    Check(inside == std::set<std::string>{at(2, 0), at(3, 0), at(3, 4)},
+          "inside epoch 3 the run holds its two epoch ends and the clock's newest (" + std::to_string(inside.size()) + ")");
+    Check(kept(folder) == std::set<std::string>{at(3, 0), at(4, 0)},
+          "at its end the run holds its two newest epoch ends (" + std::to_string(kept(folder).size()) + ")");
+
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    resumed.EnableResumeCheckpoints({"clock"}, 2);
+    resumed.SetResumeFrom(cut / at(3, 4));
+    resumed.Train(3, config.batch_size, nullptr, nullptr, nullptr);
+    const auto r = resumed.GetMetrics();
+    Check(r.terminal_status == "completed" && resumed.GetModel() && executor.GetModel() &&
+              Values(resumed.GetModel()->GetParameters()) == Values(executor.GetModel()->GetParameters()),
+          "a run cut inside epoch 3 and continued from the clock's checkpoint ends on the uncut run's weights, bit for "
+          "bit (" + r.terminal_status + " " + r.terminal_reason + ")");
+
+    // A stop that comes while the clock's checkpoint is being written: the
+    // same batch is kept once, and it counts as the stop's.
+    {
+        cyxwiz::TrainingExecutor stopped(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        stopped.SetRunFolder(work / "clock_stop");
+        stopped.EnableResumeCheckpoints({"clock"}, 1);
+        stopped.SetResumeCheckpointInterval(std::chrono::milliseconds(1));
+        Saved written;
+        stopped.SetResumeCheckpointCallback([&](const fs::path&, int epoch, int batch) {
+            written.emplace_back(epoch, batch);
+            if (epoch == 2 && batch == 3) stopped.StopWithCheckpoint();
+        });
+        stopped.Train(3, config.batch_size, slow);
+        const auto s = stopped.GetMetrics();
+        Check(s.terminal_status == "cancelled" && written.back() == std::pair<int, int>{2, 3} &&
+                  fs::path(s.last_resume_checkpoint).filename().string() == at(2, 3) &&
+                  fs::exists(work / "clock_stop" / at(2, 3) / "manifest.json"),
+              "a stop while the clock's checkpoint is written keeps that one (" + s.terminal_status + ", last '" +
+                  fs::path(s.last_resume_checkpoint).filename().string() + "')");
+        for (const auto& event : cyxwiz::TrainingTraceCollector::Instance().Snapshot().recent_events)
+            Check(event.stage != "ResumeCheckpoint.Failed", "no save fails: " + event.message);
+    }
+
+    // No interval, one longer than the run, and one inside accumulation
+    // windows of 4 (only a finished step is kept).
+    struct Case {
+        std::string name;
+        std::chrono::milliseconds interval;
+        int accumulation;
+        Saved saved;
+    };
+    const std::vector<Case> cases = {{"none", std::chrono::milliseconds(0), 1, {{1, 0}, {2, 0}}},
+                                     {"an hour", std::chrono::hours(1), 1, {{1, 0}, {2, 0}}},
+                                     {"windows", std::chrono::milliseconds(1), 4, {{1, 4}, {1, 0}, {2, 4}, {2, 0}}}};
+    for (const Case& c : cases) {
+        config.grad_accum_steps = c.accumulation;
+        Saved found;
+        cyxwiz::TrainingExecutor run(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        run.SetRunFolder(work / ("clock_" + std::to_string(c.interval.count()) + "_" + std::to_string(c.accumulation)));
+        run.EnableResumeCheckpoints({"clock"}, 2);
+        run.SetResumeCheckpointInterval(c.interval);
+        run.SetResumeCheckpointCallback([&](const fs::path&, int epoch, int batch) { found.emplace_back(epoch, batch); });
+        run.Train(2, config.batch_size, slow);
+        Check(found == c.saved, "interval '" + c.name + "': " + std::to_string(found.size()) + " checkpoints, expected " +
+                                    std::to_string(c.saved.size()));
+    }
+    std::cout << "PASS: a long epoch keeps a checkpoint by the clock\n";
 }
 
 // A save cut short (a folder without its manifest) does not refuse that
@@ -1326,14 +1572,36 @@ int main(int, char** argv) {
     TestPreparationRoundTrip();
     TestSchedulerJson();
     TestRunCheckpoint(work);
+    {
+        auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+        auto& crash = cyxwiz::CrashRunRecorder::Instance();
+        trace.FlushPersistedTrace();
+        const auto id = trace.Snapshot().run_id;
+        const auto before = cyxwiz::CrashRunRecorder::LoadLastRun();
+        const auto folder = work / "private_replay";
+        {
+            cyxwiz::StudioReplayScope scope(folder);
+            Check(&trace != &cyxwiz::TrainingTraceCollector::Instance() &&
+                      &crash != &cyxwiz::CrashRunRecorder::Instance(), "private replay recorders");
+            cyxwiz::TrainingTraceCollector::Instance().StartRun("verification");
+            cyxwiz::CrashRunRecorder::Instance().StartTrainingRun(cyxwiz::TrainingConfiguration{}, 1, 1, 1);
+            Check(fs::exists(folder / "current_run.json"), "private replay diagnostics");
+        }
+        const auto after = cyxwiz::CrashRunRecorder::LoadLastRun();
+        Check(cyxwiz::TrainingTraceCollector::Instance().Snapshot().run_id == id &&
+                  before && after && before->run_id == after->run_id, "verification preserves the previous run");
+    }
     TestFormatOne(work);
     TestBestAcrossResume(work);
     TestResumePlan(work);
-    TestStopWhilePaused(work);
+    TestStopWhilePaused(work, 1, 2);
+    TestStopWhilePaused(work, 4, 4);
+    TestStopAtABreakpoint(work);
     TestResumeFromOlderCheckpoint(work);
     TestBestSaveFailureIsLoud(work);
     TestStopDuringGenerationPreview(work);
     TestStopInsideAccumulationWindow(work);
+    TestClockResumeCheckpoints(work);
     TestCheckpointFolderNames(work);
     TestRunIdFallback(work);
     TestBestRestoreAgainstPyTorch(work, FixturePath(argv[0]));

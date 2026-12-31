@@ -132,6 +132,7 @@ struct ImNodeData
 {
     int    Id;
     ImVec2 Origin; // The node origin is in editor space
+    ImVec2 DisplayOffset = ImVec2(0.f, 0.f);
     ImRect TitleBarContentRect;
     ImRect Rect;
 
@@ -188,6 +189,7 @@ struct ImLinkData
 {
     int Id;
     int StartPinIdx, EndPinIdx;
+    float BendDown = 0.f;
 
     struct
     {

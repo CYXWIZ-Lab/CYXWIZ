@@ -2,8 +2,10 @@
 
 #include "compute_runtime_paths.h"
 #include "execution_device_preferences.h"
+#include "gcc_diagnostics.h"
 #include "graph_training_job.h"
 #include "training_trace_collector.h"
+#include "training_scratch_directory.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -13,7 +15,9 @@
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <limits>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -57,6 +61,8 @@ std::string UtcNow() {
 // Seeded token windows in the format the Engine's Token Windows step writes
 // (list<int64> of context + 1 ids, window bounds, frozen vocabulary in the
 // schema metadata). Ids avoid the special tokens.
+// Arrow's builders inlined here: GCC -Warray-bounds false positive.
+CYXWIZ_GCC_IGNORE_BEGIN("-Warray-bounds")
 bool WriteSyntheticTokenWindows(const fs::path& path, int rows, std::string& error) {
     Vocabulary vocabulary;
     vocabulary.SetVocabulary({});  // the special tokens take the first ids
@@ -123,6 +129,7 @@ bool WriteSyntheticTokenWindows(const fs::path& path, int rows, std::string& err
     }
     return (*out)->Close().ok();
 }
+CYXWIZ_GCC_IGNORE_END
 
 json ToJson(const TrainingBenchmarkResult& r) {
     return {{"ok", r.ok},
@@ -183,10 +190,17 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
 
     const int warmup = std::max(0, options.warmup_steps);
     const int measured = std::max(1, options.measured_steps);
-    std::error_code ec;
-    const fs::path work = options.work_dir.empty() ? fs::temp_directory_path(ec) / "cyxwiz-training-benchmark"
-                                                   : options.work_dir;
-    fs::create_directories(work, ec);
+    const auto steps = static_cast<int64_t>(warmup) + measured;
+    if (steps + 1 > std::numeric_limits<int>::max() / kBatchSize) {
+        result.error = "too many steps for the benchmark dataset";
+        return result;
+    }
+    TrainingScratchDirectory scratch(options.work_dir);
+    if (scratch.path().empty()) {
+        result.error = "cannot create a private training benchmark directory";
+        return result;
+    }
+    const auto& work = scratch.path();
     const fs::path data = work / "benchmark_windows.parquet";
     // One spare batch so the run never reaches its end before the last measured step.
     if (!WriteSyntheticTokenWindows(data, (warmup + measured + 1) * kBatchSize, result.error)) return result;
@@ -199,7 +213,7 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
 
     std::vector<double> step_ms;
     std::vector<float> losses;
-    int seen = 0;
+    std::atomic<int> seen{0};
     auto last = std::chrono::steady_clock::now();
     const auto start = last;
     GraphTrainingJobCallbacks callbacks;
@@ -222,7 +236,6 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
 
     const auto run = RunGraphTrainingJob(request, callbacks);
     result.wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    fs::remove_all(work, ec);
     if (!run.ok && !run.cancelled) {
         result.error = "benchmark training failed: " + run.error;
         return result;
@@ -230,12 +243,12 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
     if (seen < warmup + measured) {
         result.error = options.should_cancel && options.should_cancel()
                            ? "benchmark cancelled"
-                           : "benchmark ended after " + std::to_string(seen) + " steps";
+                           : "benchmark ended after " + std::to_string(seen.load()) + " steps";
         return result;
     }
 
     const std::vector<double> steady(step_ms.begin() + warmup, step_ms.end());
-    const auto trace = TrainingTraceCollector::Instance().Snapshot();
+    const auto trace = TrainingTraceCollector::LatestDeviceTrace();
     result.backend = trace.effective_backend;
     result.device_id = trace.effective_device_id;
     result.device_name = trace.effective_device_name;

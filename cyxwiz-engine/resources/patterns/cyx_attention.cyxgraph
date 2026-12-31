@@ -1,0 +1,20 @@
+{
+  "id": "cyx_attention",
+  "name": "Cyx Attention",
+  "kind": "block",
+  "category": "BuildingBlocks",
+  "description": "A single Multi-Head Attention node with causal masking, rotary positions and per-head query and key normalization. Match the embedding width to the input and choose an even width per head. Edit the node in Properties.",
+  "sample_shape": "[8, $embed_dim]",
+  "tags": ["attention", "causal", "multi-head", "rope", "building-block"],
+  "parameters": [
+    {"name": "embed_dim", "type": "int", "default_value": "256", "min_value": "2", "max_value": "8192", "description": "Input width. Must divide evenly into heads."},
+    {"name": "num_heads", "type": "int", "default_value": "8", "min_value": "1", "max_value": "128", "description": "Number of query heads. Use an even width per head for rotary positions."}
+  ],
+  "template": {
+    "nodes": [
+      {"id": "attention", "type": "MultiHeadAttention", "name": "Cyx Attention", "pos": [0, 0],
+       "params": {"embed_dim": "$embed_dim", "num_heads": "$num_heads", "causal": "true", "position_encoding": "rope", "qk_norm": "true"}}
+    ],
+    "links": []
+  }
+}

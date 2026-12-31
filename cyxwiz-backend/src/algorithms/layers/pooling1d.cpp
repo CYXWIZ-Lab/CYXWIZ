@@ -1,13 +1,15 @@
-// MaxPool1D / AvgPool1D on [L, C, N], on the ArrayFire device only. Each
-// window tap is one gather of the input (af::lookup along the steps), so the
-// host loops over the pool's taps only, never over steps or rows; the
-// backward gathers each input step's gradient from the windows that read it
-// (no scatter), in torch's order of the windows.
+// MaxPool1D / AvgPool1D on [L, C, N], on the ArrayFire device only (batch
+// first: the input and output turned around that kernel). Each window tap is one
+// gather of the input (af::lookup along the steps), so the host loops over the
+// pool's taps only, never over steps or rows; the backward gathers each input
+// step's gradient from the windows that read it (no scatter), in torch's order
+// of the windows.
 #include "cyxwiz/layers/pooling.h"
 
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
 #include "sequence_steps_mask.h"
+#include "sequence_time_axis.h"
 #include "../arrayfire_eval.h"
 
 #include <limits>
@@ -93,8 +95,8 @@ af::array TapStepIsReal(const SequenceLengths& lengths, const af::array& step, c
 
 }  // namespace
 
-MaxPool1DLayer::MaxPool1DLayer(int pool_size, int stride, int padding)
-    : pool_size_(pool_size), stride_(stride), padding_(padding) {
+MaxPool1DLayer::MaxPool1DLayer(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : pool_size_(pool_size), stride_(stride), padding_(padding), axis_(axis) {
     ValidatePool1DSettings(pool_size_, stride_, padding_, "MaxPool1D");
 }
 
@@ -104,6 +106,11 @@ SequenceWindow MaxPool1DLayer::Window() const {
 
 Tensor MaxPool1DLayer::Forward(const Tensor& input) {
     has_forward_ = false;
+    if (axis_ == SequenceTimeAxis::TimeFirst) return ForwardTimeFirst(input);
+    return TimeFirstToBatchFirst(ForwardTimeFirst(BatchFirstToTimeFirst(input, "MaxPool1D")));
+}
+
+Tensor MaxPool1DLayer::ForwardTimeFirst(const Tensor& input) {
     forward_lengths_.reset();
     output_lengths_.reset();
     const Pool1DGeometry g = ValidatePool1DInput(input, Window(), "MaxPool1D");
@@ -149,6 +156,11 @@ Tensor MaxPool1DLayer::Forward(const Tensor& input) {
 
 Tensor MaxPool1DLayer::Backward(const Tensor& grad_output) {
     if (!has_forward_) throw std::logic_error("MaxPool1DLayer::Backward requires a successful Forward call");
+    if (axis_ == SequenceTimeAxis::TimeFirst) return BackwardTimeFirst(grad_output);
+    return TimeFirstToBatchFirst(BackwardTimeFirst(BatchFirstToTimeFirst(grad_output, "MaxPool1D")));
+}
+
+Tensor MaxPool1DLayer::BackwardTimeFirst(const Tensor& grad_output) {
     Pool1DGeometry g;
     g.steps = static_cast<dim_t>(input_shape_[0]);
     g.channels = static_cast<dim_t>(input_shape_[1]);
@@ -182,8 +194,8 @@ Tensor MaxPool1DLayer::Backward(const Tensor& grad_output) {
     }
 }
 
-AvgPool1DLayer::AvgPool1DLayer(int pool_size, int stride, int padding)
-    : pool_size_(pool_size), stride_(stride), padding_(padding) {
+AvgPool1DLayer::AvgPool1DLayer(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : pool_size_(pool_size), stride_(stride), padding_(padding), axis_(axis) {
     ValidatePool1DSettings(pool_size_, stride_, padding_, "AvgPool1D");
 }
 
@@ -193,6 +205,11 @@ SequenceWindow AvgPool1DLayer::Window() const {
 
 Tensor AvgPool1DLayer::Forward(const Tensor& input) {
     has_forward_ = false;
+    if (axis_ == SequenceTimeAxis::TimeFirst) return ForwardTimeFirst(input);
+    return TimeFirstToBatchFirst(ForwardTimeFirst(BatchFirstToTimeFirst(input, "AvgPool1D")));
+}
+
+Tensor AvgPool1DLayer::ForwardTimeFirst(const Tensor& input) {
     forward_lengths_.reset();
     output_lengths_.reset();
     const Pool1DGeometry g = ValidatePool1DInput(input, Window(), "AvgPool1D");
@@ -230,6 +247,11 @@ Tensor AvgPool1DLayer::Forward(const Tensor& input) {
 
 Tensor AvgPool1DLayer::Backward(const Tensor& grad_output) {
     if (!has_forward_) throw std::logic_error("AvgPool1DLayer::Backward requires a successful Forward call");
+    if (axis_ == SequenceTimeAxis::TimeFirst) return BackwardTimeFirst(grad_output);
+    return TimeFirstToBatchFirst(BackwardTimeFirst(BatchFirstToTimeFirst(grad_output, "AvgPool1D")));
+}
+
+Tensor AvgPool1DLayer::BackwardTimeFirst(const Tensor& grad_output) {
     Pool1DGeometry g;
     g.steps = static_cast<dim_t>(input_shape_[0]);
     g.channels = static_cast<dim_t>(input_shape_[1]);

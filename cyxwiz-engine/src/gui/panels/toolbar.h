@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@
 namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
+    class AsyncTask;
     class RouteQualificationService;
     struct RouteQualificationProgress;
     namespace runtime {
@@ -59,7 +61,9 @@ public:
     // User profile popup (for custom title bar integration)
 
     // Callbacks
-    void SetResetLayoutCallback(std::function<void()> callback) { reset_layout_callback_ = callback; }
+    void SetStudioLayoutCallback(std::function<void(menu::StudioLayout)> callback) {
+        studio_layout_callback_ = std::move(callback);
+    }
     void SetSaveLayoutCallback(std::function<void()> callback) { save_layout_callback_ = callback; }
     void SetSaveProjectSettingsCallback(std::function<void()> callback) { save_project_settings_callback_ = callback; }
     void SetConnectToServerCallback(std::function<void()> callback) { connect_to_server_callback_ = callback; }
@@ -117,7 +121,9 @@ public:
         int selected_nodes = 0;
         menu::TrainingState training = menu::TrainingState::Idle;
         bool run_keeps_checkpoints = false;  // Stop and keep a checkpoint
-        bool rl_training = false;            // a PPO run trains (it has its own dashboard)
+        bool rl_run = false;                 // the run in `training` is the canvas's RL run
+        bool rl_comparing = false;           // it has ended and compares its two policies
+        std::string rl_busy;                 // an RL run is active on the canvas: why no training may start
         bool script_open = false;
         bool script_running = false;
         // The open graph's simulation run (Simulation menu)
@@ -296,6 +302,9 @@ public:
     void SetOpenEmbeddingsCallback(std::function<void()> cb) { open_embeddings_callback_ = cb; }
     void SetOpenSentimentCallback(std::function<void()> cb) { open_sentiment_callback_ = cb; }
     void SetOpenLanguageModelGenerationCallback(std::function<void()> cb) { open_language_model_generation_callback_ = cb; }
+    void SetOpenSpeakCallback(std::function<void()> cb) { open_speak_callback_ = std::move(cb); }
+    void SetOpenCleanCallback(std::function<void()> cb) { open_clean_callback_ = std::move(cb); }
+    void SetOpenCompareCallback(std::function<void()> cb) { open_compare_callback_ = std::move(cb); }
 
     // Tools > Utilities: opens the one window on a tab (TOFIX129 D12).
     void SetOpenUtilitiesCallback(std::function<void(const std::string&)> cb) { open_utilities_callback_ = std::move(cb); }
@@ -321,6 +330,9 @@ public:
     void SetPythonDiagnosticsCallback(std::function<std::string()> callback) { python_diagnostics_callback_ = callback; }
 
     // Compute device selection callback
+    void SetDeviceEvidenceAppliedCallback(std::function<void()> cb) {
+        device_evidence_applied_callback_ = std::move(cb);
+    }
     void SetComputeDeviceChangedCallback(
         std::function<bool(DeviceType,
                            int,
@@ -373,6 +385,7 @@ private:
     // Preferences > Nodes panel (toolbar_preferences_nodes_panel.cpp)
     void RenderNodesPanelPreferences();
     void RenderTrainingPreferences();
+    std::optional<studio_canvas::Thresholds> pending_node_detail_;
     void RenderStudioPreferences();  // Preferences > Studio
     void RenderToolsPreferences();   // Preferences > Tools
     void RenderRestoreDefaults(const std::string& page);  // "Restore this page's defaults"
@@ -430,7 +443,7 @@ private:
     std::future<auth::AuthResult> login_future_;
 
 
-    std::function<void()> reset_layout_callback_;
+    std::function<void(menu::StudioLayout)> studio_layout_callback_;
     std::function<void()> save_layout_callback_;
     std::function<void()> save_project_settings_callback_;
     std::function<void()> connect_to_server_callback_;
@@ -650,8 +663,10 @@ private:
     };
     std::vector<CachedDevice> cached_devices_;
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
-    uint64_t route_qualification_task_id_ = 0;
+    // Keep the last verification error visible even after task history rotates.
+    std::shared_ptr<AsyncTask> route_qualification_task_;
     bool route_qualification_task_refreshed_ = true;
+    std::function<void()> device_evidence_applied_callback_;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the
     // providers it started with)
@@ -781,6 +796,9 @@ private:
     std::function<void()> open_embeddings_callback_;
     std::function<void()> open_sentiment_callback_;
     std::function<void()> open_language_model_generation_callback_;
+    std::function<void()> open_speak_callback_;
+    std::function<void()> open_clean_callback_;
+    std::function<void()> open_compare_callback_;
 
     // Tools > Utilities (TOFIX129 D12)
     std::function<void(const std::string&)> open_utilities_callback_;

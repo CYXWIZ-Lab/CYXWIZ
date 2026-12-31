@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
@@ -22,7 +25,10 @@
 #include "cyxwiz/data_loader.h"
 #include "bindings_tensor.h"
 #include "bindings_module.h"
+#include "bindings_sequence.h"
+#include "bindings_audio_batch.h"
 #include "bindings_optimize.h"
+#include "bindings_optimizer_step.h"
 #include "bindings_utilities.h"
 #include "bindings_system.h"
 #include "bindings_model.h"
@@ -56,23 +62,6 @@ void PointArrayFireAtTheBase() {
 }  // namespace
 
 namespace py = pybind11;
-
-// Helper function to convert NumPy dtype to CyxWiz DataType
-cyxwiz::DataType numpy_dtype_to_cyxwiz(const py::dtype& dt) {
-    if (dt.is(py::dtype::of<float>())) {
-        return cyxwiz::DataType::Float32;
-    } else if (dt.is(py::dtype::of<double>())) {
-        return cyxwiz::DataType::Float64;
-    } else if (dt.is(py::dtype::of<int32_t>())) {
-        return cyxwiz::DataType::Int32;
-    } else if (dt.is(py::dtype::of<int64_t>())) {
-        return cyxwiz::DataType::Int64;
-    } else if (dt.is(py::dtype::of<uint8_t>())) {
-        return cyxwiz::DataType::UInt8;
-    } else {
-        throw std::runtime_error("Unsupported NumPy dtype");
-    }
-}
 
 // Helper function to get NumPy dtype format string from CyxWiz DataType
 std::string cyxwiz_dtype_to_numpy_format(cyxwiz::DataType dt) {
@@ -359,7 +348,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("memory_available_known", &cyxwiz::DeviceInfo::memory_available_known)
         .def_readonly("compute_units_known", &cyxwiz::DeviceInfo::compute_units_known)
         .def_readonly("supports_fp64_known", &cyxwiz::DeviceInfo::supports_fp64_known)
-        .def_readonly("supports_fp16_known", &cyxwiz::DeviceInfo::supports_fp16_known);
+        .def_readonly("supports_fp16_known", &cyxwiz::DeviceInfo::supports_fp16_known)
+        .def_readonly("shares_host_memory", &cyxwiz::DeviceInfo::shares_host_memory)
+        .def_readonly("shares_host_memory_known", &cyxwiz::DeviceInfo::shares_host_memory_known);
 
     // Device
     py::class_<cyxwiz::Device>(m, "Device")
@@ -388,7 +379,15 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .value("AdaGrad", cyxwiz::OptimizerType::AdaGrad)
         .value("NAdam", cyxwiz::OptimizerType::NAdam)
         .value("Adadelta", cyxwiz::OptimizerType::Adadelta)
-        .value("LAMB", cyxwiz::OptimizerType::LAMB);
+        .value("LAMB", cyxwiz::OptimizerType::LAMB)
+        .value("Lion", cyxwiz::OptimizerType::Lion)
+        .value("Adamax", cyxwiz::OptimizerType::Adamax)
+        .value("RAdam", cyxwiz::OptimizerType::RAdam)
+        .value("Adafactor", cyxwiz::OptimizerType::Adafactor)
+        .value("Muon", cyxwiz::OptimizerType::Muon)
+        .value("ASGD", cyxwiz::OptimizerType::ASGD)
+        .value("Rprop", cyxwiz::OptimizerType::Rprop)
+        .value("LARS", cyxwiz::OptimizerType::LARS);
 
     // WarmupType enum for learning rate warmup
     py::enum_<cyxwiz::WarmupType>(m, "WarmupType")
@@ -399,12 +398,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Optimizer base class
     py::class_<cyxwiz::Optimizer>(m, "Optimizer")
-        .def("step", &cyxwiz::Optimizer::Step,
+        .def("step", &pycyxwiz_bindings::StepOptimizer<cyxwiz::Optimizer>,
              py::arg("parameters"),
              py::arg("gradients"),
-             "Update parameters using gradients")
+             "Update the supplied Tensor objects in place. Use one name per parameter.")
         .def("zero_grad", &cyxwiz::Optimizer::ZeroGrad,
-             "Clear optimizer state")
+             "Keep optimizer state. Gradients are owned by the caller.")
         .def("set_learning_rate", &cyxwiz::Optimizer::SetLearningRate,
              py::arg("lr"),
              "Set learning rate")
@@ -415,6 +414,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
           py::arg("type"), py::arg("learning_rate") = 0.001,
           "Create an optimizer instance");
 
+    py::class_<cyxwiz::DenseOptimizer, cyxwiz::Optimizer>(m, "DenseOptimizer")
+        .def(py::init<cyxwiz::OptimizerType, double, const cyxwiz::DenseOptions&>(),
+             py::arg("type"), py::arg("learning_rate"), py::arg("options") = cyxwiz::DenseOptions{})
+        .def_property_readonly("options", &cyxwiz::DenseOptimizer::Options);
+
     // SGD Optimizer
     py::class_<cyxwiz::SGDOptimizer, cyxwiz::Optimizer>(m, "SGD")
         .def(py::init<double, double, double, bool>(),
@@ -423,8 +427,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("weight_decay") = 0.0,
              py::arg("nesterov") = false,
              "SGD optimizer with optional momentum, Nesterov momentum and L2 weight decay (torch.optim.SGD, dampening 0)")
-        .def("step", &cyxwiz::SGDOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::SGDOptimizer::ZeroGrad);
 
     // Adam Optimizer
@@ -435,8 +437,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              "Adam optimizer")
-        .def("step", &cyxwiz::AdamOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdamOptimizer::ZeroGrad);
 
     // AdamW Optimizer
@@ -447,9 +447,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              py::arg("weight_decay") = 0.01,
-             "AdamW optimizer (Adam with decoupled weight decay)")
-        .def("step", &cyxwiz::AdamWOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"));
+             "AdamW optimizer (Adam with decoupled weight decay)");
 
     // RMSprop Optimizer
     py::class_<cyxwiz::RMSpropOptimizer, cyxwiz::Optimizer>(m, "RMSprop")
@@ -459,8 +457,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("epsilon") = 1e-8,
              py::arg("momentum") = 0.0,
              "RMSprop optimizer")
-        .def("step", &cyxwiz::RMSpropOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::RMSpropOptimizer::ZeroGrad);
 
     // AdaGrad Optimizer
@@ -469,8 +465,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("learning_rate") = 0.01,
              py::arg("epsilon") = 1e-10,
              "AdaGrad optimizer")
-        .def("step", &cyxwiz::AdaGradOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdaGradOptimizer::ZeroGrad);
 
     // NAdam Optimizer
@@ -481,8 +475,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("beta2") = 0.999,
              py::arg("epsilon") = 1e-8,
              "NAdam optimizer (Nesterov-accelerated Adam)")
-        .def("step", &cyxwiz::NAdamOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::NAdamOptimizer::ZeroGrad);
 
     // Adadelta Optimizer
@@ -491,8 +483,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("rho") = 0.9,
              py::arg("epsilon") = 1e-6,
              "Adadelta optimizer - no learning rate required")
-        .def("step", &cyxwiz::AdadeltaOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::AdadeltaOptimizer::ZeroGrad)
         .def("get_rho", &cyxwiz::AdadeltaOptimizer::GetRho,
              "Get decay rate (rho)");
@@ -506,8 +496,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("epsilon") = 1e-6,
              py::arg("weight_decay") = 0.01,
              "LAMB optimizer for large batch training (e.g., BERT)")
-        .def("step", &cyxwiz::LAMBOptimizer::Step,
-             py::arg("parameters"), py::arg("gradients"))
         .def("zero_grad", &cyxwiz::LAMBOptimizer::ZeroGrad)
         .def("get_beta1", &cyxwiz::LAMBOptimizer::GetBeta1)
         .def("get_beta2", &cyxwiz::LAMBOptimizer::GetBeta2)
@@ -517,11 +505,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
     // Note: Use create_lr_warmup() factory function to create instances
     py::class_<cyxwiz::LRWarmup>(m, "LRWarmup",
         "Learning rate warmup wrapper. Use create_lr_warmup() to create instances.")
-        .def("step", &cyxwiz::LRWarmup::Step,
+        .def("step", &pycyxwiz_bindings::StepOptimizer<cyxwiz::LRWarmup>,
              py::arg("parameters"), py::arg("gradients"),
              "Perform optimizer step with warmup-adjusted learning rate")
         .def("zero_grad", &cyxwiz::LRWarmup::ZeroGrad,
-             "Clear optimizer state")
+             "Keep optimizer state. Gradients are owned by the caller.")
         .def("get_current_lr", &cyxwiz::LRWarmup::GetCurrentLR,
              "Get current learning rate (after warmup adjustment)")
         .def("get_warmup_progress", &cyxwiz::LRWarmup::GetWarmupProgress,
@@ -1208,7 +1196,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .value("None", cyxwiz::Reduction::None)
         .value("Mean", cyxwiz::Reduction::Mean)
         .value("Sum", cyxwiz::Reduction::Sum)
-        .export_values();
+        .export_values()
+        // Python reserves None. Keep getattr(Reduction, "None") working and
+        // scope the alias to Reduction so the module's WarmupType.None_ survives.
+        .value("None_", cyxwiz::Reduction::None);
 
     // Base Loss class, subclassable in Python (TOFIX125 P7).
     pycyxwiz_bindings::BindLossBase(m);
@@ -1216,8 +1207,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // MSE Loss (concrete implementation)
     py::class_<cyxwiz::MSELoss, cyxwiz::Loss>(m, "MSELoss")
-        .def(py::init<>(),
-             "Create MSE Loss: mean((predictions - targets)^2)")
+        .def(py::init<cyxwiz::Reduction>(), py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Squared error with mean, sum or no reduction")
         .def("forward", &cyxwiz::MSELoss::Forward,
              py::arg("predictions"),
              py::arg("targets"),
@@ -1225,7 +1216,30 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("backward", &cyxwiz::MSELoss::Backward,
              py::arg("predictions"),
              py::arg("targets"),
-             "Backward: dL/dy = 2*(predictions - targets)/N");
+             "Gradient of squared error with the selected reduction");
+
+    // Use Loss's virtual forward and backward methods for the remaining
+    // regression losses, including the backend's validation of beta and delta.
+    py::class_<cyxwiz::L1Loss, cyxwiz::Loss>(m, "L1Loss")
+        .def(py::init<cyxwiz::Reduction>(), py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Absolute error with mean, sum or no reduction");
+    py::class_<cyxwiz::SmoothL1Loss, cyxwiz::Loss>(m, "SmoothL1Loss")
+        .def(py::init<float, cyxwiz::Reduction>(), py::arg("beta") = 1.0f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Smooth L1 error with nonnegative transition width beta. Zero gives L1.")
+        .def_property_readonly("beta", &cyxwiz::SmoothL1Loss::GetDelta);
+    py::class_<cyxwiz::HuberLoss, cyxwiz::Loss>(m, "HuberLoss")
+        .def(py::init<float, cyxwiz::Reduction>(), py::arg("delta") = 1.0f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Huber error with positive transition width delta")
+        .def_property_readonly("delta", &cyxwiz::HuberLoss::GetDelta);
+
+    py::class_<cyxwiz::AngularMarginLoss, cyxwiz::Loss>(m, "AngularMarginLoss")
+        .def(py::init<float, float, cyxwiz::Reduction, int>(), py::arg("scale") = 30.0f, py::arg("margin") = 0.2f,
+             py::arg("reduction") = cyxwiz::Reduction::Mean, py::arg("ignore_index") = -100,
+             "Angular margin on scaled cosine scores. Use the same scale as add_cosine_dense.")
+        .def_property_readonly("scale", &cyxwiz::AngularMarginLoss::GetScale)
+        .def_property("margin", &cyxwiz::AngularMarginLoss::GetMargin, &cyxwiz::AngularMarginLoss::SetMargin);
 
     // CrossEntropy Loss (concrete implementation)
     py::class_<cyxwiz::CrossEntropyLoss, cyxwiz::Loss>(m, "CrossEntropyLoss")
@@ -1249,6 +1263,13 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_property_readonly("label_smoothing",
              &cyxwiz::CrossEntropyLoss::GetLabelSmoothing,
              "Label smoothing factor");
+
+    py::class_<cyxwiz::NLLLoss, cyxwiz::Loss>(m, "NLLLoss")
+        .def(py::init<cyxwiz::Reduction, int>(),
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             py::arg("ignore_index") = -100,
+             "Negative log likelihood for class-last log probabilities and Int32 or Int64 class IDs. "
+             "The mean excludes ignored positions. Use Reduction.None_ for per-position losses.");
 
     // BCEWithLogits Loss (for binary / multi-label classification)
     py::class_<cyxwiz::BCEWithLogitsLoss, cyxwiz::Loss>(m, "BCEWithLogitsLoss")
@@ -1335,10 +1356,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Focal Loss (for class imbalance)
     py::class_<cyxwiz::FocalLoss, cyxwiz::Loss>(m, "FocalLoss")
-        .def(py::init<float, float>(),
+        .def(py::init<float, float, cyxwiz::Reduction>(),
              py::arg("alpha") = 0.25f,
              py::arg("gamma") = 2.0f,
-             "Create Focal Loss: FL(p_t) = -alpha * (1-p_t)^gamma * log(p_t)")
+             py::arg("reduction") = cyxwiz::Reduction::Mean,
+             "Focal loss for class-last logits and Int32 or Int64 class IDs. "
+             "Use Reduction.None_ for per-position losses.")
         .def("forward", &cyxwiz::FocalLoss::Forward,
              py::arg("predictions"),
              py::arg("targets"),
@@ -2259,11 +2282,52 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("valid", &cyxwiz::AudioFeatures::valid)
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
+    py::class_<cyxwiz::AudioFileHeader>(m, "AudioFileHeader",
+        "Audio metadata before decoding. Frames may be approximate or -1 for unknown length.")
+        .def_readonly("sample_rate", &cyxwiz::AudioFileHeader::sample_rate)
+        .def_readonly("channels", &cyxwiz::AudioFileHeader::channels)
+        .def_readonly("frames", &cyxwiz::AudioFileHeader::frames)
+        .def_readonly("sample_format", &cyxwiz::AudioFileHeader::sample_format)
+        .def_readonly("valid", &cyxwiz::AudioFileHeader::valid)
+        .def_readonly("error_message", &cyxwiz::AudioFileHeader::error_message);
+
+    using AudioClipCache = pycyxwiz_bindings::audio_batch::AudioClipCache;
+    py::class_<AudioClipCache, std::shared_ptr<AudioClipCache>>(m, "AudioClipCache",
+        "Bounded host cache for decoded mono clips. Pass as clip_cache to load_batch. "
+        "The byte limit counts retained sample buffers. Clear it after replacing files.")
+        .def(py::init<int64_t>(), py::arg("max_bytes") = 32 * 1024 * 1024)
+        .def_property_readonly("bytes_used", &AudioClipCache::Bytes, "Retained sample capacity in bytes.")
+        .def("clear", &AudioClipCache::Clear, "Release cached audio.", py::call_guard<py::gil_scoped_release>());
+
+    using AudioRecordings = pycyxwiz_bindings::audio_batch::AudioRecordings;
+    py::class_<AudioRecordings, std::shared_ptr<AudioRecordings>>(m, "AudioRecordings",
+        "An ordered collection of noise clips or room responses. Use storage='device' to decode once "
+        "or storage='stream' to read selected windows from unchanged files on demand.")
+        .def(py::init<const std::vector<std::filesystem::path>&, int, bool, const std::string&>(),
+             py::arg("paths"), py::arg("sample_rate"), py::arg("rooms") = false,
+             py::kw_only(), py::arg("storage") = "device", py::call_guard<py::gil_scoped_release>());
+
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
+        .def_static("load_batch", &pycyxwiz_bindings::audio_batch::Load,
+                    py::arg("paths"), py::arg("sample_rate"), py::arg("max_samples") = 0,
+                    py::arg("feature") = "waveform",
+                    "Decode mono files and return a device [batch, steps, bins] Tensor and real step counts. "
+                    "Choose clip_mode whole, head, centre or random. Capped modes require max_samples. "
+                    "Optional clip_cache reuses original PCM across calls without freezing draws. "
+                    "For replay use row_ids, training and draw_round. Optional spectrogram, mel or mfcc "
+                    "uses Studio feature parameters. Normalize with statistics, means and deviations. "
+                    "Set noise_bank or room_bank to AudioRecordings with the corresponding probability. "
+                    "Use preemphasis, deltas, delta_win_length, frame flags or scale='pcen' for extra features.")
+        .def_static("batch_moments", &pycyxwiz_bindings::audio_batch::BatchMoments, py::arg("data"),
+                    py::arg("lengths"), "Per-bin mean and sum of squared deviations [2, bins] over valid frames.")
+        .def_static("read_audio_header", &cyxwiz::AudioProcessing::ReadAudioHeader,
+                    py::arg("filepath"), "Inspect a file without a full decode. Use check_audio for verified lengths.",
+                    py::call_guard<py::gil_scoped_release>())
         .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
                     py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
-                    py::arg("sample_rate") = 0)
-        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"))
+                    py::arg("sample_rate") = 0, py::call_guard<py::gil_scoped_release>())
+        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"),
+                    py::call_guard<py::gil_scoped_release>())
         .def_static("load_audio", &cyxwiz::AudioProcessing::LoadAudio,
                     py::arg("filepath"), py::arg("target_sr") = 16000)
         .def_static("compute_spectrogram", &cyxwiz::AudioProcessing::ComputeSpectrogram,
@@ -2582,9 +2646,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Create a learned position embedding table [max_sequence_length, d_model]");
 
     // SequentialModel - the main model class
-    py::class_<cyxwiz::SequentialModel>(m, "Sequential",
-        "Sequential model container for building neural networks")
-        .def(py::init<>(), "Create an empty Sequential model")
+    py::class_<cyxwiz::SequentialModel> sequential(m, "Sequential",
+        "Sequential model container for building neural networks");
+    pycyxwiz_bindings::BindSequenceModules(sequential);
+    m.def("mask_token_targets", &pycyxwiz_bindings::MaskTokenTargets, py::arg("targets"), py::arg("lengths"),
+          py::arg("ignore_index") = -100, "Replace right padding in Int32 token labels with the loss ignore index.");
+    sequential.def(py::init<>(), "Create an empty Sequential model")
 
         .def("add", &pycyxwiz_bindings::AddModuleToSequential, py::arg("module"),
              "Append a module: a built-in one or a subclass of pycyxwiz.Module. "
@@ -2653,16 +2720,15 @@ PYBIND11_MODULE(pycyxwiz, m) {
         }, "Add a ReLU6 activation")
 
         // Core methods
-        .def("forward", &cyxwiz::SequentialModel::Forward,
-             py::arg("input"),
-             "Forward pass through all layers")
+        .def("forward", &pycyxwiz_bindings::SequenceForward, py::arg("input"), py::arg("lengths") = py::none(),
+             "Forward pass. For padded [batch, steps, features], supply real step counts for the sequence modules.")
         .def("backward", &cyxwiz::SequentialModel::Backward,
              py::arg("grad_output"),
              "Backward pass through all layers (reverse order)")
         .def("get_parameters", &cyxwiz::SequentialModel::GetParameters,
              "Get every parameter of the model, frozen layers included")
         .def("get_trainable_parameters", &cyxwiz::SequentialModel::GetTrainableParameters,
-             "Get the parameters of the layers that are not frozen")
+             "Get the parameters of the layers that are not frozen, without running statistics")
         .def("get_frozen_parameter_names", &cyxwiz::SequentialModel::GetFrozenParameterNames,
              "Names of the parameters that belong to frozen layers")
         .def("set_parameters", &cyxwiz::SequentialModel::SetParameters,
@@ -2673,6 +2739,26 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("update_parameters", &cyxwiz::SequentialModel::UpdateParameters,
              py::arg("optimizer"),
              "Apply optimizer to all parameters")
+        .def("train_batch", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
+                               const cyxwiz::Tensor& targets, cyxwiz::Loss& loss, cyxwiz::Optimizer& optimizer,
+                               const pycyxwiz_bindings::BatchLengths& lengths) {
+            // Keep activation caches and the gradient on the active device.
+            // Leave the GIL held: both loss and modules can be Python overrides.
+            self.SetTraining(true);
+            const auto output = pycyxwiz_bindings::SequenceForward(self, input, lengths);
+            auto value = loss.Forward(output, targets);
+            self.Backward(loss.Backward(output, targets));
+            self.UpdateParameters(&optimizer);
+            return value;
+        }, py::arg("input"), py::arg("targets"), py::arg("loss"), py::arg("optimizer"),
+           py::arg("lengths") = py::none(),
+           "Run a training update and return the pre-update loss. Optional lengths apply to sequence inputs.")
+        .def("predict", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
+                           const pycyxwiz_bindings::BatchLengths& lengths) {
+            self.SetTraining(false);
+            return pycyxwiz_bindings::SequenceForward(self, input, lengths);
+        }, py::arg("input"), py::arg("lengths") = py::none(),
+           "Run in evaluation mode with optional input lengths. Leaves the model in eval mode.")
 
         // Training control
         .def("set_training", &cyxwiz::SequentialModel::SetTraining,

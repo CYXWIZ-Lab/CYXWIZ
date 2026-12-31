@@ -298,7 +298,10 @@ void TestNodeParameters() {
                 const std::string error = cyxwiz::ReadAudioFeatureNode(FeatureNode(type, {{parameter.name, choice}}), config);
                 if (!error.empty()) refused += parameter.name + "=" + choice + " (" + error + ") ";
             }
-            const std::string error = cyxwiz::ReadAudioFeatureNode(FeatureNode(type, {{parameter.name, "12 apples"}}), config);
+            // PCEN's numbers are read with PCEN only.
+            Params wrong{{parameter.name, "12 apples"}};
+            if (parameter.name.rfind("pcen_", 0) == 0) wrong["scale"] = "pcen";
+            const std::string error = cyxwiz::ReadAudioFeatureNode(FeatureNode(type, wrong), config);
             if (!Has(error, parameter.name) || !Has(error, "'12 apples'")) accepted += parameter.name + " ";
         }
         Check(refused.empty(), name + ": every choice Properties offers is read: " + refused);
@@ -306,7 +309,7 @@ void TestNodeParameters() {
     }
     const Layers head = {{T::Flatten, {}}, {T::Dense, kScores}};
     const auto bad = Compile(AudioGraph("audio_training", head, {{"scale", "loud"}}));
-    Check(!bad.is_valid && Has(ErrorsOf(bad), "'Features': scale must be linear, log or db, not 'loud'"),
+    Check(!bad.is_valid && Has(ErrorsOf(bad), "'Features': scale must be linear, log, db or pcen, not 'loud'"),
           "the compile names it: " + ErrorsOf(bad));
     const auto linear = Compile(AudioGraph("audio_training", head, {{"scale", "linear"}, {"n_mfcc", "5"}}, T::MFCC));
     Check(!linear.is_valid && Has(ErrorsOf(linear), "db or log for MFCC"), "an MFCC of linear mels: " + ErrorsOf(linear));

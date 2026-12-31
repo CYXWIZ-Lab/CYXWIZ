@@ -1,5 +1,5 @@
 // daemon.proto - Server Node daemon management service (IPC)
-// Used for communication between cyxwiz-server-daemon and cyxwiz-server-gui
+// Used between cyxwiz-server-daemon, its window (cyxwiz-server-gui) and its commands (cyxwiz-node)
 
 syntax = "proto3";
 
@@ -14,37 +14,19 @@ option cc_enable_arenas = true;
 service DaemonService {
     // Connection & Status
     rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
-    rpc GetMetrics(GetMetricsRequest) returns (GetMetricsResponse);
-    rpc StreamMetrics(StreamMetricsRequest) returns (stream MetricsUpdate);
 
     // Job Management
     rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
-    rpc GetJob(GetJobRequest) returns (GetJobResponse);
     rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
-    rpc StreamJobUpdates(StreamJobUpdatesRequest) returns (stream JobUpdate);
 
-    // Deployment Management
-    rpc ListDeployments(ListDeploymentsRequest) returns (ListDeploymentsResponse);
-    rpc DeployModel(DeployModelRequest) returns (DeployModelResponse);
-    rpc UndeployModel(UndeployModelRequest) returns (UndeployModelResponse);
-    rpc GetDeploymentStatus(GetDeploymentStatusRequest) returns (GetDeploymentStatusResponse);
-
-    // Model Management
-    rpc ListLocalModels(ListLocalModelsRequest) returns (ListLocalModelsResponse);
-    rpc ScanModels(ScanModelsRequest) returns (ScanModelsResponse);
-    rpc DeleteModel(DeleteModelRequest) returns (DeleteModelResponse);
-
-    // API Key Management
-    rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse);
-    rpc CreateAPIKey(CreateAPIKeyRequest) returns (CreateAPIKeyResponse);
-    rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (RevokeAPIKeyResponse);
+    // Models that the owner's own programs ask
+    rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+    rpc StopModel(StopModelRequest) returns (StopModelResponse);
+    rpc TryModelAgain(TryModelAgainRequest) returns (TryModelAgainResponse);
 
     // Configuration
     rpc GetConfig(GetConfigRequest) returns (GetConfigResponse);
     rpc SetConfig(SetConfigRequest) returns (SetConfigResponse);
-
-    // Earnings
-    rpc GetEarnings(GetEarningsRequest) returns (GetEarningsResponse);
 
     // Logs
     rpc GetLogs(GetLogsRequest) returns (GetLogsResponse);
@@ -55,6 +37,13 @@ service DaemonService {
     rpc Restart(RestartRequest) returns (RestartResponse);
 
     // Resource Allocation & Central Server Connection
+    rpc SignIn(SignInRequest) returns (SignInResponse);
+    rpc SignInWithCode(SignInWithCodeRequest) returns (stream SignInWithCodeUpdate);
+    rpc SignOut(SignOutRequest) returns (SignOutResponse);
+    rpc GetDevices(GetDevicesRequest) returns (GetDevicesResponse);
+    rpc CheckDevices(CheckDevicesRequest) returns (CheckDevicesResponse);
+    rpc SetOffline(SetOfflineRequest) returns (SetOfflineResponse);
+    rpc AskServer(AskServerRequest) returns (AskServerResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -69,6 +58,7 @@ enum ConnectionStatus {
     CONNECTION_STATUS_CONNECTING = 2;
     CONNECTION_STATUS_CONNECTED = 3;
     CONNECTION_STATUS_AUTH_REQUIRED = 4;  // Token invalid/revoked - user needs to re-login
+    CONNECTION_STATUS_REFUSED = 5;        // It answers, and does not take this node; NodeStatus says why
 }
 
 enum JobStatus {
@@ -78,15 +68,8 @@ enum JobStatus {
     JOB_STATUS_PAUSED = 3;
     JOB_STATUS_COMPLETED = 4;
     JOB_STATUS_FAILED = 5;
-    JOB_STATUS_CANCELLED = 6;
-}
-
-enum DeploymentStatus {
-    DEPLOYMENT_STATUS_UNSPECIFIED = 0;
-    DEPLOYMENT_STATUS_LOADING = 1;
-    DEPLOYMENT_STATUS_RUNNING = 2;
-    DEPLOYMENT_STATUS_STOPPED = 3;
-    DEPLOYMENT_STATUS_ERROR = 4;
+    JOB_STATUS_CANCELLED = 6;       // stopped, by its Engine, the node's owner or the reservation's end
+    JOB_STATUS_LOADING_DATA = 7;
 }
 
 // Per-GPU metrics for multi-GPU support
@@ -104,6 +87,7 @@ message GPUMetrics {
     float temperature_celsius = 11;
     float power_watts = 12;
     bool is_nvidia = 13;           // NVML available
+    bool usage_known = 14;         // this system says how busy the card is
 }
 
 message SystemMetrics {
@@ -134,63 +118,30 @@ message JobInfo {
     float accuracy = 8;
     int64 started_at = 9;          // Unix timestamp
     int64 estimated_completion = 10;
-    string model_name = 11;
-    string submitter_id = 12;
+    string model_name = 11;        // what its sender calls it; can be empty
+    string submitter_id = 12;      // the Engine's address; empty: the central server
     double earnings = 13;          // CYXWIZ earned for this job
-}
-
-message DeploymentInfo {
-    string id = 1;
-    string model_name = 2;
-    string model_path = 3;
-    string format = 4;             // "GGUF", "ONNX", "SafeTensors"
-    DeploymentStatus status = 5;
-    int32 port = 6;
-    int32 gpu_layers = 7;
-    int32 context_size = 8;
-    int64 request_count = 9;
-    int64 tokens_generated = 10;
-    double earnings = 11;
-    int64 deployed_at = 12;
-}
-
-message ModelInfo {
-    string name = 1;
-    string path = 2;
-    string format = 3;
-    int64 size_bytes = 4;
-    int64 modified_at = 5;
-    bool is_deployed = 6;
-    string architecture = 7;       // "llama", "mistral", etc.
-    int64 parameter_count = 8;
-}
-
-message APIKeyInfo {
-    string id = 1;
-    string name = 2;
-    string key_prefix = 3;         // First 8 chars for identification
-    int64 created_at = 4;
-    int64 last_used_at = 5;
-    int64 request_count = 6;
-    int32 rate_limit_rpm = 7;      // Requests per minute
-    bool is_active = 8;
+    string reservation_id = 14;
+    string device = 15;            // what it trains on, by name
+    string compute_path = 16;      // and how, for example "arrayfire_opencl device 0"
+    string reason_code = 17;       // why it was stopped or failed, for example "OUT_OF_MEMORY"
+    string reason = 18;            // the same in words
+    int64 received_at = 19;        // Unix timestamp
+    int64 ended_at = 20;
+    double data_seconds = 21;      // fetching its data
+    float validation_loss = 22;    // not a number when it is not known, as loss and accuracy
+    float validation_accuracy = 23;
+    repeated float loss_history = 24;  // of epoch loss_history_from, and of every loss_history_step-th after it
+    int32 loss_history_from = 25;
+    int32 loss_history_step = 26;      // grows with a long run
 }
 
 message LogEntry {
     int64 timestamp = 1;
-    string level = 2;              // "DEBUG", "INFO", "WARN", "ERROR"
+    string level = 2;              // trace, debug, info, warning, error, critical
     string message = 3;
     string source = 4;
-}
-
-message EarningsInfo {
-    double today = 1;
-    double this_week = 2;
-    double this_month = 3;
-    double all_time = 4;
-    double pending_payout = 5;
-    int64 jobs_completed = 6;
-    int64 tokens_served = 7;
+    uint64 number = 5;             // counts up with every line since the node started
 }
 
 // ============================================================================
@@ -200,36 +151,70 @@ message EarningsInfo {
 // Status
 message GetStatusRequest {}
 
+// How the node is doing, in the words that its window, its terminal and its
+// commands show.
+enum NodeState {
+    NODE_STATE_UNSPECIFIED = 0;      // a daemon that does not say it yet
+    NODE_STATE_SIGNED_OUT = 1;
+    NODE_STATE_NOT_SET_UP = 2;       // signed in, and nothing lent yet
+    NODE_STATE_NEEDS_ATTENTION = 3;  // only its owner can go on
+    NODE_STATE_NO_CONNECTION = 4;    // the server does not answer; goes on by itself
+    NODE_STATE_ONLINE = 5;           // and free
+    NODE_STATE_TRAINING = 6;         // for someone, or reserved by them
+    NODE_STATE_OFFLINE = 7;          // by its owner's choice
+    NODE_STATE_CHECKING = 8;         // its devices
+    NODE_STATE_CONNECTING = 9;       // asked the server, and has no answer yet
+}
+
+// NodeStatus.next_step for a button, or for a command
+enum NodeStep {
+    NODE_STEP_NONE = 0;
+    NODE_STEP_SIGN_IN = 1;
+    NODE_STEP_CHOOSE_DEVICES = 2;    // what is lent
+    NODE_STEP_CHECK_DEVICES = 3;
+    NODE_STEP_CHECK_OR_CHOOSE = 4;   // either of the two before
+    NODE_STEP_ALLOW_TRAINING = 5;    // in the settings
+    NODE_STEP_GO_ONLINE = 6;
+    NODE_STEP_OTHER_ACCOUNT = 7;     // sign in with the one that has this machine
+}
+
+message NodeStatus {
+    NodeState state = 1;
+    string title = 2;
+    string text = 3;        // why, and what it means
+    string next_step = 4;   // what the owner can do; empty: nothing to do
+    int64 since = 5;        // Unix seconds; 0: not known
+    NodeStep step = 6;
+    int64 reserved_until = 7;  // Unix seconds; 0: nobody has this machine
+    bool offline = 8;       // by its owner's choice, also while someone's job goes on
+}
+
+// How the running node was started, so that its next start can be the same
+message NodeStart {
+    string program = 1;                  // full paths
+    string folder = 2;                   // it started in
+    repeated string arguments = 3;       // the settings file as --config=FULL PATH
+    map<string, string> environment = 4; // what else decides where it reads and writes
+}
+
 message GetStatusResponse {
     string node_id = 1;
     string version = 2;
     ConnectionStatus central_server_status = 3;
     int64 uptime_seconds = 4;
     int32 active_jobs = 5;
-    int32 active_deployments = 6;
+    int32 active_deployments = 6;  // models that answer
     SystemMetrics metrics = 7;
     string gpu_name = 8;
     int32 gpu_count = 9;
-}
-
-// Metrics
-message GetMetricsRequest {}
-
-message GetMetricsResponse {
-    SystemMetrics metrics = 1;
-    repeated float cpu_history = 2;    // Last N samples
-    repeated float gpu_history = 3;
-    repeated float ram_history = 4;
-    repeated float vram_history = 5;
-}
-
-message StreamMetricsRequest {
-    int32 interval_ms = 1;         // Update interval (default 1000)
-}
-
-message MetricsUpdate {
-    SystemMetrics metrics = 1;
-    int64 timestamp = 2;
+    NodeStatus node = 10;
+    string central_server = 11;  // the address this node uses
+    bool machine_known = 12;     // the owner's account lists this machine
+    string machine_problem = 13; // why it does not yet, for the owner; empty: not asked, or not refused
+    NodeStart started = 14;
+    string machine_name = 15;    // what the owner's account calls it
+    string accounts_address = 16;  // the accounts service it signs in at, "https://cloud.example.com/api"
+    bool has_icon = 17;          // at the clock of the taskbar of its machine
 }
 
 // Jobs
@@ -242,14 +227,6 @@ message ListJobsResponse {
     repeated JobInfo jobs = 1;
 }
 
-message GetJobRequest {
-    string job_id = 1;
-}
-
-message GetJobResponse {
-    JobInfo job = 1;
-}
-
 message CancelJobRequest {
     string job_id = 1;
 }
@@ -259,103 +236,74 @@ message CancelJobResponse {
     string error_message = 2;
 }
 
-message StreamJobUpdatesRequest {}
-
-message JobUpdate {
-    string job_id = 1;
-    JobInfo job = 2;
-    string update_type = 3;        // "started", "progress", "completed", "failed"
+// Models that the node serves
+enum ModelState {
+    MODEL_STATE_UNSPECIFIED = 0;
+    MODEL_STATE_LOADING = 1;
+    MODEL_STATE_ANSWERS = 2;
+    MODEL_STATE_FAILED = 3;
 }
 
-// Deployments
-message ListDeploymentsRequest {}
-
-message ListDeploymentsResponse {
-    repeated DeploymentInfo deployments = 1;
-}
-
-message DeployModelRequest {
-    string model_path = 1;
-    int32 port = 2;
-    int32 gpu_layers = 3;
-    int32 context_size = 4;
-    string api_key_id = 5;         // Optional: restrict to specific key
-}
-
-message DeployModelResponse {
-    bool success = 1;
-    string deployment_id = 2;
-    string error_message = 3;
-}
-
-message UndeployModelRequest {
-    string deployment_id = 1;
-}
-
-message UndeployModelResponse {
-    bool success = 1;
-    string error_message = 2;
-}
-
-message GetDeploymentStatusRequest {
-    string deployment_id = 1;
-}
-
-message GetDeploymentStatusResponse {
-    DeploymentInfo deployment = 1;
-}
-
-// Models
-message ListLocalModelsRequest {
-    string directory = 1;          // Optional: specific directory to scan
-}
-
-message ListLocalModelsResponse {
-    repeated ModelInfo models = 1;
-}
-
-message ScanModelsRequest {
-    repeated string directories = 1;
-}
-
-message ScanModelsResponse {
-    int32 models_found = 1;
-    repeated ModelInfo new_models = 2;
-}
-
-message DeleteModelRequest {
-    string model_path = 1;
-}
-
-message DeleteModelResponse {
-    bool success = 1;
-    string error_message = 2;
-}
-
-// API Keys
-message ListAPIKeysRequest {}
-
-message ListAPIKeysResponse {
-    repeated APIKeyInfo keys = 1;
-}
-
-message CreateAPIKeyRequest {
+// What a request gives the model, and the smallest one that it answers
+message ModelInput {
     string name = 1;
-    int32 rate_limit_rpm = 2;
+    repeated int64 shape = 2;      // of that request; empty: a text
+    int32 example = 3;             // the number that it is made of
 }
 
-message CreateAPIKeyResponse {
-    bool success = 1;
-    string key = 2;                // Full key (only shown once)
-    APIKeyInfo key_info = 3;
-    string error_message = 4;
+message ServedModel {
+    string id = 1;
+    string name = 2;               // no two have the same
+    ModelState state = 3;
+    string problem = 4;            // why it failed, for the owner
+    string format = 5;             // "cyxmodel", "onnx", "gguf"
+    string runs_on = 6;            // the device's name
+    uint64 memory_bytes = 7;       // reckoned: the model, and what a request needs besides; 0: it has none
+    int64 since = 8;               // it answers since then (Unix seconds)
+    uint64 requests = 9;           // that it answered
+    int64 last_request = 10;
+    double average_ms = 11;        // for one of them
+    repeated ModelInput inputs = 12;
+    string path = 13;              // its file
+    uint64 rows_at_once = 14;      // that one request can have; 0: rows are not what limits it
 }
 
-message RevokeAPIKeyRequest {
-    string key_id = 1;
+// The lent memory of one device, which models and jobs share
+message LentRoom {
+    string device = 1;
+    uint64 lent_bytes = 2;
+    uint64 models_bytes = 3;
+    uint64 jobs_bytes = 4;
+    int32 jobs = 5;                // that have a part of it
 }
 
-message RevokeAPIKeyResponse {
+message ListModelsRequest {}
+
+message ListModelsResponse {
+    bool serving = 1;
+    string address = 2;            // where programs ask them, "http://localhost:8082/v1/predict"
+    bool only_this_machine = 3;    // no other computer reaches that address
+    repeated ServedModel models = 4;
+    repeated LentRoom rooms = 5;   // the device that jobs train on, then others with a model; none: nothing is lent
+    string problem = 6;            // why it serves none though its owner wants it to; empty: it does, or they do not
+}
+
+message StopModelRequest {
+    string model = 1;              // its id, or its name
+}
+
+message StopModelResponse {
+    bool success = 1;              // False: no such model is served
+    string error_message = 2;
+    string name = 3;
+    uint64 memory_bytes = 4;       // that is free again
+}
+
+message TryModelAgainRequest {
+    string model = 1;
+}
+
+message TryModelAgainResponse {
     bool success = 1;
     string error_message = 2;
 }
@@ -366,38 +314,47 @@ message GetConfigRequest {}
 message GetConfigResponse {
     string node_name = 1;
     string central_server_address = 2;
-    repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 3, 5, 6, 7;
     string log_level = 8;
+    string region = 9;
+    bool training_enabled = 10;
+    string cyxwiz_server = 11;   // empty: the two addresses of its services count
+    string server_ca_file = 12;
+    string auth_api_url = 13;
+    int32 http_api_port = 14;
+    bool restart_required = 15;  // some of this counts from the node's next start
+    bool serve_models = 16;
+    uint64 memory_for_models_mb = 17;        // that all models together may take; 0: the usual
+    uint64 usual_memory_for_models_mb = 18;  // a quarter of what is lent of the device that jobs train on
+    bool serve_models_again = 19;            // after a restart
 }
 
+// The daemon saves these to its settings file. Jobs, models and the log follow at once;
+// restart_required says when a changed one waits for the daemon's next start.
 message SetConfigRequest {
     string node_name = 1;
     string central_server_address = 2;
-    repeated string model_directories = 3;
     int32 max_concurrent_jobs = 4;
-    int32 default_gpu_layers = 5;
-    int32 default_context_size = 6;
-    bool auto_start_deployments = 7;
+    reserved 3, 5, 6, 7;
     string log_level = 8;
+    // Unset: kept as it is (a client from before these settings)
+    optional string region = 9;
+    optional bool training_enabled = 10;
+    optional string cyxwiz_server = 11;
+    optional string server_ca_file = 12;
+    optional string auth_api_url = 13;
+    optional int32 http_api_port = 14;
+    optional bool serve_models = 15;
+    optional uint64 memory_for_models_mb = 16;
+    optional bool serve_models_again = 17;
 }
 
 message SetConfigResponse {
     bool success = 1;
     string error_message = 2;
     bool restart_required = 3;
-}
-
-// Earnings
-message GetEarningsRequest {
-    int64 since_timestamp = 1;     // Optional: filter by time
-}
-
-message GetEarningsResponse {
-    EarningsInfo earnings = 1;
+    string problem = 4;            // the settings are saved, and this does not work with them yet
 }
 
 // Logs
@@ -405,6 +362,7 @@ message GetLogsRequest {
     int32 limit = 1;               // Max entries to return
     string level_filter = 2;       // Optional: "ERROR", "WARN", etc.
     int64 since_timestamp = 3;
+    uint64 after = 4;              // Only lines with a higher number, for a reader that has the others
 }
 
 message GetLogsResponse {
@@ -470,20 +428,135 @@ message DeviceAllocation {
     int32 max_power_percent = 12;     // 0-100
 }
 
+// The owner signed in. A node that takes part goes on under this sign-in, and
+// keeps it over a restart.
+message SignInRequest {
+    string jwt_token = 1;
+    // Without a token: the node signs in at its server itself. This way to the
+    // node is not encrypted, so cyxwiz-node asks for them on its machine only.
+    string email = 2;
+    string password = 3;
+}
+
+message SignInResponse {
+    bool success = 1;                 // False: the node kept the account it has
+    string error_message = 2;
+}
+
+// The owner signs this machine in on the website, with a code that it shows. The
+// node asks the accounts service for both, so that nothing secret comes this way.
+// Leaving the stream ends the waiting: the code signs nobody in after that.
+message SignInWithCodeRequest {}
+
+message SignInCode {
+    string address = 1;               // the page to enter it on
+    string code = 2;
+    int32 seconds = 3;                // it counts this long
+}
+
+message SignInWithCodeEnd {
+    bool success = 1;
+    string error_message = 2;
+    string account = 3;               // who signed in: the email, or the name
+    bool no_codes = 4;                // this accounts service has none; SignIn takes an email and a password
+}
+
+message SignInWithCodeUpdate {
+    oneof step {
+        SignInCode code = 1;          // first
+        SignInWithCodeEnd end = 2;    // last
+    }
+}
+
+// The node leaves the central server and forgets the sign-in. What is chosen
+// stays chosen.
+message SignOutRequest {}
+
+message SignOutResponse {
+    string problem = 1;  // signed out, but its file still holds the sign-in; empty: it is gone
+}
+
+// This machine's devices, cards first: checked, how fast, and lent.
+message GetDevicesRequest {}
+
+enum DeviceCheckResult {
+    DEVICE_CHECK_NOT_CHECKED = 0;
+    DEVICE_CHECK_PASSED = 1;
+    DEVICE_CHECK_FAILED = 2;
+}
+
+message NodeDevice {
+    // Its name and what the owner chose, also before a restart; of a device
+    // never chosen what the node would lend.
+    DeviceAllocation choice = 1;
+    DeviceCheckResult check = 2;
+    string problem = 3;              // why the check, or the speed test after it, failed
+    string path = 4;                 // what jobs use it through, for example "OpenCL"; empty: nothing yet
+    double tokens_per_second = 5;    // the standard training test through that path; 0: not measured
+    uint64 memory_for_jobs_mb = 6;   // of a lent card: what is chosen, and never more than that path has
+}
+
+message GetDevicesResponse {
+    repeated NodeDevice devices = 1;
+    bool checking = 2;               // a check runs now
+    string check_step = 3;           // and what it does, for example "Card (OpenCL): 7 of 23 checks"
+    string check_problem = 4;        // why the last check left no result
+    bool uses_all_threads = 5;       // this system cannot limit a program's threads, so there is nothing to choose
+}
+
+// Checks every device for training, then measures those that passed. Takes some
+// minutes; GetDevices says how far it is. No job gets in meanwhile, and it does
+// not begin while a job is there or someone who has sent one has it reserved.
+message CheckDevicesRequest {
+    bool stop = 1;                   // ends a check that runs; what it has not finished keeps its earlier result
+}
+
+message CheckDevicesResponse {
+    bool success = 1;
+    string error_message = 2;
+}
+
+// Nobody new gets in until the owner goes online again, also over a restart.
+// Whoever has the machine reserved goes on to the end.
+message SetOfflineRequest {
+    bool offline = 1;                // False: online again
+}
+
+message SetOfflineResponse {
+    bool success = 1;
+    string error_message = 2;
+}
+
+// Asks the central server at once, not at the next round, and waits for what
+// that gives, at most some seconds. GetStatus says it.
+message AskServerRequest {}
+
+message AskServerResponse {
+    bool success = 1;                // False: this node takes no part, so there is nothing to ask
+    string error_message = 2;
+}
+
+// What the owner lends to others from now on, until DisconnectFromCentral. The
+// node keeps it over a restart, and registers by itself whenever the central
+// server has to know it anew.
 message SetAllocationsRequest {
+    reserved 3;
     repeated DeviceAllocation allocations = 1;
-    string jwt_token = 2;             // User's JWT token for authentication
-    bool connect_to_central = 3;      // Attempt to connect to Central Server
+    string jwt_token = 2;             // The owner's sign-in; empty: the one the node has
 }
 
 message SetAllocationsResponse {
     bool success = 1;
     string error_message = 2;
-    bool connected_to_central = 3;    // Whether connection to Central succeeded
+    bool connected_to_central = 3;    // False with success: not yet (the server is away, or a training group has the device); it goes online by itself
     string node_id = 4;               // Assigned node ID from Central Server
 }
 
-message DisconnectFromCentralRequest {}
+message DisconnectFromCentralRequest {
+    // The owner's choice from now on, when the last device is switched off;
+    // empty: the choice stays for the next time the machine is lent.
+    repeated DeviceAllocation allocations = 1;
+}
 
 message DisconnectFromCentralResponse {
     bool success = 1;

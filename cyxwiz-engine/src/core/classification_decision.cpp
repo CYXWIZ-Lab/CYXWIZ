@@ -1,6 +1,8 @@
+#include "classification_argmax.h"
 #include "classification_decision.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
+#include "metric_accumulator.h"
 #include "metric_learning_mining.h"
 
 #include <cyxwiz/tensor.h>
@@ -8,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 #include <arrayfire.h>
@@ -23,7 +27,7 @@ ClassificationDecisionScalar BuildTripletOrderScalar(
     const Tensor& predictions,
     size_t triplets) {
     const auto& shape = predictions.Shape();
-    if (shape.size() != 2 || shape[0] != 3 * triplets ||
+    if (shape.size() != 2 || shape[0] % 3 != 0 || shape[0] / 3 != triplets ||
         predictions.GetDataType() != DataType::Float32) {
         return {};
     }
@@ -55,7 +59,7 @@ ClassificationDecisionScalar BuildPairDecisionScalar(
     ClassificationDecisionMode mode,
     float threshold) {
     const auto& shape = predictions.Shape();
-    if (shape.size() != 2 || shape[0] != 2 * pairs || similar.NumElements() != pairs ||
+    if (shape.size() != 2 || shape[0] % 2 != 0 || shape[0] / 2 != pairs || similar.NumElements() != pairs ||
         predictions.GetDataType() != DataType::Float32 || similar.GetDataType() != DataType::Float32) {
         return {};
     }
@@ -129,6 +133,11 @@ ClassificationDecisionScalar BuildMinedDecisionScalar(
 
 // [batch, width] rows on the device from any layout with that element count.
 af::array DecisionRows(const Tensor& values, size_t batch, size_t width, const char* what) {
+    if (width > static_cast<size_t>((std::numeric_limits<int32_t>::max)()) ||
+        batch > (std::numeric_limits<size_t>::max)() / width ||
+        batch > static_cast<size_t>((std::numeric_limits<dim_t>::max)()) / width) {
+        throw std::overflow_error("ClassificationDecisionCount: shape exceeds the class index or element limit");
+    }
     if (values.NumElements() != batch * width) {
         throw std::invalid_argument(std::string("ClassificationDecisionCount: ") + what + " hold " +
                                     std::to_string(values.NumElements()) + " values, expected " +
@@ -137,23 +146,20 @@ af::array DecisionRows(const Tensor& values, size_t batch, size_t width, const c
     // Already [batch, width] (a model's output): its rows as they are. A
     // Reshape to the same shape turned them into a flat copy and back, two
     // transposes on every batch.
-    if (values.Shape() == std::vector<size_t>{batch, width}) {
+    const auto& shape = values.Shape();
+    if (shape.size() == 2 && shape[0] == batch && shape[1] == width) {
         return values.GetArrayRowMajor2D().as(f32);
     }
     return values.Reshape({batch, width}).GetArrayRowMajor2D().as(f32);
 }
 
-// First index of each row's maximum (std::max_element order); a row without a
-// maximum (all NaN) gives 0.
-af::array FirstArgmaxRows(const af::array& rows) {
-    const unsigned width = static_cast<unsigned>(rows.dims(1));
-    const af::array maximum = af::tile((af::max)(rows, 1), 1, width);
-    const af::array index = af::range(rows.dims(), 1, s32);
-    const af::array first = (af::min)(af::select(rows == maximum, index, static_cast<double>(width)), 1);
-    return af::select(first >= static_cast<double>(width), 0.0, first).as(s32);
-}
+struct RowDecisions {
+    af::array correct;
+    std::optional<af::array> device_total;  // Empty when the total is known on the host.
+    size_t host_total;
+};
 
-ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
+RowDecisions CountRows(
     const Tensor& predictions,
     const Tensor& targets,
     size_t batch_size,
@@ -165,7 +171,10 @@ ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
         (targets.GetDataType() == DataType::Int32 || targets.GetDataType() == DataType::Int64) &&
         targets.NumElements() == batch_size;
     af::array correct_mask;
-    af::array valid_mask = af::constant(1.0f, static_cast<dim_t>(batch_size));
+    std::optional<af::array> device_total;
+    size_t host_total = batch_size;
+    // Keep the usual Float32 reduction within its exact integer range.
+    const af::dtype count_type = batch_size <= (size_t{1} << 24) ? f32 : s64;
     if (mode == ClassificationDecisionMode::BinaryLogit ||
         mode == ClassificationDecisionMode::BinaryProbability) {
         // Column 0 decides, as the host helpers do.
@@ -175,18 +184,34 @@ ClassificationDecisionScalar BuildClassificationDecisionScalarArrayFire(
             : DecisionRows(targets, batch_size, output_width, "targets").col(0);
         correct_mask = (pred.col(0) >= cut) == (target >= 0.5f);
     } else if (class_index_targets) {
-        const af::array target_indices = af::flat(targets.GetRowMajorFlatArray()).as(s32);
+        // Keep Int64 labels intact. Narrowing first can turn a different
+        // class into the winner or into the ignored class.
+        const af::array target_indices = af::flat(targets.GetRowMajorFlatArray());
+        const auto winners = FirstArgmaxRows(pred).as(target_indices.type());
+        correct_mask = winners == target_indices;
         if (ignore_index) {
-            valid_mask = (target_indices != *ignore_index).as(f32);
+            // Out-of-range sentinels cannot equal the predicted class.
+            if (*ignore_index >= 0 && static_cast<size_t>(*ignore_index) < output_width)
+                correct_mask = correct_mask && (target_indices != *ignore_index);
+            // A small batcher's labels often remain current after upload.
+            // Accuracy counts labels, even when the loss uses class weights.
+            if (batch_size <= 4096 && targets.HasCurrentHostData()) {
+                const auto count_valid = [&](const auto* ids) {
+                    const auto ignored = std::count(ids, ids + batch_size, *ignore_index);
+                    return batch_size - static_cast<size_t>(ignored);
+                };
+                host_total = targets.GetDataType() == DataType::Int32
+                    ? count_valid(targets.ReadData<int32_t>()) : count_valid(targets.ReadData<int64_t>());
+            } else {
+                device_total = af::sum((target_indices != *ignore_index).as(count_type));
+                host_total = 0;
+            }
         }
-        correct_mask = (FirstArgmaxRows(pred) == target_indices).as(f32) * valid_mask;
     } else {
         const af::array target = DecisionRows(targets, batch_size, output_width, "targets");
         correct_mask = FirstArgmaxRows(pred) == FirstArgmaxRows(target);
     }
-    af::array counts = af::join(0, af::sum(af::flat(correct_mask.as(f32))), af::sum(af::flat(valid_mask)));
-    counts.eval();
-    return {Tensor::FromSemanticArray(counts, {2})};
+    return {af::sum(af::flat(correct_mask.as(count_type))), std::move(device_total), host_total};
 }
 
 } // namespace
@@ -214,8 +239,40 @@ ClassificationDecisionScalar BuildClassificationDecisionScalar(
     }
 
     try {
-        return BuildClassificationDecisionScalarArrayFire(
-            predictions, targets, batch_size, output_width, mode, ignore_index);
+        const auto row = CountRows(predictions, targets, batch_size, output_width, mode, ignore_index);
+        // The standalone API always returns a Float32 pair.
+        const af::array valid = row.device_total
+            ? row.device_total->as(f32) : af::constant(static_cast<float>(row.host_total), 1);
+        af::array counts = af::join(0, row.correct.as(f32), valid);
+        counts.eval();
+        return {Tensor::FromSemanticArray(counts, {2})};
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("ClassificationDecisionCount", e));
+    }
+}
+
+std::optional<size_t> MetricAccumulator::AddClassification(
+    const Tensor& predictions, const Tensor& targets, size_t batch_size, size_t output_width,
+    ClassificationDecisionMode mode, std::optional<int> ignore_index, float pair_threshold) {
+    if (batch_size == 0 || output_width == 0) return std::nullopt;
+    if (mode != ClassificationDecisionMode::MulticlassScores && mode != ClassificationDecisionMode::BinaryLogit &&
+        mode != ClassificationDecisionMode::BinaryProbability) {
+        AddCounts(BuildClassificationDecisionScalar(predictions, targets, batch_size, output_width, mode,
+                                                    ignore_index, pair_threshold).counts.GetSemanticArray());
+        return std::nullopt;
+    }
+    try {
+        const auto row = CountRows(predictions, targets, batch_size, output_width, mode, ignore_index);
+        if (!row.device_total) {
+            AccumulateCounts(row.correct, row.host_total);
+            if (mode == ClassificationDecisionMode::MulticlassScores && ignore_index &&
+                (targets.GetDataType() == DataType::Int32 || targets.GetDataType() == DataType::Int64) &&
+                targets.NumElements() == batch_size)
+                return row.host_total;
+        } else {
+            AddCounts(af::join(0, row.correct, *row.device_total));
+        }
+        return std::nullopt;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("ClassificationDecisionCount", e));
     }
@@ -238,12 +295,13 @@ ClassificationDecisionCount ReadClassificationDecisionScalar(
     if (!std::isfinite(total) || total <= 0.0f) {
         return {};
     }
-    const auto rounded_total = static_cast<size_t>(std::llround(total));
+    if (total >= static_cast<float>((std::numeric_limits<size_t>::max)()))
+        throw std::overflow_error("ClassificationDecisionCount: count exceeds size_t");
+    const auto rounded_total = static_cast<size_t>(std::round(total));
     if (!std::isfinite(correct) || correct <= 0.0f) {
         return {0, rounded_total};
     }
-    const auto rounded_correct = static_cast<size_t>(std::llround(correct));
-    return {std::min(rounded_correct, rounded_total), rounded_total};
+    return {static_cast<size_t>(std::round(std::min(correct, total))), rounded_total};
 }
 
 ClassificationDecisionCount CountClassificationDecisionScalars(

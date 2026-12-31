@@ -1,13 +1,13 @@
 ---
 title: Limits of remote training
-description: What remote training cannot do in this build: safety, one node per job, the graphs and data a node takes, devices, and payments.
+description: "What remote training cannot do in this build: safety, one node per job, the graphs and data a node takes, devices, and payments."
 type: reference
 area: remote
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-19
 related:
   - index.md
   - run-a-remote-job.md
@@ -21,9 +21,8 @@ of these limits.
 
 ## Safety
 
-- **Not for strangers yet.** A server node accepts job assignments on its
-  node service without checking who sent them, and it runs every job inside
-  its own process with no sandbox. Use remote training only between
+- **Not for strangers yet.** A server node runs every job inside its own
+  process with no sandbox. Use remote training only between
   machines and people you trust, on a network you control. The operator's
   view is in [Security notes](../server-and-cloud/security.md).
 - What *is* checked: the Engine's connection to a node carries a token the
@@ -34,10 +33,9 @@ of these limits.
 
 ## One node per job
 
-A job sent from the Engine trains on one server node. Several nodes can
-train one model in rounds only when joined to a group by hand (see
-[Join a training group](join-a-training-group.md)); the Engine does not
-start a group. Splitting a large model across nodes is not in this build.
+A job trains on one server node. Training one model on several nodes
+together is not offered, and neither is splitting a model that does not fit
+one node's memory across several nodes.
 
 ## Graphs
 
@@ -50,6 +48,10 @@ cannot run every node:
   and every node the Engine runs through its data preparation pipeline.
   Prepare the data in the Engine (for example in Data Studio), save the
   result as a Parquet or Arrow file, and train from that.
+- **Other files are refused** ("'...' uses a file"): a node gets a job's
+  datasets and nothing else, so word vectors, starting weights, a checkpoint
+  to start from or an Embedding Output file need this computer. So does
+  training with Preference Loss (DPO), which starts from a checkpoint.
 - Image transforms (resize, crops, flips, augmentation) do run on the node.
 - **Extension nodes are refused** ("This graph uses extension node ...
   Remote nodes do not run extension nodes yet"): C++ plugin nodes and Python

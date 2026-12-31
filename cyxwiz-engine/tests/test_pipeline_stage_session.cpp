@@ -20,6 +20,7 @@
 //  - what a stage refuses: an activation, targets or a gradient that do not
 //    fit it, a state that does not fit, and a graph with a schedule.
 
+#include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/pipeline_stage_session.h"
 #include "../src/core/round_training_session.h"
@@ -679,6 +680,8 @@ int main() {
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work);
+    // Not among the runs of this computer's Engine
+    const cyxwiz::ScopedDebugRunRootOverrideForTesting runs(work / "runs");
     const fs::path file = work / "rows.parquet";
     if (!cyxwiz::test::WritePipelineRows(file, kSteps * kBatch)) {
         std::printf("FAIL: the rows could not be written\n");

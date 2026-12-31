@@ -1,6 +1,8 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
+#include "paired_speech_text.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_task.h"
 #include "normalize_statistics.h"
@@ -204,16 +206,23 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         const bool dqn = rl.algorithm == RLAlgorithm::DQN;
         const bool twin_q = UsesTwinQ(rl.algorithm);
         const std::string learner = RLAlgorithmName(rl.algorithm);
-        const std::string inputs_text = std::to_string(rl.observation_size) + " observation values";
+        // "1 action mean", "6 action means"
+        const auto counted = [](size_t count, const char* one, const char* many) {
+            return std::to_string(count) + " " + (count == 1 ? one : many);
+        };
+        const std::string inputs_text = counted(rl.observation_size, "observation value", "observation values");
         if (node_id == rl.environment_node_id) {
             card.role = "The environment " + learner + " trains in: " + rl.environment.id + " x " +
                         std::to_string(rl.copies);
         } else if (node_id == rl.policy_head_node_id) {
-            card.role = "Ends the policy network: " + std::to_string(rl.policy_outputs) +
-                        (rl.environment.discrete_actions ? " logits"
-                         : sac                           ? " action means and log standard deviations, tanh-squashed"
-                         : td3                           ? " actions, deterministic through tanh"
-                                                         : " action means");
+            const size_t outputs = rl.policy_outputs;
+            card.role = "Ends the policy network: " +
+                        (rl.environment.OneChoice() ? counted(outputs, "logit", "logits")
+                         : sac ? counted(outputs, "action mean and log standard deviation",
+                                         "action means and log standard deviations") +
+                                     ", tanh-squashed"
+                         : td3 ? counted(outputs, "action", "actions") + ", deterministic through tanh"
+                               : counted(outputs, "action mean", "action means"));
         } else if (node_id == rl.value_head_node_id) {
             card.role = "Ends the value network: 1 value";
         } else if (node_id == rl.q_head_node_id) {
@@ -245,12 +254,13 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         card.no_shapes_text =
             dqn ? "The Q network takes the " + inputs_text + " of a copy and gives " +
                       std::to_string(rl.policy_outputs) + " values, one per choice of action."
-            : twin_q ? "The policy takes the " + inputs_text + " of a copy and gives " + std::to_string(rl.policy_outputs) +
-                      " actions; each Q network takes them with the " + std::to_string(rl.policy_outputs) +
-                      " action values and gives 1 value."
+            : twin_q ? "The policy takes the " + inputs_text + " of a copy and gives " +
+                      counted(rl.policy_outputs, "action", "actions") + "; each Q network takes them with the " +
+                      counted(rl.policy_outputs, "action value", "action values") + " and gives 1 value."
                 : "Each network takes the " + inputs_text + " of a copy; the policy gives " +
-                      std::to_string(rl.policy_outputs) +
-                      (rl.environment.discrete_actions ? " logits" : " action means") + ", the value network 1 value.";
+                      (rl.environment.OneChoice() ? counted(rl.policy_outputs, "logit", "logits")
+                                                  : counted(rl.policy_outputs, "action mean", "action means")) +
+                      ", the value network 1 value.";
         return card;
     }
 
@@ -423,7 +433,26 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         // A loss on a named part of a paired speech set (TOFIX251 251.14):
         // what it averages over, and what it compares with. Each loss of the
         // graph has its own card (251.15).
-        if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
+        if (config->HasFields() && loss->target_part == kCleanPart) {
+            // The clean clips of a noise removal run (251.21d): what enters
+            // the Audio Augmentation.
+            const std::string reduction = Param(node->parameters, "reduction");
+            card.details.emplace_back("Reduction", IsSoundLossType(node->type)
+                                                       ? std::string("mean over the clips, each over its own samples")
+                                                       : (reduction.empty() ? std::string("mean") : reduction) +
+                                                             " over real " + PaddedPartStepsWord(kCleanPart) +
+                                                             " (each clip's own)");
+            const auto maker = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
+                const CompiledFieldPin* clean = config->FieldNamed(kCleanPart);
+                return clean && n.type == gui::NodeType::AudioAugmentation && !n.inputs.empty() &&
+                       std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                           return link.from_pin == clean->pin_id && link.to_pin == n.inputs.front().id;
+                       });
+            });
+            card.details.emplace_back("Target", "The clean clips: what enters '" +
+                                                    (maker == nodes.end() ? std::string("Audio Augmentation") : maker->name) +
+                                                    "'");
+        } else if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
             const std::string reduction = Param(node->parameters, "reduction");
             const std::string over =
                 target->lengths_padded && LossReadsTargetLengths(node->type)
@@ -436,14 +465,17 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                                                     (source ? source->name : std::string("the Data Input")) + "'" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         } else if (loss->target_made_by && config->HasFields()) {
-            // Its target made inside the model (TOFIX251 251.16a): a Monotonic
-            // Alignment's Durations, one per character, over the text's lengths.
+            // Its target made inside the model (TOFIX251 251.16a, 251.20b): a
+            // Monotonic Alignment's Durations or a Duration Average's pitch,
+            // one per character, over the text's lengths.
             const std::string reduction = Param(node->parameters, "reduction");
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) +
                                                        " over real " + PaddedPartStepsWord("text") +
                                                        " (the text lengths)");
             const gui::MLNode* maker = NodeById(nodes, loss->target_made_by.node_id);
-            card.details.emplace_back("Target", "Durations of '" + (maker ? maker->name : std::string("the aligner")) +
+            const bool pitch = loss->target_made_by.part == kSpeechPitchField;
+            card.details.emplace_back("Target", (pitch ? "Pitch per character of '" : "Durations of '") +
+                                                    (maker ? maker->name : std::string(pitch ? "the average" : "the aligner")) +
                                                     "', found while training" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         }
@@ -584,6 +616,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
                                   config->audio_preprocessing.feature_node_id == node_id;
         card.role = on_path        ? "On the training path; not a model layer"
+                    : node->type == gui::NodeType::MelToAudio ? "Speak only"
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
                                      "not read them"
                                    : "Not on the training path";

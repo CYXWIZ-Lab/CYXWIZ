@@ -26,6 +26,7 @@ P2PClient::P2PClient()
 }
 
 void P2PClient::AddAuthMetadata(grpc::ClientContext& context) {
+    std::lock_guard<std::mutex> lock(auth_token_mutex_);
     if (!auth_token_.empty()) {
         // Add Bearer token to authorization header
         context.AddMetadata("authorization", "Bearer " + auth_token_);
@@ -54,7 +55,10 @@ bool P2PClient::ConnectToNode(const std::string& node_address,
     stub_ = cyxwiz::protocol::JobExecutionService::NewStub(channel_);
 
     // Store auth token for subsequent calls
-    auth_token_ = auth_token;
+    {
+        std::lock_guard<std::mutex> lock(auth_token_mutex_);
+        auth_token_ = auth_token;
+    }
 
     // Prepare connection request
     cyxwiz::protocol::ConnectRequest request;
@@ -155,8 +159,7 @@ bool P2PClient::NotifyDisconnect(const std::string& reason) {
     return true;
 }
 
-bool P2PClient::SendJob(const cyxwiz::protocol::JobConfig& config,
-                       const std::string& initial_dataset) {
+bool P2PClient::SendJob(const cyxwiz::protocol::JobConfig& config) {
     if (!connected_) {
         last_error_ = "Not connected to any node";
         spdlog::error("P2PClient: {}", last_error_);
@@ -168,11 +171,6 @@ bool P2PClient::SendJob(const cyxwiz::protocol::JobConfig& config,
     cyxwiz::protocol::SendJobRequest request;
     request.set_job_id(config.job_id());
     *request.mutable_config() = config;
-
-    if (!initial_dataset.empty()) {
-        request.set_initial_dataset(initial_dataset);
-        spdlog::debug("P2PClient: Sending {} bytes of inline dataset", initial_dataset.size());
-    }
 
     cyxwiz::protocol::SendJobResponse response;
     grpc::ClientContext context;
@@ -408,11 +406,13 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
                 error_callback_(message, is_fatal);
             }
 
+            dataset_files_.UnregisterJob(update.job_id());
             if (is_fatal) {
-                dataset_files_.UnregisterJob(update.job_id());
                 StopTrainingStream();
                 break;
             }
+            // The job failed or was refused; the reservation goes on and takes another
+            waiting_for_new_job_ = true;
         }
         else if (update.has_log()) {
             const auto& log = update.log();
@@ -515,11 +515,13 @@ bool P2PClient::SendNewJobConfig(const cyxwiz::protocol::JobConfig& config) {
     cyxwiz::protocol::TrainingCommand cmd;
     *cmd.mutable_new_job_config() = config;
 
-    bool success = SendTrainingCommand(cmd);
+    // Cleared before the job goes out: the node's refusal can be here first
+    const bool was_waiting = waiting_for_new_job_.exchange(false);
+    const bool success = SendTrainingCommand(cmd);
     if (success) {
-        waiting_for_new_job_ = false;
         spdlog::debug("P2PClient: New job config sent successfully");
     } else {
+        waiting_for_new_job_ = was_waiting;
         spdlog::error("P2PClient: Failed to send new job config");
     }
     return success;
@@ -529,7 +531,12 @@ bool P2PClient::SendReservationExtension(const std::string& p2p_auth_token) {
     cyxwiz::protocol::TrainingCommand cmd;
     cmd.set_reservation_extension_token(p2p_auth_token);
     const bool success = SendTrainingCommand(cmd);
-    if (!success) spdlog::error("P2PClient: Failed to send the reservation extension");
+    if (success) {
+        std::lock_guard<std::mutex> lock(auth_token_mutex_);
+        auth_token_ = p2p_auth_token;  // the first one runs out before the longer reservation does
+    } else {
+        spdlog::error("P2PClient: Failed to send the reservation extension");
+    }
     return success;
 }
 

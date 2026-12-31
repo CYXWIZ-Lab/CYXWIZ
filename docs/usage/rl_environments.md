@@ -22,8 +22,12 @@ plugin installed (key `cyxwiz.builtin:CartPole-v1`): observes 4 values (cart
 position and speed, pole angle and speed), takes one of 2 actions (0 pushes
 left, 1 pushes right), +1 each step, ends when the pole leans past 12 degrees
 or the cart leaves [-2.4, 2.4], cut at 500 steps; one step is 0.02 s. Its one
-setting is `max_episode_steps` (0 keeps 500). Each step replayed in Gymnasium
-gives the same observation, reward and ending to 1e-5.
+setting is `max_episode_steps` (0 keeps 500). The **Task rules** tab of the
+[RL Training Dashboard](rl_training.md#the-task-rules-tab) says the same in
+words, as it does for a plugin's environments. Each step replayed in Gymnasium
+gives the same observation, reward and ending to 1e-5. It saves its copies, so
+a run on it that is resumed goes on in the same episodes
+([Resume a run](rl_training.md#resume-a-run)).
 
 ## The MuJoCo plugin's environments
 
@@ -37,6 +41,16 @@ They are Gymnasium's MuJoCo tasks (version 5): the same model files
 rewards, endings and start-state noise, so returns compare with Gymnasium's.
 Replayed in Gymnasium from the same start state with the same actions they
 give the same observations and rewards to 1e-5.
+
+They save their copies in the middle of their episodes: MuJoCo's state of
+each copy, its random numbers, its ground, thrown objects and factors, and the
+curriculum. A run that is resumed takes them back and steps to the same
+numbers as a run that was never stopped
+([Resume a run](rl_training.md#resume-a-run)). Copies saved by another
+version of MuJoCo, by a version of the plugin that keeps them in another
+layout, with other settings, or in a model file of another size are not taken
+back: the run then starts new episodes and says why. A model that turns on MuJoCo's sleeping bodies or its IPC flex contacts,
+or that uses MuJoCo plugins, does not save its copies.
 
 Settings (every one is checked: a word where a number belongs, a value under
 its minimum, a fraction where a whole number belongs, or a name the
@@ -87,13 +101,33 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
   named part of it (a number for `Env`, one per copy for `VectorEnv`). When an
   ending of the task ended the episode, `info["ended_by"]` is its name; for
   `VectorEnv` a name for each copy, marked in `info["_ended_by"]`.
+- An action that is one choice is a `Discrete` space, several choices are a
+  `MultiDiscrete` one, and numbers are a `Box`. An environment that takes
+  numbers and choices in one action is refused.
+- Numbers only a value network may see (a plugin marks them, such as the
+  friction of the ground) are not in the observation. They are in
+  `info["value_only"]` at a reset and a step. `VectorEnv` has those of an ended
+  copy's last observation in `info["final_value_only"]`, marked in
+  `info["_final_value_only"]`.
 - `env.environment_info` describes the environment with its settings:
-  `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
+  `"observation"` (its groups of numbers with name, size and unit), `"actions"`
+  (name, unit and range, or the choices), `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
   each size and unit) beside the sizes and the settings.
 - Terms written in Python for a task are the Engine's: this module runs the
   plugin's own.
 - A plugin permission the Engine would ask you about is refused in this
   process, which cannot ask.
+
+When it does not load, the error says which file is at fault:
+
+| The error says | Do this |
+|---|---|
+| `API version mismatch: plugin requires ..., engine provides ...` | The plugin is newer than the `_cyxwiz_envs` file named at the end of the message. Use the one of an Engine at least as new as the plugin, and take older Engine folders off `sys.path`. |
+| `... is built for another Python` | Run the Python version the Engine was built with: 3.12 for the released packages. |
+| `... did not load` | A library is missing. Keep the module in the Engine's folder. If ArrayFire is installed elsewhere, call `os.add_dll_directory` with its `lib` folder before the import (Windows). |
+
+To train with the Engine's own learners from a graph file, see
+[Train from Python](rl_training.md#train-from-python).
 
 Stable-Baselines3 trains on it as on any Gymnasium environment:
 
@@ -165,8 +199,9 @@ takes its task from the graph lets you build the task from nodes: see
 
 ## Checks
 
-- `cyxwiz-plugin-check <plugin folder>` creates two copies of each
-  environment a plugin offers, resets them and steps them 20 times.
+- `cyxwiz-plugin-check <plugin folder>` steps each environment a plugin offers
+  and holds it against
+  [the environment rules](../sdk/plugin-api-reference.md#what-the-check-asks-of-an-environment).
 - `test_mujoco_environments` (settings, autoreset, the same runs on 1, 3 and
   4 threads, steps a second); `plugins/simulation/mujoco/tests/mujoco_gymnasium_parity.py`
   replays its trajectories in Gymnasium; `test_mujoco_python_envs.py` checks

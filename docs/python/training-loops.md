@@ -5,7 +5,7 @@ type: how-to
 area: python
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: python
 last_reviewed: 2026-11-25
 related:
@@ -16,8 +16,14 @@ related:
   - ../user-guide/training/index.md
 ---
 
-Use this when you train a model from a script. pycyxwiz has no `fit`
-function: you write the loop, and each step is the same four calls.
+Use `Sequential.train_batch(inputs, targets, loss_fn, optimizer)` for one
+optimizer update. It enters training mode and returns the loss tensor measured
+before the update. Reuse the same optimizer across batches so it keeps its state.
+
+For validation and test rows, `Sequential.predict(inputs)` returns the model
+output and leaves the model in evaluation mode. The next `train_batch` enables
+training again. If you need to inspect or modify gradients before the update,
+use the individual calls below.
 
 > Checked against pycyxwiz 0.2.0. The samples on this page run, in order,
 > as one script. The data is made up in the first sample (a fixed seed), so
@@ -63,15 +69,50 @@ print(loss.shape())                           # [1]
 | `Adam` | `learning_rate=0.001, beta1=0.9, beta2=0.999, epsilon=1e-8` |
 | `AdamW` | as Adam, `weight_decay=0.01` |
 | `RMSprop`, `AdaGrad`, `NAdam`, `Adadelta`, `LAMB` | See [Optimizers](reference/optimizers.md) |
+| `DenseOptimizer` | Choose Lion, Adamax, RAdam, Adafactor, Muon, ASGD, Rprop or LARS by type. Supply the rate explicitly. |
+
+Use a dictionary to override the defaults. Read `optimizer.options` to
+inspect the resolved settings. The [optimizer table](../troubleshooting/compile-and-training.md#choose-the-optimizer-on-the-canvas)
+describes the matrix and vector rules.
+
+```python
+optimizer = cx.DenseOptimizer(cx.OptimizerType.Lion, 1e-4,
+                              {"beta1": 0.9, "beta2": 0.99, "weight_decay": 0.01})
+```
 
 `cx.create_optimizer(cx.OptimizerType.AdamW, 0.001)` makes one by type.
 `get_learning_rate()` and `set_learning_rate(lr)` read and change the rate.
 
-`optimizer.step(parameters, gradients)` takes the two dicts of
-`get_parameters()` and `get_gradients()`, but from Python it changes
-nothing: the dicts hold copies, and the update is lost. Train through
-`Sequential.update_parameters`. The same holds for `LRWarmup.step`; to warm
-up the rate, change it yourself (below).
+For a `Sequential` model, call `model.update_parameters(optimizer)`.
+For a manual update, `optimizer.step(parameters, gradients)` and
+`LRWarmup.step(parameters, gradients)` update the Float32 tensors in the
+parameter dictionary. Other references to those tensors see the update.
+
+```python
+weight = cx.Tensor.ones([1, 1])
+parameters = {"weight": weight}
+sgd = cx.SGD(learning_rate=0.1, momentum=0.0)
+sgd.step(parameters, {"weight": cx.Tensor.ones([1, 1]) * 0.25})
+assert abs(weight.at(0, 0) - 0.975) < 1e-6
+```
+
+A standalone layer's `get_parameters()` returns a snapshot. After
+`layer.backward(...)`, update that snapshot and write it back.
+
+```python
+layer = cx.Dense(1, 1, use_bias=False)
+layer.set_parameters({"weight": cx.Tensor.ones([1, 1])})
+layer.forward(cx.Tensor.ones([1, 1]))
+layer.backward(cx.Tensor.ones([1, 1]) * 0.25)
+params = layer.get_parameters()
+sgd.step(params, layer.get_gradients())
+layer.set_parameters(params)
+assert abs(layer.forward(cx.Tensor.ones([1, 1])).at(0, 0) - 0.975) < 1e-6
+```
+
+Use the same optimizer across steps to retain momentum and other state.
+A parameter without a gradient stays unchanged. For a shared tensor,
+combine its gradients under one parameter name before calling `step`.
 
 ## A full loop: shuffle, batches, validation
 

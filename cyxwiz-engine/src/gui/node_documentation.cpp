@@ -1,6 +1,7 @@
 #include "node_documentation.h"
-#include "../core/extension_node_metadata.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/node_metadata_registry.h"
+#include "../core/parameter_visibility.h"
 #include "ui_tokens.h"
 #include <imgui.h>
 
@@ -27,15 +28,6 @@ void NodeDocumentationManager::RenderTooltip(NodeType type) {
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
     registry.Initialize();
     RenderTooltip(registry.GetMetadata(type), GetDocumentation(type));
-}
-
-void NodeDocumentationManager::RenderTooltip(const MLNode& node) {
-    if (node.type != NodeType::PluginCustom) {
-        RenderTooltip(node.type);
-        return;
-    }
-    const auto metadata = cyxwiz::ResolveNodeMetadata(node);
-    RenderTooltip(metadata ? &*metadata : nullptr, nullptr);
 }
 
 void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadata,
@@ -88,9 +80,16 @@ void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadat
                 ? param.name
                 : param.display_name;
             ImGui::Bullet();
-            ImGui::Text("%s%s", label.c_str(), param.required ? " *" : "");
+            // A field that follows another one is required only when it is
+            // shown, so no star: the words say when (TOFIX274).
+            const std::string when = cyxwiz::ParameterShownWhen(metadata->type, param.name);
+            ImGui::Text("%s%s", label.c_str(), param.required && when.empty() ? " *" : "");
             ImGui::SameLine();
-            ImGui::TextDisabled("- %s", param.description.c_str());
+            if (when.empty())
+                ImGui::TextDisabled("- %s", param.description.c_str());
+            else
+                ImGui::TextDisabled("- %s Shown when %s%s.", param.description.c_str(), when.c_str(),
+                                    param.required ? ", and required then" : "");
         }
     } else if (doc && !doc->parameters.empty()) {
         ImGui::Spacing();
@@ -147,11 +146,15 @@ void NodeDocumentationManager::RenderCompactTooltip(NodeType type) {
 }
 
 const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
+    if (cyxwiz::IsSupportedOptimizerNodeType(type)) return "Optimizers";
     switch (type) {
         // Core Layers
         case NodeType::Dense:
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage:
+        case NodeType::ApplyMask:
+        case NodeType::CosineDense:
             return "Core Layers";
 
         // Convolutional
@@ -168,6 +171,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::AvgPool1D:
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
+        case NodeType::AttentivePool:
         case NodeType::AdaptiveAvgPool:
             return "Pooling";
 
@@ -273,19 +277,13 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
             return "Loss Functions";
-
-        // Optimizers
-        case NodeType::SGD:
-        case NodeType::Adam:
-        case NodeType::AdamW:
-        case NodeType::RMSprop:
-        case NodeType::Adagrad:
-        case NodeType::NAdam:
-            return "Optimizers";
 
         // LR Schedulers
         case NodeType::StepLR:
@@ -366,12 +364,31 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Core Layers"
     };
 
+    docs_[NodeType::CosineDense] = {
+        "Cosine Dense",
+        "Says how well the direction of its input fits each class, from -1 to 1, times a scale. How large the "
+        "input is (how loud or long a voice is) does not count.",
+        "output c = scale x cos(x, w_c), no bias. A Softmax over it gives each class's share, as after a Dense.",
+        {
+            {"classes", "One for each Train class (counted from the data when the graph compiles), or typed"},
+            {"num_classes", "The number of classes, when typed"},
+            {"scale", "How sharp the choice between classes is (30 is usual); an Angular Margin Loss reads it from here"}
+        },
+        {
+            "Last in a model that tells people apart: Dense(192) -> Cosine Dense -> Angular Margin Loss",
+            "Comparing two recordings uses the layer before it, not its classes",
+            "Its width has to be the number of Train classes"
+        },
+        "Core Layers"
+    };
+
     // ===== Convolutional Layers =====
     docs_[NodeType::Conv1D] = {
         "Conv1D",
         "1D convolution over a sequence: slides a kernel along the length to extract local "
         "patterns. Put it first for time-series windows, audio features or table rows (channel-major "
-        "rows), or after an Embedding for text. End with Flatten or Global Avg / Max Pool before Dense. "
+        "rows), or after an Embedding for text or any other layer that gives steps. An LSTM, attention or Layer "
+        "Norm can read its steps; end them with Flatten or Global Avg / Max Pool before Dense. "
         "When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its "
         "own steps and its outputs after its own are 0.",
         "[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, "
@@ -386,8 +403,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A learned value per output channel; off when a BatchNorm follows"}
         },
         {
-            "Use padding='same' to preserve sequence length",
-            "Good for NLP when combined with embeddings"
+            "padding='same' with stride 1 keeps the sequence length (odd kernels); an even kernel needs 'valid'",
+            "Text CNN: kernels 3, 4 and 5 side by side over one Embedding, each into a Global Max Pool, joined by a "
+            "Concatenate"
         },
         "Convolutional"
     };
@@ -492,8 +510,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::MaxPool1D] = {
         "Max Pool 1D",
-        "Downsamples a Conv1D's output along its steps by keeping each window's largest value. Runs inside "
-        "the Conv1D section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by keeping each window's largest value: a Conv1D's output, "
+        "or the steps of any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.MaxPool1d; the gradient goes to the first "
         "step holding the window's maximum. With each row's length in the batch, a row's windows read only "
         "its own steps.",
@@ -511,8 +529,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::AvgPool1D] = {
         "Avg Pool 1D",
-        "Downsamples a Conv1D's output along its steps by averaging each window. Runs inside the Conv1D "
-        "section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by averaging each window: a Conv1D's output, or the steps of "
+        "any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.AvgPool1d (zero padding counted: the sum "
         "over pool_size). With each row's length in the batch, a row's windows read only its own steps.",
         {
@@ -565,6 +583,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Pooling"
     };
 
+    docs_[NodeType::AttentivePool] = {
+        "Attentive Pool",
+        "The mean and the spread of each channel over time, where the model learns which moments count: a clear "
+        "vowel more than a breath. Ends a sequence with one row of numbers, the pooling of speaker models such "
+        "as ECAPA-TDNN.",
+        "[steps, C] -> [2C]. Per channel: weights = Softmax over the clip's own steps of Dense(C)(Tanh("
+        "Dense(attention size)(step))); the weighted mean, then sqrt(weighted variance + 1e-5). The padding is "
+        "never read when the batch carries each row's length.",
+        {
+            {"attention_size", "Width of the layer that weighs the moments (128 is usual)"},
+            {"context", "Weigh each moment against the clip's own mean and spread too"}
+        },
+        {
+            "After the last Conv1D block, before the Dense that gives the embedding",
+            "Global Avg Pool with Mean + std is the same with every moment weighing the same"
+        },
+        "Pooling"
+    };
+
     docs_[NodeType::AdaptiveAvgPool] = {
         "Adaptive Average Pooling",
         "Average-pools a feature map to a fixed output_size x output_size, whatever its input size.",
@@ -585,9 +622,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Batch Normalization",
         "Normalizes activations by mini-batch statistics. Stabilizes training, "
         "allows higher learning rates, and provides slight regularization.",
-        "Place after convolution/dense, before or after activation (debated).",
+        "Place after convolution/dense, before or after activation (debated). The channels or features come from its "
+        "input. After a Conv1D: one mean and variance per channel over the batch and the steps, each row's own "
+        "steps only when the batch carries the lengths.",
         {
-            {"num_features", "Number of features/channels to normalize"},
             {"momentum", "Running statistics momentum (default: 0.1)"},
             {"eps", "Small constant for numerical stability"}
         },
@@ -634,9 +672,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::SqueezeExcitation] = {
         "Squeeze-Excitation",
-        "Scales each channel of a feature map by a learned value between 0 and 1, worked out from the "
-        "channels' means: the model learns which channels matter for each image.",
-        "mean over the map -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
+        "Scales each channel of a feature map, or of a sound's steps, by a learned value between 0 and 1, worked "
+        "out from the channels' means: the model learns which channels matter for each image or recording.",
+        "mean over the map (a sequence: over each row's own steps) -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
         {
             {"width_mode", "Hidden width from the channels / Reduction, or a typed number"},
             {"reduction", "The gate's hidden width is C / reduction, at least 1"},
@@ -646,7 +684,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A bias on both Dense steps"}
         },
         {
-            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet)",
+            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet; Conv1D blocks for sound)",
             "Adds few parameters: about 2 x C x C / reduction"
         },
         "Normalization"
@@ -689,7 +727,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Flatten",
         "Reshapes multi-dimensional input to 1D. Required between Conv layers "
         "and Dense layers to convert spatial features to a vector.",
-        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W).",
+        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W); a Conv1D's (N, C, L) -> (N, C*L).",
         {},
         {
             "Place between last Conv/Pool and first Dense",
@@ -710,8 +748,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Run explicit forward and reverse LSTM branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse LSTM branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -732,8 +770,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked GRU layers"},
-            {"bidirectional", "Run explicit forward and reverse GRU branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse GRU branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -753,8 +791,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
-            {"bidirectional", "Run explicit forward and reverse RNN branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse RNN branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },
@@ -890,6 +928,97 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "on the Mel node gives more frames"
         },
         "Core Layers"
+    };
+
+    docs_[NodeType::DurationAverage] = {
+        "Duration Average",
+        "Averages the recordings' pitch over each character's frames (FastPitch).",
+        "Values and Weights [frames, 1], Durations [characters] and Predicted [characters, 1] in, Average "
+        "[characters, 1] out. Training, Evaluate and Run Test average the Values over each character's frames, "
+        "weighted by the Weights; a character without a voiced frame gets 0. Speak has no recording and passes "
+        "Predicted on in its place. No gradient flows through it: the pitch head learns through an MSE Loss whose "
+        "Targets are this node's output. The output leads through a Conv1D or a Time Distributed as wide as the "
+        "encodings into an Add with them, and the sum into the decoder's Length Regulator.",
+        {},
+        {
+            "Wire Values and Weights from the Pitch node's two outputs",
+            "The pitch head, the duration head and the aligner's Means read the text before the Add",
+            "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
+            "0.1 is a good first weight for the pitch loss"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::ApplyMask] = {
+        "Apply Mask",
+        "The last step of a model that takes noise out of recordings: the model's mask on the noisy sound's spectrum, "
+        "and back to sound.",
+        "Mask [frames, frequencies] and Sound [samples, 1] in, Sound [samples, 1] out. The sound's short-time Fourier "
+        "transform is multiplied by the mask, and its inverse gives a sound of the same length. The mask says how much "
+        "of each frequency to keep at each moment. N FFT, window, hop and centring come from the Spectrogram the mask "
+        "was made from, so there is one place to set them. No weights: the gradient flows through it into the mask.",
+        {
+            {"mask", "Magnitude: one value for each frequency (N FFT / 2 + 1 a frame), the noisy sound's phase kept. "
+                     "Complex: twice as many, the real parts and then the imaginary ones, which can mend the phase too"}
+        },
+        {
+            "The layer before it: Time Distributed with as many units as the Spectrogram has frequencies, then a "
+            "Sigmoid (a Tanh for Complex)",
+            "Wire Sound from the Audio Augmentation's output, the sound the model hears",
+            "Give the Spectrogram a hop of a quarter of its window: with half of it the end of a clip is rough",
+            "A Mel Spectrogram or an MFCC has no frequencies to put a mask on: use a Spectrogram",
+            "Its output is the Prediction of every loss of the graph"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::Pitch] = {
+        "Pitch",
+        "Measures the pitch of the recordings, one value per Mel frame.",
+        "One input, the Data Loader's audio pin, and two outputs: Pitch (normalized, 0 where unvoiced) and Voiced "
+        "(1 or 0), both [frames, 1] on the frames of the Mel node on the same pin. The pitch is measured once, on "
+        "the training device, and kept in the project's prepared audio set; changing a setting of the range measures "
+        "it again. The mean and std come from the voiced frames of the Train recordings and are kept with the "
+        "checkpoint. The run's log says the usual pitch it found for each speaker.",
+        {
+            {"fmin", "Lowest pitch looked for, Hz"},
+            {"fmax", "Highest pitch looked for, Hz; at most a quarter of the sample rate"},
+            {"voicing_threshold", "How regular a voiced frame must be, above 0 and below 1"},
+            {"normalization", "per_speaker or whole_set"}
+        },
+        {
+            "Wire both outputs to one Duration Average: no other layer may read them",
+            "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
+            "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
+            "One Pitch node per graph"
+        },
+        "Audio"
+    };
+
+    docs_[NodeType::MelToAudio] = {
+        "Mel to Audio",
+        "Turns the model's Mel frames into sound.",
+        "One input, Mel, and no output. Wire it from the layer whose loss reads the Data Loader's audio pin, beside "
+        "that loss. Speak runs a typed text through the model to that layer, undoes the Normalize and the Mel node's "
+        "scale, finds the frequencies back from the Mel bands and lets Griffin-Lim find a phase that fits. The bins, "
+        "N FFT, hop length and sample rate come from the Mel Spectrogram node. Training leaves the node out: "
+        "results, speed and saved weights are the same with and without it, and adding it or changing its settings "
+        "does not stop a run from being resumed. A model with one output trained against the recordings speaks "
+        "without it.",
+        {
+            {"griffin_lim_steps", "Phase corrections, 0 or more (more: closer, slower)"},
+            {"momentum", "How far each step carries on from the one before, 0 to below 1"},
+            {"refine_steps", "Steps that fit the frequencies to the Mel bands; 0 = off"}
+        },
+        {
+            "With two outputs trained against the recordings (before and after a post-net), wire it from the one to "
+            "hear",
+            "Do not wire the Mel Spectrogram node itself: that is the recording's Mel, and Speak has only a text",
+            "One Mel to Audio node per graph"
+        },
+        "Audio"
     };
 
     docs_[NodeType::LinearAttention] = {
@@ -1204,12 +1333,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::Softmax] = {
         "Softmax",
-        "Converts logits to probability distribution that sums to 1. "
-        "Standard output for multi-class classification.",
+        "Converts logits to probabilities along the last dimension. "
+        "For sequences, the probabilities sum to 1 at each step.",
         "softmax(x_i) = exp(x_i) / sum(exp(x_j)).",
-        {
-            {"dim", "Dimension to apply softmax (default: -1)"}
-        },
+        {},
         {
             "Right before Cross Entropy or Focal Loss it is left out of the trained model: the loss applies it",
             "Softmax then Tensor Log gives the log-probabilities NLL Loss takes",
@@ -1317,11 +1444,12 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "All tensors must have same shape except in the concat dimension.",
         "Common for skip connections (DenseNet) and merging branches.",
         {
-            {"dim", "Dimension to concatenate along"}
+            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, -1 the last"}
         },
         {
             "Use for DenseNet-style skip connections",
-            "Increases channel count"
+            "Increases channel count",
+            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row"
         },
         "Merge Operations"
     };
@@ -1336,6 +1464,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Use for ResNet-style skip connections",
             "Doesn't increase channel count",
+            "A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels",
             "Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis"
         },
         "Merge Operations"
@@ -1552,6 +1681,65 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Loss Functions"
     };
 
+    docs_[NodeType::SISDRLoss] = {
+        "SI-SDR Loss",
+        "For a model that takes noise out of recordings: how far the clean sound stands above everything else in the "
+        "prediction, in dB with a minus sign.",
+        "With e the prediction, s the clean clip and a = <e, s> / |s|^2, a clip gives -10 log10(|a s|^2 / |e - a s|^2) "
+        "over its own samples, and the loss is the mean over the clips. -12 means 12 dB. A louder or quieter "
+        "prediction gives the same value.",
+        {
+            {"zero_mean", "Takes each clip's mean off both sounds first, for recordings with a constant offset"}
+        },
+        {
+            "Prediction: the Apply Mask's output. Targets: the wire that feeds the Audio Augmentation",
+            "It does not hear the level: add a Multi-Resolution STFT Loss at a weight of about 0.5",
+            "The run is judged by the SI-SDR gain: how much closer to the clean clip the sound is after the model",
+            "A silent clean clip counts 0"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::MultiResolutionStftLoss] = {
+        "Multi-Resolution STFT Loss",
+        "How far the spectrograms of the prediction and the clean sound are apart, at three window lengths at once.",
+        "At each resolution, with S and E the magnitudes of the clean clip and the prediction: |S - E| / |S| (the root "
+        "of the sum of squares) plus the mean of |log S - log E|, each times its weight. A clip gives the mean over the "
+        "three resolutions, over its own samples, and the loss is the mean over the clips.",
+        {
+            {"convergence_weight", "How much the shape of the spectrum counts; 0 leaves it out"},
+            {"magnitude_weight", "How much the log magnitudes count; 0 leaves them out"},
+            {"short_window_ms, short_hop_ms", "The short resolution: when a sound happens"},
+            {"middle_window_ms, middle_hop_ms", "The middle one: what speech recognisers use"},
+            {"long_window_ms, long_hop_ms", "The long one: which notes a sound holds"}
+        },
+        {
+            "Use it beside an SI-SDR Loss, which does not hear the level",
+            "Windows and hops are in milliseconds, so they fit any sample rate",
+            "Clips must be longer than half of the longest FFT (32 ms with the defaults at 16000 Hz)"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::AngularMarginLoss] = {
+        "Angular Margin Loss",
+        "Cross entropy where the right class has to win by an angle, not just win. It pulls one class's rows "
+        "together and pushes classes apart, so the layer before the Cosine Dense also tells apart people, faces or "
+        "products the model never saw.",
+        "Cross entropy with scale x cos(angle + margin) for the right class and scale x cos(angle) for the others "
+        "(ArcFace, AAM-Softmax). The scale is the Cosine Dense's.",
+        {
+            {"margin", "The angle to win by, in radians (0.2 = 11 degrees, usual for voices)"},
+            {"grow_epochs", "The epoch the margin has grown to its value by, from 0 in the first"}
+        },
+        {
+            "Takes a Cosine Dense only",
+            "Validation always reads the whole margin; a resumed run goes on at its own epoch",
+            "Judge the run by a Pair Metrics node's equal error rate, with the Data Split's parts made of whole classes"
+        },
+        "Loss Functions"
+    };
+
     docs_[NodeType::SoftDiceLoss] = {
         "Soft Dice Loss",
         "Dice overlap loss for segmentation-style probability masks. "
@@ -1710,6 +1898,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         "Optimizers"
     };
+
+    // Keep compact tooltips and the help panel aligned with each optimizer's settings.
+    auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+    registry.Initialize();
+    for (const auto* metadata : registry.GetByCategory(cyxwiz::NodeCategory::Training)) {
+        if (!cyxwiz::IsSupportedOptimizerNodeType(metadata->type) || docs_.count(metadata->type)) continue;
+        auto& doc = docs_[metadata->type];
+        doc.title = metadata->name + " Optimizer";
+        doc.category = "Optimizers";
+        doc.description = metadata->brief_description;
+        doc.usage = "Connect Loss inputs and optionally link the State output to a learning-rate scheduler.";
+        for (const auto& param : metadata->parameters) {
+            doc.parameters.emplace_back(param.name, param.description);
+        }
+    }
 
     // ===== LR Schedulers =====
     docs_[NodeType::StepLR] = {
@@ -1940,6 +2143,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"train_ratio", "Fraction for training when a role is derived (e.g., 0.8)"},
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
+            {"parts_of", "Rows, or whole classes: a class in one part only, so Validation and Test are about classes "
+                         "the model never saw. A Pair Metrics node over every pair then judges the run"},
             {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
             {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
                         "Time series are always cut in time order"},

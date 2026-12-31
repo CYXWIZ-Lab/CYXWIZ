@@ -1,11 +1,11 @@
 ---
 title: Make pycyxwiz code fast
-description: Which pycyxwiz path is fast and why: tensors on the device, NumPy arrays for linalg, whole-tensor operations, fewer copies, and device memory.
+description: "Which pycyxwiz path is fast and why: tensors on the device, NumPy arrays for linalg, whole-tensor operations, fewer copies, and device memory."
 type: how-to
 area: python
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: python
 last_reviewed: 2026-11-25
 related:

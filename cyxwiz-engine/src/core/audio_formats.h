@@ -63,6 +63,14 @@ inline bool IsAudioPath(std::string_view path) {
     return IsAudioExtension(path.substr(dot));
 }
 
+// "wav,flac,ogg,...": the extensions that are read, for a file dialog.
+inline std::string ReadExtensions() {
+    std::string text;
+    for (const Format& f : kFormats)
+        if (f.read) text += (text.empty() ? "" : ",") + std::string(f.extension.substr(1));
+    return text;
+}
+
 // "WAV, FLAC, OGG, Opus, AIFF and MP3": the types that are read.
 inline std::string ReadFormatsText() {
     std::vector<std::string_view> names;

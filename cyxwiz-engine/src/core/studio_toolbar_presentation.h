@@ -156,6 +156,37 @@ GraphMenu GraphMenuFor(const GraphInputs& in, int selected);
 // Save on an empty canvas says why nothing was written; empty when Save can go.
 std::string SaveRefusal(size_t nodes);
 
+// ---- Replacing a graph that has unsaved changes (opening another graph, a
+// model file's graph, an example).
+
+// Whether replacing the graph asks first: it has unsaved changes and nodes,
+// and nothing keeps it from being replaced (`locked` empty). A locked graph
+// is not replaced at all, with its own reason, so there is nothing to ask.
+bool ReplaceAsks(bool unsaved, size_t nodes, const std::string& locked);
+
+struct ReplaceQuestion {
+    std::string title;          // "Save changes to e7_linear?"
+    std::string message;        // "The graph has changes that are not saved. Opening survival.cyxgraph replaces it."
+    std::string save_label;     // "Save"; "Save..." for an untitled graph, which asks for a file name
+    std::string discard_label;  // "Don't save"
+    std::string keep_label;     // "Keep working"
+};
+// `graph`: the open graph's file stem, empty when it is untitled; `opening`:
+// what replaces it ("survival.cyxgraph"), empty when not known.
+ReplaceQuestion ReplaceQuestionFor(const std::string& graph, const std::string& opening);
+
+enum class ReplaceAnswer { Save, DontSave, KeepWorking };
+struct ReplaceStep {
+    bool replace = false;    // the replacement goes on now
+    bool ask_again = false;  // the question stays open, with `error`
+    std::string error;
+};
+// What follows an answer. `saved`: Save wrote the graph and nothing is left
+// unsaved. Save replaces only then; a failed or cancelled save keeps the
+// graph and the question, and says so. Don't save replaces; Keep working
+// leaves everything as it was.
+ReplaceStep AfterReplaceAnswer(ReplaceAnswer answer, bool saved);
+
 // ---- Zoom (the View menu, + / -, the wheel).
 constexpr float kZoomMin = 0.25f;
 constexpr float kZoomMax = 2.0f;

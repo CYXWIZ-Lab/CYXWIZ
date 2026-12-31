@@ -1,4 +1,8 @@
 #include "trial_runner.h"
+#include "process_id.h"
+
+#include "run_measure.h"
+#include "scratch_folder.h"
 
 #include <spdlog/spdlog.h>
 
@@ -7,12 +11,6 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
-
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace cyxwiz {
 
@@ -49,6 +47,8 @@ void TakeTrialSettings(const TrainingConfiguration& from, TrainingConfiguration&
     to.beta2 = from.beta2;
     to.epsilon = from.epsilon;
     to.rmsprop_alpha = from.rmsprop_alpha;
+    to.adadelta_rho = from.adadelta_rho;
+    to.dense_options = from.dense_options;
     to.weight_decay = from.weight_decay;
     to.weight_decay_exclude = from.weight_decay_exclude;
     to.nesterov = from.nesterov;
@@ -134,25 +134,17 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     std::string error;
     if (!TrialConfiguration(setup, changes, config, error)) return finish(error);
 
+    if (MeasuresHeldOutClasses(RunMeasureOf(config)))
+        return finish("a trial is scored by the validation loss or accuracy, and this graph has neither: its Data "
+                      "Split keeps whole classes apart. Set Parts are made of to Rows for the search");
+
     // The trial's checkpoints go to a scratch folder removed after; nothing
     // is kept as the project's model.
     static std::atomic<uint64_t> next{0};
     const std::filesystem::path scratch =
         std::filesystem::temp_directory_path() / "cyxwiz_trials" /
-        (std::to_string(
-#ifdef _WIN32
-             _getpid()
-#else
-             getpid()
-#endif
-         ) + "_" + std::to_string(++next));
-    struct RemoveAfter {
-        std::filesystem::path path;
-        ~RemoveAfter() {
-            std::error_code ec;
-            std::filesystem::remove_all(path, ec);
-        }
-    } remove_after{scratch};
+        (std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
+    const RemoveAfter remove_after{scratch};
     config.save_best_checkpoint = false;
     config.checkpoint_dir = scratch.string();
     const int epochs = std::max(1, config.epochs);
@@ -174,7 +166,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         }
     };
     const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
-        // The executor numbers epochs from 1; val_loss is -1 when validation skipped it.
+        // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
         if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
     };
     try {

@@ -2,6 +2,8 @@
 // for every menu, checked on the model that drives the menus, the Command
 // Palette, the shortcut handler and Preferences > Shortcuts.
 #include "../src/core/menu_presentation.h"
+#include "../src/core/node_label_layout.h"
+#include "../src/gui/studio_geometry.h"
 
 #include <cstdlib>
 #include <functional>
@@ -86,6 +88,94 @@ bool EndsWith(const std::string& s, const std::string& suffix) {
 int main() {
     const MenuInputs in = SampleInputs();
     const MenuModel model = BuildMenuModel(in);
+    {
+        auto hidden = in;
+        hidden.sidebar_visible = false;
+        hidden.panels.push_back({"Nodes", "Workspace", true, ""});
+        const auto nav = BuildMenuModel(hidden);
+        const auto* browser = Find(nav, "view.panel", "Nodes");
+        Check(browser && browser->checked && browser->label == "Node Browser" &&
+                  browser->hint.find("node types") != std::string::npos, "browser keeps its saved key");
+        Check(Find(nav, "view.sidebar")->enabled && !Find(nav, "view.sidebar")->checked,
+              "hidden sidebar has a recovery action");
+        Check(!Find(nav, "view.sidebar_auto")->enabled && !Find(nav, "view.sidebar_auto")->disabled_reason.empty(),
+              "hidden sidebar explains auto-hide");
+        Check(Find(model, "view.sidebar_right")->checked && !Find(model, "view.sidebar_left")->checked,
+              "sidebar placement reflects current state");
+        Check(!SplitStudio(StudioLayout::Automatic, 1689) && SplitStudio(StudioLayout::Automatic, 1690),
+              "fresh docks split only at desktop widths");
+        Check(SplitStudio(StudioLayout::Split, 900) && !SplitStudio(StudioLayout::Tabbed, 1920),
+              "explicit layout wins over width");
+        float left = 338, right = 385, data = 369, bottom = 390;
+        gui::studio::FitSplit(1880, 928, left, right, data, bottom);
+        Check(left == 338 && right == 385 && data == 369 && bottom == 390, "wide split unchanged");
+        Check(gui::studio::BrowserWidth(338, 280, 1880, 760) == 338, "keep a wider user split");
+        Check(gui::studio::BrowserWidth(220, 280, 1224, 510) == 280, "large-text browser tabs fit");
+        using cyxwiz::nodes_panel::LabelLines;
+        const auto measure = [](std::string_view text) {
+            float width = 0;
+            for (unsigned char c : text) if ((c & 0xc0) != 0x80) width += 1;
+            return width;
+        };
+        using Lines = std::vector<std::string_view>;
+        Check(LabelLines("Deploy to Node Editor", 9, measure) == Lines{"Deploy to", "Node", "Editor"},
+              "long card keeps all three lines");
+        Check(LabelLines("InstanceNorm", 9, measure) == Lines{"Instance", "Norm"}, "camel case break");
+        Check(LabelLines("Squeeze-Excitation", 10, measure) == Lines{"Squeeze-", "Excitation"}, "hyphen break");
+        Check(LabelLines("Dense", 5, measure) == Lines{"Dense"}, "exact fit stays on one line");
+        Check(LabelLines("\xCE\xB1\xCE\xB2\xCE\xB3", 1, measure) == Lines{"\xCE\xB1", "\xCE\xB2", "\xCE\xB3"},
+              "UTF-8 extension name stays intact at narrow widths");
+        Check(LabelLines("abc", 0, measure) == Lines{"a", "b", "c"}, "always advances at zero available width");
+        Check(gui::studio::BrowserWidth(140, 280, 800, 350) < 178.5f, "keep canvas space on small displays");
+        gui::studio::FitSplit(1224, 600, left, right, data, bottom);
+        Check(1224 - left - right - data >= 500 && bottom <= 300, "saved desktop split fits a smaller window");
+        const gui::studio::Rect canvas{0, 0, 1000, 400}, map{810, 250, 990, 390};
+        float x = 900, y = 270;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, {});
+        Check(x == 900 && y == 270, "hidden minimap reserves no space");
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, map);
+        Check(x == 900 && y + 24 <= 150, "training readout clears bottom minimap");
+        x = 990;
+        y = 249;
+        gui::studio::AvoidMinimap(x, y, 78, 18, map.top - 5, canvas, map);
+        Check(x + 39 <= canvas.right && y + 18 < map.top, "loss tag clears map and canvas edge");
+        y = 90;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 10, canvas, {810, 10, 990, 150});
+        Check(x + 80 < 810 && y == 90, "readout fits beside a top-right minimap");
+        const auto above = gui::studio::SearchBox({0, 0, 500, 222}, {310, 72, 490, 212}, 32);
+        Check(above.right == 490 && above.top >= 0 && above.bottom < 72,
+              "large-text search leaves the minimap close button accessible");
+        const gui::studio::Rect short_canvas{315, 135, 710, 314};
+        const auto box = gui::studio::SearchBox(short_canvas, {520, 164, 700, 304}, 32);
+        Check(box.left >= 315 && box.right < 520 && box.right - box.left >= 140 && box.bottom <= 314,
+              "compact search fits beside the map above the 20 px footer");
+        for (float map_x : {325.0f, 520.0f}) {
+            for (float map_y : {145.0f, 164.0f}) {
+                const gui::studio::Rect corner{map_x, map_y, map_x + 180, map_y + 140};
+                const auto field = gui::studio::SearchBox(short_canvas, corner, 32);
+                Check(field.right - field.left >= 140 && field.left >= 315 && field.right <= 710 &&
+                      field.top >= 135 && field.bottom <= 314 &&
+                      (field.left >= corner.right || field.right <= corner.left ||
+                       field.top >= corner.bottom || field.bottom <= corner.top),
+                      "short canvas supports search at all four minimap positions");
+            }
+        }
+        const auto no_map = gui::studio::SearchBox(short_canvas, {}, 32);
+        Check(no_map.right == 700 && no_map.right - no_map.left == 250, "search expands with minimap off");
+        const auto short_box = gui::studio::SearchBox({0, 0, 330, 70}, {}, 32);
+        Check(short_box.top >= 0 && short_box.bottom <= 70, "short search clears the footer");
+        const std::vector<float> widths = {46, 52, 63, 47};
+        for (int w = 150; w <= 1000; ++w) {
+            const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);
+            float used = fit.compact_chips ? 100.0f : 320.0f;
+            if (fit.search_label) used += 114;
+            if (fit.visible_menus < widths.size()) used += 50;
+            for (size_t i = 0; i < fit.visible_menus; ++i) used += widths[i];
+            Check(used <= w, "menus and actions fit together");
+            Check((fit.visible_menus == widths.size()) == (w >= 308), "overflow only when necessary");
+            Check(fit.search_label == (w >= 642), "expand command search when there is room");
+        }
+    }
 
     // Rule: 12 menus, File to Help, in this order.
     const std::vector<std::string> expected_menus = {"File", "Edit", "View", "Nodes", "Train", "Data",
@@ -144,6 +234,8 @@ int main() {
         "edit.join_lines", "edit.find", "edit.replace", "edit.find_in_files", "edit.replace_in_files",
         "edit.toggle_line_comment", "edit.toggle_block_comment", "file.preferences",
         "view.panel", "view.save_layout", "view.reset_layout", "view.theme", "view.theme_editor",
+        "view.studio_tabbed", "view.studio_split", "view.sidebar", "view.sidebar_left", "view.sidebar_right",
+        "view.sidebar_auto",
         "view.studio_minimap", "view.script_minimap", "tools.idle_log", "tools.verbose_python", "view.fullscreen",
         "tools.profiler", "tools.monitor_system", "tools.monitor_memory", "tools.monitor_loaded_data", "tools.monitor_frames",
         "nodes.add_dense", "nodes.add_conv", "nodes.add_pooling", "nodes.add_dropout", "nodes.add_batchnorm",
@@ -172,6 +264,7 @@ int main() {
         "tools.differentiation", "tools.integration", "tools.decomposition", "tools.acf_pacf",
         "tools.stationarity", "tools.seasonality", "tools.forecasting", "tools.tokenization",
         "tools.word_frequency", "tools.tfidf", "tools.embeddings", "tools.sentiment", "tools.language_model",
+        "tools.speak", "tools.clean_recording", "tools.compare_voices",
         "tools.calculator", "tools.unit_converter", "tools.random_generator", "tools.hash_generator",
         "tools.json_viewer", "tools.regex_tester",
         "data.import", "data.create_custom", "data.statistics", "data.augment",
@@ -289,15 +382,97 @@ int main() {
         Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
         Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
-        // Resume a run starts a training: not while any trains, a PPO run included.
+        // Resume a run starts a training: not while any trains, an RL run
+        // included, with that run's own reason (its learner; its comparison).
         Check(Find(model, "train.resume_run")->enabled, "resume a run enabled when nothing trains");
         Check(!Find(m, "train.resume_run")->enabled, "resume a run disabled while training runs");
-        MenuInputs ppo = in;
-        ppo.rl_training = true;
-        const auto mr = BuildMenuModel(ppo);
+        MenuInputs sac = in;
+        sac.rl_busy = "A SAC run is training. Stop it first.";
+        const auto mr = BuildMenuModel(sac);
         Check(!Find(mr, "train.resume_run")->enabled &&
-                  Find(mr, "train.resume_run")->disabled_reason == "A PPO run is training. Stop it first.",
-              "resume a run disabled while a PPO run trains, with the reason");
+                  Find(mr, "train.resume_run")->disabled_reason == "A SAC run is training. Stop it first.",
+              "resume a run disabled while an RL run is active, with the run's reason");
+        MenuInputs both = sac;
+        both.training = TrainingState::Running;
+        Check(Find(BuildMenuModel(both), "train.resume_run")->disabled_reason == "Training is running. Stop it first.",
+              "a training run's reason comes first");
+
+        // The canvas's RL run is a training as any other: the same entries
+        // act on it, and it says in its own words why nothing else starts.
+        MenuInputs rl = in;
+        rl.training = TrainingState::Running;
+        rl.rl_run = true;
+        rl.run_keeps_checkpoints = true;
+        rl.rl_busy = "A SAC run is training. Stop it first.";
+        const auto ml = BuildMenuModel(rl);
+        Check(!Find(ml, "train.start")->enabled && Find(ml, "train.start")->disabled_reason == rl.rl_busy &&
+                  !Find(ml, "train.resume_run")->enabled && Find(ml, "train.resume_run")->disabled_reason == rl.rl_busy,
+              "an RL run: nothing else starts, in the run's words");
+        Check(Find(ml, "train.pause")->enabled && Find(ml, "train.stop")->enabled &&
+                  Find(ml, "train.stop_keep_checkpoint")->enabled,
+              "an RL run is paused and stopped from the menu");
+        Check(Find(ml, "train.stop")->hint ==
+                      "Stops the run. It saves a resume checkpoint where it stops; Resume a run continues it." &&
+                  Find(ml, "train.stop_keep_checkpoint")->hint ==
+                      "Stops the run, which saves a resume checkpoint where it stops, as Stop Training does for a "
+                      "reinforcement learning run; Resume a run continues it.",
+              "an RL run's Stop saves a checkpoint, and both entries say so");
+        MenuInputs rl_none = rl;
+        rl_none.run_keeps_checkpoints = false;
+        const auto mn = BuildMenuModel(rl_none);
+        Check(Find(mn, "train.stop")->enabled && Find(mn, "train.stop")->hint == "Stops the run." &&
+                  !Find(mn, "train.stop_keep_checkpoint")->enabled &&
+                  Find(mn, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "This run keeps no resume checkpoints: its learner node's Keep resume checkpoints is 0.",
+              "an RL run that keeps no checkpoints names its learner node");
+        MenuInputs rl_paused = rl;
+        rl_paused.training = TrainingState::Paused;
+        const auto mrp = BuildMenuModel(rl_paused);
+        Check(Find(mrp, "train.resume") != nullptr && Find(mrp, "train.resume")->enabled &&
+                  Find(mrp, "train.pause") == nullptr && Find(mrp, "train.stop")->enabled,
+              "a paused RL run shows Resume");
+        MenuInputs rl_waiting = rl;
+        rl_waiting.training = TrainingState::WaitingForGpu;
+        const auto mrw = BuildMenuModel(rl_waiting);
+        Check(Find(mrw, "train.pause") == nullptr && Find(mrw, "train.resume") == nullptr &&
+                  Find(mrw, "train.stop")->enabled,
+              "an RL run that waits for the GPU can only be stopped");
+        // It has ended and compares its two policies: nothing to pause, Stop skips the comparison
+        MenuInputs comparing = rl;
+        comparing.rl_comparing = true;
+        comparing.rl_busy = "The SAC run is comparing its best policy with its last one. Skip the comparison on the RL "
+                            "Training Dashboard, or wait for it.";
+        const auto mc = BuildMenuModel(comparing);
+        Check(!Find(mc, "train.pause")->enabled &&
+                  Find(mc, "train.pause")->disabled_reason ==
+                      "The run has ended: it compares its best policy with its last one." &&
+                  Find(mc, "train.stop")->enabled &&
+                  Find(mc, "train.stop")->hint == "Skips the comparison: the run keeps its last policy." &&
+                  !Find(mc, "train.stop_keep_checkpoint")->enabled &&
+                  Find(mc, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "The run has ended: Stop Training skips the comparison of its two policies." &&
+                  Find(mc, "train.start")->disabled_reason == comparing.rl_busy,
+              "an RL run that compares its two policies");
+        // The words of a graph's own training run are as they were
+        const auto ms = BuildMenuModel(running);
+        Check(Find(ms, "train.start")->disabled_reason == "Training is already running. Stop it first." &&
+                  Find(ms, "train.stop")->hint == "Stops the run." &&
+                  Find(ms, "train.stop_keep_checkpoint")->disabled_reason ==
+                      "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0." &&
+                  Find(ms, "train.stop_keep_checkpoint")->hint.rfind("Saves a resume checkpoint where the run stops", 0) == 0,
+              "a training run's own words");
+        // What is left of an RL run's flags when nothing trains changes nothing
+        MenuInputs left = in;
+        left.rl_run = true;
+        left.rl_comparing = true;
+        left.run_keeps_checkpoints = true;
+        const auto mi = BuildMenuModel(left);
+        Check(Find(mi, "train.start")->enabled && !Find(mi, "train.stop")->enabled &&
+                  Find(mi, "train.stop")->hint == "Stops the run." &&
+                  Find(mi, "train.pause")->disabled_reason == "No training is running." &&
+                  Find(mi, "train.stop_keep_checkpoint")->disabled_reason == "No training is running." &&
+                  Find(mi, "train.resume_run")->enabled,
+              "no run: the RL flags change nothing");
     }
 
     // Dynamic lists: panels grouped with headers, themes, packs, recent

@@ -13,8 +13,11 @@
 
 #include "../executable_model.h"
 #include "episode_terms.h"
+#include "policy_parts.h"
+#include "policy_health.h"
 #include "rl_common.h"
 #include "replay_buffer.h"
+#include "run_progress.h"
 #include "training_environment.h"
 #include "vec_normalize.h"
 
@@ -28,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -103,6 +107,14 @@ struct OffPolicyUpdateMetrics {
     // episode ends.
     std::vector<RewardTermPart> reward_terms;
     std::vector<EpisodeEnding> endings;
+    std::optional<PolicyHealth> policy_health;  // absent without a fresh actor update
+};
+
+// Device outputs already produced by the latest actor update and its two
+// critic passes. Transient only, never used for optimization or checkpointing.
+struct PolicyHealthSample {
+    Tensor actions, first, second;
+    std::optional<PolicyHealth> Take();
 };
 
 // An algorithm's networks and update, driven by OffPolicyLoop. Every random
@@ -130,6 +142,14 @@ public:
     // The losses averaged over the gradient steps since the last report into
     // metrics (left as they are when there were none), then starts again
     virtual void Report(OffPolicyUpdateMetrics& metrics) = 0;
+    // Every tensor it trains: its networks' parameters, their targets' and
+    // its own loose ones. The loop reads them once per report, before the
+    // report is given, so that no report, checkpoint or kept policy holds a
+    // NaN or an infinity.
+    virtual std::vector<Tensor> Weights() const = 0;
+    // Its own counts, for a run that goes on later
+    virtual LearnerCounters Counters() const { return {}; }
+    virtual void RestoreCounters(const LearnerCounters& /*counters*/) {}
     // How the networks run, and why when that is not a provider
     virtual const NetworkRoute& Route() const = 0;
     // Whether its optimizers still step together on the provider, and why not
@@ -148,6 +168,8 @@ bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicy
 
 class OffPolicyLoop {
 public:
+    using ReplayFill = std::function<bool(ReplayBuffer& buffer, std::string& error)>;
+
     OffPolicyLoop(TrainingEnvironment environment, OffPolicySettings settings, std::string algorithm);
 
     const TrainingEnvironment& Environment() const { return environment_; }
@@ -156,9 +178,44 @@ public:
 
     // Runs to total_timesteps, the target return, or a Stop. False with the
     // reason on an environment or device failure (the replay buffer not
-    // fitting included). Call CheckOffPolicySetup first.
+    // fitting included), and on a number that is NaN or infinite:
+    // - a step the environment failed (EndedOnFailedStep), or a number it
+    //   gave that is not finite: an observation, a reward, what a copy ended
+    //   on (EndedOnEnvironmentNumber). That step is not counted: nothing of it
+    //   reaches the replay buffer, the statistics or the networks. The run
+    //   reports where it is, as at a Stop, but without its copies (they are in
+    //   no known state, or one of them holds that number: a run that goes on
+    //   from there starts new episodes), and EndedWithSoundNetworks is true:
+    //   the networks are sound, and as the last report says. A reset that
+    //   fails or gives such a number (the run's first, or the one a run goes
+    //   on with) ends the run before a step, with nothing to keep.
+    // - one of the learner's: in its actions (looked at before the
+    //   environment gets them) or in its weights (read once per report,
+    //   before the report is given). The run ends without another report, so
+    //   nothing that follows its last one is kept.
+    // Call CheckOffPolicySetup first.
     bool Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
              std::string& error);
+    bool EndedOnEnvironmentNumber() const { return ended_on_environment_number_; }
+    bool EndedOnFailedStep() const { return ended_on_failed_step_; }
+    bool EndedWithSoundNetworks() const { return ended_on_environment_number_ || ended_on_failed_step_; }
+    // Before Run: called once, on the thread that trains, when the run has
+    // all it starts from (its replay buffer filled, its statistics and copies
+    // put back, or its first reset done) and before its first step or
+    // gradient step. False from it, with the reason, ends Run there.
+    void BeforeFirstStep(std::function<bool(std::string&)> hook) { before_first_step_ = std::move(hook); }
+    // Before Run: a run that goes on where `progress` left it, with the
+    // observation statistics of `normalizer`. replay: puts its transitions
+    // back into the buffer, which is empty.
+    void ContinueFrom(RunProgress progress, std::unique_ptr<VecNormalize> normalizer, ReplayFill replay);
+    // Before Run: note where the run is at each report (Progress), which
+    // saves the environment's copies when it can
+    void KeepProgress() { keep_progress_ = true; }
+    // Where the run is at its last report, a Stop's included: from on_report,
+    // or after Run. Null before the first and without KeepProgress.
+    const RunProgress* Progress() const { return progress_ ? &*progress_ : nullptr; }
+    // The run's replay buffer (null before Run)
+    const ReplayBuffer* Buffer() const { return buffer_.get(); }
 
     void Stop() { stop_ = true; }
     void Pause() { paused_ = true; }
@@ -173,6 +230,15 @@ private:
     OffPolicySettings settings_;
     std::string algorithm_;
     std::unique_ptr<VecNormalize> normalizer_;
+    std::unique_ptr<ReplayBuffer> buffer_;
+    std::optional<RunProgress> continue_;                // ContinueFrom's, until Run
+    std::unique_ptr<VecNormalize> continue_normalizer_;  // the same
+    ReplayFill continue_replay_;                         // the same
+    bool keep_progress_ = false;
+    std::optional<RunProgress> progress_;
+    bool ended_on_environment_number_ = false;
+    bool ended_on_failed_step_ = false;
+    std::function<bool(std::string&)> before_first_step_;  // BeforeFirstStep
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
 };
@@ -198,6 +264,8 @@ void CopyParameters(IExecutableModel& from, IExecutableModel& to);
 void PolyakUpdate(IExecutableModel& network, IExecutableModel& target, float tau);
 // The first value of a device tensor
 float FirstValue(const Tensor& t);
+// The parameters of every one of the networks (OffPolicyLearner::Weights)
+std::vector<Tensor> NetworkWeights(const NamedNetworks& networks);
 
 // One Adam step for each of several networks (or loose tensors, as SAC's log
 // entropy weight): in one launch when the device's provider steps Adam
@@ -231,12 +299,26 @@ public:
 
     // Runs to total_timesteps, the target return, or a Stop. False with the
     // reason on an environment or device failure (the replay buffer not
-    // fitting included).
+    // fitting included), and on a number that is NaN or infinite
+    // (OffPolicyLoop::Run says what is left then).
     bool Train(const std::function<void(const OffPolicyUpdateMetrics&)>& on_report, std::string& error) {
         error.clear();
         if (!CheckSetup(error)) return false;
         try {
+            // A new learner copies its networks into their targets; a run that
+            // goes on has targets of its own
+            std::map<std::string, std::map<std::string, Tensor>> saved;
+            if (continue_)
+                for (const auto& [name, network] : networks_.Named())
+                    for (const auto& [key, tensor] : network->GetParameters()) saved[name][key] = tensor.Clone();
             learner_ = MakeLearner(std::move(networks_));
+            if (continue_) {
+                for (const auto& [name, network] : learner_->Networks().Named()) network->SetParameters(saved.at(name));
+                if (!learner_->ImportOptimizers(continue_->optimizers, error)) return false;
+                learner_->RestoreCounters(continue_counters_);
+                GiveMore(*learner_, *continue_);
+                continue_.reset();
+            }
         } catch (const std::exception& e) {
             error = loop_.Algorithm() + " training failed: " + e.what();
             return false;
@@ -244,9 +326,39 @@ public:
         return loop_.Run(*learner_, on_report, error);
     }
 
+    // Before Train: a run that goes on, instead of a new one. `state`: what its
+    // checkpoint holds (its networks were given to the constructor),
+    // `progress`: where it was, `replay`: OffPolicyLoop::ContinueFrom's.
+    // False with the reason when they do not fit.
+    bool ContinueFrom(TrainedState state, RunProgress progress, OffPolicyLoop::ReplayFill replay, std::string& error) {
+        if (!state.normalizer) {
+            error = "the saved run has no observation statistics";
+            return false;
+        }
+        continue_counters_ = progress.learner;
+        loop_.ContinueFrom(std::move(progress), std::move(state.normalizer), std::move(replay));
+        continue_ = std::move(state);
+        return true;
+    }
+    // The networks, statistics and optimizers now (from on_report, or after
+    // Train, on the thread that trains). optimizers false: without their
+    // states, which a copy to play does not need.
+    bool Parts(PolicyParts& out, std::string& error, bool optimizers = true) {
+        if (!learner_ || !loop_.Normalizer()) {
+            error = loop_.Algorithm() + " has no policy to keep yet.";
+            return false;
+        }
+        out = {};
+        out.networks = learner_->Networks().Named();
+        out.normalizer = loop_.Normalizer();
+        MoreParts(*learner_, out);
+        return !optimizers || learner_->ExportOptimizers(out.optimizers, error);
+    }
+
     void Stop() { loop_.Stop(); }
     void Pause() { loop_.Pause(); }
     void Resume() { loop_.Resume(); }
+
     // Its loop (a run stops, pauses and resumes it there)
     OffPolicyLoop& Loop() { return loop_; }
 
@@ -295,6 +407,9 @@ protected:
     virtual std::unique_ptr<Learner> MakeLearner(Networks networks) = 0;
     // What the learner leaves besides the networks and optimizers (SAC: its entropy weight)
     virtual void TakeMore(Learner& /*learner*/, TrainedState& /*out*/) {}
+    // The same given back to a learner that goes on, and named for its policy file
+    virtual void GiveMore(Learner& /*learner*/, const TrainedState& /*state*/) {}
+    virtual void MoreParts(Learner& /*learner*/, PolicyParts& /*out*/) {}
 
     OffPolicyLoop loop_;
     Networks networks_;  // until Train hands them to the learner
@@ -303,6 +418,8 @@ protected:
 private:
     PolicyNetwork policy_;
     std::unique_ptr<Learner> learner_;
+    std::optional<TrainedState> continue_;  // ContinueFrom's, until Train
+    LearnerCounters continue_counters_;
 };
 
 }  // namespace cyxwiz::rl

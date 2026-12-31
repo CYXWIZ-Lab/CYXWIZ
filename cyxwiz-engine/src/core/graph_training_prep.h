@@ -58,6 +58,13 @@ void ReconcileRuntimeDatasetTarget(TrainingConfiguration& config, const std::str
                                    const std::string& dataset_name);
 void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const std::string& label_column,
                                          TrainingConfiguration& config);
+// Points a freshly compiled `config` at the table a trained model read:
+// `dataset_name`, and its label as that table names it (a Text Tokenizer
+// writes the graph's label out as `y`), for the Train role and the target the
+// batchers read. Run Test and a loaded checkpoint compile the graph again and
+// need it. Returns why the label cannot be read, empty when it can.
+std::string ReadTrainedTable(TrainingConfiguration& config, const std::string& dataset_name,
+                             const std::string& label_column, const std::vector<gui::MLNode>& nodes);
 // A table model's inputs by name, in training order: the numeric columns the
 // Arrow or Parquet training batchers of `config` read from the loaded dataset
 // (TrainingFeatureColumnNames); empty when the dataset is not loaded or has no
@@ -65,12 +72,10 @@ void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const 
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const TrainingConfiguration& config);
 
-// Supplied Dev/Test roles: schema compatibility and bounded leakage checks
-// (tabular), or required sequence columns (sequence graphs). False = refuse.
-// Marks the supplied Validation / Test roles whose rows are in the Training
-// table (its partition holds 1 / 2, TOFIX178 S0-g4); ValidateSuppliedRolePreflight
-// calls it first.
-void MarkJoinedSuppliedRoles(ResolvedDatasetRoles& roles);
+// Train, Run Test and restart must agree on supplied labels and on which
+// partitions were already joined to the training table by a pipeline.
+void ResolveSuppliedRoleInputs(ResolvedDatasetRoles& roles);
+// Check schema compatibility and leakage or the required sequence columns.
 bool ValidateSuppliedRolePreflight(ResolvedDatasetRoles& roles, const TrainingConfiguration& config,
                                    LaunchBlock& launch_result);
 bool ValidateSequenceLaunchColumns(const std::string& dataset_name, const TrainingConfiguration& config,

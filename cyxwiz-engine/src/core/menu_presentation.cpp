@@ -8,6 +8,60 @@
 
 namespace cyxwiz::menu {
 
+bool SplitStudio(StudioLayout layout, float dock_width) {
+    return layout == StudioLayout::Split || (layout == StudioLayout::Automatic && dock_width >= 1690.0f);
+}
+
+NavigationFit FitNavigation(float available, const std::vector<float>& menus, float overflow,
+                            float full_actions, float compact_actions, float search_extra) {
+    float total = 0.0f;
+    for (float width : menus) total += width;
+    if (total + full_actions <= available)
+        return {menus.size(), false, total + full_actions + search_extra <= available};
+    if (total + compact_actions <= available) return {menus.size(), true, false};
+    float remaining = available - compact_actions - overflow;
+    size_t count = 0;
+    while (count < menus.size() && remaining >= menus[count]) remaining -= menus[count++];
+    return {count, true, false};
+}
+
+std::string PanelLabel(const std::string& key) {
+    return key == "Nodes" ? "Node Browser" : key;
+}
+
+std::string PanelPurpose(const std::string& key) {
+    static constexpr struct { const char* key; const char* purpose; } descriptions[] = {
+        {"CyxWiz Studio", "Build a graph by connecting nodes on the canvas."},
+        {"Properties", "Edit the settings of the selected node in this graph."},
+        {"Nodes", "Browse node types to add to the canvas. Use the Nodes menu to create a Python node."},
+        {"Node Info", "Read about the selected node and what it does."},
+        {"Patterns", "Browse reusable groups of nodes to insert into a graph."},
+        {"Asset Browser", "Browse files and assets in the current project."},
+        {"Script Editor", "Write and run scripts for this project."},
+        {"Console", "Read engine messages and interact with a terminal."},
+        {"Viewport", "Inspect the 3D view."},
+        {"Simulation Monitor", "Follow the current simulation as it runs."},
+        {"Data Studio", "Explore datasets and prepare data for training."},
+        {"Table Viewer", "Inspect data in rows and columns."},
+        {"Annotation Editor", "Create and edit labels for your data."},
+        {"Query Console", "Run SQL queries and inspect the results."},
+        {"Variable Explorer", "Inspect variables in the Python session."},
+        {"Plot Output", "View plots produced by scripts."},
+        {"Training", "Track training progress and compare metrics over time."},
+        {"Studio Debugger", "Inspect graph execution while debugging."},
+        {"Policy Playback", "Watch a trained policy interact with its environment."},
+        {"Background Tasks", "Check the progress of work running in the background."},
+        {"Jobs", "Check the status of submitted jobs."},
+        {"P2P Training", "Monitor training shared across peers."},
+        {"Cloud Browser", "Browse files in cloud storage."},
+        {"Cloud Manager", "Manage datasets in cloud storage."},
+        {"Plugin Manager", "Inspect installed plugins and manage their availability."},
+        {"Command Palette", "Search commands by name and run one from any panel."},
+    };
+    for (const auto& entry : descriptions) if (key == entry.key) return entry.purpose;
+    return "Show or hide the " + key + " panel.";
+}
+
 namespace {
 
 using Kind = MenuItem::Kind;
@@ -486,15 +540,30 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                 opts.checkable = true;
                 opts.checked = p.visible;
                 opts.argument = p.name;
-                auto item = Action(f, "view.panel", p.name, "Shows or hides the " + p.name + " panel.", opts);
+                auto item = Action(f, "view.panel", PanelLabel(p.name), PanelPurpose(p.name), opts);
                 if (p.name == "Patterns") item.shortcut = ShortcutFor("view.patterns", f);
                 if (!p.shortcut.empty()) item.shortcut = p.shortcut;
                 panels.push_back(std::move(item));
             }
             i.push_back(Sub("view.panels", "Panels", "Show or hide panels, grouped by area.", std::move(panels)));
         }
-        i.push_back(Sub("view.layout", "Layout", "Save or reset the panel arrangement.",
-                        {Action(f, "view.save_layout", "Save Layout", "Saves the current panel arrangement."),
+        i.push_back(Sub("view.layout", "Layout", "Arrange the workspace and choose where the sidebar appears.",
+                        {Action(f, "view.studio_tabbed", "Studio",
+                                "Returns detached windows and rearranges the docks. Data Studio opens as a tab next to CyxWiz Studio."),
+                         Action(f, "view.studio_split", "Studio and data",
+                                "Returns detached windows and rearranges the docks. Both Studios open side by side."),
+                         Sep(),
+                         Action(f, "view.sidebar", "Show sidebar",
+                                "Show or hide the panel icons. Return here to bring them back.", {"", true, in.sidebar_visible}),
+                         Action(f, "view.sidebar_left", "Sidebar on left", "Show the sidebar on the left in all projects.",
+                                {"", true, in.sidebar_visible && in.sidebar_left}),
+                         Action(f, "view.sidebar_right", "Sidebar on right", "Show the sidebar on the right in all projects.",
+                                {"", true, in.sidebar_visible && !in.sidebar_left}),
+                         Action(f, "view.sidebar_auto", "Auto-hide sidebar",
+                                "Move the pointer to the edge to reveal the sidebar.",
+                                {in.sidebar_visible ? "" : "Show the sidebar first.", true, in.sidebar_auto_hide}),
+                         Sep(),
+                         Action(f, "view.save_layout", "Save Layout", "Saves the current panel arrangement."),
                          Action(f, "view.reset_layout", "Reset to Default",
                                 "Puts every panel back in its default place.")}));
         {
@@ -602,28 +671,45 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "train.compile", "Compile Graph", "Checks the graph and reports every problem found."));
         i.push_back(Action(f, "train.local_debug", "Local Debug", "Runs a short debug pass on this machine."));
         i.push_back(Sep());
+        // The canvas's RL run is a training as any other: the same entries
+        // act on it. It says in its own words why nothing else may start
+        // (its learner; that it compares its two policies).
+        const bool rl = !idle && in.rl_run;
+        const bool rl_words = !in.rl_busy.empty() && (idle || in.rl_run);
+        const bool rl_comparing = rl && in.rl_comparing;
+        const bool rl_saves = rl && in.run_keeps_checkpoints && !rl_comparing;
         i.push_back(Action(f, "train.start", "Start Training", "Compiles the graph and starts training.",
-                           Opts{idle ? "" : "Training is already running. Stop it first."}));
+                           Opts{rl_words ? in.rl_busy : idle ? "" : "Training is already running. Stop it first."}));
         if (paused) {
             i.push_back(Action(f, "train.resume", "Resume Training", "Continues the paused run."));
         } else if (!waiting_for_gpu) {  // a run waiting for the GPU can only be stopped
             i.push_back(Action(f, "train.pause", "Pause Training", "Pauses the run.",
-                               Opts{idle ? "No training is running." : ""}));
+                               Opts{idle           ? "No training is running."
+                                    : rl_comparing ? "The run has ended: it compares its best policy with its last one."
+                                                   : ""}));
         }
-        i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.",
+        i.push_back(Action(f, "train.stop", "Stop Training",
+                           rl_comparing ? "Skips the comparison: the run keeps its last policy."
+                           : rl_saves   ? "Stops the run. It saves a resume checkpoint where it stops; Resume a run "
+                                          "continues it."
+                                        : "Stops the run.",
                            Opts{idle ? "No training is running." : ""}));
         i.push_back(Action(f, "train.stop_keep_checkpoint", "Stop and keep a checkpoint",
-                           "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between "
-                           "two steps of a gradient accumulation nothing is saved: it continues from the newest one.",
+                           rl ? "Stops the run, which saves a resume checkpoint where it stops, as Stop Training does for "
+                                "a reinforcement learning run; Resume a run continues it."
+                              : "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. "
+                                "With gradient accumulation it first finishes the step it is in.",
                            Opts{idle ? "No training is running."
-                                     : in.run_keeps_checkpoints ? ""
+                                : rl_comparing
+                                    ? "The run has ended: Stop Training skips the comparison of its two policies."
+                                : in.run_keeps_checkpoints ? ""
+                                : rl ? "This run keeps no resume checkpoints: its learner node's Keep resume "
+                                       "checkpoints is 0."
                                      : "This run keeps no resume checkpoints: its Data Loader's Keep resume "
                                        "checkpoints is 0."}));
         i.push_back(Action(f, "train.resume_run", "Resume a run...",
                            "Lists this graph's runs that kept a resume checkpoint and continues the one you pick.",
-                           Opts{!idle            ? "Training is running. Stop it first."
-                                : in.rl_training ? "A PPO run is training. Stop it first."
-                                                 : ""}));
+                           Opts{rl_words ? in.rl_busy : idle ? std::string() : std::string("Training is running. Stop it first.")}));
         i.push_back(Sep());
         i.push_back(Sub("train.test", "Test", "Test a trained model.",
                         {Action(f, "train.run_test", "Run Test", "Tests the trained model on the test split."),
@@ -643,7 +729,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Sep());
         i.push_back(Action(f, "train.dashboard", "Training Dashboard", "Opens the Training panel."));
         i.push_back(Action(f, "train.rl_dashboard", "RL Training Dashboard",
-                           "Opens the RL Training Dashboard: a PPO run's episodes, policy figures and policy."));
+                           "Opens the RL Training Dashboard: a reinforcement learning run's episodes, policy figures and policy."));
         i.push_back(Action(f, "train.optimizer_settings", "Optimizer Settings...", "Shows the graph's optimizer node in Properties."));
         i.push_back(Action(f, "train.hyperparam_search", "Hyperparameter Search",
                            "Opens the Hyperparameter Search panel."));
@@ -766,6 +852,15 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
                          Action(f, "tools.embeddings", "Word Embeddings", "Opens the Text tab on Embeddings: word vectors learned from the column, nearest words and the word map."),
                          Action(f, "tools.sentiment", "Sentiment Analysis", "Opens the Text tab on Sentiment: VADER on every row, per group too."),
                          Tool(f, "tools.language_model", "Language Model Generation")}));
+        i.push_back(Action(
+            f, "tools.speak", "Speak",
+            "Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file."));
+        i.push_back(Action(f, "tools.clean_recording", "Clean a Recording",
+                           "Opens the Clean a Recording window: a trained noise removal model takes the noise out of "
+                           "a recording, to play beside it or to save as a WAV file."));
+        i.push_back(Action(f, "tools.compare_voices", "Compare Voices",
+                           "Opens the Compare Voices window: a trained speaker model says whether two voices are the "
+                           "same person, and how sure that is."));
         i.push_back(Sub("tools.utilities", "Utilities", "Small helper tools.",
                         {Tool(f, "tools.calculator", "Calculator"),
                          Tool(f, "tools.unit_converter", "Unit Converter"),
@@ -821,7 +916,7 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
         i.push_back(Action(f, "deploy.connect", "Connect to Server...",
                            "Reserves a Server Node and connects to it." + sign_note));
         i.push_back(Action(f, "deploy.deploy", "Deploy to Server Node...",
-                           "Sends the trained model to a Server Node." + sign_note));
+                           "Serves the model through the Server Node of this computer."));
         i.push_back(Action(f, "deploy.serving", "Model Serving", "Serves the model on this machine."));
         i.push_back(Sep());
         i.push_back(Sub("deploy.export", "Export Model", "Exports the trained model. The same menu is in File.",

@@ -1,0 +1,314 @@
+{
+ "version": "2.1",
+ "data_boundary_version": 2,
+ "data_validator_contract_version": 2,
+ "evaluation_table_contract_version": 2,
+ "classical_tree_table_contract_version": 2,
+ "framework": 0,
+ "execution_mode": 1,
+ "workflow_description": "Takes noise out of recordings (examples/datasets/spoken_digits, under the noises of examples/datasets/noises_and_rooms). The Audio Augmentation puts a noise under every clip; the model hears that sound and makes a mask, how much of each frequency to keep at each moment; Apply Mask uses it on the same sound; and both losses compare the result with the clip as it was. The voices of Validation and Test are not heard in training. Train, then Tools > Clean a Recording with a file of examples/datasets/noisy_digits. See README.md beside this graph.",
+ "groups": [],
+ "annotations": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": 157,
+   "name": "Voices",
+   "pos_x": 0,
+   "pos_y": 240,
+   "parameters": {
+    "dataset_name": "digit_voices",
+    "source_type": "file",
+    "folder_path": "examples/datasets/spoken_digits",
+    "file_category": "audio",
+    "audio_layout": "1",
+    "audio_labels_csv": "examples/datasets/spoken_digits/utterances.csv",
+    "audio_filename_col": "file",
+    "audio_label_col": "label",
+    "audio_group_col": "speaker",
+    "sample_rate": "8000",
+    "audio_clip_mode": "whole"
+   }
+  },
+  {
+   "id": 2,
+   "type": 106,
+   "name": "Data Split",
+   "pos_x": 280,
+   "pos_y": 240,
+   "parameters": {
+    "train_ratio": "0.5",
+    "val_ratio": "0.25",
+    "test_ratio": "0.25",
+    "shuffle": "true",
+    "stratified": "false",
+    "seed": "19"
+   }
+  },
+  {
+   "id": 3,
+   "type": 104,
+   "name": "Data Loader",
+   "pos_x": 560,
+   "pos_y": 240,
+   "parameters": {
+    "batch_size": "16",
+    "epochs": "40",
+    "shuffle": "true",
+    "seed": "7",
+    "model_seed": "7",
+    "early_stopping_patience": "15"
+   }
+  },
+  {
+   "id": 4,
+   "type": 157,
+   "name": "Noises",
+   "pos_x": 560,
+   "pos_y": 480,
+   "parameters": {
+    "dataset_name": "made_up_noises",
+    "source_type": "file",
+    "folder_path": "examples/datasets/noises_and_rooms/noises",
+    "file_category": "audio",
+    "audio_layout": "0",
+    "sample_rate": "16000",
+    "audio_clip_mode": "whole"
+   }
+  },
+  {
+   "id": 5,
+   "type": 151,
+   "name": "Noise",
+   "pos_x": 840,
+   "pos_y": 240,
+   "parameters": {
+    "applies_to": "all",
+    "gain_probability": "1",
+    "gain_min_db": "-20",
+    "gain_max_db": "6",
+    "noise_probability": "0.5",
+    "snr_min_db": "0",
+    "snr_max_db": "20",
+    "recorded_noise_probability": "1",
+    "recorded_snr_min_db": "-5",
+    "recorded_snr_max_db": "15",
+    "room_probability": "0",
+    "freq_mask_probability": "0",
+    "time_mask_probability": "0"
+   }
+  },
+  {
+   "id": 6,
+   "type": 148,
+   "name": "Spectrogram",
+   "pos_x": 1120,
+   "pos_y": 60,
+   "parameters": {
+    "n_fft": "256",
+    "hop_length": "64",
+    "scale": "log"
+   }
+  },
+  {
+   "id": 7,
+   "type": 108,
+   "name": "Normalize",
+   "pos_x": 1400,
+   "pos_y": 60,
+   "parameters": {
+    "statistics": "per_bin"
+   }
+  },
+  {
+   "id": 8,
+   "type": 18,
+   "name": "GRU",
+   "pos_x": 1680,
+   "pos_y": 60,
+   "parameters": {
+    "hidden_size": "128",
+    "num_layers": "2",
+    "return_sequences": "true"
+   }
+  },
+  {
+   "id": 9,
+   "type": 20,
+   "name": "Frequencies",
+   "pos_x": 1960,
+   "pos_y": 60,
+   "parameters": {
+    "units": "129"
+   }
+  },
+  {
+   "id": 10,
+   "type": 37,
+   "name": "Sigmoid",
+   "pos_x": 2240,
+   "pos_y": 60,
+   "parameters": {}
+  },
+  {
+   "id": 11,
+   "type": 405,
+   "name": "Cleaned sound",
+   "pos_x": 2520,
+   "pos_y": 240,
+   "parameters": {
+    "mask": "magnitude"
+   }
+  },
+  {
+   "id": 12,
+   "type": 406,
+   "name": "SI-SDR Loss",
+   "pos_x": 2800,
+   "pos_y": 120,
+   "parameters": {}
+  },
+  {
+   "id": 13,
+   "type": 407,
+   "name": "STFT Loss",
+   "pos_x": 2800,
+   "pos_y": 360,
+   "parameters": {
+    "loss_weight": "0.5"
+   }
+  },
+  {
+   "id": 14,
+   "type": 81,
+   "name": "Adam",
+   "pos_x": 3080,
+   "pos_y": 240,
+   "parameters": {
+    "learning_rate": "0.003",
+    "grad_clip_norm": "5.0"
+   }
+  }
+ ],
+ "links": [
+  {
+   "id": 1,
+   "from_node": 1,
+   "to_node": 2,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 2,
+   "from_node": 2,
+   "to_node": 3,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 3,
+   "from_node": 3,
+   "to_node": 5,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 4,
+   "from_node": 4,
+   "to_node": 5,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 5,
+   "from_node": 5,
+   "to_node": 6,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 6,
+   "from_node": 6,
+   "to_node": 7,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 7,
+   "from_node": 7,
+   "to_node": 8,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 8,
+   "from_node": 8,
+   "to_node": 9,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 9,
+   "from_node": 9,
+   "to_node": 10,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 10,
+   "from_node": 10,
+   "to_node": 11,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 11,
+   "from_node": 5,
+   "to_node": 11,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 12,
+   "from_node": 11,
+   "to_node": 12,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 13,
+   "from_node": 3,
+   "to_node": 12,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 14,
+   "from_node": 11,
+   "to_node": 13,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 15,
+   "from_node": 3,
+   "to_node": 13,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  },
+  {
+   "id": 16,
+   "from_node": 12,
+   "to_node": 14,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 17,
+   "from_node": 13,
+   "to_node": 14,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  }
+ ]
+}

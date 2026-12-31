@@ -37,6 +37,7 @@ public:
     ~NodeInfoPanel() override = default;
 
     void Render() override;
+    void RenderBody(const gui::MLNode* instance = nullptr);
     const char* GetIcon() const override;
 
     /**

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "starter_graphs.h"
+#include "../core/studio_canvas_detail.h"
+#include "studio_node_buttons.h"
+#include "studio_navigation.h"
 
 #include <vector>
 #include <string>
@@ -14,6 +17,7 @@
 #include <functional>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <thread>
 #include <utility>
 #include <imgui.h>
@@ -26,6 +30,7 @@ struct ImNodesEditorContext;
 // Forward declare ScriptingEngine in global scripting namespace
 #include "../core/code_export.h"
 #include "../core/graph_model.h"
+#include "../core/held_training_input.h"
 #include "../core/graph_simulation_session.h"
 #include "../core/simulation_commands.h"
 #include "../core/studio_toolbar_presentation.h"
@@ -40,15 +45,21 @@ class TrainingDashboardPanel;
 class PolicyPlaybackPanel;
 class PipelineExecutor;
 class PipelineExecutionTracker;
+class AsyncTask;
 struct TaskInfo;
 struct TrainingNodeProgress;
+namespace studio_hover { struct Evidence; }
 namespace guided { struct CheckNode; }
 }
 
 namespace cyxwiz {
 class LiveGraphCompile;
 struct RLTrainingConfiguration;
+struct ResumeRunList;
 }  // namespace cyxwiz
+namespace cyxwiz::rl_keeping {
+struct CutOff;
+}
 namespace cyxwiz::rl {
 class RLTrainingRun;
 class TrainingWatch;
@@ -296,6 +307,8 @@ enum class NodeExecutionState {
 };
 
 class NodeEditor {
+    // tests/test_saved_graph_unsaved.cpp: the unsaved check without a frame loop.
+    friend struct SavedGraphTestAccess;
 public:
     // The window's id. Its title ("CyxWiz Studio · mnist_mlp •") follows the
     // graph; everything that finds, docks or focuses the window uses this.
@@ -303,6 +316,9 @@ public:
 
     NodeEditor();
     ~NodeEditor();
+    StudioNavigation& Navigation() { return navigation_; }
+    using HoverEvidence = std::function<void(const MLNode&, const NodePin*, cyxwiz::studio_hover::Evidence&)>;
+    void SetHoverEvidence(HoverEvidence read) { hover_evidence_ = std::move(read); }
 
     // Cancels background work this editor owns (the data pipeline run) and
     // drops its pending UI delivery. Called on project close and destruction.
@@ -353,6 +369,7 @@ public:
 
     // Access to graph data for compilation
     const std::vector<MLNode>& GetNodes() const { return nodes_; }
+    const std::vector<SubgraphData>& GetSubgraphs() const { return subgraphs_; }
     // Configure a node as a double-click does (Properties "Open Dialog...").
     void OpenNodeConfiguration(int node_id) { ConfigureNode(node_id); }
     // A Plot node on images (TOFIX137), for Properties: whether it shows
@@ -491,7 +508,7 @@ public:
 
     // A node newly selected on the canvas (the Info panel shows it), or
     // nullptr when the node last sent is gone (deleted, undone, another graph).
-    using NodeSelectedCallback = std::function<void(const MLNode*)>;
+    using NodeSelectedCallback = std::function<void(const MLNode*, studio_cards::PanelAction)>;
     void SetNodeSelectedCallback(NodeSelectedCallback callback) { node_selected_callback_ = std::move(callback); }
 
     // The table node `node_id` holds from the canvas runs when it and every step
@@ -502,10 +519,13 @@ public:
     // loaded: Train reads it after running the steps itself (TOFIX178 S0-e;
     // a step that writes a file always runs, so its result is never current).
     std::optional<std::string> LastRunResult(int node_id) const;
-    // The columns of the table reaching `node_id`'s first input: the last
-    // run's result of the step feeding it, or the Data Input's loaded table
-    // when one is wired directly. Empty when neither is known yet.
+    // The columns of the table reaching `node_id`'s first input (what the
+    // node feeding it gives, OutputColumns). Empty when not known yet.
     std::vector<std::string> InputColumns(int node_id) const;
+    // The columns of the table node `node_id` gives: a Data Input's loaded
+    // table, or a step's result in the last run. Empty when neither is known
+    // yet.
+    std::vector<std::string> OutputColumns(int node_id) const;
 
     // Check if graph is ready for training
     bool IsGraphValid() const;
@@ -555,7 +575,8 @@ public:
     bool IsDataPipelineRunning() const { return pipeline_execution_active_; }
     // The Background Tasks task of the latest data run (0: none), for a dialog that
     // shows its progress or stops it.
-    uint64_t GetDataPipelineTaskId() const { return pipeline_task_id_; }
+    uint64_t GetDataPipelineTaskId() const;
+    const std::shared_ptr<cyxwiz::AsyncTask>& GetDataPipelineTask() const { return pipeline_task_; }
 
     // A data step's neighbours in the executable graph (recipes lowered to
     // their steps): what feeds each input pin and the Check nodes that
@@ -633,11 +654,31 @@ public:
     int GetNextLinkId() const { return next_link_id_; }
 
     // Load graph from file (for Asset Browser integration)
-    // Supports both regular graph format and pattern template format
+    // Supports both regular graph format and pattern template format.
+    // False also while the question about unsaved changes is open
+    // (ConfirmReplaceUnsaved): the answer loads it then.
     bool LoadGraph(const std::string& filepath);
+    // Interactive open. Reading and JSON parsing run on a worker. Recheck the
+    // live canvas before applying, and call opened only on a successful swap.
+    bool RequestGraphOpen(const std::string& filepath, std::function<void()> opened = {});
 
-    // Load graph from JSON string (for import from .cyxmodel)
+    // Load graph from JSON string (for import from .cyxmodel); false also
+    // while the question about unsaved changes is open, as LoadGraph.
     bool LoadGraphFromString(const std::string& json_string);
+
+    // Replacing the canvas's graph (opening another graph, a model file's
+    // graph, an example) while it has unsaved changes asks first: "Save
+    // changes to e7_linear?" with Save, Don't save and Keep working. True:
+    // go on now (nothing unsaved; a busy graph, whose replacement is then
+    // refused with its own reason; or the retry of an answered question).
+    // False: the question is open, and `retry` runs once after Save (when
+    // the graph saved) or Don't save, never after Keep working. The caller
+    // reports nothing then: it is neither done nor failed. `opening` names
+    // what replaces the graph ("survival.cyxgraph"). A newer request
+    // replaces an open question's. The answer's retry does not ask again.
+    bool ConfirmReplaceUnsaved(const std::string& opening, std::function<void()> retry);
+    // The question's buttons (DrawReplaceQuestion).
+    void AnswerReplaceQuestion(cyxwiz::studio_toolbar::ReplaceAnswer answer);
 
     // The graph on the canvas no longer belongs to a file: Save asks for a
     // name (a starter or template opened from the Engine's own files must not
@@ -655,7 +696,7 @@ public:
 
     // Opens a pattern template file as a new graph, through the pattern
     // library's instantiation (as the Pattern Browser inserts it).
-    bool LoadPatternAsGraph(const std::string& filepath);
+    bool LoadPatternAsGraph(const std::string& filepath, const std::string* contents = nullptr);
 
     // Legacy Data Input/Split/Loader graphs retain their original pin layout
     // until the user explicitly requests this migration.
@@ -973,12 +1014,20 @@ private:
     // does not see the node that names it.
     void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
-    // Fingerprint of a saved-graph document (same text settings for save and check).
-    static size_t FingerprintOf(const nlohmann::json& document);
-    // Fingerprint of the current graph, or nullopt when it cannot be captured (logged once per message).
+    // The text of a saved-graph document as the unsaved check compares it
+    // (same text settings for save and check), without what a data load
+    // notes about this session; the fingerprint is its hash.
+    static std::string ComparableText(nlohmann::json document);
+    // The current graph's comparable text and fingerprint, or nullopt when it
+    // cannot be captured (logged once per message).
+    std::optional<std::string> GraphComparableText();
     std::optional<size_t> GraphFingerprint();
     std::string fingerprint_error_;
     size_t saved_fingerprint_ = 0;
+    // The last save's or load's comparable text: when the mark appears, the
+    // log names what differs from it (GraphDocumentChanges), so a change
+    // nobody typed can be traced to what made it.
+    std::string saved_text_;
     int fingerprint_baseline_frames_ = 2;  // take the baseline once a load settles
     double fingerprint_checked_at_ = -1.0;
     // The unsaved check runs only when something may have changed the graph.
@@ -989,13 +1038,21 @@ private:
     bool unsaved_ = false;
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
-    void RenderNodes(const cyxwiz::TrainingNodeProgress* active);
-    void RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active);
+    void RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::TrainingNodeProgress* active);
+    HoverEvidence hover_evidence_;
+    void RenderCanvasTooltip(const MLNode&, const NodePin*, const cyxwiz::TrainingNodeProgress*);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what
     // the canvas is doing (graph locked, the mode); TOFIX178 UI-1.
-    void RenderCanvasFooter();
+    struct CanvasFooter {
+        std::string counts, selection, frozen, status;
+        float height = 0.0f;
+        bool stacked = false;
+        bool locked = false;
+    };
+    CanvasFooter MeasureCanvasFooter(ImVec2 room) const;
+    void RenderCanvasFooter(const CanvasFooter& footer);
     void FreezeSelectedNodes(bool freeze);
     void FreezeAllButLastLayers(size_t keep);
     void FreezeLayersLoadedFromFile();
@@ -1008,18 +1065,26 @@ private:
     bool freeze_last_popup_ = false;
     int freeze_keep_layers_ = 1;
     std::string freeze_message_;
-    static constexpr float kCanvasFooterHeight = 26.0f;
     int toolbar_fold_level_ = -1;  // the bar's last fold, logged when it changes
     void CarryDockFromOldName();
     bool dock_carried_ = false;
     void DrawStudioDialogs();
+    // "Save changes to e7_linear?" while a replacement waits (ConfirmReplaceUnsaved).
+    void DrawReplaceQuestion();
+    struct ReplaceQuestionState {
+        std::string opening;
+        std::function<void()> retry;
+        std::string error;  // why the last Save did not save
+    };
+    std::optional<ReplaceQuestionState> replace_question_;
+    bool replace_answered_ = false;  // an answered question's retry runs: it does not ask again
     // Actions > Save selection as pattern... (TOFIX178 4e): the dialog, and the
     // notice on the canvas after a save.
     void OpenSavePatternDialog();
     void DrawSavePatternDialog();
-    void RenderSavedPatternNotice();
+    void RenderSavedPatternNotice(float footer_height);
     // An empty canvas says how to start (TOFIX129 A3-3).
-    void RenderEmptyCanvas();
+    void RenderEmptyCanvas(float footer_height);
     std::function<void()> open_nodes_panel_callback_;
     std::vector<StarterGraph> starter_graphs_;  // found once, on the first empty canvas
     // An example picked on the empty canvas, opened at the start of the next
@@ -1128,6 +1193,8 @@ private:
     // Shape validation (non-blocking warnings)
     std::vector<ValidationWarning> ValidateShapes();
     bool Is4DOutputNode(NodeType type) const;
+    // Of those, the ones that give a sequence, [batch, steps, channels].
+    static bool GivesSteps(NodeType type);
     bool Expects2DInput(NodeType type) const;
 
     // Graph validation helpers
@@ -1201,7 +1268,7 @@ private:
     ImVec2 GridAt(ImVec2 screen) const;
 
     // Node add search (top-right search box for quick node creation)
-    void ShowNodeAddSearch();
+    void ShowNodeAddSearch(float canvas_footer_height);
     void InitializeSearchableNodes();
     void UpdateNodeAddSearchResults();
     static int FuzzyMatch(const std::string& pattern, const std::string& str);  // Returns match score (0 = no match)
@@ -1346,6 +1413,7 @@ private:
 
     // Explain selected node in Studio Debugger.
     ExplainNodeCallback explain_node_callback_;
+    void PublishNodeSelection(const MLNode* node, studio_cards::PanelAction action);
     NodeSelectedCallback node_selected_callback_;
     int info_node_id_ = -1;   // the selection last seen
     int info_shown_id_ = -1;  // the node last sent to node_selected_callback_
@@ -1520,7 +1588,11 @@ private:
     std::string load_error_;
     bool load_refusal_pending_ = false;
     std::string load_refusal_;
-    bool LoadGraphFile(const std::string& filepath);  // LoadGraph's work, after CanReplaceGraph
+    struct GraphFile;
+    uint64_t graph_open_request_ = 0;
+    std::weak_ptr<cyxwiz::AsyncTask> graph_read_task_;
+    bool ApplyGraphFile(const GraphFile& file);
+    bool RefuseGraphOpen(const std::string& filepath, const std::string& reason);
     // `only` (optional): the node ids this run executes, for a partial run.
     bool SubmitDataPipelineJson(nlohmann::json pipeline_json, const std::set<int>* only = nullptr);
     // The executable pipeline document for this graph (recipes lowered, Plot
@@ -1646,6 +1718,8 @@ private:
 
     // ===== RL Training State =====
     std::shared_ptr<cyxwiz::TrainingDashboardPanel> rl_dashboard_;
+    int rl_rules_node_ = -1;  // the Environment node whose rules were asked for; -1: the one trained on
+    void EnsureRLDashboard();
 
     // Plot nodes (TOFIX134 P2): the result lane and one Plot window per
     // opened Plot node (node_editor_plot.cpp).
@@ -1706,16 +1780,35 @@ private:
     std::string rl_device_tooltip_;  // its full route, on hover
     bool rl_device_shown_ = false;
     void PollRLTraining();
+    // The dashboard was told that the training ended, while the run still
+    // compares its best policy with its last one
+    bool rl_run_end_shown_ = false;
+    // What a run keeps on disk (TOFIX262 RL-3): where the graph's runs are
+    // written, and the graph's last run when that was cut off (the dashboard's card)
+    std::filesystem::path RLRunsFolder() const;
+    std::unique_ptr<cyxwiz::rl_keeping::CutOff> rl_cut_off_;
+    std::string rl_cut_off_message_;              // why the card's last action did not work
+    std::filesystem::path rl_cut_off_dismissed_;  // "Not now": that run is not offered again until a graph is opened
+    uint64_t rl_cut_off_generation_ = 0;          // the graph (graph_generation_) it was last looked for
+    bool rl_cut_off_waits_ = false;               // the graph did not compile at the last look (a plugin still to load)
+    uint64_t rl_cut_off_environments_ = 0;        // the environment registry's changes at the last look
+    void RefreshRLCutOff(bool show);
+    // The run's policy (the one it kept, or the one chosen since) is the one to play, save and evaluate
+    void TakeRLRunPolicy(bool play);
+    std::function<void(const std::filesystem::path&)> resume_rl_run_callback_;
+    std::function<void()> open_resume_runs_callback_;
+    std::function<std::string()> training_blocker_callback_;
     // The trained policy (TOFIX195 S5): of the last run, or loaded from a
     // .cyxmodel (rl_policy_file_: its file name; empty for the run's)
     std::shared_ptr<cyxwiz::rl::TrainedPolicy> rl_policy_;
     std::string rl_policy_file_;
+    std::filesystem::path rl_policy_path_;  // the whole path of rl_policy_file_
     bool rl_policy_from_run_ = false;  // the policy is the last run's (not an earlier run's or a file's)
     std::string rl_policy_message_;  // the last Save / Load outcome, for Properties
     std::unique_ptr<cyxwiz::PolicyPlaybackPanel> rl_playback_;
 
     // ===== Unified Canvas Phase 2: Data Pipeline Execution =====
-    uint64_t pipeline_task_id_ = 0;
+    std::shared_ptr<cyxwiz::AsyncTask> pipeline_task_;
     std::shared_ptr<cyxwiz::PipelineExecutionTracker> pipeline_execution_tracker_;
     // The executor of the run in flight or last run; its facts are copied
     // into node_run_facts_ while it runs and once when it ends.
@@ -1735,6 +1828,9 @@ private:
     // executor also owns (the same node ids).
     std::vector<std::shared_ptr<cyxwiz::PipelineExecutor>> retired_executors_;
     bool pipeline_facts_final_ = true;
+    // What the last canvas run's training table was made from, taken when it
+    // was submitted (held_training_input.h).
+    cyxwiz::TrainingInputRunStart pipeline_run_start_;
     // The run's step figures read so far, and the step that sent them.
     WordVectorFeed word_vector_feed_;
     size_t figures_read_ = 0;
@@ -1762,12 +1858,49 @@ public:
     void SetScriptingEngine(scripting::ScriptingEngine* engine) { scripting_engine_ = engine; }
 
     // Train on an RL graph: the Engine's PPO on a worker, metrics on the RL
-    // Training Dashboard. False with the reason while one runs.
-    bool StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error);
+    // Training Dashboard. False with the reason while one runs. `resume`: the
+    // folder of a run to go on with (Train > Resume a run..., or the
+    // dashboard's card of a run that was cut off); empty: a new run.
+    bool StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfiguration> config, std::string& error,
+                         const std::filesystem::path& resume = {});
     bool IsRLTrainingActive() const;
+    // Why no training may start while the canvas's RL run is active: it
+    // trains, or it compares its two policies. Empty when it is not active.
+    std::string RLTrainingBusyReason() const;
+    // The canvas holds an RL learner (PPO, SAC, TD3 or DQN): Train > Resume a run... lists RL runs
+    bool HasRLLearner() const;
+    // The RL runs the graph's checkpoints folder holds, against the graph on the canvas now
+    cyxwiz::ResumeRunList RLRunsToResume();
+    // The dashboard's card of a run that was cut off goes through the window
+    // that owns Train: Resume (with the run's folder) and Other runs...
+    void SetResumeRLRunCallback(std::function<void(const std::filesystem::path& run_folder)> callback) {
+        resume_rl_run_callback_ = std::move(callback);
+    }
+    void SetOpenResumeRunsCallback(std::function<void()> callback) { open_resume_runs_callback_ = std::move(callback); }
+    // Why that window would not start a training now (another runs, a test, a search), as a sentence;
+    // empty when it would. The card's Resume says it.
+    void SetTrainingBlockerCallback(std::function<std::string()> callback) {
+        training_blocker_callback_ = std::move(callback);
+    }
     // Train > RL Training Dashboard: shows the dashboard (with no run it says how to start one)
     void ShowRLDashboard();
+    // Its Task rules tab, for this Environment node
+    void ShowRLTaskRules(int environment_node_id);
     void StopRLTraining();
+    // The canvas's RL run as the Train menu's entries see it, and what Pause
+    // Training and Resume Training do to it (nothing while it compares its
+    // two policies: only Stop ends that)
+    struct RLRunState {
+        bool active = false;
+        bool paused = false;
+        bool waiting = false;            // for its GPU: it has not started, so Stop only
+        bool comparing = false;
+        bool keeps_checkpoints = false;  // its Stop saves a resume checkpoint
+        bool off_policy = false;         // SAC, TD3 or DQN: it stops after a step, PPO after an update
+    };
+    RLRunState RLRun() const;
+    void PauseRLTraining();
+    void ResumeRLTraining();
 
     // The trained RL policy (TOFIX195 S5): play it, save it, load one.
     bool HasRLPolicy() const { return rl_policy_ != nullptr; }
@@ -1783,6 +1916,10 @@ public:
     bool ChooseRLPolicyForGraph(std::string& error);
 
 private:
+    studio_cards::PanelButtons node_buttons_;
+    friend class StudioNavigation;
+    StudioNavigation navigation_;
+
     // Keeps a loaded policy as the one to play and save, and says so
     void KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path);
 };

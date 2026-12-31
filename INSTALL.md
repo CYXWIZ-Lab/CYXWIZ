@@ -6,11 +6,11 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 
 - Git
 - CMake 3.20 or newer
-- a C++20 compiler: Visual Studio 2026 with **Desktop development with C++** on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS
+- a C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with C++** on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
-- ArrayFire 3.10 for the desktop Engine runtime
-- enough disk space and time for the first vcpkg dependency build
+- ArrayFire 3.10.0 for the desktop Engine runtime (on Windows [this installer](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe), not 3.10.1: see [Troubleshooting](#troubleshooting))
+- about 25 GB of free disk space (about 6 GB on Linux), and several hours, for the first build with its vcpkg libraries
 
 Python scripting is optional; CMake accepts Python 3.12 or 3.13 (3.12 is preferred).
 
@@ -60,7 +60,7 @@ cmake --build build && cmake --install build
 
 ### Python 3.12 for scripting (Linux)
 
-The Engine embeds Python 3.12. Scripts, the Python console and project environments also need a Python 3.12 on the system with its `venv` module; everything else in the Engine works without it. At start the Engine looks for `python3.12` on `PATH` and in `/usr/bin`, `/usr/local/bin` and `/opt/python3.12/bin`, and lists any other versions it finds as not usable. Support for newer Python versions is planned; until then, install 3.12 next to the system Python (it does not replace `python3`):
+The Engine embeds Python 3.12. Scripts, the Python console and project environments also need a Python 3.12 on the system with its `venv` module; everything else in the Engine works without it. At start the Engine looks for `python3.12` on `PATH` and in `/usr/bin`, `/usr/local/bin` and `/opt/python3.12/bin`, and lists any other versions it finds as not usable. Install 3.12 next to the system Python (it does not replace `python3`):
 
 ```bash
 # Ubuntu 24.04 and Debian 13
@@ -95,7 +95,9 @@ brew install arrayfire autoconf autoconf-archive automake bison cmake libtool ni
 
 ### Windows
 
-Install Visual Studio 2026 with the C++ desktop workload and the ArrayFire 3.10 Windows installer. Run the build from a *Developer Command Prompt for VS 18 2026* so the presets find the toolchain.
+Install Git, Visual Studio 2022 or 2026 with the C++ desktop workload, and the ArrayFire 3.10 Windows installer. Visual Studio 2026 needs CMake 4.2 or later. Run the build from the *Developer Command Prompt* of your Visual Studio so the scripts find the toolchain. `build.bat` and the Visual Studio presets take the newest Visual Studio installed; to choose another, configure a new build tree yourself with `-G "Visual Studio 17 2022"`.
+
+Clone to an NTFS drive. On exFAT or FAT32, which many external drives use, Git refuses the repository (see [Troubleshooting](#troubleshooting)).
 
 ## Clone and set up
 
@@ -105,7 +107,7 @@ cd CYXWIZ
 .\setup.bat          # Linux/macOS: chmod +x setup.sh build.sh && ./setup.sh
 ```
 
-The setup script checks the toolchain and clones and bootstraps vcpkg in the repository root when necessary; it does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
+The setup script checks the toolchain, and clones and bootstraps vcpkg in the repository root when necessary. It takes vcpkg at the `builtin-baseline` commit in [vcpkg.json](vcpkg.json), which brings CMake 3.31 to build the libraries with. When the CMake you installed is 4.5 or newer, the build has vcpkg use its own, because `boost-locale` 1.89 does not configure with 4.5. A `vcpkg` folder you already have is left as it is, with a warning when it is at another commit. The script does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
 
 ## Wrapper scripts
 
@@ -113,36 +115,36 @@ The root wrappers are the simplest build interface:
 
 ```powershell
 # Windows: Debug Engine build with eight parallel jobs
-.\build.bat --debug --engine -j 8
+.\build.bat --debug --engine -j 4
 
 # Engine and Server Node in Release
-.\build.bat -j 8
+.\build.bat -j 4
 
 # Server Node GUI and daemon only
-.\build.bat --server-node -j 8
+.\build.bat --server-node -j 4
 ```
 
 ```bash
 # Linux or macOS
-./build.sh --debug --engine -j 8
-./build.sh --server-node -j 8
+./build.sh --debug --engine -j 4
+./build.sh --server-node -j 4
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--debug` | Debug instead of the default Release configuration |
 | `--engine` | Configure the Engine and build only `cyxwiz-engine` |
-| `--server-node` | Configure the Server Node and build `cyxwiz-server-gui` plus `cyxwiz-server-daemon` |
+| `--server-node` | Configure the Server Node and build `cyxwiz-server-daemon`, `cyxwiz-server-gui` and `cyxwiz-node` |
 | `--build-dir PATH` | Reuse a compatible CMake tree or choose a custom build directory |
 | `--clean` | Delete the wrapper build tree before configuring; only when a clean rebuild is necessary |
-| `-j N` | Up to `N` parallel jobs; Windows defaults to 8, Linux/macOS auto-detect |
+| `-j N` | Up to `N` parallel jobs, for the vcpkg libraries too; without it Windows uses 8 for CyxWiz, Linux/macOS auto-detect, and vcpkg uses every processor. To give the libraries another number, set `VCPKG_MAX_CONCURRENCY` |
 
 Run `build.bat --help` or `./build.sh --help` for the summary. Wrapper builds use `build/<platform>-<configuration>`, such as `build/windows-debug`, `build/linux-release`, or `build/macos-debug`.
 
 A cached verification can reuse the direct-preset `build` tree:
 
 ```powershell
-.\build.bat --debug --engine --build-dir build -j 8
+.\build.bat --debug --engine --build-dir build -j 4
 ```
 
 Only reuse a build tree configured with the same source directory, generator, architecture, and a compatible toolchain. Do not add `--clean` when the goal is to keep compiled objects.
@@ -260,19 +262,26 @@ A native build can produce:
 - `cyxwiz-engine`: the desktop application;
 - `cyxwiz-server-gui`: the Server Node graphical application;
 - `cyxwiz-server-daemon`: the Server Node daemon;
+- `cyxwiz-node`: the commands that show and control it from a terminal;
 - `cyxwiz-tests`: the Catch2 test executable (with `CYXWIZ_BUILD_TESTS=ON`).
 
 Windows multi-configuration builds place them under `bin/Debug` or `bin/Release` inside the build tree (for example `build/bin/Debug` for direct presets or `build/windows-debug/bin/Debug` for the wrapper). Linux and macOS builds place them under the build tree's `bin/`.
 
 ## Tests
 
+In the build folder of `build.bat` or `build.sh`:
+
 ```powershell
-cmake --preset windows-debug -DCYXWIZ_BUILD_TESTS=ON
-cmake --build --preset windows-debug
-ctest --test-dir build -C Debug --output-on-failure
+# the core tests
+cmake --build build/windows-release --config Release --target cyxwiz-tests --parallel 4
+ctest --test-dir build/windows-release -C Release -R CyxWizCoreTests --output-on-failure
+
+# every test program
+cmake --build build/windows-release --config Release --parallel 4
+ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-Use the matching preset on Linux and macOS (no `-C`). Tests prove only the paths and device placements they exercise.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Every test program needs far more than the Engine alone: on a two-core Linux laptop another 4 hours and about 16 GB of disk space. Tests prove only the paths and device placements they exercise.
 
 ## Troubleshooting
 
@@ -281,13 +290,21 @@ When configuration fails:
 1. read the first CMake error rather than the final summary;
 2. confirm the vcpkg toolchain path exists (run the setup script again if not);
 3. disable unavailable optional integrations;
-4. confirm the compiler matches the configured generator (Visual Studio 2026 for the Windows presets);
+4. confirm the compiler matches the generator the build tree was configured with;
 5. set `ArrayFire_DIR` only when ArrayFire is installed.
 
 On Linux and macOS, `build.sh` installs the vcpkg libraries with the project's overlay ports (`vcpkg-ports/`) and, on Linux, the triplet in `vcpkg-triplets/`, which forces `-include cstdint` for GCC 15 and newer (some pinned libraries, ONNX Runtime among them, use `uint32_t` without including `<cstdint>`) and builds Abseil as C++17 (GCC 16 defaults to C++20, and Abseil records the standard it was built with, which breaks the libraries that use it as C++17). Configuring by hand, pass the same folders as absolute paths, from the repository root `-DVCPKG_OVERLAY_PORTS=$PWD/vcpkg-ports -DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets`: CMake keeps a relative path as given, and when a later build re-runs CMake by itself it does so from the build folder ("Overlay path .../build/linux-release/vcpkg-ports must be an existing directory").
 
+A new Release tree of `build.bat` and `build.sh` gets the release libraries only (the triplets in `vcpkg-triplets/release-only/`): vcpkg builds every library twice otherwise, which took half as long again on the same computer, and 16 GB more disk space for gRPC alone. The `--debug` option builds both forms in its own tree. Configuring by hand, pass `-DVCPKG_OVERLAY_TRIPLETS=<repository>/vcpkg-triplets/release-only` for a tree you only build in Release. A tree that exists keeps the libraries it has.
+
 Specific messages:
 
+- **"The ArrayFire in ... brings its own fmt.dll"**, or a program that stops with "entry point not found" (0xC0000139): ArrayFire 3.10.1 for Windows is installed. Its `fmt.dll` and `spdlog.dll` have the names of the Engine's and other versions, and Windows loads the Engine's for both. Uninstall it, install [ArrayFire 3.10.0](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe) and build again; the libraries vcpkg has built are kept. A tree that was built with the other ArrayFire needs its own code compiled again, which a plain build does not see: `cmake --build build/windows-release --config Release --clean-first --target cyxwiz-engine --parallel 4` keeps the libraries.
+- **"error: building <library> failed with: BUILD_FAILED"** on a drive that is nearly full: vcpkg does not say that the space ran out, and offers to report a bug. `build.bat` and `build.sh` name the free space when it is low. Free some and run the same command again; the libraries built so far are kept.
+- **"Download failed"** or **"curl: (22) The requested URL returned error: 429"** while a library is built: the server that holds its source refused for a while, or the connection dropped. Wait a few minutes and run the same command again; the libraries built so far are kept. `build.bat` and `build.sh` name the library.
+- **"detected dubious ownership in repository"** from Git on Windows: the drive is exFAT or FAT32, which record no owner. Clone to an NTFS drive, or run the `git config --global --add safe.directory <path>` line Git prints.
+- **"could not find any instance of Visual Studio"** after vcpkg has built its libraries: the build tree asks for a Visual Studio that is not installed. Run `build.bat --clean`; the libraries come back from vcpkg's cache.
+- **"building boost-locale:x64-windows failed with: BUILD_FAILED"**, with "source_group ... is not a prefix of file" in its log: vcpkg is newer than the project's libraries and used CMake 4.5. Run `git -C vcpkg checkout 594ad8871e1e8e45f8e626c015fd611163430207`, then `vcpkg\bootstrap-vcpkg.bat` (`./vcpkg/bootstrap-vcpkg.sh` on Linux and macOS), and build again with `--clean`.
 - **"CMake was unable to find a build program corresponding to "Ninja""** right after `-- Running vcpkg install - failed`: not a Ninja problem. A vcpkg library failed to build; scroll up to `error: building <library>:x64-linux failed` and read the log it names under `vcpkg/buildtrees/<library>/`.
 - **"'partial_ordering' has not been declared in 'std'"** in `absl/types/compare.h` while building ONNX Runtime: Abseil was built as C++20 (GCC 16's default) without the project triplet. Build through `build.sh`, or pass `-DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets`; vcpkg then rebuilds the libraries once.
 - **Arch: "invalid or corrupted package (PGP signature)"**: the package keyring is older than the package. Run `sudo pacman -Sy archlinux-keyring`, then `sudo pacman -Syu`.

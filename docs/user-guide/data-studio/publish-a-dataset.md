@@ -12,6 +12,7 @@ related:
   - prepare.md
   - validate.md
   - overview.md
+  - ../deployment/run-a-table-model-without-the-engine.md
 ---
 
 The **Publish** job of Data Studio writes the prepared data to a file in
@@ -69,6 +70,11 @@ step** or **Execute Pipeline**. Publish shows the selected output's lineage:
 **Steps** opens the list of steps before the output. The lineage file also
 holds each step's settings and outcome, the schema and the full digests.
 
+Keep the lineage file beside its dataset:
+[exporting a table model](../deployment/run-a-table-model-without-the-engine.md#start-from-the-raw-files)
+reads it to find the graph that made the data, so new rows can be given as the
+raw files.
+
 How inputs are hashed:
 
 - A file is hashed once; the digest is kept by path, size and write time in
@@ -84,3 +90,4 @@ How inputs are hashed:
 - [Prepare data with a recipe](prepare.md)
 - [Check a dataset before training](validate.md)
 - [Data bigger than memory](../../concepts/data-bigger-than-memory.md)
+- [Run a table model without the Engine](../deployment/run-a-table-model-without-the-engine.md)

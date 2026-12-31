@@ -8,6 +8,8 @@
 #include "canvas_frame_document.h"
 #include "../core/script_text_file.h"
 #include "../core/graph_document.h"
+#include "../core/async_task_manager.h"
+#include <chrono>
 #include "../core/graph_node_factory.h"
 #include "subgraph_document.h"
 #include "../core/data_input_parameters.h"
@@ -15,6 +17,7 @@
 #include "node_import_guardrails.h"
 #include "patterns/pattern_library.h"
 #include "../core/file_dialogs.h"
+#include "../core/path_text.h"
 #include "../core/project_manager.h"
 #include "../core/project_data_path.h"
 #include <nlohmann/json.hpp>
@@ -30,6 +33,7 @@ namespace gui {
 void NodeEditor::DetachFromFile() {
     current_file_path_.clear();
     saved_fingerprint_ = 0;
+    saved_text_.clear();
     fingerprint_baseline_frames_ = 0;
     unsaved_ = true;
 }
@@ -52,7 +56,7 @@ void NodeEditor::DetachFromExample() {
     DetachFromFile();
 }
 
-bool NodeEditor::LoadPatternAsGraph(const std::string& filepath) {
+bool NodeEditor::LoadPatternAsGraph(const std::string& filepath, const std::string* contents) {
     // The Pattern Browser's instantiation: parameter defaults (in node types
     // too), every node type and link checked first, a pattern that is not
     // ready refused, the user's node defaults applied.
@@ -68,7 +72,11 @@ bool NodeEditor::LoadPatternAsGraph(const std::string& filepath) {
         ApplyUserNodeDefaults(node);
         return node;
     };
-    if (!library.ReadPatternFile(filepath, pattern, &error) ||
+    const bool read = contents
+        ? library.ReadPatternText(*contents, std::filesystem::path(filepath).stem().string(), pattern, &error)
+        : library.ReadPatternFile(filepath, pattern, &error);
+    if (contents) pattern.file_path = filepath;
+    if (!read ||
         !library.InstantiatePatternWithCreator(pattern, {}, nodes, links, next_node_id, next_link_id, ImVec2(0, 0),
                                                create, &error)) {
         spdlog::error("Cannot open pattern {} as a graph: {}", filepath, error);
@@ -76,7 +84,7 @@ bool NodeEditor::LoadPatternAsGraph(const std::string& filepath) {
         return false;
     }
     if (!CanReplaceGraph("load a graph")) return false;
-    ClearGraph();
+    ResetGraphContents();
     // A template is a new graph, not the file it came from.
     DetachFromFile();
     if (const std::string refused = InsertPattern(nodes, links); !refused.empty()) {
@@ -397,7 +405,8 @@ bool NodeEditor::SaveGraph(const std::string& filepath) {
             return false;
         }
         current_file_path_ = filepath;
-        saved_fingerprint_ = FingerprintOf(j);
+        saved_text_ = ComparableText(std::move(j));
+        saved_fingerprint_ = std::hash<std::string>{}(saved_text_);
         unsaved_ = false;
         cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(filepath);
         spdlog::info("Graph saved to: {}", filepath);
@@ -559,7 +568,8 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
 
         // Commit only after the complete replacement graph has been built.
         if (!CanReplaceGraph("replace the graph")) return false;
-        ClearGraph();
+        // Opening a file clears undo below. Do not copy the outgoing canvas just to discard it.
+        ResetGraphContents();
         nodes_ = std::move(loaded_nodes);
         subgraphs_ = std::move(loaded_subgraphs);
         links_ = std::move(loaded_links);
@@ -597,57 +607,167 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
     }
 }
 
-bool NodeEditor::LoadGraph(const std::string& filepath) {
-    if (!CanReplaceGraph("load a graph")) return false;  // says why itself, or the user kept the graph
-    load_error_.clear();
-    const bool loaded = LoadGraphFile(filepath);
-    if (!loaded && !load_error_.empty()) {
-        show_window_ = true;
-        load_refusal_ = std::filesystem::path(filepath).filename().string() + " was not opened.\n\n" + load_error_;
-        load_refusal_pending_ = true;
+bool NodeEditor::ConfirmReplaceUnsaved(const std::string& opening, std::function<void()> retry) {
+    if (replace_answered_) return true;
+    // The mark is checked at most twice a second (UpdateUnsavedState): an
+    // edit made just before counts too. While a load settles, the graph is
+    // its file.
+    if (fingerprint_baseline_frames_ == 0 && !nodes_.empty()) {
+        const auto fingerprint = GraphFingerprint();
+        unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;
     }
-    return loaded;
+    if (!cyxwiz::studio_toolbar::ReplaceAsks(unsaved_, nodes_.size(), GetGraphReplacementBlockReason())) return true;
+    show_window_ = true;  // the question is drawn with the Studio's dialogs
+    replace_question_ = ReplaceQuestionState{opening, std::move(retry), {}};
+    spdlog::info("Opening {} waits for an answer: {} has unsaved changes",
+                 opening.empty() ? std::string("another graph") : opening, GraphDisplayName());
+    return false;
 }
 
-bool NodeEditor::LoadGraphFile(const std::string& filepath) {
-    using json = nlohmann::json;
-
-    spdlog::info("Loading graph from: {}", filepath);
-    try {
-        std::ifstream file(filepath);
-        if (!file.is_open()) {
-            spdlog::error("Failed to open file for reading: {}", filepath);
-            load_error_ = "the file cannot be read";
-            return false;
-        }
-
-        json graph_json;
-        file >> graph_json;
-
-        if (graph_json.contains("template") &&
-            graph_json["template"].is_object() &&
-            graph_json["template"].contains("nodes")) {
-            spdlog::info("Detected pattern template format, converting to graph format");
-            // A template example names its data relative to its own folder
-            // (or a parent, e.g. examples/datasets/...), as a saved graph does.
-            cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(filepath);
-            return LoadPatternAsGraph(filepath);
-        }
-
-        // Before the nodes load: their data inputs resolve relative paths
-        // against this graph's folder when no project holds them.
-        cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(filepath);
-        if (!LoadGraphJson(graph_json, filepath)) {
-            return false;
-        }
-        fingerprint_baseline_frames_ = 3;
-        current_file_path_ = filepath;
-        return true;
-    } catch (const std::exception& error) {
-        spdlog::error("Error loading graph from {}: {}", filepath, error.what());
-        load_error_ = error.what();
-        return false;
+void NodeEditor::AnswerReplaceQuestion(cyxwiz::studio_toolbar::ReplaceAnswer answer) {
+    namespace st = cyxwiz::studio_toolbar;
+    if (!replace_question_) return;
+    // An untitled graph asks where to save it; cancelled, it stays unsaved.
+    const bool saved = answer == st::ReplaceAnswer::Save && SaveCurrentGraph() && !HasUnsavedGraph();
+    const st::ReplaceStep step = st::AfterReplaceAnswer(answer, saved);
+    if (step.ask_again) {
+        replace_question_->error = step.error;
+        spdlog::warn("{} was not saved, so {} was not opened", GraphDisplayName(), replace_question_->opening);
+        return;
     }
+    std::function<void()> retry = std::move(replace_question_->retry);
+    const std::string opening = std::move(replace_question_->opening);
+    replace_question_.reset();
+    if (!step.replace) {
+        spdlog::info("Kept working on {}; {} was not opened", GraphDisplayName(), opening);
+        return;
+    }
+    if (!retry) return;
+    // The opening goes on exactly as asked; it does not ask a second time.
+    replace_answered_ = true;
+    struct Answered {
+        bool& flag;
+        ~Answered() { flag = false; }
+    } answered{replace_answered_};
+    retry();
+}
+
+// Only the file result crosses threads. Node factories, editor references,
+// prompts and the graph search directory belong to the UI.
+struct NodeEditor::GraphFile {
+    std::string path;
+    nlohmann::json document;
+    std::string pattern;
+    void Read() {
+        std::ifstream input(path);
+        if (!input.is_open()) {
+            input.clear();
+            input.open(cyxwiz::PathFromText(path));
+        }
+        if (!input.is_open()) throw std::runtime_error("the file cannot be read");
+        input >> document;
+        if (document.contains("template") && document["template"].is_object() &&
+            document["template"].contains("nodes")) {
+            // Instantiate the same template even if the file changes after reading.
+            pattern = document.dump();
+            document.clear();
+        }
+    }
+};
+
+bool NodeEditor::RefuseGraphOpen(const std::string& filepath, const std::string& reason) {
+    load_error_ = reason;
+    spdlog::error("Cannot load graph from {}: {}", filepath, reason);
+    show_window_ = true;
+    load_refusal_ = std::filesystem::path(filepath).filename().string() + " was not opened.\n\n" + reason;
+    load_refusal_pending_ = true;
+    return false;
+}
+
+bool NodeEditor::ApplyGraphFile(const GraphFile& file) {
+    if (!CanReplaceGraph("load a graph")) return false;
+    load_error_.clear();
+    const auto previous = cyxwiz::GraphDataSearchDirectory();
+    try {
+        cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(file.path);
+        const bool is_pattern = !file.pattern.empty();
+        if (is_pattern ? LoadPatternAsGraph(file.path, &file.pattern) : LoadGraphJson(file.document, file.path)) {
+            if (!is_pattern) {
+                fingerprint_baseline_frames_ = 3;
+                current_file_path_ = file.path;
+                unsaved_ = false;
+            }
+            return true;
+        }
+    } catch (const std::exception& error) {
+        load_error_ = error.what();
+    }
+    cyxwiz::GraphDataSearchDirectory() = previous;
+    return RefuseGraphOpen(file.path, load_error_.empty() ? "could not restore the graph" : load_error_);
+}
+
+bool NodeEditor::LoadGraph(const std::string& filepath) {
+    if (!CanReplaceGraph("load a graph")) return false;
+    if (!ConfirmReplaceUnsaved(std::filesystem::path(filepath).filename().string(),
+                               [this, filepath]() { LoadGraph(filepath); }))
+        return false;
+    GraphFile file;
+    file.path = filepath;
+    try {
+        file.Read();
+    } catch (const std::exception& error) {
+        return RefuseGraphOpen(filepath, error.what());
+    }
+    return ApplyGraphFile(file);
+}
+
+bool NodeEditor::RequestGraphOpen(const std::string& filepath, std::function<void()> opened) {
+    if (!CanReplaceGraph("load a graph")) return false;
+    const auto request = ++graph_open_request_;
+    if (auto old = graph_read_task_.lock()) old->RequestCancel();
+    const auto name = std::filesystem::path(filepath).filename().string();
+    if (!ConfirmReplaceUnsaved(name, [this, filepath, opened]() { RequestGraphOpen(filepath, opened); }))
+        return true;
+
+    // Don't Save only covers the version the user just saw. If they edit
+    // while a slow file is being read, ask again before replacing it.
+    const auto approved = replace_answered_ ? GraphFingerprint() : std::nullopt;
+    auto file = std::make_shared<GraphFile>();
+    file->path = filepath;
+    auto task = std::make_shared<cyxwiz::LambdaTask>("Read graph " + name, [file](cyxwiz::LambdaTask& job) {
+        if (job.ShouldStop()) return;
+        file->Read();
+        if (!job.ShouldStop()) job.MarkCompleted();
+    });
+    task->BindOwner(task_owner_token_);
+    task->SetCompletionCallback(
+        [this, file, request, generation = graph_generation_, approved, opened = std::move(opened)]
+        (bool success, const std::string& error) {
+            if (request != graph_open_request_ || generation != graph_generation_ || replace_question_) return;
+            const auto read_task = graph_read_task_.lock();
+            graph_read_task_.reset();
+            if (read_task && read_task->IsCancelRequested()) return;
+            if (!success) {
+                RefuseGraphOpen(file->path, error.empty() ? "the file cannot be read" : error);
+                return;
+            }
+            if (!CanReplaceGraph("load a graph")) return;
+            if ((!approved || GraphFingerprint() != approved) &&
+                !ConfirmReplaceUnsaved(std::filesystem::path(file->path).filename().string(),
+                                       [this, path = file->path, opened]() { RequestGraphOpen(path, opened); }))
+                return;
+            const auto start = std::chrono::steady_clock::now();
+            if (!ApplyGraphFile(*file)) return;
+            spdlog::info("Graph applied on UI thread in {:.2f} ms: {}",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                         file->path);
+            if (opened) opened();
+        });
+    graph_read_task_ = task;
+    cyxwiz::AsyncTaskManager::Instance().Submit(task);
+    if (task->GetState() == cyxwiz::TaskState::Cancelled && !task->IsCancelRequested())
+        return RefuseGraphOpen(filepath, "the graph reader is shutting down");
+    return true;
 }
 
 std::string NodeEditor::GetGraphJson() const {
@@ -670,6 +790,7 @@ std::string NodeEditor::GetGraphJson() const {
 
 bool NodeEditor::LoadGraphFromString(const std::string& json_string) {
     if (!CanReplaceGraph("load a graph")) return false;
+    if (!ConfirmReplaceUnsaved({}, [this, json_string]() { LoadGraphFromString(json_string); })) return false;
     using json = nlohmann::json;
 
     if (json_string.empty()) {
@@ -740,11 +861,8 @@ void NodeEditor::ShowLoadDialog() {
         project.HasActiveProject() ? project.GetCyxGraphsPath() : std::string();
     auto result = cyxwiz::FileDialogs::OpenGraph(
         default_path.empty() ? nullptr : default_path.c_str());
-    if (result) {
-        if (LoadGraph(*result)) {
-            spdlog::info("Graph successfully loaded");
-        }
-    }
+    if (!result) return;
+    RequestGraphOpen(*result);
 }
 
 void NodeEditor::ExportGraphCopy() {

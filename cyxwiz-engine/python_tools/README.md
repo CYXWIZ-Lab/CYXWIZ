@@ -29,6 +29,12 @@ touching the project's environment.
   scatter, hist, bar, ... one function per plot kind), opening Engine Plot
   windows through the sinks `cyxwiz_capture` holds. Standard library only;
   uses numpy when the data is numpy / pandas.
+- `table_package/`: what `cyxwiz-engine --export-package` copies into a
+  package that scores new rows without the Engine (`src/core/table_package.h`):
+  `predict.py` (the command), `prepare.py` (reads the rows, runs the steps)
+  and `README.in.md`, whose `{{names}}` the export fills. They run in the
+  user's own Python with duckdb, pyarrow and numpy, never in the Engine's.
+  `cyxwiz-engine/tests/table_package/check_table_package.py` tests them.
 - `tests/test_cyxwiz_intel.py`, `tests/test_cyxwiz_vars.py`,
   `tests/test_cyxwiz_debug.py`, `tests/test_cyxwiz_capture.py`,
   `tests/test_cyxwiz_plot.py`: run by ctest against the unpacked folder.

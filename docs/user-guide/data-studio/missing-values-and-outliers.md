@@ -5,9 +5,9 @@ type: how-to
 area: data-studio
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-30
 related:
   - explore.md
   - profile.md
@@ -22,8 +22,8 @@ rest, and add the step that deals with them to the graph. **Data > Explore
 
 ## Find missing values
 
-Missing counts as Profile does: empty cells, plus the texts marked as
-missing for a column (**Treat as missing** in
+Missing counts as Profile does: empty cells and `NaN`, plus the texts marked
+as missing for a column (**Treat as missing** in
 [Profile](profile.md#count-texts-such-as-na-as-missing); the link under the
 summary goes there).
 
@@ -32,7 +32,7 @@ summary goes there).
 | Summary | Missing cells and their share, complete rows and incomplete rows. Penguins (344 rows, 7 columns): 19 of 2,408 cells missing (0.8 %), 333 complete rows, 11 incomplete (3.2 %). |
 | Columns | Every column with its missing count, share and a bar; sort by name or count with the headers. Columns with none are listed faint. |
 | **MISSING TOGETHER** | Which columns are empty in the same rows, the most common mixes first. Penguins: 9 rows lack only sex; 2 rows lack bill length, bill depth, flipper length, body mass and sex together. |
-| The picked column | Click a row: its count, advice for how much is missing, and its rows 50 at a time, numbered from 1 as in the Table Viewer (Previous / Next) |
+| The picked column | Click a row: its count (and how many of them are `NaN` or a marked text), advice for how much is missing, and its rows 50 at a time, numbered from 1 as in the Table Viewer (Previous / Next) |
 
 The counts come from Profile, so switching views does not compute them
 again. Complete rows, the mixes and the row pages are SQL on the dataset
@@ -44,15 +44,17 @@ again. Complete rows, the mixes and the row pages are SQL on the dataset
 2. Choose what to do:
    - **Drop these rows in Prepare** adds a guided step *Keep rows with
      <column>* after the dataset's node: it keeps rows where the column is
-     not empty and is not one of its missing texts. It needs the table to
-     be a Data Input or a node result of the open graph.
+     not empty, is not `NaN` and is not one of its missing texts. It needs
+     the table to be a Data Input or a node result of the open graph. (*is
+     not empty* alone keeps a `NaN`, so the step names it: *is not one of
+     nan, -nan*, the two ways a `NaN` is written.)
    - Pick what to fill with in **Fill with**, then click **Fill in
      Prepare**. It adds a Fill Missing Values step on the column: a number
      column takes its mean, median or mode, or
      a typed constant; any other column its mode or a constant. The step
-     learns the statistic from the Train rows and fills the empty cells of
-     every row. Texts marked as missing are values to it: drop those rows,
-     or make them empty first.
+     learns the statistic from the Train rows and fills the empty cells and
+     `NaN` of every row. Texts marked as missing are values to it: drop
+     those rows, or make them empty first.
    - **Open in Query** puts the SQL for these rows in Query and runs it.
 3. Prepare lists the new step, and training reads its result. Ctrl+Z on the
    canvas undoes it.

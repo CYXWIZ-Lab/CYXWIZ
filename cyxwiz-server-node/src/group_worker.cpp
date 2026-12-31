@@ -13,6 +13,7 @@
 #include "core/round_update_codec.h"
 #include "core/sha256_digest.h"
 #include "cloud_dataset_fetcher.h"
+#include "core/path_text.h"
 #include "node_data_dir.h"
 #include "node_group_state.h"
 #include "node_job_route.h"
@@ -1237,7 +1238,7 @@ private:
             status.bytes_fetched += fetcher.bytes_received();
         });
         spdlog::info("Group worker: data part {} fetched from CyxCloud ({} bytes)", chunk.chunk_id(), fetcher.bytes_received());
-        path = file.string();
+        path = PathText(file);
         fetched_[chunk.chunk_id()] = path;
         return true;
     }
@@ -1279,6 +1280,7 @@ GroupWorker::~GroupWorker() { Stop(); }
 void GroupWorker::Start() {
     if (thread_.joinable()) return;
     stop_.store(false);
+    NodeInGroup().store(true);  // before anything else can offer the device; Run gives it back
     thread_ = std::thread([this] { Run(); });
 }
 
@@ -1296,7 +1298,6 @@ void GroupWorker::Run() {
     spdlog::info("Group worker: joining the group at {}", options_.coordinator_address);
     // The device is the group's from here to the end of Run.
     struct InGroup {
-        InGroup() { NodeInGroup().store(true); }
         ~InGroup() { NodeInGroup().store(false); }
     } in_group_guard;
     Session session(*this);

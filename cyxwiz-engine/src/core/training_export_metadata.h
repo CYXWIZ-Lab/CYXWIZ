@@ -16,6 +16,9 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     TrainingConfig config;
     config.optimizer_type = source.GetOptimizerName();
     config.learning_rate = source.learning_rate;
+    config.optimizer_options = source.dense_options;
+    if (source.optimizer_type == gui::NodeType::Adadelta)
+        config.optimizer_options["rho"] = source.adadelta_rho;
     config.momentum = source.momentum;
     config.weight_decay = source.weight_decay;
     config.beta1 = source.beta1; config.beta2 = source.beta2; config.epsilon = source.epsilon;
@@ -32,6 +35,8 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
         config.input_shape.push_back(static_cast<int64_t>(dim));
     }
     options.trained_config = std::move(config);
+    for (const CompiledLayer& layer : source.layers)
+        if (layer.type == gui::NodeType::CosineDense) options.counted_classes = static_cast<size_t>(std::max(0, layer.units));
     const auto& sequence = source.sequence_batch;
     options.text_tokenizer_config_json = sequence.tokenizer_config_json;
     options.text_tokenizer_vocab_data = sequence.tokenizer_vocabulary_artifact;

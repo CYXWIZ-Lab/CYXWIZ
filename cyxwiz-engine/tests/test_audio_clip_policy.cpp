@@ -31,6 +31,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <limits>
 #include <vector>
 
 #include <arrayfire.h>
@@ -230,6 +231,9 @@ void TestSkipBatches(const fs::path& root) {
         over->BeginEpoch(11);
         over->SkipBatches(all.data.size() + 3);
         Check(over->IsEpochComplete() && over->GetNextBatch().size == 0, name + ": a skip past the end ends the pass");
+        over->BeginEpoch(11);
+        over->SkipBatches(std::numeric_limits<size_t>::max() / 4 + 1);
+        Check(over->IsEpochComplete() && !over->PreparedSet(), name + ": skip count cannot wrap or read a clip");
     }
     // A Validation pass (the centre of a Random set) is skipped the same way.
     const Entry entry = WriteVaried(root / "skip_random_val", AudioClipMode::Random);
@@ -600,8 +604,8 @@ void TestWiredShortestClip(const fs::path& root) {
     const Entry short_set = wired_set("wired_short", 320), long_set = wired_set("wired_long", 1200);
 
     // Data Input -> Data Split (the wired set on its Validation Dataset) ->
-    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense. (A graph
-    // that branches cannot hold a Conv1D in this version: test_conv1d_branches.)
+    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense. (Graphs
+    // that branch: test_conv1d_branches.)
     const auto graph = [] {
         Graph g;
         const Params loaded = {{"file_category", "audio"}, {"data_loaded", "true"}, {"configured", "true"}};

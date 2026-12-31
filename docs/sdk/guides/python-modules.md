@@ -22,7 +22,7 @@ parameters it declares. This page is the first half of the Python route.
 The second half, [python-nodes.md](python-nodes.md), turns such a class into
 a node in the Engine's palette, bundles it and uses it in a graph.
 
-> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.9.0 and pycyxwiz 0.2.0.
 > The Python samples on this page run, in order, as one script
 > (`scripts/docs/check_extension_docs.py` runs them). Every pycyxwiz name is
 > in [pycyxwiz API reference](../../python/reference/index.md); the tensor
@@ -241,9 +241,11 @@ The Engine's training-memory estimate (Compile, F7) counts each layer's
 output. A module that keeps more for `backward`, such as attention weights,
 can say how much by defining `cached_elements_per_sample(self,
 sample_input_shape)`; one whose `backward` allocates large temporaries can
-define `backward_working_elements_per_sample(self, sample_input_shape)`. Both
-return a number of elements per sample (the shape has no batch axis) and
-default to 0.
+define `backward_working_elements_per_sample(self, sample_input_shape)`
+(without the gradients of its output and input; when `forward` needs more,
+that instead, less one output and one input). Both return a number of elements
+per sample (the shape has no batch axis) and default to 0. When both are 0, the
+estimate says that it does not count what your module keeps.
 
 ## 5. Training and evaluation mode
 

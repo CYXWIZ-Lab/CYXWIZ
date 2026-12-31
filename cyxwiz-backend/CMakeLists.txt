@@ -6,7 +6,7 @@ project(cyxwiz-backend VERSION 0.1.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # ArrayFire is required: every computation runs on it (its CUDA, OpenCL or CPU
-# backend; TOFIX140). Download from: https://arrayfire.com/download
+# backend; TOFIX140). INSTALL.md has the version and its download.
 find_package(ArrayFire QUIET)
 if(NOT ArrayFire_FOUND)
     message(FATAL_ERROR
@@ -15,6 +15,11 @@ if(NOT ArrayFire_FOUND)
         "its CMake package directory.")
 endif()
 message(STATUS "ArrayFire found: ${ArrayFire_DIR}")
+if(WIN32)
+    include(CyxWizArrayFireWindows)
+    get_filename_component(CYXWIZ_ARRAYFIRE_ROOT "${ArrayFire_DIR}/.." ABSOLUTE)
+    cyxwiz_refuse_arrayfire_dll_conflict("${CYXWIZ_ARRAYFIRE_ROOT}")
+endif()
 # Find other packages
 find_package(fmt CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
@@ -145,10 +150,12 @@ set(BACKEND_SOURCES
     src/algorithms/optimizers/gradient_clipping.cpp
     src/algorithms/optimizers/adaptive_optimizers.cpp
     src/algorithms/optimizers/lamb.cpp
+    src/algorithms/optimizers/dense.cpp
     src/algorithms/optimizers/lr_warmup.cpp
     src/algorithms/loss.cpp
     src/algorithms/losses/loss_utils.cpp
     src/algorithms/losses/regression_losses.cpp
+    src/algorithms/losses/audio_losses.cpp
     src/algorithms/losses/probability_losses.cpp
     src/algorithms/losses/classification_losses.cpp
     src/algorithms/losses/metric_learning_losses.cpp
@@ -160,6 +167,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/dropout.cpp
     src/algorithms/layers/pooling.cpp
     src/algorithms/layers/pooling1d.cpp
+    src/algorithms/layers/attentive_pool.cpp
     src/algorithms/layers/batch_norm.cpp
     src/algorithms/layers/embedding.cpp
     src/algorithms/layers/normalization.cpp
@@ -174,6 +182,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/pixel_shuffle.cpp
     src/algorithms/layers/dense.cpp
     src/algorithms/layers/linear.cpp
+    src/algorithms/layers/cosine_dense.cpp
     src/algorithms/layers/multi_head_attention.cpp
     src/algorithms/layers/multi_head_attention_arrayfire.cpp
     src/algorithms/layers/transformer_layers.cpp
@@ -200,6 +209,7 @@ set(BACKEND_SOURCES
     src/algorithms/sequential/attention_modules.cpp
     src/algorithms/sequential/length_alignment_modules.cpp
     src/algorithms/sequential/volume_modules.cpp
+    src/algorithms/sequential/audio_modules.cpp
     src/algorithms/image/image_augmentation.cpp
     src/algorithms/image/image_quality.cpp
     src/algorithms/sequential/transformer_modules.cpp
@@ -274,8 +284,15 @@ set(BACKEND_SOURCES
     src/algorithms/tokenizer/vocabulary_persistence.cpp
     src/algorithms/tokenizer/byte_bpe.cpp
     src/algorithms/audio_processing.cpp
+    src/algorithms/audio_activity.cpp
     src/algorithms/audio_dsp.cpp
+    src/algorithms/audio_kaldi.cpp
+    src/algorithms/audio_measures.cpp
     src/algorithms/audio_resample.cpp
+    src/algorithms/audio_room.cpp
+    src/algorithms/audio_stft_gradient.cpp
+    src/algorithms/audio_synthesis.cpp
+    src/algorithms/audio_pitch.cpp
     src/algorithms/utilities.cpp
     src/algorithms/rl_interface.cpp
     src/algorithms/rl/ppo.cpp
@@ -313,6 +330,8 @@ set(BACKEND_HEADERS
     include/cyxwiz/optimizers/adaptive.h
     include/cyxwiz/optimizers/adam.h
     include/cyxwiz/optimizers/lamb.h
+    include/cyxwiz/optimizers/dense.h
+    include/cyxwiz/optimizers/optimizer_limits.h
     include/cyxwiz/optimizers/lr_warmup.h
     include/cyxwiz/optimizers/optimizer_base.h
     include/cyxwiz/optimizers/sgd.h
@@ -322,6 +341,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/losses/metric_learning.h
     include/cyxwiz/losses/probability.h
     include/cyxwiz/losses/regression.h
+    include/cyxwiz/losses/audio.h
     include/cyxwiz/activation.h
     include/cyxwiz/layer.h
     include/cyxwiz/model.h
@@ -357,6 +377,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/linear_algebra.h
     include/cyxwiz/signal_processing.h
     include/cyxwiz/audio_dsp.h
+    include/cyxwiz/audio_layers.h
     include/cyxwiz/calculus.h
     include/cyxwiz/calibration.h
     include/cyxwiz/learning_rate_range.h

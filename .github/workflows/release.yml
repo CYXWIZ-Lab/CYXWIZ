@@ -163,6 +163,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select Xcode with C++20 thread cancellation
+        run: bash scripts/checks/select_macos_xcode.sh
+
       - name: Install macOS build dependencies
         run: |
           brew install arrayfire autoconf automake bison cmake libtool ninja pkg-config python@3.11

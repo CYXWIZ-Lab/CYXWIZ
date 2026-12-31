@@ -27,9 +27,10 @@ special characters in plain comments are escaped, so the text comes out as
 written. Line numbers are kept.
 
 Each page starts with the docs front matter (generated: true). Its
-last_reviewed date is kept from the committed page. Internal ticket numbers
-are left out of the text. A page under docs/sdk/cpp-api that no header gives
-any more is removed.
+last_reviewed date and since version are kept from the committed page (a new
+page gets the since of META; set it by hand when the header ships in another
+version). Internal ticket numbers are left out of the text. A page under
+docs/sdk/cpp-api that no header gives any more is removed.
 
 With --check nothing is written: the script exits 1 and names each page whose
 committed text differs from what the headers give. It exits 77 (a skip) when
@@ -48,7 +49,7 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from generate_extension_reference import (  # noqa: E402  (one header list, front matter and ticket filter)
-    committed_last_reviewed, declared_types, drop_tickets, front_matter, header_summary, sdk_headers, strip_comments)
+    declared_types, drop_tickets, front_matter, header_summary, sdk_headers, strip_comments)
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 DOCS = os.path.join(REPO, "docs")
@@ -65,8 +66,8 @@ INDEX_META = dict(META, **{
     "description": "Every class, function and enum the plugin SDK headers declare, one page per header.",
 })
 PLUGIN_GROUP, BACKEND_GROUP = "Plugin interface", "Backend (`cyxwiz`)"
-# Macros the headers use only to mark exports: empty for Doxygen, so the declarations parse.
-PREDEFINED = ["__cplusplus=201703L", "CYXWIZ_API=", "CYXWIZ_C_API=", "CYXWIZ_EXPORT="]
+# Macros the headers use only to mark exports or to assert a layout: empty for Doxygen, so the declarations parse.
+PREDEFINED = ["__cplusplus=201703L", "CYXWIZ_API=", "CYXWIZ_C_API=", "CYXWIZ_EXPORT=", "CYXWIZ_FROZEN(what)="]
 HIDDEN_NAMESPACES = {"detail", "internal"}
 
 
@@ -295,6 +296,8 @@ def annotate(text):
                     out[i] = out[i][:s] + "// " + out[i][s + 3:]
                     continue
                 head = 3 if out[i].startswith(("///", "//!", "/**", "/*!"), s) else 0
+                if head and out[i].startswith("<", s + head):
+                    head += 1  # "///<" and "/**<": the comment of the member before it
                 tail = 2 if kind == "doc_block" and out[i][:e].endswith("*/") and e - s >= head + 2 else 0
                 inner = out[i][s + head:e - tail]
                 out[i] = out[i][:s + head] + _escape_doc(inner, state) + out[i][e - tail:]
@@ -878,6 +881,9 @@ def header_page(display, path, model, labels, display_to_page):
             if values:
                 lines += values + [""]
             sections.append((_line(m), qualified, lines))
+        elif kind == "typedef" and _text(m.find("name")) in {s[1] for s in sections} and re.fullmatch(
+                r"(struct|enum|union)\s+" + re.escape(_text(m.find("name"))), _text(m.find("type"))):
+            continue  # C's "typedef struct Name {...} Name": the struct above, not a second type
         elif kind in groups and not (kind == "define" and _skip_define(m)):
             if kind == "define" and len(re.findall(r"^\s*#\s*define\s+{}\b".format(
                     re.escape(_text(m.find("name")))), text, flags=re.M)) > 1:
@@ -914,7 +920,7 @@ def header_page(display, path, model, labels, display_to_page):
 
 def _skip_define(m):
     name = _text(m.find("name"))
-    return name.endswith("_H") or name.endswith("_H_") or name in {p.split("=")[0] for p in PREDEFINED}
+    return name.endswith("_H") or name.endswith("_H_") or name in {re.split(r"[(=]", p)[0] for p in PREDEFINED}
 
 
 def page_of(display):
@@ -1036,7 +1042,7 @@ def main():
     for rel, meta, body in pages:
         path = os.path.join(OUT, *rel.split("/"))
         written.add(os.path.normcase(path))
-        text = front_matter(meta, committed_last_reviewed(path)) + drop_tickets(body)
+        text = front_matter(meta, path) + drop_tickets(body)
         current = None
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:

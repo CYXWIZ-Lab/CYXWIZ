@@ -28,8 +28,8 @@ void Mix(uint64_t& h, int v) {
 
 }  // namespace
 
-bool IsVisualizationNode(gui::NodeType type) {
-    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard;
+bool IsOutsideTheModel(gui::NodeType type) {
+    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard || type == gui::NodeType::MelToAudio;
 }
 
 namespace {
@@ -44,7 +44,7 @@ struct GraphView {
         std::set<int> left_out;
         sorted_nodes.reserve(nodes.size());
         for (const auto& n : nodes) {
-            if (IsVisualizationNode(n.type)) left_out.insert(n.id);
+            if (IsOutsideTheModel(n.type)) left_out.insert(n.id);
             else sorted_nodes.push_back(&n);
         }
         const auto by_id = [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; };
@@ -63,7 +63,7 @@ struct GraphView {
             std::sort(sorted_links.begin(), sorted_links.end(), by_pins);
     }
 
-    uint64_t Hash(const std::unordered_set<int>* part = nullptr) const {
+    uint64_t Hash(const std::unordered_set<int>* part = nullptr, bool replay = false) const {
         uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
         for (const gui::MLNode* n : sorted_nodes) {
             if (part && !part->count(n->id) && n->type != gui::NodeType::DataSplit) continue;
@@ -83,6 +83,8 @@ struct GraphView {
                 // A Data Input's note that its data is in memory, not a setting:
                 // Unload from memory or a second Apply changes nothing trained.
                 if (k == "data_loaded") continue;
+                // A CSV reload can change the storage estimate without changing any input.
+                if (replay && n->type == gui::NodeType::DataInput && k == "memory_bytes") continue;
                 Mix(h, k);
                 Mix(h, v);
                 Mix(h, ";");
@@ -117,7 +119,7 @@ struct RunGraph {
 
     RunGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links)
         : view(nodes, links), incoming(BuildIncomingNodeMap(links)) {
-        const auto* split = training_input::FindTrainingSplit(nodes);
+        const auto* split = training_input::FindTrainingSplit(nodes, links);
         if (!split) return;
 
         // TrainingSplitPolicyOf joins the supplied rows at the training
@@ -159,6 +161,22 @@ struct RunGraph {
 
 uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     return GraphView(nodes, links).Hash();
+}
+
+uint64_t StudioReplayRevision(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    return GraphView(nodes, links).Hash(nullptr, true);
+}
+
+uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const std::vector<gui::SubgraphData>& subgraphs) {
+    uint64_t hash = ModelGraphHash(nodes, links);
+    for (const auto& subgraph : subgraphs) {
+        Mix(hash, subgraph.subgraph_node_id);
+        Mix(hash, subgraph.expanded ? 1 : 0);
+        hash ^= ModelGraphHash(subgraph.internal_nodes, subgraph.internal_links);
+        hash *= 0x100000001b3ULL;
+    }
+    return hash;
 }
 
 uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {

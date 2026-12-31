@@ -239,6 +239,7 @@
 #define ICON_FA_NOT_EQUAL           "\xef\x94\xbe"  // U+F53E not-equal
 #define ICON_FA_EQUALS              "\x3d"          // U+003D equals - equals sign
 #define ICON_FA_CROSSHAIRS          "\xef\x81\x9b"  // U+F05B crosshairs - crosshairs/target
+#define ICON_FA_COMPASS_DRAFTING    "\xef\x95\xa8"  // U+F568 compass-drafting - an angle being measured
 #define ICON_FA_DICE                "\xef\x94\xa2"  // U+F522 dice - dice (for random sampling)
 #define ICON_FA_SQUARE_POLL_VERTICAL "\xef\x9a\x81"  // U+F681 square-poll-vertical
 #define ICON_FA_DRAW_POLYGON        "\xef\x97\xae"  // U+F5EE draw-polygon
@@ -262,6 +263,7 @@
 #define ICON_FA_CALENDAR_CHECK      "\xef\x89\xb4"  // U+F274 calendar-check
 #define ICON_FA_USER                "\xef\x80\x87"  // U+F007 user
 #define ICON_FA_USERS               "\xef\x83\x80"  // U+F0C0 users
+#define ICON_FA_USER_GROUP          "\xef\x94\x80"  // U+F500 user-group - two people
 #define ICON_FA_LOCK                "\xef\x80\xa3"  // U+F023 lock
 #define ICON_FA_LOCK_OPEN           "\xef\x8f\x81"  // U+F3C1 lock-open
 #define ICON_FA_KEY                 "\xef\x82\x84"  // U+F084 key
@@ -295,6 +297,7 @@
 #define ICON_FA_VOLUME_LOW          "\xef\x80\xa7"  // U+F027 volume-low
 #define ICON_FA_VOLUME_OFF          "\xef\x80\xa6"  // U+F026 volume-off
 #define ICON_FA_VOLUME_XMARK        "\xef\x9a\xa9"  // U+F6A9 volume-xmark
+#define ICON_FA_BROOM               "\xef\x94\x9a"  // U+F51A broom
 
 // Blockchain/Crypto
 #define ICON_FA_COINS               "\xef\x94\x9e"  // U+F51E coins

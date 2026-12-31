@@ -14,9 +14,18 @@
 #include <string>
 #include <vector>
 
+namespace cyxwiz {
+struct RLTrainingConfiguration;  // rl_graph_compile.h
+}
+
 namespace cyxwiz::rl_graph {
 
 inline constexpr const char* kSettingPrefix = "setting.";  // Environment node: plugin settings
+
+// "0.02", "1000": as short as %g writes it
+std::string Number(double value);
+// "1 step", "500 steps"
+std::string Plural(int n, const char* one, const char* many);
 
 struct Fact {
     std::string label;
@@ -34,7 +43,7 @@ struct ListedEnvironment {
     plugin::PluginEnvironmentInfo info;
 };
 
-// Sorted by id; an unknown key (plugin not loaded) is added as "<key> · not loaded"
+// Sorted by id; an unknown key (plugin not loaded, or not one it offers) is added as "<key> · not available"
 std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnvironment>& environments,
                                                   const std::string& current_key);
 
@@ -75,6 +84,34 @@ ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t
 // SAC's automatic target entropy, as "-6 (minus the 6 actions)"
 std::string AutoTargetEntropyText(size_t actions);
 
+// The numbers a learner's networks hold, from the compiled graph: `saved` is
+// what a policy file writes of them (the target networks too, PPO's log
+// standard deviation, SAC's entropy weight), `trained` the part an optimizer
+// steps, which keeps two moments of each number beside it
+struct NetworkNumbers {
+    uint64_t saved = 0;
+    uint64_t trained = 0;
+};
+NetworkNumbers LearnerNetworkNumbers(const RLTrainingConfiguration& config);
+
+// What a run's checkpoints take on disk, from the learner's Checkpoints
+// settings: each one holds the last policy with its optimizers, the best one
+// without, the run's reports in both (all of them by its end), and for SAC,
+// TD3 and DQN the replay buffer as full as the run can make it. The kept ones
+// share the transitions they have in common, so together they hold no more
+// than the run's total steps.
+struct RunDisk {
+    int keep = 0;              // checkpoints kept; 0: none is written
+    uint64_t replay_each = 0;  // the replay buffer in one checkpoint; 0: the learner has none (PPO)
+    uint64_t total = 0;        // the kept checkpoints together
+};
+RunDisk RunDiskFor(const RLTrainingConfiguration& config);
+// "About 1 MB on disk for this run."; with a replay buffer "About 340 MB on
+// disk for this run: the replay buffer is saved too, 168 MB each time. Only
+// its new part is written after the first."; with none kept, that none is
+// written
+std::string RunDiskText(const RunDisk& disk);
+
 // The environment's plugin settings as the node stores them ("setting.<key>"),
 // empty values left out
 std::map<std::string, std::string> StoredSettings(const std::map<std::string, std::string>& parameters);
@@ -82,6 +119,16 @@ std::map<std::string, std::string> StoredSettings(const std::map<std::string, st
 // The Environment node a node is reached from, following its inputs back; null if none
 const gui::MLNode* UpstreamEnvironment(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                                        int node_id);
+// The Environment node whose rules a reader wants, and the learner node type
+// that trains on it (Unknown: none does): the node `preferred` when it is an
+// Environment, else the one a learner trains on, else the first; null: the
+// graph has none
+struct ShownEnvironment {
+    const gui::MLNode* node = nullptr;
+    gui::NodeType learner = gui::NodeType::Unknown;
+};
+ShownEnvironment EnvironmentToShow(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                   int preferred = -1);
 // The units of the nearest Dense feeding the node (through activations), 0 if none
 size_t UpstreamUnits(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id);
 

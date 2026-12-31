@@ -7,6 +7,7 @@
 #include "layer_capture_store.h"
 #include "training_health.h"
 #include "metric_learning_metrics.h"
+#include "pair_scores.h"
 #include "dataset_batcher.h"  // Includes ArrowDatasetBatcher + IBatcher
 #include "parquet_arrow_batcher.h"
 #include "parquet_backed_dataset.h"
@@ -16,11 +17,12 @@
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
 #include "training_checkpoint.h"
-#include "concordance_collector.h"
+#include "run_measure.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/loss.h>
+#include <cmath>
 #include <functional>
 #include <atomic>
 #include <mutex>
@@ -32,8 +34,10 @@
 
 namespace cyxwiz {
 
+class StudioLiveDebug;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
+struct MetricEvaluation;
 
 inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
@@ -87,6 +91,13 @@ struct TrainingRunLive {
     std::vector<float> report_loss_parts;
     std::vector<float> val_loss_parts;
 
+    // The last epoch whose validation pass ran (a run whose Validation classes
+    // are not in Train validates by its measure and has no val_loss).
+    int last_validated_epoch = 0;
+    // The Angular Margin Losses' margin in the current epoch, as the log shows
+    // it ("0.20"); empty without one.
+    std::string angular_margin;
+
     // Validation metrics
     float val_loss = 0.0f;
     float val_accuracy = 0.0f;
@@ -95,6 +106,8 @@ struct TrainingRunLive {
     bool has_validation_metrics = false;
 
     // Held-out test metrics, populated after training when a test split exists.
+    // test_loss is NaN when the Test classes are not in Train
+    // (MeasuresHeldOutClasses): test_measure is the test then.
     float test_loss = 0.0f;
     float test_accuracy = 0.0f;
     float test_mae = 0.0f;
@@ -107,6 +120,8 @@ struct TrainingRunLive {
     std::optional<RetrievalMetricResult> val_retrieval_metrics;
     std::optional<PairMetricResult> test_pair_metrics;
     std::optional<RetrievalMetricResult> test_retrieval_metrics;
+    // Pair Metrics over every pair: the held-out test rows' scores.
+    std::optional<PairScores> test_pair_scores;
     // Embedding Output: the file written after training and its row count.
     std::string embedding_output_file;
     size_t embedding_output_rows = 0;
@@ -114,6 +129,8 @@ struct TrainingRunLive {
     // Active-model provenance after training. Run-history fields above remain
     // about executed work; restored checkpoint state is reported separately.
     std::string checkpoint_used;
+    // The best checkpoint the run left on disk, also when a stop skipped its restore.
+    std::string best_checkpoint;
     int restored_checkpoint_epoch = 0;
     int restored_checkpoint_step = 0;
     // The restored best's own validation figures (val_loss / val_accuracy
@@ -145,26 +162,20 @@ struct TrainingRunLive {
     float train_reward_accuracy = 0.0f;
     float val_reward_accuracy = 0.0f;
     float test_reward_accuracy = 0.0f;
-    // Time to event (TOFIX269 269.1): Harrell's C-index of the epoch's
-    // training rows (each scored as its batch trained, as train accuracy is)
-    // and of the latest validation pass, -1 without a comparable pair. The
-    // text names each stratum when the Cox Loss has a strata column ("0.641
-    // (A 0.652, B 0.630)"). Batches without an event add nothing to the loss;
-    // they are counted. The best epoch is the highest validation C-index.
-    bool time_to_event_metrics = false;
-    float train_c_index = -1.0f;
-    float val_c_index = -1.0f;
-    float test_c_index = -1.0f;  // the held-out test rows', after training
-    std::string train_c_index_text;
-    std::string val_c_index_text;
-    std::string test_c_index_text;
-    std::string c_index_note;  // why the strata could not be used, when they could not
-    size_t val_strata = 0;     // > 0: the validation C-index is the mean over these strata
-    size_t train_batches = 0;
-    size_t train_batches_without_event = 0;
-    size_t val_batches_without_event = 0;
-    float best_val_c_index = -1.0f;
-    int best_c_index_epoch = 0;
+    // The run's own measure beside its loss (run_measure.h: a time-to-event
+    // run's C-index); null: none. Its value over the epoch's training rows
+    // (each scored as its batch trained, as train accuracy is), the latest
+    // validation pass and, after training, the held-out test. The best
+    // validation value so far and its epoch when the measure judges the run.
+    std::shared_ptr<const RunMeasure> measure;
+    RunMeasureValue train_measure;
+    RunMeasureValue val_measure;
+    RunMeasureValue test_measure;
+    std::optional<float> best_val_measure;
+    int best_measure_epoch = 0;
+    // The best epoch so far of a run its validation loss judges (every other
+    // validated run); 0: none yet.
+    int best_loss_epoch = 0;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -216,10 +227,10 @@ struct TrainingRunSeries {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
-    // Time to event: the C-index an epoch (validation: an epoch that
-    // validated, -1 without a comparable pair); empty for any other loss.
-    std::vector<float> c_index_history;
-    std::vector<float> val_c_index_history;
+    // The run's measure an epoch (validation: an epoch that validated), NaN
+    // when a pass had nothing to measure; empty without a measure.
+    std::vector<float> measure_history;
+    std::vector<float> val_measure_history;
     // Preference Loss (DPO): one entry an epoch (validation: an epoch that
     // validated); empty for any other loss.
     std::vector<float> margin_history;
@@ -251,7 +262,7 @@ struct ObjectiveEvaluationMetrics {
     // order (`loss` is their total); empty with one.
     std::vector<float> losses;
     PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
-    std::optional<PassConcordance> concordance;  // a time-to-event pass's C-index
+    std::optional<RunMeasureValue> measure;  // the run's measure over this pass
 };
 
 // One batch as the training and evaluation loops see it, and one pass's
@@ -259,6 +270,11 @@ struct ObjectiveEvaluationMetrics {
 struct TrainingStepInput;
 class TrainingPassBatches;
 class RunObjective;
+
+// An epoch's validation loss, as the callbacks and hooks below get it, is of
+// an epoch that validated: NaN when validation skipped it (a loss in dB is
+// below 0, so no number says "none").
+inline bool EpochValidated(float val_loss) { return !std::isnan(val_loss); }
 
 /**
  * Callback types for training progress
@@ -292,6 +308,8 @@ struct RoleBatchers {
     // record and a resume compares. Asked for only by a run that keeps
     // checkpoints or resumes one; unset: the data has none.
     std::function<std::map<std::string, std::string>()> folder_fingerprints{};
+    // Host-owned media readers expose their final partitions only for opted-in history.
+    std::function<void(sample_trace::Facts&)> describe_split{};
 };
 
 // Builds a run's role batchers on the training thread once Train knows the
@@ -430,11 +448,12 @@ public:
     };
     void SetGpuWaitHooks(GpuWaitHooks hooks) { gpu_wait_hooks_ = std::move(hooks); }
     // Stop, first writing a resume checkpoint at the batch it stops on, for
-    // every kind of data (TOFIX242 2.6e): on a completed optimizer step; a
-    // stop after an epoch's last batch, before or during its validation,
-    // keeps the whole epoch (the resumed run validates it). Needs
-    // EnableResumeCheckpoints. Used when a node's reservation ends (TOFIX118
-    // gap 6).
+    // every kind of data (TOFIX242 2.6e): on a completed optimizer step (the
+    // batch it lands in is trained to its end, and so are the other batches of
+    // a gradient-accumulation window; Stop ends that at once); a stop after an
+    // epoch's last batch, before or during its validation, keeps the whole
+    // epoch (the resumed run validates it). Needs EnableResumeCheckpoints.
+    // Used when a node's reservation ends (TOFIX118 gap 6).
     void StopWithCheckpoint();
 
     // The run folder (TOFIX242 2.6d) holds the run's checkpoints, its best
@@ -448,9 +467,24 @@ public:
     // every that many optimizer steps (P4e-2; every kind of data since
     // TOFIX242 2.6e).
     void EnableResumeCheckpoints(RunIdentity identity, int keep = 2, int every_optimizer_steps = 0);
+    // With resume checkpoints on, also one inside an epoch once this long has
+    // passed since the last (zero: none by the clock), at the next completed
+    // optimizer step, so a crash or a power cut in a long epoch costs minutes,
+    // not the epoch. It bridges the epoch only: it comes on top of the `keep`
+    // others, and the next checkpoint replaces it. Set before Train.
+    void SetResumeCheckpointInterval(std::chrono::milliseconds interval) { resume_every_time_ = interval; }
+    // One-shot debugger evidence, after the readers have prepared their
+    // device-specific caches and before the first optimizer update.
+    void SetPreparedReaderCheck(std::function<void(RunIdentity&)> check) {
+        prepared_reader_check_ = std::move(check);
+    }
     // Who the run is (its graph and data files) without resume checkpoints
     // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
     // checkpoints record it, and a resume compares it. Set before Train.
+    void SetStudioDebug(std::string graph, std::shared_ptr<StudioLiveDebug> live) {
+        studio_graph_ = std::move(graph);
+        studio_live_ = std::move(live);
+    }
     void SetRunIdentity(RunIdentity identity) { resume_identity_ = std::move(identity); }
     // Resume checkpoints are on for this run (EnableResumeCheckpoints), so
     // StopWithCheckpoint keeps one.
@@ -483,6 +517,7 @@ public:
         int every_epochs = 5;
         Tensor features;
         Tensor labels;
+        std::shared_ptr<const Batch> named_sample;
         size_t source_index = 0;
         size_t source_count = 0;
         bool save = true;
@@ -607,6 +642,7 @@ private:
     std::atomic<bool> stop_requested_{false};
     GpuWaitHooks gpu_wait_hooks_;
     std::atomic<bool> checkpoint_on_stop_{false};
+    std::atomic<bool> stop_now_{false};  // a plain Stop: no batch more, not even to close a window
     std::atomic<bool> is_paused_{false};
 
     mutable std::mutex metrics_mutex_;
@@ -635,6 +671,7 @@ private:
     std::filesystem::path run_folder_;
     std::optional<TrainingBestRecord> best_record_;  // the run's best checkpoint so far
     RunIdentity resume_identity_;
+    std::function<void(RunIdentity&)> prepared_reader_check_;
     // The running Train()'s compute path record as JSON, for the checkpoints
     // it saves; empty outside Train().
     std::function<std::string()> compute_path_now_;
@@ -643,6 +680,9 @@ private:
     std::optional<TrainingSchedulerResumeState> graph_schedule_resume_;
     bool data_order_exact_ = true;
     int resume_every_steps_ = 0;
+    std::chrono::milliseconds resume_every_time_{0};
+    std::chrono::steady_clock::time_point last_resume_save_{};  // the end of the last save, or Train's start
+    std::filesystem::path clock_checkpoint_;                    // the newest one, if the clock made it
     ResumeCheckpointCallback resume_checkpoint_callback_;
     int last_mid_epoch_checkpoint_step_ = -1;
     std::optional<TrainingEpochProgress> pending_epoch_resume_;
@@ -655,6 +695,8 @@ private:
     std::vector<LayerSnapshot> layer_snapshots_;
     // Every epoch's metrics while snapshots are on, saved with each snapshot.
     TrainingRunRecord snapshot_run_record_;
+    std::string studio_graph_;
+    std::shared_ptr<StudioLiveDebug> studio_live_;
     void TakeLayerSnapshot(int epoch, const std::string& run_id);
     // Generation previews (TOFIX159): bound for the duration of Train.
     std::unique_ptr<TrainingGenerationPreview> generation_preview_;
@@ -676,7 +718,7 @@ private:
     int hook_total_epochs_ = 0;  // the run's epochs, for plugin batch hooks
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
-    std::optional<float> resume_best_val_c_index_;  // a time-to-event run's best so far
+    std::optional<float> resume_best_val_measure_;  // the best so far of a run its measure judges
     int resume_epochs_without_improvement_ = 0;
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;
@@ -686,7 +728,9 @@ private:
     // The run's state for a checkpoint taken now (both kinds).
     TrainingCheckpointState CheckpointStateNow(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
     // Writes resume-<epoch>-<batch> in the run folder; false = not saved.
-    bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch);
+    // `by_clock`: the next one replaces it (SetResumeCheckpointInterval).
+    bool SaveResumeCheckpoint(int completed_epoch, const std::optional<TrainingEpochProgress>& in_epoch,
+                              bool by_clock = false);
     // Writes best-<epoch> in the run folder and makes it the run's best (the
     // older best goes unless a kept resume checkpoint names it); false = not
     // saved.
@@ -709,7 +753,7 @@ private:
     // Returns the samples this pass trained (its batches' sizes summed).
     size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb);
     // One evaluation pass (forward only), read once at its end.
-    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches);
+    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches, int validation_epoch = 0);
     // Validation into the metrics; false when nothing was evaluated (an empty
     // validation part, warned once a run).
     bool RunValidation(TrainingPassBatches& batches);
@@ -721,8 +765,15 @@ private:
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
 
-    // A row batch through the model (training_pass.h's ForwardRows).
-    Tensor ForwardBatch(const Batch& batch);
+    // Pair / Retrieval Metrics over the rows of one part of `rows` (its phase
+    // `phase`, then `training_phase` again), the model run up to the layer
+    // they read. `score_steps`: Pair Metrics' scores counted too.
+    MetricEvaluation EvaluateRowMetrics(IBatcher& rows, BatcherPhase phase, BatcherPhase training_phase,
+                                        size_t score_steps);
+    // The Angular Margin Losses' margins (TOFIX251 251.21e): those of training
+    // epoch `epoch`, which grow; no epoch: the whole margins, for an
+    // evaluation. Returns them in words ("0.20"), empty without such a loss.
+    std::string SetAngularMargins(std::optional<int> epoch);
 
     /**
      * Accumulate current model gradients and step optimizer at the configured
@@ -745,7 +796,7 @@ private:
         bool report,
         std::map<std::string, Tensor>* gradients = nullptr
     );
-    // The accumulated window's gradients divided by its summed weight.
+    // Independent optimizer handles to the accumulated means or sums.
     std::map<std::string, Tensor> AverageGradientWindow() const;
     // One optimizer step from the accumulated window, which it then empties.
     void StepGradientWindow(int epoch, int batch_num, int total_batches,
@@ -758,8 +809,9 @@ private:
     // After an epoch's batch loop (TOFIX242 2.1c): a window its last batch did
     // not close is stepped when the epoch ran to its end and dropped when the
     // run stopped, so no epoch's gradients reach the next epoch's first step
-    // or its epoch-end checkpoint.
-    void CloseGradientWindow(int epoch, int batch_num, int total_batches,
+    // or its epoch-end checkpoint. False: a window was dropped (the epoch is
+    // not whole).
+    bool CloseGradientWindow(int epoch, int batch_num, int total_batches,
                              float batch_loss, float current_acc);
 
     void ApplySchedulerAdvance(
@@ -785,6 +837,15 @@ private:
     // window is dropped. A round's budget is not one of these: its window is
     // stepped, as the rows in it are counted as trained.
     bool EndsUnfinished() const { return stop_requested_.load() || range_test_done_; }
+    // A stop that keeps a checkpoint ends on a batch the checkpoint can hold:
+    // the batch it lands in is trained to its end (one held at a breakpoint
+    // too), and so are the other batches of an open gradient-accumulation
+    // window, whose gradients are in no weights yet. A plain Stop does neither.
+    bool StopKeepsBatch() const { return checkpoint_on_stop_.load() && !stop_now_.load() && resume_enabled_; }
+    bool FinishesWindow() const {
+        return StopKeepsBatch() && !range_test_done_ && !RoundBudgetReached() && gradient_accumulated_batches_ > 0;
+    }
+    void RequestStop();
 
     // The round in progress, if Train was entered through TrainRound.
     RoundRunResult RunRound(const RoundRun& round, int batch_size);
@@ -815,7 +876,7 @@ private:
     Tensor last_predictions_;
     std::map<std::string, Tensor> gradient_accumulator_;
     int gradient_accumulated_batches_ = 0;
-    float gradient_accumulation_weight_ = 0.0f;
+    double gradient_accumulation_weight_ = 0.0;
     Tensor gradient_accumulation_device_weight_;
     bool gradient_accumulation_device_weight_initialized_ = false;
     // The run's joint Adam route (optimizer_step.h): tried for a plain Adam

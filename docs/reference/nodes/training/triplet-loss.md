@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -43,7 +43,7 @@ loss = mean over triplets of max(0, d(a, p) - d(a, n) + margin), d the Euclidean
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
+| Loss | Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
 | Loss | Margin | `margin` | Number | `1.0` | `>0` | The run | How much further a negative must be than the positive. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

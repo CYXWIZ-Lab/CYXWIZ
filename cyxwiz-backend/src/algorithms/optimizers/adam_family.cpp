@@ -2,6 +2,7 @@
 #include "cyxwiz/neural_provider.h"
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "cyxwiz/tensor.h"
+#include "../../core/tensor_math_utils.h"
 #include "../arrayfire_backend_utils.h"
 #include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
@@ -22,27 +23,13 @@ namespace cyxwiz {
 namespace {
 
 constexpr float kNAdamMomentumDecay = 0.004f;
+constexpr const char* kDecayOverflow = "AdamW learning rate times weight decay exceeds Float32 range";
 
-void ValidateNonNegativeFinite(
-    double value,
-    const char* optimizer_name,
-    const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0) {
-        throw std::invalid_argument(
-            std::string(optimizer_name) + " requires finite non-negative " +
-            field_name);
-    }
-}
-
-void ValidateBeta(
-    double value,
-    const char* optimizer_name,
-    const char* field_name) {
-    if (!std::isfinite(value) || value < 0.0 || value >= 1.0) {
-        throw std::invalid_argument(
-            std::string(optimizer_name) + " requires " + field_name +
-            " in [0, 1)");
-    }
+// Both inputs have already passed individual Float32 validation. Multiply
+// the rounded operands in double so the check itself cannot overflow.
+bool DecayOverflows(double rate, double decay) {
+    return static_cast<double>(static_cast<float>(rate)) * static_cast<float>(decay) >
+           (std::numeric_limits<float>::max)();
 }
 
 void ValidateAdamFamilyHyperparameters(
@@ -51,11 +38,11 @@ void ValidateAdamFamilyHyperparameters(
     double beta2,
     double epsilon,
     const char* optimizer_name) {
-    ValidateNonNegativeFinite(
+    optimizer_detail::ValidateNonNegative(
         learning_rate, optimizer_name, "learning rate");
-    ValidateBeta(beta1, optimizer_name, "beta1");
-    ValidateBeta(beta2, optimizer_name, "beta2");
-    if (!std::isfinite(epsilon) || epsilon <= 0.0) {
+    optimizer_detail::ValidateBeta(beta1, optimizer_name, "beta1");
+    optimizer_detail::ValidateBeta(beta2, optimizer_name, "beta2");
+    if (!optimizer_detail::ValidNonNegative(epsilon) || epsilon == 0.0) {
         throw std::invalid_argument(
             std::string(optimizer_name) + " requires finite positive epsilon");
     }
@@ -71,6 +58,22 @@ void ValidateRuntimeMoment(
         throw std::invalid_argument(
             std::string(optimizer_name) + " state does not match parameter '" +
             parameter_name + "'.");
+    }
+}
+
+// Tensor::Zeros validates the shape and materializes a flat device array.
+// Zero is invariant under every layout permutation. Give the flat storage
+// its semantic dimensions directly (moddims reshapes it without copying),
+// avoiding a first-step transpose or reorder for each new moment. Never
+// reinterpret nonzero state, including moments restored from a checkpoint.
+Tensor ZeroMoment(const std::vector<size_t>& shape) {
+    Tensor zero = Tensor::Zeros(shape, DataType::Float32);
+    if (shape.size() < 2 || shape.size() > 4 || zero.NumElements() == 0) return zero;
+    try {
+        const auto dimensions = tensor_math_utils::ArrayFireDims(shape);
+        return Tensor::FromSemanticArray(af::moddims(zero.GetRowMajorFlatArray(), dimensions), shape);
+    } catch (const af::exception& e) {
+        optimizer_detail::ThrowOptimizerDeviceError("Adam moment initialization", e);
     }
 }
 
@@ -141,11 +144,7 @@ bool ValidateStateHeader(
                 "' is incompatible with " + optimizer_type + ".";
         return false;
     }
-    if (!std::isfinite(state.learning_rate) || state.learning_rate < 0.0) {
-        error = std::string(optimizer_type) +
-                " optimizer state has an invalid learning rate.";
-        return false;
-    }
+    if (!optimizer_detail::ValidateStateRate(state.learning_rate, optimizer_type, error)) return false;
     if (state.step_count < 0) {
         error = std::string(optimizer_type) +
                 " optimizer state has a negative step count.";
@@ -183,6 +182,10 @@ void AdamOptimizer::StepImpl(
     const std::map<std::string, Tensor>& gradients,
     const char* operation_name,
     double weight_decay) {
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, operation_name);
+    if (weight_decay > 0.0 && DecayOverflows(learning_rate_, weight_decay)) {
+        throw std::invalid_argument(kDecayOverflow);
+    }
     for (const auto& [name, parameter] : parameters) {
         const auto gradient = gradients.find(name);
         if (gradient == gradients.end()) {
@@ -211,85 +214,68 @@ void AdamOptimizer::StepImpl(
             }
         }
     }
-    if (step_count_ == (std::numeric_limits<int>::max)()) {
-        throw std::overflow_error(
-            std::string(operation_name) + " update count overflow");
-    }
 
     const float b1 = static_cast<float>(beta1_);
     const float b2 = static_cast<float>(beta2_);
     const float lr = static_cast<float>(learning_rate_);
     const float eps = static_cast<float>(epsilon_);
-    const float base_wd = static_cast<float>(weight_decay);
+    const float decay_factor = 1.0f - lr * static_cast<float>(weight_decay);
+    // Most parameters share a step. Missing gradients can put a parameter
+    // behind its neighbours, so reuse only the matching correction.
+    int corrected_step = 0;
+    float bias_correction1 = 0, bias_correction2 = 0;
 
     for (auto& param_pair : parameters) {
         const std::string& name = param_pair.first;
         Tensor& param = param_pair.second;
-        const float wd = no_decay_parameters_.count(name) ? 0.0f : base_wd;
 
         auto grad_it = gradients.find(name);
         if (grad_it == gradients.end()) continue;
 
         const Tensor& grad = grad_it->second;
 
-
-        // One tensor at a time (kStepInTurnBytes): each new moment replaces the
+        // A large parameter one tensor at a time: each new moment replaces the
         // old one, whose memory is free before the next is worked out.
         const bool in_turn = param.NumBytes() >= kStepInTurnBytes;
-        const bool first_step = m_.find(name) == m_.end();
 
         // Initialize state only after fallback policy authorizes work.
-        if (first_step && in_turn) {
-            // Moments of 0 below, which take no memory
-            parameter_steps_[name] = 0;
-        } else if (first_step) {
-            m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
-            v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
+        if (m_.find(name) == m_.end()) {
+            m_[name] = ZeroMoment(param.Shape());
+            v_[name] = ZeroMoment(param.Shape());
             parameter_steps_[name] = 0;
         }
 
-        const int parameter_step = parameter_steps_.at(name) + 1;
-        const float bias_correction1 =
-            1.0f - static_cast<float>(std::pow(b1, parameter_step));
-        const float bias_correction2 =
-            1.0f - static_cast<float>(std::pow(b2, parameter_step));
+        auto& previous_step = parameter_steps_.at(name);
+        const int parameter_step = previous_step + 1;
+        if (parameter_step != corrected_step) {
+            bias_correction1 = 1.0f - static_cast<float>(std::pow(b1, parameter_step));
+            bias_correction2 = 1.0f - static_cast<float>(std::pow(b2, parameter_step));
+            corrected_step = parameter_step;
+        }
+        Tensor& first = m_.at(name);
+        Tensor& second = v_.at(name);
 
         try {
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
-            const auto moment = [&](std::map<std::string, Tensor>& moments) {
-                return first_step && in_turn ? af::constant(0.0f, param_gpu.dims()) : moments[name].GetSemanticArray();
-            };
-            af::array m_gpu = moment(m_);
-            af::array v_gpu = moment(v_);
-
-            if (wd > 0.0f) {
-                param_gpu = param_gpu * (1.0f - lr * wd);
-            }
-
-            // Waited for: ArrayFire's CPU queue holds a tensor until the work
-            // that reads it has run, so the old one would not be free yet.
-            const auto evaluate_now = [](const af::array& value) {
-                EvalArrays(value);
+            // Waited for: queued work holds the tensors it reads
+            const auto store_now = [&](Tensor& stored, const af::array& value) {
+                value.eval();
                 af::sync();
+                stored.SetFromSemanticArray(value, param.Shape());
             };
-            const auto store = [&](std::map<std::string, Tensor>& moments, const af::array& value) {
-                moments[name].SetFromSemanticArray(value, param.Shape());
-            };
+
+            if (decay_factor != 1.0f && !no_decay_parameters_.count(name)) {
+                param_gpu = param_gpu * decay_factor;
+            }
 
             // Update biased first moment estimate: m = b1 * m + (1 - b1) * grad
-            m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
-            if (in_turn) {
-                evaluate_now(m_gpu);
-                store(m_, m_gpu);
-            }
+            af::array m_gpu = b1 * first.GetSemanticArray() + (1.0f - b1) * grad_gpu;
+            if (in_turn) store_now(first, m_gpu);
 
             // Update biased second moment estimate: v = b2 * v + (1 - b2) * grad^2
-            v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
-            if (in_turn) {
-                evaluate_now(v_gpu);
-                store(v_, v_gpu);
-            }
+            af::array v_gpu = b2 * second.GetSemanticArray() + (1.0f - b2) * grad_gpu * grad_gpu;
+            if (in_turn) store_now(second, v_gpu);
 
             // Compute bias-corrected estimates
             const af::array m_hat = m_gpu / bias_correction1;
@@ -298,20 +284,20 @@ void AdamOptimizer::StepImpl(
             // Update parameters: param = param - lr * m_hat / (sqrt(v_hat) + eps)
             param_gpu = param_gpu - lr * m_hat / (af::sqrt(v_hat) + eps);
             if (in_turn) {
-                evaluate_now(param_gpu);
+                store_now(param, param_gpu);
             } else {
                 // One kernel writes all three: a small network's step is bound by
                 // launches, not arithmetic
                 EvalArrays(m_gpu, v_gpu, param_gpu);
-                store(m_, m_gpu);
-                store(v_, v_gpu);
+                param.SetFromSemanticArray(param_gpu, param.Shape());
+                first.SetFromSemanticArray(m_gpu, param.Shape());
+                second.SetFromSemanticArray(v_gpu, param.Shape());
             }
-            param.SetFromSemanticArray(param_gpu, param.Shape());
-            parameter_steps_[name] = parameter_step;
-            continue;
+            previous_step = parameter_step;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(operation_name, e);
         }
+        ParameterStepped(name, param);
     }
     ++step_count_;
 }
@@ -319,6 +305,10 @@ void AdamOptimizer::StepImpl(
 bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why,
                                  Tensor* global_norm) {
     why.clear();
+    if (!std::isfinite(max_grad_norm)) {
+        why = "Adam gradient clip limit must be finite";
+        return false;
+    }
     if (groups.empty() || !groups.front().optimizer) {
         why = groups.empty() ? "no optimizers" : "an empty group";
         return false;
@@ -347,13 +337,36 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             why = "the optimizers' hyperparameters differ";
             return false;
         }
+        if (!optimizer_detail::ValidNonNegative(o->learning_rate_)) {
+            why = "invalid Float32 learning rate";
+            return false;
+        }
         if (o->step_count_ == (std::numeric_limits<int>::max)()) {
             why = "update count overflow";
             return false;
         }
+        size_t matched = 0;
         for (auto& [name, parameter] : *group.parameters) {
             const auto g = group.gradients->find(name);
+            if (max_grad_norm > 0.f && global_norm &&
+                (global_norm == &parameter || (g != group.gradients->end() && global_norm == &g->second))) {
+                why = "Adam global norm output cannot alias a parameter or gradient";
+                return false;
+            }
             if (g == group.gradients->end()) continue;
+            ++matched;
+            // Multiple groups may share an optimizer only for disjoint keys.
+            // Otherwise a second update overwrites the first one's moments.
+            if (groups.size() > 1 && std::any_of(items.begin(), items.end(), [&](const Item& item) {
+                    return item.parameter == &parameter || (item.optimizer == o && item.name == name);
+                })) {
+                why = "duplicate Adam parameter or optimizer state for '" + name + "'";
+                return false;
+            }
+            if (items.size() == NeuralOpRequest::kMaxAdamTensors) {
+                why = "more than " + std::to_string(NeuralOpRequest::kMaxAdamTensors) + " tensors";
+                return false;
+            }
             if (parameter.GetDataType() != DataType::Float32 || g->second.GetDataType() != DataType::Float32 ||
                 parameter.NumElements() == 0) {
                 why = "parameter '" + name + "' and its gradient do not match as Float32 tensors";
@@ -380,6 +393,10 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
                 return false;
             }
             const int at = s == o->parameter_steps_.end() ? 0 : s->second;
+            if (at < 0 || at == (std::numeric_limits<int>::max)()) {
+                why = "invalid parameter step";
+                return false;
+            }
             if (step >= 0 && at != step) {
                 why = "parameters at different steps";
                 return false;
@@ -387,13 +404,15 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             step = at;
             items.push_back({o, name, &parameter, &g->second});
         }
+        // A provider only sees paired gradients. Dropping an unpaired one
+        // would change the global norm and therefore every update.
+        if (max_grad_norm > 0.f && matched != group.gradients->size()) {
+            why = "gradient without a matching Adam parameter";
+            return false;
+        }
     }
     if (items.empty()) {
         why = "no gradients";
-        return false;
-    }
-    if (items.size() > NeuralOpRequest::kMaxAdamTensors) {
-        why = "more than " + std::to_string(NeuralOpRequest::kMaxAdamTensors) + " tensors";
         return false;
     }
     NeuralOpRequest r;
@@ -411,9 +430,11 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
     r.adam_bias_correction2 = 1.0f - static_cast<float>(std::pow(r.adam_beta2, step + 1));
     r.adam_max_norm = max_grad_norm > 0.0f ? max_grad_norm : 0.0f;
     // Moments start at zero, as Step starts them
-    std::vector<Tensor> zeros_m(items.size()), zeros_v(items.size());
+    std::vector<Tensor> zeros;
     std::vector<const Tensor*> inputs;
     std::vector<std::vector<size_t>> shapes;
+    inputs.reserve(items.size() * 4);
+    shapes.reserve(items.size() * 3 + 1);
     for (size_t i = 0; i < items.size(); ++i) {
         const Item& it = items[i];
         const auto m = it.optimizer->m_.find(it.name);
@@ -423,10 +444,13 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             mt = &m->second;
             vt = &it.optimizer->v_.at(it.name);
         } else {
-            zeros_m[i] = Tensor::Zeros(it.parameter->Shape(), DataType::Float32);
-            zeros_v[i] = Tensor::Zeros(it.parameter->Shape(), DataType::Float32);
-            mt = &zeros_m[i];
-            vt = &zeros_v[i];
+            // Allocate only for new parameters. Keep all input pointers
+            // stable until dispatch, including when only some states are new.
+            if (zeros.empty()) zeros.reserve(items.size() * 2);
+            zeros.push_back(ZeroMoment(it.parameter->Shape()));
+            mt = &zeros.back();
+            zeros.push_back(ZeroMoment(it.parameter->Shape()));
+            vt = &zeros.back();
         }
         inputs.insert(inputs.end(), {it.parameter, it.gradient, mt, vt});
         for (int k = 0; k < 3; ++k) shapes.push_back(it.parameter->Shape());
@@ -491,6 +515,7 @@ std::map<std::string, double> AdamOptimizer::AdamHyperparameters() const {
 }
 
 bool AdamOptimizer::ExportState(OptimizerState& state, std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "Adam", error)) return false;
     error.clear();
     state = OptimizerState{};
     state.optimizer_type = "Adam";
@@ -631,7 +656,8 @@ bool AdamOptimizer::ImportState(
 AdamWOptimizer::AdamWOptimizer(double learning_rate, double beta1, double beta2,
                                double epsilon, double weight_decay)
     : AdamOptimizer(learning_rate, beta1, beta2, epsilon), weight_decay_(weight_decay) {
-    ValidateNonNegativeFinite(weight_decay_, "AdamW", "weight decay");
+    optimizer_detail::ValidateNonNegative(weight_decay_, "AdamW", "weight decay");
+    if (DecayOverflows(learning_rate_, weight_decay_)) throw std::invalid_argument(kDecayOverflow);
 }
 
 void AdamWOptimizer::Step(std::map<std::string, Tensor>& parameters,
@@ -643,6 +669,11 @@ bool AdamWOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const
 {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "AdamW", error)) return false;
+    if (DecayOverflows(learning_rate_, weight_decay_)) {
+        error = kDecayOverflow;
+        return false;
+    }
     if (!AdamOptimizer::ExportState(state, error)) {
         return false;
     }
@@ -662,6 +693,10 @@ bool AdamWOptimizer::ImportState(
         return false;
     }
 
+    if (DecayOverflows(state.learning_rate, weight_decay_)) {
+        error = kDecayOverflow;
+        return false;
+    }
     OptimizerState normalized = state;
     normalized.optimizer_type = "Adam";
     normalized.hyperparameters.erase("weight_decay");
@@ -683,6 +718,7 @@ NAdamOptimizer::NAdamOptimizer(double learning_rate, double beta1, double beta2,
 void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
                           const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "NAdamOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, parameter] : parameters) {
         const auto gradient = gradients.find(name);
         if (gradient == gradients.end()) {
@@ -714,9 +750,6 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
             }
         }
     }
-    if (step_count_ == (std::numeric_limits<int>::max)()) {
-        throw std::overflow_error("NAdamOptimizer::Step update count overflow");
-    }
 
     const float b1 = static_cast<float>(beta1_);
     const float b2 = static_cast<float>(beta2_);
@@ -732,11 +765,10 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
-            m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
-            v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
+            m_[name] = ZeroMoment(param.Shape());
+            v_[name] = ZeroMoment(param.Shape());
             parameter_steps_[name] = 0;
             mu_products_[name] = 1.0f;
         }
@@ -749,7 +781,7 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
                 0.96f, parameter_step * kNAdamMomentumDecay)));
         const float mu_next = b1 *
             (1.0f - 0.5f * static_cast<float>(std::pow(
-                0.96f, (parameter_step + 1) * kNAdamMomentumDecay)));
+                0.96f, static_cast<float>(static_cast<unsigned>(parameter_step) + 1U) * kNAdamMomentumDecay)));
         const float mu_product = mu_products_.at(name) * mu;
         const float mu_product_next = mu_product * mu_next;
 
@@ -761,31 +793,27 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             // Update moments
             m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
-            m_gpu.eval();
             v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
-            v_gpu.eval();
 
             af::array denominator =
                 af::sqrt(v_gpu / bias_correction2) + eps;
-            denominator.eval();
             af::array m_nesterov =
                 ((1.0f - mu) / (1.0f - mu_product)) * grad_gpu +
                 (mu_next / (1.0f - mu_product_next)) * m_gpu;
-            m_nesterov.eval();
 
             // Update parameters
             param_gpu = param_gpu - lr * m_nesterov / denominator;
-            param_gpu.eval();
+            EvalArrays(m_gpu, v_gpu, param_gpu);
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
             v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
             parameter_steps_[name] = parameter_step;
             mu_products_[name] = mu_product;
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     ++step_count_;
 }
@@ -797,6 +825,7 @@ void NAdamOptimizer::ZeroGrad() {
 bool NAdamOptimizer::ExportState(
     OptimizerState& state,
     std::string& error) const {
+    if (!optimizer_detail::ValidateStateRate(learning_rate_, "NAdam", error)) return false;
     OptimizerState exported;
     exported.optimizer_type = "NAdam";
     exported.learning_rate = learning_rate_;

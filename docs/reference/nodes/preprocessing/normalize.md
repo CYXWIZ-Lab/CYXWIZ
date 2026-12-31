@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -42,7 +42,7 @@ Each value becomes (x - mean) / std. Statistics: from the training rows (tables 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_bin` (Per bin, fitted on Train), `per_clip` (Per clip), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (tables and images, one value, each image channel or each table column, see Per; not for audio, sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one mean and std typed here for every value (tables, audio, images); per_bin: audio features, one mean and std per feature row (mel bin, frequency bin or coefficient), fitted on the Train clips' real frames when training starts (each clip as Validation reads it: with Random (Train), its middle window) and kept with the model and its checkpoints, not for the raw waveform (no feature node: no bins); per_clip: audio, each clip by the mean and std of its own real frames (with a feature node's deltas, the values, the deltas and the delta-deltas each by their own), or of its own samples on the raw waveform, nothing kept; per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. A new node starts at training, or at per_bin when it reads audio: added after audio or a feature node, or added to a graph whose training Data Input is audio. |
-| Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel), `column` (Each column) | The run | From the training rows: one: one mean and std over every value; channel: one pair for each image channel (images only); column: one pair for each feature column of a table, so columns in different units (0/1 flags beside counts in the thousands) are each centred at 0 with spread 1 instead of the widest columns setting one scale for all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's StandardScaler does. Every choice is kept with the trained model and its checkpoints, so Run Test, a warm start and a resume use the same values; column refuses a table whose columns are renamed or reordered since. A new Normalize on a graph whose training Data Input is a table starts at column, except on a table whose feature columns share one range (at least 16, every one whole numbers 0 to 255 or every one within 0..1, such as an image kept as a table), which stays at one: there a column that is almost always the same would get a tiny std and a rare value a very large result. Feature columns are the number columns less the label (with label (none) every number column counts), a time-to-event loss's event column and the columns whose role is id, group, weight or ignore, so one other column (an id without a role) makes the table mixed: give it a role. This is known only for a table loaded in memory that no step before the Data Split makes, whose chosen label is in it (a sample of at most 1,000,000 values). With one on a table whose columns' stds differ more than 100 times, and with column on columns that share one range, a note says so at the run start and, for a table in memory, in Compile. Compile refuses column on images, audio, text and time series, and channel on data that is not images. |
+| Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel), `column` (Each column) | The run | From the training rows: one: one mean and std over every value; channel: one pair for each image channel (images only); column: one pair for each feature column of a table, so columns in different units (0/1 flags beside counts in the thousands) are each centred at 0 with spread 1 instead of the widest columns setting one scale for all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's StandardScaler does. Every choice is kept with the trained model and its checkpoints, so Run Test, a warm start and a resume use the same values; column refuses a table whose columns are renamed or reordered since. A new Normalize on a graph whose training Data Input is a table starts at column, except on a table whose feature columns share one range (at least 16, every one whole numbers 0 to 255 or every one within 0..1, such as an image kept as a table), which stays at one: there a column that is almost always the same would get a tiny std and a rare value a very large result. Feature columns are the number columns less the label (with label (none) every number column counts), a time-to-event loss's event column and the columns whose role is id, group, weight or ignore, so one other column (an id without a role) makes the table mixed: give it a role. This is known only for a loaded table (in memory; on disk, once the canvas's background compile has read up to 16 slices of rows spread over the file and the file's statistics, or Data Studio's Profile has profiled it: a new Normalize never reads a file itself), or the table the steps before the Data Split made in their last run while no step or Data Input changed since, whose chosen label is in it (a sample of at most 1,000,000 values, or Data Studio's Profile of that table when it has one that settles it). With one on a table whose columns' stds differ more than 100 times, and with column on columns that share one range, a note says so at the run start and, for a loaded table, in Compile. Compile refuses column on images, audio, text and time series, and channel on data that is not images. |
 | Mean | `mean` | Number | `0.0` |   | The run | Mean subtracted from each feature. |
 | Std | `std` | Number | `1.0` | `>0` | The run | Standard deviation each value is divided by, above 0; Compile refuses 0 or below. |
 | Channel means | `channel_mean` | One number per channel | (empty) |   | The run | Per channel: the mean of each image channel. |
@@ -107,6 +107,11 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+- `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
@@ -114,6 +119,9 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
 - `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
 - `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
+- `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
+- `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 
@@ -167,8 +175,9 @@ Split only, so the validation and test rows never shape them.
   a spread of 1. A column that holds one value in the training rows is
   divided by 1 and becomes 0. With *One value* on a table whose column
   stds differ more than 100 times, a note names the narrowest and widest
-  columns: in the run log, in Properties and, for a table in memory, in
-  Compile (a sample of at most 1,000,000 values). A table whose feature
+  columns: in the run log, in Properties and, for a loaded table (in memory or on disk), in
+  Compile (a sample of at most 1,000,000 values, or Data Studio's Profile
+  of that table when it has one that settles it). A table whose feature
   columns share one range (at least 16, every one whole numbers 0 to 255,
   or every one within 0..1, such as an image kept as a table) is the
   exception: a new Normalize on it stays at *One value*, *One value* gets
@@ -178,8 +187,13 @@ Split only, so the validation and test rows never shape them.
   column when a time-to-event loss is on the graph, and the columns whose
   role is id, group, weight or ignore; so one other column (an id or index
   without a role) makes the table mixed: give it a role to leave it out.
-  The Engine can look only at a table loaded in memory that no step before
-  the Data Split makes, and whose chosen Label column is in it; otherwise
+  The Engine can look only at a loaded table (in memory; on disk, once the
+  canvas's background compile has read up to 16 slices of rows spread over
+  the whole file, with each column's range from the file's statistics, or
+  Data Studio's Profile has profiled it: a new Normalize never reads a file
+  itself), or at the table the steps before the Data Split
+  made in their last run while no step or Data Input changed since, and
+  whose chosen Label column is in it; otherwise
   a new Normalize on a table starts at *Each column*.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).

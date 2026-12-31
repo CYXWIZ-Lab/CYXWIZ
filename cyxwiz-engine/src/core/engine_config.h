@@ -2,6 +2,9 @@
 #pragma once
 
 #include "user_folders.h"  // ExecutableDirectory()
+#include "appearance_options.h"
+#include "studio_canvas_detail.h"
+#include "rl/run_keeping.h"
 
 #include <string>
 #include <mutex>
@@ -28,6 +31,7 @@ struct AppearanceConfig {
     bool sidebar_left = false;     // tool sidebar on the left
     std::string custom_theme_file; // saved Theme Editor theme applied over the preset
     int node_icon_pack = 0;        // the canvas's node icons: gui::IconPack index (0 = Font Awesome)
+    int interface_icon_color = appearance::kDefaultIconMode;
 
     bool operator==(const AppearanceConfig&) const = default;
 };
@@ -118,6 +122,7 @@ struct StudioDebuggerConfig {
     EmbeddingMethod embedding_method = EmbeddingMethod::Pca;
     EmbeddingColour embedding_colour = EmbeddingColour::TrueClass;
     UnitWeightsOrder unit_weights_order = UnitWeightsOrder::Norm;
+    int capture_limit_kib = 262144;  // whole tensors per evaluation, at most 256 MiB
     int keep_capture_runs = 10;  // runs whose captures stay on disk
 
     bool operator==(const StudioDebuggerConfig&) const = default;
@@ -150,6 +155,7 @@ struct StudioConfig {
     bool time_to_event_censor_ticks = true;  // tick the censored rows on the Kaplan-Meier curves
     bool animate_training = true;     // lights along the training path while a graph trains
     bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
+    studio_canvas::Thresholds node_detail;
     bool operator==(const StudioConfig&) const = default;
 };
 
@@ -188,6 +194,14 @@ struct TrainingDefaultsConfig {
     static constexpr double kMaxAudioLengthSeconds = 600.0;
     std::string audio_clip_mode = "head";
     double audio_length_seconds = 5.0;
+    // What a new PPO, SAC, TD3 or DQN node's Checkpoints settings start as
+    // (rl/run_keeping.h has their limits): minutes between two checkpoints,
+    // how many stay, and whether the run's best policy and its last one are
+    // compared at its end, on how many starts.
+    int rl_save_every_minutes = rl_keeping::kDefaultSaveEveryMinutes;
+    int rl_keep_resume_checkpoints = rl_keeping::kDefaultKeep;
+    bool rl_compare_best_last = rl_keeping::kDefaultCompare;
+    int rl_compare_starts = rl_keeping::kDefaultCompareStarts;
     bool operator==(const TrainingDefaultsConfig&) const = default;
 };
 

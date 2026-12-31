@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -49,9 +49,9 @@ Gives Data and Labels. Under a paired speech Data Input it gives the set's parts
 | Training | drop_last | `drop_last` | On / off | `false` |   | The run | Drop incomplete final batch. |
 | Runtime | num_workers | `num_workers` | Integer | `0` | `0-128` | The run | Worker count for batch preparation. Advanced. |
 | Runtime | prefetch_factor | `prefetch_factor` | Integer | `2` | `0-64` | The run | Prefetch factor when workers are active. Advanced. |
-| Training | log_interval | `log_interval` | Integer | `10` | `0-100000` | The run | Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch) Advanced. |
+| Training | log_interval | `log_interval` | Integer | `10` | `0-100000` | The run | Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch). Advanced. |
 | Training | validation_freq | `validation_freq` | Integer | `1` | `1-10000` | The run | Validation frequency in epochs. Advanced. |
-| Training | seed | `seed` | Integer | `42` | `0-2147483647` | The run | DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split) Advanced. |
+| Training | seed | `seed` | Integer | `42` | `0-2147483647` | The run | DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split). Advanced. |
 | Training | model_seed | `model_seed` | Integer | `-1` | `-1-2147483647` | The run | Model seed: weight initialisation, dropout and noise layers (each batch's draws come from it, the epoch and the batch number). -1 draws a seed when the run starts and records it in the run's trace, so a resumed run continues with it. Advanced. |
 | Training | grad_accum_steps | `grad_accum_steps` | Integer | `1` | `1-100000` | The run | Batches per optimizer step; the batches left at an epoch's end get one more step, so no epoch's gradients reach the next. Advanced. |
 | Generation previews | generation_preview_enabled | `generation_preview_enabled` | On / off | `false` |   | The run | Generate samples while training. Prompts, chat template, stop texts and decoding are on the Data Loader's Generation tab. |
@@ -66,7 +66,8 @@ Gives Data and Labels. Under a paired speech Data Input it gives the set's parts
 | Checkpoint | save_best_checkpoint | `save_best_checkpoint` | On / off | `true` |   | The run | Save best validation checkpoint: each better validation loss saves best-&lt;epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back. Advanced. |
 | Checkpoint | early_stopping_patience | `early_stopping_patience` | Integer | `5` | `0-10000` | The run | Early stopping patience in validation checks. Advanced. |
 | Checkpoint | checkpoint_dir | `checkpoint_dir` | Folder | (empty) |   | The run | Checkpoint output directory: each run writes its checkpoints into &lt;this folder>/&lt;run>/ (best-&lt;epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache. Advanced. |
-| Checkpoint | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `1` | `0-100` | The run | Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-&lt;next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops. Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints. Advanced. |
+| Checkpoint | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `1` | `0-100` | The run | Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-&lt;next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops, and a long epoch keeps one inside it (Checkpoint every). Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints. Advanced. |
+| Checkpoint | Checkpoint every (minutes) | `resume_checkpoint_every_minutes` | Integer | `15` | `0-1440` | The run | With resume checkpoints kept, also write one inside an epoch once this many minutes have passed since the last one, at the next finished optimizer step: a crash or a power cut in a long epoch then costs minutes, not the epoch. The next checkpoint replaces it, so it takes no place among the epoch ends Keep resume checkpoints counts. 0 = only at epoch ends. Advanced. |
 | Checkpoint | Start from | `initialize_from_checkpoint` | Folder | (empty) |   | The run | A checkpoint folder from an earlier run (for example checkpoints/train-&lt;id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights. Advanced. |
 | Checkpoint | Start from weights file | `initialize_from_weights_file` | File | (empty) |   | The run | A published weight file: a PyTorch state-dict (.pth, .pt) or a .safetensors file. A layer takes the entries named after its node (node conv1 takes conv1.weight), with PyTorch's layouts converted. A layer the file has no fitting weights for starts fresh, and the run says which; the run stops only when no layer matches. The file is read as data and never run. Optimizer, schedule, epochs and seed start fresh. Use this or Start from, not both. Empty = not used. Advanced. |
 
@@ -115,6 +116,11 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+- `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
@@ -122,6 +128,9 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
 - `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
 - `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
+- `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
+- `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

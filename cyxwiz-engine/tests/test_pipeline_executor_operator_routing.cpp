@@ -22,6 +22,7 @@
 #include "core/sql_preview_worker.h"
 #include "core/filter_condition.h"
 #include "core/dataset_profiler.h"
+#include "core/explore_presentation.h"
 #include "core/plot/node_result_plan.h"
 #include "core/graph_document.h"
 #include <arrow/io/file.h>
@@ -290,6 +291,7 @@ const std::set<std::string>& BadSchemaRoutingCoverageNodeNames() {
         "CellExtractor",
         "CellUpdater",
         "ClassificationMetricsNode",
+        "CombinePredictions",  // test_combine_predictions: missing columns, unknown method
         "ConfusionMatrixNode",
         "Convolution1D",
         "CountVectorizer",
@@ -1278,8 +1280,12 @@ void CheckSqlPartQueries() {
         cyxwiz::SqlPreviewWorker worker;
         worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
             started.set_value();
-            const bool released = gate.wait_for(5s) == std::future_status::ready;
-            cancelled.set_value(released && active.Run(sql, {{"input", input}}).cancelled);
+            bool stopped = false;
+            if (gate.wait_for(5s) == std::future_status::ready) {
+                const auto r = active.Run(sql, {{"input", input}});
+                stopped = r.cancelled;
+            }
+            cancelled.set_value(stopped);
         });
         Check(started.get_future().wait_for(5s) == std::future_status::ready, "preview worker started");
         const auto start = std::chrono::steady_clock::now();
@@ -1527,6 +1533,26 @@ void CheckGuidedOperations() {
     Check(t && again && t->Equals(*again), "the split is stable");
     t = one("number_rows", {{"name", "n"}, {"partition_by", json::array({"book_code"})}, {"order_by", json::array({{{"column", "word_count"}, {"descending", true}}})}});
     Check(t && t->num_rows() == 5, "number rows within books");
+
+    // Data Studio > Missing > Drop these rows on a column that holds NaN: the
+    // step drops the NaN rows, of either sign, with the empty one.
+    {
+        arrow::DoubleBuilder values;
+        const double not_a_number = std::numeric_limits<double>::quiet_NaN();
+        for (const double v : {1.0, not_a_number, std::copysign(not_a_number, -1.0), 5.0}) Check(values.Append(v).ok(), "reading");
+        Check(values.AppendNull().ok(), "empty reading");
+        std::shared_ptr<arrow::Array> a;
+        Check(values.Finish(&a).ok(), "finish");
+        const auto readings = arrow::Table::Make(arrow::schema({arrow::field("reading", arrow::float64())}), {a});
+        cyxwiz::guided::Context reading;
+        reading.inputs = {"input"};
+        reading.columns["input"] = {"reading"};
+        const auto generated = cyxwiz::guided::GenerateSql(cyxwiz::explore_view::KeepRowsWithValue("reading", {}, true), reading);
+        const auto kept = transform.Run(generated.sql, {{"input", readings}});
+        Check(kept.ok && kept.table->num_rows() == 2 && cell(kept.table, "reading", 0).rfind("1", 0) == 0 &&
+                  cell(kept.table, "reading", 1).rfind("5", 0) == 0,
+              "Drop these rows drops NaN and the empty row: " + kept.error);
+    }
     std::cout << "Guided operations passed\n";
 }
 
@@ -3516,6 +3542,22 @@ int main(int argc, char** argv) {
     }
     Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed,
           "task-backed pipeline execution should complete successfully");
+    // Simulate a hidden editor. Other work can fill the entire history before
+    // it next polls for its pipeline's result.
+    auto& history = cyxwiz::AsyncTaskManager::Instance();
+    Check(async_submission.task == async_task, "submission holds the dispatched task");
+    for (int i = 0; i < 1000 && history.HasActiveTasks(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Check(!history.HasActiveTasks(), "pipeline retired before history churn");
+    async_task.reset();
+    for (int i = 0; i < 101; ++i)
+        history.RunHere("background work", [](cyxwiz::LambdaTask&) {});
+    Check(history.GetFinishedTaskCount() == 100 && !history.GetTask(async_submission.task_id),
+          "pipeline aged out of bounded history");
+    async_task = async_submission.task;
+    Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed &&
+              async_task->GetId() == async_submission.task_id,
+          "consumer still sees its completed pipeline after eviction");
     const auto async_snapshot = async_submission.tracker->GetSnapshot();
     Check(async_snapshot.node_states.at(6001) ==
               cyxwiz::PipelineNodeExecutionEvent::Completed &&
@@ -5500,6 +5542,52 @@ int main(int argc, char** argv) {
               "missing required parameter 'target_col'") != std::string::npos,
           "GradientBoostingClassifier missing target_col validation should be specific: " +
               missing_gradient_boosting_target_executor.GetLastError());
+
+    // The event column is required by the objective that reads it (the runs
+    // above learn classes without one).
+    const std::string missing_gradient_boosting_event_json =
+        R"({"nodes":[)"
+        R"({"id":220,"type":"DataInput","name":"Input","parameters":{)"
+        R"("source_type":"file","file_path":")" + JsonEscapePath(csv_path.string()) +
+        R"(","type":"csv","has_header":"true"}},)"
+        R"({"id":221,"type":"GradientBoostingClassifier","name":"MissingEvent","parameters":{)"
+        R"("objective":"time_to_event","target_col":"y","feature_cols":"x,z"}})"
+        R"(],"links":[{"start_node":220,"end_node":221}]})";
+
+    cyxwiz::PipelineExecutor missing_gradient_boosting_event_executor;
+    Check(!missing_gradient_boosting_event_executor.ExecutePipeline(
+              missing_gradient_boosting_event_json) &&
+              missing_gradient_boosting_event_executor.GetLastError().find(
+                  "missing required parameter 'event_column'") != std::string::npos,
+          "GradientBoostingClassifier with time to event and no event_column should fail validation: " +
+              missing_gradient_boosting_event_executor.GetLastError());
+
+    // A value kept in a field the objective does not show is not read: it
+    // stops the objective that reads it and no other.
+    for (const bool reads_it : {false, true}) {
+        const std::string objective = reads_it ? "time_to_event" : "classes";
+        const std::string hidden_value_json =
+            R"({"nodes":[)"
+            R"({"id":220,"type":"DataInput","name":"Input","parameters":{)"
+            R"("source_type":"file","file_path":")" + JsonEscapePath(decision_tree_csv_path.string()) +
+            R"(","type":"csv","has_header":"true"}},)"
+            R"({"id":221,"type":"GradientBoostingClassifier","name":"HiddenValue","parameters":{)"
+            R"("objective":")" + objective +
+            R"(","target_col":"label","event_column":"label","feature_cols":"x,z",)"
+            R"("n_estimators":"2","min_child_weight":"-1"}})"
+            R"(],"links":[{"start_node":220,"end_node":221}]})";
+        cyxwiz::PipelineExecutor hidden_value_executor;
+        const bool ran = hidden_value_executor.ExecutePipeline(hidden_value_json);
+        if (!reads_it) {
+            Check(ran, "a Min leaf weight the classes objective does not read stops nothing: " +
+                           hidden_value_executor.GetLastError());
+        } else {
+            Check(!ran && hidden_value_executor.GetLastError().find("min_child_weight must be a number") !=
+                              std::string::npos,
+                  "a Min leaf weight below 0 is refused by the objective that reads it: " +
+                      hidden_value_executor.GetLastError());
+        }
+    }
 
     const std::string missing_naive_bayes_target_json =
         R"({"nodes":[)"
@@ -10059,7 +10147,7 @@ int main(int argc, char** argv) {
         R"("source_type":"file","file_path":")" + JsonEscapePath(csv_path.string()) +
         R"(","type":"csv","has_header":"true"}},)"
         R"({"id":119,"type":"GroupBy","name":"GroupMulti","parameters":{)"
-        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y) AS total_y"}})"
+        R"("group_columns":"x","aggregations":"COUNT(*) AS count_rows, SUM(y), SUM(y) AS total_y"}})"
         R"(],"links":[{"start_node":118,"end_node":119}]})";
 
     cyxwiz::PipelineExecutor group_by_multi_agg_executor;
@@ -10072,6 +10160,14 @@ int main(int argc, char** argv) {
     Check(grouped_multi_table != nullptr, "GroupBy multi-agg output table exists");
     Check(grouped_multi_table->schema()->GetFieldIndex("total_y") >= 0,
           "GroupBy should preserve SUM aggregation alias");
+    // Whole numbers sum to a whole number, not to text, under the same name
+    // with or without an alias.
+    for (const char* name : {"total_y", "sum(y)"}) {
+        const auto sum = grouped_multi_table->schema()->GetFieldByName(name);
+        Check(sum && sum->type()->id() == arrow::Type::INT64,
+              std::string("GroupBy SUM of whole numbers should be a whole number: ") + name + " is " +
+                  (sum ? sum->type()->ToString() : "missing"));
+    }
 
     const std::string missing_group_column_json =
         R"({"nodes":[)"

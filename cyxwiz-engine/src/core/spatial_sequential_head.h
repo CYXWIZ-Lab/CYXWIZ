@@ -31,7 +31,7 @@ struct SpatialSequentialHead {
 // frames (sequence_pool_layers.h: they stay [N, frames, bins]).
 inline bool UsesSpatialSequentialInput(const TrainingConfiguration &config) {
   return !config.layers.empty() &&
-         (spatial::IsSpatialLayer(config.layers.front().type) ||
+         (spatial::IsSpatialLayer(config.layers.front().type, config.layers.front().input_shape) ||
           (spatial::IsGlobalPoolLayer(config.layers.front().type) && !PoolsSequenceSteps(config, 0)));
 }
 
@@ -55,7 +55,7 @@ ResolveSpatialSequentialHead(const TrainingConfiguration &config) {
   bool closed = false;
   for (size_t i = 0; i < config.layers.size(); ++i) {
     const auto &layer = config.layers[i];
-    const bool spatial_layer = spatial::IsSpatialLayer(layer.type);
+    const bool spatial_layer = spatial::IsSpatialLayer(layer.type, layer.input_shape);
     if (closed) {
       if (spatial_layer || spatial::IsGlobalPoolLayer(layer.type))
         throw std::invalid_argument(

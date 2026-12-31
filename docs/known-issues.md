@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-27
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -24,6 +24,19 @@ the most common of them ships in every release package as `KNOWN_ISSUES.md`, nex
 
 An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
+
+## Training
+
+### Earlier text runs can have shuffled splits
+
+Earlier builds could miss the selected text label before tokenization.
+An affected run requested stratification but assigned rows by shuffling.
+The total sizes can still be correct. Reopening a run preserves its
+original assignments.
+
+In the current build, start a new training run with the source label
+selected. [Check the new split evidence](tutorials/studio-debugger-sample-trace.md#check-split-evidence)
+before comparing it with an older run.
 
 ## GPU runtimes
 
@@ -45,6 +58,27 @@ limits of a feature are described on the feature's page.
 - **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
   for training on this hardware. Apple no longer develops OpenCL.
 - **Workaround in CyxWiz:** the per-operation veto described above.
+
+### oneAPI: training can give wrong results or stop
+
+- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel
+  Iris Xe. OpenCL on the same GPU trains the same graphs correctly.
+- **What happens:** a run stops with "ArrayFire Exception (Internal
+  error:998)" and "UR_RESULT_ERROR_IN_EVENT_LIST_EXEC_STATUS" or
+  "UR_RESULT_ERROR_OUT_OF_RESOURCES", some epochs in. Now and then a
+  calculation gives wrong values without an error: preparing audio features
+  once gave one wrong recording. Of the Engine's 48 audio and speech tests,
+  five stop this way on oneAPI and one gets wrong values; none does on
+  OpenCL.
+- **Effect in CyxWiz:** only when you choose the oneAPI route yourself.
+  Verify can pass, because its checks are short. The Engine does not suggest
+  oneAPI: the recommended route, **Use fastest route** and the replacement
+  offered when a route fails leave it out.
+- **What to do:** train on **OpenCL**, which **File > Preferences... >
+  Devices** recommends on Intel GPUs, or on the CPU. Train again on one of
+  them if a result came from oneAPI.
+- **Workaround in CyxWiz:** none yet. The cause is not known; it may be in
+  ArrayFire's oneAPI back end or in the driver.
 
 ### ArrayFire oneAPI: indexed min and max along rows return wrong results
 
@@ -88,6 +122,19 @@ limits of a feature are described on the feature's page.
   the workaround stays for now. The reproducer is in the source repository:
   `scripts/arrayfire_probes/oneapi_slice_index`.
 
+### ArrayFire oneAPI: a real Fourier transform queued behind other work can return garbage
+
+- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel
+  Iris Xe. OpenCL on the same GPU is not affected.
+- **What happens:** `af::fftR2C` started while earlier work still runs on the
+  device sometimes returns wrong values for its whole batch, without an
+  error. It can also end in "UR_RESULT_ERROR_OUT_OF_RESOURCES" and a reset
+  of the display driver.
+- **Effect in CyxWiz:** none. The Engine waits for the device to finish
+  before each transform on oneAPI.
+- **If you write your own ArrayFire code** for oneAPI: call `af::sync()`
+  before a real transform, or use the complex transform (`af::fft`).
+
 ### ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start
 
 - **Affects:** the OpenCL and oneAPI compute routes, ArrayFire 3.10.0. Seen
@@ -129,20 +176,20 @@ limits of a feature are described on the feature's page.
   same fault. The reproducer is in the source repository:
   `scripts/arrayfire_probes/opencl_failed_eval_state`.
 
-### Intel GPUs: maximum, minimum and Clip turn NaN into a number
+### GPUs: maximum, minimum and Clip turn NaN into a number
 
-- **Affects:** OpenCL and oneAPI on Intel GPUs, ArrayFire 3.10.0. Seen on
-  Intel Iris Xe. The CPU route is not affected; other GPUs are not checked
-  yet.
+- **Affects:** CUDA, OpenCL and oneAPI, ArrayFire 3.10.0. Seen on an NVIDIA
+  GTX 1050 Ti (CUDA and OpenCL), Intel Iris Xe and Intel UHD 630. The CPU
+  route is not affected.
 - **What happens:** ArrayFire's `af::max` and `af::min` of NaN and a number
   give the number there, where PyTorch, IEEE 754 and the CPU route give NaN.
-  On the same GPU `sin(-0)` gives `+0` instead of `-0`.
+  On Intel GPUs `sin(-0)` also gives `+0` instead of `-0`.
 - **Effect in CyxWiz:** a NaN that reaches a **Clip** step comes out as the
   bound, and one that reaches ReLU (also ReLU6 and Leaky ReLU) comes
   out as 0, so a run that would show NaN on the CPU can show numbers on
   these GPUs. Rows without NaN are not affected. The sign of a zero from
   `sin` makes no difference to any result CyxWiz shows.
-- **What to do:** when a run on an Intel GPU looks wrong, check the data
+- **What to do:** when a run on a GPU looks wrong, check the data
   for missing values first (Data Studio > Profile), or run it once on the
   CPU route, which shows the NaN.
 - **Status:** not worked around yet. The reproducer is in the source
@@ -247,6 +294,24 @@ limits of a feature are described on the feature's page.
   and optimizer), and compare the exported model's layers with the graph before
   you train it. See
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
+- **Status:** open.
+
+## Data pipeline
+
+### Clustering and most classic model nodes learn from every row
+
+- **Affects:** **K-Means**, **DBSCAN**, **Hierarchical Clustering**, **GMM
+  Clustering**, **Linear Regression**, **Polynomial Regression**, **Naive
+  Bayes**, **KNN Classifier**, **Logistic Regression**, **SVM Classifier**
+  and **SVM Regressor**, placed before a Data Split.
+- **What happens:** these nodes fit on every row they are given, the
+  Validation and Test rows too, so the scores of those rows read better
+  than new data would. Compile warns (*CW-C-0206*). The **Decision Tree**,
+  **Random Forest**, **Gradient Boosting** and **Cox Model** fit on the
+  Train rows and are not affected.
+- **What to do:** put the node after the Data Split, or give the model and
+  a model predictor separate inputs. See
+  [Steps learn from the Train rows](concepts/steps-learn-from-train-rows.md).
 - **Status:** open.
 
 ## Tools

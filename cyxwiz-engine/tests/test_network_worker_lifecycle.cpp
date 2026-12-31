@@ -1,4 +1,6 @@
-// TOFIX254 B9. Real streaming RPCs over a socket-free in-process channel.
+// TOFIX254 B9. Real streaming RPCs over a socket-free in-process channel; the
+// connection retries wait on a client channel nobody answers, because an
+// in-process channel has no connection to wait for and gRPC aborts.
 #include "network/datastream_client.h"
 #include "network/p2p_client.h"
 #include "network/reservation_client.h"
@@ -9,6 +11,7 @@
 #include <chrono>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -41,8 +44,8 @@ struct NetworkWorkerTestAccess {
             client.connected_ = true;  // Success racing with cancellation.
         });
     }
-    static void Retry(ReservationClient& client, const std::shared_ptr<grpc::Channel>& channel) {
-        client.BeginConnect("in-process", channel);
+    static void Retry(ReservationClient& client) {
+        client.BeginConnect("nobody", grpc::CreateChannel("127.0.0.1:1", grpc::InsecureChannelCredentials()));
     }
     static void Attach(ReservationClient& client, const std::shared_ptr<grpc::Channel>& channel) {
         client.channel_ = channel;
@@ -84,10 +87,15 @@ public:
         const auto job = metadata.find("x-job-id");
         if (job == metadata.end()) return {grpc::StatusCode::INVALID_ARGUMENT, "missing job"};
         const std::string id(job->second.data(), job->second.size());
+        if (const auto ticket = metadata.find("authorization"); ticket != metadata.end()) {
+            std::lock_guard<std::mutex> lock(ticket_mutex);
+            last_ticket.assign(ticket->second.data(), ticket->second.size());
+        }
         if (id == "eof") return grpc::Status::OK;
         protocol::TrainingUpdate update;
         update.set_job_id(id);
         if (id == "fatal") update.mutable_error()->set_recoverable(false);
+        if (id == "refused") update.mutable_error()->set_recoverable(true);
         if (id == "callback") update.mutable_progress()->set_current_epoch(1);
         if (id != "block") stream->Write(update);
         // A fatal update and a callback stop must both unblock the peer.
@@ -95,7 +103,28 @@ public:
         while (stream->Read(&command)) {}
         return grpc::Status::OK;
     }
+    std::string LastTicket() {
+        std::lock_guard<std::mutex> lock(ticket_mutex);
+        return last_ticket;
+    }
+
+private:
+    std::mutex ticket_mutex;
+    std::string last_ticket;
 };
+
+// A longer reservation comes with a new ticket: the calls after it carry that one.
+void TestExtension(const std::shared_ptr<grpc::Channel>& channel, TrainingService& node) {
+    network::P2PClient client;
+    Access::Attach(client, channel);
+    Check(client.StartTrainingStream("block"), "training stream start");
+    // The stream opens in a thread of its own
+    Await([&] { return client.SendReservationExtension("longer"); }, "the extension reaches the node");
+    client.StopTrainingStream();
+    Check(client.StartTrainingStream("eof"), "the next stream starts");
+    Await([&] { return !client.IsStreaming(); }, "the next stream ends");
+    Check(node.LastTicket() == "Bearer longer", "the next call carries the new ticket");
+}
 
 void TestTraining(const std::shared_ptr<grpc::Channel>& channel) {
     for (const std::string id : {"eof", "fatal"}) {
@@ -107,6 +136,15 @@ void TestTraining(const std::shared_ptr<grpc::Channel>& channel) {
         Await([&] { return !client.IsStreaming(); }, "training stream terminal state");
         Check(fatal == (id == "fatal"), "training terminal status");
         // Destroy immediately after EOF or fatal completion, without explicit stop.
+    }
+
+    {
+        // A job that failed or was refused leaves the reservation open for another
+        network::P2PClient client;
+        Access::Attach(client, channel);
+        Check(client.StartTrainingStream("refused"), "training stream start");
+        Await([&] { return client.IsWaitingForNewJob(); }, "a refused job must leave room for the next one");
+        Check(client.IsStreaming(), "a refused job must not end the stream");
     }
 
     std::atomic<bool> stopped{false};
@@ -176,12 +214,12 @@ void TestBatches(const std::shared_ptr<grpc::Channel>& channel) {
     }
 }
 
-void TestReservations(const std::shared_ptr<grpc::Channel>& channel) {
+void TestReservations() {
     for (bool pending : {false, true}) {
         network::ReservationClient client;
         Access::SeedConnect(client, pending);
-        Access::Retry(client, channel);
-        Access::Retry(client, channel);
+        Access::Retry(client);
+        Access::Retry(client);
         client.Disconnect();
         Check(Access::Joined(client) && !client.IsConnected(), "disconnect after reservation retries");
     }
@@ -260,8 +298,9 @@ int main() {
         Check(server != nullptr, "in-process server startup");
         auto channel = server->InProcessChannel(grpc::ChannelArguments{});
         TestTraining(channel);
+        TestExtension(channel, training);
         TestBatches(channel);
-        TestReservations(channel);
+        TestReservations();
         TestReservationShutdown(channel, reservations);
         server->Shutdown();
         Check(!batches.timed_out, "stopped batch RPC must cancel before the peer times out");

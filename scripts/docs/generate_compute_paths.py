@@ -64,7 +64,7 @@ FAMILIES = [
     ("ConvolutionPooling", "Conv1D, Conv3D and pooling", "Conv1D, Conv3D and pooling"),
     ("Activation", "Activations", "activations"),
     ("Loss", "Losses", "losses"),
-    ("Optimizer", "Other optimizers of a model graph (SGD, AdamW, RMSprop, Adagrad, NAdam)", "the other optimizers of a model graph"),
+    ("Optimizer", "Other optimizers of a model graph", "the other optimizers of a model graph"),
     ("Reduction", "Reductions", "reductions"),
     ("Transform", "Transforms", "transforms"),
     ("GraphTensorOp", "Graph tensor operations (Add, Concatenate, Split)", "graph tensor operations (Add, Concatenate, Split)"),
@@ -173,7 +173,7 @@ def render(rows: list[dict]) -> str:
     add = out.append
     add("---")
     add("title: What runs on my hardware")
-    add("description: For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider.")
+    add('description: "For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider."')
     add("type: reference")
     add("area: training")
     add("audience: user")

@@ -225,13 +225,21 @@ void CheckLaunchInputs() {
 
 void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     using Status = cyxwiz::PartitionLeakageStatus;
+    using Pair = cyxwiz::sample_trace::PairCheck;
+    using cyxwiz::sample_trace::PairVerified;
+    Check(!cyxwiz::sample_trace::PairAudit{}.Available() && !Pair{99}.Valid(), "no evidence or unknown scan code");
     const std::string train = "preflight_keys_train", test = "preflight_keys_test";
-    const auto verify = [&](Status expected, const std::string& detail) {
+    const auto verify = [&](Status expected, const std::string& detail, Pair::Kind kind) {
         auto config = MakeRoleConfig(train, test);
         config.dataset_roles.train.label_column = "label";
         cyxwiz::LaunchBlock block;
         const bool allowed = cyxwiz::ValidateSuppliedRolePreflight(config.dataset_roles, config, block);
         const auto& manifest = config.dataset_roles.manifest;
+        const auto& audit = config.dataset_roles.pair_audit;
+        Check(audit.Available() && audit.test.kind == kind && PairVerified(audit.test) == (expected == Status::Passed),
+              "record the outcome of the actual test scan: " + detail);
+        Check(audit.validation.kind == Pair::Derived && !PairVerified(audit.validation),
+              "a derived validation split never claims a source comparison");
         Check(allowed == (expected != Status::Failed) && manifest.test_leakage == expected &&
                   manifest.test_status_reason.find(detail) != std::string::npos,
               detail + " / " + manifest.test_status_reason + " / " + block.error_message);
@@ -255,9 +263,15 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     };
     add(train, rows(true));
     add(test, rows(false)->Slice(1, 1));
-    verify(Status::Passed, "no overlap");
+    verify(Status::Passed, "no overlap", Pair::ExactClear);
     add(test, rows(true)->Slice(1, 1));
-    verify(Status::Failed, "exact duplicate row");
+    verify(Status::Failed, "exact duplicate row", Pair::ExactHit);
+
+    // The combined row limit is evaluated before reading any matching key.
+    auto feature = FinishDoubleArray(std::vector<double>(20000, 2.0));
+    auto label = FinishStringArray(std::vector<std::string>(20000, "first"));
+    add(test, arrow::Table::Make(rows(true)->schema(), {feature, label}));
+    verify(Status::Unavailable, "scan limit", Pair::ExactLimit);
 
     add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
     auto ids = MakeRoleTableWithSampleIds({400, 500, 600});
@@ -268,9 +282,9 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
     auto with_null = ids->SetColumn(0, ids->field(0), std::make_shared<arrow::ChunkedArray>(*values));
     Check(with_null.ok(), "replace sample IDs");
     add(test, *with_null);
-    verify(Status::Unavailable, "null values");
+    verify(Status::Unavailable, "null values", Pair::MissingId);
     add(train, MakeRoleTableWithSampleIds({100, 200, 600}));
-    verify(Status::Failed, "identifier column");
+    verify(Status::Failed, "identifier column", Pair::IdentifierHit);
 
     // Check the final row group as well as the no-overlap path.
     registry.UnregisterTabularDataset(test);
@@ -287,9 +301,23 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
         auto data = cyxwiz::ParquetBackedDataset::Open(path.string(), test);
         Check(data && data->GetNumRowGroups() == 3, "open three test row groups");
         registry.RegisterParquetBacked(test, data);
-        verify(Status::Failed, "identifier column");
+        verify(Status::Failed, "identifier column", Pair::IdentifierHit);
         add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
-        verify(Status::Passed, "no overlap");
+        verify(Status::Passed, "no overlap", Pair::IdentifierClear);
+
+        auto config = MakeRoleConfig(train, test);
+        auto& roles = config.dataset_roles;
+        roles.train.label_column = "label";
+        roles.dev = roles.test;
+        roles.test = {};
+        cyxwiz::LaunchBlock block;
+        Check(cyxwiz::ValidateSuppliedRolePreflight(roles, config, block) &&
+                  roles.pair_audit.validation.kind == Pair::IdentifierClear && roles.pair_audit.test.kind == Pair::Derived,
+              "the validation scan has its own result");
+        roles.dev = {};
+        config.sequence_batch.enabled = true;
+        Check(cyxwiz::ValidateSuppliedRolePreflight(roles, config, block) && !roles.pair_audit.Available(),
+              "a later sequence preflight does not inherit a tabular scan");
         registry.UnregisterTabularDataset(test);
     }
     registry.UnregisterTabularDataset(train);
@@ -437,6 +465,12 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     Check(count(issues,cyxwiz::IssueLevel::Error,"sentence id column 'document_id'")==1 &&
           issues.front().node_id==20 && issues.front().message.rfind("Training data:",0)==0,
           "Compile names the training input missing the sentence id column");
+    bool device_only = true;
+    auto missing_evidence = qualified;
+    missing_evidence.authorized = false;
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&missing_evidence,&device_only);
+    Check(!device_only && count(issues,cyxwiz::IssueLevel::Error,"")==2,
+          "a device check cannot retire a simultaneous column error");
     registry.UnregisterTabularDataset(train);
     Check(registry.RegisterArrowTable(windows->Slice(0,2),train)!=nullptr,"re-register Train");
 
@@ -445,12 +479,14 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     unqualified.route_available=true;unqualified.authorized=false;unqualified.route_name="GTX 1050 Ti";
     unqualified.message="No isolated route qualification snapshot is installed";
     config.strict_execution=true;
-    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified);
-    Check(count(issues,cyxwiz::IssueLevel::Error,"Verify Selected")==1 &&
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified,&device_only);
+    Check(device_only,"only the selected device blocks a strict run");
+    Check(count(issues,cyxwiz::IssueLevel::Error,"choose Verify for this device")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"No isolated route qualification")==1,
           "an unqualified device with fallback forbidden is a Compile error with the action");
     config.strict_execution=false;unqualified.cpu_recovery_qualified=true;
-    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified);
+    issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unqualified,&device_only);
+    Check(!device_only,"a permitted recovery warning cannot be mistaken for a refusal");
     Check(count(issues,cyxwiz::IssueLevel::Warning,"fall back to ArrayFire CPU")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"")==0,"a qualified CPU fallback is a warning");
     // The saved device is gone: choosing it again is the fix, not Verify.
@@ -462,7 +498,7 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
     Check(issues.size()==1 && count(issues,cyxwiz::IssueLevel::Warning,"choose the device again")==1 &&
           count(issues,cyxwiz::IssueLevel::Warning,"falls back to ArrayFire CPU")==1 &&
-          issues.front().message.find("Verify Selected")==std::string::npos,
+          issues.front().message.find("choose Verify")==std::string::npos,
           "a saved device that is gone is a warning that says to choose it again");
     config.strict_execution=true;
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&unresolved);
@@ -475,6 +511,7 @@ void CheckLaunchReadinessAtCompile(cyxwiz::DataRegistry& registry) {
     no_recovery.cpu_recovery_qualified=false;
     issues=gui::CheckGraphLaunchReadiness(nodes,config,registry,&no_recovery);
     Check(count(issues,cyxwiz::IssueLevel::Info,"CPU recovery is not verified")==1 &&
+          count(issues,cyxwiz::IssueLevel::Info,"choose Verify for the CPU")==1 &&
           count(issues,cyxwiz::IssueLevel::Error,"")==0 && count(issues,cyxwiz::IssueLevel::Warning,"")==0,
           "an unverified CPU recovery route is reported as information, not an error");
     no_recovery.cpu_recovery_qualified=true;

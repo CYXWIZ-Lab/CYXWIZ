@@ -1,5 +1,6 @@
 #include "cyxwiz/device.h"
 #include "device_enumeration_count.h"
+#include "arrayfire_kernel_cache.h"
 #include "device_identity.h"
 #include "device_probe.h"
 #include <spdlog/spdlog.h>
@@ -148,6 +149,11 @@ public:
 
     ScopedArrayFireDeviceState(const ScopedArrayFireDeviceState&) = delete;
     ScopedArrayFireDeviceState& operator=(const ScopedArrayFireDeviceState&) = delete;
+
+    bool Matches(af::Backend backend, int device) const noexcept {
+        return backend_known_ && device_known_ && device >= 0 &&
+               backend_ == backend && device_ == device;
+    }
 
     void Dismiss() noexcept { restore_ = false; }
 
@@ -505,6 +511,13 @@ DeviceInfo Device::GetInfo() const {
         IsArrayFireBackendBuilt(type_)) {
         if (!IsArrayFireBackendLoaded(backend)) return info;
         ScopedArrayFireDeviceState restore_state;
+        // Startup has already selected each OpenCL candidate before asking
+        // for metadata. Query it in place, including live native identity and
+        // memory information, without setting and restoring the same device.
+        if (restore_state.Matches(backend, device_id_)) {
+            restore_state.Dismiss();
+            return QuerySelectedArrayFireDeviceInfo(type_, device_id_);
+        }
         try {
             af::setBackend(backend);
             info.backend_available = true;
@@ -525,6 +538,7 @@ DeviceInfo Device::GetInfo() const {
         info.device_selectable = type_ == DeviceType::CPU;
         if (info.device_selectable) {
             info.kind = DeviceKind::CPU;
+            info.shares_host_memory = info.shares_host_memory_known = true;
             info.identity_confidence =
                 DeviceIdentityConfidence::BackendLocal;
         }
@@ -564,13 +578,25 @@ DeviceActivationResult Device::ActivateExact(bool validate_execution) const {
             return result;
         }
         af::setDevice(device_id_);
+        detail::ConfigureKernelCache(backend);
 
         if (validate_execution) {
             result.stage = DeviceActivationStage::ExecutionValidation;
-            af::array input = af::constant(1.0f, af::dim4(4), f32);
-            af::array output = input + 2.0f;
-            output.eval();
-            af::sync();
+            if (backend == AF_BACKEND_OPENCL) {
+                // Exercise a real two-dimensional operation used by training.
+                // A constant expression here compiled a probe-only JIT program
+                // on every fresh OpenCL cache. A vector transpose can be a view.
+                const float values[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+                const af::array input(2, 3, values);
+                af::array output = af::transpose(input);
+                output.eval();
+                af::sync(device_id_);
+            } else {
+                af::array input = af::constant(1.0f, af::dim4(4), f32);
+                af::array output = input + 2.0f;
+                output.eval();
+                af::sync();
+            }
             result.execution_validated = true;
         }
 

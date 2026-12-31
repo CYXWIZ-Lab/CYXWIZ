@@ -20,10 +20,8 @@
 #include "paired_speech_graph_test_util.h"
 #include "computation_truth/test_device_selection.h"
 
-#include "../src/core/audio_manifest.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
-#include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/sequence_length_readers.h"
@@ -37,7 +35,6 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,45 +53,6 @@ void Check(bool condition, const std::string& message) {
 
 constexpr size_t kBins = 12;
 constexpr size_t kWidth = 8;
-
-const char* const kTexts[8] = {"the cat sat", "a dog ran", "we sing", "hello there",
-                               "red sky",     "blue sea",  "old tree", "my hat"};
-
-void Install() {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = "length regulator graph";
-    for (size_t i = 0; i < 8; ++i) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = 1500 + 30 * static_cast<int64_t>(i);
-        row.rms = 0.1;
-        row.text = kTexts[i];
-        row.line = i + 2;
-        manifest->rows.push_back(row);
-    }
-    cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
-    cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
-    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 1710, cyxwiz::AudioClipMode::Whole, 1500, shared};
-    };
-    cyxwiz::SetGraphDatasetCatalog(catalog);
-}
 
 // The speech graph with a Transformer Encoder ('Frames encoder', 2 heads, no
 // dropout) between the regulator and the frames head.
@@ -338,7 +296,7 @@ void CheckRoutesWithoutRegulator() {
 int main() {
     std::cout << "test_length_regulator_graph_training\n";
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return 1;
-    Install();
+    InstallPairedSpeechSet("length regulator graph");
     try {
         CheckTraining();
         CheckRoutesWithoutRegulator();

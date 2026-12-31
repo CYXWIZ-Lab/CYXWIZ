@@ -1,6 +1,8 @@
 #include "cyxwiz/layers/normalization.h"
 #include <arrayfire.h>
 
+#include "../arrayfire_eval.h"
+
 namespace cyxwiz {
 Tensor LayerNormLayer::ForwardArrayFire(const Tensor& input, size_t norm_size) {
     const size_t rows = input.NumElements() / norm_size;
@@ -15,12 +17,12 @@ Tensor LayerNormLayer::ForwardArrayFire(const Tensor& input, size_t norm_size) {
         y = y * af::tile(af::moddims(gamma_.GetSemanticArray(), 1, static_cast<dim_t>(norm_size)), down)
               + af::tile(af::moddims(beta_.GetSemanticArray(), 1, static_cast<dim_t>(norm_size)), down);
     }
-    // Publish only complete forward caches, with the original row-major shapes.
-    y.eval();
+    // Publish only complete forward caches, with the original row-major shapes;
+    // unevaluated, `normalized` would hold the input until the backward pass.
+    EvalArrays(y, normalized);
     Tensor result = Tensor::FromSemanticArray(y, {rows, norm_size}).Reshape(input.Shape());
     normalized_ = Tensor::FromSemanticArray(normalized, {rows, norm_size}).Reshape(input.Shape());
     std_inv_ = Tensor::FromSemanticArray(af::flat(inverse), {rows});
-    cached_input_ = input;
     return result;
 }
 

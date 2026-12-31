@@ -14,7 +14,9 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/model_builder.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_executor.h"
 #include "route_qualification_test_fixture.h"
@@ -27,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -58,7 +61,7 @@ void Check(bool condition, const std::string& message) {
 }
 
 void CheckNear(double actual, double expected, double tolerance, const std::string& message) {
-    if (std::abs(actual - expected) > tolerance) {
+    if (!std::isfinite(actual) || !std::isfinite(expected) || std::abs(actual - expected) > tolerance) {
         std::cerr << "FAIL: " << message << " actual=" << actual << " expected=" << expected << "\n";
         std::exit(1);
     }
@@ -79,15 +82,22 @@ std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     return array;
 }
 
-std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset() {
+std::shared_ptr<cyxwiz::ArrowDataset> MakeDataset(bool benchmark = false) {
+    const auto rows = [benchmark](std::vector<float> values) {
+        if (benchmark) {
+            const auto block = values;
+            for (int i = 1; i < 16; ++i) values.insert(values.end(), block.begin(), block.end());
+        }
+        return Floats(values);
+    };
     auto schema = arrow::schema({arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
                                  arrow::field("label", arrow::float32())});
     auto table = arrow::Table::Make(
         schema,
-        {Floats({0.0f, 0.1f, 0.9f, 1.0f, 0.2f, 0.8f, 0.4f, 0.6f}),
-         Floats({0.0f, 0.2f, 0.8f, 1.0f, 0.1f, 0.9f, 0.5f, 0.3f}),
-         Floats({0.0f, 0.3f, 1.7f, 2.0f, 0.3f, 1.7f, 0.9f, 0.9f})},
-        8);
+        {rows({0.0f, 0.1f, 0.9f, 1.0f, 0.2f, 0.8f, 0.4f, 0.6f}),
+         rows({0.0f, 0.2f, 0.8f, 1.0f, 0.1f, 0.9f, 0.5f, 0.3f}),
+         rows({0.0f, 0.3f, 1.7f, 2.0f, 0.3f, 1.7f, 0.9f, 0.9f})},
+        benchmark ? 128 : 8);
     return std::make_shared<cyxwiz::ArrowDataset>(std::move(table), "scheduler_rows");
 }
 
@@ -286,6 +296,10 @@ void CheckCompiledSpecs() {
 }
 
 void CheckRefusals() {
+    CheckRefused(BuildGraph({Scheduler(gui::NodeType::CosineAnnealing, 11, {{"eta_min", "1e100"}})}),
+                 "Float32", "cosine floor above Float32");
+    CheckRefused(BuildGraph({Scheduler(gui::NodeType::WarmupScheduler, 11, {{"start_factor", "1e-100"}})}),
+                 "Float32", "warmup start rate that narrows to zero");
     CheckRefused(BuildGraph({Scheduler(gui::NodeType::StepLR, 11, {})}, false), "not connected to the training optimizer",
                  "an unlinked scheduler");
     CheckRefused(BuildGraph({Scheduler(gui::NodeType::StepLR, 11, {}), Scheduler(gui::NodeType::ExponentialLR, 12, {})}),
@@ -407,6 +421,15 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
         std::string error;
         const auto manifest = cyxwiz::LoadCheckpointManifestV2(checkpoints.at(3), error);
         Check(manifest.has_value(), "the checkpoint's manifest reads: " + error);
+        const auto malformed = work_dir / "malformed";
+        std::filesystem::create_directories(malformed);
+        auto encoded = json::parse(std::ifstream(checkpoints.at(3) / "manifest.json"));
+        for (const auto& invalid : std::vector<json>{4294967297ULL, 3.5, -1}) {
+            encoded["cursor"]["optimizer_step"] = invalid;
+            std::ofstream(malformed / "manifest.json") << encoded;
+            Check(!cyxwiz::LoadCheckpointManifestV2(malformed, error) &&
+                      error.find("optimizer_step") != std::string::npos, "reject invalid optimizer cursor");
+        }
         const auto validation = cyxwiz::ValidateCheckpointManifestV2(*manifest);
         std::string missing;
         for (const auto& item : validation.missing_exact_resume_state) missing += " [" + item + "]";
@@ -462,9 +485,204 @@ void CheckResume(const json& step_case, const std::shared_ptr<cyxwiz::ArrowDatas
               refused.terminal_reason);
 }
 
+// The scheduler fixture uses the original Data Input's Data and Labels pins.
+// Leave that boundary unversioned so the checkpoint reader restores both.
+std::string SavedGraph(const Graph& graph) {
+    json doc{{"version", "2.1"}, {"nodes", json::array()}, {"links", json::array()}};
+    for (const auto& n : graph.nodes) {
+        doc["nodes"].push_back({{"id", n.id}, {"name", n.name}, {"type", static_cast<int>(n.type)},
+                                {"parameters", n.parameters}});
+    }
+    const auto index = [&](int node_id, int pin_id, bool input) {
+        for (const auto& n : graph.nodes) {
+            if (n.id != node_id) continue;
+            const auto& pins = input ? n.inputs : n.outputs;
+            for (size_t i = 0; i < pins.size(); ++i)
+                if (pins[i].id == pin_id) return i;
+        }
+        Check(false, "the fixture links only existing pins");
+        return size_t{0};
+    };
+    for (const auto& l : graph.links) {
+        doc["links"].push_back({{"id", l.id}, {"from_node", l.from_node}, {"to_node", l.to_node},
+                                {"from_pin_index", index(l.from_node, l.from_pin, false)},
+                                {"to_pin_index", index(l.to_node, l.to_pin, true)}});
+    }
+    return doc.dump();
+}
+
+cyxwiz::OptimizerState OptimizerStateOf(const cyxwiz::Optimizer* optimizer, const std::string& name) {
+    cyxwiz::OptimizerState state;
+    std::string error;
+    Check(optimizer != nullptr, name + " was built");
+    const bool exported = optimizer->ExportState(state, error);
+    Check(exported && state.optimizer_type == name, name + " exports its own state: " + error);
+    return state;
+}
+
+// Resume from the middle of the uninterrupted run. Compare every learned
+// weight and bias after two more updates, including an epoch-rate change.
+void CheckOptimizerResume(const Graph& graph, const std::string& name, const std::string& key,
+                          const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
+    auto config = CompileValid(graph, name);
+    config.model_seed = 73;
+    cyxwiz::RunIdentity identity;
+    identity.run_id = name;
+    identity.graph_json = SavedGraph(graph);
+    identity.dataset_manifest_json = "{}";
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    straight.SetRunFolder(RunTempDir() / name);
+    straight.EnableResumeCheckpoints(identity, 3);
+    std::filesystem::path checkpoint;
+    straight.SetResumeCheckpointCallback([&](const std::filesystem::path& path, int epoch, int) {
+        if (epoch == 2) checkpoint = path;
+    });
+    const auto full = Train(straight, 3);
+    CheckCompleted(full, name);
+    Check(!checkpoint.empty() && full.optimizer_step_count == 6 && full.scheduler_step_count == 3 &&
+              std::isfinite(full.train_loss), name + " runs six updates and three scheduler steps");
+    const auto state = OptimizerStateOf(straight.GetOptimizer(), name);
+    const auto& node = graph.nodes.at(3);
+    Check(state.step_count == 6 && !state.tensors.empty() && state.hyperparameters.count(key) &&
+              state.hyperparameters.at(key) == std::stof(node.parameters.at(key)),
+          name + " uses the configured " + key);
+    CheckNear(state.learning_rate, 0.015625 / 8, 1e-10, name + " uses Step LR");
+
+    std::ifstream saved(checkpoint / "graph.cyxgraph");
+    Check(saved.good(), name + " checkpoint has a graph");
+    cyxwiz::GraphDocument loaded;
+    std::string error;
+    const bool parsed = cyxwiz::ParseGraphDocument(json::parse(saved).dump(), loaded, error);
+    Check(parsed && loaded.links.size() == graph.links.size(), name + " graph reloads: " + error);
+    const auto& restored = loaded.nodes.at(3);
+    Check(restored.type == node.type && restored.parameters == node.parameters, name + " node survives reload");
+    auto recompiled = CompileValid({loaded.nodes, loaded.links}, name + " reloaded");
+    recompiled.model_seed = config.model_seed;
+    cyxwiz::TrainingExecutor resumed(recompiled, cyxwiz::RunBatchers::Table(dataset, "label"));
+    resumed.SetResumeFrom(checkpoint);
+    const auto tail = Train(resumed, 3);
+    CheckCompleted(tail, name + " resumed");
+    const auto final_state = OptimizerStateOf(resumed.GetOptimizer(), name);
+    Check(tail.resumed_after_epoch == 2 && tail.optimizer_step_count == 6 && tail.scheduler_step_count == 3 &&
+              final_state.step_count == state.step_count && final_state.learning_rate == state.learning_rate &&
+              final_state.hyperparameters == state.hyperparameters, name + " restores optimizer and scheduler");
+    CheckNear(tail.train_loss, full.train_loss, 1e-6, name + " resumed training loss");
+    Check(straight.GetExecutableModel() && resumed.GetExecutableModel(), name + " keeps both trained models");
+    const auto expected = straight.GetExecutableModel()->GetParameters();
+    const auto actual = resumed.GetExecutableModel()->GetParameters();
+    Check(!expected.empty() && actual.size() == expected.size(), name + " learned parameters");
+    for (const auto& [param, tensor] : expected) {
+        Check(actual.count(param) && actual.at(param).Shape() == tensor.Shape(), name + " restores " + param);
+        const float* a = actual.at(param).ReadData<float>();
+        const float* b = tensor.ReadData<float>();
+        for (size_t i = 0; i < tensor.NumElements(); ++i)
+            CheckNear(a[i], b[i], 1e-6, name + " resumed " + param);
+    }
+    std::cout << name << " custom " << key << ", scheduled training, graph reload and resume passed\n";
+}
+
+void CheckOptimizerNodes(const std::shared_ptr<cyxwiz::ArrowDataset>& dataset) {
+    using T = gui::NodeType;
+    struct Case {
+        T type;
+        const char* name;
+        const char* key;
+        const char* custom;
+        const char* invalid;
+    };
+    const Case cases[] = {
+        {T::Adadelta, "Adadelta", "rho", "0.75", "1"},
+        {T::LAMB, "LAMB", "weight_decay", "0.03125", "-0.01"},
+        {T::Lion, "Lion", "beta1", "0.875", "1"},
+        {T::Adamax, "Adamax", "beta1", "0.875", "0.9999999999"},
+        {T::RAdam, "RAdam", "beta1", "0.875", "nan"},
+        {T::Adafactor, "Adafactor", "clip_threshold", "0.75", "1e-100"},
+        {T::Muon, "Muon", "ns_steps", "3", "1.00000001"},
+        {T::ASGD, "ASGD", "lambd", "0.00390625", "-1"},
+        {T::Rprop, "Rprop", "eta_plus", "1.25", "1"},
+        {T::LARS, "LARS", "trust_coefficient", "0.015625", "0"},
+    };
+    for (const auto& c : cases) {
+        const std::string name = c.name;
+        auto graph = BuildGraph({Scheduler(T::StepLR, 11, {{"step_size", "1"}, {"gamma", "0.5"}})});
+        int next_node = 10, next_pin = 1001;
+        auto& node = graph.nodes.at(3);
+        node = gui::CreateGraphNode(c.type, name, next_node, next_pin);
+        Check(node.inputs.size() == 1 && node.inputs.front().type == gui::PinType::Loss &&
+                  node.outputs.size() == 1 && node.outputs.front().type == gui::PinType::Optimizer &&
+                  node.parameters.count("learning_rate") && node.parameters.count(c.key),
+              name + " has Loss, State and editable settings");
+        node.id = 10;
+        node.inputs.front().id = 1001;
+        node.outputs.front().id = 1011;
+        const auto defaults = CompileValid(graph, name + " defaults");
+        Check(defaults.optimizer_type == c.type && defaults.optimizer_node_id == 10 &&
+                  defaults.scheduler_node_id == 11, name + " selected by its graph links");
+        const auto initial = OptimizerStateOf(cyxwiz::BuildOptimizerFromConfig(defaults).get(), name);
+        Check(initial.learning_rate == std::stof(node.parameters.at("learning_rate")) &&
+                  initial.hyperparameters.count(c.key), name + " default settings");
+        for (const auto& [key, value] : initial.hyperparameters) {
+            // Rprop stores the initial rate separately from the scheduled one.
+            const auto field = c.type == T::Rprop && key == "initial_rate" ? "learning_rate" : key;
+            Check(node.parameters.count(field) && value == std::stof(node.parameters.at(field)),
+                  name + " exposes the backend default for " + field);
+        }
+        if (c.type == T::Rprop) {
+            auto reversed = graph;
+            reversed.nodes.at(3).parameters["min_step"] = "0.5";
+            reversed.nodes.at(3).parameters["max_step"] = "0.1";
+            CheckRefused(reversed, "min_step", "Rprop rejects reversed step bounds");
+        } else if (c.type == T::Adafactor) {
+            auto underflow = graph;
+            underflow.nodes.at(3).parameters["epsilon"] = "1e-30";
+            CheckRefused(underflow, "epsilon", "Adafactor rejects a variance floor that rounds to zero");
+        }
+        node.parameters[c.key] = c.invalid;
+        CheckRefused(graph, c.key, name + " rejects invalid " + c.key);
+        node.parameters[c.key] = c.custom;
+        node.parameters["learning_rate"] = "0.015625";
+        CheckOptimizerResume(graph, name, c.key, dataset);
+    }
+}
+
+// Optional full-loop measurement. Pin the same route and seed for each
+// run. Include validation, scheduling and startup in each elapsed time.
+void BenchmarkTraining() {
+    auto dataset = MakeDataset(true);
+    for (const auto& name : {"SGD", "AdamW", "Adam"}) {
+        for (const bool clip : {false, true}) {
+            auto graph = BuildGraph({});
+            auto& node = graph.nodes.back();
+            node.name = name;
+            node.type = node.name == "SGD" ? gui::NodeType::SGD :
+                        node.name == "AdamW" ? gui::NodeType::AdamW : gui::NodeType::Adam;
+            node.parameters = {{"learning_rate", "0.01"}, {"lr_schedule", "warmup_cosine"},
+                               {"grad_clip_norm", clip ? "0.1" : "0"}};
+            auto config = CompileValid(graph, name);
+            config.model_seed = 73;
+            std::vector<double> times;
+            float loss = 0;
+            for (int i = 0; i < 4; ++i) {
+                const auto start = std::chrono::steady_clock::now();
+                cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+                auto result = Train(executor, 2);
+                const auto elapsed = std::chrono::steady_clock::now() - start;
+                CheckCompleted(result, name);
+                Check(result.optimizer_step_count == 64 && result.scheduler_step_count == 64 &&
+                      std::isfinite(result.train_loss) && (!clip || result.grad_norm > 0), "benchmark updates");
+                if (i > 0) times.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
+                loss = result.train_loss;
+            }
+            std::sort(times.begin(), times.end());
+            std::cout << "bench " << name << " clip=" << clip << " median_ms=" << times[1]
+                      << " loss=" << loss << " min=" << times.front() << " max=" << times.back() << std::endl;
+        }
+    }
+}
+
 }  // namespace
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_scheduler_node_training")) return 1;
     namespace fs = std::filesystem;
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -476,6 +694,12 @@ int main(int, char** argv) {
     fs::create_directories(work_dir);
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work_dir / "debug_runs");
 
+    if (argc == 2 && std::string(argv[1]) == "--benchmark") {
+        BenchmarkTraining();
+        Check(cyxwiz::test::TrainingDeviceProblem().empty(), "benchmark stayed on the selected device");
+        fs::remove_all(work_dir);
+        return 0;
+    }
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "scheduler_node_pytorch.json is readable");
     const json fixture = json::parse(in);
@@ -487,6 +711,7 @@ int main(int, char** argv) {
     for (const auto& c : fixture.at("cases")) CheckPyTorchCase(c, dataset, tolerance);
     CheckPlateau(dataset);
     CheckResume(fixture.at("cases").at(0), dataset, work_dir, tolerance);
+    CheckOptimizerNodes(dataset);
 
     fs::remove_all(work_dir);
     const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();

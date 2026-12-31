@@ -51,6 +51,8 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::NLLLoss: return "NLL Loss";
         case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
         case gui::NodeType::CoxLoss: return "Cox Loss";
+        case gui::NodeType::SISDRLoss: return "SI-SDR Loss";
+        case gui::NodeType::MultiResolutionStftLoss: return "Multi-Resolution STFT Loss";
         case gui::NodeType::FocalLoss: return "Focal Loss";
         case gui::NodeType::SoftDiceLoss: return "Soft Dice Loss";
         case gui::NodeType::TverskyLoss: return "Tversky Loss";
@@ -58,6 +60,7 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::ContrastiveLoss: return "Contrastive Loss";
         case gui::NodeType::CosineEmbeddingLoss: return "Cosine Embedding Loss";
         case gui::NodeType::TripletLoss: return "Triplet Loss";
+        case gui::NodeType::AngularMarginLoss: return "Angular Margin Loss";
         case gui::NodeType::ClassificationMetricsNode:
             return "Classification Metrics";
         case gui::NodeType::RegressionMetricsNode:
@@ -120,11 +123,12 @@ std::vector<size_t> ExpectedTargetShape(
         case gui::NodeType::CrossEntropyLoss:
         case gui::NodeType::FocalLoss:
         case gui::NodeType::NLLLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::PreferencePairLoss:
             return {1};
         // A time and an event per row.
         case gui::NodeType::CoxLoss:
-            return {2};
+            return {prediction_shape.front(), 2};
         default:
             return prediction_shape;
     }
@@ -155,7 +159,14 @@ nlohmann::json SelectedLossRow(
     const gui::MLNode* node,
     const DebugTraceRecord* observed,
     const LabelPolicy* labels) {
-    const auto expected_prediction = ExpectedPredictionShape(config);
+    auto expected_prediction = ExpectedPredictionShape(config);
+    if (IsTimeToEventLossType(config.loss_type) && observed) {
+        const auto& shape = observed->payload.at("prediction_shape");
+        if (shape.is_array() && !shape.empty() && shape.front().is_number_integer() && shape.front().get<int64_t>() > 0) {
+            expected_prediction = {shape.front().get<size_t>()};
+            if (shape.size() != 1) expected_prediction.push_back(1);
+        }
+    }
     const auto expected_target = ExpectedTargetShape(
         config, expected_prediction);
     nlohmann::json row = {
@@ -174,6 +185,7 @@ nlohmann::json SelectedLossRow(
             : (UsesContinuousTargetMetrics(config)
                 ? "prediction shape must match the continuous target shape"
                 : (UsesTimeToEventTargets(config) ? "one log risk per sample; a time and an event target"
+                   : UsesSoundTargets(config)     ? "a sound as long as the clean clip"
                                                   : "one score per class; class-index targets"))},
         {"class_count", ClassCount(config)},
         {"output_width", config.output_size},
@@ -188,6 +200,14 @@ nlohmann::json SelectedLossRow(
             : BoundedParameters(config.loss_params)},
         {"why_misleading", nlohmann::json::array()},
     };
+    if (IsTimeToEventLossType(config.loss_type)) {
+        row.erase("class_count");
+        const auto why = observed ? observed->payload.value("gradient_check_reason", std::string{}) : std::string{};
+        row["why_misleading"].push_back(why.empty()
+            ? "Rows share a risk set. At least one event needs another row still at risk to test the gradient. "
+              "A local batch can give a different loss from the full training set."
+            : "Gradient check unavailable. " + why);
+    }
     if (resolved.ignore_index_applicable) {
         row["ignore_index"] = resolved.ignore_index;
     }
@@ -281,10 +301,18 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
         })},
     };
     if (UsesTimeToEventTargets(config)) {
+        row.erase("class_count");
         row["metrics"] = nlohmann::json::array({"c_index"});
         row["decision_rule"] = "ranking: the earlier event should have the higher risk";
         row["why_misleading"][1] =
             "The C-index is a ranking over the whole validation pass; one batch's loss says little about it.";
+        return row;
+    }
+    if (UsesSoundTargets(config)) {
+        row["metrics"] = nlohmann::json::array({"si_sdr_gain"});
+        row["decision_rule"] = "how much closer to the clean clip the sound is after the model than before it";
+        row["why_misleading"][1] =
+            "The SI-SDR gain does not hear the level: a sound that is much too quiet can have a high gain.";
         return row;
     }
     if (UsesContinuousTargetMetrics(config)) {

@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: reference/nodes/analytics/gradient-boosting.md
+
+**Gradient Boosting fits each tree in one pass per feature.** The **Gradient Boosting** node now sorts each feature's rows once per fit and finds every split of a tree by one sweep over them, where each split used to try every value against every row. A level of a tree costs rows x features instead of rows x rows x features: on 100,000 rows and 20 features a depth-3 tree takes about a quarter of a second, and the sorting, once per fit, about half a second (measured on one thread of an Intel Core i5-8250U laptop). The trees are the ones the node fitted before, except where the old search was decided by rounding: of two splits that are equally good (two features that divide the rows alike) the first feature's is taken, and a split that would gain less than a billionth of the node's error is not made (before, rounding could split a node whose rows all had the same error). The node's memory estimate now counts the sorted rows.

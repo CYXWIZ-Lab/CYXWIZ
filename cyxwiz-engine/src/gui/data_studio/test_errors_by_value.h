@@ -37,7 +37,7 @@ bool GatherTestedColumn(const std::string& source, const std::string& column, co
 class ErrorsByValueView {
 public:
     ~ErrorsByValueView();
-    // The test's per-row table (nullptr: none). A different table starts over.
+    // Reset when the displayed test changes. Only the row errors are retained.
     void SetRows(const std::shared_ptr<arrow::Table>& rows);
     void Render();
     bool IsRunning() const { return task_ != 0; }
@@ -46,14 +46,13 @@ private:
     void SliceBy(const std::string& column);
     void CancelTask();
 
-    std::shared_ptr<arrow::Table> rows_;
-    studio::TestRowErrors row_errors_;
+    std::shared_ptr<const studio::TestRowErrors> row_errors_;
     std::vector<std::string> columns_;  // the tested table's columns that can be sliced
     std::string column_;
     studio::ErrorSlices slices_;
     std::string error_;
     uint64_t task_ = 0;
-    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
+    std::shared_ptr<int> request_;  // one task owner per column selection
 };
 
 }  // namespace cyxwiz

@@ -29,9 +29,10 @@ import sys
 from pathlib import Path
 
 BACKEND_BASES = ("Module", "Layer", "Activation", "Loss", "Optimizer", "LRScheduler", "AdamOptimizer",
-                 "RegressionLoss")
+                 "RegressionLoss", "SqueezeExcitationModule")
 KIND_OF_BASE = {
     "Module": "module",
+    "SqueezeExcitationModule": "module",
     "Layer": "layer",
     "Activation": "activation",
     "Loss": "loss",

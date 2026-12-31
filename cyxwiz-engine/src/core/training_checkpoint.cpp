@@ -1,8 +1,12 @@
 #include "training_checkpoint.h"
 
+#include "checkpoint_integer.h"
 #include "checkpoint_payload_io.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
+#include "measure_history_json.h"
+#include "path_text.h"
+#include "run_measure.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -40,12 +44,15 @@ constexpr const char* kPreparationPath = "preparation.json";
 constexpr const char* kGraphPath = "graph.cyxgraph";
 constexpr const char* kDatasetsPath = "datasets.json";
 constexpr const char* kDecisionPath = "decision.json";
+constexpr const char* kPairScoresPath = "pair_scores.json";
 // The tokenizer's files (checkpoint_tokenizer.h), each its own payload.
 constexpr const char* kTokenizerPaths[] = {"tokenizer/config.json", "tokenizer/vocab.txt", "tokenizer/sequence.json"};
 // How the run's random draws follow from its seeds (training_executor.cpp).
 constexpr const char* kRandomScheme = "splitmix64(seed,epoch[,batch]) -> philox4x32_10";
 
-std::string UtcNow() {
+}  // namespace
+
+std::string CheckpointUtcNow() {
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
 #ifdef _WIN32
@@ -58,9 +65,7 @@ std::string UtcNow() {
     return out.str();
 }
 
-// The ArrayFire build the weights were computed with: a resume is bitwise
-// only on the same one.
-std::string BackendVersion() {
+std::string CheckpointBackendVersion() {
 #ifdef CYXWIZ_HAS_ARRAYFIRE
     int major = 0, minor = 0, patch = 0;
     if (af_get_version(&major, &minor, &patch) == AF_SUCCESS)
@@ -68,6 +73,22 @@ std::string BackendVersion() {
 #endif
     return "none";
 }
+
+int BestEpochSoFar(const TrainingResumeRuntime& runtime) {
+    if (runtime.best) return runtime.best->epoch;
+    const std::optional<RunMeasure> measure = RunMeasureByKey(runtime.measure);
+    const bool judges = measure && measure->judges_run;
+    const std::vector<float>& values = judges ? runtime.val_measure_history : runtime.val_loss_history;
+    std::optional<float> best;
+    if (judges) best = runtime.best_val_measure;
+    else if (runtime.best_val_loss_set) best = runtime.best_val_loss;
+    // One value an epoch: the first is epoch 1's.
+    if (!best || runtime.completed_epoch < 1 || values.size() != static_cast<size_t>(runtime.completed_epoch)) return 0;
+    const auto at = std::find(values.begin(), values.end(), *best);
+    return at == values.end() ? 0 : static_cast<int>(at - values.begin()) + 1;
+}
+
+namespace {
 
 bool IsCheckpointFolder(const fs::path& path) {
     std::error_code ec;
@@ -155,10 +176,10 @@ json PlanLossesToJson(const std::vector<TrainingRunPlan::Loss>& losses) {
 
 TrainingRunPlan PlanFromJson(const json& j) {
     TrainingRunPlan p;
-    p.epochs = j.at("epochs").get<int>();
-    p.batch_size = j.at("batch_size").get<int>();
-    p.grad_accum_steps = j.at("grad_accum_steps").get<int>();
-    p.validation_freq = j.at("validation_freq").get<int>();
+    p.epochs = CheckpointInt(j, "epochs");
+    p.batch_size = CheckpointInt(j, "batch_size");
+    p.grad_accum_steps = CheckpointInt(j, "grad_accum_steps");
+    p.validation_freq = CheckpointInt(j, "validation_freq");
     p.patience = j.at("patience").get<int>();
     p.execution_device = j.at("execution_device").get<std::string>();
     p.strict = j.at("strict").get<bool>();
@@ -281,6 +302,16 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
 // The backend of a "backend:id" device.
 std::string BackendOf(const std::string& device) { return device.substr(0, device.find(':')); }
 
+// The measure's values an epoch. Older checkpoints wrote -1 for an epoch whose
+// C-index had no pair to compare.
+std::vector<float> CheckpointMeasures(const json& values, const std::string& key) {
+    std::vector<float> out = MeasuresFromJson(values);
+    if (key == kCIndexKey)
+        for (float& value : out)
+            if (value < 0.0f) value = std::numeric_limits<float>::quiet_NaN();
+    return out;
+}
+
 json RuntimeToJson(const TrainingResumeRuntime& r) {
     json j{{"runtime_schema_version", kTrainingRuntimeSchemaVersion},
            {"plan", PlanToJson(r.plan)},
@@ -301,11 +332,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                                   {"checkpoint_id", r.best->checkpoint_id},
                                   {"manifest_sha256", r.best->manifest_sha256},
                                   {"epoch", r.best->epoch},
-                                  {"val_loss", r.best->val_loss}}
+                                  {"val_loss", std::isfinite(r.best->val_loss) ? json(r.best->val_loss)
+                                                                               : json(nullptr)}}
                            : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
-             {"best_val_c_index", r.best_val_c_index_set ? json(r.best_val_c_index) : json(nullptr)},
              {"epochs_without_improvement", r.epochs_without_improvement}}},
            {"histories",
             {{"loss", r.loss_history},
@@ -320,9 +351,14 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"margin", r.margin_history},
              {"reward_accuracy", r.reward_accuracy_history},
              {"val_margin", r.val_margin_history},
-             {"val_reward_accuracy", r.val_reward_accuracy_history},
-             {"c_index", r.c_index_history},
-             {"val_c_index", r.val_c_index_history}}}};
+             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
+    // The run's own measure, under its key ("c_index", "val_c_index").
+    if (!r.measure.empty()) {
+        j["measure"] = r.measure;
+        j["early_stopping"]["best_val_" + r.measure] = r.best_val_measure ? json(*r.best_val_measure) : json(nullptr);
+        j["histories"][r.measure] = MeasuresToJson(r.measure_history);
+        j["histories"]["val_" + r.measure] = MeasuresToJson(r.val_measure_history);
+    }
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -351,6 +387,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
             for (const MetricTotals& t : e.loss_totals) more.push_back(TotalsToJson(t));
             j["in_epoch"]["loss_sums"] = std::move(more);
         }
+        if (!e.gain_totals.empty()) {
+            json gain = json::array();
+            for (const MetricTotals& t : e.gain_totals) gain.push_back(TotalsToJson(t));
+            j["in_epoch"]["gain_sums"] = std::move(gain);
+        }
         if (e.margins.pairs > 0) {
             j["in_epoch"]["preference"] = {{"margin_sum", e.margins.margin_sum},
                                            {"preferred", e.margins.preferred},
@@ -362,17 +403,29 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
     return j;
 }
 
+// An older checkpoint does not name its measure: only the C-index was kept,
+// and every file has its keys, filled for a time-to-event run.
+std::string MeasureKeyOf(const json& runtime) {
+    if (runtime.contains("measure")) return runtime.at("measure").get<std::string>();
+    const std::string key = kCIndexKey;
+    const auto& early = runtime.at("early_stopping");
+    const auto& histories = runtime.at("histories");
+    const bool best = early.contains("best_val_" + key) && !early.at("best_val_" + key).is_null();
+    const bool epochs = histories.contains(key) && !histories.at(key).empty();
+    return best || epochs ? key : std::string();
+}
+
 TrainingResumeRuntime RuntimeFromJson(const json& j) {
     TrainingResumeRuntime r;
     r.plan = PlanFromJson(j.at("plan"));
     const auto& position = j.at("position");
-    r.completed_epoch = position.at("completed_epoch").get<int>();
-    const int next_batch = position.at("next_batch").get<int>();
-    r.optimizer_step_count = position.at("optimizer_step").get<int>();
-    r.scheduler_step_count = position.at("scheduler_step").get<int>();
+    r.completed_epoch = CheckpointInt(position, "completed_epoch");
+    const int next_batch = CheckpointInt(position, "next_batch");
+    r.optimizer_step_count = CheckpointInt(position, "optimizer_step");
+    r.scheduler_step_count = CheckpointInt(position, "scheduler_step");
     const auto& rng = j.at("rng");
-    r.model_seed = rng.at("model_seed").get<std::int64_t>();
-    r.dataloader_seed = rng.at("dataloader_seed").get<std::int64_t>();
+    r.model_seed = CheckpointInt(rng, "model_seed", -1);
+    r.dataloader_seed = CheckpointInt(rng, "dataloader_seed", -1);
     r.model_seed_drawn = rng.at("model_seed_drawn").get<bool>();
     r.dataloader_seed_drawn = rng.at("dataloader_seed_drawn").get<bool>();
     r.data_order_exact = j.at("data_order_exact").get<bool>();
@@ -384,18 +437,20 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         best.folder = b.at("folder").get<std::string>();
         best.checkpoint_id = b.at("checkpoint_id").get<std::string>();
         best.manifest_sha256 = b.at("manifest_sha256").get<std::string>();
-        best.epoch = b.at("epoch").get<int>();
-        best.val_loss = b.at("val_loss").get<float>();
+        best.epoch = CheckpointInt(b, "epoch");
+        best.val_loss = b.at("val_loss").is_null() ? std::numeric_limits<float>::quiet_NaN()
+                                                   : b.at("val_loss").get<float>();
         r.best = best;
     }
     const auto& early = j.at("early_stopping");
     r.best_val_loss_set = !early.at("best_val_loss").is_null();
     r.best_val_loss = r.best_val_loss_set ? early.at("best_val_loss").get<float>()
                                           : std::numeric_limits<float>::infinity();
-    // Kept since the time-to-event runs: absent in older checkpoints.
-    r.best_val_c_index_set = early.contains("best_val_c_index") && !early.at("best_val_c_index").is_null();
-    r.best_val_c_index = r.best_val_c_index_set ? early.at("best_val_c_index").get<float>() : 0.0f;
-    r.epochs_without_improvement = early.at("epochs_without_improvement").get<int>();
+    r.measure = MeasureKeyOf(j);
+    if (const std::string best = "best_val_" + r.measure;
+        !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
+        r.best_val_measure = early.at(best).get<float>();
+    r.epochs_without_improvement = CheckpointInt(early, "epochs_without_improvement");
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
     r.accuracy_history = h.at("accuracy").get<std::vector<float>>();
@@ -418,16 +473,23 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     optional_series("reward_accuracy", r.reward_accuracy_history);
     optional_series("val_margin", r.val_margin_history);
     optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
-    optional_series("c_index", r.c_index_history);
-    optional_series("val_c_index", r.val_c_index_history);
+    if (!r.measure.empty()) {
+        if (h.contains(r.measure)) r.measure_history = CheckpointMeasures(h.at(r.measure), r.measure);
+        if (h.contains("val_" + r.measure))
+            r.val_measure_history = CheckpointMeasures(h.at("val_" + r.measure), r.measure);
+    }
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
+        if (r.completed_epoch == (std::numeric_limits<int>::max)())
+            throw std::out_of_range("checkpoint has no representable next epoch");
         p.epoch = r.completed_epoch + 1;
         p.next_batch = next_batch;
         p.totals = TotalsFromJson(e.at("sums"));
         if (e.contains("loss_sums"))
             for (const auto& sums : e.at("loss_sums")) p.loss_totals.push_back(TotalsFromJson(sums));
+        if (e.contains("gain_sums"))
+            for (const auto& sums : e.at("gain_sums")) p.gain_totals.push_back(TotalsFromJson(sums));
         p.sample_count = e.at("sample_count").get<std::uint64_t>();
         p.metrics.correct_tokens = e.at("correct_tokens").get<size_t>();
         p.metrics.total_tokens = e.at("total_tokens").get<size_t>();
@@ -467,11 +529,11 @@ json SchedulerStateToJson(const SchedulerState& s) {
 
 SchedulerState SchedulerStateFromJson(const json& j) {
     SchedulerState s;
-    s.schema_version = j.at("schema_version").get<int>();
+    s.schema_version = CheckpointInt(j, "schema_version");
     s.scheduler_type = j.at("scheduler_type").get<std::string>();
     s.base_learning_rate = j.at("base_learning_rate").get<double>();
     s.current_learning_rate = j.at("current_learning_rate").get<double>();
-    s.last_step = j.at("last_step").get<int>();
+    s.last_step = CheckpointInt(j, "last_step");
     s.hyperparameters = j.at("hyperparameters").get<std::map<std::string, double>>();
     s.string_hyperparameters = j.at("string_hyperparameters").get<std::map<std::string, std::string>>();
     s.values = j.at("values").get<std::map<std::string, double>>();
@@ -523,16 +585,21 @@ json LabelPolicyToJson(const LabelPolicy& p) {
     std::map<std::string, int32_t> sorted_texts(p.text_classes.begin(), p.text_classes.end());
     json texts = json::array();
     for (const auto& [text, cls] : sorted_texts) texts.push_back({text, cls});
-    return {{"mode", LabelModeName(p.mode)},
-            {"column", p.column},
-            {"num_classes", p.num_classes},
-            {"ignore_index", p.ignore_index},
-            {"classes", p.classes},
-            {"number_classes", std::move(numbers)},
-            {"text_classes", std::move(texts)},
-            {"train_counts", p.train_counts},
-            {"train_missing", p.train_missing},
-            {"class_weights", p.class_weights}};
+    json j{{"mode", LabelModeName(p.mode)},
+           {"column", p.column},
+           {"num_classes", p.num_classes},
+           {"ignore_index", p.ignore_index},
+           {"classes", p.classes},
+           {"number_classes", std::move(numbers)},
+           {"text_classes", std::move(texts)},
+           {"train_counts", p.train_counts},
+           {"train_missing", p.train_missing},
+           {"class_weights", p.class_weights}};
+    // Only when set (whole classes apart): every other run writes the file it
+    // always wrote.
+    if (!p.other_classes.empty()) j["other_classes"] = p.other_classes;
+    if (!p.item_classes.empty()) j["item_classes"] = p.item_classes;
+    return j;
 }
 
 std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
@@ -548,6 +615,8 @@ std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
     p->train_counts = j.at("train_counts").get<std::vector<uint64_t>>();
     p->train_missing = j.at("train_missing").get<uint64_t>();
     p->class_weights = j.at("class_weights").get<std::vector<float>>();
+    p->other_classes = j.value("other_classes", std::vector<std::string>());
+    p->item_classes = j.value("item_classes", std::vector<int32_t>());
     return p;
 }
 
@@ -613,6 +682,7 @@ json DataSplitToJson(const CheckpointDataSplit& s) {
               {"excluded_files", s.excluded_files}};
     // Only when set: a split without one writes the file it always wrote.
     if (!s.group_column.empty()) j["group_column"] = s.group_column;
+    if (s.whole_classes) j["whole_classes"] = true;
     return j;
 }
 
@@ -628,6 +698,7 @@ CheckpointDataSplit DataSplitFromJson(const json& j) {
     s.shuffle = j.at("shuffle").get<bool>();
     s.excluded_files = j.at("excluded_files").get<std::vector<std::string>>();
     s.group_column = j.value("group_column", std::string());
+    s.whole_classes = j.value("whole_classes", false);
     return s;
 }
 
@@ -654,6 +725,7 @@ bool ReadFormatOneMetadata(const fs::path& dir, CheckpointMetadata& m, std::stri
     }
     try {
         m.epoch = j.value("epoch", 0);
+        m.best_epoch = m.epoch;  // format 1.0 wrote best checkpoints only
         m.global_step = j.value("global_step", 0);
         m.train_loss = j.value("train_loss", 0.0f);
         m.train_accuracy = j.value("train_accuracy", 0.0f);
@@ -804,6 +876,12 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     m.val_accuracy = last(r.val_accuracy_history);
     m.val_mae = last(r.val_mae_history);
     m.val_rmse = last(r.val_rmse_history);
+    m.measure = r.measure;
+    if (!r.val_measure_history.empty() && std::isfinite(r.val_measure_history.back()))
+        m.val_measure = r.val_measure_history.back();
+    m.best_val_measure = r.best_val_measure;
+    // A best checkpoint is of its own epoch; a resume one has the run's best.
+    m.best_epoch = manifest.kind == CheckpointKindName(CheckpointKind::Best) ? manifest.completed_epoch : BestEpochSoFar(r);
     m.optimizer_type = manifest.optimizer_type;
     if (!r.learning_rate_history.empty()) m.learning_rate = static_cast<float>(r.learning_rate_history.back());
     m.loss_history = r.loss_history;
@@ -814,6 +892,8 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
     m.val_accuracy_history = r.val_accuracy_history;
     m.val_mae_history = r.val_mae_history;
     m.val_rmse_history = r.val_rmse_history;
+    m.measure_history = r.measure_history;
+    m.val_measure_history = r.val_measure_history;
     m.randomness.model_seed = static_cast<int>(r.model_seed);
     m.randomness.dataloader_seed = static_cast<int>(r.dataloader_seed);
     m.randomness.model_seed_drawn = r.model_seed_drawn;
@@ -854,8 +934,8 @@ std::optional<TrainingSchedulerResumeState> SchedulerResumeStateFromJson(const s
     try {
         TrainingSchedulerResumeState state;
         state.scheduler_state = SchedulerStateFromJson(j.at("state"));
-        state.completed_epochs = j.at("completed_epochs").get<int>();
-        state.completed_optimizer_steps = j.at("completed_optimizer_steps").get<int>();
+        state.completed_epochs = CheckpointInt(j, "completed_epochs");
+        state.completed_optimizer_steps = CheckpointInt(j, "completed_optimizer_steps");
         return state;
     } catch (const std::exception& e) {
         error = std::string("the checkpoint's scheduler state is incomplete: ") + e.what();
@@ -896,7 +976,7 @@ std::optional<PreparationManifest> PreparationManifestFromJson(const std::string
 }
 
 std::uint64_t TrainingEpochSeed(std::uint64_t run_seed, int epoch) {
-    std::uint64_t z = run_seed + 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(epoch + 1);
+    std::uint64_t z = run_seed + 0x9E3779B97F4A7C15ull * (static_cast<std::uint64_t>(epoch) + 1);
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
@@ -944,9 +1024,9 @@ bool SaveTrainingCheckpoint(const fs::path& directory, CheckpointKind kind, IExe
     manifest.kind = CheckpointKindName(kind);
     manifest.checkpoint_id = identity.run_id + "-" + directory.filename().string();
     manifest.run_id = identity.run_id;
-    manifest.created_at = UtcNow();
+    manifest.created_at = CheckpointUtcNow();
     manifest.engine_version = GetVersionString();
-    manifest.backend_version = BackendVersion();
+    manifest.backend_version = CheckpointBackendVersion();
     const auto recorded = [](const std::string& value) { return value.empty() ? std::string("unrecorded") : value; };
     manifest.graph_fingerprint = recorded(identity.graph_fingerprint);
     manifest.dataset_fingerprint = recorded(identity.dataset_fingerprint);
@@ -1040,7 +1120,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = view.record_.epoch;
         summary.val_loss = view.record_.val_loss;
-        summary.val_loss_known = view.record_.val_loss > 0.0f;
+        summary.val_loss_known = view.record_.val_loss != 0.0f;
         summary.saved_at = view.record_.timestamp;
         summary.resume_refusal =
             "it is a checkpoint of format 1.0, which holds the weights and a learning rate but not the optimizer, "
@@ -1084,7 +1164,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     if (!ParseJson(text, "runtime state", runtime_json, error)) return std::nullopt;
     view.summary_.runtime_schema_version =
         runtime_json.is_object() && runtime_json.contains("runtime_schema_version")
-            ? runtime_json.at("runtime_schema_version").get<int>()
+            ? CheckpointInt(runtime_json, "runtime_schema_version")
             : 1;
     if (view.summary_.runtime_schema_version == kTrainingRuntimeSchemaVersion) {
         try {
@@ -1167,29 +1247,31 @@ bool CheckpointView::LoadTrainingState(IExecutableModel& model, Optimizer& optim
     return true;
 }
 
-std::string CheckpointView::Decision() const {
-    if (summary_.format == 1) return record_.decision_json;
-    std::ifstream in(path_ / kDecisionPath, std::ios::binary);
+namespace {
+
+// A sidecar beside checkpoint v2's immutable payloads; empty without one.
+std::string ReadCheckpointSidecar(const fs::path& checkpoint, const char* name) {
+    std::ifstream in(checkpoint / name, std::ios::binary);
     if (!in.is_open()) return {};
-    const json decision = json::parse(in, nullptr, false);
-    return decision.is_object() ? decision.dump() : std::string{};
+    const json content = json::parse(in, nullptr, false);
+    return content.is_object() ? content.dump() : std::string{};
 }
 
-std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+// Empty `content_json` removes it. Returns "" or what went wrong.
+std::string WriteCheckpointSidecar(const fs::path& checkpoint, const char* name, const std::string& content_json) {
     try {
         const fs::path dir = fs::is_directory(checkpoint) ? checkpoint : checkpoint.parent_path();
         std::error_code ec;
         if (fs::exists(dir / "manifest.json", ec)) {
-            // Checkpoint v2: the sidecar beside the immutable payloads.
-            const fs::path path = dir / kDecisionPath;
-            if (decision_json.empty()) {
+            const fs::path path = dir / name;
+            if (content_json.empty()) {
                 fs::remove(path, ec);
                 return ec ? "could not remove " + path.string() + ": " + ec.message() : "";
             }
-            const fs::path temporary = dir / "decision.json.tmp";
+            const fs::path temporary = dir / (std::string(name) + ".tmp");
             {
                 std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-                out << json::parse(decision_json).dump(2);
+                out << json::parse(content_json).dump(2);
                 if (!out.good()) return "could not write " + temporary.string();
             }
             fs::rename(temporary, path);
@@ -1203,13 +1285,54 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     }
 }
 
+}  // namespace
+
+std::string CheckpointView::Decision() const {
+    return summary_.format == 1 ? record_.decision_json : ReadCheckpointSidecar(path_, kDecisionPath);
+}
+
+std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+    return WriteCheckpointSidecar(checkpoint, kDecisionPath, decision_json);
+}
+
+std::optional<PairScores> CheckpointView::TestPairScores(std::string& error) const {
+    error.clear();
+    const std::string text = summary_.format == 1 ? std::string() : ReadCheckpointSidecar(path_, kPairScoresPath);
+    return text.empty() ? std::nullopt : PairScoresFromJson(text, error);
+}
+
+std::string WriteCheckpointPairScores(const fs::path& checkpoint, const PairScores& scores) {
+    return WriteCheckpointSidecar(checkpoint, kPairScoresPath, PairScoresToJson(scores));
+}
+
+bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
+    const auto a = LoadCheckpointManifestV2(Path(), reason);
+    const auto b = LoadCheckpointManifestV2(target.Path(), reason);
+    if (!a || !b) return false;
+    if (a->engine_version != GetVersionString() || b->engine_version != a->engine_version ||
+        a->backend_version != CheckpointBackendVersion() || b->backend_version != a->backend_version ||
+        Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion ||
+        target.Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion) {
+        reason = "The engine, backend or runtime version differs.";
+        return false;
+    }
+    if (PlanToJson(Runtime().plan) != PlanToJson(target.Runtime().plan) ||
+        PreparationManifestJson(Preparation()) != PreparationManifestJson(target.Preparation()) ||
+        Identity().partition_fingerprint.empty() || Identity().partition_fingerprint == "unrecorded" ||
+        Identity().partition_fingerprint != target.Identity().partition_fingerprint) {
+        reason = "The run plan, preparation or partition is missing or changed.";
+        return false;
+    }
+    return true;
+}
+
 std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
                                   const std::map<std::string, std::string>& sha256) {
     json out = json::object();
     for (const auto& [name, path] : files) {
         std::error_code size_error, time_error;
-        const auto bytes = fs::file_size(path, size_error);
-        const auto written = fs::last_write_time(path, time_error);
+        const auto bytes = fs::file_size(PathFromText(path), size_error);
+        const auto written = fs::last_write_time(PathFromText(path), time_error);
         std::int64_t modified_ns = -1;  // the file cannot be read: its size and time compare as unknown
         if (!time_error) {
             // The file clock's own count, in nanoseconds: it is only compared
@@ -1440,6 +1563,16 @@ std::optional<fs::path> FindRunCheckpoint(const fs::path& run_folder, RunCheckpo
     return found.back();
 }
 
+std::string ReadCheckpointGraph(const fs::path& path, const std::string& run_id) {
+    std::string error, graph;
+    const auto manifest = LoadCheckpointManifestV2(path, error);
+    if (run_id.empty() || !manifest || manifest->run_id != run_id) return {};
+    const auto* payload = FindPayload(*manifest, CheckpointPayloadKind::GraphSnapshot);
+    if (!payload || payload->byte_size > 64ull * 1024 * 1024 || !ReadTextPayload(path, *payload, graph, error))
+        return {};
+    return graph;
+}
+
 std::vector<fs::path> RunResumeCheckpoints(const fs::path& run_folder) { return RunCheckpoints(run_folder, kResumePrefix); }
 
 fs::path ResolveCheckpointFolder(const fs::path& path) {
@@ -1447,6 +1580,26 @@ fs::path ResolveCheckpointFolder(const fs::path& path) {
     const fs::path trimmed = folder.filename().empty() ? folder.parent_path() : folder;
     if (IsCheckpointFolder(trimmed)) return trimmed;
     return FindRunCheckpoint(trimmed, RunCheckpoint::Best).value_or(fs::path{});
+}
+
+std::optional<CheckpointView> OpenChosenCheckpoint(const fs::path& path, std::string& error) {
+    if (path.empty()) {
+        error = "Checkpoint path is empty.";
+        return std::nullopt;
+    }
+    std::error_code ec;
+    const fs::path chosen = fs::absolute(path, ec);
+    if (ec || !fs::is_directory(chosen, ec)) {
+        error = "Checkpoint directory was not found: " + PathText(path);
+        return std::nullopt;
+    }
+    const fs::path folder = ResolveCheckpointFolder(chosen);
+    if (folder.empty()) {
+        error = "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
+                "training-run folder that has a best checkpoint.";
+        return std::nullopt;
+    }
+    return OpenCheckpoint(folder, error);
 }
 
 std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std::string& error) {
@@ -1462,7 +1615,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = record.epoch;
         summary.val_loss = record.val_loss;
-        summary.val_loss_known = record.val_loss > 0.0f;
+        summary.val_loss_known = record.val_loss != 0.0f;
         summary.saved_at = record.timestamp;
         return summary;
     }
@@ -1483,7 +1636,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         return std::nullopt;
     }
     summary.runtime_schema_version = runtime.contains("runtime_schema_version")
-                                         ? runtime.at("runtime_schema_version").get<int>()
+                                         ? CheckpointInt(runtime, "runtime_schema_version")
                                          : 1;
     summary.can_resume = summary.runtime_schema_version == kTrainingRuntimeSchemaVersion &&
                          summary.kind == CheckpointKind::Resume;
@@ -1506,6 +1659,10 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
             summary.val_loss = record.val_loss_history.back();
             summary.val_loss_known = std::isfinite(summary.val_loss);
         }
+        summary.measure = record.measure;
+        summary.best_val_measure = record.best_val_measure;
+        if (!record.val_measure_history.empty() && std::isfinite(record.val_measure_history.back()))
+            summary.last_val_measure = record.val_measure_history.back();
         summary.plan = record.plan;
         summary.graph_fingerprint = manifest->graph_fingerprint;
         // A checkpoint saved before a Data Input's Apply stopped changing
@@ -1589,13 +1746,16 @@ void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {
 }
 
 bool SetCheckpointAside(const fs::path& checkpoint, fs::path& aside, std::string& error) {
-    const std::string name = checkpoint.filename().string();
+    // The name stays a path, and the message takes UTF-8: a name's text in the code page may not exist
+    const auto named = [&checkpoint](const std::string& before) {
+        return checkpoint.parent_path() / (fs::path(before) += checkpoint.filename());
+    };
     std::error_code ec;
-    aside = checkpoint.parent_path() / ("older-" + name);
-    for (int n = 2; fs::exists(aside, ec); ++n) aside = checkpoint.parent_path() / ("older-" + std::to_string(n) + "-" + name);
+    aside = named("older-");
+    for (int n = 2; fs::exists(aside, ec); ++n) aside = named("older-" + std::to_string(n) + "-");
     fs::rename(checkpoint, aside, ec);
     if (ec) {
-        error = "cannot set " + checkpoint.string() + " aside as " + aside.filename().string() + ": " + ec.message();
+        error = "cannot set " + PathText(checkpoint) + " aside as " + PathText(aside.filename()) + ": " + ec.message();
         return false;
     }
     return true;

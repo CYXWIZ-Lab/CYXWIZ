@@ -9,7 +9,9 @@ The scripts follow the test device switch the C++ tests follow
 
     CYXWIZ_TEST_ARRAYFIRE_BACKEND = cpu | cuda | opencl | oneapi | default
 
-Unset or empty means cpu. Before pycyxwiz loads ArrayFire, the GPU stacks the
+For a GPU backend, CYXWIZ_CUDA_TEST_DEVICE, CYXWIZ_OPENCL_TEST_DEVICE or
+CYXWIZ_ONEAPI_TEST_DEVICE selects an index within that backend (default 0).
+Unset or empty backend means cpu. Before pycyxwiz loads ArrayFire, the GPU stacks the
 switch does not name are hidden from this process and its children (cpu hides
 them all); a switch that names a GPU, or `default`, waits for the
 machine-wide GPU lock, so two GPU tests never run at once. Then the device is
@@ -98,6 +100,18 @@ def apply_test_device_switch():
     return name
 
 
+def _device_index(name):
+    """Match the C++ switch's nonnegative int range and ASCII decimal syntax."""
+    if name in ("cpu", "default"):
+        return 0
+    key = "CYXWIZ_%s_TEST_DEVICE" % name.upper()
+    value = os.environ.get(key, "") or "0"
+    digits = value.lstrip("0") or "0"
+    if not value.isascii() or not value.isdecimal() or len(digits) > 10 or int(digits) > 2147483647:
+        sys.exit("invalid %s (expected a decimal device index from 0 to 2147483647)" % key)
+    return int(digits)
+
+
 def activate_test_device(pc, name):
     """Activates the switch's device in the imported pycyxwiz and names it."""
     if name == "default":
@@ -105,7 +119,7 @@ def activate_test_device(pc, name):
         return
     types = {"cpu": pc.DeviceType.CPU, "cuda": pc.DeviceType.CUDA,
              "opencl": pc.DeviceType.OPENCL, "oneapi": pc.DeviceType.ONEAPI}
-    device_id = int(os.environ.get("CYXWIZ_OPENCL_TEST_DEVICE", "") or 0) if name == "opencl" else 0
+    device_id = _device_index(name)
     device = pc.Device(types[name], device_id)
     result = device.activate_exact(True)
     if not result.success:
@@ -114,19 +128,29 @@ def activate_test_device(pc, name):
         print("skipped: test device %s %d is not available here (%s)" % (name, device_id, result.message),
               file=sys.stderr, flush=True)
         sys.exit(SKIP_RETURN_CODE)
+    if not result.execution_validated or (result.effective_type, result.effective_device_id) != (types[name], device_id):
+        sys.exit(f"test device: expected execution on {name} {device_id}, got "
+                 f"{result.effective_type} {result.effective_device_id}, validated={result.execution_validated}")
     device.set_active()  # also the process device: worker threads follow it
+    # set_active() can fall back to CPU and change the Device itself. Compare
+    # the live backend and index with the original request after it returns.
+    active = pc.Device.get_current_device()
+    if active is None or (active.get_type(), active.get_device_id()) != (types[name], device_id):
+        actual = "unknown" if active is None else f"{active.get_type()} {active.get_device_id()}"
+        sys.exit(f"test device: expected {name} {device_id} after set_active(), got {actual}")
     info = device.get_info()
     # DeviceInfo carries float64 support only when the backend knows it.
     precision = ""
     if info.supports_fp64_known:
         precision = " (float64)" if info.supports_fp64 else " (float32)"
-    print("test device: %s %s%s" % (name, info.name, precision), file=sys.stderr, flush=True)
+    print(f"test device: {name} {info.name}{precision} (index {device_id})", file=sys.stderr, flush=True)
 
 
-def import_pycyxwiz(folder=None, dll_folder=None):
+def import_pycyxwiz(folder=None, dll_folder=None, *, initialize=False):
     """pycyxwiz from `folder` (default: the first argument, else the current
     folder), its DLLs from `dll_folder` (default: the second argument, else
-    `folder`), on the test device switch's device."""
+    `folder`), on the test device switch's device. Tests requiring the full
+    backend lifecycle pass initialize=True here before device selection."""
     if folder is None:
         folder = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
     if dll_folder is None:
@@ -145,6 +169,10 @@ def import_pycyxwiz(folder=None, dll_folder=None):
     os.environ["PATH"] = os.pathsep.join(dirs) + os.pathsep + os.environ.get("PATH", "")
     sys.path.insert(0, folder)
     import pycyxwiz
+    # initialize() chooses a process device automatically, often CUDA 0
+    # even when the requested OpenCL device is on a different GPU.
+    if initialize and not pycyxwiz.initialize():
+        sys.exit("test device: backend initialization failed")
     activate_test_device(pycyxwiz, name)
     return pycyxwiz
 

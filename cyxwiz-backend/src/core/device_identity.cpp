@@ -1,4 +1,5 @@
 #include "device_identity.h"
+#include "../algorithms/arrayfire_launch_limits.h"
 #include "loaded_library.h"
 
 #include <algorithm>
@@ -60,9 +61,12 @@ using ClBool = ClUint;
 constexpr ClInt kClSuccess = 0;
 constexpr ClBool kClTrue = 1;
 constexpr ClUint kClDeviceType = 0x1000;
+constexpr ClUint kClDeviceMaxParameterSize = 0x1017;
 constexpr ClUint kClDeviceVendorId = 0x1001;
 constexpr ClUint kClDeviceGlobalMemSize = 0x101F;
+constexpr ClUint kClDeviceName = 0x102B;
 constexpr ClUint kClDeviceVendor = 0x102C;
+constexpr ClUint kClDeviceHostUnifiedMemory = 0x1035;
 constexpr ClUint kClDriverVersion = 0x102D;
 constexpr ClUint kClDeviceExtensions = 0x1030;
 constexpr ClUint kClDevicePlatform = 0x1031;
@@ -148,28 +152,45 @@ bool HasOpenClExtension(const std::string& extensions,
     return false;
 }
 
-void EnrichOpenClIdentity(DeviceInfo& info) {
+// Keep the ICD loaded for the lifetime of its function pointers.
+struct SelectedOpenClDevice {
 #ifdef _WIN32
-    DynamicLibrary opencl(L"OpenCL.dll");
+    DynamicLibrary opencl{L"OpenCL.dll"};
 #elif defined(__APPLE__)
-    DynamicLibrary opencl("/System/Library/Frameworks/OpenCL.framework/OpenCL");
+    DynamicLibrary opencl{"/System/Library/Frameworks/OpenCL.framework/OpenCL"};
 #else
-    DynamicLibrary opencl("libOpenCL.so.1");
+    DynamicLibrary opencl{"libOpenCL.so.1"};
 #endif
-
-    using AfGetDeviceId = af_err (*)(ClDeviceId*);
-    const auto af_get_device_id = reinterpret_cast<AfGetDeviceId>(
-        FindLoadedSymbol("afopencl", "afcl_get_device_id"));
     OpenClIdentityApi api;
-    api.get_device_info = FindFunction<OpenClIdentityApi::GetDeviceInfo>(
-        opencl, "clGetDeviceInfo");
-    api.get_platform_info = FindFunction<OpenClIdentityApi::GetPlatformInfo>(
-        opencl, "clGetPlatformInfo");
-
     ClDeviceId device = nullptr;
-    if (!af_get_device_id || !api.get_device_info ||
-        af_get_device_id(&device) != AF_SUCCESS || device == nullptr) {
-        return;
+
+    SelectedOpenClDevice() {
+        using AfGetDeviceId = af_err (*)(ClDeviceId*);
+        const auto af_get_device_id = reinterpret_cast<AfGetDeviceId>(
+            FindLoadedSymbol("afopencl", "afcl_get_device_id"));
+        api.get_device_info = FindFunction<OpenClIdentityApi::GetDeviceInfo>(
+            opencl, "clGetDeviceInfo");
+        api.get_platform_info = FindFunction<OpenClIdentityApi::GetPlatformInfo>(
+            opencl, "clGetPlatformInfo");
+        if (!af_get_device_id || !api.get_device_info || af_get_device_id(&device) != AF_SUCCESS)
+            device = nullptr;
+    }
+};
+
+void EnrichOpenClIdentity(DeviceInfo& info) {
+    const SelectedOpenClDevice selected;
+    if (!selected.device) return;
+    const auto device = selected.device;
+    const auto& api = selected.api;
+
+    // The device's own name: with two OpenCL devices ArrayFire 3.10.0's
+    // af::deviceInfo can give one the other's (a processor named as the GPU)
+    const std::string name =
+        DeviceDisplayName(api.QueryString(device, kClDeviceName));
+    if (!name.empty()) {
+        info.name = name;
+        info.name_known = true;
+        info.name_is_fallback = false;
     }
 
     ClUlong type = 0;
@@ -189,6 +210,12 @@ void EnrichOpenClIdentity(DeviceInfo& info) {
         info.memory_total = static_cast<size_t>(total_memory);
         info.memory_total_known = true;
     }
+
+    ClBool host_unified = 0;
+    info.shares_host_memory_known =
+        api.Query(device, kClDeviceHostUnifiedMemory, host_unified);
+    info.shares_host_memory =
+        info.shares_host_memory_known && host_unified == kClTrue;
 
     info.provider = api.QueryString(device, kClDeviceVendor);
     info.provider_known = !info.provider.empty();
@@ -325,6 +352,13 @@ void EnrichCudaIdentity(DeviceInfo& info) {
     }
 
     if (cu_device_get_attribute) {
+        constexpr int kIntegrated = 18;
+        int integrated = 0;
+        info.shares_host_memory_known =
+            cu_device_get_attribute(&integrated, kIntegrated, cuda_device) == 0;
+        info.shares_host_memory =
+            info.shares_host_memory_known && integrated != 0;
+
         constexpr int kPciBusId = 33;
         constexpr int kPciDeviceId = 34;
         constexpr int kPciDomainId = 50;
@@ -344,6 +378,22 @@ void EnrichCudaIdentity(DeviceInfo& info) {
 }
 
 } // namespace
+
+std::size_t SelectedKernelParameterBytes() {
+    const auto backend = af::getActiveBackend();
+    if (backend == AF_BACKEND_CPU) return 0;
+    if (backend == AF_BACKEND_CUDA) return 4096;  // Portable CUDA argument budget.
+#ifdef CYXWIZ_ENABLE_OPENCL
+    if (backend == AF_BACKEND_OPENCL) {
+        const SelectedOpenClDevice selected;
+        std::size_t bytes = 0;
+        if (selected.device && selected.api.Query(selected.device, kClDeviceMaxParameterSize, bytes) && bytes)
+            return bytes;
+    }
+#endif
+    // Keep execution on the selected device even if the limit is unknown.
+    return 1024;
+}
 
 void FinalizeDeviceIdentity(DeviceInfo& info) {
     info.physical_fingerprint.clear();
@@ -413,6 +463,11 @@ void EnrichSelectedDeviceIdentity(DeviceInfo& info) {
 #endif
     } catch (const std::exception&) {
         // Optional identity telemetry remains explicitly unknown.
+    }
+    // A processor's memory is the computer's, whichever backend runs it.
+    if (info.kind == DeviceKind::CPU) {
+        info.shares_host_memory = true;
+        info.shares_host_memory_known = true;
     }
     // What the device has free right now, for every program (a reading at
     // listing time; ReadDeviceMemoryFree gives a fresh one). The card is named

@@ -5,7 +5,7 @@ type: reference
 area: general
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: main-window
 last_reviewed: 2026-11-27
 related:
@@ -18,8 +18,8 @@ redirect_from: []
 
 The account chip at the top-right corner of the menu bar signs you in to
 the CyxWiz server side. You need to be signed in only for **Deploy >
-Connect to Server...** and **Deploy > Deploy to Server Node...**; building
-and training graphs on your computer works signed out.
+Connect to Server...**; building and training graphs, and serving models on your
+computer, work signed out.
 
 The chip itself is described in [Menus](menus.md#the-right-end-of-the-menu-bar).
 

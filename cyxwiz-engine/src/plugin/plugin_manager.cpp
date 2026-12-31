@@ -17,8 +17,6 @@
 #include "interfaces/i_panel_provider.h"
 #include "interfaces/i_node_provider.h"
 #include "interfaces/i_simulation_provider.h"
-#include "interfaces/i_environment_provider.h"
-#include "interfaces/i_task_provider.h"
 #include "interfaces/i_tensor_node_provider.h"
 #include <cyxwiz/sequential.h>
 #include "interfaces/i_training_hook.h"
@@ -432,9 +430,9 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         bool load_ok = false;
         auto result = security::SafeExecuteBool(plugin_id, "OnLoad",
             [&]() { return plugin->instance->OnLoad(*ctx); }, load_ok);
-        if (result.crashed || !result.success) {
+        if (!result.success) {
             plugin->state = PluginState::Failed;
-            plugin->error_message = result.crashed ? result.error_message : "OnLoad() failed";
+            plugin->error_message = result.error_message;
             return false;
         }
         if (!load_ok) {
@@ -474,9 +472,9 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         bool init_ok = false;
         auto result = security::SafeExecuteBool(plugin_id, "OnInitialize",
             [&]() { return plugin->instance->OnInitialize(*ctx); }, init_ok);
-        if (result.crashed || !result.success) {
+        if (!result.success) {
             plugin->state = PluginState::Failed;
-            plugin->error_message = result.crashed ? result.error_message : "OnInitialize() failed";
+            plugin->error_message = result.error_message;
             return false;
         }
         if (!init_ok) {
@@ -498,7 +496,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         // offer is not registered and the reason is reported.
         const auto permitted = [&](PluginPermission permission, const char* what) {
             if (ctx->CheckPermission(permission, what)) return true;
-            plugin->skipped_nodes.push_back(std::string(what) + ": GetRequiredPermissions() does not include the " +
+            plugin->skipped_nodes.push_back(std::string(what) + ": the plugin does not ask for the " +
                                             ctx->PermissionLabel(permission) + " permission");
             return false;
         };
@@ -520,7 +518,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 }
                 spdlog::info("PluginManager: Registered {} panels for '{}'", dll_panels.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -536,7 +534,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& command : commands) PluginCommandRegistry::Instance().Register(plugin_id, command, p);
                 spdlog::info("PluginManager: Registered {} menu commands for '{}'", commands.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -552,7 +550,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& section : sections) PluginPreferencesRegistry::Instance().Register(plugin_id, section, p);
                 spdlog::info("PluginManager: Registered {} Preferences sections for '{}'", sections.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -568,48 +566,40 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& node : nodes) PluginSimulationRegistry::Instance().Register(plugin_id, node, p);
                 spdlog::info("PluginManager: Registered {} simulation nodes for '{}'", nodes.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
             }
         }
 
-        // Register the environments for reinforcement learning (plugin API 1.4, with crash isolation)
-        auto* environment_provider = static_cast<IEnvironmentProvider*>(instance->QueryInterface("IEnvironmentProvider"));
-        if (environment_provider && !permitted(PluginPermission::Training, "IEnvironmentProvider")) environment_provider = nullptr;
-        if (auto* p = environment_provider) {
+        // Register the environments for reinforcement learning and the tasks built in the graph
+        // (plugin/environment_api.h; every call is crash-isolated in there). Without them the rest of the
+        // plugin still works: what is wrong is reported and it goes on, unless it crashed.
+        const auto* environments = static_cast<const CyxwizEnvironmentApi*>(instance->QueryInterface(CYXWIZ_ENVIRONMENT_API_NAME));
+        if (environments && permitted(PluginPermission::Training, "Environments")) {
             auto& lease = extension_leases_[plugin_id];
             if (!lease) lease = std::make_shared<ExtensionLease>();
-            auto reg_result = security::SafeExecute(plugin_id, "RegisterEnvironments", [&]() {
-                const auto environments = p->GetEnvironments();
-                for (const auto& environment : environments)
-                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease);
-                spdlog::info("PluginManager: Registered {} environments for '{}'", environments.size(), plugin_id);
-            });
-            if (reg_result.crashed) {
+            const auto added = [&](const char* what, const PluginOffer& offer) {
+                if (offer.reply == PluginReply::Done)
+                    spdlog::info("PluginManager: Registered {} {} for '{}'", offer.listed, what, plugin_id);
+                if (offer.reply == PluginReply::Refused) {
+                    spdlog::warn("PluginManager: the {} of '{}' are not added: {}", what, plugin_id, offer.words);
+                    plugin->skipped_nodes.push_back(std::string("Its ") + what + ": " +
+                                                    (offer.words.empty() ? "it does not say which it has" : offer.words));
+                }
+                if (offer.reply != PluginReply::Failed) return true;
                 plugin->state = PluginState::Failed;
-                plugin->error_message = reg_result.error_message;
+                plugin->error_message = offer.words;
                 return false;
-            }
-        }
-
-        // Register the tasks built in the graph (plugin API 1.7, with crash isolation)
-        auto* task_provider = static_cast<ITaskProvider*>(instance->QueryInterface("ITaskProvider"));
-        if (task_provider && !permitted(PluginPermission::Training, "ITaskProvider")) task_provider = nullptr;
-        if (auto* p = task_provider) {
-            auto& lease = extension_leases_[plugin_id];
-            if (!lease) lease = std::make_shared<ExtensionLease>();
-            auto reg_result = security::SafeExecute(plugin_id, "RegisterTasks", [&]() {
-                const auto description = p->DescribeTasks();
-                PluginTaskRegistry::Instance().Register(plugin_id, description, p, lease);
-                spdlog::info("PluginManager: Registered {} task term kinds for '{}'", description.kinds.size(), plugin_id);
-            });
-            if (reg_result.crashed) {
-                plugin->state = PluginState::Failed;
-                plugin->error_message = reg_result.error_message;
+            };
+            if (!added("environments", PluginEnvironmentRegistry::Instance().Register(plugin_id, environments, lease)) ||
+                !added("task term kinds", PluginTaskRegistry::Instance().Register(plugin_id, environments, lease)))
                 return false;
-            }
+        } else if (!environments && instance->QueryInterface("IEnvironmentProvider")) {
+            // The author did as for the other interfaces: without this, nothing would show and nothing say why
+            plugin->skipped_nodes.push_back("Its environments: QueryInterface must return them through PluginEnvironments "
+                                            "(plugin/environment_plugin.h), not as an IEnvironmentProvider");
         }
 
         // Register nodes (with crash isolation)
@@ -679,7 +669,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterNodes", [&]() {
                 p->EnumerateNodeTypes(cb);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -766,7 +756,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterTensorNodes", [&]() {
                 p->EnumerateTensorNodes(cb);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -782,7 +772,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterTrainingHook", [&]() {
                 PluginTrainingHookManager::Instance().RegisterHook(plugin_id, p);
             });
-            if (!reg_result.crashed) {
+            if (reg_result.success) {
                 spdlog::info("PluginManager: Registered ITrainingHook for '{}'", plugin_id);
             }
         }

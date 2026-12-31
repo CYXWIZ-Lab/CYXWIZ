@@ -1,26 +1,18 @@
 #include "model_stage.h"
 
 #include "dataset_batcher.h"
+#include "model_cut_contract.h"
 #include "optimizer_step.h"
 #include "sequence_length_readers.h"
 #include "training_parameter_contract.h"
 
 #include <algorithm>
-#include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
 
 namespace {
-
-// A TimeDistributed layer that shares the nearest Embedding's table
-// (the builder's TiedOutputProjectionModule).
-bool TiesEmbedding(const CompiledLayer& layer) {
-    if (layer.type != gui::NodeType::TimeDistributed) return false;
-    const auto tie = layer.parameters.find("tie_embedding");
-    return tie != layer.parameters.end() && (tie->second == "true" || tie->second == "1" || tie->second == "True");
-}
 
 std::string LayerWords(const TrainingConfiguration& config, size_t i) {
     return "layer " + std::to_string(i) + " ('" + config.layers[i].name + "')";
@@ -42,21 +34,19 @@ std::string ModelStage::StageProblem(const TrainingConfiguration& config, const 
     std::vector<size_t> cuts;
     if (range.first_layer > 0) cuts.push_back(range.first_layer);
     if (range.end_layer < layers) cuts.push_back(range.end_layer);
-    for (size_t j = 0; j < layers; ++j) {
-        if (!TiesEmbedding(config.layers[j])) continue;
-        std::optional<size_t> embedding;
-        for (size_t e = j; e-- > 0 && !embedding;)
-            if (config.layers[e].type == gui::NodeType::Embedding) embedding = e;
-        if (!embedding) continue;  // the builder refuses it itself
-        for (const size_t cut : cuts) {
-            if (*embedding < cut && cut <= j) {
-                return LayerWords(config, j) + " shares the Embedding table of " + LayerWords(config, *embedding) +
-                       ": a cut between a tied output projection and its Embedding is not supported";
-            }
-        }
-    }
     if (cuts.empty()) return {};  // the whole model: nothing crosses a stage
 
+    ModelCutContract contract;
+    std::string error;
+    if (!DescribeModelCuts(config, contract, error)) return error;
+    for (const size_t cut : cuts) {
+        const CutAnswer answer = MayCutBetweenMachines(contract, UnitsBeforeLayer(config, cut));
+        if (answer.verdict != CutVerdict::No) continue;
+        std::string why;
+        for (const std::string& reason : answer.reasons) why += (why.empty() ? "" : "; ") + reason;
+        return "the model cannot be cut before " + LayerWords(config, cut) + ": " + why;
+    }
+    // What a cut may need care for, and this version does not take care of.
     const auto reads = LayersReadingSequenceLengths(config);
     if (const auto reader = std::find(reads.begin(), reads.end(), true); reader != reads.end()) {
         return LayerWords(config, static_cast<size_t>(reader - reads.begin())) +

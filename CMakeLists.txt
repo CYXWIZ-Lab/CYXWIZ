@@ -1,5 +1,30 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Standalone Windows CMake configurations also need the GLFW activation fix,
+# and DuckDB's for the newer compilers of Visual Studio 2026.
+# The toolchain runs the manifest install inside project().
+if(CMAKE_HOST_WIN32 AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports" IN_LIST VCPKG_OVERLAY_PORTS)
+    foreach(port glfw3 duckdb)
+        if(NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/${port}" IN_LIST VCPKG_OVERLAY_PORTS)
+            list(APPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/${port}")
+        endif()
+    endforeach()
+endif()
+# A library's build files go once it is installed: together they take tens of
+# gigabytes. Its logs stay, and so do the downloads.
+if(NOT DEFINED VCPKG_INSTALL_OPTIONS)
+    set(VCPKG_INSTALL_OPTIONS --clean-buildtrees-after-build --clean-packages-after-build)
+endif()
+# vcpkg builds with the installed CMake when that is newer than its own (3.31),
+# and boost-locale 1.89 does not configure with CMake 4.5: vcpkg then takes its own.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.5 AND NOT DEFINED ENV{VCPKG_FORCE_SYSTEM_BINARIES})
+    set(ENV{VCPKG_FORCE_DOWNLOADED_BINARIES} 1)
+endif()
+if(CMAKE_HOST_WIN32 AND NOT CYXWIZ_BUILD_INSTALLER_ONLY)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyxWizArrayFireWindows.cmake")
+    cyxwiz_check_arrayfire_before_libraries()
+endif()
+
 project(CyxWiz
     VERSION 0.1.0
     DESCRIPTION "CyxWiz visual machine-learning and data workflow platform"
@@ -240,6 +265,15 @@ if(CYXWIZ_ENABLE_PYTHON)
 
     if(Python3_FOUND)
         message(STATUS "Python ${Python3_VERSION} found at ${Python3_EXECUTABLE}")
+        # The PYTHONHOME of this Python, for the tests that start their own
+        # interpreter: the folder its standard library belongs to. On Windows
+        # the interpreter's; elsewhere the library is in <home>/lib/python3.x
+        # and the interpreter may be in another folder (vcpkg: tools/python3).
+        if(WIN32)
+            get_filename_component(CYXWIZ_TEST_PYTHON_HOME "${Python3_EXECUTABLE}" DIRECTORY)
+        else()
+            get_filename_component(CYXWIZ_TEST_PYTHON_HOME "${Python3_STDLIB}/../.." ABSOLUTE)
+        endif()
         set(PYBIND11_PYTHON_VERSION ${Python3_VERSION})
         set(PYBIND11_FINDPYTHON ON)
     endif()
@@ -264,6 +298,13 @@ if(CYXWIZ_ENABLE_PYTHON)
     if(Python3_FOUND AND pybind11_FOUND)
         message(STATUS "pybind11 found - Python scripting enabled")
         set(CYXWIZ_HAS_PYTHON ON CACHE BOOL "Python available" FORCE)
+        # Linux with a static libpython (vcpkg's): Python's modules (csv, NumPy,
+        # pycyxwiz) take its symbols from the program, which hides them unless
+        # it is told to export them. A shared libpython gives them itself.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_LIBRARIES MATCHES "libpython[^;]*\\.a")
+            set_property(TARGET pybind11::embed APPEND PROPERTY INTERFACE_LINK_OPTIONS
+                "LINKER:--export-dynamic-symbol=Py*" "LINKER:--export-dynamic-symbol=_Py*")
+        endif()
     elseif(CYXWIZ_REQUIRE_PYTHON)
         message(FATAL_ERROR "Python 3.12 development files and pybind11 are required (CYXWIZ_REQUIRE_PYTHON=ON)")
     else()
@@ -572,6 +613,8 @@ if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(plugins/examples/image_nodes)
     add_subdirectory(plugins/examples/activation_nodes)
     add_subdirectory(plugins/examples/data_formats)
+    # A plugin that is only an environment for reinforcement learning, in the SDK as the one before it
+    add_subdirectory(plugins/examples/motor_environment)
     # A plugin with a panel, also built from the installed SDK by scripts/sdk/check_plugin_sdk.sh
     add_subdirectory(plugins/examples/panel_example)
     # A plugin that brings a program and starts it, built from the SDK the same way

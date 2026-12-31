@@ -64,6 +64,7 @@ struct TrainingConfig {
     float beta1 = 0.9f;             // Adam
     float beta2 = 0.999f;           // Adam
     float epsilon = 1e-8f;          // Adam
+    std::map<std::string, double> optimizer_options;  // settings beyond the legacy fields
 
     // Training settings
     int batch_size = 32;
@@ -101,6 +102,9 @@ struct ExportOptions {
     std::string text_tokenizer_model_path;
     std::string text_tokenizer_model_data;
     std::optional<TrainingConfig> trained_config;
+    // The Train classes a Cosine Dense counted; the saved graph has them typed,
+    // so the model is rebuilt without its data. 0: none counted.
+    size_t counted_classes = 0;
 
     // Optional sequence deployment assets for CyxModel packages.
     // When empty, ModelExporter may infer these from graph_json for
@@ -233,6 +237,7 @@ struct ProbeResult {
     int num_parameters = 0;
     int num_layers = 0;
     size_t file_size = 0;
+    std::vector<int64_t> input_shape;  // that its training fed it, without the rows; empty: not recorded
 
     // Layer information
     std::vector<std::string> layer_names;
@@ -303,6 +308,9 @@ struct WeightsManifest {
     size_t total_bytes = 0;
 };
 
+// TrainingHistory::best_by in a file whose history says nothing of a best.
+inline constexpr const char* kBestNotKnown = "not_known";
+
 /**
  * Training history stored in .cyxmodel
  */
@@ -313,13 +321,30 @@ struct TrainingHistory {
     std::vector<float> val_accuracy_history;
     std::vector<float> learning_rate_history;
 
+    // The run's own measure (run_measure.h) by its key ("c_index"; empty:
+    // none): a value per epoch and per validated epoch (NaN: nothing to
+    // measure), and the best validation value when it judged the run. The
+    // file keeps them under the key: "c_index", "val_c_index".
+    std::string measure;
+    std::vector<float> measure_history;
+    std::vector<float> val_measure_history;
+    std::optional<float> best_val_measure;
+
     // Per-epoch timestamps (optional)
     std::vector<int64_t> epoch_timestamps;
 
-    // Best metrics
+    // The highest training accuracy and the lowest training loss of any epoch.
     float best_accuracy = 0.0f;
     float best_loss = std::numeric_limits<float>::max();
+    // The best epoch as the run judged it (the first epoch is 1; 0: not known)
+    // and the series that chose it: "val_<measure>", "val_loss", or "loss" for
+    // a run without validation. Left empty, the file says kBestNotKnown, with
+    // epoch 0 and no best loss or accuracy (a model trained on a remote node:
+    // its series are the progress reports, not the epochs). A file without the
+    // second (an older Engine's) has the lowest training loss's epoch, counted
+    // from 0; it reads as empty.
     int best_epoch = 0;
+    std::string best_by;
 };
 
 // An extension node type the model needs (TOFIX125 P6): from the graph's

@@ -17,7 +17,7 @@ enum class RemoteStatusKind { Ok, Failed, Pending, None };
 
 // ---- Will this job fit? ------------------------------------------------------
 
-enum class JobEstimateState { NotStarted, Running, Ready, Failed };
+enum class JobEstimateState { NotStarted, Running, Ready, Failed, Waiting };
 
 struct JobFitInputs {
     JobEstimateState estimate = JobEstimateState::NotStarted;

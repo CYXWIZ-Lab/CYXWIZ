@@ -3,6 +3,7 @@
 #include "rl_graph_presentation.h"
 #include "rl_graph_task.h"
 #include "rl/learner_networks.h"
+#include "rl/training_environment.h"
 
 #include <cyxwiz/error_codes.h>
 #include <cyxwiz/fused_mlp.h>
@@ -33,13 +34,11 @@ std::string Param(const gui::MLNode& node, const char* key, const char* fallback
     return it == node.parameters.end() || it->second.empty() ? fallback : it->second;
 }
 
-// Continuous actions with a finite low and high bound each (SAC and TD3 squash into them)
+// Actions with a finite low and high bound each (SAC and TD3 squash into them)
 bool BoundedActions(const plugin::PluginEnvironmentInfo& info) {
-    const auto size = static_cast<size_t>(std::max(info.action_size, 0));
-    if (info.action_low.size() != size || info.action_high.size() != size) return false;
-    for (size_t i = 0; i < size; ++i)
-        if (!std::isfinite(info.action_low[i]) || !std::isfinite(info.action_high[i])) return false;
-    return true;
+    return std::all_of(info.actions.begin(), info.actions.end(), [](const auto& action) {
+        return std::isfinite(action.low) && std::isfinite(action.high);
+    });
 }
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::MLNode& node, size_t input) {
@@ -164,6 +163,20 @@ uint64_t RLSeed(const RLTrainingConfiguration& c) {
             break;
     }
     return c.ppo.seed;
+}
+
+int64_t RLTotalSteps(const RLTrainingConfiguration& c) {
+    switch (c.algorithm) {
+        case RLAlgorithm::SAC:
+            return c.sac.total_timesteps;
+        case RLAlgorithm::TD3:
+            return c.td3.total_timesteps;
+        case RLAlgorithm::DQN:
+            return c.dqn.total_timesteps;
+        case RLAlgorithm::PPO:
+            break;
+    }
+    return c.ppo.total_timesteps;
 }
 
 namespace {
@@ -410,6 +423,15 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
             issue(IssueLevel::Warning,
                   "The environment picked here has a task of its own: the task nodes wired into it are not used",
                   env, errors::Compiler::InvalidConnectivity);
+        // A setting written without its prefix (a graph made by hand or by a script) is not read: say so
+        if (found) {
+            for (const auto& setting : rl->environment.settings)
+                if (env->parameters.count(setting.key) != 0 && setting.key != "environment" && setting.key != "copies")
+                    issue(IssueLevel::Warning,
+                          "\"" + setting.key + "\" is not used: " + setting.label + " is read from \"" +
+                              rl_graph::kSettingPrefix + setting.key + "\"",
+                          env, errors::Compiler::InvalidParameter);
+        }
         if (!task_read) {  // the task cannot be handed over as it is
             const gui::MLNode* at = FindNodeById(task_problem.node_id, nodes);
             error(task_problem.message, at ? at : env, errors::Compiler::InvalidParameter);
@@ -423,10 +445,14 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
             const std::string provider = colon == std::string::npos ? "" : rl->environment_key.substr(0, colon);
             error(rl->environment_key.empty()
                       ? std::string("Pick an environment")
-                      : id + " comes from the plugin " + provider + ", which is not loaded: load it in Plugin Manager",
+                      : id + " comes from the plugin " + provider + ", which is not loaded or does not offer it: load the plugin in Plugin "
+                        "Manager, or pick another environment",
                   env, errors::Compiler::MissingTrainingPathNode);
             env = nullptr;
-        } else if (twin_q && rl->environment.discrete_actions) {
+        } else if (const std::string cannot = rl::CannotLearn(rl->environment); !cannot.empty()) {
+            error(rl->environment.id + " " + cannot, learner, errors::Compiler::UnsupportedTrainingNode);
+            env = nullptr;
+        } else if (twin_q && rl->environment.OneChoice()) {
             error(learner_name + " learns continuous actions, and " + rl->environment.id +
                       " has a choice of actions: train it with PPO or DQN",
                   learner, errors::Compiler::UnsupportedTrainingNode);
@@ -436,15 +462,15 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
                       " has actions without finite bounds: give its actuators a control range, or train it with PPO",
                   learner, errors::Compiler::UnsupportedTrainingNode);
             env = nullptr;
-        } else if (dqn && !rl->environment.discrete_actions) {
+        } else if (dqn && !rl->environment.OneChoice()) {
             error("DQN chooses among actions, and " + rl->environment.id +
                       " has continuous actions: train it with SAC, TD3 or PPO",
                   learner, errors::Compiler::UnsupportedTrainingNode);
             env = nullptr;
         } else {
-            rl->observation_size = static_cast<size_t>(rl->environment.observation_size);
-            rl->policy_outputs = static_cast<size_t>(rl->environment.discrete_actions ? rl->environment.action_count
-                                                                                     : rl->environment.action_size);
+            rl->observation_size = static_cast<size_t>(rl->environment.ObservationSize());
+            rl->policy_outputs = static_cast<size_t>(rl->environment.OneChoice() ? rl->environment.ChoiceCount()
+                                                                                     : rl->environment.ActionSize());
         }
     }
 
@@ -590,6 +616,13 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     if (learner && td3) {
         auto& c = rl->td3;
         read_loop_settings(c, {"256", "0.001", "0.005", "1"});
+        if (number("actor_warmup_updates", "0", v)) {
+            if (v < 0 || v > 1e9 || std::floor(v) != v)
+                error("Actor warm-up must be a whole number between 0 and 1000000000 updates", learner,
+                      errors::Compiler::InvalidParameter);
+            else
+                c.actor_warmup_updates = static_cast<int>(v);
+        }
         if (number("policy_delay", "2", v)) c.policy_delay = static_cast<int>(count(v, 1e9));
         if (number("action_noise_std", "0.1", v)) c.action_noise_std = static_cast<float>(v);
         if (number("target_policy_noise", "0.2", v)) c.target_policy_noise = static_cast<float>(v);
@@ -672,6 +705,40 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
                       std::to_string(c.n_steps) + " steps = " + std::to_string(rollout) +
                       "). Lower it, or raise Steps per copy or Copies",
                   ppo, errors::Compiler::InvalidParameter);
+    }
+
+    // ---- What the run keeps of itself: the learner's Checkpoints settings
+    // (rl/run_keeping.h), the same on every learner
+    if (learner) {
+        namespace keeping = rl_keeping;
+        const auto whole = [&](const char* key, int fallback, int& out) {
+            if (!number(key, std::to_string(fallback).c_str(), v)) return false;
+            out = static_cast<int>(count(v, 1e9));
+            return true;
+        };
+        int minutes = 0, keep = 0, starts = 0;
+        if (whole(keeping::kSaveEveryMinutes, keeping::kDefaultSaveEveryMinutes, minutes)) {
+            if (minutes < 0 || minutes > keeping::kMaxSaveEveryMinutes)
+                error("Save every must be from 0 to " + std::to_string(keeping::kMaxSaveEveryMinutes) + " minutes",
+                      learner, errors::Compiler::InvalidParameter);
+            else rl->keeping.save_every_seconds = 60.0 * minutes;
+        }
+        if (whole(keeping::kKeep, keeping::kDefaultKeep, keep)) {
+            if (keep < 0 || keep > keeping::kMaxKeep)
+                error("Keep resume checkpoints must be from 0 to " + std::to_string(keeping::kMaxKeep), learner,
+                      errors::Compiler::InvalidParameter);
+            else rl->keeping.keep = keep;
+        }
+        // Off: the last policy is kept, and the starts are not read
+        if (Param(*learner, keeping::kCompare, keeping::kDefaultCompare ? "true" : "false") != "true") {
+            rl->keeping.compare_starts = 0;
+        } else if (whole(keeping::kCompareStarts, keeping::kDefaultCompareStarts, starts)) {
+            if (starts < keeping::kMinCompareStarts || starts > keeping::kMaxCompareStarts)
+                error("Best and last are compared on " + std::to_string(keeping::kMinCompareStarts) + " to " +
+                          std::to_string(keeping::kMaxCompareStarts) + " starts",
+                      learner, errors::Compiler::InvalidParameter);
+            else rl->keeping.compare_starts = starts;
+        }
     }
 
     // ---- Every RL node takes part

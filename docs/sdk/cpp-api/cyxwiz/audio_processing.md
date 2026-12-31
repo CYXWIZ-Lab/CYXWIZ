@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -47,6 +47,38 @@ What an audio file holds, found by decoding all of it
 - `double rms = 0.0`: of the channels' average; 0: only silence
 - `bool valid = false`
 - `std::string error_message`: why the file cannot be used, without its name
+
+## AudioFileHeader
+
+`struct cyxwiz::AudioFileHeader`
+
+What an audio file's header says, without decoding it
+
+- `int sample_rate = 0`: Hz.
+- `int channels = 0`
+- `int64_t frames = -1`: -1: the header does not say
+- `std::string sample_format`: "16-bit", "32-bit float"; empty for a compressed format (MP3, Vorbis, Opus)
+- `bool valid = false`
+- `std::string error_message`: why the file cannot be opened, without its name
+
+## WavFormat
+
+`enum class cyxwiz::WavFormat`
+
+How a WAV file holds its samples
+
+- `Pcm16`: 16-bit integers: about 96 dB of range, read by everything
+- `Float32`: The samples as they are.
+
+## AudioWriteResult
+
+`struct cyxwiz::AudioWriteResult`
+
+What AudioProcessing::WriteAudioFile did
+
+- `bool valid = false`: The whole file is written.
+- `int64_t clipped = 0`: Pcm16: samples beyond full scale (outside [-1, 1]), written at full scale.
+- `std::string error_message`: Why there is no new file.
 
 ## SpectrogramConfig
 
@@ -106,6 +138,8 @@ MFCC configuration
 
 - `static AudioFileFacts CheckAudio(const std::filesystem::path& filepath)`: Decode a whole file, a block at a time (none of it is kept), and say what it holds. Invalid, with the reason: a file that cannot be opened or decoded to its end, is empty, holds samples that are not finite, or holds another number of frames than its header says (an MP3's header says none).
 
+- `static AudioFileHeader ReadAudioHeader(const std::filesystem::path& filepath)`: Read an audio file's header: its rate, channels, length and sample format. Quick whatever the file's length; the length is the header's claim (CheckAudio counts what the file holds).
+
 - `static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000)`: Load a whole audio file: ReadAudio, then Resample
 
   Parameters:
@@ -114,6 +148,19 @@ MFCC configuration
   - `target_sr`: Target sample rate (resamples if different, 0 = keep original)
 
   Returns: AudioData with samples
+
+**Writing**
+
+- `static AudioWriteResult WriteAudioFile(const std::filesystem::path& filepath, const std::vector<float>& samples, int sample_rate, WavFormat format = WavFormat::Pcm16)`: Write one channel of samples as a WAV file. The file is written beside `filepath` and then takes its place, so a failure leaves no half file and keeps the file that was there. ReadAudio gives the samples back: Float32 exactly, Pcm16 within half a step of 1 / 32768 (one step at +1, whose nearest value is 32767 / 32768).
+
+  Parameters:
+
+  - `filepath`: The file, in a folder that exists (a path, so any Unicode name); replaced if it exists
+  - `samples`: The sound, full scale at -1 and 1
+  - `sample_rate`: Hz
+  - `format`: 16-bit integers or 32-bit float
+
+  Returns: invalid, with the reason: no samples, a sample that is not a finite number, a rate below 1 Hz, more than a WAV file holds (4 GB), or a file that cannot be written
 
 **Feature Extraction**
 

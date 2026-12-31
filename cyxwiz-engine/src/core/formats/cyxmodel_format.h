@@ -18,6 +18,8 @@ struct CyxModelServingAssets {
     ProbeResult metadata;
     std::string tokenizer_config, tokenizer_vocab, tokenizer_model;
     std::string token_vocab, pos_vocab, tag_vocab;
+    // Height, width and channels of one sample, when the first layer takes it like that (a convolution)
+    std::vector<size_t> picture_shape;
 };
 
 /**

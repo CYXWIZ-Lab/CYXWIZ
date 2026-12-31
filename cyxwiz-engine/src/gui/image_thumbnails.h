@@ -55,7 +55,6 @@ private:
         bool queued = false;
     };
     void Work();
-    Decoded Decode(const std::string& path) const;
 
     const int size_;
     const size_t capacity_;

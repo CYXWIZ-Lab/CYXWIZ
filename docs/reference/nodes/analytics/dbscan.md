@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -42,7 +42,7 @@ Runs DBSCAN on selected numeric features and appends an Int32 cluster_id column;
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional label column excluded from automatic feature detection. |
 |   | eps | `eps` | Number | `0.5` |   | The run | Positive neighborhood radius. |
 |   | min_samples | `min_samples` | Integer | `5` | `1-2147483647` | The run | Minimum neighborhood size for a core point. |

@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -17,7 +17,7 @@ related:
 
 Saved tree model inference.
 
-Loads a native CyxWiz tree-family model artifact and appends a prediction column.
+Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or, for a Gradient Boosting model, a Float64 number (saved with the objective Numbers) or each row's Float64 risk, higher = the event sooner (Time to event).
 
 | | |
 | --- | --- |
@@ -36,7 +36,7 @@ Loads a native CyxWiz tree-family model artifact and appends a prediction column
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Predictions** | Dataset | Yes | 1 | Input table plus prediction column |
+| **Predictions** | Dataset | Yes | 1 | Input table plus prediction column: the class, or a Float64 number or risk (Gradient Boosting, Numbers or Time to event) |
 
 ## Settings
 
@@ -44,7 +44,7 @@ Loads a native CyxWiz tree-family model artifact and appends a prediction column
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Artifact | Model path | `model_path` | Text | (empty) |   | The run | Saved JSON tree-family artifact to load. Required. |
 | Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty uses the artifact's saved feature order. |
-| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column. |
+| Output | Prediction column | `prediction_col` | Text | `prediction` |   | The run | Name of the appended prediction column; it must be a new one, so two model steps in a row need two names. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

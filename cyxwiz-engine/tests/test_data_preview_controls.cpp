@@ -1,4 +1,5 @@
 #include "../src/gui/data_preview_table_renderer.h"
+#include "../src/gui/generation_label.h"
 #include "../src/gui/ui_buttons.h"
 #include "../src/gui/preview/preview_renderer.h"
 #include "../src/gui/preview/hex_preview.h"
@@ -32,6 +33,28 @@ int main() {
     unsigned char* pixels = nullptr;
     int width = 0, height = 0;
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+    ImGui::NewFrame();
+    const std::string prompt = "Caf\xc3\xa9 d\xc3\xa9j\xc3\xa0 \xe6\x9d\xb1\xe4\xba\xac "
+                               "\xf0\x9f\x99\x82 ma\xc3\xb1" "ana \xc3\xa9t\xc3\xa9";
+    const std::string prefix = "1  ";
+    Check(gui::FitGenerationLabel(prompt + "\nsecond line", 800.0f, prefix) == prefix + prompt,
+          "generation labels keep the first line");
+    bool truncated = false;
+    for (int w = 60; w < 300; ++w) {
+        const auto label = gui::FitGenerationLabel(prompt, static_cast<float>(w), prefix);
+        Check(label.rfind(prefix, 0) == 0, "prompt number survives clipping");
+        Check(ImGui::CalcTextSize(label.c_str()).x <= static_cast<float>(w), "generation label fits");
+        if (label == prefix + prompt) continue;
+        truncated = true;
+        Check(label.size() >= prefix.size() + 3 && label.substr(label.size() - 3) == "...", "clipping marker");
+        const size_t kept = label.size() - prefix.size() - 3;
+        Check(kept < prompt.size() && label.substr(prefix.size(), kept) == prompt.substr(0, kept) &&
+                  (static_cast<unsigned char>(prompt[kept]) & 0xC0) != 0x80,
+              "generation labels end at UTF-8 character boundaries");
+    }
+    Check(truncated, "exercise narrow prompt widths");
+    ImGui::EndFrame();
 
     gui::DataPreviewViewState state;
     const std::vector<cyxwiz::DataPreviewColumn> columns = {{"statement"}, {"status"}};

@@ -8,6 +8,7 @@
 #include "graph_training_prep.h"
 #include "node_metadata_registry.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "project_data_path.h"
 #include "pipeline_runtime_capabilities.h"
 #include "run_resolver.h"
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <thread>
 #include <cctype>
 #include <cstdlib>
@@ -153,10 +156,10 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         }
         if (path.empty()) return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "' has no file");
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec)) {
+        if (!std::filesystem::is_regular_file(PathFromText(path), ec)) {
             return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "': file not found: " + path);
         }
-        const std::string extension = Lower(std::filesystem::path(path).extension().string());
+        const std::string extension = Lower(PathText(PathFromText(path).extension()));
         std::shared_ptr<ArrowDataset> dataset;
         if (extension == ".parquet") {
             auto file = ParquetBackedDataset::Open(path, name);
@@ -285,6 +288,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     };
     const TrainingRecipe recipe = ResolveRun(config, data);
     if (!recipe) return Fail(TrainingFailureKind::DataError, recipe.error);
+    const std::chrono::minutes checkpoint_every(config.resume_checkpoint_every_minutes);  // the Data Loader's
     std::string executor_error;
     const std::unique_ptr<TrainingExecutor> executor = recipe.make(std::move(config), batch_size, executor_error);
     if (!executor) return Fail(TrainingFailureKind::DataError, executor_error);
@@ -308,20 +312,18 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             // checkpoints (TOFIX242 2.6d).
             executor->SetRunFolder(request.resume_checkpoint_root);
             executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
+            executor->SetResumeCheckpointInterval(checkpoint_every);
             if (callbacks.on_checkpoint) {
-                executor->SetResumeCheckpointCallback(
-                    [&callbacks](const std::filesystem::path& checkpoint, int epoch, int next_batch) {
-                        callbacks.on_checkpoint(checkpoint.string(), epoch, next_batch);
-                    });
+                executor->SetResumeCheckpointCallback(callbacks.on_checkpoint);
             }
         }
         if (!request.resume_from.empty()) {
-            std::filesystem::path from = request.resume_from;
+            std::filesystem::path from = PathFromText(request.resume_from);
             if (request.resume_from == "latest") {
                 const auto latest = FindRunCheckpoint(request.resume_checkpoint_root, RunCheckpoint::LatestResume);
                 if (!latest) {
                     return Fail(TrainingFailureKind::DataError,
-                                "no resume checkpoint under " + request.resume_checkpoint_root);
+                                "no resume checkpoint under " + PathText(request.resume_checkpoint_root));
                 }
                 from = *latest;
             }
@@ -329,67 +331,93 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         }
     }
 
-    // Cancellation: a watcher asks the executor to stop cooperatively.
     GraphTrainingJobResult result;
     result.timing.tokens_per_sample = tokens_per_sample;
     std::atomic<long long> batches{0};
-    const BatchCallback on_batch = [&](int epoch, int batch, int total, float loss, float accuracy) {
-        ++batches;
-        if (callbacks.on_batch) callbacks.on_batch(epoch, batch, total, loss, accuracy);
-        // A pause asked for now holds the next batch: the executor waits at
-        // the top of each batch. The watcher's 200 ms poll alone let batches
-        // run on after the request.
-        if (callbacks.should_pause && !executor->IsPaused() && callbacks.should_pause()) executor->Pause();
-    };
     const auto seconds_since = [](std::chrono::steady_clock::time_point start) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     };
-    std::atomic<bool> finished{false};
-    std::thread watcher;
-    if (callbacks.should_cancel || callbacks.should_pause || callbacks.should_stop_with_checkpoint) {
-        // Cancel and pause reach the executor from here; it honours both
-        // between batches (Stop, and Pause/Resume via WaitWhilePaused). The
-        // batch callback can pause too, so the watcher follows the
-        // executor's state rather than its own.
-        watcher = std::thread([&] {
-            while (!finished.load()) {
-                if (callbacks.should_cancel && callbacks.should_cancel()) {
-                    result.cancelled = true;
-                    executor->Stop();
-                    return;
-                }
-                if (callbacks.should_stop_with_checkpoint && callbacks.should_stop_with_checkpoint()) {
-                    result.cancelled = true;
-                    executor->StopWithCheckpoint();
-                    return;
-                }
-                const bool pause = callbacks.should_pause && callbacks.should_pause();
-                if (pause && !executor->IsPaused()) {
-                    executor->Pause();
-                } else if (!pause && executor->IsPaused()) {
-                    executor->Resume();
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Check at the batch boundary so a one-step probe really stops after
+    // one step. Keep a watcher for long batches and paused executors. Only
+    // one thread may invoke the control callbacks at a time.
+    const bool controlled = callbacks.should_cancel || callbacks.should_pause || callbacks.should_stop_with_checkpoint;
+    std::mutex control;
+    std::condition_variable wake;
+    bool finished = false;
+    std::exception_ptr control_error;
+    const auto poll_locked = [&] {
+        if (result.cancelled || control_error) return;
+        try {
+            if (callbacks.should_cancel && callbacks.should_cancel()) {
+                result.cancelled = true;
+                executor->Stop();
+            } else if (callbacks.should_stop_with_checkpoint && callbacks.should_stop_with_checkpoint()) {
+                result.cancelled = true;
+                executor->StopWithCheckpoint();
+            } else if (callbacks.should_pause) {
+                const bool pause = callbacks.should_pause();
+                if (pause && !executor->IsPaused()) executor->Pause();
+                else if (!pause && executor->IsPaused()) executor->Resume();
             }
-        });
-    }
+        } catch (...) {
+            control_error = std::current_exception();
+            executor->Stop();
+        }
+    };
+    const BatchCallback on_batch = [&](int epoch, int batch, int total, float loss, float accuracy) {
+        ++batches;
+        if (callbacks.on_batch) callbacks.on_batch(epoch, batch, total, loss, accuracy);
+        if (controlled) {
+            std::lock_guard<std::mutex> lock(control);
+            poll_locked();
+        }
+    };
+
     result.timing.prepare_seconds = seconds_since(job_start);
-    if (callbacks.on_start) callbacks.on_start(epochs, batch_size);
-    const auto train_start = std::chrono::steady_clock::now();
+    auto train_start = std::chrono::steady_clock::now();
+    std::thread watcher;
+    std::exception_ptr failure;
     try {
+        if (callbacks.on_start) callbacks.on_start(epochs, batch_size);
+        if (controlled) {
+            watcher = std::thread([&] {
+                std::unique_lock<std::mutex> lock(control);
+                while (!finished) {
+                    poll_locked();
+                    if (result.cancelled || control_error) return;
+                    wake.wait_for(lock, std::chrono::milliseconds(200), [&] { return finished; });
+                }
+            });
+        }
+        train_start = std::chrono::steady_clock::now();
         executor->Train(epochs, batch_size, on_batch, callbacks.on_epoch);
-    } catch (const std::exception& e) {
-        finished.store(true);
-        if (watcher.joinable()) watcher.join();
-        auto failed = Fail(ClassifyTrainingFailure(e.what()), std::string("training failed: ") + e.what());
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    if (watcher.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(control);
+            finished = true;
+        }
+        wake.notify_one();
+        watcher.join();
+    }
+    if (control_error || failure) {
+        std::string reason = "unknown callback failure";
+        try {
+            std::rethrow_exception(control_error ? control_error : failure);
+        } catch (const std::exception& e) {
+            reason = e.what();
+        } catch (...) {
+        }
+        auto failed = Fail(ClassifyTrainingFailure(reason), "training failed: " + reason);
         failed.timing = result.timing;
         failed.timing.train_seconds = seconds_since(train_start);
         failed.timing.batches_trained = batches.load();
         failed.timing.samples_trained = executor->GetLiveMetrics().samples_trained;
         return failed;
     }
-    finished.store(true);
-    if (watcher.joinable()) watcher.join();
     result.timing.train_seconds = seconds_since(train_start);
     result.timing.batches_trained = batches.load();
     // The batches' sizes summed (TOFIX242 2.2e): batches x batch size
@@ -432,11 +460,43 @@ GraphLoopSettings GraphJobLoopSettings(const std::string& graph_json) {
     return GraphCompiler().ReadLoopSettings(graph.nodes, graph.links);
 }
 
+namespace {
+
+// A server node has a job's datasets and nothing else of the user's: any other
+// file a graph names would be one of that computer.
+bool NamesAnotherFile(const GraphDocument& graph, std::string& error) {
+    for (const auto& node : graph.nodes) {
+        if (node.type == gui::NodeType::DataInput) continue;  // its file is the one that is sent
+        if (node.type == gui::NodeType::EmbeddingOutput) {
+            error = "Embedding Output '" + node.name + "' writes its file on the computer that trains, and a server "
+                    "node does not send it back. Remove the node, or train the graph on this computer.";
+            return true;
+        }
+        for (const auto& [key, value] : node.parameters) {
+            // Training opens none of these: a node keeps checkpoints in its own folder, an
+            // export reads the tag list, the Embedding's window writes the starter matrix.
+            if (value.empty() || key == "checkpoint_dir" || key == "tag_vocab_file" || key == "output_weights_file") continue;
+            if (key != "path" && key != "initialize_from_checkpoint" && key != "reference_checkpoint" &&
+                !key.ends_with("_path") && !key.ends_with("_file") && !key.ends_with("_dir") &&
+                !key.ends_with("_folder")) {
+                continue;
+            }
+            error = "'" + node.name + "' uses a file (" + key + "). A server node gets only the datasets of a job; "
+                    "clear the setting, or train the graph on this computer.";
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& plan, std::string& error) {
     plan = {};
     GraphDocument graph;
     if (!ParseGraphDocument(graph_json, graph, error)) return false;
     if (FindPreparationNode(graph, error)) return false;
+    if (NamesAnotherFile(graph, error)) return false;
     // Extension nodes run code the remote node does not have (TOFIX125,
     // decision D3): refused before anything is sent.
     for (const auto& node : graph.nodes) {
@@ -506,7 +566,7 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
                           const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
-                          std::string& bound_json, std::string& error) {
+                          std::string& bound_json, std::string& error) try {
     nlohmann::json graph;
     try {
         graph = nlohmann::json::parse(graph_json);
@@ -536,7 +596,7 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
                 return false;
             }
             params["file_path"] = file->second;
-            const std::string extension = Lower(std::filesystem::path(file->second).extension().string());
+            const std::string extension = Lower(PathText(PathFromText(file->second).extension()));
             params["file_type"] = extension == ".parquet" ? "parquet" : "arrow";
             if (const auto digest = sha256.find(name); digest != sha256.end()) params["file_sha256"] = digest->second;
             else params.erase("file_sha256");
@@ -554,6 +614,9 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
     graph["links"] = std::move(links);
     bound_json = graph.dump();
     return true;
+} catch (const std::exception& e) {  // a value of another kind than it should have
+    error = std::string("the graph cannot be read: ") + e.what();
+    return false;
 }
 
 }  // namespace cyxwiz

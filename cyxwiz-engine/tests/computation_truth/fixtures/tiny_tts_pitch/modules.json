@@ -1,0 +1,15 @@
+{
+ "layer0": "Text embedding",
+ "layer1": "Speaker embedding",
+ "layer10": "Frame encoder 1",
+ "layer11": "Frame encoder 2",
+ "layer12": "Mel head",
+ "layer2": "Positions",
+ "layer3": "Text encoder 1",
+ "layer4": "Text encoder 2",
+ "layer5": "Duration head",
+ "layer6": "Pitch head",
+ "layer7": "Pitch average",
+ "layer8": "Pitch conv",
+ "layer9": "Length Regulator"
+}

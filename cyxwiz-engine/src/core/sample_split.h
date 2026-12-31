@@ -24,6 +24,9 @@ struct SampleSplitSettings {
     // The Data Split's Shuffle: a seeded draw; off, the samples fill Train,
     // then Validation, then Test in set order (each class when stratified).
     bool shuffle{true};
+    // The parts are made of whole classes (the Data Split's Parts are made
+    // of): a class is in one part only, and `stratified` has no say.
+    bool whole_classes = false;
 };
 
 struct SampleSplitParts {
@@ -35,13 +38,18 @@ struct SampleSplitParts {
 // number (a label below 0 counts as one more class). `groups`, when given:
 // every sample's group by sample number (a group below 0: the sample alone);
 // the samples of a group then stay in one part and the split is not
-// stratified (AssignGroupedSplitPartitions, TOFIX251 251.11).
+// stratified (AssignGroupedSplitPartitions, TOFIX251 251.11). With whole
+// classes each class is such a group (Compile refuses a group column that
+// would cut across them).
 inline SampleSplitParts SplitSamples(const std::vector<size_t>& usable, const std::vector<int>& labels,
                                    const SampleSplitSettings& split, const std::vector<int64_t>& groups = {}) {
-    if (!groups.empty()) {
+    if (split.whole_classes || !groups.empty()) {
         std::vector<int64_t> group_of_row;
         group_of_row.reserve(usable.size());
-        for (const size_t sample : usable) group_of_row.push_back(sample < groups.size() ? groups[sample] : -1);
+        for (const size_t sample : usable) {
+            if (split.whole_classes) group_of_row.push_back(sample < labels.size() ? labels[sample] : -1);
+            else group_of_row.push_back(sample < groups.size() ? groups[sample] : -1);
+        }
         const auto grouped =
             AssignGroupedSplitPartitions(group_of_row, split.train, split.val, split.test, split.shuffle, split.seed);
         SampleSplitParts parts;

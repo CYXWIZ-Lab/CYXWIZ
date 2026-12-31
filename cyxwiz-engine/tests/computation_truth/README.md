@@ -53,7 +53,8 @@ device: cpu 0 (float64)
   device (CPU when nothing is asked) with the Strict policy, and check at the
   end that every training and test run bound it, Strict:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
-- Host-only oracles (text, utilities, VecNormalize) print `device: host`.
+- Host-only oracles (text, utilities, VecNormalize, Gradient Boosting's time to
+  event) print `device: host`.
 - `test_computation_truth_tfidf_loss` goes over its devices itself (CPU, then
   each CUDA / OpenCL route); with the variable set it checks only that device.
 
@@ -88,6 +89,111 @@ cache variable `CYXWIZ_ORACLE_DEVICES`: `cpu` by default, and a machine with
 GPUs configures `-DCYXWIZ_ORACLE_DEVICES="cpu;cuda;opencl"`. GPU entries run
 one at a time per device. `test_transformer_dropout` gets its device and an
 output file (`<build>/oracle/transformer_dropout_<device>.json`) as arguments.
+
+## Training loop benchmark
+
+Use the same device switch as the oracle. For example, with the Release
+runtime and its dependencies on your path, run the following from the repository root.
+
+```text
+python cyxwiz-engine/tests/computation_truth/reference/verify_training_loop.py build/bin/Release/cyxwiz-bench-training-loop.exe
+```
+
+The check rejects malformed and overflowing options, then runs two epochs
+of 33 batches per configuration. It verifies the strict device binding,
+optimizer step count and both dropout layers in the forward trace. Four
+batches per update give eight full windows and one short window per epoch.
+With one update per batch, expect 33 steps. A failed run or incomplete
+epoch exits unsuccessfully.
+
+The benchmark uses the graph's dropout `rate` parameter. The default is 0.3.
+Use `--dropout 0.5` when comparing with older builds that set only the
+compiled field and therefore ran with the graph default of 0.5.
+
+For a throughput comparison use the same seed, backend, index and inputs in
+each process. Use `--warmup 1 --epochs 4 --checkpoint 0` and compare the
+three epochs marked `warmup: false`. The `seconds` field measures training
+and validation together. The `train_samples_per_second` field covers training.
+The first epoch includes first-use costs and is reported separately.
+
+## First-batch profiling
+
+Run `test_oracle_train --profile-first-batch` to isolate the MLP with batch
+normalization. It checks five updates against the same PyTorch weights and
+losses, then runs the higher-rate negative control. Both runs must bind the
+requested device with strict execution. The regular test still runs the full
+model suite. The device switch runs before main, so the reactivation time
+excludes initial backend discovery.
+
+Set `CYXWIZ_PROFILE_STAGE_SYNC=1` to wait for device work at stage boundaries
+and `AF_TRACE=jit` to see kernel compilation and disk loads. Layer and health
+timings nest inside the training stages. Avoid summing nested and parent
+times. Use a fresh process to measure disk reuse.
+
+For a Windows GPU build, run the following from the repository root. Set
+`--device` to the desired index and use `--backend cuda` for the CUDA check.
+Add dependency folders with `--dll-dir` as needed. The check changes the
+temporary directory between launches, verifies the cache location and
+reuse, then tests an explicit override and a blocked profile path.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --backend opencl --device 0
+```
+
+### Reusing kernels in isolated Windows tests
+
+A runner that replaces both `TEMP` and `LOCALAPPDATA` on every launch loses
+the normal per-user ArrayFire cache. Set `AF_JIT_KERNEL_CACHE_DIRECTORY` to
+an absolute, writable directory in a trusted, persistent build workspace
+before starting the processes. Keep separate directories for CUDA and
+OpenCL. The desktop application already chooses a per-user cache on Windows.
+Leave an existing explicit setting in place.
+
+To test a runner, use the Python interpreter that matches the SDK. The
+following check starts the loss tests and the first-batch training oracle
+twice. All four processes have separate profiles and temporary directories.
+The second pair must read cached binaries without another ArrayFire compile
+or rewrite. Durations include Python or Engine startup and checks. Driver and
+system load can affect durations. Compare kernel events first.
+
+```powershell
+$cache = Join-Path (Resolve-Path build) "Testing/ArrayFire/OpenCL"
+python cyxwiz-engine/tests/computation_truth/reference/verify_windows_kernel_cache.py --runtime build/bin/Release --python-dir build/lib/Release --backend opencl --device 0 --shared-cache $cache
+```
+
+Use the device index for the intended GPU. Omit `--python-dir` if the module
+is beside the training executable. To reuse the same directory for separate
+test launches, set `$env:AF_JIT_KERNEL_CACHE_DIRECTORY = $cache` in the test
+shell. Normal user settings and other test output stay outside this cache.
+
+## Optimizer trajectories and schedule exports
+
+`test_computation_truth_optimizer_trajectory` checks the 16 optimizer types
+available on the training canvas. It runs the two SGD configurations and the
+other 15 types on tiny gradients and on a stream with exact zeros. Each
+Float32 case compares a 4 × 5 parameter at updates 1, 5, 10, 25 and 50 against
+a CPU PyTorch reference. The test restores the optimizer into a fresh instance
+after update 25. ASGD also checks the running average against PyTorch's
+`ax`. The absolute and relative tolerances are 2e-6 and 2e-5. Float64 cases
+check the Engine's type refusal when the device supports Float64.
+
+The references use `torch.optim` where the algorithms agree. Lion, LAMB,
+LARS and the Float32 matrix variant of Muon use separate tensor equations.
+For the 12 configurations with epsilon, the test also requires one stream
+to miss by more than ten tolerances after multiplying epsilon by ten.
+
+To regenerate or exercise these checks from the repository root, use the
+same torch version recorded in the fixture. The last command uses the
+built `test_code_export` to compare PyTorch and native rates at every update,
+including warmup ties and zero or one rising update in a one-cycle schedule.
+Add `--dll-dir` for dependency directories if needed.
+
+```
+python cyxwiz-engine/tests/computation_truth/reference/generate_optimizer_trajectory_fixtures.py
+python scripts/checks/check_oracle_fixtures.py . --update optimizer_trajectory_pytorch.json
+python scripts/checks/check_oracle_coverage.py .
+python cyxwiz-engine/tests/computation_truth/reference/verify_optimizer_schedules.py --runtime build/bin/Release
+```
 
 ## Level 2: a model trained against its own PyTorch export
 
@@ -155,6 +261,31 @@ writes), so the export is tested too:
   gradient after the weighted backward) within 1e-5, then the five steps.
   The running loss is each loss's mean over the epoch so far (over its own
   real elements) times its weight, summed, on both sides.
+
+- `lstm_windows` and `window_branches`: a Time Series Window's rows, read as
+  steps by recurrent layers and a Conv1D and as plain rows by a Dense.
+- `text_cnn_branches`, `conv1d_residual`, `conv1d_flatten_branches`,
+  `conv1d_lstm`, `conv1d_attention` and `encoder_conv1d_recurrent`: 1-D layers
+  in graphs that branch and beside other layers on steps (TOFIX251 251.20a), on
+  padded token rows of which some are shorter than a kernel. The first rows are
+  taken on which PyTorch's own run holds when its start is moved by rounding
+  (`rounding_nudge.py`; the fixture's `nudged`).
+- `speech_conv_voice`: the voice graph of `test_speech_conv_training`, 6 steps
+  held to 1e-4 and its first step to 1e-5. The generator holds the export in
+  float64 against torch's own modules run on each recording alone (the outputs
+  on the real characters and frames, every gradient, the found durations
+  exactly).
+- `speech_pitch`: the aligner's graph with the recordings' pitch averaged per
+  character (TOFIX251 251.20b), 20 steps held to 1e-4 and its first step to
+  1e-5. `pitch` and `voiced` are made here, a value per frame, some characters
+  without a voiced one. The generator holds the export against torch's own
+  modules and each character's mean taken a value at a time.
+- `noise_removal`: noise taken out of whole recordings (TOFIX251 251.21d), 20
+  steps held to 1e-4 and its first step to 1e-5 (each gradient to 1e-4 of its
+  largest). The recordings, the noise and the features are made here, eight
+  recordings read again and again. The generator holds the export in float64
+  against torch's own modules, `torch.stft` and `torch.istft` on each recording
+  alone and the losses of `generate_sound_loss_fixtures.py`.
 
 After changing a zoo model or the export:
 
@@ -228,6 +359,24 @@ row's part in nine cases (four speakers in the spoken digits' row order,
 shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
 fewer groups than parts; a part not asked for; ratios not adding up to 1).
 
+Exported table packages (`test_table_package`, on the CPU device only, ctest
+`oracle_table_package`): what the export refuses, the package's files, and one
+folder per case under `<build>/oracle/table_package` with the Engine's own
+answers. The ctest `oracle_table_package_python`
+(`tests/table_package/check_table_package.py`) then scores every case with the
+package's own programs, as a process with no network and nothing of the Engine
+on its path, and compares: 1e-6 for numbers; types, text, whole numbers and
+missing values exact. It is registered when CMake is given
+`-DCYXWIZ_PACKAGE_PYTHON=<python with duckdb, pyarrow and numpy>`, in the
+versions a package's `requirements.txt` names; without it only the C++ half
+runs. The case `example_two_tables` is the example graph
+`examples/cyxgraph/time_to_event/time_to_event_two_tables.cyxgraph` with its
+files of new rows. The ctest `export_package_command` exports that graph with
+the built Engine's `--export-package` command, and `export_package_command_python`
+scores the same case with the package the command wrote. These two have no
+`oracle` label: they need the whole Engine, which the per-push job does not
+build.
+
 A paired speech source (`test_paired_speech_source`, ctest
 `oracle_paired_speech_source_<device>`): recordings with their transcripts in
 one pipe file, against `reference/generate_speech_parity_fixtures.py`
@@ -260,6 +409,13 @@ tolerance; the scaled Mel in feature units (x = z * std + mean), within
 of Python's; the padding after each row's frames exactly 0. Twice: batches
 of 4 (Train ends in a batch of 2), and with drop-last on Train (that batch
 left out, the batch count one less, the batch before it the last).
+
+Durations counted in another unit (`TestDurationsCount`): the Mel frames
+`SpeechDurationsToMelFrames` makes of 174 cells of 1 to 180 characters (frames
+of other hops and sample rates, seconds with 2, 3 and 6 decimals, milliseconds)
+for three Mel settings, equal to NumPy's rounded running sums
+(`reference/generate_speech_durations_fixtures.py`,
+`fixtures/speech_durations_numpy.json`).
 `test_oracle_data` replays the same batcher (a run resumed at each epoch and
 inside epoch 2 serves the straight run's rows and every field's values).
 
@@ -362,6 +518,209 @@ Error is the largest |actual - expected| of a case over its largest
 a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
 (the fixture's `joint_3d` keeps that result, and the test shows it differs).
 
+`test_oracle_audio_synthesis` (ctest `oracle_oracle_audio_synthesis_<device>`)
+checks the way back, a mel spectrogram into sound, against torchaudio 2.10
+(`fixtures/audio_synthesis_torchaudio.json`,
+`reference/generate_audio_synthesis_fixtures.py`):
+
+- `torch.istft` of spectra that are no sound's STFT: windows, `win_length <
+  n_fft`, center on and off, n_fft 257 (prime), 262 (2 x 131; both Bluestein on
+  OpenCL) and 375 (odd), a length inside, in the tail of and past the frames;
+  and `InverseStft(Stft(x))` gives x back.
+- `InverseMelScale` without refinement against torchaudio's (driver `gelsd`),
+  with all-zero and dependent bands; the refinement against the same update in
+  numpy float64, and its error, which never grows, against the least one
+  `scipy.optimize.nnls` finds.
+- `griffinlim(rand_init=False)`, and `MelToAudio` from ln and dB features.
+- A tone comes back at its frequency; a clip sounds the same alone and in a
+  batch; ten seconds stay below 200 MB of device memory (time and memory are
+  printed); every refusal by name.
+- `AudioProcessing::WriteAudioFile`: the WAV files' bytes read without
+  libsndfile (float bit for bit, PCM 16 within half a step), samples beyond full
+  scale, and a refused write that keeps the file that was there.
+
+Its tolerances are about five times the largest error measured on the three
+devices. Griffin-Lim is the wide one: every step feeds the last sound's phase
+back, so float32's rounding grows with the steps, most where the spectrogram is
+no sound's (after a mel spectrogram). The fixture records how far torchaudio's
+own float32 result is from its float64 one (`float32_noise`), and a case may be
+10 times that off (4 times measured). `torch.istft` past the frames is wide too
+(1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
+
+`test_oracle_audio_room` (ctest `oracle_oracle_audio_room_<device>`) checks rooms
+and recorded noise (`fixtures/audio_room_torchaudio.json`,
+`reference/generate_audio_room_fixtures.py`):
+
+- `Convolve` against `torchaudio.functional.fftconvolve`: one tap, a kernel per
+  clip or one for all, more taps than samples, a clip of several transforms.
+- `AddRoomEcho` against the clip plus `fftconvolve` with the response after its
+  direct sound, each clip cut at its own length. A response with nothing after
+  its direct sound gives the clip back bit for bit: a training target stays exact.
+- `MakeRoomResponses` against its formula in numpy float64. The generator checks
+  that a line through Schroeder's backward sum falls 60 dB in `rt60` seconds.
+- `RecordingPieces` against index arithmetic, bit for bit.
+- 5,000,000 samples, 40 clips of 65,536 taps and 2 x 700,000 samples, which are
+  computed in blocks, against the same without blocks; every refusal by name.
+
+`test_oracle_audio_kaldi` (ctest `oracle_oracle_audio_kaldi_<device>`) checks
+`KaldiFbank` against `torchaudio.compliance.kaldi.fbank` without dither
+(`fixtures/audio_kaldi_torchaudio.json`,
+`reference/generate_audio_kaldi_fixtures.py`): every setting of the struct, clips of
+several lengths in a batch against each alone (torchaudio has no lengths) with NaN
+after them, a clip shorter than a frame (torchaudio refuses it; the fixture mirrors
+it first), and ten minutes of sound against cuts of it, below 400 MB of device
+memory; and `Preemphasis` against `torchaudio.functional.preemphasis`.
+
+`test_oracle_audio_measures` (ctest `oracle_oracle_audio_measures_<device>`)
+checks what torchaudio does not have against librosa 1.1
+(`fixtures/audio_measures_librosa.json`,
+`reference/generate_audio_measures_fixtures.py`): `Pcen`, `ChromaFilterbank`,
+`ChromaSpectrogram`, `RmsEnergy`, `ZeroCrossingRate`, `SpectralCentroid`,
+`SpectralBandwidth` and `SpectralRolloff`. Where the Engine does otherwise on
+purpose, the generator asks librosa for the same: PCEN starts from the clip's first
+frame (`zi`; librosa's own start is 1), and the frames of a waveform are padded
+as the spectrogram's (`center=False` on frames numpy has padded). PCEN over 5000
+frames is also compared with the plain recursion, and a later frame must not
+change an earlier one.
+
+`test_oracle_audio_activity` (ctest `oracle_oracle_audio_activity_<device>`)
+checks `VoiceActivity` and `TrimSilence`. No library computes this rule, so the
+reference is the rule written out frame by frame in float64 with none of the
+Engine's shortcuts (`fixtures/audio_activity_reference.json`,
+`reference/generate_audio_activity_fixtures.py`). Twelve thresholds from 0.05 to 3000
+pin every frame's score down from both sides; no threshold lies within 0.1 % of a
+score, so every mark must be equal. Then: a clip is judged on its own samples
+alone, its level does not matter, five minutes of sound are marked right across
+the edge of a block, and the samples left after trimming are compared by a
+checksum of their bytes.
+
+The tolerances of these tests are about ten times the error of the same steps in
+numpy's float32; marks, noise pieces and trimmed clips must be equal.
+
+`test_oracle_apply_mask` (ctest `oracle_oracle_apply_mask_<device>`) checks
+`ApplyMaskModule` and the own-length `Stft`, `StftAdjoint`, `InverseStft` and
+`InverseStftAdjoint` it is made of against `torch.stft`, `torch.istft` and autograd
+in float64 (`fixtures/apply_mask_pytorch.json`,
+`reference/generate_apply_mask_fixtures.py`): six STFT settings, both kinds of mask,
+the output and the gradients of the mask and of the sound. The clips go in as one
+padded batch with NaN behind each, and each must give what torch gives for it
+alone. Then: a mask of ones gives the sound back, clips of 1,100,000 samples cross
+the edge of a block, each gradient is the adjoint of its transform also for n_fft
+257 and 262, and `ValidateInverseStft` refuses the settings `InverseStft` refuses
+for some clip length, no others, in the same words.
+
+`test_oracle_sound_losses` (ctest `oracle_oracle_sound_losses_<device>`) checks
+`SISDRLoss` and `MultiResolutionStftLoss` against their formulas in torch, float64,
+with autograd (`fixtures/sound_losses_pytorch.json`,
+`reference/generate_sound_loss_fixtures.py`): each clip of a padded batch, their
+mean and sum, a silent target, a silent prediction, a prediction equal to the
+target, the three default resolutions, and the gradient of a mask through Apply
+Mask into each loss.
+
+`test_oracle_speaker_layers` (ctest `oracle_oracle_speaker_layers_<device>`)
+checks `AttentivePoolModule`, `CosineDenseModule`,
+`SequenceSqueezeExcitationModule` and `AngularMarginLoss` against their formulas in
+torch, float64, on each row alone, with autograd
+(`fixtures/speaker_layers_pytorch.json`,
+`reference/generate_speaker_layer_fixtures.py`): the output, the gradient of the
+input and of every weight, from a padded batch with NaN behind each row, batch
+first and time first; the edges (a row of one step and of none, a zero vector, a
+cosine of 1 and of -1, the margin's straight line) and the three together in a
+model. Then: slopes measured by moving the input and the weights, a margin of 0
+against `CrossEntropyLoss` bit for bit, and the sequence's squeeze-excitation
+without lengths against the image's.
+
+`test_speaker_graph_training` (ctest `oracle_speaker_graph_training_<device>`)
+trains those layers as one graph against PyTorch: padded token rows through
+Embedding, Conv1D, Squeeze-Excitation, Attentive Pool, Dense and Cosine Dense, 20
+steps of SGD with an Angular Margin Loss whose margin grows with the epoch
+(`fixtures/speaker_graph_pytorch.json`,
+`reference/generate_speaker_graph_fixtures.py`). Every loss and, after each epoch,
+every parameter, the Validation loss and the equal error rate of the Validation and
+Test pairs; the best epoch by that rate is not the one with the lowest loss, and a
+learning rate a tenth higher must not match.
+
+The PyTorch export writes these layers and the loss as classes of its own.
+`reference/verify_speaker_code_export.py` (oracle venv, no build needed) takes their
+text from `core/code_export.cpp` and runs it on the same cases: run it after a change
+to either.
+
+For the PyCyxWiz sequence export, build `test_code_export` and `pycyxwiz`
+and place the current extension and its runtime libraries in the test binary
+directory. From this folder run
+`python reference/verify_sequence_export.py --runtime <build>/bin/Release --backend cpu`.
+On Windows, add `--dll-dir <path>` for each extra runtime DLL folder. Repeat
+with `--backend cuda` on a CUDA device. Use a trusted local build because the
+test executes the generated source.
+
+The test exports bidirectional RNN, GRU and LSTM graphs with last-state
+regression or attentive pooling and a cosine classifier. It compares scores,
+loss, input and parameter gradients with packed PyTorch using identical
+weights. It changes padding, checks margin growth and reloads saved weights
+into a fresh instance. The speaker path uses the PyTorch classes checked by
+`verify_speaker_code_export.py`, so run that fixture check too.
+
+The same test verifies an untied TimeDistributed GRU tagger with an explicit
+ignore index and invalid IDs in padding. It generates PCM WAV files with mixed
+rates and channel counts and runs four speaker exports through training and
+prediction. It compares waveform, power spectrum, HTK Mel and MFCC values
+with NumPy, including 2:1 resampling, and verifies mixed-batch outputs against
+individual reads. A pipeline fixture also compares stratified and
+grouped partitions, shuffle order and crop draws with native C++ results.
+It checks gain and noise level, real-frame normalization against NumPy,
+train-only fitting with unavailable held-out files, mask replay, clean
+prediction and restoration of weights with fitted statistics. A second
+audio fixture checks recorded and generated rooms, cyclic noise, preemphasis,
+PCEN, first and second differences and five frame measurements. It compares
+the waveform and feature values to NumPy and checks clean prediction after
+reloading without the auxiliary files.
+
+The build needs libsndfile. On Windows compare the hash
+of the staged `pycyxwiz.pyd` with the newly built ABI-tagged file under
+`lib/Release` before starting Python.
+
+For a synchronized audio measurement, run
+`python reference/benchmark_audio_batch.py --runtime <build>/bin/Release --backend cpu`
+with the same DLL folders, then repeat on CUDA. Each batch reads six five-second
+WAVs and returns three-second log Mel windows to NumPy. The script separates
+first-call latency from the median after two warm-ups. Device memory is a
+snapshot after the timed batches, so it cannot establish a peak. For a
+numerical comparison, add `--save-dir <folder>` on the baseline and
+`--compare-dir <folder>` on the candidate with the same backend.
+
+`test_oracle_pair_verification` (ctest
+`oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
+(`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
+rate, its threshold and the least detection cost, against counts taken in NumPy
+from the definition (`fixtures/pair_verification_numpy.json`,
+`reference/generate_pair_verification_fixtures.py`): overlapping classes, equal
+scores, classes apart and reversed, one pair, a zero row, and 4096 rows (8.4 M
+pairs).
+
+The fixtures of the mask, the sound losses and the speaker layers record how far
+torch's own float32 result is from its float64 one, and a case may be ten times
+that off. It is widest for the STFT loss's gradient (6e-4): the logarithm divides
+by the magnitude, so a bin that is nearly 0 carries its rounding, enlarged, into
+every sample of its frame.
+
+`test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
+`MeasurePitch` against YIN's sums and the path over the frames, written as
+straight loops in float64 (`fixtures/audio_pitch_reference.json`,
+`reference/generate_audio_pitch_fixtures.py`, plain Python): the same frames
+voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
+at four sample rates, a glide that shows where each frame lies, a jump of an
+octave, sounds without a pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
+
+`test_oracle_audio_pitch_digits` (ctest
+`oracle_oracle_audio_pitch_digits_<device>`) compares it with librosa's pYIN on
+the 400 clips of `examples/datasets/spoken_digits`
+(`fixtures/audio_pitch_digits_librosa.json`,
+`reference/generate_audio_pitch_digits_fixtures.py`, in a venv with librosa
+1.1.0): how many frames are far apart, and how many of those pYIN is sure of
+are voiced wrongly, with a bound on each: for the two speakers the path's costs
+were chosen on, the two held out, and all. With `--score` the generator
+does the same with the straight loops, without the Engine.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
@@ -395,8 +754,20 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python -m pip install numpy scipy
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_apply_mask_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_sound_loss_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
 ```
+
+`generate_audio_measures_fixtures.py` needs librosa: a venv of its own with
+Python 3.14.0, librosa 1.1.0, numpy 2.5.5 and scipy 1.18.1.
+`generate_audio_activity_fixtures.py` runs in any Python 3 with numpy.
 
 Initial target cases:
 
@@ -411,6 +782,93 @@ Initial target cases:
 
 ## Current tests
 
+`test_conv1d_branches` (ctest `oracle_conv1d_branches_<device>`)
+
+- Conv1D, the 1-D pools, Flatten, an LSTM and a Transformer Encoder in graphs
+  that branch and in chains that form no Conv1D section. Consumes
+  `fixtures/conv1d_paths_pytorch.json`, generated by
+  `reference/generate_conv1d_paths_fixtures.py`: torch runs each row alone, cut
+  to its own length, so its side holds no padding.
+- Verifies 20 training steps of eight models (a text CNN with kernels 3, 4 and 5
+  and rows shorter than a kernel, residuals with stride 1 and 2, a Flatten on
+  two branches, an LSTM beside a Conv1D, a Conv1D before an LSTM and before a
+  Transformer Encoder with rows that keep no step, a Conv1D after one): the first step's output and every
+  gradient, each step's loss, every parameter after steps 1, 10 and 20 (2e-5
+  absolute + 1e-4 relative). A learning rate 1.1 times as large must miss.
+- `reference/rounding_nudge.py` picks a start that PyTorch itself holds over
+  those steps when its weights move by a card's rounding (3e-6).
+- Not against a reference: the same layers called one by one, Compile's
+  refusals, a row alone against the same row padded, NaN in the padding, rows
+  with no step in every recurrent and attention module.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_speech_conv_training` (ctest `oracle_speech_conv_training_<device>`)
+
+- A voice model whose feed-forward parts hold Conv1D (kernels 3 and 5, "same"
+  padding, residual Add, Layer Norm) around the Transformer Encoders of its
+  characters and of its frames, with the aligner, its prior loss, a Conv1D
+  duration head and the Mel loss. Consumes `fixtures/speech_conv_pytorch.json`,
+  generated by `reference/generate_speech_conv_fixtures.py`: torch's own modules
+  on each recording alone.
+- Verifies 10 training steps on padded batches with rows shorter than the
+  kernels: every gradient of the first step, the three losses and the aligner's
+  durations at each step, every parameter after steps 1, 5 and 10 (2e-5 absolute
+  + 1e-4 relative); then four texts spoken by the trained model from a
+  checkpoint: each character's frames, and the Mel within 1e-5 of its largest
+  value. A learning rate 1.1 times as large must miss.
+- The same model with the recordings' pitch (Pitch, Duration Average, a Conv1D
+  and an Add before the decoder's Length Regulator, a pitch head whose target is
+  the average), 20 steps. Consumes `fixtures/speech_pitch_pytorch.json`,
+  generated by `reference/generate_speech_pitch_fixtures.py`: also each
+  character's average at every step, and the fourth loss. Frames marked unvoiced
+  hold 40, and one recording has no voiced frame. The trained model then speaks
+  four texts with the pitch its own head predicts, as it is and moved by 4, -7
+  and 12 semitones in each speaker's scale: the Mel within the same 1e-5.
+- Not against a reference: what the padding holds, and Local Debug.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_tiny_tts_example` (ctest `oracle_tiny_tts_example_<device>`)
+
+- The text to speech example `examples/cyxgraph/speech/tiny_tts.cyxgraph` as
+  committed, on its corpus. Consumes `fixtures/tiny_tts_pytorch.json` and
+  `fixtures/tiny_tts/`, generated by `reference/generate_tiny_tts_fixtures.py`
+  (torch and torchaudio, the venv of "Audio DSP against torchaudio" above) from
+  the graph's PyTorch export and the recordings themselves. The generator first
+  holds the export to a model written from torch's own modules (1e-5).
+- Verifies 20 training steps, 18 of epoch 1 and 2 of epoch 2, from the same
+  starting weights: the running loss after each step and every parameter after
+  steps 1, 10 and 20 (1e-4 absolute + 1e-4 relative; an attention's key bias,
+  whose gradient is only rounding, twice the learning rate a step). Values
+  that PyTorch itself moves by more than half the tolerance when only rounding
+  changes (`reference/rounding_nudge.py`; under 0.1 % after step 1, 1 % after
+  step 10, 13 % after step 20) get 1.5 times that move besides. A learning rate
+  1.1 times as large must miss.
+- Not against a reference: the corpus (every character's pitch and length), the
+  held-out losses of the full training below their bounds, and the pitch of
+  each character of texts the model never saw, spoken from the run's folder.
+- After changing the graph, the corpus or the export: `test_tiny_tts_example
+  --write-export <repo>/cyxwiz-engine/tests/computation_truth/fixtures/tiny_tts`,
+  the generator, then `check_oracle_fixtures.py . --update tiny_tts_pytorch.json`.
+  `--seeds 1 2 3` trains with other seeds and prints the figures behind the
+  bounds.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_tiny_tts_pitch_example` (ctest `oracle_tiny_tts_pitch_example_<device>`)
+
+- The same source, checks and generator for
+  `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`, which also reads the
+  recordings' pitch. Consumes `fixtures/tiny_tts_pitch_pytorch.json` and
+  `fixtures/tiny_tts_pitch/` (`generate_tiny_tts_fixtures.py tiny_tts_pitch`).
+- In the reference, the pitch of each recording is measured by the straight
+  loops of `generate_audio_pitch_fixtures.py` and scaled by its speaker's voiced
+  Train frames in float64, so the 20 steps also hold the Engine's measurement,
+  scale, averages and pitch loss on whole recordings.
+- Not against a reference: the held-out pitch loss below its bound, and the
+  texts spoken 4 semitones up (other samples, every character as long). How far
+  the tones move is printed only: in this corpus the letter fixes the tone. The
+  corpus itself is checked by `test_tiny_tts_example`.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
 `test_normalize_from_checkpoint` (ctest `oracle_normalize_from_checkpoint_<device>`)
 
 - Consumes `fixtures/normalize_columns_pytorch.json`, generated by
@@ -423,9 +881,36 @@ Initial target cases:
   rule), every Train, Validation and Test row as the table batchers and the
   trained model's own scaling on the device give it (1e-5 absolute + 1e-5
   relative), One value's pooled pair and its note on the columns' spreads.
+  The same table written to Parquet (4 row groups) gives the same values and
+  rows through the Parquet batchers.
 - Then trains with Each column: the values are kept with the checkpoints, and
   a resume, a warm start and a checkpoint loaded for testing take them.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_computation_truth_classic_ml`
+
+- Consumes `fixtures/classic_ml_sklearn.json`, generated by
+  `reference/generate_classic_ml_fixtures.py` with scikit-learn 1.8.0
+  (`python generate_classic_ml_fixtures.py` in the reference environment).
+  The classic model cases are kept as first generated: a newer numpy and
+  scipy move one probability of one logistic case by 1e-16.
+- Verifies Gaussian Naive Bayes, KNN, Logistic Regression, the SVM classifier
+  (with probabilities) and regressor against scikit-learn, and their refusals.
+- Verifies Gradient Boosting with the objective numbers (the trainer itself,
+  on the CPU) against `GradientBoostingRegressor(loss="squared_error",
+  criterion="squared_error", subsample=1.0, max_features=None)` in the
+  `boosted_numbers` section, within 1e-9, printing the worst difference:
+  depth 1 with min_samples_leaf 1, depth 3 with min_samples_leaf 5, and
+  min_samples_split 20. Features are exact float32 values. Every case compares
+  the training rows. scikit-learn orders the features at random even with
+  every feature, so a tie between two features is broken differently: a case
+  compares held-out rows only when the generator fitted it with random_state
+  0..7 and the 8 held-out prediction sets agreed within 1e-12 (those cases keep
+  min_samples_leaf >= 5); the min_samples_leaf 1 case compares the training
+  rows only and says so in its entry. The generator also asserts no split of
+  a node with exactly 2 x min_samples_leaf rows (the Engine does not split
+  it) and no split gain near the Engine's floor. The test fails in words when
+  the fixture has no `boosted_numbers` section.
 
 `test_computation_truth_time_to_event`
 
@@ -442,7 +927,60 @@ Initial target cases:
 - Verifies Harrell's C-index against lifelines `concordance_index(T, -risk,
   E)` within 1e-12: ties in time and risk, heavy censoring, equal risks, two
   strata (the mean of each stratum's) and a stratum without a comparable pair.
+- Verifies the Cox model's fit (`FitCoxModel`, core/cox_model.h) against
+  lifelines `CoxPHFitter(penalizer, l1_ratio)` with Efron's ties, and with
+  Breslow's ties against a torch Newton on the same objective, within
+  1e-7 + 1e-6 |reference|: coefficients, standard errors, p-values, the
+  penalised log-likelihood and each row's log partial hazard. With an L1
+  share (one table of 400 rows at four settings): the coefficients lifelines
+  leaves near 0 (it smooths the absolute value) are exactly 0 and have no
+  standard error; the others, their standard errors and the penalised
+  log-likelihood match. lifelines' penalty is what its code computes,
+  rows x penalizer x (L1 share x |b| + 0.5 x (1 - L1 share) x b^2); its
+  documentation writes the half on both parts.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_gradient_boosting_time_to_event`
+(`tests/test_gradient_boosting_time_to_event.cpp`, ctest
+`oracle_gradient_boosting_time_to_event`)
+
+- Consumes `fixtures/gradient_boosting_time_to_event.json`, generated by
+  `reference/generate_gradient_boosting_time_to_event_fixtures.py` with torch
+  2.10, lifelines 0.30.3 and xgboost 3.4.1 (`reference/requirements.txt`).
+- Verifies the row gradients of Gradient Boosting's objective time to event
+  (`CoxRowGradients`, core/cox_model.h: g and the second derivative h of the
+  Breslow negative log partial likelihood, summed over the events) against
+  PyTorch autograd in float64, within 1e-9: distinct and tied times, heavy
+  censoring, every row an event, large and zero margins, one event. The g add
+  up to 0, and a constant of 1000 on every margin changes nothing.
+- Verifies the whole fit (`GradientBoostingTrainer::FitTimeToEvent`) against
+  xgboost's `survival:cox` with `tree_method="exact"`: each row's risk minus
+  the mean risk within 2e-5 (xgboost sums in float32), the C-index within 1e-6
+  and the number of splits exactly, over five settings of depth, rounds,
+  learning rate, L2 and least leaf weight. No time is tied in these tables:
+  xgboost adds up a tie row by row, which is not the exact Breslow gradient.
+  The generator also asserts that no node of two rows was split (the Engine
+  does not split one).
+- Host only.
+
+`test_combine_predictions` (`tests/test_combine_predictions.cpp`, ctest
+`oracle_combine_predictions_<device>`)
+
+- Consumes `fixtures/combine_predictions_pandas.json`, generated by
+  `reference/generate_combine_predictions_fixtures.py` with pandas 2.3.3
+  (numpy and pandas only).
+- Runs the Combine Predictions node in a pipeline (rows -> Combine
+  Predictions) on the fixture's 200 rows and checks each row's blend against
+  pandas within 1e-12: three prediction columns with ties and missing values,
+  one of them lower-means-sooner (whole numbers, read as integers), a group
+  column of three unequal groups with seven rows that have none. Rank
+  average inside the groups (`groupby(g).rank(pct=True)`) with weights
+  3, 2, 1, one ranking of every row (`rank(pct=True)`) with equal weights,
+  the weighted mean, and two columns inside the groups. A row with a missing
+  term, or without a group when ranking inside groups, has no blend. The
+  rows keep their order.
+- The same test checks the query builder's refusals and three small tables
+  whose blends are worked by hand in its comments.
 
 `test_computation_truth_text_vectorizers`
 

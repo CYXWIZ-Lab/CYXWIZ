@@ -21,6 +21,18 @@ namespace cyxwiz {
 
 struct Batch;  // dataset_batcher.h
 
+// Synchronous observations on the training thread. The recorder never owns a
+// model tensor. Observe the return before it joins any other consumer's value.
+struct BackwardObserver {
+    virtual ~BackwardObserver() = default;
+    // Only the executor can prove a node was not reached by any loss gradient.
+    virtual void Skipped(int /*node*/) noexcept {}
+    virtual void LossReturn(size_t head, const Tensor& value) noexcept = 0;
+    virtual void Sequential(size_t module, bool input, const Tensor& value) noexcept = 0;
+    virtual void Graph(int node, int pin, int slot, bool input, int source, int output,
+                       const Tensor* value, int axis = -1, const char* note = "") noexcept = 0;
+};
+
 // A layer module that reads a padded batch's lengths, and the input they come
 // from (TOFIX251 251.13): 0 for the one input of a run; a part's index in
 // TrainingConfiguration::fields for a source with named parts.
@@ -32,7 +44,7 @@ struct SequenceLengthsRoute {
     size_t module_index = 0;
     size_t field = 0;
     size_t slot = 0;
-    std::optional<size_t> made_by;
+    std::optional<size_t> made_by = std::nullopt;
 
     bool operator==(const SequenceLengthsRoute&) const = default;
 };
@@ -106,6 +118,12 @@ public:
         throw std::runtime_error(
             "Executable model does not support sparse CSR input");
     }
+    // From now on a forward runs only what node `node_id`'s output needs and
+    // returns that output (a layer inside the model whose numbers are compared:
+    // ForwardEmbeddings, training_pass.h); nullopt: the whole model again. No
+    // backward follows a forward that stopped. Throws std::invalid_argument
+    // for a node that is no part of the model.
+    virtual void StopAfterNode(std::optional<int> node_id) = 0;
     virtual void SetTraining(bool training) = 0;
 
     virtual std::map<std::string, Tensor> GetParameters() = 0;
@@ -168,12 +186,24 @@ public:
     void SetTokenPadId(std::optional<int64_t> pad_id) { token_pad_id_ = pad_id; }
     std::optional<int64_t> TokenPadId() const { return token_pad_id_; }
 
+    LayerForwardObserver ExchangeForwardObserver(LayerForwardObserver observer) {
+        layer_forward_observer_.swap(observer);
+        return observer;
+    }
     void SetLayerForwardObserver(LayerForwardObserver observer) {
         layer_forward_observer_ = std::move(observer);
+    }
+    LayerBackwardObserver ExchangeBackwardObserver(LayerBackwardObserver observer) {
+        layer_backward_observer_.swap(observer);
+        return observer;
     }
     void SetLayerBackwardObserver(LayerBackwardObserver observer) {
         layer_backward_observer_ = std::move(observer);
     }
+    BackwardObserver* ExchangeHistory(BackwardObserver* observer) {
+        return std::exchange(history_, observer);
+    }
+    BackwardObserver* History() const { return history_; }
 
     // For checkpoint / export / save paths that still need a real
     // SequentialModel; a graph model (GraphExecutableModel) returns nullptr.
@@ -191,6 +221,7 @@ protected:
 
     LayerForwardObserver layer_forward_observer_;
     LayerBackwardObserver layer_backward_observer_;
+    BackwardObserver* history_ = nullptr;
     std::vector<SequenceLengthsRoute> length_readers_;
     std::optional<int64_t> token_pad_id_;
     bool lengths_given_ = false;
@@ -219,6 +250,11 @@ public:
     void BackwardSparseCsr(
         const LinearSparseCsrBatchView& input,
         const Tensor& grad_output) override;
+    // Where each node's modules end, by node id (the builder gives it): what
+    // StopAfterNode knows.
+    void SetNodeEnds(std::map<int, size_t> node_ends) { node_ends_ = std::move(node_ends); }
+    bool HasNodeEnds() const { return !node_ends_.empty(); }
+    void StopAfterNode(std::optional<int> node_id) override;
     void SetTraining(bool training) override;
 
     std::map<std::string, Tensor> GetParameters() override;
@@ -238,6 +274,8 @@ public:
 private:
     std::shared_ptr<SequentialModel> model_;
     std::shared_ptr<DenseChainRunner> dense_chains_;
+    std::map<int, size_t> node_ends_;
+    std::optional<size_t> stop_;  // the modules a forward runs; none: all
 };
 
 } // namespace cyxwiz

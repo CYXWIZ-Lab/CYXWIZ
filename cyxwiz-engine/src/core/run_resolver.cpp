@@ -7,6 +7,7 @@
 #include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
+#include <nlohmann/json.hpp>
 
 #include <utility>
 #include <vector>
@@ -31,21 +32,24 @@ TrainingRecipe NotLoaded(const std::string& what, const std::string& name) {
 // Token / tag windows. The training set is a table in memory, or a file kept
 // on disk that streams a row group at a time; a supplied Validation or Test
 // role is a dataset of its own, in memory or on disk.
-TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunDatasets& data, const std::string& name) {
+TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunDatasets& data, const std::string& name,
+                              bool bind_sources) {
     const auto train_memory = Find(data.arrow, name);
     const auto train_file = train_memory ? nullptr : Find(data.parquet, name);
     if (!train_memory && !train_file) return NotLoaded("dataset", name);
 
     // A supplied role's windows: its table in memory, else its file on disk.
-    const auto source_of = [&data](const DatasetSourceRef& role) {
+    const auto dev = Find(data.arrow, config.dataset_roles.dev.dataset_name);
+    const auto test = Find(data.arrow, config.dataset_roles.test.dataset_name);
+    const auto source_of = [&data](const DatasetSourceRef& role, const std::shared_ptr<ArrowDataset>& memory) {
         SequenceWindowSource source;
-        if (const auto memory = Find(data.arrow, role.dataset_name)) source.table = memory->GetArrowTable();
+        if (memory) source.table = memory->GetArrowTable();
         else source.file = Find(data.parquet, role.dataset_name);
         return source;
     };
     const auto& roles = config.dataset_roles;
-    const SequenceWindowSource dev_source = source_of(roles.dev);
-    const SequenceWindowSource test_source = source_of(roles.test);
+    const SequenceWindowSource dev_source = source_of(roles.dev, dev);
+    const SequenceWindowSource test_source = source_of(roles.test, test);
     if (roles.dev.IsSupplied() && dev_source.Empty()) {
         return NotLoaded("the supplied validation dataset", roles.dev.dataset_name);
     }
@@ -56,8 +60,6 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
     // The builder for a table in memory reads every role from memory; only
     // the one that streams the training file takes each role from where it is.
     const bool on_disk = train_file != nullptr;
-    const auto dev = Find(data.arrow, roles.dev.dataset_name);
-    const auto test = Find(data.arrow, roles.test.dataset_name);
     if (!on_disk && ((roles.dev.IsSupplied() && !dev) || (roles.test.IsSupplied() && !test))) {
         return FailedTrainingRecipe("a supplied role is kept on disk, so the training set must be too: raise the "
                                     "data budget or keep all of them in memory");
@@ -66,7 +68,7 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
     train_source.file = train_file;
 
     // The batches are built for each run's batch size.
-    return SequenceTrainingRecipe(
+    auto recipe = SequenceTrainingRecipe(
         [on_disk, train_source, train_memory, dev, test, dev_source, test_source, name](
             TrainingConfiguration& run, int batch_size, std::unique_ptr<IBatcher>& batcher,
             std::vector<std::string>& id_to_label, std::string& error) {
@@ -94,6 +96,24 @@ TrainingRecipe SequenceRecipe(const TrainingConfiguration& config, const RunData
                 : BuildSequenceBatcherFromArrowDataset(train_memory, run, batch_size, dev, test);
             return SequenceTestRole(std::move(sequence), /*whole=*/false);
         });
+    if (bind_sources && config.loss_type != gui::NodeType::PreferencePairLoss && !config.HasFields() &&
+        !roles.dev.joined_to_training && !roles.test.joined_to_training) {
+        const auto& w = config.sequence_batch;
+        recipe.replay_sequence = nlohmann::json::array({
+            w.token_column, w.pos_column, w.tag_column, w.target_column, w.sentence_id_column,
+            w.batch_first, w.create_causal_lm_targets, w.max_sequence_length, w.word_pad_id,
+            w.pos_pad_id, w.ignore_index, w.target_ignore_index, w.tokenizer_config_json,
+            w.tokenizer_vocabulary_artifact, w.expected_token_vocabulary
+        }).dump();
+        const auto bind = [&](const std::string& key, const char* role, const std::string& label,
+                              const auto& table, const auto& file) {
+            recipe.replay_inputs.push_back({key, role, label, table, file, {}, {}, "sequence"});
+        };
+        bind(name, "train", roles.train.label_column, train_memory, train_file);
+        if (roles.dev.IsSupplied()) bind(roles.dev.dataset_name, "validation", roles.dev.label_column, dev, dev_source.file);
+        if (roles.test.IsSupplied()) bind(roles.test.dataset_name, "test", roles.test.label_column, test, test_source.file);
+    }
+    return recipe;
 }
 
 // A supplied Validation or Test dataset: one batcher per role, each from
@@ -163,12 +183,12 @@ TrainingRecipe SparseRecipe(const RunDatasets& data, const std::string& name) {
 
 }  // namespace
 
-TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data) {
+TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets& data, bool bind_sources) {
     const std::string& name = config.dataset_name;
     const std::string& label = config.dataset_roles.train.label_column;
     if (name.empty()) return FailedTrainingRecipe("the run names no training dataset");
 
-    if (config.sequence_batch.enabled) return SequenceRecipe(config, data, name);
+    if (config.sequence_batch.enabled) return SequenceRecipe(config, data, name, bind_sources);
 
     // Images, audio and text come before the tables: a text dataset also keeps
     // its raw table under the same name, and an image or audio recipe reads
@@ -176,10 +196,11 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     if (data.media) {
         if (auto media = data.media(config, name)) return std::move(*media);
     }
-    // A graph on a paired speech Data Loader's pins (TOFIX251 251.13) reads the
-    // media recipe's speech batcher; no table is read in its place. (The
-    // Server Node refuses such a set when it plans the job.)
-    if (config.HasFields()) return NotLoaded("the paired speech set", name);
+    // A graph on named parts reads the media recipe's batcher, of paired
+    // speech (TOFIX251 251.13) or of a noise removal's sounds (251.21d); no
+    // table is read in its place. (The Server Node refuses such a set when it
+    // plans the job.)
+    if (config.HasFields()) return NotLoaded(UsesSoundTargets(config) ? "the audio set" : "the paired speech set", name);
 
     const auto sparse = Find(data.sparse, name);
     const auto memory = Find(data.arrow, name);
@@ -187,9 +208,54 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     if (!sparse && !memory && !file) return NotLoaded("dataset", name);
 
     if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
-        return SuppliedRolesRecipe(data, name, label);
+        const auto& roles=config.dataset_roles;
+        if (!bind_sources || roles.dev.joined_to_training || roles.test.joined_to_training)
+            return SuppliedRolesRecipe(data, name, label);
+        // Freeze the exact role handles for this run and its private replay.
+        std::vector<TrainingRecipe::ReplayInput> inputs;
+        const auto bind=[&](const std::string& key,const char* role,const std::string& column) {
+            if (key.empty()) return true;
+            if (auto csr = Find(data.sparse, key)) {
+                if (!sparse) return false;
+                inputs.push_back({key, role, column, {}, {}, std::move(csr), {}, "sparse"});
+                return true;
+            }
+            if (sparse) return false;
+            auto table=Find(data.arrow,key);
+            auto stream=table?nullptr:Find(data.parquet,key);
+            if (!table && !stream) return false;
+            inputs.push_back({key,role,column,std::move(table),std::move(stream)});
+            return true;
+        };
+        if (!bind(roles.train.IsSupplied()?roles.train.dataset_name:name,"train",label) ||
+            !bind(roles.dev.dataset_name,"validation",roles.dev.label_column) ||
+            !bind(roles.test.dataset_name,"test",roles.test.label_column))
+            return SuppliedRolesRecipe(data,name,label);
+        RunDatasets fixed;
+        fixed.arrow=[inputs](const std::string& key) -> std::shared_ptr<ArrowDataset> {
+            for (const auto& input:inputs) if (input.name==key) return input.table;
+            return {};
+        };
+        fixed.parquet=[inputs](const std::string& key) -> std::shared_ptr<ParquetBackedDataset> {
+            for (const auto& input:inputs) if (input.name==key) return input.stream;
+            return {};
+        };
+        fixed.sparse=[inputs](const std::string& key) -> std::shared_ptr<const SparseFeatureDataset> {
+            for (const auto& input:inputs) if (input.name==key) return input.sparse;
+            return {};
+        };
+        auto recipe=SuppliedRolesRecipe(fixed,name,label);
+        recipe.replay_inputs=std::move(inputs);
+        return recipe;
     }
-    if (sparse) return SparseRecipe(data, name);
+    if (sparse) {
+        if (!bind_sources) return SparseRecipe(data, name);
+        RunDatasets fixed;
+        fixed.sparse = [sparse, name](const std::string& key) { return key == name ? sparse : nullptr; };
+        auto recipe = SparseRecipe(fixed, name);
+        recipe.replay_inputs.push_back({name, "train", sparse->GetLabelName(), {}, {}, sparse, {}, "sparse"});
+        return recipe;
+    }
     // In memory first: a table that fits is loaded there.
     if (memory) {
         spdlog::info("ResolveRun: Arrow training: dataset={}, label={}", name, label);

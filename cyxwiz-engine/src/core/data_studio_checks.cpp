@@ -317,7 +317,11 @@ std::vector<CheckRow> CheckRows(const std::vector<GraphNode>& nodes) {
             r.reads_id = from->id;
         }
         r.rule = check ? CheckRule(n.parameters) : ValidatorRule(n.parameters);
-        if (!n.error.empty()) {
+        if (n.stale) {
+            r.result = "Rerun";
+            r.detail = "An input changed. Run the check again.";
+            r.tone = Tone::Warn;
+        } else if (!n.error.empty()) {
             // A check that ran and found bad data says "<label> failed: ...";
             // anything else stopped it before it could look (a missing column).
             const bool failed = check && n.error.find(" failed: ") != std::string::npos;

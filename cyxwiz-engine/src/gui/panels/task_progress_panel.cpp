@@ -2,6 +2,7 @@
 #include "core/async_task_manager.h"
 #include "core/engine_config.h"
 #include "core/training_manager.h"
+#include "core/training_trace_collector.h"
 #include "gui/icons.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
@@ -98,13 +99,14 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     for (auto& info : tasks.finished) in.finished.push_back(FactsOf(std::move(info), steady_now, wall_now));
     in.finished_total = tasks.finished_total;
 
-    if (steady_now - trace_read_at_ > std::chrono::milliseconds(500)) {
-        trace_ = TrainingTraceCollector::LatestTrace();
-        trace_read_at_ = steady_now;
+    // Read the compact view directly. A half-second panel cache could show
+    // the previous run's device or a running status after completion.
+    auto trace = TrainingTraceCollector::LatestDeviceTrace();
+    if (trace.available) {
+        in.last_run = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
+                                          std::move(trace.effective_device_name), std::move(trace.latest_timestamp),
+                                          TrainingManager::Instance().IsTrainingActive()};
     }
-    if (trace_.available)
-        in.last_run = task_list::RunFacts{trace_.status, trace_.effective_backend, trace_.effective_device_name,
-                                          trace_.latest_timestamp, TrainingManager::Instance().IsTrainingActive()};
     return in;
 }
 

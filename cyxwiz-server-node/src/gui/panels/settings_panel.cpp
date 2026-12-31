@@ -1,356 +1,351 @@
-// settings_panel.cpp
 #include "gui/panels/settings_panel.h"
-#include "gui/icons.h"
-#include "gui/ui_widgets.h"
-#include "auth/auth_manager.h"
-#include "core/config_manager.h"
+
 #include "common/server_address.h"
-#include <spdlog/spdlog.h>
-#include <imgui.h>
-#include <thread>
-#include <cstring>
+#include "core/node_options.h"
+#include "core/node_questions.h"
+#include "core/node_status.h"
+#include "core/node_words.h"
+#include "core/sign_in_presentation.h"
+#include "gui/look.h"
+#include "gui/settings_edit.h"
+#include "gui/ui_buttons.h"
+#include "gui/ui_tokens.h"
+#include "gui/ui_widgets.h"
+#include "ipc/job_messages.h"
+
+#include <chrono>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
-void SettingsPanel::Render() {
-    if (!config_loaded_) {
-        config_ = GetBackend().GetConfig();
-        // Initialize daemon address from config
-        strncpy(daemon_address_, config_.ipc_address.c_str(), sizeof(daemon_address_) - 1);
-        daemon_address_[sizeof(daemon_address_) - 1] = '\0';
-        config_loaded_ = true;
-    }
+namespace pb = cyxwiz::daemon;
+namespace ui = cyxwiz::ui;
 
-    ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[2]);
-    ImGui::Text("%s Settings", ICON_FA_GEAR);
-    ImGui::PopFont();
-    ImGui::Separator();
-    ImGui::Spacing();
+namespace {
 
-    if (ImGui::BeginTabBar("SettingsTabs")) {
-        if (ImGui::BeginTabItem("General")) {
-            ImGui::Text("Node Name");
-            char name_buf[256];
-            strncpy(name_buf, config_.node_name.c_str(), sizeof(name_buf));
-            if (ImGui::InputText("##NodeName", name_buf, sizeof(name_buf))) {
-                config_.node_name = name_buf;
-                config_changed_ = true;
-            }
+constexpr const char* kSignOutDialog = "Sign this machine out?";
+constexpr const char* kRestartDialog = "Restart the node?";
+constexpr const char* kServerDialog = "Change the server?";
+constexpr const char* kModelsDialog = "Stop serving models?";
+constexpr const char* kStopDialog = "Stop the node?";
 
-            ImGui::Text("Region");
-            char region_buf[64];
-            strncpy(region_buf, config_.region.c_str(), sizeof(region_buf));
-            if (ImGui::InputText("##Region", region_buf, sizeof(region_buf))) {
-                config_.region = region_buf;
-                config_changed_ = true;
-            }
-            ImGui::EndTabItem();
-        }
+float Room() { return ImGui::GetContentRegionAvail().x; }
 
-        if (ImGui::BeginTabItem("Network")) {
-            RenderNetworkTab();
-            ImGui::EndTabItem();
-        }
+}  // namespace
 
-        // Remote Connection Tab - for connecting GUI to remote daemon
-        if (ImGui::BeginTabItem("Remote Connection")) {
-            RenderRemoteConnectionTab();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Training")) {
-            if (ImGui::Checkbox("Enable Training", &config_.training_enabled)) {
-                config_changed_ = true;
-            }
-
-            if (ImGui::InputInt("Max Concurrent Jobs", &config_.max_concurrent_jobs)) {
-                config_changed_ = true;
-            }
-
-            if (ImGui::SliderFloat("GPU Allocation", &config_.gpu_allocation, 0.0f, 1.0f, "%.0f%%")) {
-                config_changed_ = true;
-            }
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("API")) {
-            if (ImGui::Checkbox("Require Authentication", &config_.api_require_auth)) {
-                config_changed_ = true;
-            }
-
-            if (ImGui::InputInt("Default Rate Limit", &config_.api_default_rate_limit)) {
-                config_changed_ = true;
-            }
-            ImGui::EndTabItem();
-        }
-
-        ImGui::EndTabBar();
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (!save_note_.empty()) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(ui::Muted(), "%s", save_note_.c_str());
-        ImGui::PopTextWrapPos();
-    }
-    if (config_changed_) {
-        const std::string server = config_.cyxwiz_server;
-        const bool server_ok = server.find_first_not_of(" \t") == std::string::npos ||
-                               cyxwiz::protocol::ResolveServerAddress(server).error.empty();
-        if (ui::PrimaryButton(ICON_FA_FLOPPY_DISK " Save changes", 0.0f, server_ok,
-                              "Fix the server address first")) {
-            SaveChanges();
-        }
-        ImGui::SameLine();
-        if (ui::SecondaryButton(ICON_FA_ROTATE_LEFT " Discard")) {
-            config_ = GetBackend().GetConfig();
-            config_changed_ = false;
-        }
-    }
+bool SettingsPanel::OtherServer() const {
+    return edited_.cyxwiz_server() != saved_.cyxwiz_server() || edited_.auth_api_url() != saved_.auth_api_url() ||
+           edited_.central_server_address() != saved_.central_server_address();
 }
 
-void SettingsPanel::SaveChanges() {
-    const auto first = config_.cyxwiz_server.find_first_not_of(" \t");
-    config_.cyxwiz_server = first == std::string::npos
-                                ? std::string()
-                                : config_.cyxwiz_server.substr(first, config_.cyxwiz_server.find_last_not_of(" \t") - first + 1);
-    const auto ca_first = config_.server_ca_file.find_first_not_of(" \t");
-    config_.server_ca_file = ca_first == std::string::npos
-                                 ? std::string()
-                                 : config_.server_ca_file.substr(
-                                       ca_first, config_.server_ca_file.find_last_not_of(" \t") - ca_first + 1);
-    const bool server_changed = ServerSettingsChanged();
-    // The CA only changes how the same server is checked: no sign-out.
-    const bool ca_changed = config_.server_ca_file != GetBackend().GetConfig().server_ca_file;
-    auto& auth = auth::AuthManager::Instance();
-    // A sign-in belongs to the server that issued it.
-    if (server_changed && auth.IsAuthenticated()) auth.Logout();
-    const std::string path = core::ConfigManager::FindConfigFile();
-    if (GetBackend().UpdateConfig(config_)) {
-        save_note_ = "Saved to " + path + ".";
-        if (ca_changed) {
-            cyxwiz::protocol::SetServerCaFile(config_.server_ca_file);
-            spdlog::info("Server CA set to {}", config_.server_ca_file.empty() ? "none (the system's trusted roots)"
-                                                                               : config_.server_ca_file);
-        }
-        if (server_changed) {
-            auth.SetApiBaseUrl(config_.AuthApiUrl());
-            spdlog::info("CyxWiz server set to {}", config_.cyxwiz_server.empty() ? "none (separate addresses)"
-                                                                                  : config_.cyxwiz_server);
-        }
-        if (server_changed || ca_changed) save_note_ += " The daemon uses the new server settings after it restarts.";
+void SettingsPanel::AskForSettings() {
+    asked_ = true;
+    due_ = false;
+    node_.Ask(&ipc::NodeWatch::Methods::GetConfig, pb::GetConfigRequest(), std::chrono::seconds(10),
+              [this](const grpc::Status& status, const pb::GetConfigResponse& settings) {
+                  asked_ = false;
+                  if (due_) return;  // it is the answer from before they changed
+                  if (!status.ok()) {
+                      due_ = true;
+                      ask_again_ = ImGui::GetTime() + 3.0;
+                      if (known_) return;
+                      said_ = ipc::NodeWatch::WhyNot(status);
+                      went_wrong_ = true;
+                      return;
+                  }
+                  edited_ = known_ ? WithChanges(settings, saved_, edited_) : settings;
+                  saved_ = settings;
+                  // A Save whose answer did not come in time can have gone well
+                  if (went_wrong_ && Same(saved_, edited_)) {
+                      went_wrong_ = false;
+                      said_ = known_ ? "Saved." : "";
+                  }
+                  known_ = true;
+              });
+}
+
+void SettingsPanel::Render(core::WindowSettings& window) {
+    const auto& t = ui::CurrentTokens();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+    Say(Face::Page, t.text_bright, "Settings");
+    const auto node = node_.Answers().node;
+    if (node == core::NodeAnswers::Node::Asked || node == core::NodeAnswers::Node::None) {
+        known_ = false;
+        Paragraph(Face::Body, t.text_dim, "The other settings are the node's own. They show while it runs.");
     } else {
-        save_note_ = "Not saved: " + path + " could not be written.";
+        if (meeting_ != node_.Meetings()) {
+            meeting_ = node_.Meetings();
+            known_ = went_wrong_ = false;
+            said_.clear();
+            problem_.clear();
+            due_ = true;
+            ask_again_ = 0.0;
+        }
+        if (due_ && !asked_ && ImGui::GetTime() >= ask_again_) AskForSettings();
     }
-    config_changed_ = false;
+    Gap(12.0f);
+    // What is not saved yet stays in view below, wherever the page is scrolled to
+    ImGui::BeginChild("##settings", {0.0f, -foot_});
+    if (known_) {
+        ImGui::BeginDisabled(saving_ || node_.Answers().restarting || node_.Answers().stopping);
+        General();
+        Server();
+        Training();
+        Models();
+        ImGui::EndDisabled();
+        Account();
+    } else if (!said_.empty()) {
+        Gap(12.0f);
+        ui::NoticeLine(said_, t.error);
+    }
+    if (node == core::NodeAnswers::Node::Answers || node == core::NodeAnswers::Node::Late) ItsProgram();
+    Appearance(window);
+    ImGui::EndChild();
+    const float bottom = ImGui::GetCursorPosY();
+    for (const auto& notice : core::NotDone(node_.Answers())) {
+        Gap(12.0f);
+        ui::NoticeLine(notice.text, ToneColour(notice.tone));
+    }
+    if (known_) Changes();
+    foot_ = ImGui::GetCursorPosY() - bottom;
+    ImGui::PopStyleVar();
 }
 
-void SettingsPanel::RenderRemoteConnectionTab() {
-    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-        "Configure connection to a remote CyxWiz Server Daemon");
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Daemon Address
-    ImGui::Text("%s Daemon Address", ICON_FA_SERVER);
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##DaemonAddress", daemon_address_, sizeof(daemon_address_));
-    ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Format: hostname:port (e.g., 192.168.1.100:50054)");
-    ImGui::Spacing();
-
-    // TLS Settings Section
-    ImGui::Spacing();
-    if (ImGui::CollapsingHeader(ICON_FA_LOCK " TLS Security Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Indent();
-
-        // Enable TLS checkbox
-        ImGui::Checkbox("Enable TLS Encryption", &tls_settings_.enabled);
-        if (tls_settings_.enabled) {
-            ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), ICON_FA_LOCK " Secure connection");
-        } else {
-            ImGui::TextColored(ImVec4(0.8f, 0.5f, 0.2f, 1.0f), ICON_FA_TRIANGLE_EXCLAMATION " Insecure connection");
-        }
-        ImGui::Spacing();
-
-        // TLS options (only show when TLS is enabled)
-        if (tls_settings_.enabled) {
-            // CA Certificate Path
-            ImGui::Text("CA Certificate Path");
-            ImGui::SetNextItemWidth(-80);
-            if (ImGui::InputText("##CACertPath", ca_cert_path_, sizeof(ca_cert_path_))) {
-                tls_settings_.ca_cert_path = ca_cert_path_;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button(ICON_FA_FOLDER_OPEN "##BrowseCA")) {
-                // TODO: File browser dialog
-            }
-            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Required for TLS verification");
-            ImGui::Spacing();
-
-            // Mutual TLS (optional)
-            if (ImGui::TreeNode("Mutual TLS (Optional)")) {
-                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                    "For servers requiring client certificate authentication");
-                ImGui::Spacing();
-
-                // Client Certificate
-                ImGui::Text("Client Certificate Path");
-                ImGui::SetNextItemWidth(-80);
-                if (ImGui::InputText("##ClientCertPath", client_cert_path_, sizeof(client_cert_path_))) {
-                    tls_settings_.client_cert_path = client_cert_path_;
-                }
-                ImGui::SameLine();
-                if (ImGui::Button(ICON_FA_FOLDER_OPEN "##BrowseClientCert")) {
-                    // TODO: File browser dialog
-                }
-
-                // Client Key
-                ImGui::Text("Client Private Key Path");
-                ImGui::SetNextItemWidth(-80);
-                if (ImGui::InputText("##ClientKeyPath", client_key_path_, sizeof(client_key_path_))) {
-                    tls_settings_.client_key_path = client_key_path_;
-                }
-                ImGui::SameLine();
-                if (ImGui::Button(ICON_FA_FOLDER_OPEN "##BrowseClientKey")) {
-                    // TODO: File browser dialog
-                }
-
-                ImGui::TreePop();
-            }
-            ImGui::Spacing();
-
-            // Advanced TLS Options
-            if (ImGui::TreeNode("Advanced Options")) {
-                // Target Name Override
-                ImGui::Text("Server Name Override");
-                ImGui::SetNextItemWidth(-1);
-                if (ImGui::InputText("##TargetNameOverride", target_name_override_, sizeof(target_name_override_))) {
-                    tls_settings_.target_name_override = target_name_override_;
-                }
-                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                    "Override expected server name for certificate verification");
-                ImGui::Spacing();
-
-                // Skip Verification (development only)
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
-                if (ImGui::Checkbox("Skip Certificate Verification", &tls_settings_.skip_verification)) {
-                    if (tls_settings_.skip_verification) {
-                        ImGui::OpenPopup("SecurityWarning");
-                    }
-                }
-                ImGui::PopStyleColor();
-                ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-                    ICON_FA_TRIANGLE_EXCLAMATION " DEVELOPMENT ONLY - Not for production!");
-
-                // Security warning popup
-                if (ImGui::BeginPopupModal("SecurityWarning", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-                    ImGui::Text(ICON_FA_TRIANGLE_EXCLAMATION " Security Warning");
-                    ImGui::Separator();
-                    ImGui::TextWrapped(
-                        "Skipping certificate verification makes the connection vulnerable to "
-                        "man-in-the-middle attacks. Only use this option for development and testing.");
-                    ImGui::Spacing();
-                    if (ImGui::Button("I Understand", ImVec2(120, 0))) {
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
-                        tls_settings_.skip_verification = false;
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndPopup();
-                }
-
-                ImGui::TreePop();
-            }
-        }
-
-        ImGui::Unindent();
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Connection Test Section
-    ImGui::Text("%s Connection Test", ICON_FA_PLUG);
-    ImGui::Spacing();
-
-    if (testing_connection_) {
-        ImGui::Text(ICON_FA_SPINNER " Testing connection...");
-    } else {
-        if (ImGui::Button(ICON_FA_PLUG " Test Connection", ImVec2(150, 0))) {
-            TestRemoteConnection();
-        }
-    }
-
-    // Show test result
-    if (test_result_valid_) {
-        ImGui::SameLine();
-        if (test_result_success_) {
-            ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f),
-                ICON_FA_CHECK " Connected successfully!");
-        } else {
-            ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-                ICON_FA_XMARK " %s", test_result_message_.c_str());
-        }
-    }
-
-    ImGui::Spacing();
-
-    // Connection status indicator
-    ImGui::Separator();
-    ImGui::Spacing();
-    ImGui::Text("Current Status:");
-    ImGui::SameLine();
-
-    auto* daemon_client = GetDaemonClient();
-    bool is_connected = daemon_client && daemon_client->IsConnected();
-    if (is_connected) {
-        bool is_tls = daemon_client->IsTLSEnabled();
-        if (is_tls) {
-            ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f),
-                ICON_FA_LOCK " Connected (TLS)");
-        } else {
-            ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.3f, 1.0f),
-                ICON_FA_PLUG " Connected (Insecure)");
-        }
-    } else {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-            ICON_FA_PLUG " Not connected");
-    }
+void SettingsPanel::General() {
+    const auto& t = ui::CurrentTokens();
+    Gap(6.0f);
+    BeginCard("##general", Room());
+    Say(Face::Title, t.text_bright, "This machine");
+    Gap(12.0f);
+    Say(Face::Body, t.text, "Name");
+    Gap(5.0f);
+    std::string text = edited_.node_name();
+    if (EditLine("##name", &text, Px(320.0f), "How it is listed. Empty: a name of its own")) edited_.set_node_name(text);
+    Gap(12.0f);
+    Say(Face::Body, t.text, "Region");
+    Gap(5.0f);
+    text = edited_.region();
+    if (EditLine("##region", &text, Px(320.0f), "What others see in the list of nodes. Empty: unknown")) edited_.set_region(text);
+    EndCard();
 }
 
-void SettingsPanel::TestRemoteConnection() {
-    testing_connection_ = true;
-    test_result_valid_ = false;
-
-    // Update TLS settings from buffers
-    tls_settings_.ca_cert_path = ca_cert_path_;
-    tls_settings_.client_cert_path = client_cert_path_;
-    tls_settings_.client_key_path = client_key_path_;
-    tls_settings_.target_name_override = target_name_override_;
-
-    // Run test in a detached thread to avoid blocking the UI
-    std::thread([this]() {
-        std::string error;
-        bool success = ipc::DaemonClient::TestConnection(
-            daemon_address_,
-            tls_settings_,
-            error,
-            5  // 5 second timeout
-        );
-
-        // Update result (safe because ImGui is single-threaded for rendering)
-        test_result_success_ = success;
-        test_result_message_ = success ? "Success" : error;
-        test_result_valid_ = true;
-        testing_connection_ = false;
-    }).detach();
+void SettingsPanel::Training() {
+    const auto& t = ui::CurrentTokens();
+    Gap(18.0f);
+    BeginCard("##training", Room());
+    Say(Face::Title, t.text_bright, "Jobs");
+    Gap(12.0f);
+    bool takes = edited_.training_enabled();
+    if (CheckBox("Take training jobs", &takes)) edited_.set_training_enabled(takes);
+    Gap(12.0f);
+    Say(Face::Body, t.text, "Jobs at once");
+    Gap(5.0f);
+    int jobs = edited_.max_concurrent_jobs();
+    if (ui::NumberField("##jobs", &jobs, 1, 64, 0, Px(104.0f), "They share what you lend.")) edited_.set_max_concurrent_jobs(jobs);
+    EndCard();
 }
 
-} // namespace cyxwiz::servernode::gui
+void SettingsPanel::Models() {
+    const auto& t = ui::CurrentTokens();
+    Gap(18.0f);
+    BeginCard("##models", Room());
+    Say(Face::Title, t.text_bright, "Models");
+    Gap(12.0f);
+    const ImVec2 size = SwitchSize();
+    BeginSetting("Serve models", "Programs on this computer can ask models that you deploy from the Engine.", size.x, size.y);
+    bool on = edited_.serve_models();
+    if (Switch("##serve", &on)) edited_.set_serve_models(on);
+    EndSetting();
+
+    Gap(14.0f);
+    const float number = Px(104.0f), unit = WidthOf(Face::Body, "MB");
+    BeginSetting("Memory for models, at most", "Part of the memory you lend. The rest stays for jobs, whatever you serve.",
+                 number + Px(8.0f) + unit, ImGui::GetFrameHeight());
+    const auto usual = static_cast<int>(edited_.usual_memory_for_models_mb());
+    int memory = edited_.memory_for_models_mb() > 0 ? static_cast<int>(edited_.memory_for_models_mb()) : usual;
+    const std::string hint = "All models together. 0: a quarter of what you lend" +
+                             (usual > 0 ? ", now " + core::Grouped(static_cast<std::uint64_t>(usual)) + " MB" : std::string());
+    if (ui::NumberField("##memory", &memory, 0, 1024 * 1024, 0, number, hint.c_str())) {
+        edited_.set_memory_for_models_mb(memory == usual ? 0 : static_cast<std::uint64_t>(memory));
+    }
+    ImGui::SameLine(0.0f, Px(8.0f));
+    Middle(Face::Body, ImGui::GetFrameHeight());
+    Say(Face::Body, t.text_dim, "MB");
+    EndSetting();
+
+    Gap(14.0f);
+    BeginSetting("Serve them again after a restart", "The node loads them by itself when it comes back.", size.x, size.y);
+    on = edited_.serve_models_again();
+    if (Switch("##again", &on)) edited_.set_serve_models_again(on);
+    EndSetting();
+
+    Gap(14.0f);
+    BeginSetting("Port", "Programs ask a model at this port of this computer.", number, ImGui::GetFrameHeight());
+    const auto options = core::OptionsOf(node_.Answers().status.started().arguments());
+    const std::string decided = core::PortDecidedBy(options);
+    int port = decided.empty() ? edited_.http_api_port() : options.http_port;
+    ImGui::BeginDisabled(!decided.empty());
+    if (ui::NumberField("##port", &port, 1, 65535, 0, number)) edited_.set_http_api_port(port);
+    ImGui::EndDisabled();
+    EndSetting();
+    if (!decided.empty()) {
+        Gap(6.0f);
+        Paragraph(Face::Small, t.text_dim, decided);
+    }
+    EndCard();
+}
+
+// What was changed here and is not saved, and what waits for a restart
+void SettingsPanel::Changes() {
+    const auto& t = ui::CurrentTokens();
+    const bool changed = !Same(saved_, edited_);
+    if (changed && !went_wrong_) said_.clear();
+    if (!said_.empty()) {
+        Gap(12.0f);
+        ui::NoticeLine(said_, went_wrong_ ? t.error : t.success);
+    }
+    if (!problem_.empty()) {
+        Gap(12.0f);
+        ui::NoticeLine(problem_, t.warning);
+    }
+    if (!changed && !saving_ && !saved_.restart_required()) return;
+    Gap(18.0f);
+    BeginCard("##changes", Room());
+    // One that starts again, or does not answer, takes nothing: it is met again first
+    const auto& answers = node_.Answers();
+    const bool takes = node_.Runs() && !answers.restarting && !answers.stopping && !saving_;
+    const char* const first = !changed ? "Restart the node" : saving_ ? "Saving..." : "Save";
+    const float save = ui::ButtonWidth(first, ui::ButtonSize::Regular);
+    const float back = ui::ButtonWidth("Undo", ui::ButtonSize::Regular), undo = changed ? back + Px(8.0f) : 0.0f;
+    WordsBeside(answers.restarting ? "The node starts again. This takes some seconds."
+                : changed          ? "Not saved yet."
+                : saving_          ? "Saved. The node signs out of the server it had."
+                                   : "Saved. Some of it counts once the node starts again.",
+                save + undo);
+    if (changed) {
+        if (ui::SecondaryButton("Undo", !saving_, nullptr, ui::ButtonSize::Regular, back)) {
+            edited_ = saved_;
+            went_wrong_ = false;
+            said_.clear();
+            cyxwiz::protocol::SetServerCaFile(saved_.server_ca_file());
+            probe_.Forget();
+        }
+        ImGui::SameLine(0.0f, Px(8.0f));
+    }
+    // What is lost by it is asked about first
+    const auto status = ipc::ReadNodeStatus(answers.status.node());
+    const std::string leaving =
+        OtherServer() ? core::AskBeforeOtherServer(status, core::ServerName(answers.status.central_server())) : "";
+    const std::string unserved =
+        saved_.serve_models() && !edited_.serve_models() ? core::AskBeforeServingNothing(answers.status.active_deployments()) : "";
+    const std::string ending = core::AskBeforeRestart(status, answers.status.active_jobs() > 0);
+    if (ui::PrimaryButton(first, takes, nullptr, ui::ButtonSize::Regular, save)) {
+        if (!changed && ending.empty()) node_.Restart();
+        else if (!changed) ImGui::OpenPopup(kRestartDialog);
+        else if (!leaving.empty()) ImGui::OpenPopup(kServerDialog);
+        else if (!unserved.empty()) ImGui::OpenPopup(kModelsDialog);
+        else Save();
+    }
+    if (Agreed(kServerDialog, leaving + (unserved.empty() ? "" : " ") + unserved, "Change the server")) Save();
+    if (Agreed(kModelsDialog, unserved.empty() ? "No model answers any more." : unserved, "Stop serving", false)) Save();
+    if (Agreed(kRestartDialog, ending.empty() ? "Nobody uses this machine any more." : ending, "Restart")) node_.Restart();
+    EndCard();
+}
+
+void SettingsPanel::Save() {
+    saving_ = true;
+    said_.clear();
+    const bool leaves = OtherServer() && node_.Answers().status.node().state() != pb::NODE_STATE_SIGNED_OUT;
+    node_.ChangeSettings(
+        [was = saved_, now = edited_](pb::SetConfigRequest& settings) {
+            // What was not changed here stays as it is by now
+            if (now.node_name() != was.node_name()) settings.set_node_name(now.node_name());
+            if (now.region() != was.region()) settings.set_region(now.region());
+            if (now.central_server_address() != was.central_server_address()) {
+                settings.set_central_server_address(now.central_server_address());
+            }
+            if (now.max_concurrent_jobs() != was.max_concurrent_jobs()) settings.set_max_concurrent_jobs(now.max_concurrent_jobs());
+            if (now.training_enabled() != was.training_enabled()) settings.set_training_enabled(now.training_enabled());
+            if (now.cyxwiz_server() != was.cyxwiz_server()) settings.set_cyxwiz_server(now.cyxwiz_server());
+            if (now.server_ca_file() != was.server_ca_file()) settings.set_server_ca_file(now.server_ca_file());
+            if (now.auth_api_url() != was.auth_api_url()) settings.set_auth_api_url(now.auth_api_url());
+            if (now.http_api_port() != was.http_api_port()) settings.set_http_api_port(now.http_api_port());
+            if (now.serve_models() != was.serve_models()) settings.set_serve_models(now.serve_models());
+            if (now.memory_for_models_mb() != was.memory_for_models_mb()) {
+                settings.set_memory_for_models_mb(now.memory_for_models_mb());
+            }
+            if (now.serve_models_again() != was.serve_models_again()) settings.set_serve_models_again(now.serve_models_again());
+        },
+        [this, leaves](const ipc::NodeWatch::Saved& saved) {
+            saving_ = false;
+            // As the node has them now, also when no answer came in time: they can be in its file
+            due_ = true;
+            ask_again_ = 0.0;
+            problem_ = saved.problem;
+            went_wrong_ = !saved.refusal.empty();
+            said_ = went_wrong_ ? saved.refusal : saved.restart ? "" : problem_.empty() ? "Saved. The node uses it now." : "Saved.";
+            if (went_wrong_) return;
+            saved_ = edited_;
+            saved_.set_restart_required(saved.restart);
+            edited_ = saved_;
+            if (!leaves || !saved.restart) return;
+            // A sign-in belongs to the server that gave it, and the node still talks to that one
+            saving_ = true;
+            node_.SignOut([this] {
+                saving_ = false;
+                node_.Restart();
+            });
+        });
+}
+
+void SettingsPanel::Account() {
+    const auto& t = ui::CurrentTokens();
+    const auto& status = node_.Answers().status;
+    if (status.node().state() == pb::NODE_STATE_SIGNED_OUT) return;
+    Gap(18.0f);
+    BeginCard("##account", Room());
+    Say(Face::Title, t.text_bright, "Account");
+    Gap(8.0f);
+    const std::string website = core::WebsiteOf(status.accounts_address());
+    Paragraph(Face::Body, t.text_dim, "This machine is signed in" +
+                                          (website.empty() ? std::string() : " at " + core::ServiceHost(status.accounts_address())) +
+                                          ". Your name, your password and your devices are on the website.");
+    Gap(12.0f);
+    if (ui::SecondaryButton("Sign out", true, nullptr, ui::ButtonSize::Regular)) ImGui::OpenPopup(kSignOutDialog);
+    if (Agreed(kSignOutDialog, core::AskBeforeSignOut(ipc::ReadNodeStatus(status.node())), "Sign out")) node_.SignOut();
+    EndCard();
+}
+
+void SettingsPanel::ItsProgram() {
+    const auto& t = ui::CurrentTokens();
+    const auto& answers = node_.Answers();
+    Gap(18.0f);
+    BeginCard("##program", Room());
+    Say(Face::Title, t.text_bright, "The node");
+    Gap(8.0f);
+    Paragraph(Face::Body, t.text_dim, "It works in the background, also while this window is closed.");
+    Gap(12.0f);
+    if (ui::SecondaryButton(answers.stopping ? "Stopping..." : "Stop the node", !answers.stopping && !answers.restarting && !saving_,
+                            nullptr, ui::ButtonSize::Regular)) {
+        node_.LookHowItStarts();
+        ImGui::OpenPopup(kStopDialog);
+    }
+    const auto status = ipc::ReadNodeStatus(answers.status.node());
+    const auto starts = answers.startable ? std::optional(answers.starts) : std::nullopt;
+    if (Agreed(kStopDialog, core::AskBeforeStop(status, starts, answers.status.active_deployments()), "Stop the node", status.state == core::NodeState::Training)) {
+        node_.Do(core::NodeAction::StopNode);
+    }
+    EndCard();
+}
+
+void SettingsPanel::Appearance(core::WindowSettings& window) {
+    Gap(18.0f);
+    BeginCard("##appearance", Room());
+    static constexpr const char* kLooks[] = {"Dark", "Light"};
+    TitleBeside("Appearance", ui::SegmentedControlWidth(kLooks, 2));
+    int look = window.light ? 1 : 0;
+    if (ui::SegmentedControl("##look", kLooks, 2, &look)) window.light = look == 1;
+    EndCard();
+}
+
+}  // namespace cyxwiz::servernode::gui

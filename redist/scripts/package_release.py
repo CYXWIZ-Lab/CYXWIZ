@@ -640,7 +640,10 @@ def copy_build_payload(
             continue  # its GPU pack carries it (stage_provider_modules)
         copy_file(library, stage / library.name)
 
-    for pattern in ("*.pyd", "pycyxwiz*.so", "*.dylib"):
+    # Required: pycyxwiz.rl cannot run without it, and a build that left it out would ship that way
+    if not any(path.suffix in (".pyd", ".so") for path in paths.build.glob("_cyxwiz_envs*")):
+        raise PackageError(f"plugin environments for Python (_cyxwiz_envs) not found in {paths.build}")
+    for pattern in ("*.pyd", "pycyxwiz*.so", "_cyxwiz_envs*.so", "*.dylib"):
         for binding in sorted(paths.build.glob(pattern)):
             if binding.is_file():
                 copy_file(binding, stage / binding.name)
@@ -729,9 +732,11 @@ def install_plugin_sdk(paths: PackagePaths, destination: Path) -> None:
     if result.returncode != 0:
         raise PackageError(f"Installing the plugin SDK failed:\n{result.stdout}")
     for required in ("LICENSE", "NOTICE", "lib/cmake/CyxWizSDK/CyxWizSDKConfig.cmake",
-                     "include/plugin/plugin_types.h", "template/plugin.json",
+                     "include/plugin/plugin_types.h", "include/plugin/environment_api.h", "template/plugin.json",
                      "examples/plugins/data-formats/data_formats_plugin.cpp",
-                     "examples/plugins/data-formats/built/plugin.json"):
+                     "examples/plugins/data-formats/built/plugin.json",
+                     "examples/plugins/motor-environment/motor_environment.cpp",
+                     "examples/plugins/motor-environment/built/plugin.json"):
         require_file(destination / required, f"plugin SDK {required}")
     # The library plugins link (CyxWizSDKConfig finds it by this name); a
     # symlink would have been dropped from the package (1.0.7 Linux/macOS).
@@ -740,11 +745,11 @@ def install_plugin_sdk(paths: PackagePaths, destination: Path) -> None:
     library = require_file(destination / "lib" / linker_library, "plugin SDK backend library")
     if library.is_symlink():
         raise PackageError(f"plugin SDK {linker_library} is a symlink; the SDK needs the real library")
-    # The data plugin example ships built, ready to Install (TOFIX181).
-    example_library = {"win32": "data_formats.dll", "darwin": "libdata_formats.dylib"}.get(
-        sys.platform, "libdata_formats.so")
-    require_file(destination / "examples/plugins/data-formats/built/bin" / example_library,
-                 "plugin SDK built data plugin example")
+    # Two examples ship built, ready to Install (TOFIX181, TOFIX262).
+    for folder, name in (("data-formats", "data_formats"), ("motor-environment", "motor_environment")):
+        example_library = {"win32": f"{name}.dll", "darwin": f"lib{name}.dylib"}.get(sys.platform, f"lib{name}.so")
+        require_file(destination / "examples/plugins" / folder / "built/bin" / example_library,
+                     f"plugin SDK built example {folder}")
 
 
 def arrayfire_library_dir(root: Path) -> Path:

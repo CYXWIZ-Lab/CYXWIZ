@@ -65,6 +65,13 @@ change another.
 - The project's `scripts` folder is on Python's import path, so a script
   can `import` another script there.
 
+In an embedded project environment, `sys.prefix` and `sys.exec_prefix`
+point to the project's virtual environment. On startup the Engine reads
+directory entries in its `.pth` files, including relative paths. It skips
+executable import lines at startup. Added package paths leave with the
+environment when you switch projects. If a compiled package is still loaded,
+the Engine may require a restart.
+
 ## Install packages
 
 Install into the open project's environment from the Console:

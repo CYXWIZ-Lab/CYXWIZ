@@ -99,12 +99,17 @@ public:
         if (task_id_ == 0) return 0.0f;
         const auto task = AsyncTaskManager::Instance().GetTask(task_id_);
         if (!task) return 0.0f;
-        const TaskInfo info = task->GetInfo();
-        if (message) *message = info.status_message;
-        return info.progress;
+        if (message) *message = task->GetStatusMessage();
+        return task->GetProgress();
     }
     // The answer for `key`, or null.
     const T* Answer(const std::string& key) const { return key == key_ ? answer_.get() : nullptr; }
+    // Consume a completed result once, e.g. to move it into a cache that
+    // remains visible while the next request is in flight.
+    std::shared_ptr<T> TakeAnswer(const std::string& key) {
+        if (key != key_) return {};
+        return std::move(answer_);
+    }
     const std::string& Error() const { return error_; }
 
 private:

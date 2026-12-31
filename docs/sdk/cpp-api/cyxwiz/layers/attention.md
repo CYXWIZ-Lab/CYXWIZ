@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -24,7 +24,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 `class cyxwiz::MultiHeadAttentionLayer : public cyxwiz::Layer`
 
 - `MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout = 0.0f, bool use_bias = true)`
-- `MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout, bool use_bias, int num_kv_heads)`: Grouped-query attention (GQA; multi-query when num_kv_heads == 1): W_k/W_v are [num_kv_heads \* head_dim, embed_dim] and each key/value head serves num_heads / num_kv_heads consecutive query heads. num_kv_heads must divide num_heads. ArrayFire path only when num_kv_heads &lt; num_heads.
+- `MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout, bool use_bias, int num_kv_heads)`: Grouped-query attention (GQA; multi-query when num_kv_heads == 1): W_k/W_v are [num_kv_heads \* head_dim, embed_dim] and each key/value head serves num_heads / num_kv_heads consecutive query heads. num_kv_heads must divide num_heads. Fused providers receive the compact K/V heads.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Forward(const Tensor& query, const Tensor& key, const Tensor& value, const Tensor* attn_mask = nullptr)`: Float32 additive [query_length,key_length] mask. If -infinity entries and padding together exclude every key, context and Q/K/V gradients are zero. Output bias and finite additive score offsets still apply.
 - `Tensor Backward(const Tensor& grad_output) override`
@@ -33,9 +33,10 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: The keys' lengths for the next Forward only: each batch row's keys past its length get no attention (PyTorch's key_padding_mask), added to the scores as -infinity by a select, with a causal mask too (PyTorch's is_causal with key_padding_mask); padded queries are computed as torch's standard path does. The fused kernels take the lengths where a provider serves them (CUDA, OpenCL); otherwise such a Forward runs ArrayFire's masked path. Null: every key is real.
 - `Tensor GetAttentionWeights() const`
-- `Tensor GetLastKeyGradient() const`
+- `Tensor GetLastKeyGradient() const`: Cross attention's key and value gradients of the last Backward. Empty after self-attention (one tensor as query, key and value): the input gradient Backward returned is the sum of all three.
 - `Tensor GetLastValueGradient() const`
-- `void SetRotaryEmbedding(bool enabled, float base = 10000.0f, float fraction = 1.0f)`: Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX half-split convention): Q and K of every head are rotated by position \* base^(-2i/head_dim) before the scores. Positions start at 0 for both query and key. Requires an even head_dim and the ArrayFire path. fraction &lt; 1 rotates only the first round_down_even(fraction \* head_dim) features of each head (partial RoPE, GPT-NeoX rotary_pct); the frequencies then use that rotary width.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
+- `void SetRotaryEmbedding(bool enabled, float base = 10000.0f, float fraction = 1.0f)`: Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX half-split convention): Q and K of every head are rotated by position \* base^(-2i/head_dim) before the scores. Positions start at 0 for a full sequence. The incremental path uses absolute positions. Full-width rotation requires an even head_dim. fraction &lt; 1 rotates only the first round_down_even(fraction \* head_dim) features of each head (partial RoPE, GPT-NeoX rotary_pct); the frequencies then use that rotary width.
 - `bool UsesRotaryEmbedding() const`
 - `float GetRotaryBase() const`
 - `int RotaryDims() const`
@@ -45,6 +46,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetLogitSoftcap(float cap)`: Logit soft-capping (Gemma 2): scores = cap \* tanh(scores / cap) before masks and ALiBi. 0 disables.
 - `float GetLogitSoftcap() const`
 - `int GetNumKvHeads() const`
+- `float GetDropout() const`
 - `void DeclareStandardMask(bool causal, int sliding_window = 0)`: Fused (FlashAttention-style) provider dispatch. Declare the standard causal mask (optionally windowed) or no mask. A null attn_mask then uses this declaration on both execution routes. Clear the declaration before using a custom mask. The fused kernel builds its own mask without materializing scores, so GetAttentionWeights() is empty after a fused pass.
 - `void ClearStandardMaskDeclaration()`
 - `bool LastForwardUsedFusedAttention() const`
@@ -52,7 +54,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void EndIncremental()`
 - `void ResetKvCache()`
 - `size_t CachedPositions() const`
-- `void SetQKNorm(bool enabled, float eps = 1e-5f)`: QK normalization (OLMo 2 / Gemma 3 / Qwen3): each head's query and key vectors are RMS-normalized over head_dim and scaled by learned gammas (q_norm_gamma, k_norm_gamma: [head_dim], shared across heads, init 1) after projection and before RoPE. ArrayFire path only.
+- `void SetQKNorm(bool enabled, float eps = 1e-5f)`: QK normalization (OLMo 2 / Gemma 3 / Qwen3): each head's query and key vectors are RMS-normalized over head_dim and scaled by learned gammas (q_norm_gamma, k_norm_gamma: [head_dim], shared across heads, init 1) after projection and before RoPE on either attention route.
 - `bool UsesQKNorm() const`
 - `float GetQKNormEps() const`
 - `bool UsesBias() const`

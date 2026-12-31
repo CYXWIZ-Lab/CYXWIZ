@@ -23,6 +23,7 @@
 #include "../src/core/sparse_feature_dataset_batcher.h"
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/training_run_comparison.h"
+#include "../src/core/run_measure.h"
 #include "../src/gui/graph_training_launcher.h"
 #include "../src/gui/panels/training_plot_panel.h"
 
@@ -915,12 +916,41 @@ void TestTrainingRunComparisonRecord() {
     ended.device_name = "GeForce GTX 1050 Ti";
     ended.device_fallback = true;
     const std::string ended_csv = cyxwiz::TrainingRunComparisonTableSummary({ended});
-    const std::string ended_tail = ",11:06,3,arrayfire_cuda,GeForce GTX 1050 Ti,true";
-    Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback\n") !=
+    const std::string ended_tail = ",11:06,3,arrayfire_cuda,GeForce GTX 1050 Ti,true,,";
+    Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback,"
+                         "val_measure,test_measure\n") !=
                   std::string::npos &&
               ended_csv.size() > ended_tail.size() &&
               ended_csv.compare(ended_csv.size() - ended_tail.size(), ended_tail.size(), ended_tail) == 0,
-          "run comparison CSV ends with the finish time, epochs run and device");
+          "run comparison CSV ends with the finish time, epochs run, device and no measure of its own");
+
+    // A run judged by its measure, whose Validation and Test classes are not in
+    // Train: no loss and no accuracy, the measure instead.
+    auto held_out_config = config;
+    held_out_config.pair_metrics = true;
+    held_out_config.pair_every_pair = true;
+    held_out_config.dataset_roles.policy.whole_classes = true;
+    auto held_out_metrics = metrics;
+    held_out_metrics.val_loss_history.clear();
+    held_out_metrics.val_accuracy_history.clear();
+    held_out_metrics.test_loss = std::nanf("");
+    held_out_metrics.measure = cyxwiz::RunMeasureOf(held_out_config);
+    held_out_metrics.best_val_measure = 0.098f;
+    held_out_metrics.best_measure_epoch = 2;
+    held_out_metrics.test_measure.value = 0.125;
+    const auto held_out = cyxwiz::MakeTrainingRunComparisonRecord(
+        "run-held-out", held_out_config, held_out_metrics, 12.5f, metrics.checkpoint_used, "complete");
+    Check(!held_out.has_test_metrics && held_out.val_measure == "equal error rate 9.8 % at epoch 2" &&
+              held_out.test_measure == "equal error rate 12.5 %",
+          "a run judged by its measure keeps it for the table of runs: " + held_out.val_measure + "; " +
+              held_out.test_measure);
+    const std::string held_out_csv = cyxwiz::TrainingRunComparisonTableSummary({held_out});
+    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %";
+    Check(held_out_csv.size() > held_out_tail.size() &&
+              held_out_csv.compare(held_out_csv.size() - held_out_tail.size(), held_out_tail.size(), held_out_tail) == 0,
+          "and the CSV ends with it");
+    Check(held_out.partition_manifest_fingerprint != record.partition_manifest_fingerprint,
+          "parts of whole classes are other parts than parts of rows");
     const std::string csv = cyxwiz::TrainingRunComparisonTableSummary({record});
     Check(csv.find("run_id,run_status,dataset_name,preprocessing_domain,"
                    "sequence_batch_enabled") == 0,
@@ -1045,13 +1075,40 @@ void TestTrainingStatusProvenanceContract() {
           "clearing the dashboard should remove stale lifecycle provenance");
 
     panel.SetActiveCheckpointLoaded(
-        "runs/fixture/manual", 7, 0.42f, 0.88f, true);
+        "runs/fixture/manual", 7, 0.42f, 0.88f, true, "", std::nullopt);
     const auto loaded = panel.GetStatusSnapshot();
     Check(loaded.checkpoint_epoch == 7 &&
               loaded.checkpoint_used == "runs/fixture/manual" &&
               loaded.active_model_provenance ==
                   "loaded_checkpoint_for_testing",
           "dashboard should distinguish a manually loaded checkpoint");
+
+    // The active-model line gives the figure the run was judged by: a run its
+    // own measure judges names that measure at the checkpoint's epoch.
+    const auto active_model_detail = [&panel] {
+        cyxwiz::training_dashboard::HeaderFacts facts;
+        panel.GetStatusSnapshot(&facts);
+        return cyxwiz::training_dashboard::BuildHeader({}, facts).active_model_detail;
+    };
+    Check(active_model_detail() == "(validation loss 0.4200, accuracy 88.00%)",
+          "a checkpoint of a run judged by its loss: " + active_model_detail());
+    metrics.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
+    metrics.best_val_measure = 0.7214f;
+    metrics.best_measure_epoch = metrics.restored_checkpoint_epoch;
+    metrics.restored_checkpoint_val_loss = 4.3125f;
+    panel.SetTrainingComplete(1.5f, metrics);
+    Check(active_model_detail() == "(validation C-index 0.721, loss 4.3125)",
+          "the best checkpoint of a run judged by its measure: " + active_model_detail());
+    // A checkpoint loaded after that run has its own run's measure, or none.
+    panel.SetActiveCheckpointLoaded(
+        "runs/fixture/manual", 7, 0.42f, 0.88f, true, "", std::nullopt);
+    Check(active_model_detail() == "(validation loss 0.4200, accuracy 88.00%)",
+          "a loaded checkpoint does not take the earlier run's measure: " + active_model_detail());
+    panel.Clear();
+    panel.SetActiveCheckpointLoaded(
+        "runs/fixture/manual", 7, 4.25f, 0.0f, true, cyxwiz::kCIndexKey, 0.7018f);
+    Check(active_model_detail() == "(validation C-index 0.702, loss 4.2500)",
+          "a loaded checkpoint of a run judged by its measure: " + active_model_detail());
 }
 
 } // namespace

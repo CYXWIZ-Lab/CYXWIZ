@@ -1,4 +1,6 @@
 #include "sparse_feature_dataset_batcher.h"
+#include "batch_cursor.h"
+#include "sample_transform_history.h"
 #include "batch_uploads.h"
 #include "split_partitioning.h"
 #include "class_label_range.h"
@@ -367,7 +369,7 @@ Batch SparseFeatureDatasetBatcher::GetNextBatch() {
 }
 
 void SparseFeatureDatasetBatcher::SkipBatches(size_t batches) {
-    current_index_ = std::min(indices_.size(), current_index_ + batches * batch_size_);
+    current_index_ = AdvanceBatchCursor(current_index_, indices_.size(), batch_size_, batches);
 }
 
 size_t SparseFeatureDatasetBatcher::SourceSampleCount() const {
@@ -540,6 +542,17 @@ Batch SparseFeatureDatasetBatcher::AssembleBatch(const int64_t* rows, size_t act
     // Each sample's dataset row, as the Arrow batcher gives it: a test run
     // keeps them, and the level 3 oracle reads the epoch order from them.
     batch.row_ids.assign(rows, rows + actual_batch_size);
+    if (TakeTrace(actual_batch_size)) try {
+        auto trace=std::make_shared<backward_history::BatchReceipt>();
+        trace->rows=batch.row_ids;
+        trace->origin={backward_history::ReaderKind::Sparse,current_index_};
+        trace->Add("Read sparse row","Sparse features",batch.HasSparseFeatures()?"CSR":"Dense batch",[&](size_t i) {
+            const auto row=static_cast<size_t>(rows[i]);
+            return std::to_string(offsets[row+1]-offsets[row])+" stored entries   "+
+                   std::to_string(num_features)+" features";
+        });
+        batch.trace=std::move(trace);
+    } catch (...) { /* Recording must not change the feature path. */ }
     return batch;
 }
 

@@ -32,5 +32,16 @@ When the run finishes:
 - **Save policy...** writes it as a `.cyxmodel`.
 - **File > Open Model File...** on that file plays it again later.
 
+A run keeps itself on disk while it trains (the learner node's Checkpoints
+settings: every 5 minutes, at Stop and at its end). **Train > Resume a
+run...** goes on with a run that was stopped or cut off. These graphs'
+environments save their copies, so the run goes on in the same episodes, as
+if it had not stopped (docs/usage/rl_training.md, "Checkpoints").
+
+From Python, with the Engine's own learners: `examples/python/train_rl_graph.py`
+loads `ppo_cartpole.cyxgraph`, trains it, saves the policy and plays it;
+`examples/python/resume_rl_run.py` stops a run that writes checkpoints, lists
+it from its folder and trains it on to its end.
+
 The same graphs as a Python script (Stable-Baselines3 on the Engine's own
 environments through pycyxwiz.rl): Code Gen mode, Generate.

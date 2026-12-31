@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-27
 related:
   - data-bigger-than-memory.md
   - disk-caches.md
@@ -29,8 +29,21 @@ Training then reads the same marks, so the rows a step learned from are the
 rows the model trains on.
 
 The marks are not data: steps that pick columns themselves skip them,
-Unpivot keeps them with each row, and exports (Data Output, Save Dataset,
-CSV / Parquet / JSON) leave them out.
+Select Columns and Unpivot keep them with each row, and exports (Data Output,
+Save Dataset, CSV / Parquet / JSON) leave them out.
+
+A step can leave the marks out: a SQL step whose query names its own columns
+(`SELECT a, b FROM input`), or a Group By, whose rows are new ones. A step
+after it that learns then learns from every row, and the run says so in the
+log:
+
+> 'Scale' learns from every row, the Validation and Test rows too: 'Pick'
+> before it left out the rows' Train, Validation and Test marks. Add
+> __partition__ to the columns its query selects
+
+`SELECT *` keeps them. In a SQL step with a column list, add
+`__partition__`. For a Group By, prepare the table in a graph of its own,
+save it, and read it with a Data Input.
 
 Rows are not marked in:
 
@@ -38,7 +51,26 @@ Rows are not marked in:
 - a time series;
 - a Data Split with neither Shuffle nor Stratified and no supplied input
   (the rows keep their order);
-- a table kept on disk (a warning says its steps learn from every row).
+- a table kept on disk (a warning says its steps learn from every row);
+- a stratified split that cannot be made, a regression target that holds
+  text say (it has no quantile bins). When a step after the Data Input
+  learns from the Train rows, the run then stops and says why (*'rows'
+  cannot be marked into Train, Validation and Test rows (...), and 'Scale'
+  after it learns from the Train rows...*): fix that column in the data the
+  Data Input reads, or turn the Split's Stratified off. A Split whose
+  **Parts are made of** is Whole classes needs a class in every row; there
+  the way out is to set it to Rows. With no such step the rows go on
+  unmarked. In a graph that trains nothing, where only the model step names
+  the column (neither the Data Split nor the Data Input does), the run goes
+  on instead: the rows are marked without keeping shares, and a warning in
+  the log says why.
+
+An empty label (or a missing event in a time-to-event graph) does not stop
+the split: the Data Input's rows without one are a group of their own, so a
+Row Filter (*label IS NOT EMPTY*) or a Missing Value step after the Data
+Input can drop or fill them, and the steps after it still learn from the
+Train rows. Training refuses a label that is still missing when it reads
+the rows.
 
 ## Steps that learn from the Train rows
 
@@ -51,7 +83,17 @@ Rows are not marked in:
   [Linear algebra](../main-window/linear-algebra.md));
 - TF-IDF and Count: a word seen only in Validation or Test rows is not a
   feature, and the IDF counts Train documents;
-- the Text Tokenizer's vocabulary.
+- the Text Tokenizer's vocabulary;
+- the Outlier Detector's bounds, Portfolio Weights' means and covariance,
+  and the Cox Model's fit;
+- the Decision Tree, the Random Forest and Gradient Boosting: they fit on
+  the Train rows and predict every row, and the outcome line gives the
+  accuracy of each part, for example *Train accuracy 0.932 (1,050 rows) ·
+  validation 0.884 (225 rows) · test 0.871 (225 rows) · 100 rounds*
+  (Gradient Boosting with **Objective** Numbers gives the RMSE of each part:
+  *Train RMSE 0.412 (1,050 rows) · validation 0.455 (225 rows) · test 0.461
+  (225 rows) · 100 rounds*; with **Objective** Time to event, the C-index of
+  each part).
 
 Label and Ordinal Encoder number the categories of every row: no label is
 learned. Changing the Split's shares, seed, label or Stratified prepares the
@@ -59,11 +101,11 @@ data again.
 
 ## Steps that still learn from every row
 
-The clustering steps (K-Means, DBSCAN, Hierarchical, GMM), the Outlier
-Detector and the classic models (regression, trees, Naive Bayes, KNN,
-Logistic Regression, SVM) cannot learn from the Train rows only. Placed
-before a Data Split, they learn from the Validation and Test rows too, and
-Compile warns (*CW-C-0206*):
+The clustering steps (K-Means, DBSCAN, Hierarchical, GMM), t-SNE and UMAP,
+and the other classic models (Linear and Polynomial Regression, Naive Bayes,
+KNN, Logistic Regression, the SVM classifier and regressor) cannot learn from
+the Train rows only yet. Placed before a Data Split, they learn from the
+Validation and Test rows too, and Compile warns (*CW-C-0206*):
 
 > 'Groups (K-Means)' learns from every row before the Data Split, the
 > Validation and Test rows too (it cannot learn from the Train rows only

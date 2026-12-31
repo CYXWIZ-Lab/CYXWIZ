@@ -1,5 +1,7 @@
 #include "crash_run_recorder.h"
+#include "training_run_scores_json.h"
 #include "debug_run_paths.h"
+#include "probe_diagnostics.h"
 #include "atomic_json_file.h"
 #include "trace_stamp.h"
 
@@ -21,6 +23,7 @@ namespace cyxwiz {
 namespace {
 
 std::filesystem::path DebugRunDir() {
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
     return GetDebugRunRoot();
 }
 
@@ -155,6 +158,7 @@ void AttachLatestWerReport(CrashRunSummary& summary) {
 } // namespace
 
 CrashRunRecorder& CrashRunRecorder::Instance() {
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->recorder;
     static CrashRunRecorder recorder;
     return recorder;
 }
@@ -214,6 +218,8 @@ void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
     sample_count_ = sample_count;
     loss_ = 0.0f;
     accuracy_ = 0.0f;
+    metric_ = RunMetric::Unknown;
+    last_train_ = {};
     domain_ = DomainName(config.preprocessing_domain);
     file_path_ = CurrentRunPath().string();
     panel_events_.clear();
@@ -302,12 +308,14 @@ void CrashRunRecorder::MarkBackendEvent(const std::string& source,
     WriteRoutineLocked();
 }
 
-void CrashRunRecorder::UpdateLastExecutedEpoch(int epoch) {
+void CrashRunRecorder::UpdateLastExecutedEpoch(int epoch, RunMetric kind, const RunScore& train) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!active_) {
         return;
     }
     last_executed_epoch_ = std::max(0, epoch);
+    metric_ = kind;
+    last_train_ = train;
     WriteLocked();
 }
 
@@ -422,6 +430,8 @@ std::optional<CrashRunSummary> CrashRunRecorder::LoadLastRun() {
         summary.sample_count = j.value("sample_count", static_cast<size_t>(0));
         summary.loss = j.value("loss", 0.0f);
         summary.accuracy = j.value("accuracy", 0.0f);
+        summary.metric = ParseRunMetric(j.value("metric", ""));
+        summary.last_train = j.value("last_train", RunScore{});
         summary.file_path = path.string();
         summary.terminal_reason = j.value("terminal_reason", "");
         summary.failure_reason = j.value("failure_reason", "");
@@ -489,6 +499,8 @@ void CrashRunRecorder::WriteLocked() {
             {"sample_count", sample_count_},
             {"loss", loss_},
             {"accuracy", accuracy_},
+            {"metric", MetricKey(metric_)},
+            {"last_train", last_train_},
             {"failure_reason", failure_reason_},
             {"terminal_reason", terminal_reason_},
             {"checkpoint_used", checkpoint_used_},

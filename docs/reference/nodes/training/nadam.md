@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -21,7 +21,7 @@ Nesterov-accelerated Adam optimizer.
 | --- | --- |
 | Category | [Training](../categories/training.md) |
 | Status | Runs |
-| Search words | nadam, nesterov adam, adam, optimizer, optimization, training |
+| Search words | nesterov adam, adam, NAdam, optimizer, optimization, training |
 
 ## Inputs
 

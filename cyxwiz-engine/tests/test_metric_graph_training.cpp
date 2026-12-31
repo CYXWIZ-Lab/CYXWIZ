@@ -27,10 +27,13 @@
 #include "../src/core/training_export_metadata.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/core/training_pass.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
 
+#include <limits>
+#include <stdexcept>
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
@@ -198,8 +201,13 @@ Graph BuildGraph(std::optional<gui::NodeType> builder, gui::NodeType loss_type, 
         auto pair = FactoryNode(gui::NodeType::PairMetrics, 11, "Pair Metrics");
         auto retrieval = FactoryNode(gui::NodeType::RetrievalMetrics, 12, "Retrieval Metrics");
         Check(pair.inputs.size() == 2 && pair.outputs.empty() && pair.parameters.at("threshold") == "0.5" &&
+                  pair.parameters.at("pairs") == "all" && pair.parameters.at("compare_by") == "cosine" &&
                   retrieval.inputs.size() == 2 && retrieval.outputs.empty() && retrieval.parameters.at("k") == "10",
-              "Pair / Retrieval Metrics: Embeddings + Class IDs in, nothing out, threshold 0.5 / k 10");
+              "Pair / Retrieval Metrics: Embeddings + Class IDs in, nothing out, every pair by cosine / k 10");
+        // A graph saved before Pair Metrics had these two settings: pairs
+        // within each batch, by their distance.
+        pair.parameters.erase("pairs");
+        pair.parameters.erase("compare_by");
         retrieval.parameters["k"] = k;
         g.nodes.push_back(pair);
         g.nodes.push_back(retrieval);
@@ -496,14 +504,32 @@ void CheckRefusals() {
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "hardest"),
                  "mining", "an unknown mining");
     CheckRefused(BuildGraph(std::nullopt, NodeType::MSELoss, "", 0.1, "random", true),
-                 "Pair or Triplet Dataset Builder", "metrics nodes on a model without a builder");
-    CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true, 3),
-                 "layer that feeds the loss", "metrics nodes on another layer than the encoder output");
+                 "Pair Metrics 'Pair Metrics' compares rows by their class, and this graph's targets are not one class "
+                 "per row: remove it, or train on classes",
+                 "metrics nodes on a model that does not learn classes");
+    // Any layer that gives one row of numbers per row will do (TOFIX251 251.21e).
+    const auto inner = Compile(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random",
+                                          true, 3));
+    if (!inner.is_valid) PrintIssues(inner);
+    Check(inner.is_valid && inner.pair_metrics && inner.retrieval_metrics && inner.embedding_node_id == 3 &&
+              inner.embedding_layer == "Dense 4" && inner.embedding_size == 4,
+          "metrics nodes on a layer in the middle of the model read that layer");
+    const auto output = Compile(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random",
+                                           true));
+    Check(output.is_valid && output.embedding_node_id == -1 && output.embedding_layer == "Embedding",
+          "metrics nodes on the encoder output read the model's output");
+    auto apart = BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true);
+    for (auto& link : apart.links)
+        if (link.id == 8) link = Link(8, 3, 311, 11, 1101);
+    CheckRefused(apart, "Retrieval Metrics 'Retrieval Metrics' reads 'Embedding' and 'Pair Metrics' reads 'Dense 4': link "
+                        "both from the same layer",
+                 "metrics nodes on two layers");
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true, 5,
                             "0"),
                  "k", "Retrieval Metrics k 0");
     CheckRefused(BuildGraph(std::nullopt, NodeType::MSELoss, "", 0.1, "random", false, 5, "2", "e.parquet"),
-                 "Pair or Triplet Dataset Builder", "the outputs on a model without a builder");
+                 "Embedding Output 'Embedding Output' compares rows by their class",
+                 "the outputs on a model that does not learn classes");
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", false, 5,
                             "2", "e.parquet", "everything"),
                  "partition", "an unknown Embedding Output partition");
@@ -582,6 +608,53 @@ gui::NodeType BuilderFor(const std::string& kind) {
     return kind == "triplet" ? gui::NodeType::TripletDatasetBuilder : gui::NodeType::PairDatasetBuilder;
 }
 
+void CheckClassificationCounts() {
+    using cyxwiz::ClassificationDecisionMode;
+    using cyxwiz::CountClassificationDecisionScalars;
+    const auto mode = ClassificationDecisionMode::MulticlassScores;
+    const float scores[] = {3.f, 3.f, 0.f, 1.f, 1.f, 2.f, 7.f, 7.f};
+    const cyxwiz::Tensor predictions({4, 2}, scores);
+    // Both 64-bit labels alias legal 32-bit values if narrowed: zero
+    // (a spurious hit) and -100 (a spurious ignored row).
+    const int64_t labels[] = {int64_t{1} << 32, (int64_t{1} << 32) - 100, 1, -100};
+    const cyxwiz::Tensor ids({4}, labels, cyxwiz::DataType::Int64);
+    const auto counts = CountClassificationDecisionScalars(predictions, ids, 4, 2, mode, -100);
+    Check(counts.correct == 1 && counts.total == 3, "metrics compare full-width class IDs before masking");
+    const int32_t ordinary[] = {0, 1, 1, 0};
+    const auto tied = CountClassificationDecisionScalars(
+        predictions, cyxwiz::Tensor({4}, ordinary, cyxwiz::DataType::Int32), 4, 2, mode);
+    Check(tied.correct == 4 && tied.total == 4, "the first maximum decides ties without an ignore index");
+    const auto masked = CountClassificationDecisionScalars(
+        predictions, cyxwiz::Tensor({4}, ordinary, cyxwiz::DataType::Int32), 4, 2, mode, 0);
+    Check(masked.correct == 2 && masked.total == 2, "an ignored in-range class cannot count as a hit");
+    bool overflow = false;
+    try {
+        (void)CountClassificationDecisionScalars(predictions, ids, (std::numeric_limits<size_t>::max)() / 2 + 5,
+                                                  2, mode);
+    } catch (const std::overflow_error&) {
+        overflow = true;
+    }
+    Check(overflow, "row count times width cannot wrap to a valid element count");
+
+    const float tokens[] = {-0x1p63f, -100.0f, 1.0f};
+    Check(cyxwiz::CountValidTargetTokens(cyxwiz::Tensor({3}, tokens), -100) == 2,
+          "valid integral Float32 tokens keep the lower Int64 boundary");
+    const auto rejects_token = [](const cyxwiz::Tensor& target) {
+        try {
+            (void)cyxwiz::CountValidTargetTokens(target, -100);
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    for (float id : {0.5f, 0x1p63f, -0x1p64f, std::numeric_limits<float>::infinity(),
+                     std::numeric_limits<float>::quiet_NaN()}) {
+        Check(rejects_token(cyxwiz::Tensor({1}, &id)), "invalid floating token rejected before conversion");
+    }
+    Check(rejects_token(cyxwiz::Tensor::Ones({1}, cyxwiz::DataType::Float64)),
+          "Float64 targets cannot be reinterpreted as Float32 token IDs");
+}
+
 gui::NodeType LossFor(const std::string& kind) {
     if (kind == "triplet") return gui::NodeType::TripletLoss;
     return kind == "contrastive" ? gui::NodeType::ContrastiveLoss : gui::NodeType::CosineEmbeddingLoss;
@@ -591,6 +664,7 @@ gui::NodeType LossFor(const std::string& kind) {
 
 int RunChecks(char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_metric_graph_training")) return 1;
+    CheckClassificationCounts();
     namespace fs = std::filesystem;
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
@@ -635,7 +709,8 @@ int RunChecks(char** argv) {
         auto config = CompileValid(BuildGraph(gui::NodeType::TripletDatasetBuilder, gui::NodeType::TripletLoss,
                                               "1.0", learning_rate, "random", true),
                                    fixture, "the Test-step graph");
-        Check(config.pair_metrics && config.retrieval_metrics && config.retrieval_k == 2 &&
+        Check(config.pair_metrics && !config.pair_every_pair && !config.pair_cosine && config.retrieval_metrics &&
+                  config.retrieval_k == 2 &&
                   std::abs(config.pair_metric_threshold - 0.5) < 1e-12,
               "the Pair / Retrieval Metrics nodes compile into the evaluation");
         cyxwiz::test::PinTrainingDevice();

@@ -235,7 +235,14 @@ private:
     // (the flags given) for a copy that ended the values it ended on
     void ShowQuantities(const uint8_t* terminated, const uint8_t* truncated);
     // A copy's plugin observation, then the terms' numbers, into a wide row
+    // Into the plugin's narrower rows, what the caller's rows hold where the plugin's numbers go: one the
+    // plugin does not write stays as the caller left it, as without terms
+    static void TakeRows(const float* rows, size_t wide, size_t copies, size_t narrow, std::vector<float>& plugin_rows);
+    // A row as the environment is described: what the policy sees of the
+    // plugin's, the terms' answers, then what only a value network may see
     void WriteObservation(const float* plugin_row, size_t copy, float* row) const;
+    // The plugin's part of such rows, for every copy
+    void TakeObservations(const float* rows, std::vector<float>& plugin_rows) const;
 
     // The endings' part of a step: which copies they end, and their restart
     bool EndCopies(const plugin::PluginEnvironmentStepBuffers& out, const plugin::PluginEnvironmentStepBuffers& plugin_out,
@@ -250,6 +257,7 @@ private:
     int endings_before_ = 0;  // the ones named before these: the plugin's, or the environment's own
     int columns_ = 0;  // reward terms a copy as described: the plugin's (or its own reward), then these
     int observation_size_ = 0;  // the plugin's
+    int policy_size_ = 0;       // of those, the ones the policy sees
     int action_size_ = 0;
     double seconds_ = 0.0;
     std::vector<std::string> quantity_names_;

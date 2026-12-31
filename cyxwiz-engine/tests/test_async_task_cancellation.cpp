@@ -83,6 +83,52 @@ void Queued(bool all, bool pre_submit, bool reentrant) {
     }
     Check(!started && cancelled, "trace records cancellation without false start");
 }
+void TraceOwnership() {
+    auto& manager = AsyncTaskManager::Instance();
+    auto& traces = TrainingTraceCollector::Instance();
+    traces.StartRun("old");
+    Blocker blocker(manager);
+    std::atomic<int> completed{0};
+    const auto queued = manager.RunAsync("late failure", [](LambdaTask& task) {
+        task.ReportProgress(0.25f, "old progress");
+        task.MarkFailed("old failure");
+    }, nullptr, [&](bool, const std::string&) { ++completed; });
+    Check(manager.FindActiveTaskId("late failure") == queued, "find queued task by name");
+    traces.StartRun("new");
+    blocker.Release();
+    Drain(manager, completed, 1);
+    const auto clean = traces.Snapshot();
+    Check(clean.status == "running" && clean.recent_events.empty() && clean.warnings.empty(),
+          "neither a late completion nor a delayed failure leaks into a new run");
+    Check(!manager.FindActiveTaskId("late failure"), "retired task is not active");
+    const auto start = traces.RunStartedNs();
+    manager.RunHere("rename", [&](LambdaTask& task) {
+        Check(traces.ContinueRun("renamed"), "continue a preparation trace");
+        task.ReportProgress(0.5f, "still here");
+    });
+    const auto renamed = traces.Snapshot();
+    Check(renamed.recent_events.size() == 3 && renamed.recent_events[1].message == "still here" &&
+              renamed.recent_events[1].run_id == "renamed" && traces.RunStartedNs() == start,
+          "start, progress and completion survive an in-place rename");
+    traces.FinishRun("completed");
+    manager.RunHere("unrelated", [](LambdaTask& task) { task.MarkFailed("outside run"); });
+    Check(traces.Snapshot().recent_events.size() == 3 && traces.Snapshot().warnings.empty(),
+          "finished training history is immutable to unrelated tasks");
+    manager.RunHere("preparation", [](LambdaTask& task) {
+        task.BeginTrainingTrace("preparing");
+        task.ReportProgress(0.5f, "loading");
+        task.MarkFailed("could not load");
+    });
+    const auto failed = traces.Snapshot();
+    Check(failed.status == "failed" && failed.recent_events.size() == 2 &&
+              failed.recent_events.back().stage == "TaskFailed", "failed preparation closes its own trace");
+    manager.RunHere("preparation", [](LambdaTask& task) {
+        task.BeginTrainingTrace("cancelling");
+        task.MarkCancelled();
+    });
+    Check(traces.Snapshot().status == "cancelled", "cancelled preparation closes its own trace");
+}
+
 void Controls() {
     auto& manager=AsyncTaskManager::Instance();
     Blocker blocker(manager);
@@ -113,7 +159,7 @@ int main(int argc,char**) {
     auto& manager=AsyncTaskManager::Instance(); manager.Initialize(1);
     try {
         Queued(false,false,false);
-        if (argc==1) { Queued(false,false,true); Queued(true,false,true); Queued(false,true,false); Controls(); }
+        if (argc==1) { Queued(false,false,true); Queued(true,false,true); Queued(false,true,false); Controls(); TraceOwnership(); }
         manager.Shutdown(); std::cout<<"PASS: "<<checks<<" task cancellation checks\n"; return 0;
     } catch (const std::exception& e) {
         manager.Shutdown(); std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1;

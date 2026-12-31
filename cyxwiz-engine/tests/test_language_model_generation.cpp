@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -258,6 +260,7 @@ class ScriptedGraphModel final : public cyxwiz::IExecutableModel {
 public:
     cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { ++forwards; return module.Forward(input); }
     cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    void StopAfterNode(std::optional<int>) override {}
     void SetTraining(bool) override {}
     std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
     std::vector<cyxwiz::ModelStateEntry> GetState() override { return {}; }
@@ -369,6 +372,108 @@ void TestDecodingOptions() {
           "a beam that writes end-of-sequence finishes");
 }
 
+void TestBlockedTokens() {
+    cyxwiz::SequentialModel model;
+    model.Add<BranchingLogits>();
+    cyxwiz::LanguageModelGenerationConfig greedy;
+    greedy.max_new_tokens = 3;
+    greedy.include_prompt = false;
+
+    // After 4 the model prefers 4 (2.0) to 3 (1.9); after 3 it wants only 4.
+    auto blocked = greedy;
+    blocked.blocked_token_ids = {4};
+    const auto without = cyxwiz::GenerateTokenIdsWithReport(model, {4}, blocked).new_token_ids;
+    Check(without.size() == 3 && without[0] == 3 && std::find(without.begin(), without.end(), 4) == without.end(),
+          "greedy never writes a blocked token: the next most likely one takes its place");
+
+    auto penalized = blocked;
+    penalized.repetition_penalty = 2.0f;
+    penalized.frequency_penalty = 1.0f;
+    penalized.no_repeat_ngram_size = 2;
+    const auto still = cyxwiz::GenerateTokenIdsWithReport(model, {4}, penalized).new_token_ids;
+    Check(still.size() == 3 && std::find(still.begin(), still.end(), 4) == still.end(),
+          "the penalties do not bring a blocked token back");
+
+    // After 2 all five tokens are equally likely: 40 seeds would draw 0, 1 or
+    // 2 at least once without the block.
+    auto sampling = greedy;
+    sampling.sampling_mode = cyxwiz::LanguageModelSamplingMode::Multinomial;
+    sampling.max_new_tokens = 1;
+    sampling.blocked_token_ids = {0, 1, 2};
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        const auto drawn = cyxwiz::GenerateTokenIdsWithReport(model, {2}, sampling, seed).new_token_ids;
+        Check(drawn.size() == 1 && drawn[0] >= 3, "sampling never draws a blocked token");
+    }
+
+    // Without the block the best two-token sequence is 3 then 4.
+    auto beam = greedy;
+    beam.max_new_tokens = 2;
+    beam.num_beams = 2;
+    beam.blocked_token_ids = {4};
+    const auto best = cyxwiz::GenerateTokenIdsWithReport(model, {1}, beam).new_token_ids;
+    Check(best.size() == 2 && best[0] == 2 && std::find(best.begin(), best.end(), 4) == best.end(),
+          "beam search never writes a blocked token");
+
+    auto end_token = greedy;
+    end_token.eos_token_id = 4;
+    end_token.blocked_token_ids = {4};
+    Check(!cyxwiz::ValidateLanguageModelGenerationConfig(end_token).empty(), "blocking the end token is refused");
+    end_token.eos_token_id = -1;
+    Check(cyxwiz::ValidateLanguageModelGenerationConfig(end_token).empty(),
+          "without an end token any token may be blocked");
+
+    auto outside = greedy;
+    outside.blocked_token_ids = {-1, 99};
+    Check(cyxwiz::GenerateTokenIdsWithReport(model, {4}, outside).new_token_ids == std::vector<int64_t>({4, 4, 4}),
+          "blocked IDs outside the vocabulary change nothing");
+
+    auto all = greedy;
+    all.blocked_token_ids = {0, 1, 2, 3, 4};
+    bool threw = false;
+    try {
+        cyxwiz::GenerateTokenIdsWithReport(model, {4}, all);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    Check(threw, "blocking every token is an error, not a made-up token");
+
+    Check(cyxwiz::BlockedGenerationTokenIds(0, 3) == std::vector<int64_t>({0}), "the padding token is blocked");
+    Check(cyxwiz::BlockedGenerationTokenIds(-1, 3).empty(), "no padding token: nothing to block");
+    Check(cyxwiz::BlockedGenerationTokenIds(3, 3).empty(), "a padding token that is also the end token stays");
+}
+
+// h -> -h, between the token table and the output layer tied to it.
+class Negate : public cyxwiz::Module {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return -input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& g) override { return g; }
+    std::string GetName() const override { return "Negate"; }
+};
+
+// The fault the block is for, with the Engine's own layers: a token table
+// with a padding row and an output layer tied to it. The table keeps row 0 at
+// zero, so the padding token scores exactly 0 at every position; here every
+// real token scores below 0, as in a model that is unsure of all of them.
+// (If the tied layer stops scoring the padding row, drop the first check.)
+void TestTiedPaddingTokenIsNeverWritten() {
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::EmbeddingModule>(4, 2, 0);
+    auto& table = dynamic_cast<cyxwiz::EmbeddingModule&>(*model.GetModule(0));
+    const std::vector<float> rows = {5.0f, 5.0f, 1.0f, 0.1f, 1.0f, -0.1f, 0.9f, 0.0f};
+    table.LoadPretrainedWeights(cyxwiz::Tensor({4, 2}, rows.data()));
+    model.Add<Negate>();
+    model.Add<cyxwiz::TiedOutputProjectionModule>(table, false);
+
+    cyxwiz::LanguageModelGenerationConfig config;
+    config.max_new_tokens = 2;
+    config.include_prompt = false;
+    Check(cyxwiz::GenerateTokenIdsWithReport(model, {1}, config).new_token_ids == std::vector<int64_t>({0, 0}),
+          "with nothing blocked the tied padding row, at score 0, beats every real token");
+    config.blocked_token_ids = cyxwiz::BlockedGenerationTokenIds(0, -1);
+    Check(cyxwiz::GenerateTokenIdsWithReport(model, {1}, config).new_token_ids == std::vector<int64_t>({3, 3}),
+          "with the padding token blocked the most likely real token is written");
+}
+
 void TestGenerateTokenIdsWithConfigCompatibilityWrapper() {
     cyxwiz::SequentialModel model;
     model.Add<ScriptedLogitModule>();
@@ -419,6 +524,76 @@ void TestIdOnlyGenerationParity() {
         const auto ids = cyxwiz::GenerateTokenIdsWithConfig(model, {1}, config, 73);
         Check(ids == report.token_ids && streamed == report.steps.size(),
               "streaming every step leaves token selection unchanged");
+    }
+}
+
+// Scores for each position from the token there, with some that are equal or nearly so
+class ManyLogits : public cyxwiz::Module {
+public:
+    explicit ManyLogits(size_t vocabulary, float spread) : vocabulary_(vocabulary), spread_(spread) {}
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override {
+        const auto length = input.Shape()[1];
+        const auto* ids = input.ReadData<int64_t>();
+        std::vector<float> logits(length * vocabulary_);
+        for (size_t at = 0; at < length; ++at)
+            for (size_t token = 0; token < vocabulary_; ++token) {
+                // Every other token has the score of the one before it, sometimes a hair more
+                const auto pair = static_cast<float>(token / 2 * 2);
+                logits[at * vocabulary_ + token] = spread_ * std::sin(1.3f * pair + 0.7f * static_cast<float>(ids[at] + at)) +
+                    (token % 2 && ids[at] % 3 ? 1e-7f * static_cast<float>(ids[at] % 5) : 0.0f);
+            }
+        return cyxwiz::Tensor({1, length, vocabulary_}, logits.data());
+    }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& gradient) override { return gradient; }
+    std::string GetName() const override { return "ManyLogits"; }
+
+private:
+    size_t vocabulary_;
+    float spread_;
+};
+
+void TestTokensDoNotNeedTheSteps() {
+    using Config = cyxwiz::LanguageModelGenerationConfig;
+    using Mode = cyxwiz::LanguageModelSamplingMode;
+    const std::vector<std::pair<std::string, std::function<void(Config&)>>> settings = {
+        {"greedy", [](Config&) {}},
+        {"greedy with a temperature", [](Config& c) { c.temperature = 0.3f; }},
+        {"a repetition penalty", [](Config& c) { c.repetition_penalty = 1.3f; }},
+        {"frequency and presence penalties", [](Config& c) { c.frequency_penalty = 0.4f; c.presence_penalty = 0.2f; }},
+        {"no repeated pairs", [](Config& c) { c.no_repeat_ngram_size = 2; }},
+        {"blocked tokens", [](Config& c) { c.blocked_token_ids = {0, 1, 6, 7, 30}; }},
+        {"an end token", [](Config& c) { c.eos_token_id = 9; }},
+        {"a context", [](Config& c) { c.max_context_tokens = 11; }},
+        {"a stop check", [](Config& c) { c.stop_check = [](const auto& ids) { return ids.back() % 7 == 3; }; }},
+        {"greedy with filters", [](Config& c) { c.top_k = 3; c.top_p = 0.5f; c.min_p = 0.1f; }},
+        {"beams", [](Config& c) { c.num_beams = 3; }},
+        {"sampling", [](Config& c) { c.sampling_mode = Mode::Multinomial; }},
+        {"sampling, top k", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_k = 5; }},
+        {"sampling, top k of all", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_k = 500; }},
+        {"sampling, top p", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.top_p = 0.7f; c.temperature = 0.8f; }},
+        {"sampling, min p", [](Config& c) { c.sampling_mode = Mode::Multinomial; c.min_p = 0.2f; }},
+        {"sampling, all filters", [](Config& c) {
+             c.sampling_mode = Mode::Multinomial; c.top_k = 9; c.top_p = 0.9f; c.min_p = 0.05f; c.repetition_penalty = 1.1f; }},
+    };
+    for (const float spread : {0.0f, 1e-6f, 3.0f, 200.0f}) {
+        cyxwiz::SequentialModel model;
+        model.Add<ManyLogits>(40, spread);
+        for (const auto& [name, set] : settings) {
+            for (uint32_t seed = 1; seed < 6; ++seed) {
+                Config config;
+                config.max_new_tokens = 24;
+                set(config);
+                const std::vector<int64_t> prompt = {static_cast<int64_t>(seed * 5), 3, static_cast<int64_t>(seed)};
+                const auto all = cyxwiz::GenerateTokenIdsWithReport(model, prompt, config, seed);
+                config.keep_steps = false;
+                const auto alone = cyxwiz::GenerateTokenIdsWithReport(model, prompt, config, seed);
+                Check(alone.token_ids == all.token_ids && alone.new_token_ids == all.new_token_ids &&
+                          alone.stop_reason == all.stop_reason && alone.remaining_budget == all.remaining_budget,
+                      "the same tokens without the steps: " + name + ", spread " + std::to_string(spread));
+                Check(config.num_beams > 1 || (alone.steps.empty() && all.steps.size() == all.new_token_ids.size()),
+                      "steps are kept only when asked: " + name);
+            }
+        }
     }
 }
 
@@ -766,9 +941,12 @@ int main(int argc, char** argv) {
     TestGenerateTokenIdsWithReportStopsAtMaxTokens();
     TestGenerateTokenIdsWithConfigCompatibilityWrapper();
     TestIdOnlyGenerationParity();
+    TestTokensDoNotNeedTheSteps();
     TestGenerateTokenIdsWithReportRejectsBadPrompt();
     TestGenerationOnAnyExecutableModelStreamsSteps();
     TestDecodingOptions();
+    TestBlockedTokens();
+    TestTiedPaddingTokenIsNeverWritten();
     std::cout << "Language model generation controls test passed\n";
     return 0;
 }

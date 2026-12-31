@@ -44,6 +44,7 @@ add_executable(cyxwiz-tests
     unit/test_arrayfire_backend_smoke.cpp
     unit/test_loss.cpp
     unit/test_model_evaluation.cpp
+    unit/run_device_listener.cpp
     unit/test_device.cpp
     unit/test_loaded_library.cpp
     unit/test_optimizer.cpp
@@ -75,8 +76,6 @@ add_executable(cyxwiz-tests
     unit/test_sequence_batcher.cpp
     unit/test_pipeline_runtime_capabilities.cpp
     unit/test_gui_tensor_shape_inference.cpp
-    ../cyxwiz-engine/src/core/formats/cyxmodel_format.cpp
-    ../cyxwiz-engine/src/core/formats/cyxmodel_archive.cpp
     ../cyxwiz-engine/src/core/language_model_training.cpp
     ../cyxwiz-engine/src/gui/tensor_shape_inference_contract.cpp
     ../cyxwiz-engine/src/core/route_qualification_service.cpp

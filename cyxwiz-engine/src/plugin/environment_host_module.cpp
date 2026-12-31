@@ -7,7 +7,11 @@
 //
 //   load_plugin(folder) -> plugin id       environments() -> [dict]
 //   Batch(key, count, settings) .reset(seed) .step(actions) .close()
+//
+// environment_host_training.cpp adds the Engine's own training: a graph file,
+// its run and its policy.
 
+#include "environment_host_training.h"
 #include "plugin_loader.h"
 #include "plugin_manager.h"
 #include "plugin_pack_trust.h"
@@ -108,6 +112,7 @@ std::string LoadPlugin(const std::string& folder_text) {
 // Unloads what load_plugin started (at interpreter exit). A batch still
 // alive keeps its library loaded until it goes.
 void Shutdown() {
+    cyxwiz::plugin::StopHostRuns();  // a run steps the plugin's environments
     auto& manager = cyxwiz::plugin::PluginManager::Instance();
     for (auto it = loaded_plugins.rbegin(); it != loaded_plugins.rend(); ++it) manager.UnloadPlugin(*it);
     loaded_plugins.clear();
@@ -122,12 +127,35 @@ py::dict Describe(const PluginEnvironmentRegistry::Environment& environment) {
     d["name"] = info.name;
     d["description"] = info.description;
     d["category"] = info.category;
-    d["observation_size"] = info.observation_size;
-    d["discrete_actions"] = info.discrete_actions;
-    d["action_size"] = info.action_size;
-    d["action_count"] = info.action_count;
-    d["action_low"] = info.action_low;
-    d["action_high"] = info.action_high;
+    d["observation_size"] = info.ObservationSize();
+    d["policy_observation_size"] = info.PolicyObservationSize();
+    d["discrete_actions"] = info.OneChoice();
+    d["action_size"] = info.ActionSize();
+    d["action_count"] = info.ChoiceCount();
+    d["action_low"] = info.ActionLow();
+    d["action_high"] = info.ActionHigh();
+    py::list observation;
+    for (const auto& group : info.observation) {
+        py::dict g;
+        g["name"] = group.name;
+        g["size"] = group.size;
+        g["unit"] = group.unit;
+        g["policy_sees"] = group.policy_sees;
+        observation.append(g);
+    }
+    d["observation"] = observation;
+    py::list actions;
+    for (const auto& action : info.actions) {
+        py::dict a;
+        a["name"] = action.name;
+        a["unit"] = action.unit;
+        a["low"] = action.low;
+        a["high"] = action.high;
+        a["choices"] = action.choices;
+        a["choice_names"] = action.choice_names;
+        actions.append(a);
+    }
+    d["actions"] = actions;
     d["max_episode_steps"] = info.max_episode_steps;
     d["step_seconds"] = info.step_seconds;
     py::list settings;
@@ -268,6 +296,9 @@ private:
 
 PYBIND11_MODULE(_cyxwiz_envs, m) {
     m.doc() = "Plugin environments for reinforcement learning (use pycyxwiz.rl)";
+    m.attr("plugin_api") = cyxwiz::plugin::PluginVersion{
+        cyxwiz::plugin::PLUGIN_API_VERSION_MAJOR, cyxwiz::plugin::PLUGIN_API_VERSION_MINOR,
+        cyxwiz::plugin::PLUGIN_API_VERSION_PATCH}.ToString();
     m.def("load_plugin", &LoadPlugin, py::arg("folder"),
           "Load and start the plugin in a folder (plugin.json); returns its id");
     m.def("environments", &Environments, "The environments the loaded plugins offer");
@@ -283,5 +314,6 @@ PYBIND11_MODULE(_cyxwiz_envs, m) {
         .def("step", &Batch::Step, py::arg("actions"),
              "Returns (observations, rewards, terminated, truncated, final_observations, reward_terms, ended_by)")
         .def("close", &Batch::Close);
+    cyxwiz::plugin::BindHostTraining(m);
     py::module_::import("atexit").attr("register")(m.attr("_shutdown"));
 }

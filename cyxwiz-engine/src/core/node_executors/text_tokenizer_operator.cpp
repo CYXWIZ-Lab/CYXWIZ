@@ -1,4 +1,6 @@
 #include "text_tokenizer_operator.h"
+#include "../sequence_length_parameter.h"
+#include "../token_origin_buffer.h"
 #include "../text_token_metadata.h"
 #include "../materialization_memory_guard.h"
 #include "../profiler_trace.h"
@@ -351,7 +353,7 @@ bool TextTokenizerOperator::Configure(
     vocab_file_.clear();
     bpe_piece_policy_.clear();
     bpe_initial_unit_.clear();
-    max_length_ = 256;
+    max_length_ = sequence_parameter::kTokenizerLength;
     tokenizer_type_ = 1;
     lowercase_ = true;
     min_word_freq_ = 2;
@@ -395,8 +397,7 @@ bool TextTokenizerOperator::Configure(
             out = default_value;
             return true;
         }
-        try { out = std::stoi(p->second); }
-        catch (...) {
+        if (!sequence_parameter::ParseInteger(p->second, out)) {
             error = std::string("TextTokenizer: '") + key +
                     "' is not a valid integer: " + p->second;
             return false;
@@ -404,7 +405,7 @@ bool TextTokenizerOperator::Configure(
         return true;
     };
 
-    if (!read_int("max_length",     256,   max_length_))     return false;
+    if (!read_int("max_length", sequence_parameter::kTokenizerLength, max_length_)) return false;
     if (!read_int("tokenizer_type", 1,     tokenizer_type_)) return false;
     if (!read_int("min_word_freq",  2,     min_word_freq_))  return false;
     if (!read_int("max_vocab_size", 10000, max_vocab_size_)) return false;
@@ -441,6 +442,10 @@ bool TextTokenizerOperator::Configure(
     if (max_length_ < 1) {
         error = "TextTokenizer: max_length must be >= 1 (got " +
                 std::to_string(max_length_) + ")";
+        return false;
+    }
+    if (output_mode_ == "wide" && !sequence_parameter::FitsArrowColumns(max_length_, !label_col_.empty())) {
+        error = "TextTokenizer: max_length plus label_col exceeds the Arrow column limit";
         return false;
     }
     if (tokenizer_type_ < 0 || tokenizer_type_ > 6) {
@@ -549,19 +554,32 @@ arrow::Status TextTokenizerOperator::SaveBuiltVocabulary(const Tokenizer& tokeni
 }
 
 arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTable(
-    const std::vector<std::string>& texts, const Tokenizer& tokenizer, const std::vector<int>& labels,
-    const std::vector<std::string>& class_names, const WideProgress& report_progress) {
+    const std::vector<std::string>& texts, Tokenizer& tokenizer, const std::vector<int>& labels,
+    const std::vector<std::string>& class_names, const sample_trace::VocabularyAudit& audit,
+    const WideProgress& report_progress) {
     const auto report = [&](const std::string& stage, const std::string& message, double progress,
                             uint64_t processed, uint64_t total) {
         if (report_progress) report_progress(stage, message, progress, processed, total);
     };
     const uint64_t total_rows = static_cast<uint64_t>(texts.size());
-    // Encode + pad. EncodeBatch then PadBatch produces the final
-    // [num_samples, max_length] int matrix.
+    // Count encoded IDs before clipping. Keep at most one unbounded row
+    // alive at once and leave padding to PadBatch below.
     report("Tokenizing rows", "Encoding and padding text rows", 0.40, 0, total_rows);
     std::vector<std::vector<int>> encoded;
+    std::vector<uint32_t> lengths;
     try {
-        encoded = tokenizer.EncodeBatch(texts);
+        const bool retain=texts.size()<=4000000;
+        if (retain) lengths.reserve(texts.size());
+        encoded.reserve(texts.size());
+        tokenizer.SetPadding(false);
+        tokenizer.SetTruncation(false);
+        for (const auto& text:texts) {
+            auto ids=tokenizer.Encode(text);
+            if (retain) lengths.push_back(static_cast<uint32_t>(std::min<size_t>(ids.size(),UINT32_MAX)));
+            const auto used=std::min<size_t>(ids.size(),max_length_);
+            if (used<ids.size()) encoded.emplace_back(ids.begin(),ids.begin()+used);
+            else encoded.push_back(std::move(ids));
+        }
     } catch (const std::exception& e) {
         ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
         return arrow::Status::Invalid("TextTokenizer: ", e.what());
@@ -638,11 +656,17 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
            static_cast<uint64_t>(n));
     std::vector<std::shared_ptr<arrow::Array>> arrays;
     std::vector<std::shared_ptr<arrow::Field>> fields;
-    arrays.reserve(max_length_ + (labels.empty() ? 0 : 1));
-    fields.reserve(max_length_ + (labels.empty() ? 0 : 1));
+    const size_t columns = sequence_parameter::TokenColumns(max_length_, !label_col_.empty());
+    arrays.reserve(columns);
+    fields.reserve(columns);
     for (int i = 0; i < max_length_; ++i) {
         std::shared_ptr<arrow::Array> arr;
         ARROW_RETURN_NOT_OK(tok_builders[i]->Finish(&arr));
+        if (!i && !lengths.empty()) {
+            auto data=arr->data()->Copy();
+            data->buffers[1]=std::make_shared<TokenOriginBuffer>(data->buffers[1],std::move(lengths),max_length_);
+            arr=arrow::MakeArray(std::move(data));
+        }
         arrays.push_back(std::move(arr));
         fields.push_back(arrow::field("tok_" + std::to_string(i), arrow::float32()));
     }
@@ -659,6 +683,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
     // The vocabulary the ids come from (TOFIX242 2.7e, TXT-19): the run and
     // the compile check the Embedding's rows against it.
     const auto metadata = TextTokenVocabularyMetadata(tokenizer.GetVocabulary().Size(), pad_value_);
+    if (audit.Available()) metadata->Append(sample_trace::kVocabularyAuditKey, sample_trace::EncodeVocabularyAudit(audit));
     return arrow::Table::Make(arrow::schema(fields, metadata), arrays, static_cast<int64_t>(n));
 }
 
@@ -693,6 +718,9 @@ arrow::Status TextTokenizerOperator::BeginStream(const std::shared_ptr<arrow::Sc
     stream_label_ids_.clear();
     stream_class_names_.clear();
     stream_vocab_ready_ = false;
+    // Every output batch must carry the same schema. The final number
+    // encoded is unknown when the first batch is written.
+    stream_audit_ = {sample_trace::VocabularyAudit::Stream, 0, -1};
     if (!vocab_file_.empty() && std::filesystem::exists(vocab_file_)) {
         if (!stream_tokenizer_->GetVocabulary().LoadFromFile(vocab_file_)) {
             return arrow::Status::Invalid("TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
@@ -703,6 +731,7 @@ arrow::Status TextTokenizerOperator::BeginStream(const std::shared_ptr<arrow::Sc
             return arrow::Status::Invalid("TextTokenizer: ", e.what());
         }
         stream_vocab_ready_ = true;
+        stream_audit_ = {sample_trace::VocabularyAudit::External, 0, -1};
     } else if (!vocab_file_.empty() && !vocab_build_if_missing_) {
         return arrow::Status::Invalid(
             "TextTokenizer: vocab_file '" + vocab_file_ +
@@ -723,6 +752,12 @@ arrow::Status TextTokenizerOperator::FitBatch(const std::shared_ptr<arrow::Table
         }
         try {
             stream_tokenizer_->CountTokens(texts, stream_counts_);
+            if (stream_audit_.kind == sample_trace::VocabularyAudit::Stream) {
+                if (batch->num_rows() > (std::numeric_limits<int64_t>::max)() - stream_audit_.fitted)
+                    stream_audit_ = {};
+                else
+                    stream_audit_.fitted += batch->num_rows();
+            }
         } catch (const std::exception& e) {
             return arrow::Status::Invalid("TextTokenizer: ", e.what());
         }
@@ -800,7 +835,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::ApplyBatch(
     }
     std::vector<int> labels;
     ARROW_RETURN_NOT_OK(StreamLabels(batch, labels));
-    return BuildWideTable(texts, *stream_tokenizer_, labels, stream_class_names_, {});
+    return BuildWideTable(texts, *stream_tokenizer_, labels, stream_class_names_, stream_audit_, {});
 }
 
 arrow::Status TextTokenizerOperator::EndStream() {
@@ -875,8 +910,7 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
 
     const uint64_t planned_rows =
         static_cast<uint64_t>(std::max<int64_t>(0, text_column->length()));
-    const uint64_t planned_output_columns =
-        static_cast<uint64_t>(max_length_ + (label_col_.empty() ? 0 : 1));
+    const uint64_t planned_output_columns = sequence_parameter::TokenColumns(max_length_, !label_col_.empty());
     const auto preflight_estimate = EstimateDenseMaterializationMemory(
         planned_rows,
         planned_output_columns,
@@ -954,6 +988,9 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
         tokenizer.SetTruncation(false);
     }
 
+    using Audit = sample_trace::VocabularyAudit;
+    Audit audit{fit_row.empty() ? Audit::Unmarked : Audit::Train, static_cast<int64_t>(vocab_texts.size()),
+                static_cast<int64_t>(texts.size())};
     try {
     if (!vocab_file_.empty() && std::filesystem::exists(vocab_file_)) {
         report_progress("Loading vocabulary",
@@ -966,6 +1003,8 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
             return arrow::Status::Invalid(
                 "TextTokenizer: failed to load vocab_file '" + vocab_file_ + "'");
         }
+        audit.kind = Audit::External;
+        audit.fitted = 0;
     } else if (!vocab_file_.empty() && vocab_build_if_missing_) {
         report_progress("Training vocabulary",
                         "Training tokenizer vocabulary before saving",
@@ -1055,7 +1094,7 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
                 ") differs from text count (" + std::to_string(texts.size()) + ")");
         }
     }
-    ARROW_ASSIGN_OR_RAISE(auto out_table, BuildWideTable(texts, tokenizer, labels, class_names,
+    ARROW_ASSIGN_OR_RAISE(auto out_table, BuildWideTable(texts, tokenizer, labels, class_names, audit,
         [&](const std::string& stage, const std::string& message, double progress, uint64_t processed,
             uint64_t total) {
             report_progress(stage, message, progress, processed, total, estimated_token_matrix_bytes);

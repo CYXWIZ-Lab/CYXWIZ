@@ -173,7 +173,7 @@ private:
     studio::View view_;
     double view_time_ = -1.0;
     std::map<int, int> canvas_node_;  // a step of a collapsed recipe -> the recipe (Show on canvas)
-    std::vector<studio::GraphNode> graph_nodes_;  // the graph as last read (Turn into SQL step)
+    studio::GraphSnapshot snapshot_;  // the graph as last read (Turn into SQL step)
     float rail_width_ = 250.0f;
     // Narrower than the rail plus this, the rail stacks above the job.
     static constexpr float kMinJobWidth = 420.0f;
@@ -196,7 +196,7 @@ private:
     void RenderExplore();
     ExploreContext MakeExploreContext() const;
     // Missing's "Drop these rows in Prepare": a guided Keep rows step after the dataset's node.
-    std::string AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts);
+    std::string AddKeepRowsStep(const std::string& column, const std::vector<std::string>& texts, bool has_nan);
     void RenderBringIn();
     void RenderStatusBar();
     // Tells Profile which Data Input node the active table is, and the roles

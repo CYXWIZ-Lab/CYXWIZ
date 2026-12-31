@@ -1,9 +1,11 @@
 #include "training_pass.h"
+#include "prefetch_batcher.h"
 
 #include "classification_decision.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
 #include "model_builder.h"
+#include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "sequence_length_readers.h"
 #include "spatial_batch_layout.h"
@@ -11,6 +13,7 @@
 #include "training_trace_collector.h"
 
 #include <arrayfire.h>
+#include <cyxwiz/losses/classification.h>
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +32,11 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& t
     : batcher_(&batcher), kind_(StepKindOf(tokens)), ignore_index_(tokens.ignore_index) {}
 
 TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config)
-    : batcher_(&batcher) {
+    : TrainingPassBatches(config) {
+    batcher_ = &batcher;
+}
+
+TrainingPassBatches::TrainingPassBatches(const TrainingConfiguration& config) {
     const std::vector<CompiledLoss> losses = RunLosses(config);
     reads_.assign(losses.size(), TargetRead{});
     if (!config.HasFields()) return;
@@ -70,30 +77,30 @@ const Tensor* TrainingPassBatches::AsLossReads(const Tensor& values, TargetRead&
     return &values;
 }
 
-const Tensor* TrainingPassBatches::ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
+const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
     lengths = nullptr;
     // A target made inside the model (251.16a): one count per character, 0
     // on the padded ones, so its lengths are the text's. Its values come
     // after the forward (ReadMadeTargets).
     if (read.made) {
-        const BatchField* text = batch_.FindField(kSpeechTextField);
+        const BatchField* text = batch.FindField(kSpeechTextField);
         if (!text || !text->HasLengths()) {
             throw std::runtime_error("the loss's targets are made by the model, one per character, and the batch has "
                                      "no text part with its lengths (the batch has " +
-                                     BatchShapesText(batch_) + ")");
+                                     BatchShapesText(batch) + ")");
         }
         lengths = std::make_shared<const SequenceLengths>(text->lengths, text->values.Shape().at(1));
         return nullptr;
     }
-    if (!read.part) return &batch_.labels;
+    if (!read.part) return &batch.labels;
     // The part bound to the loss's targets, found by its compiled name.
-    const BatchField* part = batch_.FindField(*read.part);
+    const BatchField* part = batch.FindField(*read.part);
     if (!part) {
         throw std::runtime_error(
             read.part->empty()
-                ? "the batch has named parts (" + BatchShapesText(batch_) + "), and none is the loss's targets"
+                ? "the batch has named parts (" + BatchShapesText(batch) + "), and none is the loss's targets"
                 : "the batch has no '" + *read.part + "' part, which the loss's targets read (the batch has " +
-                      BatchShapesText(batch_) + ")");
+                      BatchShapesText(batch) + ")");
     }
     // A padded part's lengths, one object for the step's loss forward and
     // backward and its metrics (the mask made once, on the device).
@@ -118,6 +125,34 @@ void TrainingPassBatches::ReadMadeTargets(const IExecutableModel& model, Trainin
     }
 }
 
+TrainingStepInput TrainingPassBatches::SampleStep(const Batch& batch, const TrainingConfiguration& config,
+                                                   Tensor& storage) {
+    TrainingPassBatches binding(config);
+    TrainingStepInput step;
+    step.batch = &batch;
+    step.size = batch.size;
+    step.last = true;
+    auto& read = binding.reads_.at(0);
+    step.targets = ReadTargets(batch, read, step.target_lengths);
+    if (step.targets == &read.cast) {
+        storage = std::move(read.cast);
+        step.targets = &storage;
+    }
+    return step;
+}
+
+void TrainingPassBatches::ResolveSampleTarget(const IExecutableModel& model, const TrainingConfiguration& config,
+                                               TrainingStepInput& step, Tensor& storage) {
+    if (step.targets) return;
+    TrainingPassBatches binding(config);
+    binding.reads_.resize(1);  // Debug samples evaluate only the primary loss.
+    binding.ReadMadeTargets(model, step);
+    if (!step.targets) throw std::runtime_error("The debug sample has no primary target after forward");
+    auto& read = binding.reads_.front();
+    storage = step.targets == &read.cast ? std::move(read.cast) : std::move(read.made_value);
+    step.targets = &storage;
+}
+
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
     batch_ = batcher_->GetNextBatch();
@@ -127,10 +162,10 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
-    step.targets = ReadTargets(reads_.front(), step.target_lengths);
+    step.targets = ReadTargets(batch_, reads_.front(), step.target_lengths);
     for (size_t i = 1; i < reads_.size(); ++i) {
         TrainingStepInput::LossTarget target;
-        target.targets = ReadTargets(reads_[i], target.lengths);
+        target.targets = ReadTargets(batch_, reads_[i], target.lengths);
         step.more_targets.push_back(std::move(target));
     }
     step.ignore_index = ignore_index_;
@@ -170,9 +205,17 @@ size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
     } else if (targets.GetDataType() == DataType::Int32) {
         const int32_t* ids = targets.ReadData<int32_t>();
         for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
-    } else {
+    } else if (targets.GetDataType() == DataType::Float32) {
         const float* ids = targets.ReadData<float>();
-        for (size_t i = 0; i < count; ++i) valid += static_cast<int64_t>(ids[i]) != ignore_index ? 1 : 0;
+        for (size_t i = 0; i < count; ++i) {
+            // INT64_MAX rounds up to 2^63 in Float32. The upper bound is exclusive.
+            const float id = ids[i];
+            if (!std::isfinite(id) || id < -0x1p63f || id >= 0x1p63f || std::trunc(id) != id)
+                throw std::invalid_argument("Token targets must be finite integer IDs in the Int64 range");
+            valid += static_cast<int64_t>(id) != ignore_index ? 1 : 0;
+        }
+    } else {
+        throw std::invalid_argument("Token targets require Int32, Int64 or integral Float32 IDs");
     }
     return valid;
 }
@@ -236,13 +279,26 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     return model.Forward(step.batch->data);
 }
 
+Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch) {
+    TrainingStepInput step;
+    step.batch = &batch;
+    step.size = batch.size;
+    struct WholeModelAgain {
+        IExecutableModel& model;
+        ~WholeModelAgain() { model.StopAfterNode(std::nullopt); }
+    } whole_again{model};
+    if (config.embedding_node_id >= 0) model.StopAfterNode(config.embedding_node_id);
+    return ForwardStep(model, config, step);
+}
+
 void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
     if (auto* reader = dynamic_cast<SequenceLengthReader*>(&loss)) {
         reader->SetSequenceLengths(step.target_lengths);
     } else if (step.target_lengths) {
         throw std::runtime_error("'" + loss.GetName() +
                                  "' reads every position of its targets, and the targets are padded after each "
-                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
+                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss, "
+                                 "and on sounds SI-SDR and Multi-Resolution STFT Loss");
     }
 }
 
@@ -292,6 +348,7 @@ Tensor StepLossGradient(Loss& loss, const Tensor& predictions, const TrainingSte
 void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step,
                   float weight) {
     Tensor grad = StepLossGradient(loss, predictions, step, weight);
+    if (model.History()) model.History()->LossReturn(0, grad);
     if (!step.batch->HasSparseFeatures()) {
         model.Backward(grad);
         return;
@@ -334,10 +391,12 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       sequences_(sequences),
       regression_(!sequences && UsesContinuousTargetMetrics(config)),
       time_to_event_(!sequences && UsesTimeToEventTargets(config)),
+      sound_(!sequences && UsesSoundTargets(config)),
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
-void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
+std::optional<size_t> PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
+    if (sound_) return std::nullopt;
     if (step.Rows()) {
         if (time_to_event_) {
             concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
@@ -348,11 +407,9 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
             sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
-            sums.AddCounts(BuildClassificationDecisionScalar(
-                               predictions, *step.targets, step.size, config_.output_size,
-                               ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                               ignore_index_, config_.pair_decision_threshold)
-                               .counts.GetSemanticArray());
+            return sums.AddClassification(predictions, *step.targets, step.size, config_.output_size,
+                                          ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
+                                          ignore_index_, config_.pair_decision_threshold);
         }
     } else if (step.kind == StepKind::NextToken) {
         language_model_ = true;
@@ -361,6 +418,7 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
         AccumulateSequenceTagMetrics(
             tags, ComputeSequenceTagMetricsFromLogits(predictions, *step.targets, tag_labels_, step.ignore_index));
     }
+    return std::nullopt;
 }
 
 void PassMetrics::Restore(const MetricAccumulator::Totals& saved, const SequenceTagMetrics& saved_tags) {
@@ -390,6 +448,42 @@ PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingCo
     out.risks = std::move(rows.risks);
     out.row_ids = std::move(rows.row_ids);
     return out;
+}
+
+RunMeasureValue MeasureValueOf(const PassConcordance& concordance) {
+    RunMeasureValue out;
+    out.value = concordance.result.index;
+    out.text = DescribeConcordance(concordance.result);
+    out.note = concordance.note;
+    out.log_extra = ", batches without an event=" + std::to_string(concordance.batches_without_event) + " of " +
+                    std::to_string(concordance.batches);
+    const auto count = [&out](const char* key, size_t value) {
+        RunMeasureFigure figure;
+        figure.key = key;
+        figure.value = static_cast<double>(value);
+        out.figures.push_back(std::move(figure));
+    };
+    count("batches", concordance.batches);
+    count("batches_without_event", concordance.batches_without_event);
+    if (concordance.result.stratified) {
+        count("strata", concordance.result.strata.size());
+        out.qualifier = "mean of " + std::to_string(concordance.result.strata.size()) + " strata";
+    }
+    return out;
+}
+
+std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
+                                               const IBatcher* batcher, std::string_view operation,
+                                               const std::string& where) {
+    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config);
+    if (!measure) return std::nullopt;
+    if (measure->key == kCIndexKey)
+        return MeasureValueOf(ReadPassConcordance(pass.Part(0), config, batcher, operation, where));
+    if (measure->key == kSiSdrGainKey && pass.Gain()) return pass.Gain()->Value(operation);
+    // Not of the pass's predictions: a pass of its own up to the compared
+    // layer (EvaluateMetricLearning).
+    if (measure->key == kEqualErrorRateKey) return std::nullopt;
+    throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
 }
 
 float PassMetrics::Accuracy() {
@@ -428,7 +522,9 @@ TrainingConfiguration LossView(const TrainingConfiguration& config, const Compil
     view.loss_extension_version = loss.extension_version;
     view.loss_extension_name = loss.extension_name;
     if (loss.output_size > 0) view.output_size = loss.output_size;
-    view.target.value_kind = loss.continuous ? TargetValueKind::Continuous : TargetValueKind::Categorical;
+    view.target.value_kind = loss.target_part == kCleanPart ? TargetValueKind::Sound
+                             : loss.continuous              ? TargetValueKind::Continuous
+                                                            : TargetValueKind::Categorical;
     // The labels' inverse transform is the labels' own: a part's target has
     // none, nor has one the model makes (251.16a).
     if (!loss.target_part.empty() || loss.target_made_by) view.regression_target_transform = RegressionTargetTransform{};
@@ -474,8 +570,10 @@ void RunObjective::Backward(IExecutableModel& model, const std::vector<Tensor>& 
     }
     std::vector<Tensor> gradients;
     gradients.reserve(Count());
-    for (size_t i = 0; i < Count(); ++i)
+    for (size_t i = 0; i < Count(); ++i) {
         gradients.push_back(StepLossGradient(LossAt(i), predictions[i], step.ForLoss(i), compiled_[i].weight));
+        if (model.History()) model.History()->LossReturn(i, gradients.back());
+    }
     model.BackwardHeads(gradients);
 }
 
@@ -485,6 +583,7 @@ ObjectivePass::ObjectivePass(const RunObjective& objective, const std::vector<st
     parts_.reserve(objective.Count());
     for (size_t i = 0; i < objective.Count(); ++i)
         parts_.push_back(std::make_unique<PassMetrics>(objective.ViewOf(i), tag_labels, sequences));
+    if (UsesSoundTargets(objective.ViewOf(0))) gain_ = std::make_unique<SoundGain>(objective.ViewOf(0));
 }
 
 std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& predictions,
@@ -503,11 +602,33 @@ std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& prediction
 LossAggregationWeightValue ObjectivePass::Add(const std::vector<Tensor>& batch_losses,
                                               const std::vector<Tensor>& predictions, const TrainingStepInput& step,
                                               bool counts) {
+    if (gain_) gain_->Add(predictions.front(), *step.batch);
     // The weight after the loss: a Mean loss's denominator is its last forward's.
     if (parts_.size() == 1) {
-        const LossAggregationWeightValue weight = StepLossWeight(objective_.LossAt(0), step);
-        parts_.front()->AddLoss(batch_losses.front(), weight);
-        parts_.front()->Add(step, predictions.front(), counts);
+        const auto& loss = objective_.LossAt(0);
+        auto weight = StepLossWeight(loss, step);
+        auto& part = *parts_.front();
+        const auto valid = part.Add(step, predictions.front(), counts);
+        // Only plain index CE with the very same ignore policy uses the
+        // accuracy denominator. A caller can supply its own first loss.
+        if (valid && weight.device) {
+            const auto* ce = dynamic_cast<const CrossEntropyLoss*>(&loss);
+            if (ce && ce->GetClassWeights().empty() && ce->GetLabelSmoothing() == 0.f &&
+                part.UsesIgnoreIndex(ce->GetIgnoreIndex())) {
+                const float rows = static_cast<float>(*valid);
+                // Preserve the loss tensor for mixed-residency windows.
+                if (objective_.ViewOf(0).grad_accum_steps > 1) {
+                    weight.host = rows;
+                    weight.known_on_host = true;
+                }
+                // Empty means still need the device's 0/0 guard.
+                if (*valid != 0) {
+                    part.AddLoss(batch_losses.front(), {rows, nullptr});
+                    return weight;
+                }
+            }
+        }
+        part.AddLoss(batch_losses.front(), weight);
         return weight;
     }
     LossAggregationWeightValue first;
@@ -551,6 +672,8 @@ std::string ObjectivePass::NonFiniteWords(std::string_view one_loss) const {
         if (parts_[i]->totals.finite) continue;
         const std::string loss =
             parts_.size() == 1 ? std::string(one_loss) : "the '" + objective_.At(i).label + "' loss";
+        if (!std::isfinite(parts_[i]->totals.weight_sum))
+            return loss + " has a non-finite sum of loss weights";
         return loss + " became " + (std::isnan(parts_[i]->totals.loss_sum) ? "NaN" : "infinite");
     }
     return {};
@@ -566,8 +689,14 @@ Tensor ObjectivePass::BatchTotal(const std::vector<Tensor>& batch_losses) const 
     return total;
 }
 
-Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
-                    TrainingStepInput& step, ObjectivePass& pass) {
+void TrainingPassBatches::TracePrefix(size_t rows) {
+    if (!batcher_) return;
+    if (auto* prefetch=dynamic_cast<PrefetchBatcher*>(batcher_)) prefetch->TraceSourcePrefix(rows);
+    else batcher_->TracePrefix(rows);
+}
+
+std::vector<Tensor> EvaluateHeads(IExecutableModel& model, const TrainingConfiguration& config,
+                                  TrainingPassBatches& batches, TrainingStepInput& step, ObjectivePass& pass) {
     std::vector<Tensor> heads;
     heads.reserve(pass.Count());
     heads.push_back(ForwardStep(model, config, step));
@@ -575,6 +704,12 @@ Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config
     // The other heads of a graph with several losses (RunObjective::Predictions).
     for (size_t i = 1; i < pass.Count(); ++i) heads.push_back(model.Prediction(i));
     pass.AddStep(heads, step, true);
+    return heads;
+}
+
+Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
+                    TrainingStepInput& step, ObjectivePass& pass) {
+    auto heads=EvaluateHeads(model,config,batches,step,pass);
     return std::move(heads.front());
 }
 

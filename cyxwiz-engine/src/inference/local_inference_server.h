@@ -18,8 +18,8 @@
 // Forward declare httplib to avoid including in header
 namespace httplib {
 class Server;
-class Request;
-class Response;
+struct Request;
+struct Response;
 }
 
 namespace cyxwiz {
@@ -34,6 +34,7 @@ struct ExecutionDeviceContext;
  *
  * Provides REST API endpoints for running inference on loaded models
  * directly within the Engine process, without requiring a Server Node.
+ * It answers the programs of this computer only: not the network, no website.
  *
  * Endpoints:
  *   GET  /health       - Health check
@@ -69,10 +70,11 @@ public:
     /**
      * Check if a model is loaded
      */
-    bool HasModel() const;
+    bool HasModel() const { return has_model_; }
 
     /**
-     * Start serving on the specified port; waits for listener readiness.
+     * Start serving on the specified port of this computer (127.0.0.1 and ::1);
+     * waits until both listen.
      * Call Start/Stop from the owning thread.
      * @param port Port number (e.g., 8080), or 0 for an available port
      * @return true if started successfully
@@ -131,15 +133,16 @@ private:
     void HandlePairScore(const httplib::Request& req, httplib::Response& res);
     void HandleGenerate(const httplib::Request& req, httplib::Response& res);
 
-    // Server thread function
-    void ServerThread();
-
-    // Register routes
-    void RegisterRoutes();
+    struct Listener {
+        std::unique_ptr<httplib::Server> server;
+        std::thread thread;
+    };
+    bool Listen(const char* address);  // false: another program has the port there
+    void CloseListeners();
+    void RegisterRoutes(httplib::Server& server);
 
 private:
-    std::unique_ptr<httplib::Server> server_;
-    std::unique_ptr<std::thread> server_thread_;
+    std::vector<Listener> listeners_;
     // Published with the model before Start, immutable until Stop joins.
     std::unique_ptr<const ExecutionDeviceContext> model_context_;
     std::unique_ptr<SequentialModel> model_;
@@ -155,6 +158,17 @@ private:
     // The model's lengths contract (TOFIX242 2.5i): every forward of token
     // ids gives the reading modules each row's length.
     ServedSequenceLengths served_lengths_;
+    // The modules up to the layer that gives the embedding; 0: all of them.
+    size_t embedding_modules_ = 0;
+    // One forward for embeddings, up to that layer; model_mutex_ held.
+    Tensor ForwardEmbeddings(const Tensor& input);
+    // Height, width and channels of one sample, for a model that takes it like that; else empty.
+    std::vector<size_t> picture_shape_;
+    // A request's rows as the first layer had them in training. Throws when they are no such samples.
+    Tensor AsTrained(Tensor rows) const;
+    // The tokens of the last text that the model's key/value cache still holds: a chat sends all
+    // of itself again with each message, and only its end is read. model_mutex_ held.
+    std::vector<int64_t> cached_token_ids_;
     bool sequence_create_causal_lm_targets_ = false;
     size_t sequence_max_sequence_length_ = 0;
     int64_t sequence_word_pad_id_ = 0;
@@ -171,6 +185,7 @@ private:
     std::optional<ModelDecision> decision_;
 
     std::string model_path_;
+    std::atomic<bool> has_model_{false};  // for whoever asks while the model works
     int port_ = 0;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> request_count_{0};

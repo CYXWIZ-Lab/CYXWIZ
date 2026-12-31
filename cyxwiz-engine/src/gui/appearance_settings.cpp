@@ -24,6 +24,7 @@ bool g_font_rebuild_requested = false;
 // The pack the canvas draws with, read for every node every frame: kept here
 // instead of reading the Engine settings each time.
 int g_node_icon_pack = cyxwiz::appearance::kDefaultNodeIconPack;
+int g_interface_icon_mode = cyxwiz::appearance::kDefaultIconMode;
 
 cyxwiz::core::AppearanceConfig Normalized(cyxwiz::core::AppearanceConfig config) {
     config.theme_preset = cyxwiz::appearance::NormalizeThemePreset(
@@ -31,6 +32,7 @@ cyxwiz::core::AppearanceConfig Normalized(cyxwiz::core::AppearanceConfig config)
     config.ui_text_px = cyxwiz::appearance::NormalizeUiTextPx(config.ui_text_px);
     config.code_font_scale = cyxwiz::appearance::NormalizeCodeScale(config.code_font_scale);
     config.node_icon_pack = cyxwiz::appearance::NormalizeNodeIconPack(config.node_icon_pack);
+    config.interface_icon_color = cyxwiz::appearance::NormalizeIconMode(config.interface_icon_color);
     return config;
 }
 
@@ -68,6 +70,7 @@ void ApplyStartupAppearance() {
     cyxwiz::gui::g_code_font_scale = config.code_font_scale;
     ApplySidebar(config.sidebar_left);
     g_node_icon_pack = config.node_icon_pack;
+    g_interface_icon_mode = config.interface_icon_color;
     spdlog::debug("Appearance: theme {}, interface {} px, code scale {:.1f}, sidebar {}, node icons {}",
                  Theme::GetPresetName(static_cast<ThemePreset>(config.theme_preset)),
                  config.ui_text_px, config.code_font_scale,
@@ -124,6 +127,15 @@ void SetNodeIconPack(int pack) {
     Store(config);
 }
 
+int InterfaceIconMode() { return g_interface_icon_mode; }
+
+void SetInterfaceIconMode(int mode) {
+    auto config = Current();
+    config.interface_icon_color = cyxwiz::appearance::NormalizeIconMode(mode);
+    g_interface_icon_mode = config.interface_icon_color;
+    Store(config);
+}
+
 void ResetAppearance() {
     const auto before = Current();
     const cyxwiz::core::AppearanceConfig defaults;
@@ -131,6 +143,7 @@ void ResetAppearance() {
     cyxwiz::gui::g_code_font_scale = defaults.code_font_scale;
     ApplySidebar(defaults.sidebar_left);
     g_node_icon_pack = defaults.node_icon_pack;
+    g_interface_icon_mode = defaults.interface_icon_color;
     Store(defaults);
     if (before.ui_text_px != defaults.ui_text_px)
         g_font_rebuild_requested = true;

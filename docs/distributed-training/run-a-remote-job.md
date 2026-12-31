@@ -5,7 +5,7 @@ type: how-to
 area: remote
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: remote
 last_reviewed: 2026-12-15
 related:
@@ -100,7 +100,8 @@ end. The node gets the new end time at once.
 
 **Leave node** closes your link to the node, after a question that states
 the end time first ("Your reservation ends at 19:37 ..."): the clock keeps
-running. A running job is stopped with a checkpoint the node keeps.
+running. A running job is stopped with a checkpoint the node keeps for seven
+days.
 
 After leaving, the reservation is listed under **Your reservation is
 running** with its time left and **Reconnect**. Reconnect gets a fresh token
@@ -133,6 +134,8 @@ strip at the top of the window (**Dismiss** closes it) and in the Console.
 | Sign in to reserve a node. | Not signed in, or the saved session expired |
 | Node rejected connection: Invalid or expired auth token | The node and the central server use different P2P secrets, or the reservation is over |
 | node '...' is a data preparation step | Prepare the data in the Engine first; see [Limits](limits.md#graphs) |
+| '...' uses a file (...) | A setting of that node names a file, for example word vectors or starting weights. A server node gets only the datasets; clear the setting or train on this computer |
+| Embedding Output '...' writes its file on the computer that trains | A server node does not send that file back. Remove the node or train on this computer |
 | dataset '...' is not loaded in the Engine (apply its Data Input first) | Open the Data Input and Apply |
 | dataset '...' is empty (0 rows); apply its Data Input again | The last Apply read nothing (the file moved or is unreadable); nothing is sent |
 | Could not extend the reservation | The central server refused (the reservation ended, or is not yours) |

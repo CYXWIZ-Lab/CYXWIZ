@@ -7,6 +7,7 @@
 // dead-subgraph warning path.
 
 #include "../src/core/debug_executor.h"
+#include "../src/gui/panels/studio_sample_counts.h"
 #include "../src/core/debug_model_session.h"
 #include "../src/core/occlusion.h"
 #include "../src/core/saliency.h"
@@ -59,6 +60,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <future>
 // Last on purpose: the checks are asserts, and they must run in Release too
 // (NDEBUG would compile them to nothing).
 #undef NDEBUG
@@ -2169,6 +2171,46 @@ void TestBuildSequentialTimeDistributedHead() {
     spdlog::info("  OK: ModelBuilder creates TimeDistributed token head");
 }
 
+void TestLayerSummaryExtremes() {
+    // One Flatten sample from a 64 x 64 RGB input. Verify the scale when
+    // the largest magnitude is negative and when all values are invalid.
+    std::vector<float> values(12288, 0.5f);
+    values.front() = -4.0f;
+    values.back() = 0.0f;
+    const Tensor sample({values.size()}, values.data(), DataType::Float32);
+    for (int pass = 1; pass <= 2; ++pass) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto summary = ScanDebugTensorNumerics(sample, gui::NodeType::Dense);
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        spdlog::info("Flatten summary pass {} took {:.3f} ms", pass, elapsed.count());
+        ExpectEq(summary.finite_count, values.size(), "finite Flatten sample");
+        ExpectEq(summary.zero_count, 1, "one zero");
+        ExpectTrue(summary.minimum == -4.0 && summary.maximum == 0.5 && summary.maximum_absolute == 4.0,
+                   "negative extreme sets the plot scale");
+        ExpectTrue(std::abs(summary.mean - (0.5 * (values.size() - 2) - 4.0) / values.size()) < 1e-6,
+                   "finite sample mean");
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    const float invalid[] = {-inf, std::numeric_limits<float>::quiet_NaN(), inf};
+    const auto empty = ScanDebugTensorNumerics(Tensor({3}, invalid, DataType::Float32), gui::NodeType::ReLU);
+    ExpectEq(empty.finite_count, 0, "no finite observations");
+    ExpectEq(empty.nan_count, 1, "invalid sample NaNs");
+    ExpectEq(empty.inf_count, 2, "invalid sample infinities");
+    ExpectTrue(empty.maximum_absolute == 0.0 && !empty.dead_relu_candidate, "no scale or dead ReLU from invalids");
+
+    // Above the grouped mask limit, missing values must not bring an
+    // otherwise positive range down to zero.
+    std::vector<float> large(1024 * 1024 + 1, 0.25f);
+    large.front() = inf;
+    large.back() = -inf;
+    const auto mixed = ScanDebugTensorNumerics(Tensor({large.size()}, large.data(), DataType::Float32),
+                                                gui::NodeType::Dense);
+    ExpectEq(mixed.finite_count, large.size() - 2, "large finite count");
+    ExpectEq(mixed.inf_count, 2, "large infinity count");
+    ExpectTrue(mixed.minimum == 0.25 && mixed.maximum == 0.25 && mixed.mean == 0.25,
+               "invalids do not change a positive range");
+}
+
 void TestDebugNumericsContract() {
     spdlog::info("--- TestDebugNumericsContract ---");
     const float values[] = {
@@ -2334,6 +2376,9 @@ void TestLayerTensorReader() {
     const Tensor sample = SampleOf(activation, 1);
     ExpectTrue(sample.Shape() == std::vector<size_t>({H, W, C}), "a spatial sample is [H, W, C]");
     const std::vector<float> sample_values = ReadValues(sample);
+    ExpectTrue(ReadPage(activation, 0, true, 1) == sample_values, "paged HWCN reads the selected item");
+    ExpectTrue(ReadPage(activation, sample_values.size()-1, true, 1) == std::vector<float>{sample_values.back()},
+               "paged HWCN last scalar");
     bool same = sample_values.size() == H * W * C;
     for (size_t h = 0; same && h < H; ++h)
         for (size_t w = 0; w < W; ++w)
@@ -2533,7 +2578,7 @@ void TestDebugExecutorInputSample() {
 // graph plan), not as a straight chain. The 1.8 ResNet example (skips into
 // Add, stride-2 blocks with 1x1 projections) used to stop at the first
 // stride-2 block with "Conv2D forward input channel mismatch".
-TrainingConfiguration CompileResNetExample() {
+void InstallResNetExampleHooks() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
@@ -2543,7 +2588,10 @@ TrainingConfiguration CompileResNetExample() {
         return category == "image" ? cyxwiz::PreprocessingDomain::Image : cyxwiz::PreprocessingDomain::Tabular;
     };
     cyxwiz::SetGraphCompilerDatasetHooks(std::move(hooks));
+}
 
+TrainingConfiguration CompileResNetExample() {
+    InstallResNetExampleHooks();
     const std::filesystem::path path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" /
                                        "cats_dogs_resnet_scratch.cyxgraph";
     std::ifstream in(path, std::ios::binary);
@@ -2555,6 +2603,182 @@ TrainingConfiguration CompileResNetExample() {
     auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, /*allow_unloaded_data=*/true);
     ExpectTrue(config.is_valid, "ResNet example compiles without its data");
     return config;
+}
+
+// A saved activation must own the original values across edits to a host
+// input, preserve singleton axes and support the debugger's repeated VJPs.
+void TestActivationSnapshots() {
+    using namespace cyxwiz;
+    const auto check = [](Module& op) {
+        constexpr float delta = 0.001f;
+        const std::vector<size_t> shape{2, 3, 1};
+        float x[] = {-2.3f, -1.2f, -0.3f, 0.2f, 0.7f, 1.7f};
+        float plus[6], minus[6];
+        for (size_t i = 0; i < 6; ++i) {
+            plus[i] = x[i] + delta;
+            minus[i] = x[i] - delta;
+        }
+        op.SetTraining(false);
+        const Tensor upper = op.Forward(Tensor(shape, plus));
+        const Tensor lower = op.Forward(Tensor(shape, minus));
+        Tensor input(shape, x);
+        const auto output = op.Forward(input);
+        std::fill_n(input.MutableData<float>(), 6, 10.0f);
+        const auto grad = Tensor::Ones(shape);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto dx = op.Backward(grad);
+            ExpectTrue(output.Shape() == shape && dx.Shape() == shape, op.GetName() + " keeps singleton axes");
+            for (size_t i = 0; i < 6; ++i) {
+                const auto slope = (upper.ReadData<float>()[i] - lower.ReadData<float>()[i]) / (2 * delta);
+                ExpectTrue(std::abs(dx.ReadData<float>()[i] - slope) < 0.003f,
+                           op.GetName() + " snapshot gradient at " + std::to_string(i));
+            }
+        }
+    };
+    ReLUModule relu;
+    PReLUModule prelu;
+    SigmoidModule sigmoid;
+    TanhModule tanh;
+    LeakyReLUModule leaky;
+    ELUModule elu;
+    SELUModule selu;
+    GELUModule gelu;
+    SwishModule swish;
+    MishModule mish;
+    HardswishModule hardswish;
+    HardsigmoidModule hardsigmoid;
+    ReLU6Module relu6;
+    for (auto* op : std::vector<Module*>{&relu, &prelu, &sigmoid, &tanh, &leaky, &elu, &selu, &gelu,
+                                         &swish, &mish, &hardswish, &hardsigmoid, &relu6})
+        check(*op);
+}
+
+// Exercise the serialized node contract and the compiler, then isolate
+// the compiled activation so that unrelated weights cannot hide a mismatch.
+void TestGraphNumericBoundaries() {
+    TestActivationSnapshots();
+    using cyxwiz::studio_counts::Read;
+    using cyxwiz::studio_counts::Add;
+    constexpr std::uint64_t large = 9007199254740993ULL;
+    const nlohmann::json payload{{"train", large}, {"validation", 3000000000ULL},
+                                 {"test", 1.0}, {"negative", -1}, {"fraction", 0.5}};
+    const auto held = Add(Read(payload, "validation"), Read(payload, "test"));
+    ExpectTrue(Add(Read(payload, "train"), held) == large + 3000000001ULL,
+               "Studio split counts preserve integers above double precision");
+    ExpectTrue(Read(payload, "missing", large) == large && !Read(payload, "missing") &&
+                   !Read(payload, "negative") && !Read(payload, "fraction") &&
+                   !Add((std::numeric_limits<std::uint64_t>::max)(), 1),
+               "Studio unavailable counts and totals stay unavailable");
+    const auto original_hooks = cyxwiz::GetGraphCompilerDatasetHooks();
+    const auto path = std::filesystem::path(CYXWIZ_SOURCE_ROOT) / "examples/cyxgraph/cats_dogs_resnet_scratch.cyxgraph";
+    std::ifstream in(path);
+    auto document = nlohmann::json::parse(in);
+    const auto compile = [&]() {
+        cyxwiz::GraphDocument graph;
+        std::string error;
+        ExpectTrue(cyxwiz::ParseGraphDocument(document.dump(), graph, error), "load activation graph: " + error);
+        return cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, true);
+    };
+    // Install the same offline data hooks as the shipped ResNet example.
+    InstallResNetExampleHooks();
+    auto& nodes = document.at("nodes");
+    auto activation = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) {
+        return n.at("type") == static_cast<int>(gui::NodeType::ReLU);
+    });
+    ExpectTrue(activation != nodes.end(), "fixture needs an activation");
+    (*activation)["type"] = static_cast<int>(gui::NodeType::PReLU);
+    (*activation)["name"] = "PReLU";
+    (*activation)["parameters"] = {{"num_parameters", "001"}, {"init", "-0.1250"}};
+    const auto prelu = compile();
+    ExpectTrue(prelu.is_valid, "PReLU accepts a shared slope on the spatial path");
+    const auto found_prelu = std::find_if(prelu.layers.begin(), prelu.layers.end(), [](const auto& layer) {
+        return layer.type == gui::NodeType::PReLU;
+    });
+    ExpectTrue(found_prelu != prelu.layers.end(), "compiled PReLU");
+    auto single = MakeTabularConfig();
+    single.layers = {*found_prelu};
+    auto model = BuildSequentialFromConfig(single);
+    ExpectTrue(model.ok(), "build shared PReLU");
+    const float sample[] = {-2.f, 2.f};
+    const auto result = model.model->Forward(Tensor({1, 2}, sample));
+    ExpectTrue(result.ReadData<float>()[0] == 0.25f && result.ReadData<float>()[1] == 2.f,
+               "PReLU preserves the initial slope from the graph");
+    for (const auto* count : {"2147483648", "1x", "-1", "0"}) {
+        (*activation)["parameters"]["num_parameters"] = count;
+        single.layers.front().parameters["num_parameters"] = count;
+        ExpectTrue(!compile().is_valid && !BuildSequentialFromConfig(single).ok(),
+                   "PReLU count rejected in both compiler and builder");
+    }
+    (*activation)["parameters"]["num_parameters"] = "1";
+    (*activation)["parameters"]["init"] = "1e-50";
+    ExpectTrue(!compile().is_valid, "PReLU init cannot silently round to zero");
+    const float values[] = {-1.0f, -1e-8f, 0.0f, 1.0f};
+    const float weights[] = {0.5f, -2.0f, 3.0f, -1.0f};
+    bool correct = true;
+    for (auto type : {gui::NodeType::ELU, gui::NodeType::LeakyReLU}) {
+        const bool elu = type == gui::NodeType::ELU;
+        const std::string key = elu ? "alpha" : "negative_slope";
+        (*activation)["type"] = static_cast<int>(type);
+        (*activation)["name"] = elu ? "ELU" : "LeakyReLU";
+        (*activation)["parameters"] = {{key, "0.25"}};
+        const auto config = compile();
+        ExpectTrue(config.is_valid, "valid activation configuration " + key);
+        auto found = std::find_if(config.layers.begin(), config.layers.end(), [type](const auto& layer) {
+            return layer.type == type;
+        });
+        ExpectTrue(found != config.layers.end(), "compiled activation " + key);
+        auto isolated = MakeTabularConfig();
+        isolated.layers = {*found};
+        auto built = BuildSequentialFromConfig(isolated);
+        ExpectTrue(built.ok(), "build activation " + key);
+        auto y = built.model->Forward(Tensor({1, 4}, values, DataType::Float32));
+        auto dx = built.model->Backward(Tensor({1, 4}, weights, DataType::Float32));
+        ExpectTrue(y.Shape() == std::vector<size_t>{1, 4} && dx.Shape() == y.Shape(), "activation shapes");
+        const float* output = y.Data<float>();
+        const float* gradient = dx.Data<float>();
+        for (size_t i = 0; i < 4; ++i) {
+            const double x = values[i];
+            const double expected = x > 0 ? x : 0.25 * (elu ? std::expm1(x) : x);
+            const double derivative = x > 0 ? 1.0 : 0.25 * (elu ? std::exp(x) : 1.0);
+            if (!(std::abs(output[i] - expected) <= 1e-14 + 1e-6 * std::abs(expected)) ||
+                !(std::abs(gradient[i] - weights[i] * derivative) <= 1e-6)) {
+                std::cerr << key << " x=" << x << " expected " << expected << " got " << output[i]
+                          << " expected grad " << weights[i] * derivative << " got " << gradient[i] << '\n';
+                correct = false;
+            }
+        }
+        // Central differences at smooth points, using the model's actual output.
+        const float h = 0.001f;
+        const float plus[] = {-1.0f + h, 1.0f + h};
+        const float minus[] = {-1.0f - h, 1.0f - h};
+        auto high = built.model->Forward(Tensor({1, 2}, plus, DataType::Float32));
+        auto low = built.model->Forward(Tensor({1, 2}, minus, DataType::Float32));
+        for (size_t j = 0; j < 2; ++j) {
+            const float slope = (high.Data<float>()[j] - low.Data<float>()[j]) / (2 * h);
+            ExpectTrue(std::abs(slope * weights[3 * j] - gradient[3 * j]) < 1e-4f, "activation finite difference");
+        }
+        for (const char* bad : {"1e-50", "1e39"}) {
+            (*activation)["parameters"][key] = bad;
+            if (compile().is_valid) {
+                std::cerr << "accepted unrepresentable " << key << "=" << bad << '\n';
+                correct = false;
+            }
+        }
+        (*activation)["parameters"][key] = "0";
+        ExpectTrue(compile().is_valid == !elu, "zero is valid only for negative_slope");
+    }
+    for (const char* shape : {"[65536,65536,65536,65536]", "[-1,2]", "[12x,2]", "[18446744073709551616,1]"}) {
+        nodes.at(0)["parameters"]["shape"] = shape;
+        const auto invalid = compile();
+        if (invalid.is_valid || std::none_of(invalid.issues.begin(), invalid.issues.end(), [](const auto& issue) {
+                return issue.level == IssueLevel::Error && issue.message.find("Data Input shape") != std::string::npos;
+            })) {
+            std::cerr << "missing input shape diagnostic for " << shape << '\n';
+            correct = false;
+        }
+    }
+    cyxwiz::SetGraphCompilerDatasetHooks(original_hooks);
+    ExpectTrue(correct, "serialized activation and shape boundaries");
 }
 
 void TestDebugExecutorResNetExample() {
@@ -2764,7 +2988,24 @@ void TestLayerCaptureResNetExample() {
     ExpectTrue(res.success && res.layer_capture, "ResNet runs with capture: " + res.failure_summary);
     const LayerCapture& capture = *res.layer_capture;
     ExpectTrue(!capture.Truncated(), "the ResNet's one-image step fits the default budget");
-    ExpectEq(capture.Layers().size(), res.layer_traces.size(), "one captured layer per layer that ran");
+    size_t modules = 0, merges = 0;
+    for (const auto& call : capture.Layers()) {
+        if (call.HasModule()) { ++modules; continue; }
+        ++merges;
+        ExpectEq(call.ports.size(), 3, "residual merge has two inputs and one output");
+        ExpectTrue(call.ports[0].pin_id != call.ports[1].pin_id && call.ports[2].output,
+                   "residual merge preserves ordered graph pin identities");
+        const auto left = HostValues(CapturedTensorOf(call, CapturedTensorRole::Input));
+        const auto right = HostValues(CapturedTensorOf(call, CapturedTensorRole::Input, "input 2"));
+        const auto out = HostValues(CapturedTensorOf(call, CapturedTensorRole::Output));
+        ExpectTrue(left.size() == out.size() && right.size() == out.size(), "residual branch shapes");
+        float diff = 0;
+        for (size_t j = 0; j < out.size(); ++j)
+            diff = std::max(diff, std::fabs(out[j] - (left[j] + right[j])));
+        ExpectTrue(diff < 1e-5f, "observed addition agrees with both branches");
+    }
+    ExpectEq(modules, res.layer_traces.size(), "one captured module per module that ran");
+    ExpectTrue(merges >= 2, "residual merges are captured in forward order");
     for (const auto& trace : res.layer_traces) {
         const auto& layer = CapturedNamed(capture, trace.name);
         ExpectTrue(CapturedTensorOf(layer, CapturedTensorRole::Output).Shape() == trace.actual_shape,
@@ -3128,6 +3369,7 @@ void TestTrainingSnapshotsPresentation() {
     const float val[] = {0.6425f, 0.6258f, 0.7501f, 0.8003f, 0.8259f, 0.8259f, 0.8292f, 0.8623f, 0.8828f, 0.8949f,
                          0.8912f, 0.9108f, 0.9083f, 0.9117f, 0.9234f, 0.9217f, 0.928f, 0.9297f, 0.923f, 0.9296f};
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "train-1793417384228";
     record.graph_name = "cats_dogs_resnet_scratch";
     record.total_epochs = 20;
@@ -3154,6 +3396,14 @@ void TestTrainingSnapshotsPresentation() {
                "the epoch 20 row");
     const auto old = ts::SnapshotTableFor("train-1", std::nullopt, captures);
     ExpectTrue(old.rows[0].val_metric == "not recorded" && old.heading == "Snapshots of train-1", "not recorded");
+    TrainingRunRecord risk = record;
+    risk.scores.kind = RunMetric::Concordance;
+    risk.scores.best = ReportScore(RunMetric::Concordance, 18, .09f, 0, 0, 0, val[17], "");
+    risk.scores.restored = risk.scores.best;
+    ExpectTrue(ts::SnapshotTableFor(risk.run_id, risk, captures).metric_header == "Validation C-index" &&
+                   ts::TrainingRunRow(risk.run_id, risk, captures).detail.find("restored epoch 18") != std::string::npos &&
+                   ts::SnapshotTitle("epoch_0020", risk).find("C-index 0.930") != std::string::npos,
+               "snapshot titles use the recorded objective and weight selection");
     TrainingRunRecord mae = record;
     mae.regression = true;
     for (auto& e : mae.epochs) e.val_metric = 1.0f - *e.val_metric;
@@ -3650,6 +3900,15 @@ void TestDebugModelSession() {
     ExpectTrue(res.success && res.layer_capture, "the MLP runs with capture: " + res.failure_summary);
     const LayerCapture& capture = *res.layer_capture;
     std::string error;
+    // Before a reopened table supplies its columns, the placeholder width
+    // must not accept this capture. Retry the same capture with the real schema.
+    auto placeholder = cfg;
+    placeholder.input_size = 1;
+    placeholder.layers.front().input_shape = {1};
+    ExpectTrue(!DebugModelSession::FromCapture(placeholder, capture, &error) &&
+                   error.find("was kept as") != std::string::npos,
+               "a one-feature placeholder cannot accept ten-feature weights");
+    error.clear();
     auto session = DebugModelSession::FromCapture(cfg, capture, &error);
     ExpectTrue(session != nullptr, "the MLP's model is rebuilt from its capture: " + error);
     const Tensor& input = CapturedTensorOf(capture.Layers().front(), CapturedTensorRole::Input);
@@ -3739,13 +3998,31 @@ void TestDebugModelSession() {
     const auto r_res = r_exe.Run();
     ExpectTrue(r_res.success && r_res.layer_capture, "the ResNet runs with capture: " + r_res.failure_summary);
     error.clear();
-    auto r_session = DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    auto r_session = std::async(std::launch::async, [&] {
+        return DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    }).get();
     ExpectTrue(r_session != nullptr, "the ResNet's model is rebuilt from its capture: " + error);
     const Tensor& image = CapturedTensorOf(r_res.layer_capture->Layers().front(), CapturedTensorRole::Input);
     const Tensor r_out = r_session->Forward(image);
     ExpectTrue(r_out.Shape() == CapturedTensorOf(r_res.layer_capture->Layers().back(), CapturedTensorRole::Output).Shape(),
                "the rebuilt ResNet's output has the run's output shape");
     for (float v : RowMajor(r_out)) ExpectTrue(std::isfinite(v), "the rebuilt ResNet's output is finite");
+    // Studio dispatches construction and each evaluation independently.
+    const auto selected = Device::GetProcessDevice();
+    const auto reference = RowMajor(r_out);
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto values = std::async(std::launch::async, [&] {
+            if (selected && selected->type != DeviceType::CPU)
+                Device(DeviceType::CPU, 0).ActivateExact(false);
+            r_session->BindWorker();
+            const auto* active = Device::GetCurrentDevice();
+            ExpectTrue(active && (!selected || (active->GetType() == selected->type &&
+                                               active->GetDeviceId() == selected->device_id)),
+                       "evaluation uses the selected device on a fresh worker");
+            return RowMajor(r_session->Forward(image));
+        }).get();
+        ExpectTrue(MaxAbsDifference(reference, values) < 1e-5f, "worker ResNet prediction matches reference");
+    }
     const size_t pixels = image.NumElements();
     CheckInputGradient(*r_session, image, {pixels / 7, pixels / 2 + 13, pixels - 5}, 1e-2f, "ResNet");
     spdlog::info("  OK: MLP rebuilt output worst {}", worst);
@@ -3987,7 +4264,10 @@ void TestCaptureStepLeavesTheModel() {
     std::map<std::string, std::vector<float>> before;
     for (const auto& [name, t] : built.model->GetParameters()) before[name] = HostValues(t);
     const auto capture = CaptureStep(*built.model, *built.loss, input, batch.labels, {}, built.module_provenance);
-    ExpectEq(capture->Layers().size(), config.layers.size(), "the snapshot holds every layer");
+    size_t module_count = 0;
+    for (const auto& layer : capture->Layers()) if (layer.HasModule()) ++module_count;
+    ExpectEq(module_count, config.layers.size(), "the snapshot holds every module");
+    ExpectTrue(capture->Layers().size() >= module_count + 2, "saved evaluation includes residual operations");
     size_t changed = 0;
     for (const auto& [name, t] : built.model->GetParameters())
         if (HostValues(t) != before.at(name)) ++changed;
@@ -4008,6 +4288,7 @@ void TestLayerCaptureStore() {
 
     DebugExecutor exe(MakeTabularConfig());
     LayerCaptureOptions options;
+    options.selection.project = "project-A";
     options.byte_budget = 4096;  // some tensors left out, so the counts travel too
     exe.SetLayerCapture(options);
     const auto res = exe.Run();
@@ -4015,8 +4296,21 @@ void TestLayerCaptureStore() {
     const LayerCapture& kept = *res.layer_capture;
 
     std::string error;
+    {
+        const auto& sample = kept.Layers().front().tensors.front().tensor;
+        LayerCapture repeated({}, std::vector<BuiltModuleProvenance>{});
+        repeated.RecordForward(3, sample, sample);
+        repeated.RecordForward(3, sample, sample * 2.f);
+        ExpectTrue(SaveLayerCapture(repeated, "run-a", kLocalDebugCaptureLabel, &error), "repeated calls save");
+        const auto calls = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
+        ExpectTrue(calls && calls->Layers().size() == 2 && calls->Layers()[1].invocation == 1 &&
+                       !calls->Layers()[0].SameCall(calls->Layers()[1]), "shared module retains each call");
+        ExpectTrue(HostValues(CapturedTensorOf(calls->Layers()[0], CapturedTensorRole::Output)) == HostValues(sample) &&
+                   HostValues(CapturedTensorOf(calls->Layers()[1], CapturedTensorRole::Output)) == HostValues(sample * 2.f),
+                   "stored tensors belong to distinct calls");
+    }
     ExpectTrue(SaveLayerCapture(kept, "run-a", kLocalDebugCaptureLabel, &error), "the capture saves: " + error);
-    const auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
+    auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
     ExpectTrue(loaded != nullptr, "the capture reads back: " + error);
     ExpectEq(loaded->Layers().size(), kept.Layers().size(), "every layer reads back");
     ExpectEq(loaded->BytesHeld(), kept.BytesHeld(), "bytes held read back");
@@ -4026,7 +4320,12 @@ void TestLayerCaptureStore() {
     for (size_t l = 0; l < kept.Layers().size(); ++l) {
         const auto& a = kept.Layers()[l];
         const auto& b = loaded->Layers()[l];
-        ExpectTrue(a.module_index == b.module_index && a.node_id == b.node_id && a.node_name == b.node_name &&
+        ExpectEq(a.ports.size(), b.ports.size(), "port count reads back");
+        for (size_t p = 0; p < a.ports.size(); ++p)
+            ExpectTrue(a.ports[p].output == b.ports[p].output && a.ports[p].pin_id == b.ports[p].pin_id &&
+                       a.ports[p].tensor_name == b.ports[p].tensor_name && a.ports[p].unavailable == b.ports[p].unavailable,
+                       "port identity and reason for missing values read back");
+        ExpectTrue(a.SameCall(b) && a.node_name == b.node_name &&
                        a.tensors.size() == b.tensors.size(),
                    a.node_name + " keeps its module, node and tensors");
         for (size_t t = 0; t < a.tensors.size(); ++t) {
@@ -4079,11 +4378,41 @@ void TestLayerCaptureStore() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));  // distinct folder times
         ExpectTrue(SaveLayerCapture(kept, run, kLocalDebugCaptureLabel, &error), std::string(run) + " saves");
     }
-    ExpectEq(PruneLayerCaptures(2), 1, "one run past the last two is cleared");
+    const auto layers_dir = dir.parent_path();
+    std::ofstream(layers_dir / "preparation.json") << "{}";
+    std::ofstream(layers_dir / "backward-1.cbor") << "history";
+    auto foreign = options;
+    foreign.selection.project = "project-B";
+    LayerCapture other(foreign, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(other, "foreign", kLocalDebugCaptureLabel), "other project saves");
+    LayerCapture unowned({}, std::vector<BuiltModuleProvenance>{});
+    ExpectTrue(SaveLayerCapture(unowned, "unowned", kLocalDebugCaptureLabel), "legacy owner saves");
+    ExpectEq(PruneLayerCaptures(2, "", "run-c"), 0, "no cleanup with unknown owner");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "loaded run stays protected");
+    loaded.reset();
+    const auto unknown = dir / "extra-notes.txt";
+    std::ofstream(unknown) << "user data";
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "unlisted files make this snapshot ineligible");
+    ExpectTrue(fs::exists(unknown) && fs::exists(dir / "capture.json"), "preserve the complete folder");
+    fs::remove(unknown);
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-b"), 0, "an outdated writer cannot prune newer runs");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 1, "one run past the last two is cleared");
+    ExpectTrue(fs::exists(layers_dir / "preparation.json") && fs::exists(layers_dir / "backward-1.cbor") &&
+                   fs::is_directory(layers_dir / "epoch_0001"),
+               "history and incomplete captures stay");
+    ExpectTrue(ListLayerCaptures("foreign").size() == 1 && ListLayerCaptures("unowned").size() == 1,
+               "other and unknown owners stay");
+    const auto timing = ReadCaptureTiming("run-c", kLocalDebugCaptureLabel);
+    ExpectTrue(timing && timing->payload == kept.BytesHeld() && timing->files > timing->payload &&
+                   timing->evaluation_ms < 0 && timing->write_ms >= 0,
+               "measured writes without invented eval time");
+    // Both fixtures are in the test's isolated temporary directory.
+    fs::remove_all(GetDebugRunStoreRoot() / "foreign");
+    fs::remove_all(GetDebugRunStoreRoot() / "unowned");
     ExpectTrue(ListLayerCaptures("run-a").empty() && fs::exists(GetDebugRunStoreRoot() / "run-a"),
                "the oldest run's captures are gone, its folder stays");
     ExpectEq(ListLayerCaptures("run-b").size() + ListLayerCaptures("run-c").size(), 2, "the last two keep theirs");
-    ExpectEq(PruneLayerCaptures(2), 0, "nothing more to clear");
+    ExpectEq(PruneLayerCaptures(2, "project-A", "run-c"), 0, "nothing more to clear");
 
     // 6.3d: runs newest first; a capture's epoch and size; a training run's
     // epochs round trip, and a run without them has none.
@@ -4095,6 +4424,7 @@ void TestLayerCaptureStore() {
                    infos[1].label == kLocalDebugCaptureLabel && infos[1].epoch == 0,
                "captures listed with their epoch and size");
     TrainingRunRecord record;
+    record.scores.kind = RunMetric::Accuracy;
     record.run_id = "run-c";
     record.graph_name = "cats_dogs";
     record.total_epochs = 3;
@@ -4194,11 +4524,9 @@ void TestDebugExecutorUnsupportedLayerStopsBuild() {
     spdlog::info("  OK: a layer with no module stops the build with its name");
 }
 
-// A graph on named pins (a paired speech Data Input's parts, TOFIX251
-// 251.13): Local Debug steps one input, so it refuses the graph in its own
-// words, before building, whether a sample or a synthetic one was given.
-void TestDebugExecutorRefusesNamedParts() {
-    spdlog::info("--- TestDebugExecutorRefusesNamedParts ---");
+// A synthetic tensor cannot stand in for named inputs.
+void TestDebugExecutorRequiresNamedSample() {
+    spdlog::info("--- TestDebugExecutorRequiresNamedSample ---");
     auto cfg = MakeTabularConfig();
     CompiledFieldPin text;
     text.name = "text";
@@ -4207,13 +4535,13 @@ void TestDebugExecutorRefusesNamedParts() {
     cfg.fields = {text};
     DebugExecutor exe(cfg);
     auto res = exe.Run();
-    ExpectTrue(res.failure_summary == kLocalDebugOneInput,
-               "Local Debug refuses a graph on named pins in its words: " + res.failure_summary);
+    ExpectTrue(res.failure_summary == kMissingDebugFields,
+               "Local Debug refuses a missing named sample in its words: " + res.failure_summary);
     ExpectTrue(res.reached == DebugStage::BuildModel && res.model_build_traces.empty(),
                "the refusal comes before the model is built");
     ExpectTrue(!res.issues.empty() && res.issues.back().level == IssueLevel::Error,
                "the refusal is reported as an error");
-    spdlog::info("  OK: Local Debug refuses a graph on named pins");
+    spdlog::info("  OK: Local Debug refuses a missing named sample");
 }
 
 void TestDebugExecutorGradNormBookkeeping() {
@@ -4579,11 +4907,31 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string(argv[1]) == "--numerics-only") {
+            TestLayerSummaryExtremes();
+            TestDebugNumericsContract();
+            TestDebugNumericsMatchHostReference();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
+            TestDebugModelSession();
+            std::cout << "Debug model session passed\n";
+            return 0;
+        }
+
+        if (argc == 2 && std::string(argv[1]) == "--activation-only") {
+            TestDenseActivationConfigurationContract();
+            TestGraphNumericBoundaries();
+            std::cout << "Graph activation and shape boundaries passed\n";
+            return 0;
+        }
+
         const bool run_slow_sentiment =
             std::getenv("CYXWIZ_RUN_SLOW_DEBUG_TESTS") != nullptr;
 
         TestBuildSequentialTabular();
         TestDenseActivationConfigurationContract();
+        TestGraphNumericBoundaries();
         TestRecurrentConfigurationFailClosed();
         TestTransformerConfigurationFailClosed();
         TestBuildSequentialLayerNorm();
@@ -4610,6 +4958,7 @@ int main(int argc, char** argv) {
         TestBCEWithLogitsPosWeightBackend();
         TestTimeDistributedDenseModule();
         TestBuildSequentialTimeDistributedHead();
+        TestLayerSummaryExtremes();
         TestDebugNumericsContract();
         TestDebugNumericsMatchHostReference();
         TestLayerTensorReader();
@@ -4634,7 +4983,7 @@ int main(int argc, char** argv) {
         TestDebugExecutorBinaryHeadBackward();
         TestDebugExecutorFirstShapeMismatch();
         TestDebugExecutorUnsupportedLayerStopsBuild();
-        TestDebugExecutorRefusesNamedParts();
+        TestDebugExecutorRequiresNamedSample();
         TestDebugExecutorGradNormBookkeeping();
         TestDebugExecutorTextGraph();
         TestLossMetricExplainerContract();

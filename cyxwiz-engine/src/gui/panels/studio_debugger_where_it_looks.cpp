@@ -11,6 +11,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/debug_host_read.h"
 #include "studio_debugger_colors.h"
+#include "studio_evaluation_notice.h"
 #include "studio_debugger_widgets.h"
 
 #include "../../core/async_task_manager.h"
@@ -20,6 +21,7 @@
 #include "../../core/live_graph_compile.h"
 #include "../../core/occlusion.h"
 #include "../../core/saliency.h"
+#include "../../core/training_manager.h"
 #include "../../core/where_it_looks_presentation.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -127,6 +129,8 @@ struct StudioDebuggerPanel::WhereItLooksState {
     // The canvas had no clean compile when the capture opened: try again once
     // it has one (the first compile after opening a project, or a fix).
     bool waiting_for_clean = false;
+    bool loading_inputs = false;
+    bool recheck_graph = false;
 
     // The evaluation pass for the picked item.
     size_t eval_item = std::numeric_limits<size_t>::max();
@@ -153,6 +157,20 @@ struct StudioDebuggerPanel::WhereItLooksState {
     bool Busy() const { return building || evaluating || computing; }
 };
 
+void StudioDebuggerPanel::ModelInputsLoaded(const std::string& failed) {
+    if (!where_it_looks_ || !where_it_looks_->loading_inputs) return;
+    auto& s = *where_it_looks_;
+    s.loading_inputs = false;
+    if (s.capture_id != layer_capture_id_) return;
+    if (!failed.empty()) {
+        s.unavailable = "Could not reload " + failed + ". Check the source and reopen the run.";
+        return;
+    }
+    // PollDataInputLoads invalidates the pre-load compile before notifying us.
+    s.waiting_for_clean = true;
+    s.recheck_graph = true;
+}
+
 void StudioDebuggerPanel::UpdateLayerModelSession() {
     if (!where_it_looks_) where_it_looks_ = std::make_shared<WhereItLooksState>();
     WhereItLooksState& s = *where_it_looks_;
@@ -165,30 +183,49 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
             return "the canvas's graph is still compiling; the model is rebuilt from it when it finishes";
         return "the canvas's graph does not compile cleanly now; the run's model is rebuilt from it";
     };
-    if (s.waiting_for_clean && !s.Busy()) {
-        if (live_compile_ && live_compile_->CleanConfig())
-            s.capture_id = 0;  // rebuild below
-        else
-            s.unavailable = no_clean_reason();
-    }
-
-    if (s.capture_id != layer_capture_id_ && !s.Busy()) {
+    if (s.Busy()) return;
+    const auto matches = [this]() {
+        const int node = layer_capture_->Layers().front().node_id;
+        return current_graph && MatchStudioGraph(Recording(), current_graph(), node).allowed;
+    };
+    if (s.capture_id != layer_capture_id_) {
+        // The snapshot and its recorded graph are read by independent tasks.
+        if (!shown_training_run_.empty() && !shown_training_read_) return;
         s.capture_id = layer_capture_id_;
         s.session.reset();
         s.unavailable.clear();
-        s.waiting_for_clean = false;
+        s.waiting_for_clean = true;
+        s.loading_inputs = false;
+        s.recheck_graph = false;
         s.eval_item = std::numeric_limits<size_t>::max();
         s.eval_output.clear();
         s.result_key.clear();
         s.target = -1;
-        // The canvas's clean compile is the run's graph when its layers are
-        // the captured ones (FromCapture checks node by node).
+        // A reopened file can say "loaded" even though its schema is missing
+        // from this process. Never take a source path from the recording.
+        if (load_replay_data && !TrainingManager::Instance().IsTrainingActive() && matches()) {
+            const auto loading = load_replay_data();
+            if (!loading.empty()) {
+                s.loading_inputs = true;
+                s.waiting_for_clean = false;
+                s.unavailable = "Reloading " + loading + " for the saved model.";
+                return;
+            }
+        }
+    }
+
+    if (s.waiting_for_clean) {
         const TrainingConfiguration* clean = live_compile_ ? live_compile_->CleanConfig() : nullptr;
         if (!clean) {
-            s.waiting_for_clean = true;
             s.unavailable = no_clean_reason();
             return;
         }
+        s.waiting_for_clean = false;
+        if (s.recheck_graph && !matches()) {
+            s.unavailable = "The graph changed while loading. Open the matching graph and reopen the run.";
+            return;
+        }
+        s.unavailable.clear();
         s.building = true;
         struct Built {
             std::shared_ptr<DebugModelSession> session;
@@ -203,7 +240,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
                 try {
                     built->session = DebugModelSession::FromCapture(config, *capture, &built->error);
                 } catch (const std::exception& e) {
-                    built->error = e.what();
+                    built->error = std::string("Rebuild failed.\n") + e.what();
                 }
             },
             nullptr,
@@ -217,13 +254,14 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
     }
 
     // The evaluation pass for the picked item.
-    if (!s.session || s.Busy() || s.eval_item == selected_layer_sample_) return;
+    if (!s.session || s.eval_item == selected_layer_sample_) return;
     const CapturedLayer& first = layer_capture_->Layers().front();
     const CapturedTensor* input = first.Find(CapturedTensorRole::Input);
     if (!input || first.module_index != 0) {
         s.unavailable = "the run did not keep the model's input";
         return;
     }
+    s.unavailable.clear();
     s.evaluating = true;
     s.eval_item = selected_layer_sample_;
     s.eval_output.clear();  // the item before's prediction is not this one's
@@ -237,6 +275,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
         "Studio Debugger: evaluation pass",
         [state, output, failed, input_tensor, item, spatial](LambdaTask&) {
             try {
+                state->session->BindWorker();
                 const Tensor one = ItemInput(input_tensor, item,
                                              spatial ? occlusion::InputKind::Image : occlusion::InputKind::Features);
                 *output = HostRowMajor(state->session->Forward(one));
@@ -250,7 +289,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
             state->evaluating = false;
             if (state->eval_item != item) return;
             state->eval_output = std::move(*output);
-            if (!failed->empty()) state->unavailable = "its evaluation pass failed (" + *failed + ")";
+            if (!failed->empty()) state->unavailable = "Prediction failed.\n" + *failed;
         });
 }
 
@@ -280,10 +319,10 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
     const lv::OutputRule rule = lv::OutputRuleFromKey(facts.output_rule);
 
     if (!s.unavailable.empty()) {
-        WrappedMuted("Where it looks runs the run's model again, and it cannot be rebuilt: " + s.unavailable + ".");
+        RenderEvaluationNotice("WhereItLooks", s.unavailable);
         return;
     }
-    if (s.building || (!s.session && !s.unavailable.empty()) || !s.session) {
+    if (s.building || !s.session) {
         WrappedMuted("Rebuilding the run's model from its capture...");
         return;
     }
@@ -476,6 +515,7 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
                     [state, result, worker_plan, error, input_tensor, item, target, rule, pieces, chunk,
                      items_job](LambdaTask&) {
                         try {
+                            state->session->BindWorker();
                             const Tensor one = ItemInput(input_tensor, item, worker_plan->kind);
                             if (worker_plan->kind == occlusion::InputKind::Image) {
                                 // The fill: the image's mean per channel ([H, W, C] row-major).
@@ -529,7 +569,7 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
         }
         WrappedMuted(wl::PassesText(plan, pieces.size(), chunk));
     }
-    if (!s.error.empty()) WrappedMuted("Not computed: " + s.error + ".");
+    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
     if (s.result_key != key) return;
 
     // The result.
@@ -667,6 +707,7 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
                 "Studio Debugger: saliency",
                 [state, result, error, input_tensor, item, target, rule, kind, embedding_layer](LambdaTask&) {
                     try {
+                        state->session->BindWorker();
                         *result = saliency::Run(*state->session, ItemInput(input_tensor, item, kind), kind, rule,
                                                 target, embedding_layer);
                     } catch (const std::exception& e) {
@@ -687,7 +728,7 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
         ImGui::SameLine(0.0f, 12.0f);
         WrappedMuted(wl::SaliencyPassesText());
     }
-    if (!s.error.empty()) WrappedMuted("Not computed: " + s.error + ".");
+    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
     if (s.saliency_key != key) return;
 
     // The result: one value per pixel, token or feature.

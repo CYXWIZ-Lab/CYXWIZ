@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <mutex>
 #include <filesystem>
 #include <string>
@@ -105,6 +106,14 @@ public:
     }
 
     /**
+     * Every file the run's steps write stays under the artifact and export
+     * roots (a cross-validation fold's run of the data steps): a step's own
+     * output path (a model file, saved vectors, an export or converted file)
+     * is not used, and the step writes at its default place under the roots.
+     */
+    void KeepWritesUnderRoots(bool keep) { keep_writes_under_roots_ = keep; }
+
+    /**
      * Set the project-owned persistent CSV ingestion cache directory.
      * Empty uses DataRegistry's process-independent temporary fallback.
      */
@@ -198,6 +207,8 @@ public:
 
     /** Facts about each node's latest run (thread-safe; readable during a run). */
     std::map<int, PipelineNodeRunFacts> GetNodeRunFacts() const;
+    // The editor retains earlier runs. Copy only new or invalidated results into it.
+    void SyncNodeRunFacts(std::map<int, PipelineNodeRunFacts>& destination) const;
 
     /**
      * Register a completion callback
@@ -223,6 +234,10 @@ public:
     const std::map<std::pair<int, int>, std::string>& NodePinResults() const { return last_node_pin_results_; }
     // Node ID -> fitted model file of the last run (nodes with a Model output).
     const std::map<int, std::string>& ModelArtifacts() const { return last_model_artifacts_; }
+    // Node `node_id`'s table of the last run as the steps after it read it: a
+    // Data Input's copy with the rows' marks when the run made one, else the
+    // node's result; "" when it has none.
+    std::string ResultAsRead(int node_id);
 
     // The table node `node_id` left in this executor's runs, when the node and
     // everything upstream of it is unchanged in `pipeline_json` and the table is
@@ -246,6 +261,8 @@ private:
         std::vector<int> inputs;   // Input node IDs
         std::vector<int> outputs;  // Output node IDs
         std::vector<InputLink> input_links; // Typed artifact/table routing
+        // Rows appended to a training source. These dependencies have no operator pins.
+        std::array<int, 2> supplied_inputs{-1, -1};
         std::string recipe;        // the Preparation Recipe the step came from ("" outside one)
         // Set by the run, not by the user (a fitted-state file's place in
         // the artifacts, new at each run): left out of the change hash.
@@ -262,6 +279,7 @@ private:
     // Nodes that write files or prepare a deployment always run.
     struct NodeRunCache {
         uint64_t hash = 0;
+        uint64_t revision = 0;  // Completion order across full and partial runs on this executor.
         std::string output;                     // node_results entry
         std::map<int, std::string> pin_outputs; // output pin >= 1 -> dataset
         std::string model_artifact;
@@ -270,14 +288,15 @@ private:
         std::map<std::string, std::string> parameters;
     };
     std::map<int, NodeRunCache> run_cache_;
+    uint64_t cache_revision_ = 0;
     // Restores each unchanged node's hash and output from run_cache_ (when
     // its output still exists), so MarkDirtyNodes can skip it.
     void RestoreRunCache(std::vector<Node>& nodes);
 
     // The names each node's completed runs registered (results and extra
-    // outputs), for ReleaseNodes; kept_nodes_ are Save / Deploy / Data Output
-    // nodes, whose results stay. Under owned_mutex_ (nodes complete on worker
-    // threads).
+    // outputs), for ReleaseNodes. Only Save and Deploy keep their tables.
+    // A file export does not keep its input table. Under owned_mutex_
+    // (nodes complete on worker threads).
     std::mutex owned_mutex_;
     std::map<int, std::set<std::string>> owned_names_;
     std::set<int> kept_nodes_;
@@ -293,6 +312,7 @@ private:
         std::map<int, std::string> node_outcomes;   // Node ID -> operator outcome summary
         std::map<int, std::string> node_written;    // Node ID -> file an export node wrote
         std::map<int, std::string> fitted_states;   // Node ID -> fitted values it saved or applied
+        std::map<int, StepSqlRecord> node_sql;      // Node ID -> the query its result came from
         std::string input_dataset;                // Initial dataset name
         std::string output_dataset;               // Final result dataset name
         std::string deployment_dataset;           // Dataset ready for Node Editor deployment
@@ -308,6 +328,7 @@ private:
     std::string current_status_;          // Phase 8: Current execution status message
     std::mutex status_mutex_;             // current_status_: nodes report progress from their own threads
     std::string artifact_root_;           // Project artifacts directory
+    bool keep_writes_under_roots_ = false;  // see KeepWritesUnderRoots
     std::string project_root_;            // Project root for relative source paths
     std::function<ProcessMemorySnapshot()> process_memory_probe_;
     // The training graph's split (TOFIX178 S0-g2, "training_split" in the
@@ -316,6 +337,10 @@ private:
     std::optional<TrainingSplitPolicy> split_policy_;
     std::string split_policy_key_;            // in each step's change hash
     std::set<int> source_node_ids_;           // the run's Data Inputs
+    // A Data Input -> the first step after it that learns from the Train
+    // rows (PipelineStepLearnsFromTrainRows, not in Transform Only): a split
+    // that cannot mark its rows then stops the run (PartitionedSource).
+    std::map<int, std::string> learning_step_after_;
     std::mutex partitioned_mutex_;
     // source + policy -> the partitioned copy, with the tables it was made from
     // (the source, then any supplied Validation / Test rows joined to it). The
@@ -330,6 +355,10 @@ private:
     // the graph has a split, followed by the supplied Validation / Test
     // inputs' rows when it is the training input; `name` otherwise.
     std::string PartitionedSource(int input_node, const std::string& name, const ExecutionContext& ctx);
+    // Says so when `node` learns from the Train rows and a step before it
+    // left the rows' marks out (a SQL step with a column list of its own, a
+    // Group By): it then learns from every row.
+    void WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes, const ExecutionContext& ctx);
     std::string graph_path_;              // the graph file the run came from (lineage)
     // In-memory copies of disk inputs (AdmitInputTable), kept until the next run.
     std::vector<std::string> admitted_inputs_;
@@ -355,13 +384,16 @@ private:
     // Latest run facts per node (GetNodeRunFacts); start times of running nodes.
     mutable std::mutex node_run_facts_mutex_;
     std::map<int, PipelineNodeRunFacts> node_run_facts_;
+    std::map<int, std::vector<int>> fact_inputs_;  // Last-run edges, including omitted steps.
+    void InvalidateDownstreamFacts(const std::vector<Node>& nodes);
     std::map<int, double> node_started_seconds_;
     void RecordNodeRunFacts(const Node& node, PipelineNodeExecutionEvent event,
                             const std::string& output_dataset, const std::string& outcome,
                             const std::string& error,
                             const std::string& written_path = {},
                             const std::string& fitted_state = {},
-                            const std::map<int, std::string>& pin_outputs = {});
+                            const std::map<int, std::string>& pin_outputs = {},
+                            const std::optional<StepSqlRecord>& sql = std::nullopt);
 
     // SQL steps running now (sibling branches run at once), so RequestCancel
     // can interrupt each DuckDB.
@@ -435,6 +467,8 @@ private:
     bool ExecuteTableCropper(const Node& node, ExecutionContext& ctx);
     bool ExecuteStringManipulation(const Node& node, ExecutionContext& ctx);
     bool ExecuteMathFormula(const Node& node, ExecutionContext& ctx);
+    // Several prediction columns blended into one (TOFIX274 274.4a).
+    bool ExecuteCombinePredictions(const Node& node, ExecutionContext& ctx);
     bool ExecuteRenameColumns(const Node& node, ExecutionContext& ctx);
     bool ExecuteCellExtractor(const Node& node, ExecutionContext& ctx);
     bool ExecuteCellUpdater(const Node& node, ExecutionContext& ctx);
@@ -514,16 +548,31 @@ private:
     struct StepSqlInput {
         std::string alias;
         std::string dataset;
+        // Only these columns of a table in memory are handed to the query
+        // (such a table is copied into DuckDB; a count over one column need
+        // not copy the rest). Empty: every column.
+        std::vector<std::string> columns = {};
     };
+    // Notes the query `node`'s result comes from, for its run facts.
+    static void RecordStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                              const std::string& sql);
     // `exact_types`: the SQL step's contract 1; the pipeline's own SQL
     // (FilterRows, GroupBy, ...) takes any type DuckDB reads. Errors are
-    // reported as error_prefix + DuckDB's message.
-    bool RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                    const std::string& output_name, bool exact_types, const std::string& error_prefix);
+    // reported as error_prefix + DuckDB's message. `new_model_outputs`: the
+    // columns the step adds as a model output; a result in memory carries
+    // their mark (a result kept on disk has no marks). A query that ran is
+    // recorded in `ctx`.
+    bool RunStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                    const std::string& sql, const std::string& output_name, bool exact_types,
+                    const std::string& error_prefix, const std::vector<std::string>& new_model_outputs = {});
     // A result file a step wrote: read back into memory up to the threshold,
-    // else registered on disk (D1); false after ReportError.
+    // else registered on disk (D1); false after ReportError. `mark_sources`:
+    // the inputs of a step that ran as SQL; a result read back into memory
+    // keeps their model-output marks by column name, and marks the columns
+    // named in `new_model_outputs` (feature_matrix_utils.h).
     bool RegisterStepResultFile(const Node& node, const std::string& output_name, const std::string& path,
-                                int64_t rows);
+                                int64_t rows, const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources = {},
+                                const std::vector<std::string>& new_model_outputs = {});
     // A result file's path for this run (cache/pipeline/results).
     std::string NewStepResultPath(const std::string& output_name) const;
     // An operator that streams (TOFIX154 step 4) run over its input one row

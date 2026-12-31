@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/linear.h"
+#include "cyxwiz/linear_execution.h"
 #include "../arrayfire_backend_utils.h"
 #include "../device_random.h"
 #include <cmath>
@@ -13,9 +14,30 @@
 
 #include <arrayfire.h>
 #include "../arrayfire_matmul.h"
+#include "../arrayfire_indexed.h"
+#include <algorithm>
 
 namespace cyxwiz {
 namespace {
+
+thread_local bool prefer_low_latency = false;
+
+// The first BLAS call in a fresh OpenCL process can dominate an entire
+// small Dense training run. For a tiny Float32 layer, broadcast without
+// tiling either operand, then reduce over the shared axis. At most 16^3
+// products (16 KiB) are live. Keep sequence and sparse paths separate.
+bool UseSmallProduct(size_t rows, size_t inputs, size_t outputs) {
+    constexpr size_t limit = 16;
+    return prefer_low_latency && rows && rows <= limit && inputs && inputs <= limit && outputs && outputs <= limit &&
+           af::getActiveBackend() == AF_BACKEND_OPENCL;
+}
+
+af::array BroadcastProduct(const af::array& a, const af::array& b) {
+    af_array result = nullptr;
+    const af_err status = af_mul(&result, a.get(), b.get(), true);
+    if (status != AF_SUCCESS) throw af::exception("Linear broadcast product", __FILE__, __LINE__, status);
+    return af::array(result);
+}
 
 void ValidateLinearSparseCsrBatchView(
     const LinearSparseCsrBatchView& input,
@@ -75,19 +97,31 @@ void ValidateLinearSparseCsrBatchView(
 
 } // namespace
 
+ScopedLinearExecution::ScopedLinearExecution(bool enabled) noexcept : previous_(prefer_low_latency) {
+    prefer_low_latency = enabled;
+}
+
+ScopedLinearExecution::~ScopedLinearExecution() {
+    prefer_low_latency = previous_;
+}
+
 LinearLayer::LinearLayer(size_t in_features, size_t out_features, bool use_bias)
     : in_features_(in_features)
     , out_features_(out_features)
     , use_bias_(use_bias)
-    , weight_({out_features, in_features}, DataType::Float32)
-    , weight_grad_({out_features, in_features}, DataType::Float32)
 {
-    if (use_bias_) {
-        bias_ = Tensor({out_features}, DataType::Float32);
-        bias_grad_ = Tensor({out_features}, DataType::Float32);
+    // InitializeWeights creates the parameters directly on the selected
+    // device. Check the shape and byte count before narrowing to dim_t,
+    // without allocating host copies of parameters or unused gradients.
+    if (in_features == 0 || out_features == 0) {
+        throw std::invalid_argument("LinearLayer: input and output feature counts must be positive");
     }
-
-    // Initialize weights
+    constexpr size_t max_elements = (std::min)(
+        static_cast<size_t>((std::numeric_limits<dim_t>::max)()),
+        (std::numeric_limits<size_t>::max)() / sizeof(float));
+    if (in_features > max_elements / out_features) {
+        throw std::overflow_error("LinearLayer: Float32 weight shape exceeds the supported size");
+    }
     InitializeWeights();
 }
 
@@ -116,6 +150,8 @@ void LinearLayer::InitializeWeights() {
 }
 
 Tensor LinearLayer::Forward(const Tensor& input) {
+    // Only a successful forward can supply the next backward.
+    input_cache_ = Tensor();
     const auto& input_shape = input.Shape();
     bool is_batched = input_shape.size() == 2;
 
@@ -133,16 +169,17 @@ Tensor LinearLayer::Forward(const Tensor& input) {
     }
 
     try {
+        Tensor next_input;
         af::array input_gpu;
         if (is_batched) {
             // The backward reads the input on the device: keep the device
             // array only (shared with the input), so a host batch is neither
             // copied on the host nor uploaded a second time.
             const af::array input_rows = input.GetArrayRowMajor2D();
-            input_cache_ = Tensor::FromArrayRowMajor2D(input_rows);
+            next_input = Tensor::FromArrayRowMajor2D(input_rows);
             input_gpu = input_rows.as(af::dtype::f32);
         } else {
-            input_cache_ = input;
+            next_input = input;
             input_gpu = af::moddims(
                 input.GetArray(),
                 1,
@@ -151,8 +188,22 @@ Tensor LinearLayer::Forward(const Tensor& input) {
 
         af::array weight_gpu =
             weight_.GetArrayRowMajor2D().as(af::dtype::f32);
-        af::array output_gpu =
-            cyxwiz::DeviceMatMul(input_gpu, weight_gpu, AF_MAT_NONE, AF_MAT_TRANS);
+        af::array output_gpu;
+        if (UseSmallProduct(batch_size, in_features_, out_features_)) {
+            // [batch, outputs, inputs] has two contiguous leading axes.
+            // Fold them into rows so the input sum can reuse backward's
+            // axis-1 reduction kernel without transposing any products.
+            const af::array products = BroadcastProduct(
+                af::moddims(input_gpu, batch_size, 1, in_features_),
+                af::moddims(weight_gpu, 1, out_features_, in_features_));
+            // Materialize before changing shape. Reshaping a lazy broadcast
+            // can otherwise generate a separate OpenCL indexing kernel.
+            products.eval();
+            const af::array rows = af::moddims(products, batch_size * out_features_, in_features_);
+            output_gpu = af::moddims(af::sum(rows, 1), batch_size, out_features_);
+        } else {
+            output_gpu = cyxwiz::DeviceMatMul(input_gpu, weight_gpu, AF_MAT_NONE, AF_MAT_TRANS);
+        }
         output_gpu.eval();
 
         if (use_bias_) {
@@ -167,11 +218,9 @@ Tensor LinearLayer::Forward(const Tensor& input) {
             output_gpu.eval();
         }
 
-        if (is_batched) {
-            return Tensor::FromArrayRowMajor2D(output_gpu);
-        }
-
-        return Tensor(af::flat(output_gpu));
+        Tensor output = is_batched ? Tensor::FromArrayRowMajor2D(output_gpu) : Tensor(af::flat(output_gpu));
+        input_cache_ = std::move(next_input);
+        return output;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("LinearLayer::Forward failed on the ArrayFire device: ") + e.what());
     }
@@ -185,6 +234,43 @@ struct LinearLayer::SparseCsrDevice {
 };
 
 namespace {
+
+// Transposed sparse multiplication can scatter into the same gradient
+// from several CUDA blocks. Reduce by feature in a fixed row order instead,
+// using the CSR already uploaded for the forward pass.
+af::array CudaSparseWeightGradient(const af::array& matrix, const af::array& grad) {
+    const auto coo = af::sparseConvertTo(matrix, AF_STORAGE_COO);
+    af::array rows = af::sparseGetRowIdx(coo);
+    af::array features = af::sparseGetColIdx(coo);
+    af::array values = af::sparseGetValues(coo);
+    const dim_t count = values.elements();
+    const dim_t outputs = grad.dims(1);
+    if (count > 1) {
+        af::array sorted, order;
+        const auto key = features.as(u64) * static_cast<unsigned long long>(matrix.dims(0)) + rows.as(u64);
+        SortWithIndex(sorted, order, key);
+        features = af::lookup(features, order, 0);
+        rows = af::lookup(rows, order, 0);
+        values = af::lookup(values, order, 0);
+    }
+    // Bound the gathered contribution matrix even with a wide output.
+    const dim_t width = (std::max)(dim_t{1}, dim_t{1 << 20} / count);
+    af::array result = af::constant(0.0f, matrix.dims(1), outputs, f32);
+    for (dim_t first = 0; first < outputs; first += width) {
+        const dim_t n = (std::min)(width, outputs - first);
+        const af::seq part(static_cast<double>(first), static_cast<double>(first + n - 1));
+        const af::array dy = af::lookup(grad(af::span, part), rows, 0);
+        const af::array products = dy * af::tile(values, 1, static_cast<unsigned>(n));
+        if (count == 1) {
+            result(features, part) = products;
+        } else {
+            af::array unique, sums;
+            af::sumByKey(unique, sums, features, products, 0);
+            result(unique, part) = sums;
+        }
+    }
+    return af::transpose(result);
+}
 
 bool SameCsrView(const LinearSparseCsrBatchView& a, const LinearSparseCsrBatchView& b) {
     return a.rows == b.rows && a.columns == b.columns && a.nnz == b.nnz && a.row_offsets == b.row_offsets &&
@@ -214,6 +300,7 @@ LinearLayer::SparseCsrDevice& LinearLayer::SparseCsrFor(const LinearSparseCsrBat
 
 Tensor LinearLayer::ForwardSparseCsr(
     const LinearSparseCsrBatchView& input) {
+    input_cache_ = Tensor();
     ValidateLinearSparseCsrBatchView(input, in_features_);
 
     try {
@@ -252,6 +339,7 @@ Tensor LinearLayer::ForwardSparseCsr(
 }
 
 Tensor LinearLayer::ForwardSequence(const Tensor& input) {
+    input_cache_ = Tensor();
     const auto& shape = input.Shape();
     if (shape.size() != 3 || shape[2] != in_features_) {
         throw std::runtime_error("LinearLayer::ForwardSequence: input must be [batch, seq, in_features]");
@@ -317,8 +405,11 @@ Tensor LinearLayer::BackwardSequence(const Tensor& grad_output) {
 Tensor LinearLayer::Backward(const Tensor& grad_output) {
     const auto& grad_shape = grad_output.Shape();
     const auto& input_shape = input_cache_.Shape();
-    (void)input_shape;  // Suppress unused variable warning
-    bool is_batched = grad_shape.size() == 2;
+    const bool is_batched = input_shape.size() == 2;
+    if ((!is_batched && input_shape.size() != 1) || grad_shape.size() != input_shape.size() ||
+        grad_shape.back() != out_features_ || (is_batched && grad_shape[0] != input_shape[0])) {
+        throw std::invalid_argument("LinearLayer::Backward: expected a gradient matching the last forward output");
+    }
 
     try {
         af::array grad_gpu;
@@ -343,8 +434,13 @@ Tensor LinearLayer::Backward(const Tensor& grad_output) {
         af::array weight_gpu =
             weight_.GetArrayRowMajor2D().as(af::dtype::f32);
 
-        af::array weight_grad_gpu =
-            cyxwiz::DeviceMatMul(grad_gpu, input_gpu, AF_MAT_TRANS, AF_MAT_NONE);
+        const size_t rows = is_batched ? grad_shape[0] : 1;
+        const bool use_reduction = UseSmallProduct(rows, in_features_, out_features_);
+        // [batch, outputs, 1] * [batch, 1, inputs] -> sum batch.
+        af::array weight_grad_gpu = use_reduction
+            ? af::moddims(af::sum(BroadcastProduct(grad_gpu, af::moddims(input_gpu, rows, 1, in_features_)), 0),
+                          out_features_, in_features_)
+            : cyxwiz::DeviceMatMul(grad_gpu, input_gpu, AF_MAT_TRANS, AF_MAT_NONE);
         weight_grad_gpu.eval();
         weight_grad_ = Tensor::FromArrayRowMajor2D(weight_grad_gpu);
 
@@ -354,7 +450,11 @@ Tensor LinearLayer::Backward(const Tensor& grad_output) {
             bias_grad_ = Tensor(bias_grad_gpu);
         }
 
-        af::array grad_input_gpu = cyxwiz::DeviceMatMul(grad_gpu, weight_gpu);
+        // [batch, outputs, 1] * [1, outputs, inputs] -> sum outputs.
+        af::array grad_input_gpu = use_reduction
+            ? af::moddims(af::sum(BroadcastProduct(grad_gpu, af::moddims(weight_gpu, 1, out_features_, in_features_)), 1),
+                          rows, in_features_)
+            : cyxwiz::DeviceMatMul(grad_gpu, weight_gpu);
         grad_input_gpu.eval();
 
         if (is_batched) {
@@ -389,6 +489,8 @@ void LinearLayer::BackwardSparseCsr(
                 static_cast<dim_t>(out_features_),
                 static_cast<dim_t>(in_features_),
                 f32);
+        } else if (af::getActiveBackend() == AF_BACKEND_CUDA) {
+            weight_grad_gpu = CudaSparseWeightGradient(SparseCsrFor(input, true).matrix, grad_gpu);
         } else {
             const af::array& sparse_input = SparseCsrFor(input, true).matrix;
             af::array feature_by_output = cyxwiz::DeviceMatMul(
@@ -425,6 +527,10 @@ std::map<std::string, Tensor> LinearLayer::GetParameters() {
 void LinearLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     auto weight_it = params.find("weight");
     if (weight_it != params.end()) {
+        // Reshaping by element count alone would silently accept a transposed checkpoint.
+        const auto& shape = weight_it->second.Shape();
+        if (shape.size() != 2 || shape[0] != out_features_ || shape[1] != in_features_)
+            throw std::invalid_argument("LinearLayer::SetParameters: weight must be [out_features, in_features]");
         weight_ = weight_it->second.Clone();
     }
 
@@ -437,10 +543,14 @@ void LinearLayer::SetParameters(const std::map<std::string, Tensor>& params) {
 }
 
 std::map<std::string, Tensor> LinearLayer::GetGradients() {
+    // Before the first backward the public gradients are zeros. Create
+    // those only on request. All backward routes replace the full tensors.
     std::map<std::string, Tensor> grads;
-    grads["weight"] = weight_grad_;
+    grads["weight"] = weight_grad_.Shape().empty()
+        ? Tensor({out_features_, in_features_}, DataType::Float32) : weight_grad_;
     if (use_bias_) {
-        grads["bias"] = bias_grad_;
+        grads["bias"] = bias_grad_.Shape().empty()
+            ? Tensor({out_features_}, DataType::Float32) : bias_grad_;
     }
     return grads;
 }

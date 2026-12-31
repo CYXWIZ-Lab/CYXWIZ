@@ -1,10 +1,14 @@
 #include "trained_policy.h"
 
+#include "../../plugin/environment_text.h"
+#include "../dense_activation_configuration_policy.h"
+#include "../normalization_regularization_configuration_policy.h"
 #include "../execution_device_preferences.h"
 #include "../formats/cyxmodel_format.h"
 #include "../graph_compiler.h"
 #include "../graph_document.h"
 #include "../model_builder.h"
+#include "../path_text.h"
 #include "engine_terms.h"
 
 #include <cyxwiz/rl/sac.h>
@@ -50,10 +54,9 @@ int PolicySchema(RLAlgorithm algorithm) {
     return kPpoPolicySchema;
 }
 
-// The graph's layers plus the head's output layer (and a tanh after it:
-// TD3's actor), not initialised
-std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
-                                         const char* what, std::string& error, bool tanh = false) {
+// Include the output modules in the chain used by construction and export.
+std::vector<CompiledLayer> WithOutput(const std::vector<CompiledLayer>& hidden, size_t outputs,
+                                      const char* what, bool tanh) {
     std::vector<CompiledLayer> layers = hidden;
     CompiledLayer head;
     head.type = gui::NodeType::Dense;
@@ -67,7 +70,73 @@ std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidde
         squash.name = std::string(what) + " tanh";
         layers.push_back(squash);
     }
-    auto built = BuildNetworkFromLayers(layers, inputs);
+    return layers;
+}
+
+// Serialize the acting chain once at export. The simulator never needs to
+// interpret an Engine graph, or guess which of the saved networks to run.
+json ActingDescription(const RLTrainingConfiguration& config, bool normalize) {
+    using Node = gui::NodeType;
+    const bool dqn = config.algorithm == RLAlgorithm::DQN;
+    const bool td3 = config.algorithm == RLAlgorithm::TD3;
+    const bool sac = config.algorithm == RLAlgorithm::SAC;
+    const std::string role = dqn ? "q" : (sac || td3) ? "actor" : "policy";
+    const auto layers = WithOutput(dqn ? config.q_layers : config.policy_layers,
+                                   (sac ? 2 : 1) * config.policy_outputs, role.c_str(), td3);
+    json chain = json::array();
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const auto& layer = layers[i];
+        const std::string prefix = role + ".layer" + std::to_string(i) + ".";
+        DenseActivationConfiguration activation;
+        if (auto problem = ResolveDenseActivationConfiguration(layer.type, layer.parameters, activation,
+                                                                 layer.units, layer.negative_slope, layer.alpha))
+            throw std::runtime_error(*problem);
+        json op;
+        switch (layer.type) {
+            case Node::Dropout: continue;  // No operation at inference, still counts in the tensor names.
+            case Node::Dense:
+                op = {{"kind", "dense"}, {"weight", prefix + "weight"}, {"bias", prefix + "bias"}};
+                break;
+            case Node::LayerNorm: {
+                NormalizationRegularizationConfiguration norm;
+                if (auto problem = ResolveNormalizationRegularizationConfiguration(layer.type, layer.parameters, norm))
+                    throw std::runtime_error(*problem);
+                op = {{"kind", "layer_norm"}, {"epsilon", norm.epsilon}};
+                if (norm.elementwise_affine) {
+                    op["gamma"] = prefix + "gamma";
+                    op["beta"] = prefix + "beta";
+                }
+                break;
+            }
+            case Node::LeakyReLU: op = {{"kind", "leaky_relu"}, {"slope", activation.negative_slope}}; break;
+            case Node::ELU: op = {{"kind", "elu"}, {"alpha", activation.elu_alpha}}; break;
+            case Node::ReLU: op["kind"] = "relu"; break;
+            case Node::SELU: op["kind"] = "selu"; break;
+            case Node::GELU: op["kind"] = "gelu_tanh"; break;
+            case Node::Swish: op["kind"] = "swish"; break;
+            case Node::Mish: op["kind"] = "mish"; break;
+            case Node::Hardswish: op["kind"] = "hardswish"; break;
+            case Node::Hardsigmoid: op["kind"] = "hardsigmoid"; break;
+            case Node::ReLU6: op["kind"] = "relu6"; break;
+            case Node::Sigmoid: op["kind"] = "sigmoid"; break;
+            case Node::Tanh: op["kind"] = "tanh"; break;
+            case Node::Softmax: op["kind"] = "softmax"; break;
+            default: throw std::runtime_error("Cannot export acting layer " + layer.name);
+        }
+        chain.push_back(std::move(op));
+    }
+    auto prepare = json::array();
+    if (normalize) prepare.push_back("normalize");
+    const char* output = sac ? "tanh_scale" : td3 ? "scale" : config.environment.OneChoice() ? "highest" : "limits";
+    return {{"version", 1}, {"network", role}, {"inputs", config.observation_size},
+            {"prepare", prepare}, {"layers", std::move(chain)}, {"output", output}};
+}
+
+// The graph's layers plus the head's output layer (and a tanh after it:
+// TD3's actor), not initialised
+std::unique_ptr<IExecutableModel> Layers(const std::vector<CompiledLayer>& hidden, size_t inputs, size_t outputs,
+                                         const char* what, std::string& error, bool tanh = false) {
+    auto built = BuildNetworkFromLayers(WithOutput(hidden, outputs, what, tanh), inputs);
     if (!built.ok()) {
         error = std::string("The ") + what + " network could not be built: " + built.error_message;
         return nullptr;
@@ -257,7 +326,7 @@ bool OptimizerStates(const std::map<std::string, std::vector<uint8_t>>& files,
             const auto file = files.find(t.at("file").get<std::string>());
             std::vector<uint8_t> data;
             std::vector<int64_t> shape;
-            TensorDType dtype;
+            TensorDType dtype{};
             if (file == files.end() || !format.DeserializeTensorWithHeader(file->second, data, shape, dtype)) {
                 error = "The " + key + " optimizer's state is incomplete.";
                 return false;
@@ -478,16 +547,20 @@ std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguratio
     return out;
 }
 
-std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observations, size_t rows, bool best,
+std::vector<float> PolicyActions(TrainedPolicy& p, const std::vector<float>& observations, size_t rows, bool best,
                                  uint64_t seed) {
     const std::lock_guard<std::mutex> lock(p.in_use);
     const PolicyDeviceScope on_its_device(p);
     const auto& info = p.config.environment;
     const size_t obs_size = p.config.observation_size;
-    if (p.normalizer) p.normalizer->NormalizeObservations(observations.data(), rows);
+    if (!rows || !obs_size || observations.size() / obs_size != rows || observations.size() % obs_size)
+        throw std::invalid_argument("Policy observation batch does not match the configured row count and width.");
+    // Tensor owns a copy. Normalize that buffer, leaving the environment's raw rows untouched.
+    Tensor input({rows, obs_size}, observations.data());
+    if (p.normalizer) p.normalizer->NormalizeObservations(input.MutableData<float>(), rows);
     if (p.IsDqn()) {  // the highest Q; sampled: epsilon-greedy at the run's final epsilon
         p.policy->SetTraining(false);
-        const Tensor greedy = DqnGreedyActions(p.policy->Forward(Tensor({rows, obs_size}, observations.data())));
+        const Tensor greedy = DqnGreedyActions(p.policy->Forward(input));
         const float* data = greedy.ReadData<float>();
         std::vector<float> actions(data, data + rows);
         if (!best) {
@@ -498,8 +571,7 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         return actions;
     }
     if (p.IsOffPolicy()) {  // [-1, 1] from the actor, then the bounds, as the trainers step them
-        const size_t act = static_cast<size_t>(info.action_size);
-        const Tensor input({rows, obs_size}, observations.data());
+        const size_t act = static_cast<size_t>(info.ActionSize());
         Tensor chosen;
         if (p.IsTd3()) {  // its own action; sampled: plus its exploration noise
             p.policy->SetTraining(false);
@@ -515,18 +587,16 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         const float* data = chosen.ReadData<float>();
         std::vector<float> actions(data, data + rows * act);
         for (size_t i = 0; i < actions.size(); ++i) {
-            const size_t j = i % act;
-            const float scaled =
-                info.action_low[j] + 0.5f * (actions[i] + 1.0f) * (info.action_high[j] - info.action_low[j]);
-            actions[i] = std::clamp(scaled, info.action_low[j], info.action_high[j]);
+            const float low = info.actions[i % act].low, high = info.actions[i % act].high;
+            actions[i] = std::clamp(low + 0.5f * (actions[i] + 1.0f) * (high - low), low, high);
         }
         return actions;
     }
     p.policy->SetTraining(false);
-    const Tensor head = p.policy->Forward(Tensor({rows, obs_size}, observations.data()));
+    Tensor head = p.policy->Forward(input);
     const size_t outputs = p.config.policy_outputs;
     std::vector<float> actions;
-    if (info.discrete_actions) {
+    if (info.OneChoice()) {
         actions.resize(rows);
         if (best) {  // the most likely choice of each row
             const float* logits = head.ReadData<float>();
@@ -541,12 +611,13 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         }
         return actions;
     }
-    const Tensor chosen = best ? head : SampleGaussian(head, p.log_std, seed);
-    const float* data = chosen.ReadData<float>();
-    const size_t act = static_cast<size_t>(info.action_size);
+    // For deterministic PPO the head already holds the desired means.
+    if (!best) head = SampleGaussian(head, p.log_std, seed);
+    const float* data = head.ReadData<float>();
+    const size_t act = static_cast<size_t>(info.ActionSize());
     actions.assign(data, data + rows * act);
     for (size_t i = 0; i < actions.size(); ++i)
-        actions[i] = std::clamp(actions[i], info.action_low[i % act], info.action_high[i % act]);
+        actions[i] = std::clamp(actions[i], info.actions[i % act].low, info.actions[i % act].high);
     return actions;
 }
 
@@ -590,9 +661,181 @@ std::string PolicyMismatch(const TrainedPolicy& p, const RLTrainingConfiguration
     return {};
 }
 
+namespace {
+
+// A policy's parts by the names its file gives them
+PolicyParts PartsOf(const TrainedPolicy& p) {
+    PolicyParts parts;
+    if (p.IsDqn()) {
+        parts.networks = {{"q", p.policy.get()}, {"q_target", p.q_target.get()}};
+    } else if (p.IsOffPolicy()) {
+        parts.networks = {{"actor", p.policy.get()},
+                          {"q1", p.q1.get()},
+                          {"q2", p.q2.get()},
+                          {"q1_target", p.q1_target.get()},
+                          {"q2_target", p.q2_target.get()}};
+        if (p.IsTd3()) parts.networks.push_back({"actor_target", p.actor_target.get()});
+        if (p.IsSac()) parts.tensors.push_back({"log_ent_coef", p.log_ent_coef});
+    } else {
+        parts.networks = {{"policy", p.policy.get()}, {"value", p.value.get()}};
+        if (!p.config.environment.OneChoice()) parts.tensors.push_back({"log_std", p.log_std});
+    }
+    parts.normalizer = p.normalizer.get();
+    parts.optimizers = p.optimizers;
+    return parts;
+}
+
+}  // namespace
+
+bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& error) {
+    error.clear();
+    out = {};
+    try {
+        const auto add = [&out](const std::string& name, const Tensor& t) {
+            TensorDType dtype;
+            if (!ToDType(t.GetDataType(), dtype)) throw std::runtime_error("'" + name + "' has an unsupported type");
+            out.weights[name] = Bytes(t);
+            out.shapes[name] = Shape(t);
+            out.dtypes[name] = dtype;
+            out.parameters += static_cast<int64_t>(t.NumElements());
+            if (t.Shape().size() == 2) ++out.layers;
+        };
+        for (const auto& [role, network] : parts.networks) {
+            for (const auto& [name, t] : network->GetParameters()) add(std::string(role) + "." + name, t);
+            out.networks.emplace_back(role);
+        }
+        for (const auto& [name, t] : parts.tensors) {
+            add(name, t);
+            out.tensors.emplace_back(name);
+        }
+        if (parts.normalizer) out.normalizer = *parts.normalizer;
+        out.optimizers = OptimizerFiles(parts.optimizers, error);
+        out.has_optimizers = !parts.optimizers.empty();
+        return error.empty();
+    } catch (const std::exception& e) {
+        error = std::string("The policy could not be saved: ") + e.what();
+        return false;
+    }
+}
+
+bool SnapshotTrainedPolicy(const TrainedPolicy& p, PolicySnapshot& out, std::string& error) {
+    try {
+        // The networks are held only while their numbers are copied
+        const std::lock_guard<std::mutex> lock(p.in_use);
+        const PolicyDeviceScope on_its_device(p);
+        return SnapshotPolicy(PartsOf(p), out, error);
+    } catch (const std::exception& e) {
+        error = std::string("The policy could not be saved: ") + e.what();
+        return false;
+    }
+}
+
+PolicySnapshot WithoutOptimizers(PolicySnapshot snapshot) {
+    std::string ignored;
+    snapshot.optimizers = OptimizerFiles({}, ignored);
+    snapshot.has_optimizers = false;
+    return snapshot;
+}
+
+bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot, const std::filesystem::path& path,
+                     std::string& error) {
+    error.clear();
+    try {
+        const RLTrainingConfiguration& config = *record.config;
+        const auto& info = config.environment;
+        const bool q = IsOffPolicy(config.algorithm);
+        json networks = json::object();
+        for (const auto& name : snapshot.networks) networks[name] = name + ".";
+        for (const auto& name : snapshot.tensors) networks[name] = name;
+        if (!q && info.OneChoice()) networks["log_std"] = "";  // PPO on a choice has no deviation
+
+        json policy_json = {
+            {"schema_version", PolicySchema(config.algorithm)},
+            {"description", plugin::text::Writer::Text(info)},
+            {"acting", ActingDescription(config, snapshot.normalizer && snapshot.normalizer->Settings().observations)},
+            {"algorithm", RLAlgorithmName(config.algorithm)},
+            {"environment",
+             {{"key", config.environment_key},
+              {"id", info.id},
+              {"name", info.name},
+              {"settings", config.environment_settings},
+              {"copies", config.copies}}},
+            {"observation_size", config.observation_size},
+            {"discrete_actions", info.OneChoice()},
+            {"policy_outputs", config.policy_outputs},
+            {"steps", record.steps},
+            {"mean_return", std::isfinite(record.mean_return) ? json(record.mean_return) : json(nullptr)},
+            {"networks", networks},
+        };
+        if (!record.reference_json.empty()) policy_json["reference"] = json::parse(record.reference_json);
+        if (!record.training_world.empty()) policy_json["training_world"] = record.training_world;
+        if (!record.compute_path_json.empty()) {
+            const json path_record = json::parse(record.compute_path_json, nullptr, false);
+            if (!path_record.is_discarded()) policy_json["compute_path"] = path_record;
+        }
+        if (snapshot.normalizer) {
+            const auto& s = snapshot.normalizer->Settings();
+            const auto& stats = snapshot.normalizer->ObservationStats();
+            policy_json["normalize"] = {{"observations", s.observations},
+                                        {"rewards", s.rewards},
+                                        {"clip_observations", s.clip_observations},
+                                        {"clip_rewards", s.clip_rewards},
+                                        {"gamma", s.gamma},
+                                        {"epsilon", s.epsilon},
+                                        {"observation_mean", stats.mean},
+                                        {"observation_var", stats.var},
+                                        {"observation_count", stats.count}};
+        }
+        json updates = json::array();
+        if (q) {
+            if (record.reports)
+                for (const auto& r : *record.reports) updates.push_back(ReportToJson(r));
+            policy_json["reports"] = updates;
+        } else {
+            if (record.updates)
+                for (const auto& u : *record.updates) updates.push_back(UpdateToJson(u));
+            policy_json["updates"] = updates;
+        }
+
+        ModelManifest manifest;
+        manifest.model_name = PathText(path.stem());
+        manifest.model_type = std::string(RLAlgorithmName(config.algorithm)) + " policy";
+        manifest.model_family = "rl_policy";
+        manifest.num_parameters = static_cast<int>(snapshot.parameters);
+        manifest.num_layers = snapshot.layers;
+        manifest.has_graph = true;
+        manifest.has_rl_policy = true;
+        manifest.has_optimizer_state = snapshot.has_optimizers;
+        manifest.custom_metadata["rl_algorithm"] = RLAlgorithmName(config.algorithm);
+        manifest.custom_metadata["rl_environment"] = info.id;
+        manifest.custom_metadata["rl_environment_key"] = config.environment_key;
+        manifest.custom_metadata["rl_steps"] = std::to_string(record.steps);
+        if (std::isfinite(record.mean_return)) {
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.1f", record.mean_return);
+            manifest.custom_metadata["rl_mean_return"] = text;
+        }
+        ExportOptions options;
+        options.include_graph = true;
+        options.include_optimizer_state = true;
+        options.include_training_history = false;
+        options.compress = false;
+        options.rl_policy_json = policy_json.dump(2);
+        formats::CyxModelFormat format;
+        if (!format.Create(PathText(path), manifest, *record.graph_json, TrainingConfig{}, nullptr, snapshot.weights,
+                           snapshot.shapes, &snapshot.optimizers, options, &snapshot.dtypes)) {
+            error = "The policy could not be saved: " + format.GetLastError();
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        error = std::string("The policy could not be saved: ") + e.what();
+        return false;
+    }
+}
+
 bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path, std::string& error) {
     error.clear();
-    const bool sac = p.IsSac();
     const bool td3 = p.IsTd3();
     const bool dqn = p.IsDqn();
     const bool q = p.IsOffPolicy();
@@ -607,141 +850,85 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
         error = "The policy has no graph to save with it.";
         return false;
     }
-    try {
-        const std::lock_guard<std::mutex> lock(p.in_use);
-        const PolicyDeviceScope on_its_device(p);
-        std::map<std::string, std::vector<uint8_t>> weights;
-        std::map<std::string, std::vector<int64_t>> shapes;
-        std::map<std::string, TensorDType> dtypes;
-        int64_t parameters = 0;
-        int layers = 0;
-        const auto add = [&](const std::string& name, const Tensor& t) {
-            TensorDType dtype;
-            if (!ToDType(t.GetDataType(), dtype)) throw std::runtime_error("'" + name + "' has an unsupported type");
-            weights[name] = Bytes(t);
-            shapes[name] = Shape(t);
-            dtypes[name] = dtype;
-            parameters += static_cast<int64_t>(t.NumElements());
-            if (t.Shape().size() == 2) ++layers;
-        };
-        const auto& info = p.config.environment;
-        json networks;
-        if (dqn) {
-            for (const auto& [role, net] : {std::pair<const char*, IExecutableModel*>{"q", p.policy.get()},
-                                            std::pair<const char*, IExecutableModel*>{"q_target", p.q_target.get()}}) {
-                for (const auto& [name, t] : net->GetParameters()) add(std::string(role) + "." + name, t);
-                networks[role] = std::string(role) + ".";
-            }
-        } else if (q) {
-            std::vector<std::pair<const char*, IExecutableModel*>> nets = {{"actor", p.policy.get()},
-                                                                           {"q1", p.q1.get()},
-                                                                           {"q2", p.q2.get()},
-                                                                           {"q1_target", p.q1_target.get()},
-                                                                           {"q2_target", p.q2_target.get()}};
-            if (td3) nets.push_back({"actor_target", p.actor_target.get()});
-            for (const auto& [role, net] : nets) {
-                for (const auto& [name, t] : net->GetParameters()) add(std::string(role) + "." + name, t);
-                networks[role] = std::string(role) + ".";
-            }
-            if (sac) {
-                add("log_ent_coef", p.log_ent_coef);
-                networks["log_ent_coef"] = "log_ent_coef";
-            }
-        } else {
-            for (const auto& [name, t] : p.policy->GetParameters()) add("policy." + name, t);
-            for (const auto& [name, t] : p.value->GetParameters()) add("value." + name, t);
-            if (!info.discrete_actions) add("log_std", p.log_std);
-            networks = {{"policy", "policy."}, {"value", "value."}, {"log_std", info.discrete_actions ? "" : "log_std"}};
-        }
-
-        json policy_json = {
-            {"schema_version", PolicySchema(p.config.algorithm)},
-            {"algorithm", RLAlgorithmName(p.config.algorithm)},
-            {"environment",
-             {{"key", p.config.environment_key},
-              {"id", info.id},
-              {"name", info.name},
-              {"settings", p.config.environment_settings},
-              {"copies", p.config.copies}}},
-            {"observation_size", p.config.observation_size},
-            {"discrete_actions", info.discrete_actions},
-            {"policy_outputs", p.config.policy_outputs},
-            {"steps", p.steps},
-            {"mean_return", std::isfinite(p.mean_return) ? json(p.mean_return) : json(nullptr)},
-            {"networks", networks},
-        };
-        if (!p.compute_path_json.empty()) {
-            const json record = json::parse(p.compute_path_json, nullptr, false);
-            if (!record.is_discarded()) policy_json["compute_path"] = record;
-        }
-        if (p.normalizer) {
-            const auto& s = p.normalizer->Settings();
-            const auto& stats = p.normalizer->ObservationStats();
-            policy_json["normalize"] = {{"observations", s.observations},
-                                        {"rewards", s.rewards},
-                                        {"clip_observations", s.clip_observations},
-                                        {"clip_rewards", s.clip_rewards},
-                                        {"gamma", s.gamma},
-                                        {"epsilon", s.epsilon},
-                                        {"observation_mean", stats.mean},
-                                        {"observation_var", stats.var},
-                                        {"observation_count", stats.count}};
-        }
-        json updates = json::array();
-        if (q) {
-            for (const auto& r : p.reports) updates.push_back(ReportToJson(r));
-            policy_json["reports"] = updates;
-        } else {
-            for (const auto& u : p.updates) updates.push_back(UpdateToJson(u));
-            policy_json["updates"] = updates;
-        }
-
-        auto optimizer_files = OptimizerFiles(p.optimizers, error);
-        if (!error.empty()) return false;
-
-        ModelManifest manifest;
-        manifest.model_name = path.stem().string();
-        manifest.model_type = std::string(RLAlgorithmName(p.config.algorithm)) + " policy";
-        manifest.model_family = "rl_policy";
-        manifest.num_parameters = static_cast<int>(parameters);
-        manifest.num_layers = layers;
-        manifest.has_graph = true;
-        manifest.has_rl_policy = true;
-        manifest.has_optimizer_state = !p.optimizers.empty();
-        manifest.custom_metadata["rl_algorithm"] = RLAlgorithmName(p.config.algorithm);
-        manifest.custom_metadata["rl_environment"] = info.id;
-        manifest.custom_metadata["rl_environment_key"] = p.config.environment_key;
-        manifest.custom_metadata["rl_steps"] = std::to_string(p.steps);
-        if (std::isfinite(p.mean_return)) {
-            char text[32];
-            std::snprintf(text, sizeof(text), "%.1f", p.mean_return);
-            manifest.custom_metadata["rl_mean_return"] = text;
-        }
-        ExportOptions options;
-        options.include_graph = true;
-        options.include_optimizer_state = true;
-        options.include_training_history = false;
-        options.compress = false;
-        options.rl_policy_json = policy_json.dump(2);
-        formats::CyxModelFormat format;
-        if (!format.Create(path.string(), manifest, p.graph_json, TrainingConfig{}, nullptr, weights, shapes,
-                           &optimizer_files, options, &dtypes)) {
-            error = "The policy could not be saved: " + format.GetLastError();
-            return false;
-        }
-        return true;
-    } catch (const std::exception& e) {
-        error = std::string("The policy could not be saved: ") + e.what();
-        return false;
-    }
+    PolicySnapshot snapshot;
+    if (!SnapshotTrainedPolicy(p, snapshot, error)) return false;
+    PolicyRecord record;
+    record.config = &p.config;
+    record.graph_json = &p.graph_json;
+    record.updates = &p.updates;
+    record.reports = &p.reports;
+    record.compute_path_json = p.compute_path_json;
+    record.reference_json = p.reference_json;
+    record.training_world = p.training_world;
+    record.steps = p.steps;
+    record.mean_return = p.mean_return;
+    return WritePolicyFile(record, snapshot, path, error);
 }
 
-std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& path, std::string& error) {
+namespace {
+
+// The networks of out's learner, built for its compiled graph on this thread's
+// device, with the weights a policy file or a copy of a policy holds
+bool NetworksFromWeights(TrainedPolicy& out, const std::map<std::string, std::vector<uint8_t>>& weights,
+                         const std::map<std::string, std::vector<int64_t>>& shapes,
+                         const std::map<std::string, TensorDType>& dtypes, std::string& error) {
+    if (out.IsDqn()) {
+        DqnNetworks n;
+        if (!BuildDqnNetworks(out.config, n, error)) return false;
+        if (!SetWeights(*n.q, "q.", weights, shapes, dtypes, "Q", error) ||
+            !SetWeights(*n.q_target, "q_target.", weights, shapes, dtypes, "target Q", error))
+            return false;
+        out.policy = std::move(n.q);
+        out.q_target = std::move(n.q_target);
+    } else if (out.IsTd3()) {
+        Td3Networks n;
+        if (!BuildTd3Networks(out.config, n, error)) return false;
+        if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+            !SetWeights(*n.actor_target, "actor_target.", weights, shapes, dtypes, "target actor", error) ||
+            !SetCriticWeights(n, weights, shapes, dtypes, error))
+            return false;
+        out.policy = std::move(n.actor);
+        out.actor_target = std::move(n.actor_target);
+        TakeCritics(n, out);
+    } else if (out.IsSac()) {
+        SacNetworks n;
+        if (!BuildSacNetworks(out.config, n, error)) return false;
+        if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+            !SetCriticWeights(n, weights, shapes, dtypes, error))
+            return false;
+        const auto it = weights.find("log_ent_coef");
+        if (it == weights.end()) {
+            error = "The saved SAC policy has no entropy weight.";
+            return false;
+        }
+        out.log_ent_coef = FromBytes(it->second, shapes.at("log_ent_coef"), dtypes.at("log_ent_coef"));
+        out.policy = std::move(n.actor);
+        TakeCritics(n, out);
+    } else {
+        if (!BuildRLNetworks(out.config, out.policy, out.value, error)) return false;
+        if (!SetWeights(*out.policy, "policy.", weights, shapes, dtypes, "policy", error) ||
+            !SetWeights(*out.value, "value.", weights, shapes, dtypes, "value", error))
+            return false;
+    }
+    if (!out.IsOffPolicy() && !out.config.environment.OneChoice()) {
+        const auto it = weights.find("log_std");
+        if (it == weights.end()) {
+            error = "The saved policy has no log standard deviation.";
+            return false;
+        }
+        out.log_std = FromBytes(it->second, shapes.at("log_std"), dtypes.at("log_std"));
+    }
+    return true;
+}
+
+// device: where the networks are built; none: where the Engine would train
+std::unique_ptr<TrainedPolicy> LoadPolicy(const std::filesystem::path& path,
+                                          const std::optional<std::pair<DeviceType, int>>& device, std::string& error) {
     error.clear();
     try {
         formats::CyxModelFormat format;
         std::string policy_text;
-        if (!format.ExtractRLPolicy(path.string(), policy_text)) {
+        if (!format.ExtractRLPolicy(PathText(path), policy_text)) {
             error = format.GetLastError();
             return nullptr;
         }
@@ -759,7 +946,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         std::map<std::string, TensorDType> dtypes;
         ImportOptions import;
         import.load_optimizer_state = true;
-        if (!format.Extract(path.string(), manifest, graph_json, trained, nullptr, weights, shapes, &optimizer_files,
+        if (!format.Extract(PathText(path), manifest, graph_json, trained, nullptr, weights, shapes, &optimizer_files,
                             import, &dtypes)) {
             error = format.GetLastError();
             return nullptr;
@@ -790,13 +977,22 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         // record and its arrays agree (any thread, with or without a device).
         // The scope opens before the policy exists, so a failed load frees
         // its arrays on their own device.
-        const auto route = PreviewRequestedRouteTrainingReadiness();
-        const bool on_route = route.route_available && route.authorized;
-        if (!on_route)
-            spdlog::info("Policy: acts on the CPU ({})",
-                         route.message.empty() ? std::string("no training route is chosen") : route.message);
-        const DeviceType device_type = on_route ? route.type : DeviceType::CPU;
-        const int device_id = on_route ? route.device_id : 0;
+        DeviceType device_type = DeviceType::CPU;
+        int device_id = 0;
+        if (device) {
+            device_type = device->first;
+            device_id = device->second;
+        } else {
+            const auto route = PreviewRequestedRouteTrainingReadiness();
+            const bool on_route = route.route_available && route.authorized;
+            if (!on_route)
+                spdlog::info("Policy: acts on the CPU ({})",
+                             route.message.empty() ? std::string("no training route is chosen") : route.message);
+            if (on_route) {
+                device_type = route.type;
+                device_id = route.device_id;
+            }
+        }
         const PolicyDeviceScope on_its_device(device_type, device_id);
         auto out = std::make_unique<TrainedPolicy>();
         out->config = *compiled.rl;
@@ -816,52 +1012,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
                     RLAlgorithmName(out->config.algorithm) + ".";
             return nullptr;
         }
-        if (out->IsDqn()) {
-            DqnNetworks n;
-            if (!BuildDqnNetworks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.q, "q.", weights, shapes, dtypes, "Q", error) ||
-                !SetWeights(*n.q_target, "q_target.", weights, shapes, dtypes, "target Q", error))
-                return nullptr;
-            out->policy = std::move(n.q);
-            out->q_target = std::move(n.q_target);
-        } else if (out->IsTd3()) {
-            Td3Networks n;
-            if (!BuildTd3Networks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
-                !SetWeights(*n.actor_target, "actor_target.", weights, shapes, dtypes, "target actor", error) ||
-                !SetCriticWeights(n, weights, shapes, dtypes, error))
-                return nullptr;
-            out->policy = std::move(n.actor);
-            out->actor_target = std::move(n.actor_target);
-            TakeCritics(n, *out);
-        } else if (out->IsSac()) {
-            SacNetworks n;
-            if (!BuildSacNetworks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
-                !SetCriticWeights(n, weights, shapes, dtypes, error))
-                return nullptr;
-            const auto it = weights.find("log_ent_coef");
-            if (it == weights.end()) {
-                error = "The saved SAC policy has no entropy weight.";
-                return nullptr;
-            }
-            out->log_ent_coef = FromBytes(it->second, shapes.at("log_ent_coef"), dtypes.at("log_ent_coef"));
-            out->policy = std::move(n.actor);
-            TakeCritics(n, *out);
-        } else {
-            if (!BuildRLNetworks(out->config, out->policy, out->value, error)) return nullptr;
-            if (!SetWeights(*out->policy, "policy.", weights, shapes, dtypes, "policy", error) ||
-                !SetWeights(*out->value, "value.", weights, shapes, dtypes, "value", error))
-                return nullptr;
-        }
-        if (!out->IsOffPolicy() && !out->config.environment.discrete_actions) {
-            const auto it = weights.find("log_std");
-            if (it == weights.end()) {
-                error = "The saved policy has no log standard deviation.";
-                return nullptr;
-            }
-            out->log_std = FromBytes(it->second, shapes.at("log_std"), dtypes.at("log_std"));
-        }
+        if (!NetworksFromWeights(*out, weights, shapes, dtypes, error)) return nullptr;
         if (pj.contains("normalize")) {
             const auto& n = pj["normalize"];
             VecNormalizeSettings s;
@@ -887,6 +1038,8 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         for (const auto& r : pj.value("reports", json::array())) out->reports.push_back(ReportFromJson(r));
         if (pj.contains("compute_path") && pj["compute_path"].is_object())
             out->compute_path_json = pj["compute_path"].dump();
+        if (pj.contains("reference") && pj["reference"].is_object()) out->reference_json = pj["reference"].dump();
+        out->training_world = pj.value("training_world", std::string{});
         out->steps = pj.value("steps", int64_t{0});
         out->mean_return = pj.contains("mean_return") && pj["mean_return"].is_number()
                                ? pj["mean_return"].get<float>()
@@ -896,6 +1049,89 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         error = "The policy could not be read: " + std::string(e.what());
         return nullptr;
     }
+}
+
+}  // namespace
+
+std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& path, std::string& error) {
+    return LoadPolicy(path, std::nullopt, error);
+}
+
+std::unique_ptr<TrainedPolicy> PolicyFromSnapshot(const RLTrainingConfiguration& config, std::string graph_json,
+                                                  const PolicySnapshot& snapshot, DeviceType device_type, int device_id,
+                                                  std::string& error) {
+    error.clear();
+    try {
+        // The scope opens before the policy exists, so a failed build frees its arrays on their own device
+        const PolicyDeviceScope on_its_device(device_type, device_id);
+        auto out = std::make_unique<TrainedPolicy>();
+        out->config = config;
+        out->graph_json = std::move(graph_json);
+        out->device_type = device_type;
+        out->device_id = device_id;
+        if (!NetworksFromWeights(*out, snapshot.weights, snapshot.shapes, snapshot.dtypes, error)) return nullptr;
+        if (snapshot.normalizer) out->normalizer = std::make_unique<VecNormalize>(*snapshot.normalizer);
+        if (!OptimizerStates(snapshot.optimizers, out->optimizers, error)) return nullptr;
+        return out;
+    } catch (const std::exception& e) {
+        error = "The policy could not be built: " + std::string(e.what());
+        return nullptr;
+    }
+}
+
+PpoTrainedState TakePpoState(TrainedPolicy& p) {
+    PpoTrainedState state;
+    state.policy = std::move(p.policy);
+    state.value = std::move(p.value);
+    state.log_std = p.log_std;
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+namespace {
+// SAC's and TD3's twin critics and their targets, back from a policy
+template <class Networks>
+void GiveCritics(TrainedPolicy& p, Networks& n) {
+    n.q1 = std::move(p.q1);
+    n.q2 = std::move(p.q2);
+    n.q1_target = std::move(p.q1_target);
+    n.q2_target = std::move(p.q2_target);
+}
+}  // namespace
+
+SacTrainedState TakeSacState(TrainedPolicy& p) {
+    SacTrainedState state;
+    state.networks.actor = std::move(p.policy);
+    GiveCritics(p, state.networks);
+    state.log_ent_coef = p.log_ent_coef;
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+Td3TrainedState TakeTd3State(TrainedPolicy& p) {
+    Td3TrainedState state;
+    state.networks.actor = std::move(p.policy);
+    state.networks.actor_target = std::move(p.actor_target);
+    GiveCritics(p, state.networks);
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+DqnTrainedState TakeDqnState(TrainedPolicy& p) {
+    DqnTrainedState state;
+    state.networks.q = std::move(p.policy);
+    state.networks.q_target = std::move(p.q_target);
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+std::unique_ptr<TrainedPolicy> LoadTrainedPolicyOn(const std::filesystem::path& path, DeviceType device_type,
+                                                   int device_id, std::string& error) {
+    return LoadPolicy(path, std::pair<DeviceType, int>{device_type, device_id}, error);
 }
 
 }  // namespace cyxwiz::rl

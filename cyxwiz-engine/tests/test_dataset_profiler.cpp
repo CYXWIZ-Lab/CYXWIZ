@@ -5,10 +5,14 @@
 #include "../src/core/data_budget.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_profiler.h"
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/gui/data_studio/profile_view.h"
 
 #include <arrow/api.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -60,6 +64,67 @@ std::shared_ptr<arrow::Table> Tracks() {
     auto t = arrow::Table::Make(schema, {a, b, c, d, e, f});
     auto extra = t->Slice(0, 1);
     return *arrow::ConcatenateTables({t, extra});
+}
+
+// 12 rows of measurements with holes (1-based rows below):
+//   reading: 1..10, NaN at 11, NULL at 12
+//   weight:  a 32-bit float, 2 x row, NaN at 3
+//   row:     1..12
+//   gone:    NaN everywhere
+std::shared_ptr<arrow::Table> Readings() {
+    arrow::DoubleBuilder reading, gone;
+    arrow::FloatBuilder weight;
+    arrow::Int64Builder row;
+    for (int i = 1; i <= 12; ++i) {
+        if (i == 12) (void)reading.AppendNull();
+        else (void)reading.Append(i == 11 ? NAN : static_cast<double>(i));
+        (void)weight.Append(i == 3 ? NAN : 2.0f * static_cast<float>(i));
+        (void)row.Append(i);
+        (void)gone.Append(NAN);
+    }
+    std::shared_ptr<arrow::Array> a, b, c, d;
+    (void)reading.Finish(&a);
+    (void)weight.Finish(&b);
+    (void)row.Finish(&c);
+    (void)gone.Finish(&d);
+    return arrow::Table::Make(arrow::schema({arrow::field("reading", arrow::float64()), arrow::field("weight", arrow::float32()),
+                                             arrow::field("row", arrow::int64()), arrow::field("gone", arrow::float64())}),
+                              {a, b, c, d});
+}
+
+// NaN is a missing value: it is counted as one, stays out of every figure, and
+// does not fail the profile (DuckDB refuses a standard deviation over it).
+void CheckNanIsMissing(bool exact) {
+    const std::string how = exact ? "exact" : "approximate";
+    if (!exact) SetDataBudgetBytes(1);
+    const DatasetProfile p = ProfileArrow(Readings());
+    SetDataBudgetBytes(0);
+    Check(p.ok() && p.rows == 12 && p.exact == exact, how + ": a table with NaN is profiled: " + p.error);
+    const ProfiledColumn* reading = p.Find("reading");
+    Check(reading->missing == 2 && reading->missing_nan == 1 && reading->facts.non_null == 10 && reading->facts.distinct <= 10,
+          how + ": one NULL and one NaN are missing, 10 values left");
+    Check(reading->min == 1 && reading->max == 10 && std::fabs(reading->mean - 5.5) < 1e-9 &&
+              std::fabs(reading->std - std::sqrt(82.5 / 9)) < 1e-9 && reading->outliers == 0,
+          how + ": range, mean, std and outliers of 1..10");
+    size_t hist = 0;
+    for (size_t n : reading->hist_counts) hist += n;
+    Check(hist == 10, how + ": the histogram holds the 10 values");
+    Check(!reading->top.empty() && std::none_of(reading->top.begin(), reading->top.end(),
+                                                [](const auto& v) { return v.first.find("nan") != std::string::npos; }),
+          how + ": NaN is not one of the top values");
+    const ProfiledColumn* weight = p.Find("weight");
+    Check(weight->missing == 1 && weight->missing_nan == 1 && weight->max == 24, how + ": a 32-bit float column too");
+    Check(p.Find("row")->missing == 0 && p.Find("row")->missing_nan == 0, how + ": whole numbers have no NaN");
+    const ProfiledColumn* gone = p.Find("gone");
+    Check(gone->missing == 12 && gone->missing_nan == 12 && gone->facts.non_null == 0 && gone->facts.distinct == 0 && gone->top.empty(),
+          how + ": a column of NaN alone is all missing");
+    Check(p.MissingCells() == 15, how + ": missing cells");
+    // Correlations use the rows where both values are present.
+    const auto& m = p.correlation;
+    Check(m.ok() && m.columns == std::vector<std::string>({"reading", "weight", "row"}), how + ": correlations: " + m.error);
+    Check(m.PairRows(0, 1) == 9 && m.PairRows(0, 2) == 10 && m.PairRows(1, 2) == 11 && std::fabs(m.At(0, 1) - 1.0) < 1e-9 &&
+              std::fabs(m.At(1, 2) - 1.0) < 1e-9,
+          how + ": pairs without NaN move together");
 }
 
 void CheckProfileSelection() {
@@ -193,7 +258,40 @@ int main() {
         const auto& top = approximate.Find("genre")->top;
         Check(!top.empty() && top[0].first == "pop" && top[0].second == 5, "approximate top values are counted exactly");
         Check(!approximate.duplicates_known, "an approximate profile does not count duplicate rows");
+
+        // An approximate distinct count can come out above the values it
+        // counted: here the engine answers 15 for the 11 values of track_id
+        // (the first column) and for the 8 of genre that are not missing.
+        const QueryRunner above = [&](const QueryRequest& r) {
+            QueryResult res = engine.Run(r);
+            for (const char* name : {"c0_d", "c1_d"}) {
+                const int at = res.table ? res.table->schema()->GetFieldIndex(name) : -1;
+                if (at < 0) continue;
+                arrow::Int64Builder count;
+                (void)count.Append(15);
+                std::shared_ptr<arrow::Array> a;
+                (void)count.Finish(&a);
+                res.table = *res.table->SetColumn(at, arrow::field(name, arrow::int64()), std::make_shared<arrow::ChunkedArray>(a));
+            }
+            return res;
+        };
+        SetDataBudgetBytes(1);
+        const DatasetProfile counted = ProfileTable("Spotify", above, options);
+        SetDataBudgetBytes(0);
+        Check(counted.ok() && counted.Find("track_id")->facts.distinct == 11 && counted.Find("genre")->facts.distinct == 8,
+              "never more distinct values than values: " + counted.error);
+        // An estimate limited to the values counted does not make a column an
+        // ID; an exact count of as many does (genre's name says nothing).
+        std::string why;
+        Check(!counted.Find("genre")->facts.distinct_exact && InferRole(counted.Find("genre")->facts, &why) == ColumnRole::Text,
+              "an estimated count is not unique per row: " + why);
+        const DatasetProfile exact = ProfileTable("Spotify", above, options);
+        Check(exact.ok() && exact.exact && exact.Find("genre")->facts.distinct_exact &&
+                  InferRole(exact.Find("genre")->facts, &why) == ColumnRole::Id && why == "unique per row",
+              "an exact count of a value per row is: " + exact.error + why);
     }
+    CheckNanIsMissing(true);
+    CheckNanIsMissing(false);
     {
         // A table in memory (a query's result) is profiled the same way, on a
         // private engine; "" texts are counted apart from missing values.
@@ -210,9 +308,50 @@ int main() {
         const ProfiledColumn* note = notes_profile.Find("note");
         Check(note && note->empty_text == 2 && note->missing == 1 && note->facts.distinct == 3, "two empty texts, one null");
     }
+    {
+        // A profile of a loaded table hands its numbers to the Normalize
+        // column check while that table is still the one loaded; one with
+        // texts marked missing leaves that column to the rows.
+        const auto tracks = Tracks();
+        auto loaded = std::make_shared<std::shared_ptr<ArrowDataset>>(std::make_shared<ArrowDataset>(tracks, "tracks"));
+        const auto catalog = GetGraphDatasetCatalog();
+        auto installed = catalog;
+        installed.arrow_dataset = [loaded](const std::string& name) {
+            return name == "tracks" ? *loaded : std::shared_ptr<ArrowDataset>();
+        };
+        SetGraphDatasetCatalog(installed);
+        const std::vector<std::string> features = {"popularity"};
+        const std::weak_ptr<const void> profiled = GraphTableIdentity("tracks");
+        const DatasetProfile p = ProfileArrow(tracks);
+        KeepProfileForColumnCheck("tracks", profiled, p);
+        const auto sample = SampleTableColumns("tracks", tracks, features);
+        const ProfiledColumn* pop = p.Find("popularity");
+        // The profile's std is the sample std (n - 1); a read of the rows
+        // gives the population std (n): which one came back tells them apart.
+        Check(sample && sample->of == 11 && pop && sample->columns[0].high == pop->max &&
+                  sample->columns[0].std == pop->std && sample->columns[0].whole,
+              "the column check reads the profile of the loaded table: its range, std, and whole numbers by type");
+
+        ProfileOptions marked;
+        marked.missing_text["popularity"] = {"100"};
+        KeepProfileForColumnCheck("tracks", profiled, ProfileArrow(tracks, marked));
+        const auto left = SampleTableColumns("tracks", tracks, features);
+        Check(left && pop && left->columns[0].std != pop->std,
+              "a column with texts marked missing is left to the rows");
+
+        // Reloaded while it was profiled: another table holds the rows now.
+        const std::weak_ptr<const void> before = GraphTableIdentity("tracks");
+        const auto again = Tracks();
+        *loaded = std::make_shared<ArrowDataset>(again, "tracks");
+        KeepProfileForColumnCheck("tracks", before, p);
+        const auto reread = SampleTableColumns("tracks", again, features);
+        Check(reread && pop && reread->columns[0].std != pop->std,
+              "a profile of a table replaced while it ran is not kept");
+        SetGraphDatasetCatalog(catalog);
+    }
     CheckProfileSelection();
     fs::remove_all(root, ec);
-    std::cout << "dataset profiler: counts, missing texts, distinct, quartiles, outliers, histogram, top values, dates, booleans, "
+    std::cout << "dataset profiler: counts, missing texts, NaN, distinct, quartiles, outliers, histogram, top values, dates, booleans, "
                  "duplicates, correlations, contract from the profile, cancellation, tables in memory, empty texts. OK\n";
     return 0;
 }

@@ -5,7 +5,7 @@ type: how-to
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-11-25
 related:
@@ -21,7 +21,7 @@ CPU, with no Engine and no plugin around them. C++ programs use the full
 API; C programs, and other languages through a C foreign-function interface,
 use the smaller C API in `cyxwiz/cyxwiz_c.h`.
 
-> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.9.0 and pycyxwiz 0.2.0.
 
 ## Before you start
 

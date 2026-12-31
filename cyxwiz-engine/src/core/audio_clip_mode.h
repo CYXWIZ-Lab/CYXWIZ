@@ -56,4 +56,43 @@ inline bool ReadAudioDurationsMode(const std::string& word, AudioDurationsMode& 
     return false;
 }
 
+// What the numbers of a durations column count (TOFIX251 251.16b): frames of
+// the graph's Mel node, frames of another hop or sample rate, or time.
+enum class AudioDurationsUnit {
+    MelFrames,
+    Frames,
+    Seconds,
+    Milliseconds,
+};
+
+inline constexpr std::array<const char*, 4> kAudioDurationsUnitWords{"mel_frames", "frames", "seconds",
+                                                                     "milliseconds"};
+
+inline const char* AudioDurationsUnitWord(AudioDurationsUnit unit) {
+    return kAudioDurationsUnitWords.at(static_cast<size_t>(unit));
+}
+
+// False for a word that names no unit (`unit` is left as it was).
+inline bool ReadAudioDurationsUnit(const std::string& word, AudioDurationsUnit& unit) {
+    for (size_t i = 0; i < kAudioDurationsUnitWords.size(); ++i) {
+        if (word == kAudioDurationsUnitWords[i]) {
+            unit = static_cast<AudioDurationsUnit>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+// The unit, and with Frames their hop (samples) at their rate (Hz).
+struct AudioDurationsCount {
+    AudioDurationsUnit unit = AudioDurationsUnit::MelFrames;
+    int hop = 256;
+    int rate = 22050;
+
+    // Hop and rate are read with Frames only.
+    bool operator==(const AudioDurationsCount& other) const {
+        return unit == other.unit && (unit != AudioDurationsUnit::Frames || (hop == other.hop && rate == other.rate));
+    }
+};
+
 }  // namespace cyxwiz

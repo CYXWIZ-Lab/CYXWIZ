@@ -7,7 +7,7 @@
 // (TOFIX148) the Data Input dialog and the Table Viewer. It is the one column
 // profile: the per-screen profilers it replaces are deleted.
 //
-// Per column: type, rows, missing (nulls plus texts the user marked as
+// Per column: type, rows, missing (nulls, NaN, and texts the user marked as
 // missing, e.g. N/A), distinct values, min / max / mean / std / quartiles,
 // outliers (1.5 x IQR), a 20-bin histogram, the top 10 values, text length,
 // and the share of values that read as dates or file paths (for roles). Per
@@ -37,7 +37,8 @@ namespace cyxwiz {
 struct ProfiledColumn {
     ColumnFacts facts;                  // type, rows, non-null, distinct, text length, date / path share
     std::string sql_type;               // DuckDB's type name
-    size_t missing = 0;                 // nulls + missing texts
+    size_t missing = 0;                 // nulls + NaN + missing texts
+    size_t missing_nan = 0;             // of which NaN (FLOAT and DOUBLE columns)
     size_t missing_text = 0;            // of which texts like N/A
     size_t empty_text = 0;              // text columns: "" values (not counted as missing)
     bool numeric = false;
@@ -91,6 +92,10 @@ struct ProfileOptions {
 // Runs a query (the session query service's RunNow, or an engine in tests).
 using QueryRunner = std::function<QueryResult(const QueryRequest&)>;
 
+// The column's value in SQL as the profile reads it: NaN is NULL
+// (nan_as_null_sql.h), a column of another type is itself.
+std::string ValueSql(const ProfiledColumn& column);
+
 constexpr size_t kExactColumns = 64;      // beyond this many columns: approximate distinct counts and quartiles
 constexpr size_t kExactBytesPerValue = 16; // what an exact count holds per value, plus a text's own bytes
 constexpr size_t kDetailColumns = 200;    // histograms, top values: the first this many columns
@@ -109,5 +114,15 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
 // Profiles a table held in memory (a query's result) on a private query
 // engine: the same queries, nothing saved. Blocks; call it off the UI thread.
 DatasetProfile ProfileArrow(const std::shared_ptr<arrow::Table>& table, const ProfileOptions& options = {});
+
+// Hands a profile of the loaded dataset `dataset` to the Normalize column
+// check (KeepProfiledColumns, normalize_from_training.h), so Compile and a
+// new Normalize read its numbers instead of a sample of the rows. `table` is
+// what held the dataset's rows when the profile started
+// (GraphTableIdentity); nothing is kept when another table holds them now. A
+// column with texts marked missing is left to the rows: the profile counts
+// those texts as missing.
+void KeepProfileForColumnCheck(const std::string& dataset, const std::weak_ptr<const void>& table,
+                               const DatasetProfile& profile);
 
 }  // namespace cyxwiz

@@ -171,7 +171,6 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
         return nullptr;
     }
     session->stage_->Model().SetTraining(true);
-    if (session->memory_cap_ > 0) session->stage_->StepPerTensor("it holds less memory, and this stage has a cap");
     if (!DescribeModelState(session->stage_->Model(), session->layout_, error)) {
         failure = Failure(TrainingFailureKind::Internal, "the stage's state cannot be described: " + error);
         return nullptr;
@@ -201,8 +200,8 @@ bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, Ro
         failure = Failure(TrainingFailureKind::Refused, "this stage cannot be built: " + problem);
         return false;
     }
-    // The estimate builds each layer alone, and so does the build for the
-    // layers before the stage: a table over the cap by itself is not tried.
+    // The layers before the stage are built too, one at a time: one whose
+    // weights are over the cap by themselves is not tried.
     for (size_t i = 0; i < options.range.end_layer; ++i) {
         const CompiledLayer& layer = config.layers[i];
         if (layer.type != gui::NodeType::Dense || layer.input_shape.empty() || layer.units <= 0) continue;
@@ -210,19 +209,23 @@ bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, Ro
             return refuse("over " + MemoryText(memory_cap_) + " for the weights of '" + layer.name + "' alone");
         }
     }
-    std::string error;
-    const ModelMemoryEstimate estimate = EstimateStageTrainingMemory(config, options.range, batch_size_, error);
+    const ModelMemoryEstimate estimate = EstimateTrainingMemory(config, &options.range);
     FreeUnusedDeviceMemory();
     if (!estimate.available) {
-        failure = Failure(ClassifyTrainingFailure(error), "this stage's memory cannot be estimated: " + error);
+        failure = Failure(ClassifyTrainingFailure(estimate.unavailable_reason),
+                          "this stage's memory cannot be estimated: " + estimate.unavailable_reason);
         return false;
     }
-    estimated_memory_ = estimate.PeakBytes();
-    spdlog::info("Pipeline stage: estimated to need {}: weights {}, gradients {}, optimizer {}, activations {}, "
-                 "and {} for an optimizer step or a checkpoint; the cap is {}",
+    for (const std::string& unknown : estimate.not_counted)
+        spdlog::warn("Pipeline stage: the memory estimate does not count {}", unknown);
+    estimated_memory_ = estimate.PeakWithCheckpointBytes();
+    spdlog::info("Pipeline stage: estimated to need {}: weights {}, gradients {}, optimizer {}, activations {}, and "
+                 "on top of them, one at a time, {} for a backward pass, {} for an optimizer step, {} for a checkpoint; "
+                 "the cap is {}",
                  MemoryText(estimated_memory_), FormatDataBytes(estimate.parameter_bytes + estimate.state_bytes),
                  FormatDataBytes(estimate.gradient_bytes), FormatDataBytes(estimate.optimizer_bytes),
-                 FormatDataBytes(estimate.activation_bytes), FormatDataBytes(estimated_memory_ - estimate.total_bytes),
+                 FormatDataBytes(estimate.activation_bytes), FormatDataBytes(estimate.backward_bytes),
+                 FormatDataBytes(estimate.optimizer_step_bytes), FormatDataBytes(estimate.checkpoint_bytes),
                  MemoryText(memory_cap_));
     return estimated_memory_ <= memory_cap_ || refuse("about " + MemoryText(estimated_memory_));
 }

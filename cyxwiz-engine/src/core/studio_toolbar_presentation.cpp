@@ -180,6 +180,34 @@ std::string SaveRefusal(size_t nodes) {
     return nodes == 0 ? "The canvas is empty. Add a node, then save." : std::string();
 }
 
+bool ReplaceAsks(bool unsaved, size_t nodes, const std::string& locked) {
+    return unsaved && nodes > 0 && locked.empty();
+}
+
+ReplaceQuestion ReplaceQuestionFor(const std::string& graph, const std::string& opening) {
+    ReplaceQuestion q;
+    q.title = graph.empty() ? std::string("Save the untitled graph?") : "Save changes to " + graph + "?";
+    q.message = std::string("The graph has changes that are not saved. Opening ") +
+                (opening.empty() ? std::string("another graph") : opening) + " replaces it.";
+    q.save_label = graph.empty() ? "Save..." : "Save";
+    q.discard_label = "Don't save";
+    q.keep_label = "Keep working";
+    return q;
+}
+
+ReplaceStep AfterReplaceAnswer(ReplaceAnswer answer, bool saved) {
+    switch (answer) {
+        case ReplaceAnswer::Save:
+            if (saved) return {true, false, {}};
+            return {false, true,
+                    "Not saved (the save failed or was cancelled), so the graph was not replaced. Details are in the "
+                    "log."};
+        case ReplaceAnswer::DontSave: return {true, false, {}};
+        case ReplaceAnswer::KeepWorking: break;
+    }
+    return {};
+}
+
 float ZoomStep(float zoom, int direction) {
     // On the 10 % grid: from 1.03, + goes to 1.1 and - to 1.0.
     const float steps = zoom / kZoomStep;

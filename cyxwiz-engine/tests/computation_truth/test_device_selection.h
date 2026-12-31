@@ -3,9 +3,9 @@
 // Device selection for the computation-truth tools and the oracle tests. The
 // switch itself is the one every test obeys (../support/test_device_switch.h):
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi|default picks the
-// ArrayFire backend (unset: cpu), CYXWIZ_OPENCL_TEST_DEVICE=N picks the OpenCL
-// device (0 = the NVIDIA card, 1 = the Intel UHD 630 on the dev box). The
-// switch's device is active before main(); these helpers activate it again on
+// ArrayFire backend (unset: cpu). CYXWIZ_CUDA_TEST_DEVICE, CYXWIZ_OPENCL_TEST_DEVICE
+// or CYXWIZ_ONEAPI_TEST_DEVICE picks the index in that backend. The switch's
+// device is active before main(); these helpers activate it again on
 // the calling thread and print the oracle's `device:` line.
 //
 // The device is not the compute path: a CUDA run without the NVIDIA provider
@@ -52,7 +52,7 @@ struct RequestedTestDevice {
     std::string name;  // the switch's value: cpu, cuda, opencl, oneapi
 };
 
-// False (with the reason on stderr) when the variable names no backend.
+// False (with the reason on stderr) for an invalid backend or index.
 inline bool ReadRequestedTestDevice(std::optional<RequestedTestDevice>& out) {
     out.reset();
     TestDeviceRequest request;

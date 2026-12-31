@@ -1,5 +1,7 @@
 #pragma once
 
+#include "split_pair_audit.h"
+
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
@@ -98,6 +100,10 @@ struct SplitPolicy {
     // The column whose rows stay in one part (an audio labels CSV's group
     // column, TOFIX251 251.11; SetSplitGroupColumn). Empty: none.
     std::string group_column;
+    // The parts are made of whole classes (the Data Split's Parts are made of,
+    // TOFIX251 251.21e): a class is in one part only, and `stratified` is off.
+    // This is the one place it is kept; every split builder reads it here.
+    bool whole_classes = false;
 };
 
 struct PartitionManifest {
@@ -118,6 +124,7 @@ struct PartitionManifest {
     bool shuffle = true;
     bool stratified = false;
     std::string group_column;  // SplitPolicy::group_column
+    bool whole_classes = false;  // SplitPolicy::whole_classes
     PartitionCompatibility dev_compatibility = PartitionCompatibility::Unknown;
     PartitionCompatibility test_compatibility = PartitionCompatibility::Unknown;
     PartitionLeakageStatus dev_leakage = PartitionLeakageStatus::NotChecked;
@@ -144,6 +151,8 @@ struct ResolvedDatasetPartitions {
     DatasetSourceRef test;
     SplitPolicy policy;
     PartitionManifest manifest;
+    // Transient launch evidence, outside the partition identity and checkpoint.
+    sample_trace::PairAudit pair_audit{};
 };
 
 // Compatibility names for the existing tabular launcher while it is moved to
@@ -221,6 +230,7 @@ inline std::string BuildPartitionManifestFingerprint(
     out << "stratified=" << (manifest.stratified ? "true" : "false") << '\n';
     // Only when set: every split without one keeps its fingerprint.
     if (!manifest.group_column.empty()) out << "group_column=" << manifest.group_column << '\n';
+    if (manifest.whole_classes) out << "whole_classes=true\n";
     out << "train_rows=" << manifest.train_rows << '\n';
     out << "dev_rows=" << manifest.dev_rows << '\n';
     out << "test_rows=" << manifest.test_rows << '\n';

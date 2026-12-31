@@ -91,7 +91,7 @@ Tensor LayerNormLayer::Backward(const Tensor& grad_output) {
         std_inv_.GetDataType() != DataType::Float32) {
         throw std::runtime_error("LayerNorm backward requires Float32 tensors");
     }
-    if (grad_output.Shape() != cached_input_.Shape() || normalized_.Shape() != cached_input_.Shape()) {
+    if (grad_output.Shape() != normalized_.Shape()) {
         throw std::runtime_error("LayerNorm backward gradient/cache shape mismatch");
     }
 
@@ -130,6 +130,8 @@ std::map<std::string, Tensor> LayerNormLayer::GetParameters() {
     return params;
 }
 
+void LayerNormLayer::ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
+
 void LayerNormLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (params.count("gamma")) gamma_ = params.at("gamma");
     if (params.count("beta")) beta_ = params.at("beta");
@@ -154,8 +156,6 @@ InstanceNorm2DLayer::InstanceNorm2DLayer(int num_features, float eps, bool affin
 }
 
 Tensor InstanceNorm2DLayer::Forward(const Tensor& input) {
-    cached_input_ = input;
-
     ValidateSpatial4DInput(input, "InstanceNorm2D");
     if (input.GetDataType() != DataType::Float32) {
         throw std::runtime_error("InstanceNorm2D forward requires Float32 input");
@@ -184,18 +184,18 @@ Tensor InstanceNorm2DLayer::Forward(const Tensor& input) {
 }
 
 Tensor InstanceNorm2DLayer::Backward(const Tensor& grad_output) {
-    ValidateSpatial4DInput(cached_input_, "InstanceNorm2D");
+    ValidateSpatial4DInput(normalized_, "InstanceNorm2D");
     if (grad_output.GetDataType() != DataType::Float32 ||
         normalized_.GetDataType() != DataType::Float32 ||
         std_inv_.GetDataType() != DataType::Float32) {
         throw std::runtime_error("InstanceNorm2D backward requires Float32 tensors");
     }
-    if (grad_output.Shape() != cached_input_.Shape() || normalized_.Shape() != cached_input_.Shape()) {
+    if (grad_output.Shape() != normalized_.Shape()) {
         throw std::runtime_error("InstanceNorm2D backward gradient/cache shape mismatch");
     }
 
-    const size_t channels = cached_input_.Shape()[2];
-    const size_t batch_size = cached_input_.Shape()[3];
+    const size_t channels = normalized_.Shape()[2];
+    const size_t batch_size = normalized_.Shape()[3];
     const std::vector<size_t> channel_shape{channels};
     const std::vector<size_t> instance_shape{channels, batch_size};
     if (channels != static_cast<size_t>(num_features_) || std_inv_.Shape() != instance_shape) {
@@ -255,8 +255,6 @@ GroupNormLayer::GroupNormLayer(int num_groups, int num_channels, float eps, bool
 }
 
 Tensor GroupNormLayer::Forward(const Tensor& input) {
-    cached_input_ = input;
-
     ValidateSpatial4DInput(input, "GroupNorm");
     const size_t channels = input.Shape()[2];
     if (channels != static_cast<size_t>(num_channels_)) {
@@ -282,18 +280,18 @@ Tensor GroupNormLayer::Forward(const Tensor& input) {
 }
 
 Tensor GroupNormLayer::Backward(const Tensor& grad_output) {
-    ValidateSpatial4DInput(cached_input_, "GroupNorm");
+    ValidateSpatial4DInput(normalized_, "GroupNorm");
     if (grad_output.GetDataType() != DataType::Float32 ||
         normalized_.GetDataType() != DataType::Float32 ||
         std_inv_.GetDataType() != DataType::Float32) {
         throw std::runtime_error("GroupNorm backward requires Float32 tensors");
     }
-    if (grad_output.Shape() != cached_input_.Shape() || normalized_.Shape() != cached_input_.Shape()) {
+    if (grad_output.Shape() != normalized_.Shape()) {
         throw std::runtime_error("GroupNorm backward gradient/cache shape mismatch");
     }
 
-    const size_t channels = cached_input_.Shape()[2];
-    const size_t batch_size = cached_input_.Shape()[3];
+    const size_t channels = normalized_.Shape()[2];
+    const size_t batch_size = normalized_.Shape()[3];
     const size_t group_count = static_cast<size_t>(num_groups_);
     const std::vector<size_t> channel_shape{channels};
     const std::vector<size_t> group_shape{group_count, batch_size};

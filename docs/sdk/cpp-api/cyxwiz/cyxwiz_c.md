@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -53,6 +53,17 @@ Enums.
 - `CYXWIZ_OPTIMIZER_ADAMW = 2`
 - `CYXWIZ_OPTIMIZER_RMSPROP = 3`
 - `CYXWIZ_OPTIMIZER_ADAGRAD = 4`
+- `CYXWIZ_OPTIMIZER_NADAM = 5`
+- `CYXWIZ_OPTIMIZER_ADADELTA = 6`
+- `CYXWIZ_OPTIMIZER_LAMB = 7`
+- `CYXWIZ_OPTIMIZER_LION = 8`
+- `CYXWIZ_OPTIMIZER_ADAMAX = 9`
+- `CYXWIZ_OPTIMIZER_RADAM = 10`
+- `CYXWIZ_OPTIMIZER_ADAFACTOR = 11`
+- `CYXWIZ_OPTIMIZER_MUON = 12`
+- `CYXWIZ_OPTIMIZER_ASGD = 13`
+- `CYXWIZ_OPTIMIZER_RPROP = 14`
+- `CYXWIZ_OPTIMIZER_LARS = 15`
 
 ## Type aliases
 

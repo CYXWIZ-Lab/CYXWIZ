@@ -1,6 +1,6 @@
 ---
 title: The cyxcloud CLI
-description: Every cyxcloud command: server and sign-in, datasets, access tokens, health, exit codes, and the storage node commands.
+description: "Every cyxcloud command: server and sign-in, datasets, access tokens, health, exit codes, and the storage node commands."
 type: reference
 area: server-and-cloud
 audience: operator

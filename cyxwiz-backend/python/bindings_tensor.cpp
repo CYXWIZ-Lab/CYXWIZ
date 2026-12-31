@@ -16,19 +16,21 @@
 namespace {
 
 cyxwiz::DataType numpy_dtype_to_cyxwiz(const py::dtype& dt) {
-    if (dt.is(py::dtype::of<float>())) {
+    // NumPy can return distinct but equivalent native dtypes (C int and
+    // long on Windows). Equality also checks byte order before a raw copy.
+    if (dt.equal(py::dtype::of<float>())) {
         return cyxwiz::DataType::Float32;
     }
-    if (dt.is(py::dtype::of<double>())) {
+    if (dt.equal(py::dtype::of<double>())) {
         return cyxwiz::DataType::Float64;
     }
-    if (dt.is(py::dtype::of<int32_t>())) {
+    if (dt.equal(py::dtype::of<int32_t>())) {
         return cyxwiz::DataType::Int32;
     }
-    if (dt.is(py::dtype::of<int64_t>())) {
+    if (dt.equal(py::dtype::of<int64_t>())) {
         return cyxwiz::DataType::Int64;
     }
-    if (dt.is(py::dtype::of<uint8_t>())) {
+    if (dt.equal(py::dtype::of<uint8_t>())) {
         return cyxwiz::DataType::UInt8;
     }
     throw std::runtime_error("Unsupported NumPy dtype");
@@ -52,6 +54,8 @@ py::class_<cyxwiz::Tensor>(m, "Tensor",
          "Get total number of elements")
     .def("num_bytes", &cyxwiz::Tensor::NumBytes,
          "Get total size in bytes")
+    .def("has_current_host_data", &cyxwiz::Tensor::HasCurrentHostData,
+         "Whether a host read can use existing storage. This check never copies tensor data.")
     .def("get_data_type", &cyxwiz::Tensor::GetDataType,
          "Get the data type")
     .def("num_dimensions", &cyxwiz::Tensor::NumDimensions,
@@ -371,6 +375,8 @@ py::class_<cyxwiz::Tensor>(m, "Tensor",
 
         // Ensure NumPy array is contiguous
         py::array arr_c = py::array::ensure(arr, py::array::c_style);
+        if (!arr_c || static_cast<size_t>(arr_c.nbytes()) != tensor.NumBytes())
+            throw std::runtime_error("NumPy buffer size does not match the Tensor");
 
         // Copy data from NumPy to Tensor
         std::memcpy(tensor.Data(), arr_c.data(), tensor.NumBytes());

@@ -1,0 +1,5 @@
+kind: added
+area: extending
+page: sdk/cpp-api/cyxwiz/audio_dsp.md
+
+`cyxwiz/audio_dsp.h` adds `MeasurePitch(waveforms, mel, pitch = {})`: the pitch of speech in Hz at each frame of a mel spectrogram, on the device and batched over clips, 0 where a frame has none (silence, noise, an unvoiced sound). It finds each frame's possible periods with YIN and then takes the best path through them over the whole clip, so a frame that looks an octave off on its own does not break a line. The frames are the ones `MelSpectrogram` makes for the `AudioFeatureSpec` you pass, so the two line up one to one. `PitchSpec` holds the lowest and highest pitch looked for (65 and 600 Hz) and the voicing threshold (0.3; higher finds more pitch, in breath and noise too); `ValidatePitch(pitch, sample_rate)` says why settings cannot be used. An overload takes each clip's own length and never reads the samples after it. A pitch that jumps up an octave without a pause and stays there for less than 0.3 s may be given as its half.

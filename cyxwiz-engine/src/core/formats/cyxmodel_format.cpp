@@ -1,5 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
+#include "../measure_history_json.h"
+#include "../path_text.h"
 #include <set>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -215,6 +217,11 @@ nlohmann::json CyxModelFormat::ConfigToJson(const TrainingConfig& config) {
     j["optimizer"]["beta1"] = config.beta1;
     j["optimizer"]["beta2"] = config.beta2;
     j["optimizer"]["epsilon"] = config.epsilon;
+    for (const auto* key : {"momentum", "weight_decay", "beta1", "beta2", "epsilon"}) {
+        const auto value = config.optimizer_options.find(key);
+        if (value != config.optimizer_options.end()) j["optimizer"][key] = value->second;
+    }
+    if (!config.optimizer_options.empty()) j["optimizer"]["options"] = config.optimizer_options;
 
     j["training"]["batch_size"] = config.batch_size;
     j["training"]["epochs"] = config.epochs;
@@ -238,6 +245,7 @@ TrainingConfig CyxModelFormat::JsonToConfig(const nlohmann::json& j) {
         config.beta1 = j["optimizer"].value("beta1", 0.9f);
         config.beta2 = j["optimizer"].value("beta2", 0.999f);
         config.epsilon = j["optimizer"].value("epsilon", 1e-8f);
+        config.optimizer_options = j["optimizer"].value("options", std::map<std::string, double>{});
     }
 
     if (j.contains("training")) {
@@ -268,9 +276,24 @@ nlohmann::json CyxModelFormat::HistoryToJson(const TrainingHistory& history) {
     j["learning_rate"] = history.learning_rate_history;
     j["timestamps"] = history.epoch_timestamps;
 
-    j["best"]["accuracy"] = history.best_accuracy;
-    j["best"]["loss"] = history.best_loss;
-    j["best"]["epoch"] = history.best_epoch;
+    // Always with what chose the best epoch: a file without it is an older
+    // Engine's, whose epoch counts from 0.
+    if (history.best_by.empty()) {
+        j["best"] = {{"by", kBestNotKnown}, {"epoch", 0}};
+    } else {
+        j["best"]["accuracy"] = history.best_accuracy;
+        j["best"]["loss"] = history.best_loss;
+        j["best"]["epoch"] = history.best_epoch;
+        j["best"]["by"] = history.best_by;
+    }
+
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        j["measure"] = history.measure;
+        j[history.measure] = MeasuresToJson(history.measure_history);
+        j[validation] = MeasuresToJson(history.val_measure_history);
+        if (history.best_val_measure) j["best"][validation] = *history.best_val_measure;
+    }
 
     return j;
 }
@@ -289,6 +312,16 @@ TrainingHistory CyxModelFormat::JsonToHistory(const nlohmann::json& j) {
         history.best_accuracy = j["best"].value("accuracy", 0.0f);
         history.best_loss = j["best"].value("loss", std::numeric_limits<float>::max());
         history.best_epoch = j["best"].value("epoch", 0);
+        history.best_by = j["best"].value("by", std::string());
+    }
+
+    history.measure = j.value("measure", std::string());
+    if (!history.measure.empty()) {
+        const std::string validation = "val_" + history.measure;
+        if (j.contains(history.measure)) history.measure_history = MeasuresFromJson(j[history.measure]);
+        if (j.contains(validation)) history.val_measure_history = MeasuresFromJson(j[validation]);
+        if (j.contains("best") && j["best"].contains(validation))
+            history.best_val_measure = j["best"][validation].get<float>();
     }
 
     return history;
@@ -691,7 +724,7 @@ bool CyxModelFormat::Extract(
 
     if (serving) {
         CyxModelServingAssets captured;
-        captured.metadata = ProbeInventory(files, CyxModelArchive::IsV3(input_path), {});
+        captured.metadata = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), {});
         if (!captured.metadata.valid) {
             last_error_ = captured.metadata.error_message;
             return false;
@@ -820,28 +853,28 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* gr
     ProbeResult result;
 
     // Check if path exists
-    if (!std::filesystem::exists(input_path)) {
+    if (!std::filesystem::exists(PathFromText(input_path))) {
         result.error_message = "File not found: " + input_path;
         return result;
     }
 
-    if (std::filesystem::is_directory(input_path)) {
+    if (std::filesystem::is_directory(PathFromText(input_path))) {
         size_t total_size = 0;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path)) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(PathFromText(input_path))) {
             if (entry.is_regular_file()) {
                 total_size += entry.file_size();
             }
         }
         result.file_size = total_size;
     } else {
-        result.file_size = std::filesystem::file_size(input_path);
+        result.file_size = std::filesystem::file_size(PathFromText(input_path));
     }
     result.format = ModelFormat::CyxModel;
 
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
     if (!ReadPackage(input_path,files)) { result.error_message=last_error_; return result; }
-    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(input_path), std::move(result));
+    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), std::move(result));
     if (graph_json && probe.valid && probe.has_graph) {
         const auto graph = files.find("graph.cyxgraph");
         if (graph != files.end()) graph_json->assign(graph->second.begin(), graph->second.end());
@@ -925,6 +958,14 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
     } catch (const std::exception& e) {
         result.valid = false;
         result.error_message = "Error parsing manifest: " + std::string(e.what());
+    }
+    if (const auto config = files.find("config.json"); config != files.end()) {
+        try {
+            result.input_shape = JsonToConfig(nlohmann::json::parse(config->second.begin(), config->second.end())).input_shape;
+        } catch (const std::exception& e) {
+            result.valid = false;
+            result.error_message = "Error parsing config.json: " + std::string(e.what());
+        }
     }
 
     if (files.count("weights/manifest.json")) {
@@ -1086,7 +1127,7 @@ bool CyxModelFormat::ExtractRLPolicy(const std::string& input_path, std::string&
 bool CyxModelFormat::ReadPackage(
     const std::string& input_path,
     std::map<std::string, std::vector<uint8_t>>& files) {
-    try { files = CyxModelArchive::Read(input_path); return true; }
+    try { files = CyxModelArchive::Read(PathFromText(input_path)); return true; }
     catch (const std::exception& e) { last_error_ = e.what(); return false; }
 }
 
@@ -1104,7 +1145,7 @@ bool CyxModelFormat::CreateArchive(
     bool compress) {
     try {
         if (compress) throw std::runtime_error("CYXW v3 compression is not implemented; disable Compress");
-        CyxModelArchive::WriteBinary(output_path, files);
+        CyxModelArchive::WriteBinary(PathFromText(output_path), files);
         spdlog::info("Created CYXW v3 binary model: {}", output_path);
         return true;
     } catch (const std::exception& e) { last_error_ = e.what(); return false; }

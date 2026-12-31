@@ -51,6 +51,10 @@ void ApplyReach(ServerAddressView& view, const ServerReach& reach);
 // No reply (status 0) or one the door did not write: every service not reachable.
 ServerReach ReachFromFrontDoorHealth(int http_status, const std::string& body);
 
+// GET /health at the sign-in service's own address. A front door that stands there
+// answers 503 for any service that is down, so its body says whether it is this one.
+ServiceReach ReachFromApiHealth(int http_status, const std::string& body);
+
 const char* ReachWord(ServiceReach reach);
 
 // A gRPC address for people: "https://h:443" -> "h:443 (TLS)".

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-25
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -81,6 +81,20 @@ for 3 epochs.", and Run details shows the stop code
 example "7 of 10 epochs". An early stop is a controlled end, not a failure:
 the best checkpoint is loaded back as for a finished run.
 
+A time-to-event run is judged by its C-index instead: the best checkpoint
+is the epoch with the highest validation C-index, patience counts the checks
+without a new best one, and the stop code is
+`validation_c_index_plateau_patience_3`. After each validation the Console
+says which epoch leads: `Best so far: epoch 21, val_c_index=0.731`.
+A [noise removal run](remove-noise.md) is judged the same way by its SI-SDR
+gain, with the stop code `validation_si_sdr_gain_plateau_patience_3`.
+
+A graph with a **Pair Metrics** node over every pair of the part is judged by its
+equal error rate in the same way: the lowest validation rate is the best epoch, and
+the stop code is `validation_eer_plateau_patience_3`. The best checkpoint also keeps
+the threshold and the scores of the Test pairs. See [Tell people apart by
+voice](tell-people-apart-by-voice.md).
+
 A plugin can also end a run early; Run details then shows
 `plugin_requested_early_stop`.
 
@@ -117,13 +131,24 @@ Each run writes a resume checkpoint in its folder at every epoch end
 seeds and where the run is. The Data Loader's **Keep resume checkpoints**
 (Properties, or the **Checkpoints** tab of its dialog; 0 to 100, default 1)
 says how many the run keeps; 0 keeps none. A new Data Loader starts with
-**Preferences > Training > Resume checkpoints**. **Stop and keep a
-checkpoint** (beside **Stop**) also keeps one at the batch the run is on.
-With **Gradient accumulation** above 1, a stop between two optimizer steps
-keeps nothing at that batch (its gradients are not in the weights yet): the
-log and the run's trace say so, and the run continues from its newest resume
-checkpoint. A stop while a generation preview runs after an epoch keeps that
-whole epoch.
+**Preferences > Training > Resume checkpoints**.
+
+In a long epoch the run also writes one inside it, every 15 minutes
+(**Checkpoint every (minutes)**, 0 to 1440; 0 = only at epoch ends), at the
+next finished optimizer step, so a crash or a power cut costs minutes, not
+the epoch. The next checkpoint replaces it: it comes on top of those **Keep
+resume checkpoints** counts. A graph saved before this setting existed gets
+the 15 minutes too.
+
+**Stop and keep a checkpoint** (beside **Stop**) also keeps one at the batch
+the run is on. With **Gradient accumulation** above 1, a stop between two
+optimizer steps first trains the batches that step still needs (no checkpoint
+can hold gradients that are not in the weights yet), then saves and stops.
+**Stop** pressed after it ends the run at once: the log and the run's trace
+say that no checkpoint holds that batch, and the run continues from its
+newest resume checkpoint. A stop at a Studio Debugger breakpoint trains the
+batch it holds and keeps it. A stop while a generation preview runs after an
+epoch keeps that whole epoch.
 
 1. In the Studio, open the graph the run trained.
 2. Choose **Train > Resume a run...**. The window lists the resume
@@ -132,7 +157,10 @@ whole epoch.
    a row for each): **Run**, **Continues at** ("start of epoch 4", or
    "epoch 3, after batch 412" for a run stopped with a checkpoint),
    **Saved (UTC)** and **Exact**. The menu item and **Resume** are greyed
-   out, with the reason on hover, while a training or a PPO run is running.
+   out, with the reason on hover, while a training or a reinforcement
+   learning run is running. For a reinforcement learning graph the window
+   lists that graph's runs instead: see
+   [Checkpoints](../../usage/rl_training.md#checkpoints-go-on-with-a-run-and-keep-its-best-policy).
 3. Select a row, then select **Resume**. The run continues in its own folder
    up to the Data Loader's **Epochs**, and the Training Dashboard's curves
    go on from the epoch it stopped in. The Dashboard's header says the run

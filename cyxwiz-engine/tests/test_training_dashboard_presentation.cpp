@@ -81,6 +81,13 @@ const td::Card* Find(const std::vector<td::Card>& cards, const std::string& id) 
 }  // namespace
 
 int main() {
+    // Before the first figure: a run under way is never told to press Train.
+    Check(td::EmptyWordsOf(false).hint.find("Press Train") != std::string::npos, "no run: how to start one");
+    const auto waiting = td::EmptyWordsOf(true);
+    Check((waiting.title + waiting.hint + waiting.note).find("Press Train") == std::string::npos,
+          "a run under way is not told to press Train");
+    Check(waiting.note.find("prepared") != std::string::npos, "a run under way says what it waits for");
+
     // Completed: the epoch-10 values, not the last batch window.
     td::RunFacts done = Run(10, 0);
     // The run's last batch window (0.2322 on the old card) after the epoch end.
@@ -111,6 +118,14 @@ int main() {
     Check(time && time->label == "Total time" && time->value == "2.2s" && time->line2 == "10 of 10 epochs, 0.22s each",
           "total time keeps a tenth: " + (time ? time->value + " / " + time->line2 : ""));
     Check(cards.size() == 5, "five cards");
+    // A change too small for the card's figures is none, neither good nor bad.
+    td::RunFacts still = done;
+    still.val_accuracy.y.back() = still.val_accuracy.y[still.val_accuracy.y.size() - 2] - 0.001;
+    cards = td::BuildCards(still);
+    vacc = Find(cards, "##kpi_val_acc");
+    Check(vacc && vacc->change == "no change since epoch 9" && vacc->direction == 0 &&
+              vacc->change_tone == td::Tone::Plain,
+          "a change below 0.01 points: " + (vacc ? vacc->change : ""));
 
     // Training: epoch 6, batch 10 of 12.
     td::RunFacts running = Run(5, 10);
@@ -187,6 +202,7 @@ int main() {
     h.test_accuracy = 0.9415;
     td::Header head = td::BuildHeader(done, h);
     Check(head.state == td::RunState::Completed && head.pill == "Completed", "completed");
+    Check(td::ShowsRunTrace(done, h), "completed run shows trace");
     Check(head.status == "All 10 epochs in 2.2s", "status: " + head.status);
     Check(head.show_progress && head.progress == 1.0, "a full bar");
     Check(head.where == "Ran on the CPU (ArrayFire CPU) \xC2\xB7 compatibility policy", "where: " + head.where);
@@ -240,6 +256,7 @@ int main() {
           "three engine tasks and the rest counted");
     live.paused = true;
     Check(td::BuildHeader(running, live).pill == "Paused", "paused");
+    Check(td::ShowsRunTrace(running, live), "paused run shows trace");
     live.paused = false;
     live.waiting_for_gpu = "Another run holds the GPU (Cats vs dogs)";
     head = td::BuildHeader(running, live);
@@ -247,6 +264,7 @@ int main() {
               head.where.empty(),
           "waiting for the GPU: no route yet");
     Check(!head.pause_offered && td::BuildHeader(running, h).pause_offered, "waiting for the GPU: Stop only");
+    Check(!td::ShowsRunTrace(running, live), "waiting run does not poll a previous trace");
     live.paused = true;
     Check(td::BuildHeader(running, live).pause_offered, "paused before the wait keeps Resume");
     live.paused = false;
@@ -339,17 +357,17 @@ int main() {
     cyxwiz::MissingColumn x1;
     x1.name = "x1";
     x1.rows = 2;
-    e.missing_columns = {x1};
+    e.missing_columns = std::span<const cyxwiz::MissingColumn>(&x1, 1);
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values (empty cells or NaN), which training does not use." &&
               head.missing_values && row(head, "Stop code") == "missing_values",
           "missing values: " + head.outcome);
-    e.missing_columns.front().at_least = true;
+    x1.at_least = true;  // the next frame reads the same column without copying it
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values the check before training could not see (NaN in a "
                           "file on disk).",
           "NaN read from disk: " + head.outcome);
-    e.missing_columns.clear();
+    e.missing_columns = {};
 
     // A regression run: no accuracy anywhere.
     td::HeaderFacts reg = h;
@@ -377,17 +395,51 @@ int main() {
           "preference: " + head.test);
 
     // A time-to-event run (Cox Loss): the held-out test's C-index, no
-    // accuracy in the test line, the active model or the cards.
+    // accuracy in the test line, the active model or the cards. The active
+    // model names the C-index that chose its epoch, then the loss.
     td::HeaderFacts tte = h;
-    tte.time_to_event = true;
-    tte.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    tte.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
+    tte.test_measure.text = "0.718 (A 0.733, B 0.703)";
     tte.test_loss = 4.4761;  // a Cox loss: about the log of the risk sets' size
     tte.checkpoint_val_loss = 4.3125;
+    tte.checkpoint_val_measure = 0.7214;
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 4.4761" &&
-              head.active_model_detail == "(validation loss 4.3125)",
+              head.active_model_detail == "(validation C-index 0.721, loss 4.3125)",
           "time to event: " + head.test + " " + head.active_model_detail);
-    tte.test_c_index_text.clear();
+    {
+        // Validation rows of classes that are not in Train have the measure and no loss.
+        td::HeaderFacts measure_only = tte;
+        measure_only.has_checkpoint_validation = false;
+        head = td::BuildHeader(done, measure_only);
+        Check(head.active_model_detail == "(validation C-index 0.721)", "the measure alone: " + head.active_model_detail);
+        // A measure beside accuracy: all three.
+        td::HeaderFacts beside = h;
+        cyxwiz::RunMeasure rate;
+        rate.name = "Error rate";
+        rate.unit = "%";
+        rate.scale = 100.0;
+        rate.decimals = 1;
+        rate.higher_is_better = false;
+        rate.instead_of_accuracy = false;
+        beside.measure = std::make_shared<const cyxwiz::RunMeasure>(rate);
+        beside.checkpoint_val_measure = 0.094;
+        head = td::BuildHeader(done, beside);
+        Check(head.active_model_detail == "(validation error rate 9.4 %, loss 0.2554, accuracy 92.61%)",
+              "a measure beside accuracy: " + head.active_model_detail);
+        // One that does not judge the run did not choose the epoch.
+        rate.judges_run = false;
+        beside.measure = std::make_shared<const cyxwiz::RunMeasure>(rate);
+        head = td::BuildHeader(done, beside);
+        Check(head.active_model_detail == "(validation loss 0.2554, accuracy 92.61%)",
+              "a measure that does not judge the run: " + head.active_model_detail);
+        // No value: only the loss is known.
+        td::HeaderFacts unknown = tte;
+        unknown.checkpoint_val_measure.reset();
+        head = td::BuildHeader(done, unknown);
+        Check(head.active_model_detail == "(validation loss 4.3125)", "no value: " + head.active_model_detail);
+    }
+    tte.test_measure.text.clear();
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index (no comparable pair), loss 4.4761", "time to event, no pair: " + head.test);
     {
@@ -398,7 +450,8 @@ int main() {
         Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
               "before an epoch finishes a run shows its Accuracy card");
         td::RunFacts tte_run = plain_run;
-        tte_run.time_to_event = td::RunFacts::TimeToEvent{};
+        tte_run.measure = td::RunFacts::Measure{};
+        tte_run.measure->what = tte.measure;
         Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
               "a time-to-event run shows no Accuracy card, even before an epoch finishes");
     }
@@ -423,7 +476,12 @@ int main() {
     td::HeaderFacts idle;
     head = td::BuildHeader(none, idle);
     Check(head.pill == "Idle" && head.status == "No training run yet" && !head.show_progress, "idle");
+    Check(!td::ShowsRunTrace(none, idle), "idle dashboard does not poll traces");
+    idle.preparing = true;
+    Check(!td::ShowsRunTrace(done, idle), "preparation hides a previous trace");
+    idle.preparing = false;
     idle.checkpoint_loaded = true;
+    Check(!td::ShowsRunTrace(done, idle), "checkpoint does not inherit training trace");
     idle.checkpoint_epoch = 4;
     idle.checkpoint_path = "best";
     idle.has_checkpoint_validation = true;
@@ -455,7 +513,8 @@ int main() {
     prep.preparation_failed = true;
     prep.preparation_error = "The label column 'target' is missing.";
     head = td::BuildHeader(none, prep);
-    Check(head.pill == "Preparation failed" && head.outcome == prep.preparation_error && head.outcome_tone == td::Tone::Error,
+    Check(head.pill == "Preparation failed" && head.status == "Training did not start" &&
+              head.outcome == prep.preparation_error && head.outcome_tone == td::Tone::Error,
           "preparation failed");
 
     // The Runs card: the digits run, then a stopped GPU run with no test rows.
@@ -651,6 +710,8 @@ int main() {
           "two losses: the loss card's line");
     Check(td::LossColour(0) == 1 && td::LossColour(4) == 0 && td::LossColour(5) == 1, "loss colours cycle after five");
     Check(td::LossScopeWords(td::LossScope::EveryRow) == "over every row", "a table's loss: over every row");
+    Check(td::LossScopeWords(td::LossScope::OwnSamples) == "over each clip's own samples",
+          "a sound's loss: over each clip's own samples");
 
     if (g_failures) {
         std::printf("%d training dashboard checks failed\n", g_failures);

@@ -1,19 +1,81 @@
 #pragma once
 
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 #include <filesystem>
+#include <system_error>
+#include <vector>
 
 namespace cyxwiz::servernode {
 
-// Where remote jobs put their fetched dataset files: CYXWIZ_NODE_DATA_DIR if
-// set (put it on a data drive), else the temp folder.
+// The folder an environment variable names, or none. A user's name, and so their
+// folder's, can have letters that the code page of Windows lacks.
+inline std::filesystem::path FolderInVariable(const char* variable) {
+#ifdef _WIN32
+    const wchar_t* value = _wgetenv(std::filesystem::path(variable).c_str());
+#else
+    const char* value = std::getenv(variable);
+#endif
+    return value ? std::filesystem::path(value) : std::filesystem::path();
+}
+
+// The node's own folder for what remote jobs bring and make, in
+// CYXWIZ_NODE_DATA_DIR if set (put it on a data drive). It is cleaned at a
+// start, so it never is the folder the owner named. Else in the user's folder
+// for such data: a checkpoint has to be there after a restart of the computer,
+// and the temp folder of Linux often is in memory.
 inline std::filesystem::path NodeDataRoot() {
-    if (const char* configured = std::getenv("CYXWIZ_NODE_DATA_DIR"); configured && *configured) {
-        return configured;
+    auto base = FolderInVariable("CYXWIZ_NODE_DATA_DIR");
+#if defined(__APPLE__)
+    if (base.empty() && !FolderInVariable("HOME").empty()) base = FolderInVariable("HOME") / "Library" / "Caches";
+#elif !defined(_WIN32)
+    if (base.empty()) base = FolderInVariable("XDG_CACHE_HOME");
+    if (base.empty() && !FolderInVariable("HOME").empty()) base = FolderInVariable("HOME") / ".cache";
+#endif
+    return (base.empty() ? std::filesystem::temp_directory_path() : base) / "cyxwiz-node";
+}
+
+// The node's own folder in the user's profile: its sign-in and its log. Empty when
+// the system names no profile.
+inline std::filesystem::path NodeUserDir() {
+#ifdef _WIN32
+    const auto base = FolderInVariable("APPDATA");
+    return base.empty() ? base : base / "CyxWiz" / "server-node";
+#elif defined(__APPLE__)
+    const auto home = FolderInVariable("HOME");
+    return home.empty() ? home : home / "Library" / "Application Support" / "CyxWiz" / "server-node";
+#else
+    auto base = FolderInVariable("XDG_CONFIG_HOME");
+    if (base.empty()) {
+        base = FolderInVariable("HOME");
+        if (base.empty()) return base;
+        base /= ".config";
     }
-    return std::filesystem::temp_directory_path() / "cyxwiz-node";
+    return base / "cyxwiz" / "server-node";
+#endif
+}
+
+// Where the node's log goes. `setting`: logging.file; a relative path starts at the
+// settings file's folder, empty is server-node.log in the node's own folder.
+inline std::filesystem::path NodeLogFile(const std::string& setting, const std::string& config_path) {
+    if (setting.empty()) return NodeUserDir() / "logs" / "server-node.log";
+    const std::filesystem::path file(setting);
+    return file.is_relative() ? std::filesystem::path(config_path).parent_path() / file : file;
+}
+
+// A job's name as a folder's.
+inline std::string NodeJobFolder(const std::string& job_id) {
+    std::string folder;
+    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
+    return folder.empty() ? "job" : folder;
+}
+
+// The dataset files a remote job fetched. Removed when the job finishes.
+inline std::filesystem::path NodeJobDataDir(const std::string& job_id) {
+    return NodeDataRoot() / "jobs" / NodeJobFolder(job_id);
 }
 
 // A job's resume checkpoints (TOFIX118 P4e-3): kept apart from its fetched
@@ -21,9 +83,47 @@ inline std::filesystem::path NodeDataRoot() {
 // A job re-sent with the same id (node restart, Engine reconnect) resumes
 // from them.
 inline std::filesystem::path NodeJobCheckpointDir(const std::string& job_id) {
-    std::string folder;
-    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
-    return NodeDataRoot() / "checkpoints" / (folder.empty() ? std::string("job") : folder);
+    return NodeDataRoot() / "checkpoints" / NodeJobFolder(job_id);
+}
+
+// A job's trained model, until its Engine can no longer fetch it.
+inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
+    return NodeDataRoot() / "models" / NodeJobFolder(job_id);
+}
+
+// Why a write to one of the node's files failed, for whoever sent the job. Ask at
+// once: the next call to the system forgets it.
+inline std::string WhyNotWritten() {
+    const int error = errno;
+    if (error == ENOSPC) return "the disk of this node is full";
+    return error ? std::generic_category().message(error) : std::string("the disk of this node did not take it");
+}
+
+// How long a job that did not finish can still go on from its checkpoints here.
+inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};
+
+// The job came back: its checkpoints are not among those that nobody comes back for.
+inline void UseJobCheckpoints(const std::string& job_id) {
+    std::error_code none_yet;
+    std::filesystem::last_write_time(NodeJobCheckpointDir(job_id), std::filesystem::file_time_type::clock::now(), none_yet);
+}
+
+// Deletes checkpoints nobody came back for. `starting`: no job runs yet, so
+// what a crash left of fetched data and models belongs to no job any more.
+inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (starting) {
+        for (const char* folder : {"jobs", "models", "groups"}) fs::remove_all(root / folder, ec);
+    }
+    const auto oldest = fs::file_time_type::clock::now() - kNodeCheckpointsKept;
+    std::vector<fs::path> old;
+    for (fs::directory_iterator job(root / "checkpoints", ec), end; !ec && job != end; job.increment(ec)) {
+        std::error_code unread;
+        const auto changed = fs::last_write_time(job->path(), unread);
+        if (!unread && changed < oldest) old.push_back(job->path());
+    }
+    for (const auto& folder : old) fs::remove_all(folder, ec);
 }
 
 }  // namespace cyxwiz::servernode

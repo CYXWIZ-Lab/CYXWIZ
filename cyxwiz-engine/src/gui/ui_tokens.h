@@ -96,6 +96,10 @@ struct Tokens {
 
 // Rebuilt at most once per frame from the active ImGui style.
 const Tokens& CurrentTokens();
+// How much larger than 1x a screen draws its fonts (Windows at 150%: 1.5). The
+// spacing, rounding and padding above grow with them. The Engine and the
+// installer leave it at 1; the Server Node's window sets it.
+void SetScreenScale(float scale);
 // The same derivation for any style (tests, previews).
 Tokens BuildTokens(const ImGuiStyle& style);
 

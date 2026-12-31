@@ -1,5 +1,9 @@
 #include <cyxwiz/sequential.h>
 
+#include "../layers/sequence_steps_mask.h"
+
+#include <arrayfire.h>
+
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -17,14 +21,19 @@ void CopyIfPresent(std::map<std::string, Tensor>& destination,
     }
 }
 
+// Time first, the default, is not named: a chain's module names stay.
+const char* AxisName(SequenceTimeAxis axis) {
+    return axis == SequenceTimeAxis::BatchFirst ? ", batch first" : "";
+}
+
 } // namespace
 
 Conv1DModule::Conv1DModule(int in_channels, int out_channels, int kernel_size,
                            int stride, int padding, int dilation,
-                           bool use_bias, int groups)
+                           bool use_bias, int groups, SequenceTimeAxis axis)
     : layer_(std::make_unique<Conv1DLayer>(
           in_channels, out_channels, kernel_size, stride, padding, dilation,
-          use_bias, groups))
+          use_bias, groups, axis))
     , in_channels_(in_channels)
     , out_channels_(out_channels)
     , kernel_size_(kernel_size)
@@ -36,8 +45,7 @@ Conv1DModule::Conv1DModule(int in_channels, int out_channels, int kernel_size,
 
 Tensor Conv1DModule::Forward(const Tensor& input) {
     // The lengths serve this forward only (and its backward).
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -74,7 +82,7 @@ std::string Conv1DModule::GetName() const {
         std::to_string(padding_) + ", dilation=" +
         std::to_string(dilation_) + ", groups=" +
         std::to_string(groups_) + ", bias=" +
-        (use_bias_ ? "true" : "false") + ")";
+        (use_bias_ ? "true" : "false") + AxisName(layer_->Axis()) + ")";
 }
 
 Conv2DModule::Conv2DModule(int in_channels, int out_channels, int kernel_size,
@@ -278,12 +286,11 @@ std::string MaxPool2DModule::GetName() const {
         ", padding=" + std::to_string(padding_) + ")";
 }
 
-MaxPool1DModule::MaxPool1DModule(int pool_size, int stride, int padding)
-    : layer_(std::make_unique<MaxPool1DLayer>(pool_size, stride, padding)) {}
+MaxPool1DModule::MaxPool1DModule(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : layer_(std::make_unique<MaxPool1DLayer>(pool_size, stride, padding, axis)) {}
 
 Tensor MaxPool1DModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -294,15 +301,14 @@ Tensor MaxPool1DModule::Backward(const Tensor& grad_output) {
 std::string MaxPool1DModule::GetName() const {
     const SequenceWindow window = layer_->Window();
     return "MaxPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
-           ", padding=" + std::to_string(window.padding) + ")";
+           ", padding=" + std::to_string(window.padding) + AxisName(layer_->Axis()) + ")";
 }
 
-AvgPool1DModule::AvgPool1DModule(int pool_size, int stride, int padding)
-    : layer_(std::make_unique<AvgPool1DLayer>(pool_size, stride, padding)) {}
+AvgPool1DModule::AvgPool1DModule(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : layer_(std::make_unique<AvgPool1DLayer>(pool_size, stride, padding, axis)) {}
 
 Tensor AvgPool1DModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -313,7 +319,7 @@ Tensor AvgPool1DModule::Backward(const Tensor& grad_output) {
 std::string AvgPool1DModule::GetName() const {
     const SequenceWindow window = layer_->Window();
     return "AvgPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
-           ", padding=" + std::to_string(window.padding) + ")";
+           ", padding=" + std::to_string(window.padding) + AxisName(layer_->Axis()) + ")";
 }
 
 AvgPool2DModule::AvgPool2DModule(int pool_size, int stride, int padding)
@@ -384,10 +390,19 @@ Tensor SqueezeExcitationModule::Forward(const Tensor& input) {
     }
     input_cache_ = input;
     // Squeeze: each channel's mean [C,N] as rows [N,C]; excite: one value per channel in (0, 1).
-    reduce_out_ = reduce_->Forward(pool_->Forward(input).Transpose());
+    MakeGate(pool_->Forward(input).Transpose());
+    return input * Over(shape);
+}
+
+void SqueezeExcitationModule::MakeGate(const Tensor& squeezed) {
+    reduce_out_ = reduce_->Forward(squeezed);
     expand_out_ = expand_->Forward(activation_->Forward(reduce_out_));
     gate_ = gate_activation_->Forward(expand_out_);
-    return input * Over(shape);
+}
+
+Tensor SqueezeExcitationModule::GateBackward(const Tensor& to_gate) {
+    const Tensor to_reduced = expand_->Backward(gate_activation_->Backward(to_gate, expand_out_));
+    return reduce_->Backward(activation_->Backward(to_reduced, reduce_out_));
 }
 
 Tensor SqueezeExcitationModule::Backward(const Tensor& grad_output) {
@@ -397,9 +412,7 @@ Tensor SqueezeExcitationModule::Backward(const Tensor& grad_output) {
     // The map reaches the output directly (times the gate) and through the gate.
     const Tensor direct = grad_output * Over(grad_output.Shape());
     const Tensor to_gate = (grad_output * input_cache_).Sum(0, false).Sum(0, false).Transpose();  // [N,C]
-    const Tensor to_reduced = expand_->Backward(gate_activation_->Backward(to_gate, expand_out_));
-    const Tensor to_pooled = reduce_->Backward(activation_->Backward(to_reduced, reduce_out_));
-    return direct + pool_->Backward(to_pooled.Transpose());
+    return direct + pool_->Backward(GateBackward(to_gate).Transpose());
 }
 
 std::map<std::string, Tensor> SqueezeExcitationModule::GetParameters() {
@@ -442,6 +455,99 @@ std::string SqueezeExcitationModule::GetName() const {
     return name + ")";
 }
 
+namespace {
+
+// One value per row and channel [N,C] at every step of the sequence.
+af::array OverSteps(const af::array& rows, const std::vector<size_t>& shape, SequenceTimeAxis axis) {
+    if (axis == SequenceTimeAxis::BatchFirst) {
+        return af::tile(af::moddims(rows, rows.dims(0), 1, rows.dims(1)), 1, static_cast<unsigned>(shape[1]));
+    }
+    return af::tile(af::moddims(af::transpose(rows), 1, rows.dims(1), rows.dims(0)), static_cast<unsigned>(shape[0]));
+}
+
+// The sum of a sequence over its steps, [N,C].
+af::array SumOverSteps(const af::array& sequence, SequenceTimeAxis axis) {
+    if (axis == SequenceTimeAxis::BatchFirst) {
+        return af::moddims(af::sum(sequence, 1), sequence.dims(0), sequence.dims(2));
+    }
+    return af::transpose(af::moddims(af::sum(sequence, 0), sequence.dims(1), sequence.dims(2)));
+}
+
+// True at the row's own steps, for a sequence of `shape`.
+af::array RealSteps(const SequenceLengths& lengths, const std::vector<size_t>& shape, SequenceTimeAxis axis) {
+    const auto dim = [&](size_t i) { return static_cast<dim_t>(shape[i]); };
+    return axis == SequenceTimeAxis::BatchFirst
+               ? BatchFirstRealSteps(lengths, dim(0), dim(1), dim(2), "SequenceSqueezeExcitation")
+               : TimeFirstRealSteps(lengths, dim(0), dim(1), dim(2), "SequenceSqueezeExcitation");
+}
+
+}  // namespace
+
+SequenceSqueezeExcitationModule::SequenceSqueezeExcitationModule(size_t channels, size_t squeeze_channels,
+                                                                 SqueezeExcitationOptions options,
+                                                                 SequenceTimeAxis axis)
+    : SqueezeExcitationModule(channels, squeeze_channels, options),
+      mean_(std::make_unique<SequencePoolLayer>(SequencePoolStatistic::Mean, axis)) {}
+
+std::string SequenceSqueezeExcitationModule::GetName() const {
+    std::string name = "Sequence" + SqueezeExcitationModule::GetName();
+    if (mean_->Axis() == SequenceTimeAxis::TimeFirst) name.insert(name.size() - 1, ", time first");
+    return name;
+}
+
+Tensor SequenceSqueezeExcitationModule::Forward(const Tensor& input) {
+    // The lengths serve this forward only (and its backward).
+    forward_lengths_ = TakeSequenceLengths();
+    const auto& shape = input.Shape();
+    const bool time_first = mean_->Axis() == SequenceTimeAxis::TimeFirst;
+    if (shape.size() != 3 || shape[time_first ? 1 : 2] != Channels()) {
+        throw std::invalid_argument(std::string("SequenceSqueezeExcitation expects ") +
+                                    (time_first ? "[T,C,N]" : "[N,T,C]") + " with C = " + std::to_string(Channels()));
+    }
+    mean_->SetSequenceLengths(forward_lengths_);
+    MakeGate(mean_->Forward(input));
+    try {
+        af::array output = input.GetSemanticArray() * OverSteps(gate_.GetSemanticArray(), shape, mean_->Axis());
+        if (forward_lengths_) {
+            output = af::select(RealSteps(*forward_lengths_, shape, mean_->Axis()), output, 0.0);
+        }
+        output.eval();
+        input_cache_ = input;
+        return Tensor::FromSemanticArray(output, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(
+            std::string("SequenceSqueezeExcitationModule::Forward failed on the ArrayFire device: ") + e.what());
+    }
+}
+
+Tensor SequenceSqueezeExcitationModule::Backward(const Tensor& grad_output) {
+    if (grad_output.Shape() != input_cache_.Shape() || gate_.Shape().size() != 2) {
+        throw std::invalid_argument("SequenceSqueezeExcitation: backward requires a matching forward pass");
+    }
+    const auto& shape = input_cache_.Shape();
+    try {
+        const af::array g = grad_output.GetSemanticArray();
+        // The sequence reaches the output directly (times the gate) and through the gate.
+        af::array product = g * input_cache_.GetSemanticArray();
+        af::array real;
+        if (forward_lengths_) {
+            real = RealSteps(*forward_lengths_, shape, mean_->Axis());
+            product = af::select(real, product, 0.0);  // whatever the padded steps hold
+        }
+        af::array to_gate = SumOverSteps(product, mean_->Axis());
+        to_gate.eval();
+        const Tensor to_mean = GateBackward(Tensor::FromSemanticArray(to_gate, gate_.Shape()));
+        af::array grad_input = g * OverSteps(gate_.GetSemanticArray(), shape, mean_->Axis()) +
+                               mean_->Backward(to_mean).GetSemanticArray();
+        if (forward_lengths_) grad_input = af::select(real, grad_input, 0.0);
+        grad_input.eval();
+        return Tensor::FromSemanticArray(grad_input, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(
+            std::string("SequenceSqueezeExcitationModule::Backward failed on the ArrayFire device: ") + e.what());
+    }
+}
+
 GlobalMaxPool2DModule::GlobalMaxPool2DModule()
     : layer_(std::make_unique<GlobalMaxPool2DLayer>()) {}
 
@@ -464,12 +570,25 @@ SequencePoolModule::SequencePoolModule(SequencePoolStatistic statistic, Sequence
 // The lengths given for this Forward (none: every step is real); the layer
 // keeps them for the Backward.
 Tensor SequencePoolModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
 Tensor SequencePoolModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+AttentivePoolModule::AttentivePoolModule(size_t channels, size_t attention_size, bool context, SequenceTimeAxis axis,
+                                         float std_epsilon)
+    : layer_(std::make_unique<AttentivePoolLayer>(channels, attention_size, context, axis, std_epsilon)) {}
+
+// The lengths as SequencePoolModule's.
+Tensor AttentivePoolModule::Forward(const Tensor& input) {
+    layer_->SetSequenceLengths(TakeSequenceLengths());
+    return layer_->Forward(input);
+}
+
+Tensor AttentivePoolModule::Backward(const Tensor& grad_output) {
     return layer_->Backward(grad_output);
 }
 

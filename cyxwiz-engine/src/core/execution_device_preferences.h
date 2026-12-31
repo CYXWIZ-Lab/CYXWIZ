@@ -559,10 +559,33 @@ inline bool ResolveRequestedExecutionRoute(
     return resolution.route_available;
 }
 
-// Resolves the requested selection against an inventory a caller has just
-// read (the Engine's start, a committed selection, Preferences > Devices).
+// Refreshing a preview or enumerating devices must not redirect worker threads.
 inline void RefreshExecutionRouteResolution(std::vector<DeviceInfo> inventory) {
     (void)ResolveExecutionRoute(std::move(inventory));
+}
+
+// Loading a saved selection records its last known index before discovery.
+// On startup or after exact run activation, correct only that process hint
+// when the same committed physical device has moved to a different index.
+inline void RecordResolvedSavedDevice(const ExecutionRouteResolution& route) {
+    if (!route.resolved || !route.route_available || !route.selection ||
+        route.selection->physical_fingerprint.empty() || route.device_id == route.selection->device_id)
+        return;
+    for (const auto& device : route.inventory) {
+        if (device.type != route.type || device.device_id != route.device_id || !device.device_selectable) continue;
+        std::lock_guard<std::mutex> lock(PendingExecutionDeviceSelectionMutex());
+        if (!SameExecutionDeviceSelection(route.selection, SavedExecutionDeviceSelectionSlot()) ||
+            !SameExecutionDeviceSelection(route.selection, RequestedExecutionDeviceSelectionLocked()))
+            return;
+        const auto process = Device::GetProcessDevice();
+        if (process && process->type == route.type && process->device_id == route.selection->device_id)
+            Device::RecordProcessDevice(route.type, route.device_id);
+        return;
+    }
+}
+
+inline void ResolveSavedDeviceAtStartup(std::vector<DeviceInfo> inventory) {
+    RecordResolvedSavedDevice(ResolveExecutionRoute(std::move(inventory)));
 }
 
 // The requested selection's resolution: the cached one, else (no inventory
@@ -684,15 +707,15 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     ExecutionPolicy execution_policy,
     const RouteUnsupportedReason& route_unsupported = {}) {
     const auto pending = GetPendingExecutionDeviceSelection();
-    const auto inventory = Device::GetAvailableDevices();
-    DeviceType requested_type = DeviceType::CPU;
-    int requested_device_id = 0;
-    std::string route_resolution_error;
-    if (!ResolveRequestedExecutionRoute(
-            inventory, requested_type, requested_device_id, route_resolution_error)) {
+    const auto route = ResolveExecutionRoute(Device::GetAvailableDevices());
+    if (!route.route_available) {
         throw std::runtime_error(
             "ArrayFire process device is unavailable before run preflight");
     }
+    const auto& inventory = route.inventory;
+    const auto requested_type = route.type;
+    const int requested_device_id = route.device_id;
+    const auto& route_resolution_error = route.error;
 
     const auto find_route = [&](DeviceType type, int device_id)
         -> const DeviceInfo* {
@@ -776,10 +799,10 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
             throw std::runtime_error(
                 "Requested ArrayFire device preflight failed (" +
                 FormatActivationFailure(requested_activation) +
-                "); ArrayFire CPU recovery is not qualified (" +
+                "). ArrayFire CPU recovery is not qualified (" +
                 effective_qualification.message +
-                "). Verify the device in Preferences > Devices > Verify Selected "
-                "(it also verifies the CPU recovery route), then train again");
+                "). Open Preferences > Devices and choose Verify for the requested device. "
+                "Verify the CPU separately for recovery, then train again.");
         }
 
         effective_activation =
@@ -831,6 +854,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
             context.Describe());
     }
 
+    if (!selection_fallback_applied) RecordResolvedSavedDevice(route);
     if (pending.has_value()) {
         ClearPendingExecutionDeviceSelection();
     }

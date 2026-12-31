@@ -1,12 +1,11 @@
 #include "cyxwiz/optimizers/sgd.h"
 #include "cyxwiz/tensor.h"
-#include "../arrayfire_backend_utils.h"
+#include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
 
 #include <cmath>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 #include <arrayfire.h>
 
@@ -18,18 +17,9 @@ namespace cyxwiz {
 
 SGDOptimizer::SGDOptimizer(double learning_rate, double momentum, double weight_decay, bool nesterov)
     : momentum_(momentum), weight_decay_(weight_decay), nesterov_(nesterov) {
-    if (!std::isfinite(learning_rate) || learning_rate < 0.0) {
-        throw std::invalid_argument(
-            "SGD optimizer requires a finite non-negative learning rate");
-    }
-    if (!std::isfinite(momentum_) || momentum_ < 0.0) {
-        throw std::invalid_argument(
-            "SGD optimizer requires finite non-negative momentum");
-    }
-    if (!std::isfinite(weight_decay_) || weight_decay_ < 0.0) {
-        throw std::invalid_argument(
-            "SGD optimizer requires finite non-negative weight decay");
-    }
+    optimizer_detail::ValidateNonNegative(learning_rate, "SGD", "learning rate");
+    optimizer_detail::ValidateNonNegative(momentum_, "SGD", "momentum");
+    optimizer_detail::ValidateNonNegative(weight_decay_, "SGD", "weight decay");
     if (nesterov_ && !(momentum_ > 0.0)) {
         throw std::invalid_argument(
             "SGD optimizer: Nesterov momentum requires momentum above 0");
@@ -48,6 +38,7 @@ std::map<std::string, double> SGDOptimizer::Hyperparameters() const {
 void SGDOptimizer::Step(std::map<std::string, Tensor>& parameters,
                         const std::map<std::string, Tensor>& gradients) {
     constexpr const char* kOperation = "SGDOptimizer::Step";
+    optimizer_detail::ValidateStep(step_count_, learning_rate_, kOperation);
     for (const auto& [name, param] : parameters) {
         const auto grad_it = gradients.find(name);
         if (grad_it == gradients.end()) {
@@ -73,9 +64,7 @@ void SGDOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         const Tensor& grad = grad_it->second;
 
-
         try {
-            const std::vector<size_t> parameter_shape = param.Shape();
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
             // L2 weight decay joins the gradient, as torch.optim.SGD does.
@@ -83,36 +72,27 @@ void SGDOptimizer::Step(std::map<std::string, Tensor>& parameters,
                 grad_gpu = grad_gpu + static_cast<float>(weight_decay_) * param_gpu;
 
             if (momentum_ > 0.0) {
-                // Initialize velocity if needed
-                if (velocity_.find(name) == velocity_.end()) {
-                    velocity_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
+                auto velocity = velocity_.find(name);
+                if (velocity == velocity_.end()) {
+                    velocity = velocity_.emplace(name, Tensor::Zeros(param.Shape(), DataType::Float32)).first;
                 }
-
-                const std::vector<size_t> velocity_shape =
-                    velocity_[name].Shape();
-                af::array v_gpu = velocity_[name].GetSemanticArray();
-
-                // v = momentum * v + grad
-                v_gpu = static_cast<float>(momentum_) * v_gpu + grad_gpu;
+                af::array v_gpu = static_cast<float>(momentum_) * velocity->second.GetSemanticArray() + grad_gpu;
                 // param = param - lr * v; Nesterov looks ahead: grad + momentum * v
                 const af::array step = nesterov_ ? grad_gpu + static_cast<float>(momentum_) * v_gpu : v_gpu;
                 param_gpu = param_gpu - static_cast<float>(learning_rate_) * step;
-                v_gpu.eval();
-                param_gpu.eval();
-
-                velocity_[name].SetFromSemanticArray(
-                    v_gpu, velocity_shape);
+                EvalArrays(v_gpu, param_gpu);
+                velocity->second.SetFromSemanticArray(v_gpu, param.Shape());
             } else {
                 // Simple SGD: param = param - lr * grad
                 param_gpu = param_gpu - static_cast<float>(learning_rate_) * grad_gpu;
                 param_gpu.eval();
             }
 
-            param.SetFromSemanticArray(param_gpu, parameter_shape);
-            continue;
+            param.SetFromSemanticArray(param_gpu, param.Shape());
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
 
     step_count_++;
@@ -124,7 +104,7 @@ void SGDOptimizer::ZeroGrad() {
 }
 
 bool SGDOptimizer::ExportState(OptimizerState& state, std::string& error) const {
-    if (!std::isfinite(learning_rate_) || learning_rate_ < 0.0 ||
+    if (!optimizer_detail::ValidNonNegative(learning_rate_) ||
         step_count_ < 0) {
         error = "SGD optimizer contains invalid runtime state.";
         return false;
@@ -159,10 +139,7 @@ bool SGDOptimizer::ImportState(
                 "' is incompatible with SGD.";
         return false;
     }
-    if (!std::isfinite(state.learning_rate) || state.learning_rate < 0.0) {
-        error = "SGD optimizer state has an invalid learning rate.";
-        return false;
-    }
+    if (!optimizer_detail::ValidateStateRate(state.learning_rate, "SGD", error)) return false;
     if (state.step_count < 0) {
         error = "SGD optimizer state has a negative step count.";
         return false;

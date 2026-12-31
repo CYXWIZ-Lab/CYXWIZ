@@ -14,6 +14,7 @@
 
 namespace cyxwiz {
 
+
 // Batches of an image Data Input from its prepared image set (TOFIX178 1.3b):
 // the images were decoded once (PrepareImageSet); a batch gathers its uint8
 // rows, uploads them once and turns them into float [0, 1] on the device,
@@ -65,6 +66,7 @@ public:
     void ExcludeFiles(const std::vector<std::string>& files);
 
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
+    std::optional<std::vector<size_t>> PhaseItems() const override { return Part(current_phase_); }
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
@@ -84,6 +86,7 @@ public:
     std::vector<int> ClassesOf(BatcherPhase phase) const;
     // The image numbers of a part, in set order (row ids of the prepared set).
     const std::vector<size_t>& Part(BatcherPhase phase) const;
+    const std::vector<size_t>& DecodeFailures() const { return decode_failures_; }
     // Each image's file, by image number (a batch's row ids).
     const std::vector<std::string>& Files() const;
     // A lookup by original row ID, independent of the batcher and mapped pixels.
@@ -100,6 +103,7 @@ private:
 
     std::shared_ptr<const PreparedImageSet> images_;
     SampleSplitSettings split_;
+    std::vector<size_t> decode_failures_;
 
     int batch_size_;
     bool shuffle_;
@@ -120,6 +124,7 @@ private:
 
     std::vector<size_t> epoch_order_;
     size_t current_idx_ = 0;
+    std::optional<uint32_t> augmentation_seed_;
 
     // The decoded [H, W, 3] image and the sample the model receives.
     image::ImageShape decoded_shape_;

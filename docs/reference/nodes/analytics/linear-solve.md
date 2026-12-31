@@ -44,7 +44,7 @@ A is the A columns of the Data input; b is the b columns of the b input (a secon
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Columns | A columns | `a_cols` | Text | (empty) |   | The run | Comma-separated columns of A; empty: every number column but b's. |
-| Columns | b columns | `b_cols` | Text | (empty) |   | The run | Comma-separated columns of b (in the b input, or in the same table) Required. |
+| Columns | b columns | `b_cols` | Text | (empty) |   | The run | Comma-separated columns of b (in the b input, or in the same table). Required. |
 |   | Method | `method` | Choice | `auto` | `auto`, `solve`, `least_squares` | The run | auto: the one solution for a square A of full rank, else least squares. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

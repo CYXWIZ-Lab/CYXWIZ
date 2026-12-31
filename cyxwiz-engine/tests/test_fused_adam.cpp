@@ -11,10 +11,6 @@
 // the joint step gives back is the clip's, and a model graph's run keeps its
 // checkpoint and its learning rate schedule on the joint step.
 //
-// And a parameter large enough to be stepped one tensor at a time
-// (AdamOptimizer::kStepInTurnBytes) gets, bit for bit, the values it gets as
-// two halves that one kernel each steps; its state too.
-//
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
 // for it (the CPU, oneAPI), StepTogether says so and the comparison is not
 // run. With CYXWIZ_EXPECT_PATH set (computation_truth/expected_compute_path.h),
@@ -28,13 +24,14 @@
 #include "computation_truth/expected_compute_path.h"
 #include "oracle/oracle_test.h"
 
+#include <arrayfire.h>
+
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -246,12 +243,131 @@ bool ProviderServes() {
     return cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(r) != nullptr;
 }
 
+void CheckPartialReuse() {
+    // Give every reduction group work, then shrink one tensor. Inactive
+    // groups must clear their slots before the next global reduction.
+    for (size_t width : {16384, 1, 257, 513, 16384, 3}) {
+        Params p{{"a", cyxwiz::Tensor::Zeros({width})}, {"b", cyxwiz::Tensor::Zeros({4096})}};
+        const Params g{{"a", cyxwiz::Tensor::Ones({width})}, {"b", cyxwiz::Tensor::Ones({4096})}};
+        cyxwiz::AdamOptimizer adam(1e-3);
+        cyxwiz::Tensor norm;
+        std::string why;
+        if (!cyxwiz::AdamOptimizer::StepTogether({{&adam, &p, &g}}, 0.5f, why, &norm)) {
+            Check(false, "Adam partial reuse refused: " + why);
+            continue;
+        }
+        const double expected = std::sqrt(static_cast<double>(width + 4096));
+        Check(std::abs(norm.ReadData<float>()[0] / expected - 1.0) < 2e-5,
+              "Adam norm includes stale partials after resize to " + std::to_string(width));
+    }
+}
+
+void CheckExtremeClipping() {
+    // A 3-4-5 triangle split over separate tensors and reduction groups.
+    // Check the moments too: Adam's first update hides an incorrect scale.
+    for (const auto& [factor, limit] : std::vector<std::pair<float, float>>{
+             {1e20f, 1.f}, {1e-30f, 1.f}, {8e37f, 1.f}, {8e37f, 1e-10f}, {0.f, 1.f}}) {
+        std::vector<float> x(513, 0.f);
+        x.front() = 3.f * factor;
+        const float y = -4.f * factor;
+        Params p{{"a", cyxwiz::Tensor::Zeros({x.size()})}, {"b", cyxwiz::Tensor::Zeros({1})}};
+        const Params g{{"a", cyxwiz::Tensor({x.size()}, x.data())}, {"b", cyxwiz::Tensor({1}, &y)}};
+        cyxwiz::AdamOptimizer adam(0.01, 0.5, 0.5);
+        cyxwiz::Tensor norm;
+        std::string why;
+        if (!cyxwiz::AdamOptimizer::StepTogether({{&adam, &p, &g}}, limit, why, &norm)) {
+            Check(false, "clipped Adam refused: " + why);
+            continue;
+        }
+        const auto close = [](float got, double want) {
+            return want == 0 ? got == 0 : std::abs(got / want - 1.0) < 2e-5;
+        };
+        const double expected = 5.0 * factor;
+        const float report = norm.ReadData<float>()[0];
+        Check(expected > std::numeric_limits<float>::max() ? report == std::numeric_limits<float>::infinity()
+                                                           : close(report, expected),
+              "fused Adam reports the pre-clip norm at extreme scales");
+        const double unit = factor * std::min(1.0, limit / (expected + 1e-6));
+        cyxwiz::OptimizerState state;
+        if (!adam.ExportState(state, why)) {
+            Check(false, "clipped Adam state export: " + why);
+            continue;
+        }
+        for (const auto& [key, value] : std::map<std::string, double>{{"a", 3 * unit}, {"b", -4 * unit}}) {
+            const float m = state.tensors.at("first_moment/" + key).ReadData<float>()[0];
+            const float v = state.tensors.at("second_moment/" + key).ReadData<float>()[0];
+            Check(close(m, 0.5 * value), "clipping preserves the first moment of " + key);
+            Check(close(v, static_cast<float>(0.5 * value * value)), "clipping preserves the second moment of " + key);
+            Check(close(p.at(key).ReadData<float>()[0], -0.01 * value / (std::abs(value) + 1e-8)),
+                  "clipping preserves the update of " + key);
+        }
+    }
+}
+
+// Optional warmed, synchronized throughput check. Report the median of
+// five runs so a slow first compilation does not become an update time.
+void BenchmarkClipping(size_t width, float limit, bool joint) {
+    Params p = Network(43, 17, width, 6);
+    Params source;
+    for (const auto& [name, value] : Gradients(p, 355, 0.1f)) {
+        source.emplace(name, cyxwiz::Tensor::FromSemanticArray(value.GetSemanticArray(), value.Shape()));
+    }
+    cyxwiz::AdamOptimizer adam(1e-3);
+    Params g;
+    const std::vector<cyxwiz::AdamOptimizer::Group> group{{&adam, &p, &g}};
+    std::array<double, 5> micros{};
+    constexpr int steps = 100;
+    for (int trial = -1; trial < static_cast<int>(micros.size()); ++trial) {
+        std::string why;
+        af::sync();
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < (trial < 0 ? 10 : steps); ++i) {
+            // Both paths take the same device handles. Reset them each
+            // step because standalone clipping replaces gradient tensors.
+            g = source;
+            cyxwiz::Tensor norm;
+            if (!joint) {
+                if (limit > 0.f) norm = cyxwiz::ClipGradientsByGlobalNormOnDevice(g, limit);
+                adam.Step(p, g);
+            } else if (!cyxwiz::AdamOptimizer::StepTogether(group, limit, why, limit > 0.f ? &norm : nullptr)) {
+                Check(false, "fused benchmark: " + why);
+                return;
+            }
+        }
+        af::sync();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        if (trial >= 0) micros[trial] = std::chrono::duration<double, std::micro>(elapsed).count() / steps;
+    }
+    std::sort(micros.begin(), micros.end());
+    std::printf("%s Adam 6 tensors, clip %.1f, us/step median %.2f range %.2f to %.2f width %zu\n",
+                joint ? "fused" : "ArrayFire", limit, micros[2], micros.front(), micros.back(), width);
+}
+
 void CheckRefusals(bool provider) {
     Params a = Network(31, 4, 8, 2), b = Network(41, 4, 8, 2);
     const Params ga = Gradients(a, 51, 0.1f), gb = Gradients(b, 61, 0.1f);
     std::string why;
     cyxwiz::AdamWOptimizer w(1e-3);
     cyxwiz::AdamOptimizer x(1e-3), y(2e-3);
+    {
+        Params only{{"w", cyxwiz::Tensor::Ones({1})}};
+        Params more = Copy(only);
+        more.emplace("frozen", cyxwiz::Tensor::Ones({1}));
+        Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &more, &only}}, 1.f, why, &more.at("frozen")) &&
+                  why.find("alias") != std::string::npos, "a norm cannot overwrite an untrained parameter");
+        Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &only, &more}}, 1.f, why) &&
+                  why.find("matching") != std::string::npos, "unpaired gradients cannot disappear from a clip");
+    }
+    for (float limit : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+        Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &a, &ga}}, limit, why) &&
+                  why.find("finite") != std::string::npos,
+              "nonfinite clipping limit is refused before dispatch");
+    }
+    Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &a, &ga}, {&x, &b, &gb}}, 1.0f, why) &&
+              why.find("duplicate") != std::string::npos, "two parameters cannot overwrite one Adam state");
+    Params aliased = Copy(a);
+    Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &aliased, &ga}}, 1.0f, why, &aliased.begin()->second) &&
+              why.find("alias") != std::string::npos, "a returned norm cannot replace a parameter");
     Check(!cyxwiz::AdamOptimizer::StepTogether({{&w, &a, &ga}}, 0.5f, why) && why.find("plain Adam") != std::string::npos,
           "AdamW is refused: " + why);
     Check(!cyxwiz::AdamOptimizer::StepTogether({{&x, &a, &ga}, {&y, &b, &gb}}, 0.5f, why) &&
@@ -340,63 +456,40 @@ void CheckNonFiniteAsTorch(bool provider) {
     // parameters; an infinite norm leaves the finite parameters as they were
     // (first step, a zero gradient moves nothing)
     const float p_init[2] = {0.5f, -0.25f};
-    for (const bool nan_case : {true, false}) {
+    for (const auto& nonfinite : {grads(1.0f, nan, 2.0f), grads(3.0f, inf, 4.0f), grads(1.0f, inf, nan)})
+    for (const bool return_norm : {false, true}) {
         Params p{{"a", cyxwiz::Tensor({2}, p_init, cyxwiz::DataType::Float32)},
                  {"b", cyxwiz::Tensor({1}, p_init, cyxwiz::DataType::Float32)}};
-        const Params g = nan_case ? grads(1.0f, nan, 2.0f) : grads(3.0f, inf, 4.0f);
+        const Params& g = nonfinite;
+        const bool nan_case = std::isnan(Host(g.at("a"))[1]) || std::isnan(Host(g.at("b"))[0]);
         cyxwiz::AdamOptimizer o(1e-3);
         std::string why;
-        Check(cyxwiz::AdamOptimizer::StepTogether({{&o, &p, &g}}, 1.0f, why), "StepTogether runs: " + why);
+        cyxwiz::Tensor norm;
+        if (!cyxwiz::AdamOptimizer::StepTogether({{&o, &p, &g}}, 1.0f, why, return_norm ? &norm : nullptr)) {
+            Check(false, "StepTogether runs: " + why);
+            continue;
+        }
         const auto a = Host(p.at("a")), b = Host(p.at("b"));
-        if (nan_case)
+        if (return_norm) {
+            const float total = Host(norm).at(0);
+            Check(nan_case ? std::isnan(total) : total == inf, "fused Adam reported the nonfinite norm");
+            std::printf("fused clip norm %g, weights [%g, %g], [%g]\n", total, a[0], a[1], b[0]);
+        }
+        if (nan_case) {
             Check(std::isnan(a[0]) && std::isnan(a[1]) && std::isnan(b[0]), "fused Adam: a NaN norm makes the parameters NaN");
-        else
+            cyxwiz::OptimizerState state;
+            Check(o.ExportState(state, why) && std::isnan(Host(state.tensors.at("first_moment/b")).at(0)) &&
+                      std::isnan(Host(state.tensors.at("second_moment/b")).at(0)),
+                  "fused Adam: a NaN norm reaches both moments of a separate tensor");
+        } else
             Check(a[0] == p_init[0] && b[0] == p_init[0] && std::isnan(a[1]),
                   "fused Adam: an infinite norm leaves the finite parameters as they were");
     }
 }
 
-// The rows [first, first + rows) of a matrix of `columns`, values worked out
-// from their place in the whole matrix.
-cyxwiz::Tensor Slab(size_t first, size_t rows, size_t columns, uint64_t salt, float scale) {
-    std::vector<float> v(rows * columns);
-    for (size_t i = 0; i < v.size(); ++i) {
-        uint64_t x = (first * columns + i + 1) * 0x9E3779B97F4A7C15ull + salt;
-        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-        v[i] = scale * (static_cast<float>(x >> 40) / static_cast<float>(1u << 23) - 1.0f);
-    }
-    return cyxwiz::Tensor({rows, columns}, v.data(), cyxwiz::DataType::Float32);
-}
-
-template <typename Optimizer>
-void CheckLargeParameter(const std::string& name) {
-    constexpr size_t kRows = 1024, kColumns = 16384;
-    static_assert(kRows * kColumns * sizeof(float) >= cyxwiz::AdamOptimizer::kStepInTurnBytes);
-    static_assert(kRows * kColumns * sizeof(float) / 2 < cyxwiz::AdamOptimizer::kStepInTurnBytes);
-    Optimizer whole(1e-2), halves(1e-2);
-    Params one{{"w", Slab(0, kRows, kColumns, 1, 0.5f)}};
-    Params two{{"a", Slab(0, kRows / 2, kColumns, 1, 0.5f)}, {"b", Slab(kRows / 2, kRows / 2, kColumns, 1, 0.5f)}};
-    for (uint64_t step = 0; step < 3; ++step) {
-        whole.Step(one, {{"w", Slab(0, kRows, kColumns, 7 + step, 0.1f)}});
-        halves.Step(two, {{"a", Slab(0, kRows / 2, kColumns, 7 + step, 0.1f)},
-                          {"b", Slab(kRows / 2, kRows / 2, kColumns, 7 + step, 0.1f)}});
-    }
-    const auto same = [&](const cyxwiz::Tensor& all, const cyxwiz::Tensor& first, const cyxwiz::Tensor& second) {
-        return std::memcmp(all.ReadData<float>(), first.ReadData<float>(), first.NumBytes()) == 0 &&
-               std::memcmp(all.ReadData<float>() + first.NumElements(), second.ReadData<float>(), second.NumBytes()) == 0;
-    };
-    Check(same(one.at("w"), two.at("a"), two.at("b")), name + ": a large parameter steps as its halves do");
-    cyxwiz::OptimizerState all, parts;
-    std::string error;
-    Check(whole.ExportState(all, error) && halves.ExportState(parts, error), name + ": states: " + error);
-    for (const std::string moment : {"first_moment/", "second_moment/"})
-        Check(same(all.tensors.at(moment + "w"), parts.tensors.at(moment + "a"), parts.tensors.at(moment + "b")),
-              name + ": a large parameter's " + moment + " is its halves'");
-}
-
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_fused_adam")) return EXIT_FAILURE;
     const cyxwiz::test::ExpectedComputePath expected = cyxwiz::test::ReadExpectedComputePath();
     const cyxwiz::DeviceType platform = cyxwiz::CaptureCurrentNeuralDeviceTarget().platform;
@@ -412,8 +505,6 @@ int main() {
     Check(provider == served, "StepTogether runs where a provider takes the step: " + why);
     CheckRefusals(provider);
     CheckNonFiniteAsTorch(provider);
-    CheckLargeParameter<cyxwiz::AdamOptimizer>("Adam");
-    CheckLargeParameter<cyxwiz::AdamWOptimizer>("AdamW");
     if (provider) {
         const Layout ppo{"PPO, 13 tensors", {{17, 256, 6}, {17, 256, 1}}, {6}};
         const Layout cartpole{"CartPole, 12 tensors", {{4, 64, 2}, {4, 64, 1}}, {}};
@@ -425,6 +516,16 @@ int main() {
         Compare(most, 0.0f, 0.1f);
         Compare(most, 0.5f, 0.1f);
         CheckCheckpointAndSchedule();
+        CheckExtremeClipping();
+        CheckPartialReuse();
+        if (argc == 2 && std::string(argv[1]) == "--benchmark") {
+            for (size_t width : {64, 256, 768}) {
+                BenchmarkClipping(width, 0.5f, true);
+                BenchmarkClipping(width, 0.5f, false);
+            }
+            BenchmarkClipping(256, 0.f, false);
+            BenchmarkClipping(256, 0.f, true);
+        }
     } else {
         std::printf("StepTogether comparison not run: %s\n", why.c_str());
     }

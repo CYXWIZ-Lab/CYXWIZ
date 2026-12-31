@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -46,7 +46,7 @@ Self-attention without softmax (Katharopoulos et al. 2020): per head, out_i = ph
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Attention | Embedding Dimension | `embed_dim` | Integer | `512` | `1-65536` | The run | Feature width of the input sequence. Required. |
 | Attention | Attention Heads | `num_heads` | Integer | `8` | `1-4096` | The run | Number of heads; embed_dim must divide evenly. Required. |
-| Attention | Feature Map | `feature_map` | Choice | `elu` | `elu`, `relu` | The run | Kernel feature map phi: elu = elu(x) + 1 (always positive), relu = max(x, 0) Required. |
+| Attention | Feature Map | `feature_map` | Choice | `elu` | `elu`, `relu` | The run | Kernel feature map phi: elu = elu(x) + 1 (always positive), relu = max(x, 0). Required. |
 | Advanced | Epsilon | `eps` | Number | `1e-6` | `0.0-1.0` | The run | Added to each normaliser to avoid division by zero. Advanced. |
 | Attention | Causal | `causal` | On / off | `false` |   | The run | Attend to the current and earlier positions only. Off: every position. On padded token rows the padded keys are left out of the sums either way. |
 | Advanced | Use Bias | `use_bias` | On / off | `true` |   | The run | Enable bias in the Q, K, V and output projections. Advanced. |

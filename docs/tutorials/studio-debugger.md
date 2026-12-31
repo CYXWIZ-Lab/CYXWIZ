@@ -1,0 +1,431 @@
+---
+title: Debug a digit classifier with Studio Debugger
+description: Check one sample, capture training, follow a digit through seven layers and replay the same value at two epochs.
+type: tutorial
+area: training
+audience: user
+status: experimental
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-29
+related:
+  - studio-debugger-differences.md
+  - studio-debugger-backward.md
+  - studio-debugger-sample-trace.md
+  - studio-debugger-watches.md
+  - ../user-guide/training/studio-debugger.md
+  - ../user-guide/training/layer-capture.md
+  - ../user-guide/training/inspect-layers.md
+---
+
+Follow one handwritten digit through a classifier. By the end you can
+point to the exact value that entered and left an attention layer,
+then check how that value changed during training.
+
+Allow about 20 minutes. Use a build with **Runtime > Watches** and the
+[Digits sequence example](../../examples/cyxgraph/digits_sequence/README.md).
+A CPU is enough. Use epoch 3, the final epoch in this example, wherever
+the screenshots show epoch 60. Your values can differ.
+
+![Model view with seven recorded layers, Cyx Attention selected and a histogram of 64 values for one digit](images/studio-debugger-layers-1.0.8.jpg)
+
+## 1. Open the project and check the input
+
+1. Copy the whole `examples/cyxgraph/digits_sequence` folder somewhere
+   writable. Keep `seq_digits.csv` beside `DigitsSequence.cyxwiz`.
+2. In **File > Open Project**, select the copied `DigitsSequence.cyxwiz`.
+   If the canvas is empty, open `digits_sequence.cyxgraph` in **Asset Browser**.
+3. On the canvas, choose **Fit**. Follow **Data Input** to
+   **Train/Val/Test Split**.
+   Each row has 64 pixel intensities and a digit label named `class`.
+4. In **View > Panels > Studio Debugger**, pick **Preflight** and select
+   **Run**. Check **Overview > Summary** for problems with the data,
+   shapes or loss before the model executes.
+5. In **Settings**, enable **Show trace timeline**. Drag the pane divider
+   to make room. **Reset pane sizes** restores the initial layout.
+
+## 2. Check one digit before training
+
+1. Choose **Full Workflow** and set **Sample** to `0`.
+   Open **Layer capture** and choose
+   **Training**. Set **Every N epochs** to `1`.
+2. Select **Batch of 8**. Keep activations, parameters and gradients
+   enabled. These settings also enable capture for Local Debug.
+   In **Plan**, select the final **Dense** layer. Star its output and
+   find the ten class scores in **Inspector**. Eight samples with ten
+   32-bit scores each need 320 bytes for that output. The input,
+   parameters and gradients have separate entries. Leave the limit high
+   enough for the other layers in this exercise. Review **Storage &
+   retention** before starting. [Read the capture plan](../user-guide/training/layer-capture.md#read-the-plan).
+3. In **Training subset**, leave **Sample target** at `100` and select **Run**.
+   The debugger checks the graph, tries real Train batches on a temporary
+   model, checks the selected digit with **Local Debug** and looks for
+   runtime events. **Partial coverage** can mean no live training events
+   were available. Read the individual steps in **Overview**.
+4. In **Training subset**, select a batch to see shapes, loss and gradients
+   in **Inspector**. Compare the first and last batches. **Sample target** is
+   a sample budget for **Smoke Run**. **Sample** chooses the digit for
+   **Local Debug**. In **Model > Construction** and **Shape comparison**,
+   check the model the engine built.
+5. In **Training > Local debug**, check **Loss and metrics** for the
+   sample's loss, then **Gradient health** for how the backward pass went.
+6. On the canvas, open **Debug** on **Train/Val/Test Split**. Find the partition
+   containing the selected row. The partition counts cover the prepared
+   data before class balancing.
+
+If a step fails, read **Issues** and **Fixes** in the inspector. On the
+canvas, right-click the affected node and choose **Explain in Studio Debugger**
+to check it with Preflight. After a correction, repeat **Local Debug**
+on the same sample.
+
+### Try one mode at a time
+
+Hover over each mode or select the information icon beside the chooser
+to see what it checks. To repeat the batch test by itself, choose
+**Smoke Run**, enter `33` in **Sample target** and select **Run**. With batches
+of 32 and enough Train rows, you get 64 rows. Open **Saved runs** and
+compare the target and result with your **Full Workflow** run.
+
+Select a step in the strip to read its result in **Inspector**. Select a
+node in **Graph outline** to see its findings. Expand **Graph trace** to
+see the connections. On a narrow panel, switch between **Workspace**,
+**Outline** and **Inspector**.
+
+For example, the spoken-digit graph uses batches of 16. With a target
+of 100 and 320 available training clips, the debugger checks seven
+batches. Select **Batch 7**. Its input has 16 clips, 32 frames and 40
+features per frame. Each clip has ten class scores. Select **Workspace**
+to return to the split and batch choices.
+
+![Compact CUDA inspector showing the last of seven spoken-digit batches, tensor shapes, loss, gradients and host timings](images/studio-debugger-batch-1.0.8.jpg)
+
+### Check a review with Local Debug
+
+Open **Review Sentiment Classifier** and select **Local Debug**. Set
+**Sample** to `7` and select **Run**. Read the input description in the
+**Local Debug** card. It should name the prepared row and its split. With
+a batch capture, the description lists a range and the first row's split.
+
+The tokenizer converts the sentence to token IDs. **Local Debug** uses the
+graph's prepared features and the matching sentiment label. Choose
+**Inspect layers** to follow the input through the embedding and classifier.
+Under **Full Workflow**, the Smoke step checks Train batches while Local
+Debug still starts at the row you chose. A validation or test row can be
+inspected without adding it to Train.
+
+![Full Workflow showing four training batches and a separate Local Debug capture starting at Test row 7](images/studio-debugger-sentiment-1.0.8.jpg)
+
+In this example, **Local Debug** shows rows 7–14 of `review_sentences`
+and 48 prepared features per row. The first review belongs to Test.
+The **Smoke** step checked 128 of the 2,400 Train rows. Both steps passed.
+The **Runtime** step has historical events only, which explains the
+**Partial coverage** result.
+
+### Reopen an image prediction
+
+For an image graph, choose **Preflight**. In **Data Pipeline Check**, turn
+on **Include in run** and select **Run**. Check the image shape in **Data**.
+This check prepares one Train batch and stops before the first layer.
+The digit example reads a table, so the image option stays hidden.
+
+On a supported image classifier, run **Smoke Run**. Compare the split
+bar with **Checked examples**. For example, 48 Train images, 6 validation
+images and 6 test images give two Train batches of 32 and 16 when the
+target is 100, batch size is 32 and **Drop last** is off. Select **Batch 2**
+to check the shorter input shape.
+
+For class-index labels and multiclass predictions, **Training images**
+shows the first batch. Select **Misclassified** and click a thumbnail.
+Compare **Label** with **Predicted** and check the class probabilities.
+The thumbnail shows the source before transforms. The scores come from
+the model's transformed input.
+
+Note the run ID and row number. Restart the engine, reopen the same
+project and choose that ID in **Saved runs**. Under **Training images**,
+select the same row and compare its scores. The debugger reads a saved
+preview and the original prediction, so this works even if the source
+image has moved. Older recordings without previews keep their batch
+measurements. Run **Smoke Run** again to capture a new gallery.
+
+New image recordings can contain recognizable pictures. Treat the local
+run folder as dataset material when sharing or backing it up.
+
+![Smoke Run with 48 Train images, two batches and the selected dog's class probabilities in Inspector](images/studio-debugger-run-modes-1.0.8.jpg)
+
+In this run, the image in row 53 is a dog. The temporary model gave
+the cat class 57.78%. **Passed** means that the training checks ran
+successfully. To judge the trained model, check the validation and test
+metrics after training.
+
+![Reopened Smoke results in Full Workflow with the Misclassified filter and the stored probabilities for dog image 40](images/studio-debugger-saved-images-1.0.8.jpg)
+
+This second recording shows **Saved previews before transforms**.
+With **Misclassified** selected, row 40 still shows the original dog's
+thumbnail and the 65.13% score for cat. Select **Return to Batch 1**
+to go back to the measurements for that batch.
+
+Choose **Runtime Trace** to inspect available events without starting
+another model step. See [the run modes](../user-guide/training/studio-debugger.md)
+for supported sources and limits.
+
+### Follow a missing value through a table
+
+For this optional exercise, use a copy of a numeric classification table.
+Give it three numeric inputs and a label. Leave one input blank in row 0.
+Connect **Data Input**, **Missing Value**, **Data Split**, **Data Loader**
+and **Normalize** in that order, then connect your classifier. Choose a
+mean fill for the affected feature and set Normalize to measure each
+column on the training rows.
+
+1. Set **Sample** to 0 and run **Local Debug**. Open **Runtime > Data
+   preparation**. Check the recording ID and the source row. Row numbers
+   start at zero.
+2. Choose **Data Split**. Check which partition owns row 0 and how many
+   rows went to Train, Validation and Test. The engine assigns membership
+   before fitting the mean, even when the fill node appears first on the
+   canvas.
+3. Choose **Fill missing**, then the affected column. **Before** should
+   say **Missing**. Compare **After** with the fill value in **Inspector**.
+   Use **Missing values** to visit the other recorded blanks. Select a
+   column that had a value and check that it passed through unchanged.
+4. Choose **Normalize**. Check the mean, standard deviation, scale and
+   offset. Multiply the prepared input by the scale and add the offset
+   to reproduce the displayed result. This is a calculation from the
+   fitted parameters. Use the tensor capture for the model's actual
+   floating-point output.
+5. Expand **Materialization details**. A **Cache hit** means the engine
+   reused prepared data. Earlier preparation time belongs to the run that
+   built the table. Open **Saved runs** and select the original recording
+   to inspect its steps.
+
+On a supported numeric table, **Smoke Run** starts the history at the
+first row actually drawn for its first batch. **Local Debug** uses the
+toolbar sample. In **Full Workflow**, check the row number again after
+the Local Debug step. The two selections can differ.
+
+In a synthetic example with 1,500 rows, Train had 1,050 rows and three
+blanks in one feature. The other 1,047 Train values averaged 0.01067116.
+The mean across all nonempty rows was 0.01050401. Seeing the first
+number in the filled cell helped verify that held-out rows did not
+influence the fit.
+
+![Row zero shows a missing x2 replaced with 0.010671156 and the Train distribution](images/studio-debugger-preparation-1.0.8.jpg)
+
+In the same example, press the right arrow in **All rows** to reach
+row 1. This row belongs to Validation. Select **Normalize** and **x2**.
+The Inspector still reports 1,050 Train rows for the fit. Its scale and
+offset transform 1.087 into approximately 1.0841544.
+
+![Normalize Inspector for a validation row using statistics fitted on Train](images/studio-debugger-normalize-1.0.8.jpg)
+
+### Check a time-to-event prediction
+
+Open the [synthetic time-to-event example](../../examples/cyxgraph/time_to_event/README.md)
+and choose `time_to_event.cyxgraph`. The network predicts one log risk per
+row. A higher score means the model expects the event sooner.
+
+1. Set **Sample** to `0` and run **Local Debug**. Check the row number
+   and split in **Overview**. Cox Loss compares rows, so the debugger
+   places your row first and adds up to 31 others from the same split.
+2. Open **Training > Local debug > Gradient health**. Add **Events** and
+   **Censored**. The sum should equal **Rows**. A censored row can still
+   contribute to a comparison while it remains at risk.
+3. Select **Loss and metrics**. For 32 rows, expect scores of shape
+   `[32, 1]` and targets of shape `[32, 2]`. The two target fields are
+   duration and event. Each row has one score.
+4. Return to **Gradient health**. Inspect the last Dense layer. Adding
+   the same bias to every score leaves their ranking unchanged, so a
+   zero bias gradient can be expected. Check the weight gradient separately.
+   A **Penalty-only** update means regularization moved a parameter
+   whose data gradient was zero or missing.
+
+![Loss and metrics for a 32-row validation batch with 16 events, 16 censored rows and compatible scores and targets](images/studio-debugger-risk-1.0.8.jpg)
+
+In this recording, **Sample 1** belongs to Validation. All 32 rows
+come from that split. Counts depend on the split and selected row.
+
+If you see **Gradient check unavailable**, try another sample. The batch
+needs an observed event with another row still at risk at that time.
+A single row, an entirely censored batch or an isolated final event
+cannot establish whether the model learns. A local loss can differ from
+the loss on the whole training split.
+
+Return to the digit graph before continuing.
+
+## 3. Record training and compare epochs
+
+1. On the unchanged graph, start **Train** with **F5**. Wait for completion.
+2. In **Overview > Compare**, choose **Open saved runs**. If a run is
+   already open, choose **Change run**. Find the training recording by
+   project and time. If another window saved the recording, choose
+   **Refresh** in **Overview > Runs**. Use **All projects** to include
+   older recordings without a project identity. Choose **Compare** on
+   the matching row. Check the run ID and snapshot count in **Inspector**.
+   **Snapshots** lists the recorded epochs.
+3. In **Training > Loss & metrics**, select the last epoch on the curve.
+   The point summarizes the epoch. It cannot identify which digit
+   contributed most to the loss. You need a snapshot to inspect tensors.
+4. In **Model > Layers**, select **Cyx Attention** and **Item** 1.
+   Set **Compare with** to the first epoch. Compare **Values**, **Weights**
+   and **Gradients** for that layer.
+5. Select **Flatten**. It turns four positions of 16 values into 64 values.
+   The shape changes without any learned weights. **Dense** then gives
+   ten class scores. Check the predicted digit against the label in the
+   inspector.
+
+Open **Layer capture > Performance** for the selected recording. Compare
+the recorded payload with **Plan** and check for omissions. The two
+timers show where the snapshot spent time. Measuring the whole slowdown
+requires a matching run with capture off.
+
+For a lighter recording, choose **Every N epochs** and set it to **2**.
+A three-epoch run then keeps snapshots at epochs 2 and 3. The curve
+still contains all three points. To protect an output when the limit
+is tight, star it in **Plan** before training. After the first data load,
+check **Starred tensors retained** in **Performance** for the saved epoch.
+If a whole tensor exceeds the limit, the star cannot make it fit.
+
+The batch dimensions in this example are `8 × 4 × 16` at attention.
+Each digit contributes 64 numbers to the histogram. Compare **Item** 1
+across epochs to follow the same digit. Its gradients come from a fixed
+evaluation pass. To inspect gradients from the first training batch,
+enable [**Record backward history**](studio-debugger-backward.md) before
+training. The first digit in that batch can differ from **Item** 1.
+
+### Check which epoch was tested
+
+Try the time-to-event graph from section 2. Run **Train**. During a
+batch, the loss node says **C-index after pass** because the engine
+needs the complete pass to compare outcomes.
+
+After training, run **Runtime Trace** or **Full Workflow** to inspect
+the latest trace. Open **Runtime > Execution**. Check the historical
+run ID against the training recording in the recording picker. A
+debug check and a training recording have separate IDs.
+
+Suppose early stopping ends training at epoch 108 and the highest
+validation C-index occurred at epoch 68. Read the results in this order.
+
+| Result | What to check |
+| --- | --- |
+| **Training** | The last training epoch is 108. During a batch, C-index can remain pending until the epoch ends. |
+| **Validation** | Check the epoch printed beside the score. A skipped validation leaves the earlier measurement at its original epoch. |
+| **Best saved** | The checkpoint at 68 won on validation C-index, even if loss fell later. A resume file lets training continue and does not choose the winner. |
+| **Restored** | Confirm that the engine actually loaded the weights from 68. Saving a checkpoint alone cannot confirm this. |
+| **Held-out test** | Check the epoch and sample count. If the engine tested the restored weights, the test result belongs to 68. Test data plays no part in choosing the checkpoint. |
+
+Check the **Validation C-index** card on the Training Dashboard. Its
+best epoch should agree with the checkpoint decision in the console.
+The dashboard rounds the score for display. Two checkpoints can look
+tied even when the stored scores differ.
+
+![Training Dashboard and console both identify epoch 2 as the best checkpoint by validation C-index](images/studio-debugger-checkpoint-selection-1.0.8.jpg)
+
+In **Runtime > Execution**, select a result button to inspect the retained
+event. If the detailed event has expired, its saved result can still be
+visible. The inspector distinguishes the event's device from the device
+reported for the whole run. Use the **Checkpoints** filter to see saves
+and restores. Choose **Clear** to include all events again.
+
+In **Replay**, choose **Go to restored** when that epoch is available.
+The diamond marks the restored validation point. The solid training
+line and dashed validation line can coincide. The gap is validation
+minus training. For example, C-index values of 0.73 and 0.70 give a
+gap of +0.03. For accuracy, 73% and 70% give +3 percentage points.
+Regression runs show MAE and offer **Show RMSE**. Classification and
+regression checkpoints follow the lowest validation loss.
+
+Expand **Training log**. Select **All epochs**, then click another
+epoch on the curve. Its entry moves into view. Turn on **Original
+messages** to compare the summary with the saved epoch line. These
+choices carry across runs. Clear **Original messages** if an older
+recording has no saved messages.
+
+![Replay at epoch 2 with the restored validation point marked on both curves and epoch 2 highlighted in the training log](images/studio-debugger-run-metrics-1.0.8.jpg)
+
+In this short recording the model restored epoch 2. Its validation
+C-index was 0.4099 and its held-out C-index was 0.3988. The two scores
+measure different samples. Selecting epoch 1 changes the displayed
+snapshot and log entry while the diamond stays at epoch 2.
+
+A measured zero is a result. **No comparable pairs** means C-index
+could not be calculated. **Not recorded** means the evidence is missing
+or the metric type is unknown. You can still inspect the loss when it
+was saved.
+
+## 4. Follow a value through the recording
+
+1. In **Model > Graph path**, follow the saved connections from **LSTM**
+   through **Transformer Encoder** to **Cyx Attention**.
+2. Return to **Layers**, choose **Cyx Attention**, and set **Compare with**
+   to **None**. Open **Recorded tensor**.
+3. Select the output at **Offset** `0`. Read the two grids at the same
+   coordinate. In this run, the input was `2.36469626` and the output
+   was `-0.0318297595` for the first item.
+
+   ![Recorded tensor for item 1 with the first cell selected in both the input and output grids](images/studio-debugger-tensor-1.0.8.jpg)
+
+4. Select **Return to replay**. Use **Previous node** and **Next node**
+   to follow recorded calls. **Step In** reveals the call's saved tensors.
+   **Step Out** returns to that call. Internal operations are visible
+   only if the recording kept them.
+5. Choose **Nodes** and select **Replay**. Pause at **Flatten**. Switch to
+   **Epochs** to follow changes over training. **Events** appears when
+   the recording includes trace events. Playback speed controls the display.
+6. Use **Exit replay** to return to the layers. Open **Node Debug** on
+   the selected layer to revisit its recorded call.
+
+Reopen the copied project and select the same recording under **Saved runs**.
+In **Model > Layers**, check the inspector. With the matching graph and
+the original CSV available, the engine can reload the data and evaluate
+the saved model without another Local Debug run. Check whether the
+inspector reports a fresh evaluation or a recorded result.
+If **Only input memory estimates differ** appears, you can still
+follow the [saved result to its inputs](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs).
+
+### Check a saved run against the open graph
+
+Open the recording, then choose **Overview > Runs**. Select a node on
+the **Reference canvas** to see the recorded input and output pins.
+
+- **Link available** means the project, graph revision and pins match.
+  Choose **Focus in Studio** to select that node on the live canvas.
+- **Reference only** keeps navigation inside the recording. If you see
+  **Connections changed**, choose **Inspect changed input**. Compare the
+  source node and pin in the warning with the recorded route below the
+  canvas. Choose **Inspect recording** to open that node in replay.
+
+New graph files save the identities of every pin, including unused inputs.
+Older files may lack enough information to verify a match after reopening.
+If that happens, inspect the recording before editing any wires. Two nodes
+with the same name can represent different computations.
+
+## Clean up and continue
+
+To check a second recording, [find the first numerical difference between
+two training runs](studio-debugger-differences.md). Save **Activations** and
+**Gradients** to compare both forward outputs and parameter gradients.
+Use the same project, graph, device and seeds for both runs.
+
+To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
+Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
+Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
+
+Use [Explain one optimizer update](studio-debugger-sample-detail.md#explain-one-optimizer-update) to see how the recorded gradients, penalties and optimizer state changed a weight.
+[Inspect training and validation samples](studio-debugger-sample-detail.md) to follow pin gradients, transformations and loss contributions across heads.
+Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
+[Investigate a split](studio-debugger-sample-trace.md#investigate-a-split) to look for shared targets, check group separation and follow a feature back to its preprocessing history.
+To see how two loss heads contribute to one gradient, follow the
+[branching classifier tutorial](studio-debugger-backward.md).
+
+Use the same project in [Watch tensors and pause training](studio-debugger-watches.md)
+to stop on a specific input or output, follow its gradient and find the
+matching event in Console.
+To investigate a change across multiple batches, [check for sustained changes](studio-debugger-watches.md#6-check-for-sustained-changes).
+Compare activation shifts, small incoming gradients and persistently
+inactive ReLU units, then reopen the first warning in the saved run.
+To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)
+and close the copy. Keep its run folder if you want to reopen these snapshots.
+
+For other architectures, see [Inspect the layers](../user-guide/training/inspect-layers.md)
+and [See where the model looks](../user-guide/training/where-the-model-looks.md).

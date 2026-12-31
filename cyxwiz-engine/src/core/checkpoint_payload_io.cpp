@@ -228,14 +228,25 @@ bool WriteArchiveAtomic(
 using ByteSource = std::function<bool(char*, std::size_t)>;
 using TensorTaker = std::function<bool(Tensor&, std::string&)>;
 
-// Reads an archive of `archive_bytes` bytes, each tensor through `take` when
-// there is one. False with an empty `error` when `read` gave no more.
-bool ReadArchive(
+// One tensor an archive's header lists; the tensors' bytes follow the header
+// in the header's order.
+struct ArchivedTensor {
+    std::string name;
+    DataType type = DataType::Float32;
+    std::vector<std::size_t> shape;
+    std::size_t elements = 0;
+    std::uint64_t bytes = 0;
+};
+
+// Reads what an archive of `archive_bytes` bytes holds before its tensors'
+// bytes, which must fill the rest of it. False with an empty `error` when
+// `read` gave no more.
+bool ReadArchiveHead(
     std::uint64_t archive_bytes,
     const ByteSource& read,
-    const TensorTaker& take,
     const std::string& expected_payload_type,
     LoadedArchive& archive,
+    std::vector<ArchivedTensor>& tensors,
     std::string& error)
 {
     error.clear();
@@ -294,10 +305,12 @@ bool ReadArchive(
                 error = "checkpoint payload tensor metadata is invalid";
                 return false;
             }
-            const auto type = static_cast<DataType>(type_value);
+            ArchivedTensor tensor;
+            tensor.name = name;
+            tensor.type = static_cast<DataType>(type_value);
+            tensor.bytes = declared_bytes;
             std::size_t elements = 1;
-            std::vector<std::size_t> shape;
-            shape.reserve(shape_values.size());
+            tensor.shape.reserve(shape_values.size());
             for (const auto dimension : shape_values) {
                 if (dimension == 0 ||
                     dimension > std::numeric_limits<std::size_t>::max() ||
@@ -306,10 +319,11 @@ bool ReadArchive(
                     error = "checkpoint payload tensor shape is invalid";
                     return false;
                 }
-                shape.push_back(static_cast<std::size_t>(dimension));
+                tensor.shape.push_back(static_cast<std::size_t>(dimension));
                 elements *= static_cast<std::size_t>(dimension);
             }
-            const std::size_t element_bytes = DataTypeBytes(type);
+            tensor.elements = elements;
+            const std::size_t element_bytes = DataTypeBytes(tensor.type);
             if (element_bytes == 0 ||
                 elements > std::numeric_limits<std::size_t>::max() /
                                element_bytes ||
@@ -318,16 +332,7 @@ bool ReadArchive(
                 error = "checkpoint payload tensor byte size is invalid";
                 return false;
             }
-            Tensor tensor(shape, type);
-            if (!read(static_cast<char*>(tensor.MutableData()),
-                      static_cast<std::size_t>(declared_bytes))) {
-                return false;
-            }
-            if (take && !take(tensor, error)) return false;
-            if (!archive.tensors.emplace(name, std::move(tensor)).second) {
-                error = "checkpoint payload holds a tensor twice: " + name;
-                return false;
-            }
+            tensors.push_back(std::move(tensor));
             left -= declared_bytes;
         }
         if (left != 0) {
@@ -342,12 +347,93 @@ bool ReadArchive(
     }
 }
 
+// Reads an archive of `archive_bytes` bytes, each tensor through `take` when
+// there is one. False with an empty `error` when `read` gave no more.
+bool ReadArchive(
+    std::uint64_t archive_bytes,
+    const ByteSource& read,
+    const TensorTaker& take,
+    const std::string& expected_payload_type,
+    LoadedArchive& archive,
+    std::string& error)
+{
+    std::vector<ArchivedTensor> listed;
+    if (!ReadArchiveHead(archive_bytes, read, expected_payload_type, archive, listed, error)) return false;
+    for (const ArchivedTensor& entry : listed) {
+        Tensor tensor(entry.shape, entry.type);
+        if (!read(static_cast<char*>(tensor.MutableData()),
+                  static_cast<std::size_t>(entry.bytes))) {
+            return false;
+        }
+        if (take && !take(tensor, error)) return false;
+        if (!archive.tensors.emplace(entry.name, std::move(tensor)).second) {
+            error = "checkpoint payload holds a tensor twice: " + entry.name;
+            return false;
+        }
+    }
+    return true;
+}
+
+using Preview = std::map<std::string, CheckpointSlice>;
+
+// Each tensor's first values, or those of `parameter` and its moments from
+// `start` on; the file is not read past them. archive: its metadata only.
+bool ReadArchiveSlices(
+    std::uint64_t archive_bytes,
+    std::ifstream& input,
+    const ByteSource& read,
+    const std::string& expected_payload_type,
+    const std::string& parameter,
+    size_t start,
+    LoadedArchive& archive,
+    Preview& preview,
+    std::string& error)
+{
+    std::vector<ArchivedTensor> listed;
+    if (!ReadArchiveHead(archive_bytes, read, expected_payload_type, archive, listed, error)) return false;
+    for (const ArchivedTensor& entry : listed) {
+        CheckpointSlice slice;
+        slice.shape = entry.shape;
+        slice.data_offset = input.tellg();
+        slice.elements = entry.elements;
+        size_t passed = 0;  // bytes of the tensor
+        if (entry.type == DataType::Float32) {
+            const bool page = !parameter.empty() &&
+                (entry.name == parameter || entry.name == "first_moment/" + parameter ||
+                 entry.name == "second_moment/" + parameter);
+            if (page && start < entry.elements) {
+                input.seekg(static_cast<std::streamoff>(start * sizeof(float)), std::ios::cur);
+                slice.start = start;
+                slice.values.resize(std::min<size_t>(64, entry.elements - start));
+            } else {
+                slice.values.resize(std::min<size_t>(8, entry.elements));
+            }
+            passed = (slice.start + slice.values.size()) * sizeof(float);
+            if (!read(reinterpret_cast<char*>(slice.values.data()), slice.values.size() * sizeof(float))) return false;
+        } else if (entry.type == DataType::Int32 && entry.elements == 1) {
+            int32_t step = 0;
+            passed = sizeof(step);
+            if (!read(reinterpret_cast<char*>(&step), passed)) return false;
+            slice.step = step;
+        }
+        input.seekg(static_cast<std::streamoff>(entry.bytes - passed), std::ios::cur);
+        if (!input.good() || !preview.emplace(entry.name, std::move(slice)).second) {
+            error = "Invalid or duplicate checkpoint tensor";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reads a checkpoint's payload file: whole, or slices of it into `preview`.
 bool ReadArchiveFile(
     const fs::path& checkpoint_directory,
     const CheckpointPayloadDescriptor& descriptor,
     const std::string& expected_payload_type,
     LoadedArchive& archive,
-    std::string& error)
+    std::string& error,
+    Preview* preview = nullptr,
+    const std::string& parameter = {}, size_t start = 0)
 {
     fs::path path;
     if (!VerifyCheckpointPayloadFile(checkpoint_directory, descriptor, error) ||
@@ -357,12 +443,13 @@ bool ReadArchiveFile(
     }
     try {
         std::ifstream input(path, std::ios::binary);
-        const auto read = [&input](char* to, std::size_t bytes) {
+        const ByteSource read = [&input](char* to, std::size_t bytes) {
             input.read(to, static_cast<std::streamsize>(bytes));
             return input.good();
         };
-        if (ReadArchive(descriptor.byte_size, read, {}, expected_payload_type,
-                        archive, error)) {
+        if (preview ? ReadArchiveSlices(descriptor.byte_size, input, read, expected_payload_type, parameter, start,
+                                        archive, *preview, error)
+                    : ReadArchive(descriptor.byte_size, read, {}, expected_payload_type, archive, error)) {
             return true;
         }
         if (error.empty()) error = "checkpoint payload archive is truncated";
@@ -398,6 +485,38 @@ bool ImportOptimizerArchive(LoadedArchive archive, Optimizer& optimizer, std::st
 }
 
 } // namespace
+
+bool ReadCheckpointPreview(const fs::path& path, const CheckpointManifestV2& manifest,
+                           CheckpointPreview& preview, std::string& error,
+                           const std::string& parameter, size_t start) {
+    LoadedArchive model, state;
+    CheckpointPreview next;
+    try {
+        for (const auto& p : manifest.payloads) {
+            if (p.kind == CheckpointPayloadKind::ModelParameters &&
+                !ReadArchiveFile(path, p, "model_parameters", model, error, &next.model, parameter, start)) return false;
+            if (p.kind == CheckpointPayloadKind::OptimizerState &&
+                !ReadArchiveFile(path, p, "optimizer_state", state, error, &next.state, parameter, start)) return false;
+        }
+        if (!parameter.empty()) {
+            const auto it = next.model.find(parameter);
+            if (it == next.model.end() || it->second.values.empty() || start >= it->second.elements) {
+                error = "Parameter page missing, unsupported or outside this checkpoint";
+                return false;
+            }
+        }
+        next.step = state.metadata.at("step_count").get<int>();
+        next.optimizer = state.metadata.at("optimizer_type").get<std::string>();
+        next.rate = state.metadata.at("learning_rate").get<double>();
+        state.metadata.at("hyperparameters").get_to(next.settings);
+        if (next.step != manifest.optimizer_step || next.model.empty() || next.optimizer != manifest.optimizer_type) {
+            error = "Checkpoint model, optimizer or step mismatch";
+            return false;
+        }
+        preview = std::move(next);
+        return true;
+    } catch (const std::exception& e) { error = e.what(); return false; }
+}
 
 bool VerifyCheckpointPayloadFile(
     const fs::path& checkpoint_directory,

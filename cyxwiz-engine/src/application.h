@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "core/app_activity.h"
+
 struct GLFWwindow;
 struct ImPlotContext;
 struct ImGuiIO;
@@ -96,6 +98,9 @@ private:
     ImFont* font_mono_ = nullptr;
     ImFont* font_mono_bold_ = nullptr;
     float font_rasterizer_density_ = 1.0f;
+
+    // On while a run or a task is active (Update)
+    cyxwiz::AppActivity work_activity_;
 
     // Idle detection for GPU power saving
     double last_activity_time_ = 0.0;

@@ -10,6 +10,7 @@
 #include <string>
 #include <memory>
 #include <future>
+#include <mutex>
 #include <chrono>
 #include <vector>
 
@@ -43,6 +44,8 @@ public:
     // on this machine and needs no account. Keep an explicit choice, otherwise
     // suggest the newest .cyxmodel in the current project's exports folder.
     void OpenEmbedded(const std::string& model_path = {});
+    // Deploy > Deploy to Server Node, with the same model
+    void OpenServerNode();
     void Close();
 
     // "Change in Preferences" opens Preferences > Servers (TOFIX168 step 3b)
@@ -56,18 +59,20 @@ public:
     // Pre-fill model path
     void SetModelPath(const std::string& path);
 
-    // Access to embedded server (for status display in main window)
-    LocalInferenceServer* GetEmbeddedServer() { return embedded_server_.get(); }
-
-    // Check if any deployment is active
-    bool HasActiveDeployment() const;
-
 private:
+    // What can take long runs off the UI thread, one thing at a time. Its work returns what the
+    // dialog shows of it then, which Render does on the UI thread.
+    enum class Doing { Nothing, Loading, Deploying, Stopping };
+    using Show = std::function<void()>;
+    void Begin(Doing what, std::function<Show()> work);
+    void Finish(std::future<Show>& work);
+
     // Render sections
     void RenderModeSelector();
     void RenderModelSection();
     void RenderEmbeddedConfig();
     void RenderServerNodeConfig();
+    void RenderCentralServer();         // Nodes that the server knows
     void RenderNodeDiscoverySection();  // Node search
     void RenderNodeTable();             // Table of available nodes
     void RenderNodeSearchFilters();     // Search/filter controls
@@ -82,7 +87,6 @@ private:
     void StopEmbeddedDeployment();
     void StartServerNodeDeployment();
     void StopServerNodeDeployment(const std::string& deployment_id);
-    void DeleteServerNodeDeployment(const std::string& deployment_id);
     void ConnectToServerNode();
     void DisconnectFromServerNode();
 
@@ -109,8 +113,6 @@ private:
 
     // Server Node mode config
     char server_address_[256] = "localhost:50056";
-    int server_port_ = 8080;
-    bool enable_terminal_ = false;
 
     // GGUF/LLM mode config (shown when .gguf model detected)
     bool is_gguf_model_ = false;           // Auto-detected from file extension
@@ -126,18 +128,24 @@ private:
     // Embedded server instance
     std::unique_ptr<LocalInferenceServer> embedded_server_;
 
-    // Server Node client
-    std::unique_ptr<network::DeploymentClient> deployment_client_;
+    // Of the served model. The server's own strings change while it loads or stops.
+    std::string embedded_name_;
+    std::string embedded_endpoint_;
+
+    // Server Node client. Whoever asks the node holds it, so that disconnecting waits for nobody.
+    std::shared_ptr<network::DeploymentClient> deployment_client_;
+    std::mutex node_calls_;  // the client takes one call at a time
 
     // Server Node deployments
     std::vector<network::DeploymentSummary> server_deployments_;
-    std::string active_server_deployment_id_;
 
     // Status
     std::string status_message_;
     std::string error_message_;
-    // Only the UI thread publishes deployment status.
-    std::future<network::DeploymentResult> deployment_;
+    Doing doing_ = Doing::Nothing;
+    std::string stopping_id_;  // the node's deployment that is being stopped; empty: the embedded server
+    std::future<Show> work_;
+    std::future<Show> listing_;  // the node's deployments, asked for now and then
 
     // Polling control for Server Node deployments
     std::chrono::steady_clock::time_point last_refresh_time_;

@@ -547,14 +547,7 @@ bool JobManager::StartP2PExecution(const std::string& job_id) {
     }
 
     spdlog::info("[P2P WORKFLOW] STEP 3b: Connected! Sending job config to Server Node...");
-    if (!job->initial_dataset_bytes.empty()) {
-        // Send with inline dataset bytes
-        if (!p2p_client->SendJob(job->original_config, job->initial_dataset_bytes)) {
-            spdlog::error("Failed to send job with dataset: {}", p2p_client->GetLastError());
-            return false;
-        }
-        spdlog::info("Job config and dataset ({} bytes) sent to node", job->initial_dataset_bytes.size());
-    } else if (!job->original_config.dataset_uri().empty()) {
+    if (!job->original_config.dataset_uri().empty()) {
         // Send with dataset URI (Server Node will fetch/load the dataset)
         if (!p2p_client->SendJobWithDatasetURI(job->original_config, job->original_config.dataset_uri())) {
             spdlog::error("Failed to send job with dataset URI: {}", p2p_client->GetLastError());

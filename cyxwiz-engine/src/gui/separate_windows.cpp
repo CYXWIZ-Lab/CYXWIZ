@@ -1,5 +1,6 @@
 #include "separate_windows.h"
 
+#include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <spdlog/spdlog.h>
@@ -90,7 +91,19 @@ bool InFront(const ImGuiContext& g, const ImGuiWindow* w) {
 void RunFront(ImGuiContext& g) {
     if (g_front.name.empty()) return;
     ImGuiWindow* w = ImGui::FindWindowByName(g_front.name.c_str());
-    if (w && InFront(g, w)) {
+    // Folded to its title bar it shows nothing, focused or not.
+    if (w && w->Collapsed) ImGui::SetWindowCollapsed(w, false);
+    // A minimized panel can still own ImGui focus. GLFW focus alone won't
+    // restore it, and restoring an already maximized window would shrink it.
+    ImGuiViewportP* viewport = w ? w->Viewport : nullptr;
+    const bool detached = viewport && viewport != ImGui::GetMainViewport() && viewport->PlatformWindowCreated;
+    auto* window = detached ? static_cast<GLFWwindow*>(viewport->PlatformHandle) : nullptr;
+    const auto& platform = ImGui::GetPlatformIO();
+    const bool minimized = window && platform.Platform_GetWindowMinimized &&
+                           platform.Platform_GetWindowMinimized(viewport);
+    const bool native_focus = !detached || !platform.Platform_GetWindowFocus ||
+                              platform.Platform_GetWindowFocus(viewport);
+    if (w && !minimized && native_focus && InFront(g, w)) {
         g_front = {};
         return;
     }
@@ -102,11 +115,10 @@ void RunFront(ImGuiContext& g) {
         return;
     }
     if (!w) return;
+    if (minimized) glfwRestoreWindow(window);
     ImGui::FocusWindow(w);
-    ImGuiViewportP* viewport = w->Viewport;
-    const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
-    if (viewport && viewport != ImGui::GetMainViewport() && viewport->PlatformWindowCreated && pio.Platform_SetWindowFocus)
-        pio.Platform_SetWindowFocus(viewport);
+    if (detached && !native_focus && platform.Platform_SetWindowFocus)
+        platform.Platform_SetWindowFocus(viewport);
 }
 
 // A leaf of the main dock space's tree (not a floating node of its own).
@@ -261,6 +273,24 @@ std::string SeparateWindowTitle(const char* name) {
     return title + " - CyxWiz Engine";
 }
 
+void QueuePressViewport(void* platform_handle) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!platform_handle || !(io.BackendFlags & ImGuiBackendFlags_HasMouseHoveredViewport)) return;
+    ImGuiViewport* viewport = ImGui::FindViewportByPlatformHandle(platform_handle);
+    if (viewport && !(viewport->Flags & ImGuiViewportFlags_NoInputs))
+        io.AddMouseViewportEvent(viewport->ID);
+}
+
+bool SeparateWindowFocused() {
+    const auto& platform = ImGui::GetPlatformIO();
+    if (!platform.Platform_GetWindowFocus) return false;
+    for (ImGuiViewport* viewport : platform.Viewports) {
+        if (viewport != ImGui::GetMainViewport() && viewport->PlatformHandle &&
+            platform.Platform_GetWindowFocus(viewport)) return true;
+    }
+    return false;
+}
+
 void BringToFront(const std::string& name) {
     g_front = {name, 0};
 }
@@ -405,8 +435,14 @@ void SetEveryWindowMayLeave(bool every) {
     g_every = every;
     if (!every && GImGui) {
         // Off: the windows only the setting let out come back to their place.
-        for (ImGuiWindow* w : GImGui->Windows)
-            if (EveryEligible(w) && w->WasActive && !InMainWindow(w)) g_pending.push_back({w->ID, false});
+        for (ImGuiWindow* w : GImGui->Windows) {
+            if (!w->WasActive || InMainWindow(w)) continue;
+            // A restored tab belongs to a floating dock host. Use its dock
+            // membership even if the tab itself is no longer movable.
+            const bool outside_tab = w->WindowClass.ClassId == 0 && w->DockNode &&
+                                     !ImGui::DockNodeGetRootNode(w->DockNode)->IsDockSpace();
+            if (outside_tab || EveryEligible(w)) g_pending.push_back({w->ID, false});
+        }
     }
     spdlog::info("{} may have a window of its own", every ? "Every window" : "Only the big windows");
 }

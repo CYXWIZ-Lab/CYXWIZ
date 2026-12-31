@@ -1,6 +1,6 @@
 ---
 title: Write trainable nodes in C++
-description: Write a C++ plugin whose nodes train inside CyxWiz: the module, its backward step, settings, shapes and checks.
+description: "Write a C++ plugin whose nodes train inside CyxWiz: the module, its backward step, settings, shapes and checks."
 type: how-to
 area: sdk
 audience: plugin-developer
@@ -23,7 +23,7 @@ template first with the [quickstart](../get-started/first-cpp-plugin.md). Every 
 the [node contract](../../reference/graph-spec/node-contract.md). For dataset formats and analytics
 instead of nodes, see [Data plugins](data-plugins.md).
 
-> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.9.0 and pycyxwiz 0.2.0.
 
 The code in this guide is taken from the SDK's template
 (`plugins/template/my_nodes_plugin.cpp`, in the SDK as
@@ -524,7 +524,7 @@ directly, so your plugin must be built the way the Engine was.
 compiler that builds your plugin, for example
 
 ```
-sdk=0.2;api=1.8;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
+sdk=0.2;api=1.9;compiler=msvc-19;stdlib=msvc-stl;build=release;ptr=64;arrayfire=none
 ```
 
 The Engine loads your library, then compares the fingerprint with its own
@@ -534,7 +534,7 @@ global constructors (and `DllMain` on Windows): keep them trivial.
 | Item | Must match | Values |
 |---|---|---|
 | `sdk` | The CyxWiz SDK major and minor version | `0.2` |
-| `api` | Same major; your minor not newer than the Engine's and not older than 1.7 (the plugin manifest changed shape in 1.5; recurrent and attention layers and `NeuralOpRequest` in 1.6; an environment's description and step buffers in 1.7) | `1.7` |
+| `api` | Same major; your minor not newer than the Engine's and not older than 1.9 (the plugin manifest changed shape in 1.5; recurrent and attention layers and `NeuralOpRequest` in 1.6; environments cross in a form of their own since 1.9) | `1.9` |
 | `compiler` | Compiler family and major version | `msvc-19` (every Visual Studio from 2015 to 2026), `gcc-11`, `clang-16`. clang-cl reports `clang-N`, MinGW `gcc-N`: both differ from a Visual Studio Engine |
 | `stdlib` | The C++ standard library | `msvc-stl`, `libstdc++`, `libc++` |
 | `build` | `debug` with the debug Visual C++ runtime (`_DEBUG`) or `_GLIBCXX_DEBUG`, otherwise `release` | The Engine is `release` |
@@ -547,6 +547,10 @@ against the CyxWiz SDK 0.2 with the same settings.* A plugin built before
 API 1.2 has no fingerprint and is refused with *The plugin has no build
 fingerprint*. You write nothing for this: building with the current SDK and
 `cyxwiz_plugin_folder` is enough.
+
+A plugin that is only environments for reinforcement learning has no
+fingerprint and needs none
+([Environments in a plugin](../plugin-api-reference.md#environments-in-a-plugin-api-19)).
 
 What the fingerprint cannot see:
 

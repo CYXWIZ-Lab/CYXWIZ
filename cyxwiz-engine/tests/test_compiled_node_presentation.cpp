@@ -212,7 +212,7 @@ void CheckPaddedTargetLossCard() {
         made.fields = {text};
         cyxwiz::CompiledLoss compiled;
         compiled.node_id = 4;
-        compiled.target_made_by = {7, 70};
+        compiled.target_made_by = {7, 70, "durations"};
         made.losses = {compiled};
         cyxwiz::CompiledNodeInputs made_inputs = inputs;
         made_inputs.config = &made;
@@ -221,6 +221,26 @@ void CheckPaddedTargetLossCard() {
               "a made target's loss averages over real tokens: " + detail(made_card, "Reduction"));
         Check(detail(made_card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
               "it compares with the aligner's Durations: " + detail(made_card, "Target"));
+
+        // The recordings' pitch per character, a Duration Average's.
+        gui::MLNode average = aligner;
+        average.name = "Average";
+        average.type = gui::NodeType::DurationAverage;
+        gui::MLNode pitch_loss = duration_loss;
+        pitch_loss.parameters = {{"reduction", "mean"}};
+        made.losses.front().target_made_by.part = "pitch";
+        const auto pitch_card = cyxwiz::BuildCompiledNodeCard({speech, pitch_loss, average}, {}, 4, made_inputs);
+        Check(detail(pitch_card, "Target").rfind("Pitch per character of 'Average'", 0) == 0,
+              "the pitch loss compares with the average: " + detail(pitch_card, "Target"));
+    }
+
+    {
+        gui::MLNode sound;
+        sound.id = 8;
+        sound.name = "Sound";
+        sound.type = gui::NodeType::MelToAudio;
+        const auto sound_card = cyxwiz::BuildCompiledNodeCard({speech, loss, sound}, {}, 8, inputs);
+        Check(sound_card.role == "Speak only", "a Mel to Audio node says where it runs: " + sound_card.role);
     }
 
     config.fields.clear();
@@ -501,10 +521,8 @@ void CheckRlGraph() {
                                       cyxwiz::plugin::PluginEnvironmentInfo& info, std::string&) {
         if (key != "cyxwiz.builtin:CartPole-v1") return false;
         info.id = "CartPole-v1";
-        info.observation_size = 4;
-        info.discrete_actions = true;
-        info.action_size = 1;
-        info.action_count = 2;
+        info.observation = {{"State", 4}};
+        info.actions = {{.choices = 2}};
         return true;
     });
     rl_graph_test::Ids id{};
@@ -520,6 +538,46 @@ void CheckRlGraph() {
           "the Policy Head's card: " + head.role + " / " + head.status_note);
     const auto layer = cyxwiz::BuildCompiledNodeCard(g.nodes, g.links, id.v2, in);
     Check(layer.role == "Layer 3 of 4 of the value network", "a value layer's card: " + layer.role);
+
+    // One action from one observation value is said in the singular, several in the plural, for each learner
+    auto numbers = std::make_shared<cyxwiz::RLTrainingConfiguration>(*config.rl);
+    auto with_numbers = config;
+    with_numbers.rl = numbers;
+    in.config = &with_numbers;
+    const auto head_of = [&](cyxwiz::RLAlgorithm algorithm, size_t observation, size_t actions) {
+        numbers->algorithm = algorithm;
+        numbers->observation_size = observation;
+        numbers->policy_outputs = actions;
+        numbers->environment.actions.assign(actions, {.low = -1.0f, .high = 1.0f});
+        return cyxwiz::BuildCompiledNodeCard(g.nodes, g.links, id.phead, in);
+    };
+    auto said = head_of(cyxwiz::RLAlgorithm::PPO, 1, 1);
+    Check(said.role == "Ends the policy network: 1 action mean" &&
+              said.no_shapes_text == "Each network takes the 1 observation value of a copy; the policy gives 1 action "
+                                     "mean, the value network 1 value.",
+          "PPO with one action: " + said.role + " / " + said.no_shapes_text);
+    said = head_of(cyxwiz::RLAlgorithm::PPO, 17, 6);
+    Check(said.role == "Ends the policy network: 6 action means" &&
+              said.no_shapes_text == "Each network takes the 17 observation values of a copy; the policy gives 6 action "
+                                     "means, the value network 1 value.",
+          "PPO with six actions: " + said.role + " / " + said.no_shapes_text);
+    said = head_of(cyxwiz::RLAlgorithm::SAC, 1, 1);
+    Check(said.role == "Ends the policy network: 1 action mean and log standard deviation, tanh-squashed" &&
+              said.no_shapes_text == "The policy takes the 1 observation value of a copy and gives 1 action; each Q "
+                                     "network takes them with the 1 action value and gives 1 value.",
+          "SAC with one action: " + said.role + " / " + said.no_shapes_text);
+    said = head_of(cyxwiz::RLAlgorithm::SAC, 17, 6);
+    Check(said.role == "Ends the policy network: 6 action means and log standard deviations, tanh-squashed" &&
+              said.no_shapes_text == "The policy takes the 17 observation values of a copy and gives 6 actions; each Q "
+                                     "network takes them with the 6 action values and gives 1 value.",
+          "SAC with six actions: " + said.role + " / " + said.no_shapes_text);
+    said = head_of(cyxwiz::RLAlgorithm::TD3, 3, 1);
+    Check(said.role == "Ends the policy network: 1 action, deterministic through tanh",
+          "TD3 with one action: " + said.role);
+    said = head_of(cyxwiz::RLAlgorithm::TD3, 17, 6);
+    Check(said.role == "Ends the policy network: 6 actions, deterministic through tanh",
+          "TD3 with six actions: " + said.role);
+    in.config = &config;
     auto broken = g;
     broken.Unlink(id.pa2, id.phead);
     const auto failed_config = compiler.Compile(broken.nodes, broken.links, true);

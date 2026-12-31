@@ -9,14 +9,19 @@
 #include "core/graph_compiler_dataset_hooks.h"
 #include "core/graph_node_factory.h"
 #include "core/new_node_graph_defaults.h"
+#include "core/held_training_input.h"
 #include "core/normalize_from_training.h"
+#include "core/parquet_backed_dataset.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 
 #include <algorithm>
 #include <map>
 
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -101,9 +106,10 @@ struct PinnedGraph {
 };
 
 // `label` the Data Input's Label column ("" is "(none)"); `category`
-// false leaves its file_category out.
+// false leaves its file_category out. `filtered`: a Column Filter between the
+// Data Input and the Split, a step the pipeline run makes the table with.
 PinnedGraph TableGraph(bool tokenized, const std::string& column_roles = {}, const std::string& label = "y",
-                       bool category = true) {
+                       bool category = true, bool filtered = false) {
     PinnedGraph g;
     std::map<std::string, std::string> rows = {{"dataset_name", "normalize_default_rows"}, {"label_column", label}};
     if (category) rows["file_category"] = "tabular";
@@ -111,7 +117,13 @@ PinnedGraph TableGraph(bool tokenized, const std::string& column_roles = {}, con
     const int data = g.Add(gui::NodeType::DataInput, "Rows", rows);
     const int split = g.Add(gui::NodeType::DataSplit, "Split");
     const int loader = g.Add(gui::NodeType::DataLoader, "Loader", {{"batch_size", "4"}});
-    g.Connect(data, split);
+    if (filtered) {
+        const int filter = g.Add(gui::NodeType::SelectColumns, "Filter", {{"columns", "p0"}});
+        g.Connect(data, filter);
+        g.Connect(filter, split);
+    } else {
+        g.Connect(data, split);
+    }
     g.Connect(split, loader);
     int last = loader;
     if (tokenized) {
@@ -165,6 +177,17 @@ std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels, bool row_id = false
     add("y", [](int row) -> int64_t { return row % 2; });
     return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays),
                                                   "normalize_default_rows");
+}
+
+// `rows` written to a Parquet file of row groups of 16 rows, opened on disk.
+std::shared_ptr<cyxwiz::ParquetBackedDataset> OnDisk(const std::shared_ptr<cyxwiz::ArrowDataset>& rows,
+                                                     const std::string& name) {
+    const auto path = std::filesystem::temp_directory_path() / (name + ".parquet");
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    if (!parquet::arrow::WriteTable(*rows->GetArrowTable(), arrow::default_memory_pool(), out, 16).ok() ||
+        !out->Close().ok())
+        return nullptr;
+    return cyxwiz::ParquetBackedDataset::Open(path.string(), name);
 }
 
 std::vector<std::string> NormalizeWarnings(const cyxwiz::TrainingConfiguration& config, int normalize) {
@@ -413,6 +436,131 @@ int main() {
         const PinnedGraph marked = TableGraph(false, R"({"row_id": "id"})");
         const std::string per_marked = marked.Find(marked.normalize).parameters.at("per");
         Check(per_marked == "one", "the row id given the id role leaves the pixels at One value: " + per_marked);
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
+    // A table on disk (Parquet): the same defaults and Compile notes, from a
+    // bounded read of the file. A new Normalize reads no file (the GUI
+    // thread), nor does a Compile on it (ReadTableFiles off): before the
+    // canvas's background compile (ReadTableFiles on) has looked at the
+    // table, a new Normalize starts at Each column and Compile notes nothing;
+    // once it has, both follow the table.
+    for (const bool pixels : {true, false}) {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        const auto file = OnDisk(RowsTable(pixels), pixels ? "normalize_default_pixels" : "normalize_default_mixed");
+        Check(file != nullptr, "the table on disk opens");
+        auto installed = catalog;
+        installed.arrow_dataset = [](const std::string&) { return std::shared_ptr<cyxwiz::ArrowDataset>(); };
+        installed.parquet_dataset = [file](const std::string& name) {
+            return name == "normalize_default_rows" ? file : std::shared_ptr<cyxwiz::ParquetBackedDataset>();
+        };
+        cyxwiz::SetGraphDatasetCatalog(installed);
+        const PinnedGraph unread = TableGraph(false);
+        const std::string per_unread = unread.Find(unread.normalize).parameters.at("per");
+        Check(per_unread == "column", "a table on disk not looked at yet is not read for a new Normalize: " +
+                                          per_unread);
+        PinnedGraph noted = unread;
+        for (auto& node : noted.nodes)
+            if (node.id == noted.normalize) node.parameters["per"] = pixels ? "column" : "one";
+        const auto unread_notes =
+            NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(noted.nodes, noted.links, true), noted.normalize);
+        Check(!AnyHas(unread_notes, "whole numbers from 0 to 255") && !AnyHas(unread_notes, "spreads differ"),
+              "a Compile on the GUI thread reads no table on disk: no note before the background compile looked");
+        (void)cyxwiz::GraphCompiler{}.ReadTableFiles(true).Compile(unread.nodes, unread.links, true);
+        PinnedGraph table = TableGraph(false);
+        const std::string per = table.Find(table.normalize).parameters.at("per");
+        Check(per == (pixels ? "one" : "column"),
+              std::string("a new Normalize on ") + (pixels ? "pixels" : "columns in other units") +
+                  " on disk, after Compile looked at it, starts at " + per);
+        for (auto& node : table.nodes)
+            if (node.id == table.normalize) node.parameters["per"] = pixels ? "column" : "one";
+        const auto notes =
+            NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
+        Check(pixels ? AnyHas(notes, "whole numbers from 0 to 255") : AnyHas(notes, "spreads differ"),
+              std::string("Compile notes ") + (pixels ? "that One value fits pixels on disk"
+                                                     : "the spreads of columns on disk under One value"));
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
+    // A table the steps before the Split make: looked at only while a run of
+    // those steps holds it and it is current. The Data Input's own table is
+    // mixed (a row id without a role), the step's result pixels, so the
+    // result is what was read. An edited step, a reloaded Data Input or a
+    // result replaced since the run: stale, nothing is known.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        auto tables = std::make_shared<std::map<std::string, std::shared_ptr<cyxwiz::ArrowDataset>>>();
+        (*tables)["normalize_default_rows"] = RowsTable(true, true);
+        auto installed = catalog;
+        installed.arrow_dataset = [tables](const std::string& name) {
+            const auto it = tables->find(name);
+            return it == tables->end() ? std::shared_ptr<cyxwiz::ArrowDataset>() : it->second;
+        };
+        installed.parquet_dataset = [](const std::string&) { return std::shared_ptr<cyxwiz::ParquetBackedDataset>(); };
+        cyxwiz::SetGraphDatasetCatalog(installed);
+        const auto per_of = [](const PinnedGraph& g) { return g.Find(g.normalize).parameters.at("per"); };
+        const auto each_column_notes = [](PinnedGraph g) {
+            for (auto& node : g.nodes)
+                if (node.id == g.normalize) node.parameters["per"] = "column";
+            return NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true), g.normalize);
+        };
+
+        const std::string per_unrun = per_of(TableGraph(false, {}, "y", true, true));
+        Check(per_unrun == "column", "a table no run of the steps made yet is not known: " + per_unrun);
+        Check(!AnyHas(each_column_notes(TableGraph(false, {}, "y", true, true)), "whole numbers from 0 to 255"),
+              "Compile says nothing about a table no run made yet");
+
+        (*tables)["filter_result"] = RowsTable(true);
+        PinnedGraph ran = TableGraph(false, {}, "y", true, true);
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
+              "the table the run made is held for the graph");
+        const uint64_t kept_generation = cyxwiz::ColumnCheckSourcesGeneration();
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        Check(cyxwiz::ColumnCheckSourcesGeneration() == kept_generation,
+              "the same run's table kept again (the next preview or plot) is no change for the canvas's notes");
+        const std::string per_ran = per_of(TableGraph(false, {}, "y", true, true));
+        Check(per_ran == "one", "a new Normalize on pixels the steps made starts at One value: " + per_ran);
+        Check(AnyHas(each_column_notes(ran), "whole numbers from 0 to 255"),
+              "Compile notes that One value fits the pixels the steps made");
+
+        PinnedGraph edited = ran;
+        for (auto& node : edited.nodes)
+            if (node.type == gui::NodeType::SelectColumns) node.parameters["columns"] = "p1";
+        Check(cyxwiz::HeldTrainingInputTable(edited.nodes, edited.links).empty() &&
+                  !AnyHas(each_column_notes(edited), "whole numbers from 0 to 255"),
+              "a step edited since the run makes its table stale: not read");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
+              "the run's own settings still find it");
+
+        (*tables)["normalize_default_rows"] = RowsTable(true, true);
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty() &&
+                  !AnyHas(each_column_notes(ran), "whole numbers from 0 to 255"),
+              "a Data Input reloaded since the run makes its table stale: not read");
+
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        const uint64_t held_generation = cyxwiz::ColumnCheckSourcesGeneration();
+        (*tables)["filter_result"] = RowsTable(true);
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(),
+              "a result replaced since the run is not the table it made");
+        const uint64_t released_generation = cyxwiz::ColumnCheckSourcesGeneration();
+        Check(released_generation != held_generation &&
+                  cyxwiz::ColumnCheckSourcesGeneration() == released_generation,
+              "the table a run made, no longer held anywhere, is dropped: a change for the canvas's notes, once");
+        tables->erase("filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(), "a released result is not read");
+
+        // A Data Input applied again while the run went: the run read the
+        // table it held when the run was asked for, so its result is stale.
+        const auto run_start = cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links);
+        (*tables)["normalize_default_rows"] = RowsTable(true, true);
+        (*tables)["filter_result"] = RowsTable(true);
+        cyxwiz::KeepTrainingInputTable(run_start, "filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(),
+              "a Data Input applied again during the run leaves its result stale");
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
+              "a run asked for after the Data Input was applied is current");
         cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 

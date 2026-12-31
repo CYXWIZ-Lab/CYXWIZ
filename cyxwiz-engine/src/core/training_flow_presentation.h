@@ -39,7 +39,7 @@ enum class RunKind { None, Model, RL };
 // forward, or data going forward and its gradients coming back.
 enum class Motion { Still, Forward, ForwardAndBack };
 
-enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn };
+enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn, Concordance };
 
 // One wire as the canvas shows it (a collapsed subgraph's wires end on its
 // node: the flow follows what is shown).
@@ -55,7 +55,7 @@ struct LinkFlow {
     bool split_part = false;    // Data Split to the Data Loader: the part the run reads now
     // "56,000 rows", the batch shape "64 x 784", "64 labels", "32 x 46" ...;
     // empty: not known
-    std::string tag;
+    std::string tag{};
 };
 
 struct FlowGraph {

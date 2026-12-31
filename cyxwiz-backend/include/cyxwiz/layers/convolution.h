@@ -29,11 +29,15 @@ namespace cyxwiz {
 // 0, and no gradient flows from or to a padded step. So a row of a padded
 // batch gives at its own output steps what it gives alone, with torch's zero
 // padding at its own end. Without lengths every step is real.
+//
+// BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and
+// output turned on the device in Forward and in Backward, so the same bits.
 class CYXWIZ_API Conv1DLayer : public Layer {
 public:
     Conv1DLayer(int in_channels, int out_channels, int kernel_size,
                 int stride = 1, int padding = 0, int dilation = 1,
-                bool use_bias = true, int groups = 1);
+                bool use_bias = true, int groups = 1,
+                SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     // Lengths of the input's steps for the next Forward; null: every step is real.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
@@ -52,8 +56,12 @@ public:
     int GetDilation() const { return dilation_; }
     int GetGroups() const { return groups_; }
     SequenceWindow Window() const;
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int in_channels_;
     int out_channels_;
     int kernel_size_;
@@ -62,6 +70,7 @@ private:
     int dilation_;
     bool use_bias_;
     int groups_;
+    SequenceTimeAxis axis_;
 
     // The sparse window gather for one input length, built on first use.
     struct DeviceGather;

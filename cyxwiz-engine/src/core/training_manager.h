@@ -19,6 +19,8 @@ namespace cyxwiz {
 
 class TrainingPlotPanel;
 struct TrainingRecipe;
+struct StudioRestart;
+struct ReplayDifference;
 
 enum class ActiveModelOrigin {
     None,
@@ -30,6 +32,9 @@ struct ActiveModelInfo {
     std::optional<TrainingConfiguration> evaluation_config;
     ActiveModelOrigin origin = ActiveModelOrigin::None;
     std::string checkpoint_path;
+    // The best checkpoint a stopped run left on disk: the model in use is its
+    // state at the stop, not this one. "" when checkpoint_path is the model's.
+    std::string best_checkpoint_kept;
     // The graph the model belongs to (ModelGraphFingerprint, graph_fingerprint.h):
     // the open graph's at a checkpoint load, the trained graph's at the end
     // of training; "" when not known.
@@ -112,7 +117,11 @@ public:
     static TrainingManager& Instance();
 
     // Check if training is currently active
-    bool IsTrainingActive() const { return is_training_.load(); }
+    bool IsTrainingActive() const { return is_training_.load() || replaying_.load(); }
+    bool CanReplay(const std::string& run) const;
+    std::string VerifyReplay(const std::string& run, const std::filesystem::path& from,
+                             const std::filesystem::path& target, const std::function<bool()>& cancelled,
+                             const StudioRestart* restart = nullptr, ReplayDifference* difference = nullptr);
 
     // Get the current training task ID (0 if none)
     uint64_t GetCurrentTaskId() const { return current_task_id_.load(); }
@@ -198,12 +207,16 @@ public:
     // The next training started from the Engine's graph (TOFIX242 2.6h):
     // who the run is (its graph and data files, recorded in its checkpoints
     // and compared by a resume), how many resume checkpoints it keeps (0:
-    // none; one is written at each epoch end) and, to continue a run, the
-    // resume checkpoint it starts from. Set before each start: a start takes
+    // none; one is written at each epoch end, and one inside an epoch every
+    // `every_minutes`) and, to continue a run, the resume checkpoint it starts
+    // from. Set before each start: a start takes
     // and clears it; nullopt (a cross-validation, a search) writes none.
     struct RunCheckpointPlan {
+        std::string studio_graph;
+        std::shared_ptr<StudioLiveDebug> live;
         RunIdentity identity;
         int keep = 0;
+        int every_minutes = 0;
         std::filesystem::path resume_from;
     };
     void SetNextRunCheckpoints(std::optional<RunCheckpointPlan> plan) {
@@ -280,11 +293,15 @@ private:
     TrainingManager(const TrainingManager&) = delete;
     TrainingManager& operator=(const TrainingManager&) = delete;
 
+    void RequestTrainingStop(bool keep_checkpoint);
+    struct ProgressTask;
+
     // The training thread: makes the run from the recipe (its batchers built
     // here, TOFIX242 2.3d), then trains it. A make that fails ends the run as
     // a failed training does (terminal status, Tasks panel, Dashboard, end
     // callback).
     void TrainingThreadFunc(
+        std::shared_ptr<ProgressTask> result,
         TrainingRecipe recipe,
         TrainingConfiguration config,
         std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
@@ -317,6 +334,9 @@ private:
         std::function<void(bool)> node_editor_callback
     );
 
+    struct ReplayRecipe;
+    std::shared_ptr<const ReplayRecipe> replay_recipe_;
+    std::atomic<bool> replaying_{false};
     std::atomic<bool> is_training_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> stop_with_checkpoint_requested_{false};

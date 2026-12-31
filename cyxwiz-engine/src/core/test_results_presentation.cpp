@@ -37,17 +37,37 @@ std::string Count(long long n) {
     return FormatCompiledCount(n);
 }
 
-void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
+// The measure's value where its tiles say the rest beside it ("9.8 %"); a
+// value without them in all its words ("0.718 (A 0.733, B 0.703)").
+std::string ShortMeasure(const TestingMetrics& m) {
+    return m.test_measure.value && !m.test_measure.detail.empty() ? MeasureText(*m.measure, *m.test_measure.value)
+                                                                  : MeasureTestWords(*m.measure, m.test_measure);
+}
+
+}  // namespace
+
+Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
+    if (IsFailedRun(a) || IsFailedRun(b)) return {};
+    Comparison v;
+    if (a.regression_mode != b.regression_mode || a.causal_lm_mode != b.causal_lm_mode ||
+        a.preference_mode != b.preference_mode || a.metric_learning_mode != b.metric_learning_mode ||
+        a.time_to_event_mode != b.time_to_event_mode ||
+        MeasuredInsteadOfAccuracy(a.measure) != MeasuredInsteadOfAccuracy(b.measure) ||
+        (a.measure && b.measure && a.measure->key != b.measure->key)) {
+        v.note = "The two tests use different tasks or measures. Run the same kind of test again to compare results.";
+        return v;
+    }
     struct Row {
         const char* name;
         double previous, latest;
         bool percent, lower_is_better, show;
     };
-    const bool classification = !b.regression_mode && !b.causal_lm_mode && !b.time_to_event_mode;
+    const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
+    const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
     const Row rows[] = {
-        {"Loss", a.test_loss, b.test_loss, false, true, true},
-        {"C-index", a.test_c_index, b.test_c_index, false, false, b.time_to_event_mode && a.time_to_event_mode},
-        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !b.time_to_event_mode},
+        // No loss for Test classes that are not in Train.
+        {"Loss", a.test_loss, b.test_loss, false, true, std::isfinite(a.test_loss) && std::isfinite(b.test_loss)},
+        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !measured_only},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
         {"Macro F1", a.macro_f1, b.macro_f1, true, false, classification},
@@ -57,8 +77,27 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         {"Samples", static_cast<double>(a.total_samples), static_cast<double>(b.total_samples), false, false, true},
         {"Time (s)", a.total_time_seconds, b.total_time_seconds, false, true, true},
     };
+    // The model's own measure, when both tests have it: after the loss.
+    const auto add_measure = [&] {
+        if (!a.measure || !b.measure || a.measure->key != b.measure->key) return;
+        const RunMeasure& measure = *b.measure;
+        const std::optional<double> before = a.test_measure.value, now = b.test_measure.value;
+        ComparisonRow row;
+        row.metric = measure.name;
+        row.previous = before ? FineMeasureText(measure, *before) : measure.none_test;
+        row.latest = now ? FineMeasureText(measure, *now) : measure.none_test;
+        if (before && now) {
+            const double change = *now - *before;
+            row.change = (change < 0.0 ? "-" : "+") + MeasureChangeText(measure, change);
+            if (change != 0.0) row.change_tone = BetterMeasure(measure, *now, *before) ? Tone::Ok : Tone::Warning;
+        }
+        v.rows.push_back(std::move(row));
+    };
     for (const Row& r : rows) {
-        if (!r.show) continue;
+        if (!r.show) {
+            if (&r == &rows[0]) add_measure();
+            continue;
+        }
         ComparisonRow out;
         out.metric = r.name;
         const double scale = r.percent ? 100.0 : 1.0;
@@ -73,15 +112,15 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         std::snprintf(text, sizeof(text), r.percent ? "%+.2f%%" : "%+.4f", delta);
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
-        v.comparison.push_back(std::move(out));
+        v.rows.push_back(std::move(out));
+        if (&r == &rows[0]) add_measure();
     }
     if (a.partial || b.partial)
-        v.comparison_note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
-                            : b.partial            ? "The latest run was a quick test (first batches only)."
-                                                   : "The previous run was a quick test (first batches only).";
+        v.note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
+               : b.partial              ? "The latest run was a quick test (first batches only)."
+                                        : "The previous run was a quick test (first batches only).";
+    return v;
 }
-
-}  // namespace
 
 bool IsFailedRun(const TestingMetrics& m) {
     return !m.is_complete && !m.status_message.empty();
@@ -99,14 +138,20 @@ std::string ClassName(const TestingMetrics& m, int index) {
 
 View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
-    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.time_to_event_mode ? "time_to_event"
+    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
+           : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
            : m.metric_learning_mode ? "metric_learning" : "classification";
-    v.classification = !m.causal_lm_mode && !m.regression_mode && !m.time_to_event_mode;
+    v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
                  (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
-    if (m.partial)
+    if (m.partial && m.pair_scores)
+        v.note = "Quick test: " + Count(static_cast<long long>(m.pair_scores->rows)) +
+                 " rows, spread evenly over the Test part. Train > Test > Run Test covers the whole test split.";
+    else if (m.partial)
         v.note = "Quick test: the first " + std::to_string(m.batch_limit) + " of " + std::to_string(m.total_batches) +
                  " batches. Train > Test > Run Test covers the whole test split.";
+
+    if (m.partial || !m.test_measure.note.empty()) v.note_tone = Tone::Warning;
 
     if (m.causal_lm_mode) {
         v.headline = "Token accuracy " + Percent(m.test_accuracy);
@@ -123,19 +168,16 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Percent(m.test_reward_accuracy), "Reward accuracy",
                         "Share of pairs where the model prefers the chosen answer."}};
         }
-    } else if (m.time_to_event_mode) {
-        // Time to event (TOFIX269 269.1): the ranking the model is judged by.
-        v.headline = "Test C-index " + (m.test_c_index_text.empty() ? std::string("no comparable pairs")
-                                                                     : m.test_c_index_text);
+    } else if (MeasuredInsteadOfAccuracy(m.measure)) {
+        // The model's own measure is what it is judged by (a time-to-event
+        // model's C-index, TOFIX269 269.1).
+        v.headline = "Test " + MeasureMidName(*m.measure) + " " + ShortMeasure(m);
         v.headline_tone = Tone::Neutral;
-        if (std::isfinite(m.test_loss)) v.chips.push_back({"Cox loss " + Fixed(m.test_loss, 4), Tone::Neutral});
+        if (std::isfinite(m.test_loss))
+            v.chips.push_back({(m.time_to_event_mode ? "Cox loss " : "loss ") + Fixed(m.test_loss, 4), Tone::Neutral});
         if (m.batches_without_event > 0)
             v.chips.push_back({Count(static_cast<long long>(m.batches_without_event)) + " batches with no event",
                                Tone::Warning});
-        const std::string about = "Harrell's C-index: the share of comparable pairs of test rows the model orders "
-                                  "right (0.5 is chance, 1 a perfect ranking).";
-        v.note = m.c_index_note.empty() ? (v.note.empty() ? about : about + " " + v.note)
-                                        : m.c_index_note + (v.note.empty() ? "" : " " + v.note);
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;
@@ -163,6 +205,23 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Fixed(m.weighted_f1, 4), "weighted F1"}};
         }
     }
+    // The model's own measure: its tiles (the value with its detail, then the
+    // figures that have a name), and what it means or why it is not what was
+    // asked for.
+    if (m.measure) {
+        if (!m.test_measure.detail.empty())
+            v.measure_tiles.push_back(
+                {m.measure->name, ShortMeasure(m), m.test_measure.detail});
+        for (const RunMeasureFigure& figure : m.test_measure.figures)
+            if (!figure.name.empty()) v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
+        const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
+        if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
+    }
+    if (m.pair_scores) {
+        v.pair_scores = PairScoresChartOf(*m.pair_scores);
+        if (m.measure && m.measure->judges_run && m.measure->key == kEqualErrorRateKey)
+            v.pair_scores.note = "Early stopping and the best checkpoint follow the equal error rate.";
+    }
     // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
     if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
     // A graph with several losses (TOFIX251 251.15): the loss chip is their
@@ -186,7 +245,7 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         std::snprintf(threshold, sizeof(threshold), "%g", p.threshold);
         v.facts.emplace_back("Pair accuracy", Fixed(p.accuracy, 4) + " (threshold " + threshold + ", " +
                                                   Count(static_cast<long long>(p.pair_count)) + " pairs)");
-        v.facts.emplace_back("Mean distance", "same class " + Fixed(p.positive_distance_mean, 4) + ", other class " +
+        v.facts.emplace_back(p.cosine ? "Mean cosine" : "Mean distance", "same class " + Fixed(p.positive_distance_mean, 4) + ", other class " +
                                                   Fixed(p.negative_distance_mean, 4));
     }
 
@@ -271,23 +330,41 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         m.regression_truth.size() == m.regression_predictions.size()) {
         const size_t width = static_cast<size_t>(m.regression_width);
         const size_t rows = m.regression_truth.size() / width;
-        std::vector<double> row_error(rows, 0.0);
+        // Keep rows with no measured targets last. NaN in the sort
+        // comparison would also break the ordering of measured rows.
+        std::vector<double> row_error(rows, -1.0);
         double bias = 0.0;
-        for (size_t i = 0; i < rows * width; ++i) {
-            const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
-            bias += e;
-            row_error[i / width] += std::abs(e) / static_cast<double>(width);
+        size_t measured = 0;
+        for (size_t row = 0; row < rows; ++row) {
+            double absolute = 0.0;
+            size_t count = 0;
+            for (size_t target = 0; target < width; ++target) {
+                const size_t i = row * width + target;
+                const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
+                if (!std::isfinite(e)) continue;
+                bias += e;
+                absolute += std::abs(e);
+                ++count;
+            }
+            if (count) row_error[row] = absolute / static_cast<double>(count);
+            measured += count;
         }
-        bias /= static_cast<double>(rows * width);
-        v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
-                                         (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        if (measured) {
+            bias /= static_cast<double>(measured);
+            v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
+                                             (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
+        }
         v.largest_errors.resize(rows);
         for (size_t i = 0; i < rows; ++i) v.largest_errors[i] = static_cast<int>(i);
         std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(),
                          [&row_error](int a, int b) { return row_error[static_cast<size_t>(a)] > row_error[static_cast<size_t>(b)]; });
     }
 
-    if (previous && !IsFailedRun(*previous)) AddComparison(v, *previous, m);
+    if (previous) {
+        auto comparison = CompareRuns(*previous, m);
+        v.comparison = std::move(comparison.rows);
+        v.comparison_note = std::move(comparison.note);
+    }
     return v;
 }
 

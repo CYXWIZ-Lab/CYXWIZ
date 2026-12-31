@@ -5,7 +5,7 @@ type: reference
 area: general
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: main-window
 last_reviewed: 2026-12-03
 generated: true
@@ -88,7 +88,13 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 - **Command Palette...** (**Ctrl+P**): Search every command by name. Works from any panel.
 - **Panels**: Show or hide panels, grouped by area.
   - Every panel, grouped by area; a tick marks the panels shown. **Ctrl+Shift+P** for Patterns panel.
-- **Layout**: Save or reset the panel arrangement.
+- **Layout**: Arrange the workspace and choose where the sidebar appears.
+  - **Studio**: Returns detached windows and rearranges the docks. Data Studio opens as a tab next to CyxWiz Studio.
+  - **Studio and data**: Returns detached windows and rearranges the docks. Both Studios open side by side.
+  - **Show sidebar** (check item): Show or hide the panel icons. Return here to bring them back.
+  - **Sidebar on left** (check item): Show the sidebar on the left in all projects.
+  - **Sidebar on right** (check item): Show the sidebar on the right in all projects.
+  - **Auto-hide sidebar** (check item): Move the pointer to the edge to reveal the sidebar.
   - **Save Layout**: Saves the current panel arrangement.
   - **Reset to Default**: Puts every panel back in its default place.
 - **Window**: The focused window out of the main window, or back.
@@ -130,12 +136,12 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 
 - **Compile Graph** (**F7**): Checks the graph and reports every problem found.
 - **Local Debug** (**F6**): Runs a short debug pass on this machine.
-- **Start Training** (**F5**): Compiles the graph and starts training. When greyed out, the status bar says "Training is already running. Stop it first."
+- **Start Training** (**F5**): Compiles the graph and starts training. When greyed out, the status bar says "Training is already running. Stop it first." or "A PPO run is training. Stop it first." or "The PPO run is comparing its best policy with its last one. Skip the comparison on the RL Training Dashboard, or wait for it."
 - **Resume Training**: Continues the paused run. Shown while training is paused.
-- **Pause Training**: Pauses the run. Shown unless training is paused and unless the run waits for the GPU. When greyed out, the status bar says "No training is running."
+- **Pause Training**: Pauses the run. Shown unless training is paused and unless the run waits for the GPU. When greyed out, the status bar says "No training is running." or "The run has ended: it compares its best policy with its last one."
 - **Stop Training**: Stops the run. When greyed out, the status bar says "No training is running."
-- **Stop and keep a checkpoint**: Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between two steps of a gradient accumulation nothing is saved: it continues from the newest one. When greyed out, the status bar says "No training is running." or "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0."
-- **Resume a run...**: Lists this graph's runs that kept a resume checkpoint and continues the one you pick. When greyed out, the status bar says "Training is running. Stop it first." or "A PPO run is training. Stop it first."
+- **Stop and keep a checkpoint**: Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. With gradient accumulation it first finishes the step it is in. When greyed out, the status bar says "No training is running." or "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints is 0." or "This run keeps no resume checkpoints: its learner node's Keep resume checkpoints is 0." or "The run has ended: Stop Training skips the comparison of its two policies."
+- **Resume a run...**: Lists this graph's runs that kept a resume checkpoint and continues the one you pick. When greyed out, the status bar says "Training is running. Stop it first." or "A PPO run is training. Stop it first." or "The PPO run is comparing its best policy with its last one. Skip the comparison on the RL Training Dashboard, or wait for it."
 - **Test**: Test a trained model.
   - **Run Test** (**F8**): Tests the trained model on the test split.
   - **Run Quick Test**: Tests the first 10 batches of the test split and marks the result as partial.
@@ -147,7 +153,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Cross-validate**: Trains the graph once per fold and scores each fold once (Data Studio > Results > Cross-validation).
   - **Learning Curve**: Trains the graph on shares of its rows: does more data help? (Data Studio > Results > Learning curve).
 - **Training Dashboard**: Opens the Training panel.
-- **RL Training Dashboard**: Opens the RL Training Dashboard: a PPO run's episodes, policy figures and policy.
+- **RL Training Dashboard**: Opens the RL Training Dashboard: a reinforcement learning run's episodes, policy figures and policy.
 - **Optimizer Settings...**: Shows the graph's optimizer node in Properties.
 - **Hyperparameter Search**: Opens the Hyperparameter Search panel.
 
@@ -232,6 +238,9 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Word Embeddings**: Opens the Text tab on Embeddings: word vectors learned from the column, nearest words and the word map.
   - **Sentiment Analysis**: Opens the Text tab on Sentiment: VADER on every row, per group too.
   - **Language Model Generation**: Opens the Language Model Generation tool.
+- **Speak**: Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file.
+- **Clean a Recording**: Opens the Clean a Recording window: a trained noise removal model takes the noise out of a recording, to play beside it or to save as a WAV file.
+- **Compare Voices**: Opens the Compare Voices window: a trained speaker model says whether two voices are the same person, and how sure that is.
 - **Utilities**: Small helper tools.
   - **Calculator**: Opens the Calculator tool.
   - **Unit Converter**: Opens the Unit Converter tool.
@@ -263,7 +272,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 ## Deploy
 
 - **Connect to Server...**: Reserves a Server Node and connects to it. Asks you to sign in first.
-- **Deploy to Server Node...**: Sends the trained model to a Server Node. Asks you to sign in first.
+- **Deploy to Server Node...**: Serves the model through the Server Node of this computer.
 - **Model Serving**: Serves the model on this machine.
 - **Export Model**: Exports the trained model. The same menu is in File.
   - **CyxWiz package (.cyxmodel)** (**Ctrl+E**): Exports the trained model as a CyxWiz package.

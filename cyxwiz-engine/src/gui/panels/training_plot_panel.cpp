@@ -284,19 +284,6 @@ std::string FormatRouteQualification(
     return value;
 }
 
-// The latest execution trace, read at most every 500 ms: LatestTrace copies
-// the whole trace (events, timings) and may read the saved one from disk; it
-// ran every frame with data_mutex_ held (TOFIX134 P0 item 8). UI thread only.
-const TrainingTraceSummary& LatestTraceCached() {
-    static TrainingTraceSummary cached;
-    static std::chrono::steady_clock::time_point read_at{};
-    const auto now = std::chrono::steady_clock::now();
-    if (now - read_at > std::chrono::milliseconds(500)) {
-        cached = TrainingTraceCollector::LatestTrace();
-        read_at = now;
-    }
-    return cached;
-}
 
 std::optional<training_dashboard::Route> TraceRoute(const TrainingTraceSummary& trace) {
     if (trace.effective_backend.empty()) return std::nullopt;
@@ -380,6 +367,42 @@ std::vector<std::string> TraceWarnings(const TrainingTraceSummary& trace) {
         lines.push_back(std::string(ClassifyTrainingWarning(warning)) + ": " + warning);
     }
     return lines;
+}
+
+// UI thread only. Retain the rendered fields instead of the event history.
+// Refresh immediately when a run starts or ends, otherwise twice a second.
+struct DashboardTrace {
+    std::optional<training_dashboard::Route> route;
+    std::vector<training_dashboard::DetailRow> rows;
+    std::vector<std::string> warnings;
+};
+
+const DashboardTrace& DisplayTrace(bool visible, bool training) {
+    static DashboardTrace cached;
+    static bool was_training = false;
+    static std::chrono::steady_clock::time_point next{};
+    if (!visible) {
+        static const DashboardTrace empty;
+        next = {};
+        return empty;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next || training != was_training) {
+        const auto trace = TrainingTraceCollector::LatestTrace();
+        cached = {TraceRoute(trace), TraceRows(trace), TraceWarnings(trace)};
+        was_training = training;
+        next = now + std::chrono::milliseconds(500);
+    }
+    return cached;
+}
+
+std::vector<training_dashboard::DetailRow> ActiveTaskRows() {
+    auto active = AsyncTaskManager::Instance().GetActiveTasks();
+    std::vector<training_dashboard::EngineTask> tasks;
+    tasks.reserve(active.size());
+    for (auto& task : active)
+        tasks.push_back({std::move(task.name), task.progress, std::move(task.status_message)});
+    return training_dashboard::TaskRows(tasks);
 }
 
 // One group of Run details: its title and key / value rows, the key column
@@ -698,7 +721,9 @@ void TrainingPlotPanel::RenderEmptyState() {
             const float text_width = ImGui::CalcTextSize(text).x;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                                  std::max(0.0f, (width - text_width) * 0.5f));
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(color, "%s", text);
+            ImGui::PopTextWrapPos();
         };
         ImGui::Dummy(ImVec2(0.0f, 48.0f));
         {
@@ -714,12 +739,13 @@ void TrainingPlotPanel::RenderEmptyState() {
             ImGui::Dummy(extent);
         }
         ImGui::Spacing();
-        centered("No training data yet", c.text);
         // Only canvas training reports here; the script hint named a file
         // that does not exist and scripts cannot feed this panel.
-        centered("Press Train on the canvas to see real-time metrics", c.text_dim);
+        const auto words = training_dashboard::EmptyWordsOf(is_training_ || is_preparing_);
+        centered(words.title.c_str(), c.text);
+        centered(words.hint.c_str(), c.text_dim);
         ImGui::Spacing();
-        centered("Loss and accuracy charts will appear here", c.text_faint);
+        centered(words.note.c_str(), c.text_faint);
         ImGui::Dummy(ImVec2(0.0f, 48.0f));
     }
     ui::EndCard();
@@ -809,7 +835,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         loss.val = series(part.val);
         f.losses.push_back(std::move(loss));
     }
-    f.time_to_event = time_to_event_;
+    f.measure = measure_;
     return f;
 }
 
@@ -824,7 +850,7 @@ void TrainingPlotPanel::AddLossPoint(double epoch, double train_loss, double val
     train_loss_.values.push_back(train_loss);
     TrimDataIfNeeded(train_loss_);
 
-    if (val_loss >= 0.0) {
+    if (!std::isnan(val_loss)) {  // NaN: no validation at this point
         val_loss_.epochs.push_back(epoch);
         val_loss_.values.push_back(val_loss);
         TrimDataIfNeeded(val_loss_);
@@ -866,7 +892,7 @@ void TrainingPlotPanel::AddEpochLoss(int epoch, double train_loss, double val_lo
         train_loss_.values.push_back(train_loss);
         TrimDataIfNeeded(train_loss_);
     }
-    if (val_loss >= 0.0) {
+    if (!std::isnan(val_loss)) {  // NaN: no validation at this point
         val_loss_.epochs.push_back(epoch);
         val_loss_.values.push_back(val_loss);
         TrimDataIfNeeded(val_loss_);
@@ -1018,7 +1044,9 @@ void TrainingPlotPanel::ClearLocked() {
     val_accuracy_.values.clear();
     custom_metrics_.clear();
     loss_parts_.clear();
-    time_to_event_.reset();
+    measure_.reset();
+    run_measure_.reset();
+    test_measure_ = {};
     total_shown_ = true;
     materialization_events_.clear();
     materialization_output_dataset_.clear();
@@ -1060,6 +1088,8 @@ void TrainingPlotPanel::ClearLocked() {
     has_checkpoint_validation_metrics_ = false;
     checkpoint_val_loss_ = 0.0f;
     checkpoint_val_accuracy_ = 0.0f;
+    checkpoint_measure_.reset();
+    checkpoint_val_measure_.reset();
     active_checkpoint_loaded_ = false;
     run_dataset_.clear();
     run_train_rows_ = run_validation_rows_ = run_test_rows_ = 0;
@@ -1130,6 +1160,7 @@ void TrainingPlotPanel::SetTrainingComplete(float total_time_seconds,
     has_checkpoint_validation_metrics_ = has_validation_metrics;
     checkpoint_val_loss_ = checkpoint_val_loss;
     checkpoint_val_accuracy_ = checkpoint_val_accuracy;
+    checkpoint_val_measure_.reset();
     checkpoint_epoch_ = checkpoint_epoch;
     checkpoint_step_ = 0;
     last_executed_epoch_ = checkpoint_epoch;
@@ -1183,6 +1214,10 @@ void TrainingPlotPanel::SetTrainingComplete(
     const bool restored = metrics.active_model_provenance == "restored_best_checkpoint";
     checkpoint_val_loss_ = restored ? metrics.restored_checkpoint_val_loss : metrics.val_loss;
     checkpoint_val_accuracy_ = restored ? metrics.restored_checkpoint_val_accuracy : metrics.val_accuracy;
+    // The value that made this epoch the best, when the run's own measure judged it.
+    checkpoint_val_measure_.reset();
+    if (restored && metrics.best_measure_epoch == metrics.restored_checkpoint_epoch)
+        checkpoint_val_measure_ = metrics.best_val_measure;
     active_checkpoint_loaded_ = false;
     if (metrics.train_sample_count > 0) {
         run_train_rows_ = metrics.train_sample_count;
@@ -1192,7 +1227,8 @@ void TrainingPlotPanel::SetTrainingComplete(
     has_test_metrics_ = metrics.has_test_metrics;
     test_loss_ = metrics.test_loss;
     test_accuracy_ = metrics.test_accuracy;
-    test_c_index_text_ = metrics.time_to_event_metrics ? metrics.test_c_index_text : std::string();
+    run_measure_ = metrics.measure;
+    test_measure_ = metrics.test_measure;
     test_mae_ = metrics.test_mae;
     test_preference_ = metrics.preference_metrics;
     test_margin_ = metrics.test_margin;
@@ -1219,7 +1255,9 @@ void TrainingPlotPanel::SetActiveCheckpointLoaded(
     int checkpoint_epoch,
     float validation_loss,
     float validation_accuracy,
-    bool has_validation_metrics) {
+    bool has_validation_metrics,
+    const std::string& measure,
+    std::optional<float> validation_measure) {
     std::lock_guard<std::mutex> lock(data_mutex_);
     is_training_ = false;
     is_preparing_ = false;
@@ -1229,6 +1267,9 @@ void TrainingPlotPanel::SetActiveCheckpointLoaded(
     checkpoint_val_loss_ = validation_loss;
     checkpoint_val_accuracy_ = validation_accuracy;
     has_checkpoint_validation_metrics_ = has_validation_metrics;
+    const auto known = RunMeasureByKey(measure);
+    checkpoint_measure_ = known ? std::make_shared<const RunMeasure>(*known) : nullptr;
+    checkpoint_val_measure_ = validation_measure;
     checkpoint_step_ = 0;
     has_test_metrics_ = false;  // the test was the run's model, not this one
     active_checkpoint_loaded_ = true;
@@ -1377,7 +1418,7 @@ bool TrainingPlotPanel::IsPreparing() const {
 }
 
 void TrainingPlotPanel::SetPreparationFailed(
-    const std::string& error_message) {
+    const std::string& error_message, bool device_only) {
     std::lock_guard<std::mutex> lock(data_mutex_);
 
     if (is_training_) {
@@ -1387,6 +1428,7 @@ void TrainingPlotPanel::SetPreparationFailed(
     is_preparing_ = false;
     is_training_ = false;
     preparation_failed_ = true;
+    preparation_device_only_ = device_only;
     preparation_error_message_ = error_message;
     preparation_status_message_.clear();
     preparation_progress_ = 0.0f;
@@ -1395,6 +1437,17 @@ void TrainingPlotPanel::SetPreparationFailed(
     terminal_reason_ = error_message;
     ClearMissingValues();
     word_vector_runs_.EndAllLive(false, error_message);
+}
+
+bool TrainingPlotPanel::ClearVerifiedDeviceFailure() {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (!preparation_failed_ || !preparation_device_only_ || is_training_ || is_preparing_ ||
+        terminal_status_ != "failed" || terminal_reason_ != preparation_error_message_) return false;
+    preparation_failed_ = preparation_device_only_ = false;
+    preparation_error_message_.clear();
+    terminal_status_.clear();
+    terminal_reason_.clear();
+    return true;
 }
 
 void TrainingPlotPanel::RecordMaterializationProgress(
@@ -1618,9 +1671,18 @@ void TrainingPlotPanel::DrawAccuracyPlot(const ImVec2& size, bool fit, bool in_w
 }
 
 
+const RunMeasure* TrainingPlotPanel::MeasureChart() const {
+    if (!measure_ || !measure_->what || measure_->what->chart_title.empty()) return nullptr;
+    const std::string& name = measure_->what->name;
+    for (const auto& metric : custom_metrics_)
+        if (!metric.values.empty() && metric.name != "Train " + name && metric.name != "Val " + name) return nullptr;
+    return measure_->what.get();
+}
+
 void TrainingPlotPanel::RenderCustomMetricsPlot(float plot_height) {
     const char* plot_title = nullptr;
     ClassifyCustomMetrics(custom_metrics_, &plot_title, nullptr);
+    if (const RunMeasure* measure = MeasureChart()) plot_title = measure->chart_title.c_str();
     ui::BeginCard("##dash_custom_card");
     {
         ui::CardTitle(plot_title, "per epoch");
@@ -1708,13 +1770,16 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         const char* title = nullptr;
         const char* y_label = nullptr;
         ClassifyCustomMetrics(custom_metrics_, &title, &y_label);
-        p.spec.title = title ? title : "Metrics";
-        p.spec.y_label = y_label ? y_label : "";
+        const RunMeasure* measure = MeasureChart();
+        p.spec.title = measure ? measure->chart_title.c_str() : title ? title : "Metrics";
+        p.spec.y_label = measure ? measure->chart_title.c_str() : y_label ? y_label : "";
         for (size_t i = 0; i < custom_metrics_.size() && i < d.custom.size(); ++i) {
             const MetricSeries& full = custom_metrics_[i];
             if (full.values.empty()) continue;
             p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, static_cast<int>(i % 6),
                                             IsValidationMetricName(full.name)));
+            if (measure)
+                p.series.back().label = training_dashboard::MeasureCurveName(*measure, IsValidationMetricName(full.name));
             shown += d.custom[i].values.size();
             total += full.values.size();
         }
@@ -1920,9 +1985,9 @@ void TrainingPlotPanel::RenderControls() {
         }
         ImGui::PopID();
     }
-    // A time-to-event run has no accuracy chart (its C-index curves are in
-    // Custom metrics).
-    if (!time_to_event_) {
+    // A run that shows its own measure instead has no accuracy chart (its
+    // curves are the metrics chart).
+    if (!(measure_ && TrainMeasuredOnly(measure_->what))) {
         row.Next(ChipToggleWidth("Accuracy"));
         ChipToggle("Accuracy", &show_accuracy_plot_);
     }
@@ -1940,7 +2005,9 @@ void TrainingPlotPanel::RenderControls() {
             }
         }
 
-        const char* label = has_sequence_metrics && !has_non_sequence_metrics
+        const RunMeasure* measure = MeasureChart();
+        const char* label = measure ? measure->name.c_str()
+                            : has_sequence_metrics && !has_non_sequence_metrics
             ? "Sequence metrics"
             : "Custom metrics";
         row.Next(ChipToggleWidth(label));
@@ -2189,11 +2256,7 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
 }
 
 void TrainingPlotPanel::RenderActiveTaskSummary() {
-    std::vector<training_dashboard::EngineTask> tasks;
-    for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
-        tasks.push_back({task.name, task.progress, task.status_message});
-    }
-    DetailGroup("Engine tasks", training_dashboard::TaskRows(tasks));
+    DetailGroup("Engine tasks", ActiveTaskRows());
 }
 
 void TrainingPlotPanel::RenderMaterializationSummary() {
@@ -2463,7 +2526,7 @@ void TrainingPlotPanel::RenderMaterializationSummary() {
     if (!materialization_clear_message_.empty()) {
         ImGui::TextColored(c.text_faint, "%s", materialization_clear_message_.c_str());
     }
-    if (!PreparationRows().empty()) {
+    if (!materialization_events_.empty() || !materialization_notice_.empty()) {
         ImGui::TextColored(c.text_faint, "The file, cache key and memory figures are under Run details.");
     }
     ui::EndCard();
@@ -2525,6 +2588,7 @@ std::vector<training_dashboard::DetailRow> TrainingPlotPanel::PreparationRows() 
                           materialization_status_ + ")");
     }
     if (latest) row("Node", latest->node_name);
+    row("Notice", materialization_notice_);
     row("Output dataset", materialization_output_dataset_);
     if (materialization_operators_applied_ > 0) {
         row("Operators applied", std::to_string(materialization_operators_applied_));
@@ -2700,15 +2764,14 @@ void TrainingPlotPanel::RenderMissingValuesFix(const std::vector<MissingColumn>&
     mv::Input in = mv::MakeInput(columns, total_rows, input_name, missing_values_supplied_role_);
     in.number_fill = missing_values_fill_;
     if (missing_values_actions_.state) missing_values_actions_.state(in);
-    const mv::Card card = mv::BuildCard(in);
+    mv::Card card = mv::BuildCard(in);
     const bool can_act = static_cast<bool>(missing_values_actions_.add);
     ImGui::PushID("missing_values_fix");
     for (const bool label : {false, true}) {
-        const mv::Group& g = label ? card.label : card.features;
-        mv::Group shown = g;
-        if (!can_act) shown.can_fill = shown.can_drop = false;  // no canvas to add the steps to
-        shown.can_leave_out.clear();  // the column's role is set from the report or Data Studio
-        const auto events = ui::MissingValuesGroup(label ? "label" : "features", shown, label, missing_values_fill_);
+        mv::Group& g = label ? card.label : card.features;
+        if (!can_act) g.can_fill = g.can_drop = false;  // no canvas to add the steps to
+        g.can_leave_out.clear();  // the column's role is set from the report or Data Studio
+        const auto events = ui::MissingValuesGroup(label ? "label" : "features", g, label, missing_values_fill_);
         if (events.fill && can_act) missing_values_actions_.add(false, g.fill_steps, in);
         if (events.drop && can_act) missing_values_actions_.add(label, g.drop_steps, in);
         if (events.undo && missing_values_actions_.undo) missing_values_actions_.undo(label);
@@ -2756,14 +2819,17 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.has_checkpoint_validation = has_checkpoint_validation_metrics_;
     h.checkpoint_val_loss = checkpoint_val_loss_;
     h.checkpoint_val_accuracy = checkpoint_val_accuracy_;
+    h.checkpoint_val_measure = checkpoint_val_measure_;
     // A regression run reports MAE / RMSE and no accuracy.
     for (const auto& metric : custom_metrics_) {
         if (IsRegressionMetricName(metric.name) && !metric.values.empty()) h.classification = false;
     }
-    // A time-to-event run reports the C-index and no accuracy.
-    h.time_to_event = time_to_event_.has_value();
-    if (h.time_to_event) h.classification = false;
-    h.test_c_index_text = test_c_index_text_;
+    // A run's own measure, in place of its accuracy or beside it. A checkpoint
+    // loaded for testing has its own run's, not that of the run before it.
+    if (active_checkpoint_loaded_) h.measure = checkpoint_measure_;
+    else h.measure = measure_ ? measure_->what : run_measure_;
+    if (MeasuredInsteadOfAccuracy(h.measure)) h.classification = false;
+    h.test_measure = test_measure_;
     h.has_test = has_test_metrics_;
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;
@@ -2781,36 +2847,15 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     namespace td = training_dashboard;
     const ui::Tokens& c = ui::CurrentTokens();
     td::HeaderFacts facts = HeaderFactsNow();
-    std::vector<td::DetailRow> where_rows;
-    std::vector<std::string> warnings;
     auto& tm = TrainingManager::Instance();
     const bool training_active = tm.IsTrainingActive();
     facts.paused = tm.IsPaused();
     if (training_active) facts.waiting_for_gpu = tm.WaitingForGpu();
-    const TrainingTraceSummary& trace = LatestTraceCached();
-    facts.route = TraceRoute(trace);
-    for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
-        facts.tasks.push_back({task.name, task.progress, task.status_message});
-    }
-    const td::Header header = td::BuildHeader(facts_, facts);
-    // The trace is the last run's: shown for a run that trains or ended, not
-    // while idle, preparing, waiting or with a loaded checkpoint.
-    switch (header.state) {
-    case td::RunState::Training:
-    case td::RunState::Paused:
-    case td::RunState::EarlyStopped:
-    case td::RunState::Stopped:
-    case td::RunState::Failed:
-    case td::RunState::Completed:
-        where_rows = TraceRows(trace);
-        warnings = TraceWarnings(trace);
-        break;
-    case td::RunState::Idle:
-    case td::RunState::WaitingForGpu:
-    case td::RunState::PreparationFailed:
-    case td::RunState::Preparing:
-    case td::RunState::ModelLoaded: break;
-    }
+    const auto& trace = DisplayTrace(td::ShowsRunTrace(facts_, facts), facts_.training);
+    const auto& where_rows = trace.rows;
+    const auto& warnings = trace.warnings;
+    facts.route = trace.route;
+    td::Header header = td::BuildHeader(facts_, facts);
 
     ImVec4 state_colour = c.text_dim;
     switch (header.state) {
@@ -2896,8 +2941,8 @@ void TrainingPlotPanel::RenderTrainingStatus() {
             if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
                 tm.StopTrainingWithCheckpoint();
             ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
-                                "Train > Resume a run... continues it from there. Between two steps of a "
-                                "gradient accumulation nothing is saved: it continues from the newest one."
+                                "Train > Resume a run... continues it from there. With gradient accumulation it "
+                                "first finishes the step it is in; Stop ends it at once."
                               : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
                                 "is 0.");
             ImGui::Separator();
@@ -2960,13 +3005,14 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     // model and the held-out test.
     LineWithTail(header.now, c.text, header.now_detail, c.text_dim);
     wrapped(tone(header.outcome_tone), header.outcome);
-    if (header.missing_values) RenderMissingValuesFix(facts.missing_columns, missing_values_total_rows_, facts.dataset);
+    if (header.missing_values) RenderMissingValuesFix(missing_columns_, missing_values_total_rows_, facts.dataset);
     LineWithTail(header.active_model, c.text, header.active_model_detail, c.text_dim);
     LineWithTail(header.test, c.text, header.test_detail, c.text_dim);
 
     // Run details: the codes, paths and figures behind the lines above.
-    const std::vector<td::DetailRow> preparation_rows = PreparationRows();
-    if (!header.run_rows.empty() || !where_rows.empty() || !preparation_rows.empty()) {
+    const bool has_tasks = AsyncTaskManager::Instance().HasActiveTasks();
+    const bool has_preparation = !materialization_events_.empty() || !materialization_notice_.empty();
+    if (!header.run_rows.empty() || !where_rows.empty() || has_preparation || has_tasks) {
         std::string what;
         const auto part = [&what](const char* p) {
             if (what.find(p) == std::string::npos) what += (what.empty() ? "" : ", ") + std::string(p);
@@ -2975,10 +3021,10 @@ void TrainingPlotPanel::RenderTrainingStatus() {
             if (r.key == "Stop code") part("stop code");
             if (r.key == "Checkpoint" || r.key == "Path") part("checkpoint");
             if (r.key == "Batches" || r.key == "Last batch loss") part("batches");
-            if (r.key.rfind("Engine task", 0) == 0) part("engine tasks");
         }
+        if (has_tasks) part("engine tasks");
         if (!where_rows.empty()) part("where it ran");
-        if (!preparation_rows.empty()) part("data preparation");
+        if (has_preparation) part("data preparation");
         ImGui::Spacing();
         ImGui::SetNextItemOpen(run_details_open_);
         run_details_open_ = ImGui::TreeNodeEx("Run details##dash_run_details",
@@ -2986,6 +3032,10 @@ void TrainingPlotPanel::RenderTrainingStatus() {
         ImGui::SameLine();
         wrapped(c.text_faint, what);
         if (run_details_open_) {
+            if (has_tasks) {
+                for (auto& task_row : ActiveTaskRows()) header.run_rows.push_back(std::move(task_row));
+            }
+            const auto preparation_rows = PreparationRows();
             struct Group {
                 const char* title;
                 const std::vector<td::DetailRow>* rows;
@@ -3189,8 +3239,9 @@ const TrainingPlotPanel::DrawnCache& TrainingPlotPanel::Drawn() {
     return drawn_;
 }
 
-TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot() const {
+TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot(training_dashboard::HeaderFacts* run) const {
     std::lock_guard<std::mutex> lock(data_mutex_);
+    if (run) *run = HeaderFactsNow();
 
     TrainingStatusSnapshot snapshot;
     snapshot.has_data = !train_loss_.values.empty();
@@ -3207,12 +3258,8 @@ TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot() const {
     snapshot.total_epochs = total_epochs_;
     snapshot.current_batch = current_batch_;
     snapshot.total_batches = total_batches_;
-    snapshot.train_loss = train_loss_.values.empty()
-        ? -1.0
-        : train_loss_.values.back();
-    snapshot.val_loss = val_loss_.values.empty()
-        ? -1.0
-        : val_loss_.values.back();
+    if (!train_loss_.values.empty()) snapshot.train_loss = train_loss_.values.back();
+    if (!val_loss_.values.empty()) snapshot.val_loss = val_loss_.values.back();
     snapshot.train_accuracy = train_accuracy_.values.empty()
         ? -1.0
         : train_accuracy_.values.back();

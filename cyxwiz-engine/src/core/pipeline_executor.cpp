@@ -1,7 +1,12 @@
 #include "pipeline_executor.h"
+#include "graph_label_column.h"
 #include "user_folders.h"
 #include "column_list.h"
+#include "combine_predictions.h"
+#include "sql_identifier.h"
+#include "nan_as_null_sql.h"
 #include "fitted_state_link.h"
+#include "cross_validation_folds.h"
 #include "fitted_state_path.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
@@ -37,9 +42,13 @@
 #include "hdf5_source_load_task.h"
 #endif
 #include "ner_sequence_builder.h"
+#include "node_executors/feature_matrix_utils.h"
+#include "node_executors/part_scores.h"
+#include "explore_presentation.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "node_executors/word_embeddings_operator.h"
 #include "preprocessing_state.h"
+#include "parameter_visibility.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sequence_vocabulary.h"
 #include "token_lengths.h"
@@ -102,7 +111,6 @@ std::string OperatorOutputName(const std::string& type, int id) {
 bool TryParseFiniteDouble(const std::string& value, double& out);
 bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type);
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type);
-std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type);
 std::string ParameterOrDefault(
     const std::map<std::string, std::string>& parameters,
     const char* key,
@@ -259,33 +267,6 @@ std::string ToUpperAscii(std::string value) {
     return value;
 }
 
-// Appends the names in a column list (quoted names: core/column_list.h).
-void ParseCommaList(const std::string& value, std::vector<std::string>& out) {
-    for (auto& name : cyxwiz::ParseColumnList(value)) out.push_back(std::move(name));
-}
-
-std::map<std::string, std::string> ParseRenameMapping(const std::string& mapping) {
-    std::map<std::string, std::string> result;
-    std::stringstream pairs(mapping);
-    std::string pair;
-    while (std::getline(pairs, pair, ',')) {
-        std::stringstream semicolon_pairs(pair);
-        std::string semicolon_pair;
-        while (std::getline(semicolon_pairs, semicolon_pair, ';')) {
-            const auto delimiter = semicolon_pair.find(':');
-            if (delimiter == std::string::npos) {
-                continue;
-            }
-            const std::string old_name = TrimString(semicolon_pair.substr(0, delimiter));
-            const std::string new_name = TrimString(semicolon_pair.substr(delimiter + 1));
-            if (!old_name.empty() && !new_name.empty()) {
-                result[old_name] = new_name;
-            }
-        }
-    }
-    return result;
-}
-
 std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
     if (!scalar || !scalar->is_valid) {
         return {};
@@ -295,19 +276,6 @@ std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
         value = value.substr(1, value.size() - 2);
     }
     return TrimString(value);
-}
-
-std::string QuoteSqlIdentifier(const std::string& identifier) {
-    std::string quoted = "\"";
-    for (char c : identifier) {
-        if (c == '"') {
-            quoted += "\"\"";
-        } else {
-            quoted += c;
-        }
-    }
-    quoted += '"';
-    return quoted;
 }
 
 std::string QuoteSqlStringLiteral(const std::string& value) {
@@ -724,11 +692,11 @@ bool IsNumericArrowType(const std::shared_ptr<arrow::DataType>& type) {
     }
 }
 
-// A float column's value with NaN read as missing: training counts a NaN as
-// a missing value, so filling and the IS EMPTY test treat it as one too.
+// A quoted column of an Arrow type with NaN read as missing
+// (nan_as_null_sql.h): another type holds no NaN and is read as it is.
 std::string NanAsNullSql(const std::string& quoted, const std::shared_ptr<arrow::DataType>& type) {
     if (!type || (type->id() != arrow::Type::FLOAT && type->id() != arrow::Type::DOUBLE)) return quoted;
-    return "(CASE WHEN isnan(" + quoted + ") THEN NULL ELSE " + quoted + " END)";
+    return cyxwiz::NanAsNullSql(quoted);
 }
 
 bool IsStringArrowType(const std::shared_ptr<arrow::DataType>& type) {
@@ -1506,6 +1474,7 @@ bool BuildGroupByAggregationExpression(
     }
 
     std::string quoted_argument;
+    bool whole_sum = false;
     if (argument == "*") {
         if (function_name != "COUNT") {
             error = "GroupBy: only COUNT(*) can use '*'";
@@ -1533,9 +1502,13 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         quoted_argument = QuoteSqlIdentifier(argument);
+        whole_sum = function_name == "SUM" && arrow::is_integer(field->type()->id());
     }
 
     expression = function_name + "(" + quoted_argument + ")";
+    // DuckDB sums whole numbers as HUGEINT, which has no Arrow number type and
+    // came back as text; the sum stays a whole number (as in guided_sql).
+    if (whole_sum) expression = "CAST(" + expression + " AS BIGINT)";
     if (function_name == "STRING_AGG") {
         if (!RequireRoleColumnKind(table, "GroupBy", argument, "text aggregation",
                                    "string/large_string", IsStringArrowType, error)) {
@@ -1588,6 +1561,10 @@ bool BuildGroupByAggregationExpression(
             return false;
         }
         expression += " AS " + QuoteSqlIdentifier(alias);
+    } else if (whole_sum) {
+        // The name DuckDB gives the sum without the cast.
+        expression += " AS " + QuoteSqlIdentifier(
+            "sum(" + (IsSimpleSqlIdentifier(argument) ? argument : quoted_argument) + ")");
     }
     return true;
 }
@@ -2164,6 +2141,7 @@ std::string NormalizeBinningMethod(const std::string& value) {
 
 const char* MissingRequiredParameter(
     const std::string& node_type,
+    const std::optional<gui::NodeType>& type,
     const std::map<std::string, std::string>& parameters,
     const std::vector<const char*>& required_parameters) {
     if (node_type == "DataInput") {
@@ -2198,6 +2176,10 @@ const char* MissingRequiredParameter(
     }
 
     for (const char* parameter : required_parameters) {
+        // One Properties does not show for these settings is not read.
+        if (type && !ParameterShownFor(*type, parameter, parameters)) {
+            continue;
+        }
         if (!HasNonEmptyParameter(parameters, parameter)) {
             return parameter;
         }
@@ -3019,6 +3001,7 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
         for (int id : node_ids) {
             node_run_facts_.erase(id);
+            fact_inputs_.erase(id);
             node_started_seconds_.erase(id);
         }
     }
@@ -3069,6 +3052,7 @@ void PipelineExecutor::ReleaseAll(const std::set<std::string>& keep) {
     {
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
         node_run_facts_.clear();
+        fact_inputs_.clear();
         node_started_seconds_.clear();
     }
     std::vector<std::string> admitted;
@@ -3180,6 +3164,34 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
     source_node_ids_.clear();
     for (const auto& node : nodes)
         if (node.type == "DataInput" || node.type == "FileInput") source_node_ids_.insert(node.id);
+    // The first step after each Data Input that learns from the Train rows
+    // (nearest first), for a split that cannot mark them.
+    learning_step_after_.clear();
+    if (split_policy_) {
+        std::unordered_map<int, const Node*> by_id;
+        for (const auto& node : nodes) by_id.emplace(node.id, &node);
+        for (const int source : source_node_ids_) {
+            std::set<int> seen{source};
+            std::queue<int> pending;
+            pending.push(source);
+            while (!pending.empty() && !learning_step_after_.count(source)) {
+                const auto at = by_id.find(pending.front());
+                pending.pop();
+                if (at == by_id.end()) continue;
+                for (const int next : at->second->outputs) {
+                    const auto step = by_id.find(next);
+                    if (!seen.insert(next).second || step == by_id.end()) continue;
+                    const Node& step_node = *step->second;
+                    if (step_node.runtime_type && PipelineStepLearnsFromTrainRows(*step_node.runtime_type) &&
+                        !IsTransformOnly(step_node.parameters)) {
+                        learning_step_after_.emplace(source, step_node.name);
+                        break;
+                    }
+                    pending.push(next);
+                }
+            }
+        }
+    }
 
     if (!ResolveAutomaticPreprocessingStatePaths(nodes)) {
         ReportError(Error().empty()
@@ -3291,6 +3303,42 @@ std::map<int, PipelineNodeRunFacts> PipelineExecutor::GetNodeRunFacts() const {
     return node_run_facts_;
 }
 
+void PipelineExecutor::SyncNodeRunFacts(std::map<int, PipelineNodeRunFacts>& destination) const {
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    for (const auto& [id, facts] : node_run_facts_) {
+        const auto [it, inserted] = destination.try_emplace(id, facts);
+        if (inserted) continue;
+        if (it->second.completion_id != facts.completion_id) it->second = facts;
+        else it->second.stale = facts.stale;
+    }
+}
+
+void PipelineExecutor::InvalidateDownstreamFacts(const std::vector<Node>& nodes) {
+    // The submitted graph can stop at Run step. Walk the previous edges once
+    // so omitted descendants never show a previous pass or table as current.
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    if (fact_inputs_.empty()) return;
+    std::queue<int> pending;
+    for (const auto& node : nodes)
+        if (node.needs_execution) pending.push(node.id);
+    if (pending.empty()) return;
+
+    std::unordered_map<int, std::vector<int>> consumers;
+    for (const auto& [id, inputs] : fact_inputs_)
+        for (int input : inputs) consumers[input].push_back(id);
+    while (!pending.empty()) {
+        const auto it = consumers.find(pending.front());
+        pending.pop();
+        if (it == consumers.end()) continue;
+        for (int id : it->second) {
+            const auto result = node_run_facts_.find(id);
+            if (result == node_run_facts_.end() || result->second.stale) continue;
+            result->second.stale = true;
+            pending.push(id);
+        }
+    }
+}
+
 void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           PipelineNodeExecutionEvent event,
                                           const std::string& output_dataset,
@@ -3298,7 +3346,8 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           const std::string& error,
                                           const std::string& written_path,
     const std::string& fitted_state,
-    const std::map<int, std::string>& pin_outputs) {
+    const std::map<int, std::string>& pin_outputs,
+    const std::optional<StepSqlRecord>& sql) {
     const double now = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3317,6 +3366,7 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     facts.written_path = written_path;
     facts.fitted_state = fitted_state;
     facts.pin_outputs = pin_outputs;
+    facts.sql = sql;
     // Properties shows the latest values of any run, this one's included.
     if (!fitted_state.empty() && node.runtime_type)
         NoteLatestFittedState(node.id, *node.runtime_type, fitted_state);
@@ -3341,10 +3391,16 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     std::ostringstream clock;
     clock << std::put_time(&local, "%H:%M:%S");
     facts.finished_at = clock.str();
+    facts.finished_unix_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     // Several completions can share a second, including across executors.
     // Record only a fresh result. A reused cache entry retains its identity.
     static std::atomic<uint64_t> next_completion{1};
     facts.completion_id = next_completion.fetch_add(1, std::memory_order_relaxed);
+    auto& inputs = fact_inputs_[node.id];
+    inputs = node.inputs;
+    for (int id : node.supplied_inputs)
+        if (id >= 0) inputs.push_back(id);
     node_run_facts_[node.id] = std::move(facts);
 }
 
@@ -3401,7 +3457,7 @@ bool PipelineExecutor::ExecuteSqlTransform(const Node& node, ExecutionContext& c
     }
 
     const std::string output_dataset_name = "ds_sql_" + std::to_string(node.id);
-    if (!RunStepSql(node, inputs, param(kSqlQueryParameter), output_dataset_name, true,
+    if (!RunStepSql(node, ctx, inputs, param(kSqlQueryParameter), output_dataset_name, true,
                     "SQL step '" + node.name + "': ")) {
         return false;
     }
@@ -3525,6 +3581,18 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                     input.start_pin_index,
                     input.end_pin_index});
             }
+            // PartitionedSource appends supplied rows only outside a fold.
+            // Keep these edges separate from the ordered SQL/operator pins.
+            if (split_policy_ && split_policy_->Supplies() && !split_policy_->fold &&
+                std::find(end_it->inputs.begin(), end_it->inputs.end(), split_policy_->training_input) != end_it->inputs.end()) {
+                end_it->supplied_inputs = {split_policy_->validation_input, split_policy_->test_input};
+                for (int id : end_it->supplied_inputs) {
+                    if (id >= 0 && !by_id.count(id)) {
+                        Error() = "Missing supplied split input " + std::to_string(id);
+                        return false;
+                    }
+                }
+            }
         }
 
         return true;
@@ -3578,11 +3646,26 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
     };
 
     for (auto& node : nodes) {
+        // A run that keeps its files under its roots: the step's own output
+        // path is not used, so the default (under the roots) is. The model
+        // and vectors writers below take their default the same way.
+        if (keep_writes_under_roots_) {
+            if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" ||
+                node.type == "ExportParquet") {
+                node.parameters.erase("file_path");
+                node.parameters.erase("path");
+            }
+            if (node.type == "DataConvert") {
+                const std::filesystem::path configured(ParameterOrDefault(node.parameters, "output_path", ""));
+                node.parameters["output_path"] =
+                    (DefaultExportDirectory(export_root_) / configured.filename()).string();
+            }
+        }
         if (node.type == "LinearRegressionNode" ||
             node.type == "PolynomialRegressionNode") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "regression" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3603,7 +3686,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "GradientBoostingClassifier") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "tree_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3616,7 +3699,8 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         // default at one place per node in the artifacts, where an Embedding
         // layer can load them run after run.
         if (node.type == "WordEmbeddings") {
-            if (TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
+            if (keep_writes_under_roots_ ||
+                TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
                 const auto path = artifact_root / WordEmbeddingsOperator::DefaultVectorsFile(node.id, node.name);
                 node.parameters["vectors_path"] = path.string();
             }
@@ -3632,7 +3716,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "CoxModel") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "classic_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3691,6 +3775,21 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
         }
     }
 
+    // Validation runs before ExecuteParallel can publish a step failure.
+    // Use the same facts and event for the Studio status and canvas badge.
+    const auto reject = [this](const Node& node) {
+        // A corrected retry must replace this error even if the settings
+        // exactly match an earlier cached success.
+        InvalidateDownstreamFacts({node});
+        run_cache_.erase(node.id);
+        last_node_results_.erase(node.id);
+        last_model_artifacts_.erase(node.id);
+        std::erase_if(last_node_pin_results_, [&](const auto& result) { return result.first.first == node.id; });
+        RecordNodeRunFacts(node, PipelineNodeExecutionEvent::Error, "", "", Error());
+        NotifyNodeExecution(node, PipelineNodeExecutionEvent::Error, Error());
+        return false;
+    };
+
     for (const auto& node : nodes) {
         for (int input_id : node.inputs) {
             if (ids.find(input_id) == ids.end()) {
@@ -3698,13 +3797,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing input node id: " +
                         std::to_string(input_id));
-                return false;
+                return reject(node);
             }
             if (input_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3714,13 +3813,13 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' has missing output node id: " +
                         std::to_string(output_id));
-                return false;
+                return reject(node);
             }
             if (output_id == node.id) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Node '" + node.name + "' cannot connect to itself");
-                return false;
+                return reject(node);
             }
         }
 
@@ -3762,7 +3861,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::InputDatasetMissing,
                 "DataConvert node '" + node.name +
                     "' requires either input_path or one input connection");
-            return false;
+            return reject(node);
         }
 
         if (is_source && !node.inputs.empty() && !is_data_convert) {
@@ -3770,14 +3869,14 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::PipelineMalformed,
                 "Source node '" + node.name +
                     "' must not have input connections");
-            return false;
+            return reject(node);
         }
 
         if (!is_source && node.inputs.empty()) {
             Error() = errors::FormatError(
                 errors::Runtime::InputDatasetMissing,
                 "Node '" + node.name + "' requires an input connection");
-            return false;
+            return reject(node);
         }
 
         if (required_input_count.has_value() &&
@@ -3787,7 +3886,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' requires exactly " +
                     std::to_string(*required_input_count) +
                     " input connections");
-            return false;
+            return reject(node);
         }
 
         if (!required_input_count.has_value() && node.inputs.size() > 1) {
@@ -3796,11 +3895,11 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name +
                     "' has multiple inputs, but node type '" + node.type +
                     "' does not define multi-input execution");
-            return false;
+            return reject(node);
         }
 
         if (const char* missing_parameter =
-                MissingRequiredParameter(node.type, node.parameters,
+                MissingRequiredParameter(node.type, node.runtime_type, node.parameters,
                                          runtime_support.required_parameters);
             missing_parameter != nullptr) {
             Error() = errors::FormatError(
@@ -3808,13 +3907,15 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 "Node '" + node.name + "' of type '" + node.type +
                     "' is missing required parameter '" + missing_parameter +
                     "'");
-            return false;
+            return reject(node);
         }
 
+        // A value kept in a field the node does not show is not read, so it is
+        // not checked either.
         std::string parameter_error;
         if (!HasSupportedParameterValues(
                 node.type,
-                node.parameters,
+                node.runtime_type ? ShownParameters(*node.runtime_type, node.parameters) : node.parameters,
                 runtime_support.allowed_parameter_values,
                 runtime_support.integer_parameters,
                 runtime_support.float_parameters,
@@ -3822,7 +3923,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::InvalidParameter,
                 "Node '" + node.name + "': " + parameter_error);
-            return false;
+            return reject(node);
         }
 
         if (runtime_support.mode == PipelineRuntimeSupportMode::Unknown) {
@@ -3830,7 +3931,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                 errors::Runtime::UnsupportedNode,
                 "Node '" + node.name + "' has unsupported node type '" +
                     node.type + "' for PipelineExecutor");
-            return false;
+            return reject(node);
         }
 
         if (!runtime_support.pipeline_executor_supported) {
@@ -3844,7 +3945,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             Error() = errors::FormatError(
                 errors::Runtime::UnsupportedNode,
                 message);
-            return false;
+            return reject(node);
         }
     }
 
@@ -3875,7 +3976,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
             if (words.empty()) continue;
             Error() = errors::FormatError(errors::Runtime::PipelineMalformed,
                                           "Node '" + node.name + "': " + words);
-            return false;
+            return reject(node);
         }
     }
 
@@ -3897,7 +3998,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                     "' is not ready: Transform Only needs fitted values. "
                     "Link a State, or pick a state file.");
             spdlog::error("[Preprocessing] {}", Error());
-            return false;
+            return reject(node);
         }
 
         std::set<int> visited_upstream;
@@ -3938,7 +4039,7 @@ bool PipelineExecutor::ValidatePipeline(const std::vector<Node>& nodes) {
                             "statistics. Change Mode to Transform Only and "
                             "select the training state artifact.");
                     spdlog::error("[Preprocessing] {}", Error());
-                    return false;
+                    return reject(node);
                 }
             }
             // Roles come from the graph's Data Split (the steps learn from
@@ -4213,6 +4314,8 @@ bool PipelineExecutor::ExecuteTypedLegacyNode(const Node& node,
         return ExecuteStringManipulation(node, ctx);
     case gui::NodeType::MathFormula:
         return ExecuteMathFormula(node, ctx);
+    case gui::NodeType::CombinePredictions:
+        return ExecuteCombinePredictions(node, ctx);
     case gui::NodeType::RenameColumns:
         return ExecuteRenameColumns(node, ctx);
     case gui::NodeType::CellExtractor:
@@ -4779,6 +4882,11 @@ bool PipelineExecutor::ExecuteFilterRows(const Node& node, ExecutionContext& ctx
             return false;
         }
 
+        // The query both ways below answer.
+        const std::string temp_table = "temp_" + std::to_string(node.id);
+        const std::string sql = "SELECT * FROM " + temp_table + " WHERE " + filter_expression;
+        const std::vector<StepSqlInput> sql_inputs = {{temp_table, input_dataset_name}};
+
         std::shared_ptr<arrow::Table> result_table;
         const auto arrow_attempt = in_memory
             ? TryApplyArrowEqualityFilter(input_table, validated_tokens, result_table)
@@ -4789,17 +4897,14 @@ bool PipelineExecutor::ExecuteFilterRows(const Node& node, ExecutionContext& ctx
                 return false;
             }
             registry.RegisterArrowTable(result_table, output_dataset_name);
+            RecordStepSql(node, ctx, sql_inputs, sql);
             spdlog::info(
                 "[Pipeline] FilterRows used Arrow-native numeric equality");
         } else {
             // Preserve the general SQL path for compound expressions,
             // inequalities, and Arrow types/kernels outside the narrow fast
             // path.
-            std::string temp_table = "temp_" + std::to_string(node.id);
-            std::string sql = "SELECT * FROM " + temp_table + " WHERE " +
-                              filter_expression;
-            if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
-                            "FilterRows: ")) {
+            if (!RunStepSql(node, ctx, sql_inputs, sql, output_dataset_name, false, "FilterRows: ")) {
                 return false;
             }
             spdlog::info(
@@ -4851,14 +4956,20 @@ bool PipelineExecutor::ExecuteSelectColumns(const Node& node, ExecutionContext& 
             ReportError(schema_error);
             return false;
         }
-        const std::string quoted_columns = JoinQuotedColumns(selected_columns);
+        // The rows keep the split's marks, which are no column of the data:
+        // the steps after this one still learn from the Train rows only.
+        std::vector<std::string> read_columns = selected_columns;
+        if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0 &&
+            std::find(read_columns.begin(), read_columns.end(), kSplitPartitionColumn) == read_columns.end())
+            read_columns.push_back(kSplitPartitionColumn);
+        const std::string quoted_columns = JoinQuotedColumns(read_columns);
 
         // DuckDB reads the input under this name
         std::string temp_table = "temp_" + std::to_string(node.id);
 
         // Execute SELECT columns query
         std::string sql = "SELECT " + quoted_columns + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SelectColumns: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SelectColumns: ")) {
             return false;
         }
 
@@ -4945,7 +5056,7 @@ bool PipelineExecutor::ExecuteRemoveDuplicates(const Node& node, ExecutionContex
                   QuoteSqlIdentifier(rank_column) + " FROM " + temp_table +
                   ") WHERE " + QuoteSqlIdentifier(rank_column) + " = 1";
         }
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         diagnostic_name + ": ")) {
             return false;
         }
@@ -5180,7 +5291,14 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
                 state.input_schema_fingerprint);
         } else {
             state.operator_name = "FillMissing";
-            state.fit_rows = DatasetRows(input_dataset_name);
+            // The rows the values are fitted from: the Train rows when the
+            // run marked them (the fit below reads only those).
+            if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
+                const std::vector<int8_t> parts = PartitionValues(input_table);
+                state.fit_rows = static_cast<int64_t>(std::count(parts.begin(), parts.end(), int8_t{0}));
+            } else {
+                state.fit_rows = DatasetRows(input_dataset_name);
+            }
             state.input_schema_fingerprint =
                 FingerprintPreprocessingSchema(input_table->schema());
             state.configuration["strategy"] = strategy;
@@ -5343,7 +5461,7 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "FillMissing: ")) {
             return false;
         }
@@ -5422,7 +5540,7 @@ bool PipelineExecutor::ExecuteSortRows(const Node& node, ExecutionContext& ctx) 
         // Execute ORDER BY query
         std::string sql = "SELECT * FROM " + temp_table +
                           " ORDER BY " + quoted_columns + " " + order;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SortRows: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "SortRows: ")) {
             return false;
         }
 
@@ -5506,7 +5624,7 @@ bool PipelineExecutor::ExecuteJoin(const Node& node, ExecutionContext& ctx) {
                          right_temp + " ON " + left_temp + "." + quoted_left_on +
                          " = " + right_temp + "." + quoted_right_on;
 
-        if (!RunStepSql(node, {{left_temp, left_dataset_name}, {right_temp, right_dataset_name}}, sql,
+        if (!RunStepSql(node, ctx, {{left_temp, left_dataset_name}, {right_temp, right_dataset_name}}, sql,
                         output_dataset_name, false, "Join: ")) {
             return false;
         }
@@ -5582,7 +5700,7 @@ bool PipelineExecutor::ExecuteGroupBy(const Node& node, ExecutionContext& ctx) {
                          aggregation_expressions +
                          " FROM " + temp_table + " GROUP BY " + quoted_group_columns;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "GroupBy: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "GroupBy: ")) {
             return false;
         }
 
@@ -5780,24 +5898,48 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     // A supplied Validation / Test input joins the training input's rows; it
     // is not a source of its own.
     if (input_node == split_policy_->validation_input || input_node == split_policy_->test_input) return name;
+    if (split_policy_->training_input >= 0 && input_node != split_policy_->training_input) return name;
     auto& registry = DataRegistry::Instance();
     const auto dataset = registry.GetArrowDataset(name);
     if (!dataset || !dataset->GetArrowTable()) {
+        // Train on all rows keeps the graph's test rows out of what its steps
+        // learn, so it needs the rows in memory to mark them.
+        if (split_policy_->all_rows) {
+            ReportError("Training on all rows needs the rows of '" + name +
+                        "' in memory to keep the graph's test rows out of what the data steps learn, and they are "
+                        "kept on disk");
+            return {};
+        }
         // A table kept on disk is not partitioned yet: its steps fit on every row.
         spdlog::warn("[Pipeline] '{}' is on disk: the steps after it learn from every row, not the Train rows only",
                      name);
         return name;
     }
     const auto& policy = *split_policy_;
+    // Train on all rows has no validation part: a separate Validation input
+    // would have nowhere to go.
+    if (policy.all_rows && policy.validation_input >= 0) {
+        ReportError("Training on all rows trains on the training and validation rows together, and this Data Split "
+                    "takes a separate Validation input: remove that input to train on all rows");
+        return {};
+    }
+    // A cross-validation fold carves its own validation part from the
+    // training rows; a separate Validation input has no place in it.
+    if (policy.fold && policy.validation_input >= 0) {
+        ReportError("Cross-validation carves each fold's validation part from the training rows, and this Data Split "
+                    "takes a separate Validation input: remove that input to cross-validate the graph");
+        return {};
+    }
     // The tables this source's copy is made from: its own, then the supplied
-    // Validation / Test tables when it is the training input.
+    // Validation / Test tables when it is the training input (a fold leaves
+    // a supplied Test input out: its marks 2 are the fold's held-out rows).
     struct SuppliedInput {
         int8_t part;
         std::string role, label;
         std::shared_ptr<arrow::Table> table;
     };
     std::vector<SuppliedInput> supplied_inputs;
-    if (input_node == policy.training_input) {
+    if (policy.Supplies() && input_node == policy.training_input && !policy.fold) {
         for (const auto& [supplied_node, part, role, supplied_label] :
              {std::tuple{policy.validation_input, int8_t{1}, std::string("Validation"), policy.validation_label_column},
               std::tuple{policy.test_input, int8_t{2}, std::string("Test"), policy.test_label_column}}) {
@@ -5826,21 +5968,73 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         if (same_tables) return it->second.name;
         spdlog::info("[Pipeline] '{}' changed since its split was marked: marking it again", name);
     }
-    const bool stratify =
-        policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(policy.label_column) >= 0;
-    if (policy.stratified && !stratify)
-        spdlog::warn("[Pipeline] the label '{}' is not in '{}': its partition is not stratified", policy.label_column,
+    // Stratified by the label, or by the event column of a time-to-event
+    // target (owner D7).
+    const SplitPartitionOptions split =
+        SplitOptionsOf(policy, *dataset->GetArrowTable(), "[Pipeline] Train rows of '" + name + "'");
+    if (policy.stratified && !split.stratified && policy.training_input >= 0 &&
+        policy.stratify_column.empty() && !policy.shares_by_model && !policy.whole_classes) {
+        const auto reason = policy.label_column.empty() ? "no source label is selected" :
+            "source label '" + policy.label_column + "' is missing or ambiguous";
+        ReportError("Data Split cannot stratify '" + name + "' before preprocessing because " + reason +
+                    ". Select a label available on Data Input or turn off Stratified.");
+        return {};
+    }
+    if (policy.stratified && !split.stratified)
+        spdlog::warn("[Pipeline] the column '{}'{} is not in '{}', or gives no shares there: its partition is not stratified",
+                     policy.stratify_column.empty() ? policy.label_column : policy.stratify_column,
+                     policy.stratify_fallback_column.empty() ? std::string()
+                                                             : " (nor '" + policy.stratify_fallback_column + "')",
                      name);
-    auto partitioned = AddSplitPartitionColumn(
-        dataset->GetArrowTable(),
-        SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
+    // A cross-validation fold marks by the fold plan; the split's test rows
+    // are left out of the table.
+    auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)
+                                   : AddSplitPartitionColumn(dataset->GetArrowTable(), split);
     if (!partitioned.ok()) {
-        spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
-                     partitioned.status().ToString());
+        // A fold's rows must be its own: the step fails with the reason.
+        if (policy.fold) {
+            ReportError(partitioned.status().message());
+            return {};
+        }
+        // The way out at the Data Split: parts of whole classes need a class
+        // in every row whatever Stratified says.
+        const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
+                                                              : "turn the Data Split's Stratified off";
+        // A step after it that learns from the Train rows would learn from
+        // every row, the Validation and Test rows too: the run stops with the
+        // reason. With none, the rows go on unmarked (training splits the
+        // steps' table itself).
+        if (const auto learner = learning_step_after_.find(input_node); learner != learning_step_after_.end()) {
+            ReportError("'" + name + "' cannot be marked into Train, Validation and Test rows (" +
+                        partitioned.status().message() + "), and '" + learner->second +
+                        "' after it learns from the Train rows: it would learn from every row, the Validation and "
+                        "Test rows too. Fix that column in the data the Data Input reads, or " + at_the_split);
+            return {};
+        }
+        // Train on all rows keeps the graph's test rows by these marks: no
+        // marks, no test rows to keep out.
+        if (policy.all_rows) {
+            ReportError("Training on all rows marks the rows of '" + name +
+                        "' into training and test rows, and they cannot be marked (" + partitioned.status().message() +
+                        "). Fix that column in the data the Data Input reads, or " + at_the_split);
+            return {};
+        }
+        spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): no step after it learns from the Train rows, so "
+                     "its rows go on unmarked",
+                     name, partitioned.status().ToString());
         return name;
     }
     std::shared_ptr<arrow::Table> rows = partitioned.ValueOrDie();
+    // Train on all rows: the split's validation rows train with its training
+    // rows, so the steps learn from the whole pool; its test rows stay out.
+    if (policy.all_rows && !policy.fold) {
+        auto pooled = JoinValidationToTrain(rows);
+        if (!pooled.ok()) {
+            ReportError(pooled.status().message());
+            return {};
+        }
+        rows = pooled.ValueOrDie();
+    }
     // The supplied Validation / Test rows (TOFIX178 S0-g4): the steps after
     // the training input transform them as they transform its rows.
     for (const auto& supplied : supplied_inputs) {
@@ -5865,6 +6059,59 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     return partitioned_name;
 }
 
+std::string PipelineExecutor::ResultAsRead(int node_id) {
+    const auto result = last_node_results_.find(node_id);
+    if (result == last_node_results_.end()) return {};
+    std::lock_guard<std::mutex> lock(partitioned_mutex_);
+    const auto marked = partitioned_sources_.find(result->second + "|" + split_policy_key_);
+    return marked == partitioned_sources_.end() ? result->second : marked->second.name;
+}
+
+void PipelineExecutor::WarnWhenMarksWereLost(const Node& node, const std::vector<Node>& nodes,
+                                             const ExecutionContext& ctx) {
+    if (!split_policy_ || !node.runtime_type || !PipelineStepLearnsFromTrainRows(*node.runtime_type) ||
+        IsTransformOnly(node.parameters))
+        return;
+    // The rows a node hands on are marked: a Data Input by its marked copy, a
+    // step by its table. A result that is no table has no marks to lose.
+    const auto marked = [&](int id) {
+        const auto result = ctx.node_results.find(id);
+        if (result == ctx.node_results.end()) return false;
+        if (source_node_ids_.count(id)) {
+            std::lock_guard<std::mutex> lock(partitioned_mutex_);
+            return partitioned_sources_.count(result->second + "|" + split_policy_key_) > 0;
+        }
+        const auto table = InputSchemaTable(result->second);
+        return !table || table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
+    };
+    std::set<int> seen;
+    std::queue<int> pending;
+    const auto look_at = [&](const Node& reader) {
+        for (const auto& link : reader.input_links)  // an extra output (coefficients) is no table of the rows
+            if (link.source_pin_index.value_or(0) == 0 && !source_node_ids_.count(link.node_id) &&
+                !marked(link.node_id) && seen.insert(link.node_id).second)
+                pending.push(link.node_id);
+    };
+    look_at(node);
+    while (!pending.empty()) {
+        const Node* step = FindNodeById(nodes, pending.front());
+        pending.pop();
+        if (!step) continue;
+        if (std::none_of(step->input_links.begin(), step->input_links.end(),
+                         [&](const InputLink& link) { return marked(link.node_id); })) {
+            look_at(*step);
+            continue;
+        }
+        spdlog::warn("[Pipeline] '{}' learns from every row, the Validation and Test rows too: '{}' before it left out "
+                     "the rows' Train, Validation and Test marks. {}",
+                     node.name, step->name,
+                     step->type == "SQLQuery"
+                         ? std::string("Add ") + kSplitPartitionColumn + " to the columns its query selects"
+                         : std::string("Prepare its table in a graph of its own and read that table with a Data Input"));
+        return;
+    }
+}
+
 std::string PipelineExecutor::GetInputDatasetName(const Node& node, ExecutionContext& ctx) {
     const auto input_dataset_names = GetInputDatasetNames(node, ctx, 1);
     if (input_dataset_names.empty()) {
@@ -5883,7 +6130,7 @@ bool PipelineExecutor::StepReadsInputFiles(const Node& node) {
         NodeType::Differencing, NodeType::PolynomialFeaturesNode, NodeType::BinningNode,
         NodeType::RuleEngine, NodeType::UnitConverter, NodeType::ValueCounts, NodeType::CellExtractor,
         NodeType::CellUpdater, NodeType::RowAppender, NodeType::Unpivot, NodeType::StringManipulation,
-        NodeType::MathFormula};
+        NodeType::MathFormula, NodeType::CombinePredictions};
     if (node.type == "SQLQuery" || (node.runtime_type && sql_steps.count(*node.runtime_type) > 0)) return true;
     // Exports write a table on disk a row group at a time (TOFIX157).
     if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" || node.type == "ExportParquet")
@@ -5967,6 +6214,14 @@ bool PipelineExecutor::PrepareStepSqlInputs(const std::vector<StepSqlInput>& inp
         } else if (const auto memory = registry.GetArrowDataset(input.dataset);
                    memory && memory->GetArrowTable()) {
             file.table = memory->GetArrowTable();
+            if (!input.columns.empty()) {
+                std::vector<int> wanted;
+                for (const auto& name : input.columns) {
+                    const int index = file.table->schema()->GetFieldIndex(name);
+                    if (index >= 0) wanted.push_back(index);
+                }
+                if (const auto narrowed = file.table->SelectColumns(wanted); narrowed.ok()) file.table = *narrowed;
+            }
             input_bytes += memory->GetMemoryUsage();
         } else {
             ReportError("input dataset '" + input.dataset + "' is not a table");
@@ -5994,8 +6249,17 @@ std::shared_ptr<arrow::Table> PipelineExecutor::FetchStepSql(const std::vector<S
     return result.table;
 }
 
-bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                                  const std::string& output_name, bool exact_types, const std::string& error_prefix) {
+void PipelineExecutor::RecordStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                                     const std::string& sql) {
+    StepSqlRecord record;
+    record.sql = sql;
+    for (const auto& input : inputs) record.inputs.emplace_back(input.alias, input.dataset);
+    ctx.node_sql[node.id] = std::move(record);
+}
+
+bool PipelineExecutor::RunStepSql(const Node& node, ExecutionContext& ctx, const std::vector<StepSqlInput>& inputs,
+                                  const std::string& sql, const std::string& output_name, bool exact_types,
+                                  const std::string& error_prefix, const std::vector<std::string>& new_model_outputs) {
     std::vector<SqlTransformInput> files;
     uint64_t input_bytes = 0;
     bool any_on_disk = false;
@@ -6003,7 +6267,9 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
     // A result from a large input may be large too: DuckDB writes it to a
     // file instead of handing back a table (D1).
     const bool to_file = any_on_disk || input_bytes > DataResultThresholdBytes();
-    const std::string result_path = NewStepResultPath(output_name);
+    // The cache folder is made only for a result that goes there: a run in a
+    // scratch folder leaves nothing in the project.
+    const std::string result_path = to_file ? NewStepResultPath(output_name) : std::string();
     std::error_code error;
 
     ActiveSql active(*this);
@@ -6015,11 +6281,18 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
         if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
+    RecordStepSql(node, ctx, inputs, sql);
+    // DuckDB hands back plain fields: a result column with the name of an
+    // input column a model step added is that column still (TOFIX274 274.2a).
+    std::vector<std::shared_ptr<arrow::Schema>> input_schemas;
+    for (const auto& file : files) input_schemas.push_back(file.table ? file.table->schema() : file.schema);
     if (!to_file) {
-        DataRegistry::Instance().RegisterArrowTable(result.table, output_name);
+        DataRegistry::Instance().RegisterArrowTable(
+            KeepModelOutputMarks(result.table, input_schemas, new_model_outputs), output_name);
         return true;
     }
-    return RegisterStepResultFile(node, output_name, result_path, result.rows_written);
+    return RegisterStepResultFile(node, output_name, result_path, result.rows_written, input_schemas,
+                                  new_model_outputs);
 }
 
 std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) const {
@@ -6031,7 +6304,9 @@ std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) 
 }
 
 bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::string& output_name,
-                                              const std::string& path, int64_t rows) {
+                                              const std::string& path, int64_t rows,
+                                              const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources,
+                                              const std::vector<std::string>& new_model_outputs) {
     // A result up to the threshold is read back into memory (as before);
     // a larger one stays a Parquet file.
     auto& registry = DataRegistry::Instance();
@@ -6048,7 +6323,7 @@ bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::strin
             ReportError(node.name + ": could not read its result '" + path + "'");
             return false;
         }
-        registry.RegisterArrowTable(table, output_name);
+        registry.RegisterArrowTable(KeepModelOutputMarks(table, mark_sources, new_model_outputs), output_name);
         std::filesystem::remove(path, error);
         return true;
     }
@@ -6749,7 +7024,7 @@ bool PipelineExecutor::ExecuteTextClean(const Node& node, ExecutionContext& ctx)
 
         sql += transform + " AS " + quoted_output_column + " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -6820,7 +7095,7 @@ bool PipelineExecutor::ExecuteTextTokenize(const Node& node, ExecutionContext& c
                   ", ' ') AS " + quoted_tokens_column + " FROM " + temp_table;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextTokenize: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextTokenize: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -6881,7 +7156,7 @@ bool PipelineExecutor::ExecuteTextVectorize(const Node& node, ExecutionContext& 
                          QuoteSqlIdentifier("word_count") + " "
                          "FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextVectorize: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TextVectorize: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7095,7 +7370,7 @@ bool PipelineExecutor::ExecuteTSWindow(const Node& node, ExecutionContext& ctx) 
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSWindow: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSWindow: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7172,7 +7447,7 @@ bool PipelineExecutor::ExecuteTSFeatures(const Node& node, ExecutionContext& ctx
                          QuoteSqlIdentifier(columns + "_rolling_max") + " "
                          "FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSFeatures: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSFeatures: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7240,7 +7515,7 @@ bool PipelineExecutor::ExecuteTSLag(const Node& node, ExecutionContext& ctx) {
 
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7299,7 +7574,7 @@ bool PipelineExecutor::ExecuteTSDiff(const Node& node, ExecutionContext& ctx) {
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSDiff: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "TSDiff: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7380,7 +7655,7 @@ bool PipelineExecutor::ExecutePolynomialFeatures(const Node& node, ExecutionCont
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7464,7 +7739,7 @@ bool PipelineExecutor::ExecuteBinning(const Node& node, ExecutionContext& ctx) {
             return false;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, diagnostic_name + ": ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -7606,6 +7881,16 @@ void PipelineExecutor::RestoreRunCache(std::vector<Node>& nodes) {
             run_cache_.erase(it);
             continue;
         }
+        // Run step can replace an input without submitting this consumer.
+        // Its ID, dataset name and wiring can all remain identical. Refuse
+        // the older result and let MarkDirtyNodes propagate to descendants.
+        const auto newer = [&](int id) {
+            const auto input = run_cache_.find(id);
+            return input != run_cache_.end() && input->second.revision > cache.revision;
+        };
+        if (std::any_of(node.inputs.begin(), node.inputs.end(), newer) ||
+            std::any_of(node.supplied_inputs.begin(), node.supplied_inputs.end(),
+                        [&](int id) { return id >= 0 && newer(id); })) continue;
         node.last_execution_hash = cache.hash;
         node.cached_output_dataset = cache.output;
     }
@@ -7615,7 +7900,7 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Step 1: Mark nodes whose parameters changed
     for (auto& node : nodes) {
         uint64_t current_hash = ComputeNodeHash(node);
-        if (current_hash != node.last_execution_hash) {
+        if (node.cached_output_dataset.empty() || current_hash != node.last_execution_hash) {
             node.needs_execution = true;
             node.last_execution_hash = current_hash;
             // Name what changed since the kept run: a key, or the wiring or a file.
@@ -7643,8 +7928,22 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Traverse each dirty node once, regardless of the JSON storage order.
     // ParsePipeline builds the reverse edges alongside the input list.
     std::queue<Node*> pending;
-    for (auto& node : nodes)
-        if (node.needs_execution) pending.push(&node);
+    // A supplied source can be dirty in this very run, before a newer
+    // revision exists. Seed its consumers before traversing explicit links.
+    bool supplied_dirty = false;
+    for (auto& node : nodes) {
+        if (!node.needs_execution) continue;
+        pending.push(&node);
+        if (split_policy_ && (node.id == split_policy_->validation_input || node.id == split_policy_->test_input))
+            supplied_dirty = true;
+    }
+    if (supplied_dirty) {
+        for (auto& node : nodes) {
+            if (node.needs_execution || (node.supplied_inputs[0] < 0 && node.supplied_inputs[1] < 0)) continue;
+            node.needs_execution = true;
+            pending.push(&node);
+        }
+    }
     if (pending.empty() || pending.size() == nodes.size()) return;
 
     std::unordered_map<int, Node*> by_id;
@@ -7689,13 +7988,8 @@ std::vector<int> PipelineExecutor::FindReadyNodes(
                 break;
             }
         }
-        // A step reading the training input waits for the supplied
-        // Validation / Test inputs: their rows join its rows (TOFIX178 S0-g4).
-        if (all_inputs_ready && split_policy_ && split_policy_->Supplies() &&
-            std::find(node.inputs.begin(), node.inputs.end(), split_policy_->training_input) != node.inputs.end()) {
-            for (const int supplied : {split_policy_->validation_input, split_policy_->test_input})
-                if (supplied >= 0 && !completed.count(supplied)) all_inputs_ready = false;
-        }
+        for (int id : node.supplied_inputs)
+            if (id >= 0 && !completed.count(id)) all_inputs_ready = false;
 
         if (all_inputs_ready) {
             ready.push_back(node.id);
@@ -7720,6 +8014,11 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         std::string error;  // why the node failed (its own, not a sibling's)
     };
 
+    InvalidateDownstreamFacts(nodes);
+    // Count aliases lazily, only if replacing a cached result. Erasing each
+    // entry used to scan the entire cache, even on a full graph rerun.
+    bool replaced_cache_entry = false;
+    std::unordered_map<std::string, size_t> output_users;
     int total_nodes_to_execute = 0;
     for (const auto& node : nodes) {
         if (node.needs_execution) {
@@ -7731,16 +8030,29 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
             // Its earlier output goes too (a pass-through output is another
             // node's table and stays).
             if (const auto cached = run_cache_.find(node.id); cached != run_cache_.end()) {
-                bool own_output = true;
-                for (const auto& [other_id, other] : run_cache_)
-                    if (other_id != node.id && other.output == cached->second.output) own_output = false;
-                if (own_output) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
+                bool last_user;
+                if (!replaced_cache_entry) {
+                    // One edited step is common. Avoid building an index for
+                    // a single query and stop at the first shared output.
+                    replaced_cache_entry = true;
+                    last_user = std::none_of(run_cache_.begin(), run_cache_.end(), [&](const auto& entry) {
+                        return entry.first != node.id && entry.second.output == cached->second.output;
+                    });
+                } else {
+                    if (output_users.empty()) {
+                        output_users.reserve(run_cache_.size());
+                        for (const auto& entry : run_cache_) ++output_users[entry.second.output];
+                    }
+                    last_user = --output_users.at(cached->second.output) == 0;
+                }
+                if (last_user) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
                 run_cache_.erase(cached);
             }
             {
                 // It reads "not run" until the run reaches it.
                 std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
                 node_run_facts_.erase(node.id);
+                fact_inputs_.erase(node.id);
             }
             NotifyNodeExecution(node, PipelineNodeExecutionEvent::Pending);
         } else {
@@ -7807,15 +8119,13 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     if (link.source_pin_index && *link.source_pin_index > 0)
                         copy_entry(ctx.node_pin_results, task_ctx.node_pin_results,
                                    std::pair{link.node_id, *link.source_pin_index});
-                    // PartitionedSource also reads the supplied Validation and
-                    // Test inputs when this link reads the training source.
-                    if (split_policy_ && link.node_id == split_policy_->training_input) {
-                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->validation_input);
-                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->test_input);
-                    }
+
                 }
+                for (int id : node->supplied_inputs)
+                    if (id >= 0) copy_entry(ctx.node_results, task_ctx.node_results, id);
                 // Export lineage records checks from indirect ancestors too.
                 task_ctx.node_outcomes = ctx.node_outcomes;
+                WarnWhenMarksWereLost(*node, nodes, ctx);
                 running.emplace(node_id, std::async(std::launch::async,
                     [this, node, task_ctx = std::move(task_ctx)]() mutable {
                         NodeExecutionResult result;
@@ -7878,6 +8188,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
                 const auto written = result.ctx.node_written.find(node_id);
                 const auto fitted = result.ctx.fitted_states.find(node_id);
+                std::optional<StepSqlRecord> sql;
+                if (const auto ran = result.ctx.node_sql.find(node_id); ran != result.ctx.node_sql.end())
+                    sql = ran->second;
                 std::map<int, std::string> pins;
                 for (const auto& [key, pin_dataset] : result.ctx.node_pin_results)
                     if (key.first == node_id && !pin_dataset.empty()) pins[key.second] = pin_dataset;
@@ -7885,7 +8198,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                                    dataset == result.ctx.node_results.end() ? "" : dataset->second,
                                    outcome == result.ctx.node_outcomes.end() ? "" : outcome->second, "",
                                    written == result.ctx.node_written.end() ? "" : written->second,
-                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins);
+                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins, sql);
             }
 
             // The editor reads facts when the event arrives. Publish them first.
@@ -7901,7 +8214,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     names.insert(dataset->second);
                 for (const auto& [key, dataset] : result.ctx.node_pin_results)
                     if (key.first == node_id && !dataset.empty()) names.insert(dataset);
-                if (node->type == "SaveDataset" || node->type == "DeployToNodeEditor" || node->type == "DataOutput")
+                // DataOutput writes a file and passes its input through. Only a
+                // named save or a deployment keeps a table beyond this graph.
+                if (node->type == "SaveDataset" || node->runtime_type == gui::NodeType::DeployToNodeEditorNode)
                     kept_nodes_.insert(node_id);
             }
 
@@ -7913,6 +8228,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (!result.ctx.node_written.count(node_id) && !result.ctx.deployment_ready) {
                     NodeRunCache cache;
                     cache.hash = node->last_execution_hash;
+                    cache.revision = ++cache_revision_;
                     cache.output = result_it->second;
                     for (const auto& [key, value] : node->parameters)
                         if (!node->automatic_parameters.count(key)) cache.parameters.emplace(key, value);
@@ -8285,7 +8601,7 @@ bool PipelineExecutor::ExecuteRuleEngine(const Node& node, ExecutionContext& ctx
         const std::string sql = "SELECT *, " + case_expression + " AS " +
                                 QuoteSqlIdentifier(output_column) + " FROM " +
                                 temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "RuleEngine: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "RuleEngine: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -8362,7 +8678,7 @@ bool PipelineExecutor::ExecuteUnitConverter(const Node& node, ExecutionContext& 
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "UnitConverter: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "UnitConverter: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -10152,7 +10468,7 @@ bool PipelineExecutor::ExecuteValueCounts(const Node& node, ExecutionContext& ct
             "SELECT " + quoted_column + " AS value, COUNT(*) AS count FROM " +
             temp_table + " GROUP BY " + quoted_column +
             " ORDER BY count DESC, value ASC";
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "ValueCounts: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "ValueCounts: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -10521,17 +10837,11 @@ bool PipelineExecutor::ExecuteCorrelationMatrix(const Node& node, ExecutionConte
 bool PipelineExecutor::ExecuteRenameColumns(const Node& node, ExecutionContext& ctx) {
     std::string input_dataset_name = GetInputDatasetName(node, ctx);
     if (input_dataset_name.empty()) {
-        ReportError("RenameColumns: No input dataset");
+        ReportMissingInput("RenameColumns");
         return false;
     }
 
-    auto rename_map_it = node.parameters.find("rename_map");
-    auto mapping_it = node.parameters.find("mapping");
-    const std::string mapping =
-        (mapping_it != node.parameters.end() && !mapping_it->second.empty())
-            ? mapping_it->second
-            : ((rename_map_it != node.parameters.end()) ? rename_map_it->second : "");
-    const auto rename_map = ParseRenameMapping(mapping);
+    const auto rename_map = ParseRenameMapping(node.parameters);
     if (rename_map.empty()) {
         ReportError("RenameColumns: mapping must contain old_name:new_name pairs");
         return false;
@@ -10634,7 +10944,7 @@ bool PipelineExecutor::ExecuteCellExtractor(const Node& node, ExecutionContext& 
         const std::string sql =
             "SELECT " + QuoteSqlIdentifier(column) + " AS value FROM " +
             temp_table + " LIMIT 1 OFFSET " + std::to_string(row);
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "CellExtractor: ")) {
             return false;
         }
@@ -10738,7 +11048,7 @@ bool PipelineExecutor::ExecuteCellUpdater(const Node& node, ExecutionContext& ct
         }
         sql += " FROM " + temp_table;
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false,
                         "CellUpdater: ")) {
             return false;
         }
@@ -10807,7 +11117,7 @@ bool PipelineExecutor::ExecuteRowAppender(const Node& node, ExecutionContext& ct
                                 top_table_name + " UNION ALL SELECT " +
                                 selected_columns + " FROM " +
                                 bottom_table_name;
-        if (!RunStepSql(node, {{top_table_name, top_dataset_name}, {bottom_table_name, bottom_dataset_name}}, sql,
+        if (!RunStepSql(node, ctx, {{top_table_name, top_dataset_name}, {bottom_table_name, bottom_dataset_name}}, sql,
                         output_dataset_name, false, "RowAppender: ")) {
             return false;
         }
@@ -11007,7 +11317,7 @@ bool PipelineExecutor::ExecuteUnpivot(const Node& node, ExecutionContext& ctx) {
                    " FROM " + temp_table;
         }
 
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "Unpivot: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "Unpivot: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -11238,7 +11548,7 @@ bool PipelineExecutor::ExecuteStringManipulation(const Node& node, ExecutionCont
 
         std::string sql =
             "SELECT *, " + expr + " AS " + quoted_output + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "StringManipulation: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "StringManipulation: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
@@ -11287,13 +11597,82 @@ bool PipelineExecutor::ExecuteMathFormula(const Node& node, ExecutionContext& ct
 
         std::string sql = "SELECT *, (" + formula_expression + ") AS " +
                           QuoteSqlIdentifier(output_column) + " FROM " + temp_table;
-        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "MathFormula: ")) {
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, sql, output_dataset_name, false, "MathFormula: ")) {
             return false;
         }
         ctx.node_results[node.id] = output_dataset_name;
         return true;
     } catch (const std::exception& e) {
         ReportError("MathFormula error: " + std::string(e.what()));
+        return false;
+    }
+}
+
+// Several prediction columns blended into one (TOFIX274 274.4a): the query
+// is planned in combine_predictions.cpp; here it runs, the blend is marked
+// as a model output, and a second small query counts the groups and the
+// rows without a blend for the outcome line.
+bool PipelineExecutor::ExecuteCombinePredictions(const Node& node, ExecutionContext& ctx) {
+    const std::string step = "Combine Predictions";
+    const std::string input_dataset_name = GetInputDatasetName(node, ctx);
+    if (input_dataset_name.empty()) {
+        ReportMissingInput(step);
+        return false;
+    }
+    const std::string output_dataset_name = "ds_combine_predictions_" + std::to_string(node.id);
+    try {
+        const auto input_table = InputSchemaTable(input_dataset_name);
+        if (!input_table || !input_table->schema()) {
+            ReportError(step + ": input dataset not found");
+            return false;
+        }
+        std::vector<CombinePredictionsColumn> columns;
+        for (const auto& field : input_table->schema()->fields())
+            columns.push_back({field->name(), IsNumericArrowType(field->type())});
+
+        const std::string temp_table = "temp_" + std::to_string(node.id);
+        const std::string result_table = "result_" + std::to_string(node.id);
+        const CombinePredictionsPlan plan =
+            PlanCombinePredictions(node.parameters, columns, temp_table, result_table);
+        if (!plan.error.empty()) {
+            ReportError(step + ": " + plan.error);
+            return false;
+        }
+        if (!RunStepSql(node, ctx, {{temp_table, input_dataset_name}}, plan.sql, output_dataset_name, false, step + ": ",
+                        {plan.output_col})) {
+            return false;
+        }
+        // The outcome line's counts read the blend and the group column only.
+        std::vector<std::string> counted = {plan.output_col};
+        if (!plan.group_col.empty()) counted.push_back(plan.group_col);
+        const auto summary =
+            FetchStepSql({{result_table, output_dataset_name, counted}}, plan.summary_sql, step + ": ");
+        if (!summary) return false;
+        ctx.node_results[node.id] = output_dataset_name;
+        const auto count_of = [&summary](const char* name) -> size_t {
+            const auto column = summary->GetColumnByName(name);
+            if (!column || column->length() != 1) return 0;
+            const auto scalar = column->GetScalar(0);
+            if (!scalar.ok() || !(*scalar)->is_valid || (*scalar)->type->id() != arrow::Type::INT64) return 0;
+            return static_cast<size_t>(std::static_pointer_cast<arrow::Int64Scalar>(*scalar)->value);
+        };
+        const size_t no_value = count_of("no_value");
+        const size_t groups = count_of("group_count");
+        const size_t rows = static_cast<size_t>(DatasetRows(output_dataset_name));
+
+        // "2 columns combined by rank average inside 2 groups of variant
+        // · 1,500 rows · 12 rows with no value".
+        std::string line = explore_view::Count(plan.column_count, "column", "columns") + " combined by " +
+                           plan.method_words;
+        if (!plan.group_col.empty())
+            line += " inside " + explore_view::Count(groups, "group", "groups") + " of " + plan.group_col;
+        AppendOutcomePart(line, explore_view::Count(rows, "row", "rows"));
+        if (no_value > 0) AppendOutcomePart(line, explore_view::Count(no_value, "row with no value", "rows with no value"));
+        spdlog::info("[Pipeline] {}: {}", step, line);
+        ctx.node_outcomes[node.id] = std::move(line);
+        return true;
+    } catch (const std::exception& e) {
+        ReportError(step + " error: " + std::string(e.what()));
         return false;
     }
 }

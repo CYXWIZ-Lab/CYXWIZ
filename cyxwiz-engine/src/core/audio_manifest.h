@@ -31,7 +31,7 @@ struct AudioManifestRow {
     // (trimmed; the case is lowered at the fit), the speaker, the durations.
     std::string text;
     std::string speaker;
-    std::vector<int32_t> durations;
+    std::vector<double> durations;  // the file's numbers; the Data Input says what they count
     size_t line = 0;  // paired speech: its line in the file (messages; not in the fingerprint)
 
     bool Usable() const { return unusable.empty(); }
