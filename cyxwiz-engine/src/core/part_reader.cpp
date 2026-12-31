@@ -4,6 +4,7 @@
 #include "feature_column_gather.h"
 #include "label_policy.h"
 #include "missing_values.h"
+#include "path_text.h"
 
 #include <arrow/api.h>
 #include <fmt/format.h>
@@ -326,6 +327,8 @@ private:
             if (summary.fraction)
                 throw std::runtime_error(Here() + "it holds " + fmt::format("{}", summary.first_fraction) +
                                          ", and a category is a whole number or a text. Read the column as Numbers, or round it with a step.");
+            if (!std::all_of(summary.class_names.begin(), summary.class_names.end(), [](const std::string& name) { return IsUtf8(name); }))
+                throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
             fitted.kind = kCategoryValues;
             fitted.node = pin_.name;
             for (size_t row = 0; row < rows_; ++row) fitted.fitted_on += preparation.PartOf(row) == 0;

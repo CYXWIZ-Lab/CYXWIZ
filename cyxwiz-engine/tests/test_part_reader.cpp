@@ -140,6 +140,9 @@ void TestCategory() {
     const std::string fraction = Refusal([&] { Loader(TableOf({{"x", Reals({1.0, 1.5})}}), "x: category(x)"); });
     Check(Has(fraction, "1.5") && Has(fraction, "whole number or a text"), "a fraction is no category: " + fraction);
 
+    const std::string latin = Refusal([] { Loader(TableOf({{"who", Texts({"caf\xE9", "bar"})}}), "who: category(who)"); });
+    Check(Has(latin, "not UTF-8"), "a value the model's file cannot hold is refused before the run, not at its first checkpoint: " + latin);
+
     // The label: the run's classes, by the policy every batcher has.
     const auto table = TableOf({{"y", InChunks(Whole({2, 0, 1, 2}), 3)}, {"name", Texts({"dog", "cat", "dog", "cat"})}});
     for (const char* label : {"y", "name"}) {
