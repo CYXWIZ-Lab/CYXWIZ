@@ -525,9 +525,11 @@ View Build(const Inputs& in) {
     // Data Input: the data fact (A7-4)
     if (node.type == gui::NodeType::DataInput) {
         DataFact fact;
-        // A file, or the folder of an image / audio Data Input.
+        // A file, the folder of an image / audio Data Input, or a CyxCloud file.
         std::string file = ParamOr(node, "file_path");
         if (file.empty()) file = ParamOr(node, "folder_path");
+        const bool cloud = ParamOr(node, "source_type") == "cloud";
+        if (cloud) file = ParamOr(node, "cloud_file_name");
         if (!file.empty()) {
             const std::filesystem::path path(file);
             fact.label = (path.has_filename() ? path : path.parent_path()).filename().string();
@@ -556,6 +558,7 @@ View Build(const Inputs& in) {
         } else {
             fact.loaded = false;
             fact.note = file.empty() ? "Open the dialog to choose the data."
+                        : cloud      ? "In CyxCloud: a server node reads it from there."
                                      : "Not loaded: press Apply in the dialog to read it.";
         }
         v.data = std::move(fact);
