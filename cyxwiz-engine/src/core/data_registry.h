@@ -398,9 +398,10 @@ public:
     // live compile): the pointer above can change or go while it is read.
     std::optional<ImageDatasetEntry> CopyImageDatasetEntry(const std::string& name) const;
     void UnregisterImageDataset(const std::string& name);
-    // The image dataset's index table (one row per image, TOFIX178 1.3e),
-    // built by BuildImageIndexInBackground and dropped with the images.
-    static std::string ImageIndexName(const std::string& image_dataset) { return image_dataset + "_index"; }
+    // The index table of an image or audio dataset (one row per file,
+    // TOFIX178 1.3e), built by BuildImageIndexInBackground or
+    // BuildSoundIndexInBackground and dropped with the dataset.
+    static std::string ImageIndexName(const std::string& dataset) { return dataset + "_index"; }
 
     // --- Audio dataset registry (Phase 2) ---
     // Same lightweight-metadata pattern as images: only the loading

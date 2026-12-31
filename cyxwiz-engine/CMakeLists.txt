@@ -243,6 +243,8 @@ set(ENGINE_SOURCES
     src/core/image_index_service.cpp
     src/core/image_profile_presentation.cpp
     src/core/image_gallery_presentation.cpp
+    src/core/sample_gallery_presentation.cpp
+    src/core/sample_parts.cpp
     src/core/image_recipe_presentation.cpp
     src/core/image_pixels.cpp
     src/core/image_viewer.cpp
@@ -270,6 +272,12 @@ set(ENGINE_SOURCES
     src/core/asset_preview_task.cpp
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
+    src/core/heard_clip.cpp
+    src/core/sound_index.cpp
+    src/core/sound_index_service.cpp
+    src/core/sound_gallery_presentation.cpp
+    src/core/sound_profile_presentation.cpp
+    src/core/sound_feature_stats.cpp
     src/core/sound_presentation.cpp
     src/core/model_window_presentation.cpp
     src/core/model_window_session.cpp
@@ -6527,6 +6535,30 @@ target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_manifest)
 
+# ===== Test: the index of an audio dataset: what is found in its recordings, what is kept, what Samples shows =====
+add_executable(test_sound_index
+    tests/test_sound_index.cpp
+)
+target_link_libraries(test_sound_index PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_index PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_index)
+
+# ===== Test: the profile of an audio dataset, its features' statistics and its prepared sets =====
+add_executable(test_sound_profile
+    tests/test_sound_profile.cpp
+)
+target_link_libraries(test_sound_profile PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_profile PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_profile)
+
+# ===== Test: the parts of the split and what the model hears, as Samples shows them =====
+add_executable(test_samples_of_a_graph
+    tests/test_samples_of_a_graph.cpp
+)
+target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_samples_of_a_graph)
+
 # ===== Test: paired speech sources: recordings with their text, file shapes, unusable rows, refusals (TOFIX251 251.11) =====
 add_executable(test_paired_speech_source
     tests/test_paired_speech_source.cpp
@@ -8740,6 +8772,17 @@ set_target_properties(test_image_gallery_presentation PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME image_gallery_presentation COMMAND test_image_gallery_presentation)
+
+# ===== Test: the page of a set's samples, whatever their type =====
+add_executable(test_sample_gallery_presentation
+    tests/test_sample_gallery_presentation.cpp
+)
+target_link_libraries(test_sample_gallery_presentation PRIVATE cyxwiz-engine-lib)
+set_target_properties(test_sample_gallery_presentation PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME sample_gallery_presentation COMMAND test_sample_gallery_presentation)
 
 # ===== Test: Data Studio > Prepare's image recipe (TOFIX178 1.6) =====
 add_executable(test_image_recipe_presentation
@@ -11070,6 +11113,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_modality_batcher_drop_last
     test_audio_ingress
     test_audio_manifest
+    test_sound_index
+    test_sound_profile
+    test_samples_of_a_graph
     test_paired_speech_source
     test_loader_settings
     test_speech_batcher

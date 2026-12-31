@@ -533,6 +533,11 @@ void DataRegistry::UnregisterAudioDataset(const std::string& name) {
     if (it != audio_dataset_entries_.end()) {
         InvalidateTabularPublicationUnlocked(name);
         audio_dataset_entries_.erase(it);
+        const std::string index = ImageIndexName(name);
+        if (arrow_datasets_.erase(index) > 0) {
+            InvalidateTabularPublicationUnlocked(index);
+            last_access_times_.erase(index);
+        }
         spdlog::debug("UnregisterAudioDataset '{}'", name);
     }
 }
