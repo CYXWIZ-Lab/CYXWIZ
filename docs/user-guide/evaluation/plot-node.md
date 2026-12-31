@@ -104,7 +104,7 @@ On an image graph the node shows pictures, not a table:
   table with every table plot type. **Before and after** or **Gallery**
   in the plot-type list goes back to the pictures; while they show, the
   table types are listed but off (*Needs a table: this node gives images*).
-- **Open in Data Studio › Prepare** (or **› Explore › Images** for the
+- **Open in Data Studio › Prepare** (or **› Explore › Samples** for the
   gallery) opens the same images there. **Plot with Python (copy script)**
   copies a matplotlib script of the shown files, as they are on disk.
 - Not loaded yet: *Cats_Dogs Data is not loaded: open it and Apply, then
