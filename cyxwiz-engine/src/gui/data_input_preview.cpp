@@ -139,9 +139,8 @@ PreviewTable LoadDelimitedPreview(
         } else {
             if (!has_header && line_count == 0) {
                 table.columns.reserve(cells.size());
-                for (std::size_t i = 0; i < cells.size(); ++i) {
-                    table.columns.push_back("Column" + std::to_string(i + 1));
-                }
+                // The names the load gives them, which the node's settings hold.
+                for (std::size_t i = 0; i < cells.size(); ++i) table.columns.push_back("f" + std::to_string(i));
             }
             table.rows.push_back(std::move(cells));
         }
