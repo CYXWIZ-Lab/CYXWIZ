@@ -292,7 +292,8 @@ NodePins PinsOf(const gui::MLNode& loader, const Facts& facts, const RecordingCo
     if (gui::HasSavedPins(loader)) {
         node.saved = true;
         std::string error;
-        if (ParsePins(loader.parameters.at(kPinsParameter), node.pins, error)) node.problem = PinsProblem(node.pins);
+        node.pins = ReadablePins(list);  // as its pins on the canvas
+        if (ParsePins(list, node.pins, error)) node.problem = PinsProblem(node.pins);
         else node.problem = error + " Match them to the data again.";
         if (!node.pins.empty()) return node;
     } else if (gui::IsPairedSpeechDataLoader(loader)) {
@@ -317,6 +318,7 @@ void PinsDraft::Take(const PinsChange& change) {
         const int to = move == change.moves.end() ? static_cast<int>(i) : move->to;
         if (to >= 0 && static_cast<size_t>(to) < before.size()) before[static_cast<size_t>(to)] = before_[i];
     }
+        const std::string& list = loader.parameters.at(kPinsParameter);
     pins_ = change.pins;
     before_ = std::move(before);
 }

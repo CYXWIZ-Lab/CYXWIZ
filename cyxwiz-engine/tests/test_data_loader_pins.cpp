@@ -142,8 +142,16 @@ void TestLoad() {
     Loaded both = Load(Graph({{"pins", kPins}, {gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}}, true));
     Check(both.Names() == "text, speaker, audio, Labels" && !gui::IsPairedSpeechDataLoader(both.Loader()),
           "beside batch_parts the list wins");
-    Loaded broken = Load(Graph({{"pins", "text: text(text"}}, false));
-    Check(broken.Names() == "Data, Labels", "a list that cannot be read gives Data and Labels: " + broken.Names());
+    // A list a newer version saved, one with a mistake typed in it, one cut short.
+    for (const char* list : {"text: text(text) pad=\"3;5\"; speaker: category(speaker); audio: sound(file); Labels: category(*label)",
+                             "text: text(text); speaker: category(speaker, *); audio: sound(file); Labels: category(*label)",
+                             "text: text(text); speaker: category(speaker); audio: sound(file"}) {
+        Loaded newer = Load(Graph({{"pins", list}}, true));
+        Check(newer.Wires() == "text>A, speaker>B, audio>C", std::string("no wire moves with ") + list + ": " + newer.Wires());
+        Check(newer.Save()["nodes"][2]["parameters"]["pins"] == list && Load(newer.Save()).Wires() == newer.Wires(), "and it is saved as it was");
+    }
+    Loaded broken = Load(Graph({{"pins", "(("}}, false));
+    Check(broken.Names() == "Data, Labels", "a text without one name gives Data and Labels: " + broken.Names());
     Loaded plugin = Load(Graph({{"pins", "cloud: points(file); Labels: category(*label)"}}, false));
     Check(plugin.Names() == "cloud, Labels" && plugin.Wires() == "cloud>A, Labels>B",
           "a type whose plugin is not there keeps its pin and its wire");
@@ -226,6 +234,11 @@ void TestParameterChangedAnotherWay() {
     g.Loader().parameters[cyxwiz::kPinsParameter] = "Data: numbers(*); Data: text(text)";
     gui::SyncParameterDrivenPins(g.graph.nodes, g.graph.links, g.graph.next_pin_id);
     Check(g.Loader().outputs.size() == 2 && g.Loader().outputs[0].id != g.Loader().outputs[1].id, "two pins never share an id");
+    // A column of each is chosen, by hand again: the wires stay.
+    Loaded two = Load(Graph({{"pins", "a: text(x); a: text(y)"}}, false));
+    two.Loader().parameters[cyxwiz::kPinsParameter] = "a: text(x2); a: text(y2)";
+    synced = gui::SyncParameterDrivenPins(two.graph.nodes, two.graph.links, two.graph.next_pin_id);
+    Check(two.Wires() == "a>A, a>B" && synced.removed_links.empty(), "and each keeps its own wire: " + two.Wires());
 }
 
 void TestOldGraph() {

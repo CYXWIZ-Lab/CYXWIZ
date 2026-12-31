@@ -288,6 +288,10 @@ void TestEditsAsOneChange() {
     draft.Take(RemovePin(draft.Pins(), 1));
     draft.Take(AddPin(draft.Pins(), PinFor(facts.set[0])));
     DataPin renamed = draft.Pins()[1];
+    loader.parameters[kPinsParameter] = "text: text(text) pad=3; file: sound(file)";
+    const NodePins newer = PinsOf(loader, facts);
+    Check(newer.pins.size() == 2 && newer.pins[0].name == "text" && newer.pins[1].columns == std::vector<std::string>{"file"} && Has(newer.problem, "pad=3"),
+          "and shows the pins it can read, at their places: " + newer.problem);
     renamed.name = "words";
     draft.Edit(1, renamed);
     Check(draft.Before() == std::vector<int>{3, 1, 2, -1}, "each pin knows where it was");
