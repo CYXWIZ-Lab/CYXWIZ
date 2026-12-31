@@ -4,7 +4,9 @@
 // epoch, begun again from its seed, gives batch b as the straight run read it.
 // Pure: no device, no files.
 
+#include "core/class_balance.h"
 #include "core/row_order.h"
+#include "cyxwiz/portable_random.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +17,7 @@
 #include <map>
 #include <new>
 #include <numeric>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -719,6 +722,231 @@ void TestViews() {
     Check(read == 100 && keys.size() == read, "nor does a row the epoch comes round to again");
 }
 
+// A Train part and a Data Loader made at random.
+struct Case {
+    RowOrderSettings settings;
+    std::vector<size_t> rows;
+    std::vector<int> classes;
+    std::vector<float> lengths, weights;
+    uint64_t seed = 0;
+
+    explicit Case(std::mt19937& random) {
+        const auto below = [&](uint32_t n) { return static_cast<int>(cyxwiz::portable::Below(random, n)); };
+        const auto one_in = [&](uint32_t n) { return below(n) == 0; };
+        const int kinds = 1 + below(6), gap = 1 + below(3), lengths_are = below(4);
+        const int set = 1 + (one_in(3) ? below(6) : one_in(4) ? below(400) : below(70));
+        for (int i = 0; i < set; ++i) {
+            classes.push_back(one_in(12) ? -1 : below(kinds) * below(2) * gap);
+            lengths.push_back(lengths_are == 0   ? 2.5f
+                              : lengths_are == 1 ? 0.25f * static_cast<float>(below(20))
+                              : i == set / 2     ? 500.0f
+                                                 : 0.01f * static_cast<float>(1 + below(900)));
+            weights.push_back(one_in(3) ? 0.0f : static_cast<float>(1 + below(100)) / 7.0f);
+            if (!one_in(5) || (i + 1 == set && rows.empty())) rows.push_back(static_cast<size_t>(i));
+        }
+        settings.batch_size = 1 + (one_in(3) ? below(500) : below(20));
+        settings.shuffle = !one_in(4);
+        settings.drop_last = one_in(2);
+        settings.seed = random();
+        settings.balance_seed = random();
+        const char* const modes[] = {"oversample", "undersample", "weighted_sampler"};
+        const char* const targets[] = {"max", "min", "median", "1", "7", "33"};
+        if (one_in(2)) settings.balance_mode = modes[below(3)];
+        settings.balance_target = targets[below(6)];
+        LoaderSettings& loader = settings.loader;
+        if (one_in(3)) loader.rows = one_in(2) ? LoaderSettings::Rows::Share : LoaderSettings::Rows::OneBatch;
+        loader.rows_share = 0.01 * (1 + below(100));
+        loader.similar_lengths = one_in(2);
+        if (settings.balance_mode == "none" && one_in(3)) loader.weight_column = "importance";
+        else if (settings.balance_mode == "none" && one_in(3)) loader.rows_per_class = 1 + below(5);
+        if (one_in(4)) loader.views_per_row = 2 + below(2);
+        if (loader.rows_per_class == 0 && one_in(3)) {
+            loader.batch_by = LoaderSettings::CountBy::Length;
+            loader.batch_length = one_in(8) ? 0.01 : 0.25 * (1 + below(400));
+        }
+        if (one_in(3)) loader.batches_per_epoch = 1 + below(60);
+        seed = random();
+    }
+    RowFacts Facts() const { return {classes, lengths, weights}; }
+    bool Runs() const {
+        return cyxwiz::LoaderSettingsConflict(settings.loader, settings.balance_mode != "none", settings.batch_size).empty() &&
+               Refusal(settings, rows, Facts()).empty();
+    }
+};
+
+// How often each row may come in one round of the rows, by plain counting: at
+// least and at most, and a class's rows together where the settings fix them.
+struct Round {
+    std::map<uint32_t, std::pair<size_t, size_t>> times;
+    std::map<int, size_t> of_class;
+    size_t rows = 0;
+
+    explicit Round(const Case& c) {
+        const RowOrderSettings& s = c.settings;
+        std::map<int, size_t> all, used;
+        for (const size_t row : c.rows) ++all[c.classes[row]];
+        const bool share = s.loader.rows == LoaderSettings::Rows::Share;
+        for (const auto& [k, n] : all) {
+            used[k] = share ? std::max<size_t>(1, static_cast<size_t>(std::llround(s.loader.rows_share * static_cast<double>(n)))) : n;
+            rows += used[k];
+        }
+        std::map<int, size_t> known = used;
+        known.erase(-1);
+        const bool weighed = !s.loader.weight_column.empty(), balanced = s.balance_mode != "none" && known.size() > 1;
+        const bool sampler = balanced && s.balance_mode == "weighted_sampler";
+        if (balanced && !sampler) {
+            std::vector<size_t> sizes;
+            for (const auto& [k, n] : known) sizes.push_back(n);
+            const size_t target = cyxwiz::BalanceTargetCount(sizes, s.balance_target);
+            rows = 0;
+            for (const auto& [k, n] : known) rows += of_class[k] = s.balance_mode == "undersample" ? std::min(target, n) : target;
+        } else if (!weighed && !sampler) {
+            of_class = used;
+        }
+        for (const size_t row : c.rows) {
+            const int k = c.classes[row];
+            auto& [least, most] = times[static_cast<uint32_t>(row)];
+            if (weighed) most = c.weights[row] > 0.0f ? rows : 0;
+            else if (sampler) most = k < 0 ? 0 : rows;
+            else if (const auto n = of_class.find(k); n != of_class.end()) {
+                least = share ? 0 : n->second / used[k];
+                most = (n->second + used[k] - 1) / used[k];
+            }
+        }
+    }
+};
+
+// What is wrong with the epoch of `c`, or "".
+std::string Wrong(const Case& c) {
+    const RowOrderSettings& s = c.settings;
+    const auto views = static_cast<size_t>(s.loader.views_per_row);
+    RowOrder order(s);
+    order.SetRows(c.rows, c.Facts());
+    order.BeginEpoch(c.seed);
+    Batches read;  // a row's views as one
+    std::vector<std::vector<int64_t>> keys;
+    std::vector<size_t> places;
+    std::set<int64_t> different;
+    size_t before = 0, keyed = 0;
+    for (size_t b = 0; b < order.Batches(); ++b) {
+        const auto rows = order.Batch(b);
+        if (rows.empty() || rows.size() % views) return "a batch of no rows, or of half a row's views";
+        read.emplace_back();
+        keys.emplace_back();
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i] != rows[i - i % views]) return "a row's views lie apart";
+            if (i % views == 0) read.back().push_back(rows[i]);
+            keys.back().push_back(order.DrawKey(i));
+            different.insert(keys.back().back());
+        }
+        keyed += rows.size();
+        places.push_back(order.Place());
+        if (places.back() != before) return "a batch's place is not the rows before it";
+        before += read.back().size();
+    }
+    if (!order.Batch(order.Batches()).empty()) return "a batch comes after the last";
+    if (different.size() != keyed) return "two rows draw the same changes";
+
+    // Another epoch, and this one again with some of its batches passed over.
+    order.BeginEpoch(c.seed + 1);
+    for (size_t b = 0; b < order.Batches(); b += 3) (void)order.Batch(b);
+    order.BeginEpoch(c.seed);
+    if (order.Batches() != read.size()) return "begun again it has another number of batches";
+    for (size_t b = c.seed % 4; b < read.size(); b += 1 + (b * 7 + c.seed) % 5) {
+        const auto rows = order.Batch(b);
+        if (rows.size() != keys[b].size() || order.Place() != places[b]) return "begun again it is at another place";
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (rows[i] != read[b][i / views] || order.DrawKey(i) != keys[b][i]) return "begun again it reads other rows";
+    }
+
+    const auto most_rows = static_cast<size_t>(s.batch_size), asked = static_cast<size_t>(s.loader.batches_per_epoch);
+    if (s.loader.rows == LoaderSettings::Rows::OneBatch) {
+        if (read.size() != std::max<size_t>(1, asked)) return "one batch is not one";
+        for (const auto& batch : read) {
+            if (s.loader.rows_per_class == 0 && Sorted(batch) != Sorted(read[0])) return "one batch is another later";
+            for (const uint32_t row : batch)
+                if (!s.loader.weight_column.empty() && c.weights[row] == 0.0f) return "one batch holds a row of weight 0";
+        }
+        return {};
+    }
+    if (s.loader.rows_per_class > 0) {
+        const auto of_each = static_cast<size_t>(s.loader.rows_per_class);
+        for (const auto& batch : read) {
+            if (batch.size() != read[0].size()) return "a batch by class is not full";
+            std::map<int, std::map<uint32_t, size_t>> of_class;
+            for (const uint32_t row : batch) ++of_class[c.classes[row]][row];
+            for (const auto& [k, times] : of_class) {
+                size_t rows = 0, least = of_each, most = 0;
+                for (const auto& [row, n] : times) {
+                    rows += n;
+                    least = std::min(least, n);
+                    most = std::max(most, n);
+                }
+                if (k < 0 || rows != of_each) return "a class has another number of rows in a batch";
+                if (most > least + 1) return "a row comes a third time before another a second";
+            }
+        }
+        return {};
+    }
+
+    const Round round(c);
+    const auto kept = [&](const std::map<uint32_t, size_t>& times, bool whole) {
+        for (const auto& [row, may] : round.times) {
+            const auto n = times.find(row);
+            const size_t came = n == times.end() ? 0 : n->second;
+            if (came > may.second || (whole && came < may.first)) return false;
+        }
+        return true;
+    };
+    std::map<uint32_t, size_t> times;
+    if (s.loader.batch_by == LoaderSettings::CountBy::Rows) {
+        const size_t left_out = s.drop_last ? round.rows % most_rows : 0;
+        const size_t a_round = (round.rows - left_out + most_rows - 1) / most_rows;
+        if (read.size() != (a_round && asked ? asked : a_round)) return "another number of batches than the rows make";
+        for (size_t b = 0; b < read.size(); ++b) {
+            if (read[b].size() != std::min(most_rows, round.rows - b % a_round * most_rows)) return "a batch of another size";
+            for (const uint32_t row : read[b]) ++times[row];
+            const bool round_ends = (b + 1) % a_round == 0;
+            if (!round_ends && b + 1 < read.size()) continue;
+            const bool whole = round_ends && left_out == 0;
+            if (!kept(times, whole)) return "a row comes too often, or not often enough";
+            std::map<int, size_t> of_class;
+            for (const auto& [row, n] : times) of_class[c.classes[row]] += n;
+            if (whole && !round.of_class.empty() && of_class != round.of_class) return "a class has another number of rows";
+            times.clear();
+        }
+        return {};
+    }
+    if (asked && !read.empty() && read.size() != asked) return "another number of batches than was asked for";
+    for (const auto& batch : read) {
+        float longest = 0.0f;
+        for (const uint32_t row : batch) {
+            longest = std::max(longest, c.lengths[row]);
+            ++times[row];
+        }
+        if (batch.size() > most_rows || (batch.size() > 1 && longest * static_cast<double>(batch.size()) > 1.0001 * s.loader.batch_length))
+            return "a batch is over its length";
+    }
+    if (asked) return {};
+    if (!s.drop_last && before != round.rows) return "by length another number of rows comes";
+    return kept(times, !s.drop_last) ? "" : "by length a row comes too often, or not often enough";
+}
+
+// Settings together as nobody would list them: whatever is on, the rules hold.
+void TestAnyTogether() {
+    std::mt19937 random(20261231);
+    std::map<std::string, int> wrong;
+    int ran = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const Case c(random);
+        if (!c.Runs()) continue;
+        ++ran;
+        if (const std::string what = Wrong(c); !what.empty()) ++wrong[what];
+    }
+    for (const auto& [what, n] : wrong) std::printf("       %d times: %s\n", n, what.c_str());
+    Check(ran > 3000 && wrong.empty(), std::to_string(ran) + " loaders with settings at random keep every rule");
+}
+
 }  // namespace
 
 int main() {
@@ -733,6 +961,7 @@ int main() {
     TestByLength();
     TestBatchesPerEpoch();
     TestViews();
+    TestAnyTogether();
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

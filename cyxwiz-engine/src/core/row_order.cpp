@@ -227,7 +227,7 @@ void RowOrder::BeginEpoch(uint64_t seed) {
 }
 
 void RowOrder::BeginEpoch() {
-    round_ = round_first_ = place_ = 0;
+    round_ = round_first_ = round_before_ = at_ = before_ = place_ = 0;
     batch_ = {};
     DrawRound(rng_, balance_rng_);
     if (settings_.loader.batches_per_epoch > 0) later_rounds_ = portable::Bits64(rng_);
@@ -258,17 +258,25 @@ std::span<const uint32_t> RowOrder::Batch(size_t b) {
     if (b >= batches_) return batch_ = {};
     if (b < round_first_) throw std::logic_error("RowOrder: a batch was asked for after a later round's");
     GoToRoundOf(b);
-    size_t at = b - round_first_;
-    if (at < batch_order_.size()) at = batch_order_[at];
-    const size_t first = batch_start_.empty() ? at * width_ : batch_start_[at];
-    const size_t end = batch_start_.empty() ? std::min(first + width_, order_.size()) : batch_start_[at + 1];
-    place_ = round_ * order_.size() + first;
-    batch_ = std::span<const uint32_t>(order_).subspan(first, end - first);
+    if (b - round_first_ < at_) {
+        at_ = 0;
+        before_ = round_before_;
+    }
+    for (; at_ < b - round_first_; ++at_) before_ += RowsOf(at_).size();
+    batch_ = RowsOf(at_);
+    place_ = round_ * order_.size() + static_cast<size_t>(batch_.data() - order_.data());
     const int views = settings_.loader.views_per_row;
     if (views <= 1) return batch_;
     views_.clear();
     for (const uint32_t row : batch_) views_.insert(views_.end(), static_cast<size_t>(views), row);
     return batch_ = views_;
+}
+
+std::span<const uint32_t> RowOrder::RowsOf(size_t at) const {
+    if (at < batch_order_.size()) at = batch_order_[at];
+    const size_t first = batch_start_.empty() ? at * width_ : batch_start_[at];
+    const size_t end = batch_start_.empty() ? std::min(first + width_, order_.size()) : batch_start_[at + 1];
+    return std::span<const uint32_t>(order_).subspan(first, end - first);
 }
 
 int64_t RowOrder::DrawKey(size_t i) const {
@@ -281,6 +289,9 @@ void RowOrder::GoToRoundOf(size_t b) {
     while (b - round_first_ >= RoundBatches()) {
         // Cut by length, rounds can differ in their number of batches.
         const size_t rounds = batch_start_.empty() ? (b - round_first_) / RoundBatches() : 1;
+        round_before_ += rounds * (batch_start_.empty() ? std::min(RoundBatches() * width_, order_.size()) : batch_start_[RoundBatches()]);
+        before_ = round_before_;
+        at_ = 0;
         round_first_ += rounds * RoundBatches();
         round_ += rounds;
         std::seed_seq seed{static_cast<uint32_t>(later_rounds_ >> 32), static_cast<uint32_t>(later_rounds_),
