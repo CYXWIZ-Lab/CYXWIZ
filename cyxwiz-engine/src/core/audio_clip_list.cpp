@@ -69,12 +69,17 @@ bool CsvLineHasCells(std::string& line) {
     return line.find_first_not_of(" \t\r\n") != std::string::npos;
 }
 
+// `file` inside the folder; one on another drive (a CSV can name it): whole.
+std::string NameIn(const fs::path& folder, const fs::path& file) {
+    const fs::path inside = file.lexically_relative(folder);
+    return GenericPathText(inside.empty() ? file : inside);
+}
+
 // The clip of a file in the folder, with its size and write time as a file
 // opened now has them (a directory listing's can be older).
 AudioClip ClipOf(const fs::path& folder, fs::path file, int label) {
     AudioClip clip;
-    const fs::path inside = file.lexically_relative(folder);
-    clip.name = GenericPathText(inside.empty() ? file : inside);  // empty: a CSV names a file on another drive
+    clip.name = NameIn(folder, file);
     clip.label = label;
     std::error_code size_error, time_error;
     const auto bytes = fs::file_size(file, size_error);
@@ -290,10 +295,12 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     std::vector<std::string> cell_names = {"label"};
     if (group_column < header.size()) cell_names.push_back(entry.group_col);
     FirstRows first_rows(cell_names);
-    const auto unusable = [&](std::string name, const std::string& why) {
+    // `fits`: the files its name can mean, when the reason is another one.
+    const auto unusable = [&](std::string name, const std::string& why, const std::vector<fs::path>& fits = {}) {
         AudioClip clip;
         clip.name = std::move(name);
         clip.unusable = why;
+        if (fits.size() == 1) list.file_of.emplace(list.clips.size(), NameIn(folder, fits.front()));
         list.clips.push_back(std::move(clip));
         label_of.emplace_back();
     };
@@ -307,8 +314,8 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         Trim(name);
         Trim(label);
         if (name.empty() || label.empty()) {
-            unusable(name.empty() ? "line " + std::to_string(line_number) + " of the labels CSV" : name,
-                     name.empty() ? "the row gives no file name" : "the row gives no label");
+            if (name.empty()) unusable("line " + std::to_string(line_number) + " of the labels CSV", "the row gives no file name");
+            else unusable(name, "the row gives no label", resolver.Find(name));
             continue;
         }
         std::string group;
@@ -318,7 +325,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
             // Left in, it would be in no group and could share a speaker
             // with rows in another part.
             if (group.empty()) {
-                unusable(name, "the row gives no " + entry.group_col + " (the group column)");
+                unusable(name, "the row gives no " + entry.group_col + " (the group column)", resolver.Find(name));
                 continue;
             }
         }
@@ -342,11 +349,10 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         if (ec) resolved = fits.front().lexically_normal();
         std::vector<std::string> cells = {label};
         if (group_column < header.size()) cells.push_back(group);
-        const fs::path inside = fits.front().lexically_relative(folder);
         std::string listed_again;
-        if (!first_rows.Add(GenericPathText(resolved), GenericPathText(inside.empty() ? fits.front() : inside),
-                            line_number, std::move(cells), listed_again)) {
-            if (!listed_again.empty()) unusable(name, listed_again);
+        if (!first_rows.Add(GenericPathText(resolved), NameIn(folder, fits.front()), line_number, std::move(cells),
+                            listed_again)) {
+            if (!listed_again.empty()) unusable(name, listed_again, fits);
             continue;
         }
         list.clips.push_back(ClipOf(folder, fits.front(), -1));
@@ -451,6 +457,9 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         const std::string at = "line " + std::to_string(line_number) + ": ";
         const auto unusable = [&](std::string name, const std::string& why) {
             AudioClip clip;
+            if (!name.empty() && why != kRowFileMissing)
+                if (const auto fits = resolver.Find(name); fits.size() == 1)
+                    list.file_of.emplace(list.clips.size(), NameIn(folder, fits.front()));
             clip.name = name.empty() ? "line " + std::to_string(line_number) + " of the paired speech file" : std::move(name);
             clip.unusable = at + why;
             list.clips.push_back(std::move(clip));
@@ -509,14 +518,14 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         if (speaker_column != none) cells.push_back(speaker);
         if (group_column != none) cells.push_back(group);
         if (durations_column != none) cells.push_back(SpeechDurationsText(durations));
-        const fs::path inside = fits.front().lexically_relative(folder);
         std::string listed_again;
-        if (!first_rows.Add(GenericPathText(resolved), GenericPathText(inside.empty() ? fits.front() : inside),
-                            line_number, std::move(cells), listed_again)) {
+        if (!first_rows.Add(GenericPathText(resolved), NameIn(folder, fits.front()), line_number, std::move(cells),
+                            listed_again)) {
             if (!listed_again.empty()) {  // the reason names both lines
                 AudioClip clip;
                 clip.name = name;
                 clip.unusable = std::move(listed_again);
+                list.file_of.emplace(list.clips.size(), NameIn(folder, fits.front()));
                 list.clips.push_back(std::move(clip));
             }
             return;

@@ -10,11 +10,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
+
+struct AudioFileFacts;
 
 struct AudioManifestRow {
     std::string path;       // inside the audio folder, "/" separators, UTF-8
@@ -55,6 +59,9 @@ struct AudioManifest {
     // time; with a group column, also its name and every row's group; paired,
     // every row's text, speaker and durations.
     std::string fingerprint;
+    // By row: the file, as `path` is written, of a row left out for another
+    // reason (no label, listed again). Its `path` is the CSV's text.
+    std::map<size_t, std::string> file_of;
 
     // Read by the graph compiler, so here and not in audio_manifest.cpp (the
     // Engine's: it decodes; the compiler's library links no decoder).
@@ -84,13 +91,18 @@ struct AudioManifest {
 // Recordings checked of total; return false to stop.
 using AudioManifestProgress = std::function<bool(size_t done, size_t total)>;
 
+// Checks a recording by decoding it, `path` its rows'; called from several threads.
+using AudioFileCheck = std::function<AudioFileFacts(const std::string& path, const std::filesystem::path& file)>;
+
 // Lists the entry's recordings (ListAudioClips), decodes each once on every
 // core (a block at a time: no recording is held in memory), or takes what an
 // earlier Apply found for the same files from cache/audio, and fills the
 // entry's manifest, counts and class names. Throws with the reason when the
 // folder or CSV cannot be listed, not one recording is usable, or `progress`
-// stopped it.
-void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress = {});
+// stopped it. `check`: for a caller that finds out more in that one decode;
+// AudioProcessing::CheckAudio when there is none.
+void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress = {},
+                       const AudioFileCheck& check = {});
 
 // What is different now from the files the entry was loaded with, in words
 // ("'dog/3.wav' was added"); empty when they are the same. Lists the files;

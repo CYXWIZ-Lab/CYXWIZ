@@ -99,18 +99,18 @@ again.
 ## The index of recordings
 
 Loading an audio dataset builds an index table too, one row per recording,
-named after the dataset with `_index` (`spoken_digits_index`). It reads every
-file once, on a background task that uses a quarter of the processor's cores,
-at most four. What it found is kept in the project's `cache/audio`, so opening
-the set again reads only the files that changed. The 400 recordings of
-`examples/datasets/spoken_digits` take 0.07 s the first time and 0.01 s after
-that.
+named after the dataset with `_index` (`spoken_digits_index`). **Apply** reads
+every file once, to check it and for this table. What it found is kept in the
+project's `cache/audio`, so opening the set again reads only the files that
+changed, on a background task that uses a quarter of the processor's cores, at
+most four. The 400 recordings of `examples/datasets/spoken_digits` take
+0.04 s when nothing is kept and 0.01 s after that.
 
 | Column | What |
 | --- | --- |
 | `path`, `file` | The recording's place in the set's folder, and its file name |
 | `label`, `label_name` | The class index and name (a set with classes) |
-| The other columns that group the recordings | The group column, and the labels file's columns with at most 200 values that repeat |
+| The other columns that group the recordings | The group column, and the labels file's columns with at most 200 values that repeat. When that file lists other recordings, or other labels, than at the last **Apply**, its columns are left out until the next one. |
 | `text` | What is said, when the set has it |
 | `seconds`, `sample_rate`, `channels` | Its length and format |
 | `level_db`, `peak_db` | Its RMS level and its highest peak, in dB of full scale (empty for a recording of only silence) |

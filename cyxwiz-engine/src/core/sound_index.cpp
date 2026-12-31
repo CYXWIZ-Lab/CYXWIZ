@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -32,28 +33,29 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr float kFullScale = 0.9999f;  // 16 bits reach 0.99997
-constexpr size_t kBlock = 16384;       // samples read at a time
-constexpr const char* kFormat = "sound_facts_v1";
+constexpr float kFullScale = 0.9999f;  // of the format's own; 16 bits reach 0.99997
+constexpr const char* kFormat = "sound_facts_v2";
 // A labels file's other column groups the recordings when it has at most this
 // many values, each of them twice or more on average.
 constexpr size_t kMostCategoryValues = 200;
 
 double Decibels(double value) { return 20.0 * std::log10(value); }  // -infinity for 0
 
-// What is found sample by sample.
+// What is found sample by sample in a file of `frames` samples.
 class Listener {
 public:
-    Listener(const AudioFileFacts& file, SoundFacts& facts)
-        : facts_(facts), piece_(std::max(1, file.sample_rate / 100)), frames_(file.frames),
-          columns_(std::min<int64_t>(file.frames, kSoundWaveColumns)) {
-        loudness_.reserve(static_cast<size_t>(frames_ / piece_) + 1);
+    Listener(const audio::AudioFileStart& file, int64_t frames, SoundFacts& facts)
+        : facts_(facts), full_scale_(kFullScale * file.full_scale), piece_(std::max(1, file.sample_rate / 100)), frames_(frames),
+          columns_(std::min<int64_t>(frames, kSoundWaveColumns)),
+          sums_{static_cast<uint64_t>(file.sample_rate), static_cast<uint64_t>(frames)} {
         low_.fill(0.0f);
         high_.fill(0.0f);
         NextColumn();
     }
 
+    // Every part but the last has an even number of samples.
     void Hear(std::span<const float> samples) {
+        Sum(samples);
         for (const float v : samples) {
             if (at_ == column_end_) NextColumn();
             float& low = low_[column_ - 1];
@@ -65,7 +67,7 @@ public:
                 low = std::min(low, v);
                 high = std::max(high, v);
             }
-            if (std::abs(v) >= kFullScale) {
+            if (std::abs(v) >= full_scale_) {
                 ++run_;
             } else if (run_ > 0) {
                 EndRun();
@@ -82,6 +84,8 @@ public:
 
     void Finish() {
         EndRun();
+        facts_.clipped = clipped_;
+        std::memcpy(facts_.digest.data(), sums_.data(), facts_.digest.size());
         for (int64_t c = 0; c < columns_; ++c)
             facts_.peak = std::max({facts_.peak, std::abs(low_[static_cast<size_t>(c)]), std::abs(high_[static_cast<size_t>(c)])});
         if (facts_.peak > 0.0f) {
@@ -111,57 +115,96 @@ private:
         column_empty_ = true;
     }
     void EndRun() {
-        if (run_ >= kClippedRun) facts_.clipped += run_;
+        if (run_ >= kClippedRun) clipped_ += run_;
         run_ = 0;
+    }
+    // Two sums over the samples, two at a time, each in a way of its own: 128
+    // bits that say whether two sounds are the same. SHA-256 took longer than
+    // the decode.
+    void Sum(std::span<const float> samples) {
+        const auto add = [this](uint64_t word) {
+            sums_[0] = (sums_[0] ^ word) * 0x9E3779B97F4A7C15ull;
+            sums_[0] ^= sums_[0] >> 32;
+            sums_[1] = (sums_[1] + word) * 0xC2B2AE3D27D4EB4Full;
+            sums_[1] ^= sums_[1] >> 29;
+        };
+        size_t i = 0;
+        for (; i + 2 <= samples.size(); i += 2) {
+            uint64_t word = 0;
+            std::memcpy(&word, &samples[i], sizeof(word));
+            add(word);
+        }
+        if (i < samples.size()) {
+            uint32_t word = 0;
+            std::memcpy(&word, &samples[i], sizeof(word));
+            add(word);
+        }
     }
 
     SoundFacts& facts_;
+    const float full_scale_;
     const int piece_;       // samples of 10 ms
     const int64_t frames_;
     const int64_t columns_;
     std::array<float, kSoundWaveColumns> low_, high_;
     int64_t at_ = 0, column_ = 0, column_end_ = 0;
     bool column_empty_ = true;
-    int64_t run_ = 0;
+    int64_t run_ = 0, clipped_ = 0;
+    std::array<uint64_t, 2> sums_;
     double energy_ = 0.0;
     int in_piece_ = 0;
     std::vector<float> loudness_;  // the mean square of each whole piece
 };
 
-// `known`: what the manifest found in the file; without a valid one the file is
-// checked first. Never throws.
-SoundFacts ReadKnownFile(const fs::path& file, const AudioFileFacts& known) {
-    SoundFacts facts;
-    try {
-        const AudioFileFacts checked = known.valid ? known : AudioProcessing::CheckAudio(file);
+// AudioProcessing::CheckAudio, and `facts` found in the same decode. A file whose
+// header gives another length than it has (an MP3) is decoded twice.
+AudioFileFacts Hear(const fs::path& file, SoundFacts& facts) {
+    AudioFileFacts checked;
+    int64_t frames = -1;
+    for (int time = 0; time < 2; ++time) {
+        facts = {};
+        std::optional<Listener> listener;
+        checked = audio::CheckAudio(
+            file,
+            [&](const audio::AudioFileStart& start) {
+                if (time == 0) frames = start.frames;
+                if (frames > 0) listener.emplace(start, frames, facts);
+            },
+            [&](std::span<const float> samples) {
+                if (listener) listener->Hear(samples);
+            });
         facts.sample_rate = checked.sample_rate;
         facts.channels = checked.channels;
         facts.frames = checked.frames;
         facts.rms = checked.rms;
         facts.error = checked.error_message;
-        if (!checked.valid) return facts;
-        audio::SequentialMonoReader reader(file, checked);
-        Listener listener(checked, facts);
-        Sha256Hasher hasher;
-        std::string digest, error;
-        const int32_t rate = checked.sample_rate;
-        bool hashed = hasher.Update({reinterpret_cast<const char*>(&rate), sizeof(rate)}, error);
-        std::vector<float> block(static_cast<size_t>(std::min<int64_t>(kBlock, checked.frames)));
-        for (int64_t left = checked.frames; left > 0;) {
-            const std::span<float> part(block.data(), static_cast<size_t>(std::min<int64_t>(left, static_cast<int64_t>(block.size()))));
-            reader.Read(part);
-            listener.Hear(part);
-            hashed = hashed && hasher.Update({reinterpret_cast<const char*>(part.data()), part.size_bytes()}, error);
-            left -= static_cast<int64_t>(part.size());
+        if (!checked.valid) break;
+        if (checked.frames == frames) {
+            listener->Finish();
+            break;
         }
-        listener.Finish();
-        if (!hashed || !hasher.Finish(digest, error)) throw std::runtime_error("its samples cannot be compared: " + error);
-        for (size_t i = 0; i < facts.digest.size(); ++i)
-            facts.digest[i] = static_cast<uint8_t>(std::stoi(digest.substr(2 * i, 2), nullptr, 16));
-    } catch (const std::exception& e) {
-        facts.error = e.what();
+        if (time > 0) facts.error = "its length changed while it was read";
+        frames = checked.frames;
     }
-    return facts;
+    return checked;
+}
+
+// Text as the Engine shows it and a table holds it: UTF-8. A labels file in
+// another encoding is read as Latin-1, a character a byte.
+std::string Utf8(std::string text) {
+    if (IsUtf8(text)) return text;
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char byte : text) {
+        const auto c = static_cast<unsigned char>(byte);
+        if (c < 0x80) {
+            out += byte;
+        } else {
+            out += static_cast<char>(0xC0 | c >> 6);
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
 }
 
 // ---- What was kept ----
@@ -250,9 +293,9 @@ Kept ReadKept(const fs::path& path) {
     return kept;
 }
 
-// The rows of `rows` (their first row per file) that were read.
-void Keep(const fs::path& path, const AudioManifest& manifest, const std::vector<SoundFacts>& facts,
-          const std::vector<size_t>& rows) {
+// The rows of `rows` (their first row per file) that were read; `written`: their
+// files' write times.
+void Keep(const fs::path& path, const SoundIndex& index, const std::vector<int64_t>& written, const std::vector<size_t>& rows) {
     fs::path temporary = path;
     temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     const auto write = [&]() -> arrow::Status {
@@ -266,10 +309,10 @@ void Keep(const fs::path& path, const AudioManifest& manifest, const std::vector
         arrow::FixedSizeBinaryBuilder digest(arrow::fixed_size_binary(16), pool);
         arrow::FixedSizeBinaryBuilder wave(arrow::fixed_size_binary(2 * kSoundWaveColumns), pool);
         for (const size_t r : rows) {
-            const SoundFacts& f = facts[r];
-            ARROW_RETURN_NOT_OK(paths.Append(manifest.rows[r].path));
-            ARROW_RETURN_NOT_OK(bytes.Append(manifest.rows[r].bytes));
-            ARROW_RETURN_NOT_OK(modified.Append(manifest.rows[r].modified));
+            const SoundFacts& f = index.facts[r];
+            ARROW_RETURN_NOT_OK(paths.Append(index.Inside(r)));
+            ARROW_RETURN_NOT_OK(bytes.Append(index.bytes[r]));
+            ARROW_RETURN_NOT_OK(modified.Append(written[r]));
             ARROW_RETURN_NOT_OK(errors.Append(f.error));
             ARROW_RETURN_NOT_OK(rate.Append(f.sample_rate));
             ARROW_RETURN_NOT_OK(channels.Append(f.channels));
@@ -319,10 +362,27 @@ samples::Category CategoryOf(std::string name, const std::vector<std::string_vie
     for (const std::string_view cell : cells)
         if (!cell.empty() && index.emplace(cell, 0).second) category.values.emplace_back(cell);
     SortClassNames(category.values);
-    for (size_t v = 0; v < category.values.size(); ++v) index[category.values[v]] = static_cast<int32_t>(v);
+    for (size_t v = 0; v < category.values.size(); ++v) index.at(category.values[v]) = static_cast<int32_t>(v);
     category.of_row.reserve(cells.size());
     for (const std::string_view cell : cells) category.of_row.push_back(cell.empty() ? -1 : index.at(cell));
+    for (std::string& value : category.values) value = Utf8(std::move(value));
     return category;
+}
+
+// Whether a labels file's cell can name the file at `path`: with or without its
+// extension, and with none, some or more of its folders.
+bool Names(std::string_view cell, std::string_view path) {
+    const auto take_last = [](std::string_view& text) {
+        const size_t slash = text.find_last_of("/\\");
+        const std::string_view part = text.substr(slash + 1);  // npos + 1: all of it
+        text = slash == std::string_view::npos ? std::string_view() : text.substr(0, slash);
+        return part;
+    };
+    const std::string_view wanted = take_last(cell), file = take_last(path);
+    if (!file.starts_with(wanted) || (file.size() > wanted.size() && file[wanted.size()] != '.')) return false;
+    while (!cell.empty() && !path.empty())
+        if (take_last(cell) != take_last(path)) return false;
+    return true;
 }
 
 bool SameName(std::string_view a, std::string_view b) { return a.size() == b.size() && samples::Contains(a, b); }
@@ -337,18 +397,19 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
     if (!manifest.paired && !entry.Unlabeled() && !manifest.class_names.empty()) {
         samples::Category& classes = out.emplace_back();
         classes.name = "class";
-        classes.values = manifest.class_names;
+        for (const std::string& name : manifest.class_names) classes.values.push_back(Utf8(name));
         for (const auto& row : manifest.rows) classes.of_row.push_back(row.label);
     }
     if (!manifest.group_column.empty()) {
         samples::Category& groups = out.emplace_back();
         groups.name = manifest.group_column;
-        groups.values = manifest.group_names;
+        for (const std::string& name : manifest.group_names) groups.values.push_back(Utf8(name));
         for (const auto& row : manifest.rows) groups.of_row.push_back(row.group);
     }
     if (entry.csv_path.empty()) return;
 
-    // The file as the listing read it: one row of cells per manifest row.
+    // The file as the listing read it: one row of cells per manifest row. One
+    // that was changed since says it of other recordings.
     const PairedSpeechHead table =
         ReadPairedSpeechHead(entry.csv_path, entry.delimiter, entry.has_header, entry.quote, count + 1);
     if (!table.error.empty() || table.rows.size() != count) {
@@ -359,6 +420,11 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
         return FindPairedSpeechColumn(table.columns, role, picked);
     };
     const int files = known(PairedSpeechRole::Audio, entry.filename_col);
+    for (size_t r = 0; r < count && files >= 0; ++r) {
+        if (static_cast<size_t>(files) >= table.rows[r].size() || manifest.rows[r].modified == 0) continue;
+        const std::string &cell = table.rows[r][static_cast<size_t>(files)], &path = manifest.rows[r].path;
+        if (!Names(cell, path) && !Names(GenericPathText(PathFromText(cell).lexically_normal()), path)) return;
+    }
     const int text = known(PairedSpeechRole::Text, entry.text_col);
     const int durations = known(PairedSpeechRole::Durations, entry.durations_col);
     // The label column is the one whose cells are the classes: named, or
@@ -370,13 +436,11 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
                 return false;
         return true;
     };
-    bool label_seen = false;
+    bool label_seen = manifest.paired;
+    const size_t of_manifest = out.size();
     for (size_t c = 0; c < table.columns.size(); ++c) {
         const auto column = static_cast<int>(c);
         if (column == files || column == durations) continue;
-        const bool taken = std::any_of(out.begin(), out.end(),
-                                       [&](const samples::Category& have) { return SameName(have.name, table.columns[c]); });
-        if (taken) continue;
         std::vector<std::string_view> cells(count);
         for (size_t r = 0; r < count; ++r)
             if (c < table.rows[r].size()) cells[r] = table.rows[r][c];
@@ -384,6 +448,9 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
             label_seen = true;
             continue;
         }
+        const bool taken = std::any_of(out.begin(), out.end(),
+                                       [&](const samples::Category& have) { return SameName(have.name, table.columns[c]); });
+        if (taken) continue;
         if (manifest.paired && column == text) continue;
         samples::Category category = CategoryOf(table.columns[c], cells);
         const size_t values = category.values.size();
@@ -392,8 +459,13 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
             out.push_back(std::move(category));
         } else if (column == text) {
             index.texts.reserve(count);
-            for (const std::string_view cell : cells) index.texts.emplace_back(cell);
+            for (const std::string_view cell : cells) index.texts.push_back(Utf8(std::string(cell)));
         }
+    }
+    // No column has the labels that were loaded: the file has others now.
+    if (!label_seen) {
+        out.resize(of_manifest);
+        index.texts.clear();
     }
 }
 
@@ -419,9 +491,7 @@ void Judge(SoundIndex& index) {
         const SoundFacts& f = index.facts[r];
         uint32_t& checks = index.checks[r];
         if (!f.error.empty()) {
-            const bool there = rows[r].bytes > 0 || rows[r].modified != 0;
-            const bool empty = there && (rows[r].bytes == 0 || (f.sample_rate > 0 && f.frames == 0));
-            checks = empty ? kSoundEmpty : kSoundUnreadable;
+            checks = f.error == audio::kNoBytes || f.error == audio::kNoSamples ? kSoundEmpty : kSoundUnreadable;
             continue;
         }
         if (!(f.LevelDb() >= kQuietDb)) checks |= kSoundQuiet;
@@ -429,7 +499,7 @@ void Judge(SoundIndex& index) {
         if (f.SilenceShare() > kLongSilenceShare) checks |= kSoundLongSilence;
         if (f.clipped > 0) checks |= kSoundClipped;
         const auto [it, added] = first.emplace(f.digest, static_cast<int32_t>(r));
-        if (!added && rows[static_cast<size_t>(it->second)].path != rows[r].path) {
+        if (!added && index.Inside(static_cast<size_t>(it->second)) != index.Inside(r)) {
             checks |= kSoundCopy;
             index.copy_of[r] = it->second;
         }
@@ -453,16 +523,39 @@ void Append(Builder& builder, bool present, const Value& value) {
 double SoundFacts::LevelDb() const { return Decibels(rms); }
 double SoundFacts::PeakDb() const { return Decibels(peak); }
 
+const std::string& SoundIndex::Inside(size_t row) const {
+    const auto file = manifest->file_of.find(row);
+    return file == manifest->file_of.end() ? manifest->rows[row].path : file->second;
+}
+
 std::string_view SoundIndex::File(size_t row) const {
-    const std::string_view path = manifest->rows[row].path;
+    const std::string_view path = Inside(row);
     const size_t slash = path.rfind('/');
     return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
 
-SoundFacts ReadSoundFacts(const fs::path& file) { return ReadKnownFile(file, {}); }
+SoundFacts ReadSoundFacts(const fs::path& file) {
+    SoundFacts facts;
+    try {
+        Hear(file, facts);
+    } catch (const std::exception& e) {
+        facts.error = e.what();
+    }
+    return facts;
+}
+
+AudioFileCheck HearWhileChecking(std::shared_ptr<HeardSounds> heard) {
+    return [heard = std::move(heard)](const std::string& path, const fs::path& file) {
+        SoundFacts facts;
+        AudioFileFacts checked = Hear(file, facts);
+        const std::lock_guard<std::mutex> lock(heard->mutex);
+        heard->facts.insert_or_assign(path, std::move(facts));
+        return checked;
+    };
+}
 
 fs::path SoundIndex::Path(size_t row) const {
-    return (folder / PathFromText(manifest->rows[row].path)).make_preferred();
+    return (folder / PathFromText(Inside(row))).make_preferred();
 }
 
 std::string_view SoundIndex::Text(size_t row) const {
@@ -475,7 +568,8 @@ std::string SoundIndex::Problem(size_t row) const {
 }
 
 std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
-                                                  const SoundIndexProgress& progress, bool again, int threads) {
+                                                  const SoundIndexProgress& progress, bool again, int threads,
+                                                  HeardSounds* heard) {
     if (!entry.manifest) throw std::runtime_error("the recordings are not loaded: press Apply on the Data Input");
     auto index = std::make_shared<SoundIndex>();
     index->folder = entry.folder_path;
@@ -483,27 +577,56 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
     const auto& rows = entry.manifest->rows;
     index->facts.resize(rows.size());
 
-    // Each file once, whatever rows name it; then the ones not kept.
+    index->bytes.reserve(rows.size());
+    std::vector<int64_t> written;  // each file's write time; 0: not known
+    written.reserve(rows.size());
+    for (const AudioManifestRow& row : rows) {
+        index->bytes.push_back(row.bytes);
+        written.push_back(row.modified);
+    }
+    for (const auto& [r, file] : entry.manifest->file_of) {  // the listing did not look at these
+        std::error_code size_error, time_error;
+        const fs::path path = index->Path(r);
+        const auto bytes = fs::file_size(path, size_error);
+        const auto time = fs::last_write_time(path, time_error);
+        if (size_error || time_error) continue;
+        index->bytes[r] = static_cast<uint64_t>(bytes);
+        written[r] = static_cast<int64_t>(time.time_since_epoch().count());
+    }
+
+    // Each file once, whatever rows name it; then the ones not heard or kept.
     std::unordered_map<std::string_view, size_t> first;
     first.reserve(rows.size());
     std::vector<size_t> files, to_read;
     for (size_t r = 0; r < rows.size(); ++r)
-        if (first.emplace(rows[r].path, r).second) files.push_back(r);
+        if (first.emplace(index->Inside(r), r).second) files.push_back(r);
     // Without a size and a time nothing says that the file is still the same
-    // (the listing gave up on the row): read every time.
-    const auto can_keep = [&](size_t r) { return rows[r].bytes > 0 || rows[r].modified != 0; };
+    // (the listing found none): read every time.
+    const auto can_keep = [&](size_t r) { return index->bytes[r] > 0 || written[r] != 0; };
     const fs::path path = KeptPath(entry);
     Kept kept = again ? Kept{} : ReadKept(path);
+    size_t used = 0;     // of those kept
+    bool fresh = false;  // something to keep that was not
     for (const size_t r : files) {
-        const auto it = kept.find(rows[r].path);
-        if (it != kept.end() && can_keep(r) && it->second.bytes == rows[r].bytes && it->second.modified == rows[r].modified)
+        if (heard) {
+            if (const auto it = heard->facts.find(index->Inside(r)); it != heard->facts.end()) {
+                index->facts[r] = std::move(it->second);
+                fresh = fresh || can_keep(r);
+                continue;
+            }
+        }
+        const auto it = kept.find(index->Inside(r));
+        if (it != kept.end() && can_keep(r) && it->second.bytes == index->bytes[r] && it->second.modified == written[r]) {
             index->facts[r] = std::move(it->second.facts);
-        else
+            ++used;
+        } else {
             to_read.push_back(r);
+            fresh = fresh || can_keep(r);
+        }
     }
-    // Files that are gone or changed, or new ones to keep.
-    const bool outdated = kept.size() + to_read.size() != files.size() || std::any_of(to_read.begin(), to_read.end(), can_keep);
+    const bool outdated = fresh || used != kept.size();  // or files are gone
     kept.clear();
+    if (heard) heard->facts.clear();
 
     std::atomic<bool> stopped{false};
     std::mutex progress_mutex;
@@ -517,13 +640,11 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
         if (stopped) return;
         const size_t r = to_read[i];
         const AudioManifestRow& row = rows[r];
-        AudioFileFacts known;
-        known.sample_rate = row.sample_rate;
-        known.channels = row.channels;
-        known.frames = row.frames;
-        known.rms = row.rms;
-        known.valid = row.Usable() && row.frames > 0;
-        index->facts[r] = ReadKnownFile(index->Path(r), known);
+        SoundFacts& facts = index->facts[r];
+        facts = ReadSoundFacts(index->Path(r));
+        if (row.Usable() && facts.error.empty() &&
+            (facts.frames != row.frames || facts.sample_rate != row.sample_rate || facts.channels != row.channels))
+            facts.error = "it is another recording than the one that was loaded: press Apply on the Data Input";
         read[r] = 1;
         const std::lock_guard<std::mutex> lock(progress_mutex);
         ++done;
@@ -531,16 +652,20 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
     });
     index->files_read = done;
     // Stopped while reading all again: what is kept is more than what was read.
+    // A file that can be used and was out of reach just now is read next time.
     if (outdated && !(again && stopped)) {
         std::vector<size_t> have;
         have.reserve(files.size());
         for (const size_t r : files)
-            if (read[r] && can_keep(r)) have.push_back(r);
-        Keep(path, *entry.manifest, index->facts, have);
+            if (read[r] && can_keep(r) && (index->facts[r].error.empty() || !rows[r].Usable())) have.push_back(r);
+        Keep(path, *index, written, have);
     }
     if (stopped) return nullptr;
     for (size_t r = 0; r < rows.size(); ++r)
-        if (const size_t same = first.at(rows[r].path); same != r) index->facts[r] = index->facts[same];
+        if (const size_t same = first.at(index->Inside(r)); same != r) {
+            index->facts[r] = index->facts[same];
+            index->bytes[r] = index->bytes[same];
+        }
 
     ReadCategories(entry, *index);
     Judge(*index);
@@ -572,7 +697,6 @@ std::string SoundChecksText(uint32_t checks) {
 }
 
 std::shared_ptr<arrow::Table> SoundIndexTable(const SoundIndex& index) {
-    const auto& rows = index.manifest->rows;
     const size_t count = index.Count();
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> columns;
@@ -597,7 +721,7 @@ std::shared_ptr<arrow::Table> SoundIndexTable(const SoundIndex& index) {
         const std::string_view words = index.Text(r);
         any_text = any_text || !words.empty();
         (void)path.Append(PathText(index.Path(r)));
-        (void)file.Append(index.File(r));
+        (void)file.Append(Utf8(std::string(index.File(r))));
         Append(text, !words.empty(), words);
         Append(seconds, read, f.Seconds());
         Append(rate, read, f.sample_rate);
@@ -606,10 +730,11 @@ std::shared_ptr<arrow::Table> SoundIndexTable(const SoundIndex& index) {
         Append(peak, read && f.peak > 0.0f, f.PeakDb());
         Append(silence, read, f.SilenceShare());
         Append(clipped, read, f.clipped);
-        (void)bytes.Append(static_cast<int64_t>(rows[r].bytes));
+        (void)bytes.Append(static_cast<int64_t>(index.bytes[r]));
         (void)readable.Append(read);
         (void)found.Append(SoundChecksText(index.checks[r]));
-        Append(copy_of, index.copy_of[r] >= 0, index.copy_of[r] >= 0 ? rows[static_cast<size_t>(index.copy_of[r])].path : std::string());
+        const int32_t copy = index.copy_of[r];
+        Append(copy_of, copy >= 0, copy >= 0 ? index.Inside(static_cast<size_t>(copy)) : std::string());
     }
     add("path", path);
     add("file", file);

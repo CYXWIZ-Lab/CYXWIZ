@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,9 @@ struct AudioClipList {
     std::vector<std::string> class_names;  // UTF-8, SortClassNames order
     std::string group_column;              // the labels CSV's group column; empty: none
     bool paired = false;                   // a paired speech file (text, speaker, durations)
+    // The file, as `name` is written, of a clip that is unusable for another
+    // reason (no label, listed again): its name can lack the folder and the extension.
+    std::map<size_t, std::string> file_of;
 };
 
 // Class folders: classes in order, each one's files by path. A labels CSV: its
