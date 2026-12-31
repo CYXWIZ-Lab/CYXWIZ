@@ -39,6 +39,9 @@ bool ToggleChip(const char* id, const char* label, const char* count, bool on,
 // 0 = none) draws a small colour square before the label.
 bool ChipButton(const char* label, unsigned int swatch = 0);
 float ChipButtonWidth(const char* label, bool swatch = false);
+// What a row has, and opens to choose another: a dot in `dot`, the word (cut at
+// its end when it does not fit), a chevron at the right edge.
+bool PickerButton(const char* id, const char* word, unsigned int dot, bool open, float width);
 
 // Segmented choice (one of several options side by side). Returns true when
 // the selection changed; `selected` is updated. Options that do not fit the

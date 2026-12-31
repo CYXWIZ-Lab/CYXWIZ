@@ -4,14 +4,10 @@
 #include "image_formats.h"
 
 #include "excel_table_adapter.h"
+#include "table_head.h"
 #include "../utils/hdf5_browser.h"
 
 #include <arrow/api.h>
-#include <arrow/io/file.h>
-#include <arrow/ipc/reader.h>
-#include <parquet/arrow/reader.h>
-#include <parquet/file_reader.h>
-#include <parquet/properties.h>
 
 #include <algorithm>
 #include <cctype>
@@ -209,109 +205,15 @@ void FillTablePeek(const arrow::Table& table, const PeekLimits& limits, FilePeek
     peek.ok = true;
 }
 
-FilePeek PeekParquet(const std::string& path, const PeekLimits& limits) {
+// A Parquet or Arrow / Feather file: its row count, and its first rows.
+FilePeek PeekTableFile(const TableHead& head, const PeekLimits& limits) {
     FilePeek peek;
-    auto input = arrow::io::ReadableFile::Open(path);
-    if (!input.ok()) {
-        peek.error = "Could not open the file.";
+    if (!head.table) {
+        peek.error = head.problem;
         return peek;
     }
-    try {
-        parquet::ArrowReaderProperties properties;
-        properties.set_batch_size(std::max(1, limits.max_rows));
-        parquet::arrow::FileReaderBuilder builder;
-        auto status = builder.Open(*input);
-        if (!status.ok()) {
-            peek.error = "Not a readable Parquet file: " + status.message();
-            return peek;
-        }
-        std::unique_ptr<parquet::arrow::FileReader> reader;
-        status = builder.properties(properties)->Build(&reader);
-        if (!status.ok()) {
-            peek.error = "Not a readable Parquet file: " + status.message();
-            return peek;
-        }
-        peek.total_rows = reader->parquet_reader()->metadata()->num_rows();
-        std::shared_ptr<arrow::Schema> schema;
-        if (!reader->GetSchema(&schema).ok() || !schema) {
-            peek.error = "Not a readable Parquet file: no schema";
-            return peek;
-        }
-        auto head = arrow::Table::MakeEmpty(schema);
-        // Read one small batch. Report a failed read instead of showing an empty file.
-        if (reader->num_row_groups() > 0 && peek.total_rows > 0 && limits.max_rows > 0) {
-            const std::vector<int> first_group{0};
-            auto batches = reader->GetRecordBatchReader(first_group);
-            if (!batches.ok()) {
-                peek.error = "Could not open Parquet rows: " + batches.status().message();
-                return peek;
-            }
-            std::shared_ptr<arrow::RecordBatch> batch;
-            status = (*batches)->ReadNext(&batch);
-            if (!status.ok()) {
-                peek.error = "Could not read Parquet rows: " + status.message();
-                return peek;
-            }
-            if (batch) head = arrow::Table::FromRecordBatches({batch});
-        }
-        if (!head.ok()) {
-            peek.error = "Could not preview Parquet rows: " + head.status().message();
-            return peek;
-        }
-        FillTablePeek(**head, limits, peek);
-    } catch (const std::exception& e) {
-        peek.error = std::string("Not a readable Parquet file: ") + e.what();
-        peek.ok = false;
-    }
-    return peek;
-}
-
-// Arrow IPC / Feather v2: the footer gives the row count, the first record
-// batch the rows; an IPC stream gives its first batch only.
-FilePeek PeekArrowIpc(const std::string& path, const PeekLimits& limits) {
-    FilePeek peek;
-    auto input = arrow::io::ReadableFile::Open(path);
-    if (!input.ok()) {
-        peek.error = "Could not open the file.";
-        return peek;
-    }
-    std::shared_ptr<arrow::RecordBatch> first;
-    std::shared_ptr<arrow::Schema> schema;
-    auto file_reader = arrow::ipc::RecordBatchFileReader::Open(*input);
-    if (file_reader.ok()) {
-        schema = (*file_reader)->schema();
-        auto rows = (*file_reader)->CountRows();
-        if (rows.ok()) peek.total_rows = *rows;
-        if ((*file_reader)->num_record_batches() > 0) {
-            auto batch = (*file_reader)->ReadRecordBatch(0);
-            if (!batch.ok()) {
-                peek.error = "Could not read Arrow rows: " + batch.status().message();
-                return peek;
-            }
-            first = *batch;
-        }
-    } else {
-        auto reopened = arrow::io::ReadableFile::Open(path);
-        auto stream = reopened.ok() ? arrow::ipc::RecordBatchStreamReader::Open(*reopened)
-                                    : arrow::Result<std::shared_ptr<arrow::ipc::RecordBatchStreamReader>>(
-                                          reopened.status());
-        if (!stream.ok()) {
-            peek.error = "Not a readable Arrow / Feather file: " + file_reader.status().message();
-            return peek;
-        }
-        schema = (*stream)->schema();
-        const auto status = (*stream)->ReadNext(&first);
-        if (!status.ok()) {
-            peek.error = "Could not read Arrow stream rows: " + status.message();
-            return peek;
-        }
-    }
-    auto head = first ? arrow::Table::FromRecordBatches({first}) : arrow::Table::MakeEmpty(schema);
-    if (!head.ok()) {
-        peek.error = "Not a readable Arrow / Feather file: " + head.status().message();
-        return peek;
-    }
-    FillTablePeek(**head, limits, peek);
+    peek.total_rows = head.rows_in_all;
+    FillTablePeek(*head.table, limits, peek);
     return peek;
 }
 
@@ -471,8 +373,8 @@ FilePeek PeekFile(const std::string& path, const PeekLimits& limits) {
     const std::string ext = Extension(path);
     if (ext == ".csv") return PeekDelimited(path, ',', limits);
     if (OneOf(ext, {".tsv", ".tab"})) return PeekDelimited(path, '\t', limits);
-    if (OneOf(ext, {".parquet", ".pq"})) return PeekParquet(path, limits);
-    if (OneOf(ext, {".arrow", ".feather", ".fea", ".ipc"})) return PeekArrowIpc(path, limits);
+    if (OneOf(ext, {".parquet", ".pq"})) return PeekTableFile(ReadParquetHead(path, std::max(1, limits.max_rows)), limits);
+    if (OneOf(ext, {".arrow", ".feather", ".fea", ".ipc"})) return PeekTableFile(ReadArrowHead(path, std::max(1, limits.max_rows)), limits);
     if (ext == ".xlsx") return PeekWorkbook(path, limits);
     if (OneOf(ext, {".h5", ".hdf5", ".hdf"})) return PeekHdf5(path, limits);
     if (ext == ".xls") {

@@ -301,6 +301,32 @@ bool ChipButton(const char* label, unsigned int swatch) {
     return clicked;
 }
 
+bool PickerButton(const char* id, const char* word, unsigned int dot, bool open, float width) {
+    RefreshColors();
+    const float height = ImGui::GetFrameHeight();
+    const float line = ImGui::GetTextLineHeight();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, height));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 max(pos.x + width, pos.y + height);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(pos, max, ImGui::GetColorU32(ImGui::IsItemActive() ? kSecondaryActive : hovered || open ? kSecondaryHover : kSecondary), kRounding);
+    const float middle = pos.y + height * 0.5f;
+    const float radius = line * 0.3f;
+    dl->AddCircleFilled(ImVec2(pos.x + 10.0f + radius, middle), radius, dot);
+    const float text_x = pos.x + 18.0f + radius * 2.0f;
+    const float half = line * 0.28f;
+    const float right = max.x - 10.0f - half * 2.0f;
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    ImGui::RenderTextEllipsis(dl, ImVec2(text_x, middle - line * 0.5f), ImVec2(right - 6.0f, max.y), right - 6.0f, right - 6.0f, word, nullptr, nullptr);
+    ImGui::PopStyleColor();
+    const float tip = open ? -half * 0.5f : half * 0.5f;
+    dl->AddLine(ImVec2(right, middle - tip), ImVec2(right + half, middle + tip), ImGui::GetColorU32(kChipText), 1.5f);
+    dl->AddLine(ImVec2(right + half, middle + tip), ImVec2(right + half * 2.0f, middle - tip), ImGui::GetColorU32(kChipText), 1.5f);
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return clicked;
+}
+
 bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected, float room) {
     RefreshColors();
     ImGui::PushID(id);

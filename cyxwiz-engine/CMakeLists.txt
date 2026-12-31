@@ -267,6 +267,7 @@ set(ENGINE_SOURCES
     src/core/data_parts.cpp
     src/core/part_reader.cpp
     src/core/data_columns_presentation.cpp
+    src/core/table_head.cpp
     src/core/data_loader_presentation.cpp
     src/core/data_loader_facts.cpp
     src/core/batch_view_presentation.cpp
@@ -677,7 +678,8 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_preview.cpp
     src/gui/data_input_dialog_profile.cpp
     src/gui/data_input_dialog_helpers.cpp
-    src/gui/data_input_dialog_filter_tabs.cpp
+    src/gui/data_input_dialog_columns.cpp
+    src/gui/data_input_columns_page.cpp
     src/gui/data_input_dialog_status_tabs.cpp
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
@@ -6659,6 +6661,22 @@ target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_columns_presentation)
 
+# ===== Test: the start of a table's file, read as the load reads it (TOFIX222) =====
+add_executable(test_table_head
+    tests/test_table_head.cpp
+)
+target_link_libraries(test_table_head PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_table_head PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_table_head)
+
+# ===== Test: the Data Input's window drawn without one: its Columns page, what Apply writes, Undo (TOFIX222) =====
+add_executable(test_data_input_dialog
+    tests/test_data_input_dialog.cpp
+)
+target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_input_dialog)
+
 # ===== Test: the Data Loader as its screens show it: edits, what a setting means for the data, a row a pin (TOFIX222) =====
 add_executable(test_data_loader_presentation
     tests/test_data_loader_presentation.cpp
@@ -11297,6 +11315,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_data_parts
     test_part_reader
     test_data_columns_presentation
+    test_table_head
+    test_data_input_dialog
     test_data_loader_presentation
     test_batch_preview
     test_data_loader_dialog

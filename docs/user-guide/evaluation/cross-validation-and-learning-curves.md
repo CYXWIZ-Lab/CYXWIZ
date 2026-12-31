@@ -170,7 +170,7 @@ Model and boosted trees; its README compares the blend with each of them.
   steps make 'event')*, or *event shares not kept*); before the rows are
   loaded it says *event shares kept if the rows hold an event column*.
 - **Keep class shares** does the same for classes, by the model's **Target
-  column**, else by the Data Input's own **Label column**. Numbers have no
+  column**, else by the Data Input's own **Label**. Numbers have no
   shares to keep.
 - **Strata column** (time to event) is the setting's alone (there is no Cox
   Loss to take one from): **None** gives one C-index per fold. A strata

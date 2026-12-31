@@ -1,0 +1,184 @@
+// DataInputDialog and its Columns page (data_input_columns_page.h): what the
+// page looks at, and what its choices write.
+
+#include "data_input_columns_page.h"
+#include "node_config_dialog.h"
+#include "data_studio/image_gallery_view.h"
+#include "data_studio/profile_view.h"
+#include "../core/column_role_store.h"
+#include "../core/count_text.h"
+#include "../core/data_input_formats.h"
+#include "../core/dataset_catalog.h"
+#include "../core/hdf5_input_settings.h"
+#include "../core/path_text.h"
+#include "../core/project_data_path.h"
+#include "../core/project_manager.h"
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+
+namespace gui {
+
+namespace {
+
+constexpr const char* kChosenOnSource = "The columns it reads are chosen on the Source tab.";
+
+std::string FirstNames(const std::vector<std::string>& names, size_t limit) {
+    std::string text;
+    for (size_t i = 0; i < names.size() && i < limit; ++i) text += (i ? ", " : "") + names[i];
+    if (names.size() > limit) text += ", and " + std::to_string(names.size() - limit) + " more";
+    return text;
+}
+
+}  // namespace
+
+bool DataInputDialog::LoadedAsSet() const {
+    if (!node_ || data_load_state_ != DataLoadState::InMemory || loaded_dataset_name_.empty()) return false;
+    const auto is = [this](const char* key, const std::string& value) {
+        const auto it = node_->parameters.find(key);
+        return (it == node_->parameters.end() ? std::string() : it->second) == value;
+    };
+    if (IsHdf5Source()) {
+        const auto saved = cyxwiz::ReadHdf5InputSettings(node_->parameters);
+        const auto chosen = hdf5_inspector_.Selection();
+        return saved.ok && saved.settings.selection.data_path == chosen.data_path && saved.settings.selection.label_path == chosen.label_path &&
+               is("file_path", cyxwiz::MakeProjectRelativePath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot()));
+    }
+    if (detected_type_ == 3 && (!is("json_lines", json_lines_ ? "true" : "false") || !is("json_path", json_path_))) return false;
+    return CanPageRegisteredPreview();
+}
+
+std::vector<std::string> DataInputDialog::ColumnsOfUse() const {
+    std::vector<std::string> columns;
+    if (sequence_tagging_) columns = {sequence_token_column_, sequence_pos_column_, sequence_tag_column_, sequence_sentence_column_};
+    else if (file_category_ == FileCategory::TimeSeries) columns = {time_column_};
+    std::erase(columns, std::string());
+    return columns;
+}
+
+void DataInputDialog::FollowColumns() {
+    if (auto names = columns_page_->TakeNames(); !names.empty() && !paired_speech_) available_columns_ = std::move(names);
+    if (!node_ || !columns_page_->Due()) return;
+
+    using cyxwiz::SetColumn;
+    DataInputColumnsPage::Source source;
+    const auto reads = [&](const std::string& name, const char* type, bool label = false) {
+        if (!name.empty()) source.fixed->push_back({name, type, SetColumn::Known::Chosen, true, label});
+    };
+    const bool folder = data_input::UsesFolderPath(file_category_, text_layout_) && !paired_speech_;
+    if (CloudSourceChosen()) {
+        source.unread = "A file in CyxCloud is read when a node trains from it.";
+    } else if (folder && folder_path_[0]) {
+        if (folder_scan_path_ != folder_path_) RescanFolder();
+        const bool pictures = file_category_ == FileCategory::Image;
+        const bool sounds = file_category_ == FileCategory::Audio;
+        const bool listed = pictures ? image_layout_ == ImageLayout::FlatWithCSV : sounds && audio_layout_ == AudioLayout::FlatWithCSV;
+        const bool classes = !sounds || audio_layout_ != AudioLayout::NoLabels;
+        source.fixed = cyxwiz::FolderColumns(pictures ? cyxwiz::kPictureType : sounds ? cyxwiz::kSoundType : cyxwiz::kTextType, classes);
+        source.fixed_note = "A folder of files has these columns. Where the labels come from is chosen on the Source tab.";
+        source.folder.emplace_back(cyxwiz::kFilesColumn, cyxwiz::CountText(folder_scan_.files) + (folder_scan_.truncated ? " or more" : "") +
+                                                             (pictures ? " picture files" : sounds ? " sound files" : " text files"));
+        const std::string list = pictures ? labels_csv_ : audio_labels_csv_;
+        if (classes)
+            source.folder.emplace_back(cyxwiz::kFolderColumn, listed ? list.empty() ? "from the labels CSV, not chosen yet"
+                                                                                    : "from " + cyxwiz::PathText(cyxwiz::PathFromText(list).filename())
+                                                                     : "the folders' names: " + FirstNames(folder_scan_.class_names, 6));
+        source.can_leave = false;
+    } else if (folder || !file_path_[0]) {
+        source.unread = "Choose a file or a folder on the Source tab.";
+    } else {
+        const std::string path = cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
+        const std::string format = cyxwiz::data_input::ResolveFormat(data_input::FileTypeParam(detected_type_), path);
+        if (paired_speech_ || cyxwiz::HasTableHead(format)) {
+            source.file.path = path;
+            source.file.format = format;
+            source.file.has_header = has_header_;
+            source.file.json_lines = json_lines_;
+            source.file.delimiter = custom_delimiter_[0];
+            source.file.decimal_point = decimal_point_;
+            source.file.quote_char = quote_char_[0];
+            source.file.missing_value_tokens = missing_value_tokens_;
+            source.file.skip_rows = skip_rows_;
+            source.file.max_rows = std::max(0, max_rows_);
+        }
+        const bool words = file_category_ == FileCategory::Text && !IsTextFileSource();
+        // A use that reads two columns loads no others: its file has them all.
+        if (!paired_speech_ && !(words && !source.file.path.empty()) && LoadedAsSet()) source.dataset = loaded_dataset_name_;
+        if (!source.dataset.empty() && profile_view_ && profile_dataset_ == source.dataset) source.profile = profile_view_->Current();
+        source.unread = is_loading_async_ || hdf5_apply_.Busy() ? "The data is being loaded."
+                                                                : "This file has no columns to show before it is loaded: Apply loads it.";
+        if (paired_speech_) {
+            source.recordings = true;
+            source.file.delimiter = paired_.delimiter;
+            source.file.has_header = paired_.has_header;
+            source.file.quote_char = paired_.quote;
+            const auto& columns = PairedHead().columns;
+            const auto named = [&](cyxwiz::PairedSpeechRole role, const std::string& picked) {
+                const int at = cyxwiz::FindPairedSpeechColumn(columns, role, picked);
+                return at < 0 ? std::string() : columns[static_cast<size_t>(at)];
+            };
+            auto& of = source.recording_columns;
+            of.audio = named(cyxwiz::PairedSpeechRole::Audio, paired_.audio_column);
+            of.text = named(cyxwiz::PairedSpeechRole::Text, paired_.text_column);
+            of.speaker = named(cyxwiz::PairedSpeechRole::Speaker, paired_.speaker_column);
+            if (paired_.durations == cyxwiz::AudioDurationsMode::Column)
+                of.durations = named(cyxwiz::PairedSpeechRole::Durations, paired_.durations_column);
+            source.fixed.emplace();
+            reads(of.audio, cyxwiz::kSoundType);
+            reads(of.text, cyxwiz::kTextType);
+            reads(of.speaker, cyxwiz::kCategoryType);
+            reads(of.durations, cyxwiz::kNumberListType);
+        } else if (sequence_tagging_) {
+            source.fixed.emplace();
+            reads(sequence_token_column_, "");
+            reads(sequence_pos_column_, "");
+            reads(sequence_tag_column_, "", true);
+        } else if (words) {
+            source.fixed.emplace();
+            reads(text_column_, cyxwiz::kTextType);
+            // As the run finds it (DataInputLabelColumn).
+            const std::string& label = columns_page_->Saved().label;
+            reads(label.empty() ? std::string(text_label_column_) : label, cyxwiz::kCategoryType, true);
+        }
+        if (source.fixed) source.fixed_note = kChosenOnSource;
+        if (IsHdf5Source()) source.label_note = "The label is chosen in the HDF5 hierarchy on the Source tab.";
+        if (file_category_ == FileCategory::TimeSeries) source.time_column = time_column_;
+        source.can_leave = !paired_speech_ && !words && !IsHdf5Source();
+    }
+    columns_page_->Follow(source, *node_, node_editor_);
+}
+
+void DataInputDialog::WriteColumns() {
+    if (!columns_page_->Changed()) return;
+    const auto roles = columns_page_->Saved().roles;
+    std::vector<std::string> ignored;
+    const auto before = cyxwiz::data_columns_view::ReadSavedColumns(node_->parameters, ignored).roles;
+    if (roles != before) {
+        if (!roles_changed_) roles_before_ = before;
+        roles_changed_ = true;
+    }
+    columns_page_->Write(node_->parameters);
+}
+
+void DataInputDialog::KeepRolesInProject() {
+    if (!roles_changed_ || !node_) return;
+    const auto entry = cyxwiz::DatasetCatalog::Instance().Resolve(loaded_dataset_name_);
+    if (!entry) return;
+    auto& store = cyxwiz::ProjectColumnRoles();
+    const std::string source = cyxwiz::RoleSourceKey(entry->source_path, entry->Shown());
+    std::vector<std::string> ignored;
+    const auto roles = cyxwiz::data_columns_view::ReadSavedColumns(node_->parameters, ignored).roles;
+    for (const auto& [column, role] : roles_before_)
+        if (!roles.count(column)) store.ClearRole(source, column);
+    // All of them: the record may lack those a graph brought with it.
+    for (const auto& [column, role] : roles)
+        if (const auto known = cyxwiz::RoleFromId(role)) store.SetRole(source, column, *known);
+    std::string error;
+    if (!store.Save(&error)) spdlog::warn("Column roles: {}", error);
+    roles_changed_ = false;
+}
+
+}  // namespace gui

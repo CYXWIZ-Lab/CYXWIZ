@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 604 | 462 |
+| Engine tests | 606 | 464 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -464,6 +464,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_convert_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_data_convert_task` | Checks `core/data_convert_task.h` *(no description in the source yet)* | no |
 | `test_data_explore` | Data Studio Explore queries: incomplete rows, missing patterns, missing rows, outliers by three rules, correlation matrix. | yes |
+| `test_data_input_dialog` | The Data Input's window drawn without one. | yes |
 | `test_data_input_presentation` | The Data Input dialog's data strip, on the sentiment project's real numbers. | yes |
 | `test_data_loader_dialog` | The Data Loader's dialog drawn without a window. | yes |
 | `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
@@ -546,6 +547,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_stats_explore` | Data Studio's Explore tabs Tests and Regression. | yes |
 | `test_storage_caches` | Preferences &gt; Storage's model. | yes |
 | `test_table_grid_rows` | The Table Viewer grid's work over a whole table. | yes |
+| `test_table_head` | The start of a table's file (core/table_head.h): the names and stored types the load gives, and a part of the rows that does not grow with the file. | yes |
 | `test_tabular_loader_apply_context` | Checks `gui/loaders/tabular_loader.h` *(no description in the source yet)* | no |
 | `test_tabular_publication` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
