@@ -393,13 +393,8 @@ void FilterDialog::RenderWrittenCondition() {
                        "This condition uses brackets, so it does not fit rows. Edit it as text: "
                        "column names, = != < > <= >=, in ('a', 'b'), not in, 'text', numbers, true / false, and, or, ( ).");
     ImGui::PopTextWrapPos();
-    char buf[2048];
-    std::snprintf(buf, sizeof(buf), "%s", written_text_.c_str());
-    if (ImGui::InputTextMultiline("##condition", buf, sizeof(buf),
-                                  ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 5.0f))) {
-        written_text_ = buf;
+    if (ImGui::InputTextMultiline("##condition", &written_text_, ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 5.0f)))
         has_changes_ = true;
-    }
     if (cyxwiz::ui::LinkButton("Start over with rows")) {
         written_ = false;
         written_text_.clear();
