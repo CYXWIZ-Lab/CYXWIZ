@@ -21,6 +21,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/graph_training_prep.h"
+#include "../src/core/media_row_filter.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_executor.h"

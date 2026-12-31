@@ -130,6 +130,7 @@ void SoundRecipe::Refresh(const TrainingConfiguration& config) {
     Leave();
     key_ = std::move(key);
     if (task_) AsyncTaskManager::Instance().Cancel(std::exchange(task_, 0));
+    wanted_.reset();  // what it still brings is another sample's
     const auto kept = std::find_if(kept_.begin(), kept_.end(), [this](const auto& one) { return one.first == key_; });
     if (kept != kept_.end()) return Shown(kept->second);
     Shown(nullptr);

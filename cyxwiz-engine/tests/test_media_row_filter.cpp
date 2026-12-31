@@ -18,6 +18,7 @@
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/batch_preview_source.h"
+#include "../src/core/data_loader_facts.h"
 #include "../src/core/filter_condition_sql.h"
 #include "../src/core/heard_clip.h"
 #include "../src/core/image_index.h"
@@ -247,6 +248,15 @@ void TestRecordings(const Entry& entry) {
     size_t rows = 0;
     for (batcher->Reset(); !batcher->IsEpochComplete();) rows += static_cast<size_t>(batcher->GetNextBatch().size);
     Check(rows == loud.train.size(), "an epoch reads the training part once: " + std::to_string(rows));
+
+    // The Data Loader's screen finds the recordings behind the filter, and
+    // counts the ones that are left.
+    const Graph graph = Filtered({{"Loud enough", "\"level_db\" >= -35"}});
+    const auto loader = std::find_if(graph.nodes.begin(), graph.nodes.end(), [](const auto& n) { return n.type == T::DataLoader; });
+    cyxwiz::DataLoaderFacts facts;
+    facts.Refresh(*loader, {graph.nodes, graph.links, &config, &config, {}});
+    Check(facts.Facts().loaded && facts.Facts().rows == 21,
+          "the Data Loader's screen counts " + std::to_string(facts.Facts().rows) + " recordings");
 
     // See a batch reads the same rows.
     cyxwiz::BatchPreviewRequest request;

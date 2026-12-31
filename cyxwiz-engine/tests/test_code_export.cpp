@@ -1236,7 +1236,7 @@ void CheckAudioSteps() {
         const int split = g.Add(gui::NodeType::DataSplit, "Split");
         const int loader = g.Add(gui::NodeType::DataLoader, "Loader");
         const int feature = g.Add(gui::NodeType::MelSpectrogram, "Mel", {{"n_mels", "64"}});
-        const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
+        const int scores = g.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
         g.Connect(input, keep);
         g.Connect(keep, split);
         g.Connect(split, loader);
@@ -1244,7 +1244,7 @@ void CheckAudioSteps() {
         g.Connect(level_first ? level : trim, level_first ? trim : level);
         g.Connect(level_first ? trim : level, feature);
         g.Connect(feature, gru);
-        g.Connect(gru, head);
+        g.Connect(gru, scores);
         const std::string code = PyTorchOf(g);
         const std::string filter = "# - Row Filter 'Loud': condition = level_db >= -35\n";
         const std::string even = "# - Even Out the Level 'Level': level_db = -20\n", silence = "# - Voice Activity 'Trim'\n";

@@ -4269,7 +4269,7 @@ void CheckRecordingStepPlaces(TrainingConfiguration& config, const std::vector<g
     const auto words = [](gui::NodeType type) {
         return type == gui::NodeType::VoiceActivity
                    ? Words{"Voice Activity", "takes the silence out", "takes the silence out of them"}
-                   : Words{"Even Out the Level", "evens the level out", "evens out their level"};
+                   : Words{"Even Out the Level", "evens out the level", "evens out their level"};
     };
     std::vector<const gui::MLNode*> steps;
     for (const auto& node : nodes) {
