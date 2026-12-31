@@ -6675,6 +6675,7 @@ add_executable(test_data_input_dialog
 )
 target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+target_compile_definitions(test_data_input_dialog PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 configure_training_executor_harness(test_data_input_dialog)
 
 # ===== Test: the Data Loader as its screens show it: edits, what a setting means for the data, a row a pin (TOFIX222) =====

@@ -97,12 +97,13 @@ in order, and the load says so.
 Training, validation and test roles come from the graph's Data Split, not
 from this node.
 
-For a table file, **Skip first rows** leaves out rows above the header (or
-above the first row, when the file has no header), and **Limit rows** loads
-at most that many: only those are split and trained on. To keep only some
-rows by value, filter them in Data Studio's Prepare job or with a [Row
-Filter](row-filter-dialog.md) or SQL Query node. The line **Columns** names
-the label and opens the **Columns** tab.
+For a CSV or TSV file, **Skip first rows** leaves out rows above the header
+(or above the first row, when the file has no header), and **Limit rows**
+loads at most that many: only those are split and trained on. Any other
+file, and a file used as **Text**, is read whole, so both are dimmed. To
+keep only some rows by value, filter them in Data Studio's Prepare job or
+with a [Row Filter](row-filter-dialog.md) or SQL Query node. The line
+**Columns** names the label and opens the **Columns** tab.
 
 ### Sequence columns for token tagging
 

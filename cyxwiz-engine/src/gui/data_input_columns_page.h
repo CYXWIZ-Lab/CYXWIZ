@@ -72,7 +72,10 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     struct Look;
+    struct FileCheck;
 
+    // Whether the file is not as it was looked at.
+    bool FileChanged();
     void StartLook(const std::string& state);
     bool TakeLook();
     // What of the facts comes from the graph, in one text.
@@ -103,6 +106,8 @@ private:
     std::string graph_;      // what the view was built from of the graph
     std::string looked_at_;  // the state of the data the look is of
     std::shared_ptr<Look> look_;
+    std::optional<std::string> file_stamp_;  // the file's size and time when it was looked at
+    std::shared_ptr<FileCheck> file_check_;
     std::string look_problem_;
     std::vector<std::string> new_names_;
     Clock::time_point followed_{};

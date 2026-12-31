@@ -31,6 +31,7 @@
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 #include "../core/engine_config.h"
+#include "../core/graph_label_column.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <cctype>
@@ -294,6 +295,9 @@ DataInputDialog::DataInputDialog(MLNode* node)
                     sizeof(text_label_column_) - 1);
             text_label_column_[sizeof(text_label_column_) - 1] = '\0';
         }
+        if (file_category_ == FileCategory::Text && !IsTextFileSource())
+            if (const std::string label = cyxwiz::DataInputLabelColumn(*node_); !label.empty())
+                std::snprintf(text_label_column_, sizeof(text_label_column_), "%s", label.c_str());
 
         // Restore the audio layout strategy from node params (ClassSubdirs,
         // FlatWithCSV + label CSV + column overrides, or NoLabels).

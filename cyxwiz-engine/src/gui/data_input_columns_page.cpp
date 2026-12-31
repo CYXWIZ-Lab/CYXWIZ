@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 
 namespace gui {
@@ -41,6 +42,7 @@ namespace {
 constexpr auto kFollowEvery = std::chrono::milliseconds(400);
 constexpr size_t kSearchFrom = 20;  // rows
 constexpr size_t kRecordingRows = 1000;
+constexpr const char* kStopped = "Reading the columns was stopped. Close this window and open it again to read them.";
 constexpr const char* kNodeKeys[] = {view::kLabelParameter, view::kEventParameter, view::kLoadedParameter, view::kRolesParameter,
                                      cyxwiz::kColumnTypesParameter};
 
@@ -107,9 +109,17 @@ std::shared_ptr<arrow::Table> RecordingsTable(const cyxwiz::TableHeadSource& fil
 // What the worker finds; read once `done` is true.
 struct DataInputColumnsPage::Look {
     std::atomic<bool> done{false};
+    bool ran = false;  // to its end
+    bool whole = true;  // it saw every column of the data
     uint64_t task = 0;
     std::vector<view::ColumnLook> looks;
     std::string problem;
+    std::optional<std::string> file_stamp;
+};
+
+struct DataInputColumnsPage::FileCheck {
+    std::atomic<bool> done{false};
+    std::string stamp;
 };
 
 DataInputColumnsPage::DataInputColumnsPage(const Parameters& parameters) { Restore(parameters); }
@@ -153,14 +163,14 @@ bool DataInputColumnsPage::Due() const {
 
 void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, const NodeEditor* editor) {
     followed_ = Clock::now();
-    // Undo, Data Studio or the loader wrote the node: the page shows it, unless
-    // it holds something newer.
+    // Data Studio or the loader wrote the node: the page shows it, and keeps
+    // what was changed here.
     bool changed = !(source == source_);
     if (KeysOf(node.parameters) != read_from_) {
         changed = true;
-        const auto edited = Changed() ? std::optional(facts_.saved) : std::nullopt;
+        const view::SavedColumns before = node_, edited = facts_.saved;
         Restore(node.parameters);
-        if (edited) facts_.saved = *edited;
+        facts_.saved = view::EditsOn(before, edited, node_);
     }
     source_ = source;
     facts_.profile = source_.profile.get();
@@ -173,9 +183,9 @@ void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, cons
     changed = changed || graph != graph_;
     graph_ = std::move(graph);
 
-    // What the look is made of. A file is told by its size and time, a table by
-    // where it is held.
+    // What the look is made of. A table is told by where it is held.
     std::string state = std::to_string(cyxwiz::TypesOfData::Instance().Generation()) + (node_.loaded.empty() ? "\nwhole\n" : "\npart\n");
+    bool of_file = false;
     if (!source_.folder.empty()) {
         for (const auto& [name, holds] : source_.folder) state += name + "\n" + holds + "\n";
     } else {
@@ -187,22 +197,43 @@ void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, cons
                  std::to_string(memory ? memory->GetNumRows() : disk ? disk->GetNumRows() : 0);
         const auto& file = source_.file;
         // The whole table is there: how its file is read does not matter.
-        if (!file.path.empty() && (!held || !node_.loaded.empty()))
-            state += "\n" + cyxwiz::SourceStamp(file.path) + "\n" + file.path + "\n" + file.format + "\n" + file.delimiter + file.decimal_point + file.quote_char +
+        of_file = !file.path.empty() && (!held || !node_.loaded.empty());
+        if (of_file)
+            state += "\n" + file.path + "\n" + file.format + "\n" + file.delimiter + file.decimal_point + file.quote_char +
                      (file.has_header ? "header" : "") + (file.json_lines ? "lines" : "") + (source_.recordings ? "recordings" : "") + "\n" +
                      file.missing_value_tokens + "\n" + std::to_string(file.skip_rows) + "\n" + std::to_string(file.max_rows);
     }
-    if (state != looked_at_) {
+    if (state != looked_at_ || (of_file && FileChanged())) {
         StartLook(state);
         changed = true;
     }
     if (TakeLook() || changed) BuildView();
 }
 
+// A file is told by its size and time, asked on a worker: a disk that is busy
+// or a slow network drive keeps the answer for long.
+bool DataInputColumnsPage::FileChanged() {
+    if (look_ || (file_check_ && !file_check_->done)) return false;
+    if (file_check_) {
+        if (!file_stamp_) file_stamp_ = file_check_->stamp;  // the look was stopped
+        const bool changed = file_check_->stamp != *file_stamp_;
+        file_check_.reset();
+        if (changed) return true;
+    }
+    file_check_ = std::make_shared<FileCheck>();
+    std::thread([check = file_check_, path = source_.file.path] {
+        check->stamp = cyxwiz::SourceStamp(path);
+        check->done = true;
+    }).detach();
+    return false;
+}
+
 void DataInputColumnsPage::StartLook(const std::string& state) {
     if (look_ && !look_->done) cyxwiz::AsyncTaskManager::Instance().Cancel(look_->task);
     looked_at_ = state;
     look_.reset();
+    file_stamp_.reset();
+    file_check_.reset();
     look_problem_.clear();
     how_found_ = view::HowFoundText();
     if (!source_.folder.empty()) {
@@ -228,12 +259,20 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
     // Only some columns were loaded: the file has them all.
     const bool part = !node_.loaded.empty() && !source_.file.path.empty();
     auto look = std::make_shared<Look>();
+    look->whole = node_.loaded.empty();
     look_ = look;
+    // Also when the task is stopped before it began.
+    const std::shared_ptr<void> ends(nullptr, [look](void*) {
+        if (!look->ran) look->problem = kStopped;
+        look->done = true;
+    });
     look->task = cyxwiz::AsyncTaskManager::Instance().RunAsync(
-        "Finding the types of the columns", [look, memory, disk, part, file = source_.file, recordings = source_.recordings](cyxwiz::LambdaTask& task) {
+        "Finding the types of the columns", [look, ends, memory, disk, part, file = source_.file, recordings = source_.recordings](cyxwiz::LambdaTask& task) {
             try {
                 cyxwiz::ColumnSampleOptions options;
                 options.folder = cyxwiz::PathText(cyxwiz::PathFromText(file.path).parent_path());
+                // Before the file is read: one written meanwhile is looked at again.
+                if (!file.path.empty()) look->file_stamp = cyxwiz::SourceStamp(file.path);
                 if (memory || disk) {
                     options.rows_in_all = static_cast<size_t>(memory ? memory->GetNumRows() : disk->GetNumRows());
                     const auto table = memory ? memory->GetArrowTable() : disk->ReadSpreadRowGroups(cyxwiz::kRowsReadFromDisk);
@@ -249,9 +288,14 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
                         // What was loaded is known from more rows.
                         std::unordered_map<std::string, view::ColumnLook*> loaded;
                         for (auto& column : look->looks) loaded.emplace(column.name, &column);
-                        for (auto& column : all)
-                            if (const auto known = loaded.find(column.name); known != loaded.end()) column = std::move(*known->second);
+                        for (auto& column : all) {
+                            const auto known = loaded.find(column.name);
+                            if (known == loaded.end()) continue;
+                            column = std::move(*known->second);
+                            loaded.erase(known);  // of two columns of one name it is the first
+                        }
                         look->looks = std::move(all);
+                        look->whole = true;
                     } else if (look->looks.empty()) {
                         look->problem = head.problem;
                     }
@@ -264,7 +308,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
             } catch (const std::exception& e) {
                 look->problem = std::string("The columns cannot be read: ") + e.what();
             }
-            look->done = true;
+            look->ran = !task.ShouldStop();
         });
 }
 
@@ -274,7 +318,9 @@ bool DataInputColumnsPage::TakeLook() {
                                  [](const auto& a, const auto& b) { return a.name == b.name; });
     if (!same) open_.reset();
     facts_.looks = std::move(look_->looks);
+    facts_.looks_whole = look_->whole;
     look_problem_ = std::move(look_->problem);
+    file_stamp_ = std::move(look_->file_stamp);
     look_.reset();
     new_names_.clear();
     for (const auto& column : facts_.looks) new_names_.push_back(column.name);
@@ -308,8 +354,8 @@ std::string DataInputColumnsPage::ReadGraph(const MLNode& node, const NodeEditor
         return value == of.parameters.end() ? std::string() : value->second;
     };
     if (!facts_.steps_between) {
-        std::string ignored;  // the Data Loader says what is wrong with its list
-        if (HasSavedPins(loader)) cyxwiz::ParsePins(parameter(loader, cyxwiz::kPinsParameter), facts_.pins, ignored);
+        // As on the canvas: the Data Loader says what is wrong with its list.
+        if (HasSavedPins(loader)) facts_.pins = cyxwiz::ReadablePins(parameter(loader, cyxwiz::kPinsParameter));
         facts_.weight_column = parameter(loader, cyxwiz::loader_keys::kWeightColumn);
         for (size_t p = 0; p < facts_.pins.size(); ++p)
             facts_.wired.push_back(p < loader.outputs.size() &&
@@ -597,7 +643,9 @@ void DataInputColumnsPage::RenderEvent() {
         event_.of = of;
         const auto dataset = source_.dataset.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(source_.dataset);
         const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-        if (table && table->GetColumnByName(time) && table->GetColumnByName(event)) {
+        if (time == event) {
+            event_.problem = "the event must be another column than the label, which is the time";
+        } else if (table && table->GetColumnByName(time) && table->GetColumnByName(event)) {
             cyxwiz::TimeToEventCounts counts;
             if (!cyxwiz::CheckTimeToEventTable(*table, time, event, counts, event_.problem)) {
                 event_.summary.clear();

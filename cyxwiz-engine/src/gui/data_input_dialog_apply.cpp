@@ -233,6 +233,9 @@ void DataInputDialog::ApplyToNode() {
                 std::to_string(static_cast<int>(text_layout_));
             node_->parameters["text_column"] = text_column_;
             node_->parameters["text_label_column"] = text_label_column_;
+            // The run takes a label saved as a table's first (DataInputLabelColumn).
+            if (const auto label = node_->parameters.find("label_column"); label != node_->parameters.end() && !label->second.empty())
+                label->second = text_label_column_;
             for (const char* key : {"text_tokenizer_type", "text_max_length", "text_lowercase", "text_min_freq",
                                     "text_max_vocab_size"})
                 node_->parameters.erase(key);

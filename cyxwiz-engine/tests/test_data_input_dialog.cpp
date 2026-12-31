@@ -5,6 +5,7 @@
 // Apply, in one Undo step, and read by the Data Loader as they are.
 
 #include "data_column_test_util.h"
+#include "example_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/arrow_dataset.h"
@@ -13,8 +14,10 @@
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_catalog.h"
+#include "../src/core/graph_label_column.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/gui/data_studio/profile_view.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/node_editor.h"
@@ -22,21 +25,25 @@
 #include "../src/gui/subgraph_document.h"
 
 #include <arrow/io/file.h>
+#include <arrow/ipc/writer.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imnodes.h>
 #include <parquet/arrow/writer.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <thread>
 
 namespace gui {
 struct SavedGraphTestAccess {
     static bool CanUndo(const NodeEditor& editor) { return editor.CanUndo(); }
     static void Undo(NodeEditor& editor) { editor.Undo(); }
+    static void Redo(NodeEditor& editor) { editor.Redo(); }
 };
 }  // namespace gui
 
@@ -71,6 +78,10 @@ public:
             if (node.type == T::DataInput) input_ = node.id;
             if (node.type == T::DataLoader) loader_ = node.id;
         }
+        Open();
+    }
+    void Open(int input) {
+        input_ = input;
         Open();
     }
     void Open() {
@@ -157,6 +168,20 @@ public:
         gui::SavedGraphTestAccess::Undo(editor);
         Frame();
         Until([&, frames = 0]() mutable { return ++frames > 60; });  // the page follows the node
+    }
+    // As the editor does it: the window is closed, the graph put back or forth.
+    // The columns Train finds in memory for the node after it, "" for none: it loads the data then.
+    std::string InMemoryAfter(void (*step)(gui::NodeEditor&)) {
+        step(editor);
+        Open();
+        Frame();
+        return InMemory();
+    }
+    std::string InMemory() {
+        const auto held = cyxwiz::DataRegistry::Instance().GetArrowDataset(Saved("dataset_name"));
+        std::string names;
+        for (int i = 0; held && i < held->GetNumColumns(); ++i) names += (names.empty() ? "" : ",") + held->GetSchema()->field(i)->name();
+        return names;
     }
     // What the Data Loader says of the set, from the same parameters.
     cyxwiz::SetColumns ReadByLoader() {
@@ -306,6 +331,10 @@ void TestLabelAndColumns(const std::string& people) {
     s.Apply();
     const auto all = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
     Check(s.Saved("selected_columns") == "[]" && all && all->GetNumColumns() == 5, "and every column is read again: " + s.Saved("selected_columns"));
+    Screen both(TableGraph(Settings(people, {{"label_column", "y"}, {"event_column", "y"}})));
+    both.Columns();
+    both.OpenRow(4);
+    Check(Has(both.text, "The event must be another column than the label"), "a label that is also the event is said: " + OnOneLine(both.text));
 }
 
 // The load that Train starts for a graph whose data is not in memory: the same
@@ -342,6 +371,339 @@ void TestLoadAsTrain(const std::string& people) {
          "a Parquet file of which two columns are read keeps its list", 2);
     load({{"file_path", (folder / "plain.csv").string()}, {"file_type", "csv"}, {"has_header", "false"}, {"delimiter", ","}, {"label_column", "f2"}},
          "a file without a header keeps its label, by the name the load gives it", 3);
+}
+
+// The data in memory is what the graph's settings read, also after an Undo of an
+// Apply that loaded the same file in another way.
+void TestUndoOfALoad(const std::string& people) {
+    std::printf("Undo and Redo of an Apply that loaded the data again\n");
+    using Access = gui::SavedGraphTestAccess;
+    Screen s(TableGraph(Settings(people, {{"label_column", "y"}})));
+    s.Frame();
+    s.Apply();
+    s.Columns();
+    s.OpenRow(0);
+    s.Choose("Read it from the file");
+    s.Apply();
+    Check(s.InMemory() == "age,city,code,y", "a column is left in the file: " + s.InMemory());
+    std::string held = s.InMemoryAfter(&Access::Undo);
+    Check(s.Saved("selected_columns") == "[]" || s.Saved("selected_columns") == "(not there)", "Undo takes the list back: " + s.Saved("selected_columns"));
+    Check(held.empty() || held == "name,age,city,code,y", "and Train does not find the shorter table as the node's data: '" + held + "'");
+    Check(s.Saved("data_loaded") == "false", "the node says so");
+    s.Apply();
+    Check(s.InMemory() == "name,age,city,code,y", "it is loaded again whole: " + s.InMemory() + " (" + s.dialog->LoadMessage() + ")");
+    held = s.InMemoryAfter(&Access::Redo);
+    Check(s.Saved("selected_columns") == "[\"age\",\"city\",\"code\",\"y\"]" && (held.empty() || held == "age,city,code,y"), "nor the whole one after a Redo: '" + held + "'");
+    s.Apply();
+    Check(s.InMemory() == "age,city,code,y", "which is loaded with its list: " + s.InMemory());
+    // An edit of the roles alone reads the same table.
+    s.Columns();
+    s.Use(2);
+    s.Apply();
+    held = s.InMemoryAfter(&Access::Undo);
+    Check(held == "age,city,code,y" && s.Saved("data_loaded") == "true", "a use taken back leaves the data where it is: '" + held + "'");
+}
+
+// A list of pins with a mistake in it: the page has the ones that can be read, as the canvas does.
+void TestPinsWithAMistake(const std::string& people) {
+    std::printf("A Data Loader whose list of pins has a mistake\n");
+    Graph g = TableGraph(Settings(people, {{"label_column", "y"}}));
+    g.Node(g.loader).parameters["pins"] = "words_in: text(name); age numbers(age); y: category(*label)";
+    Screen s(g);
+    s.Columns();
+    Check(Has(s.text, "words_in"), "the pin that reads a column is named: " + OnOneLine(s.text));
+}
+
+void TestSameNames() {
+    std::printf("Two columns of one name, of a file read in part\n");
+    {
+        std::ofstream out(folder / "twice.csv", std::ios::binary);
+        out << "a,a,b,y\n";
+        for (int i = 0; i < 40; ++i) out << i << "," << i * 0.5 << ",word " << i << "," << i % 2 << "\n";
+    }
+    Screen s(TableGraph(Settings((folder / "twice.csv").string(), {{"label_column", "y"}, {"selected_columns", "[\"a\",\"y\"]"}})));
+    const std::string message = s.Apply();
+    std::printf("applied: %s, %s, %s\n", message.c_str(), s.Saved("selected_columns").c_str(), s.InMemory().c_str());
+    s.Columns();
+    Check(Has(s.text, "of 4 columns in use") && Has(s.text, "2 columns are named 'a'") && Has(s.text, "[ ] b"), "every column of the file has its row: " + OnOneLine(s.text));
+}
+
+// Another window writes a use while the page holds an edit of its own.
+void TestTwoWriters(const std::string& people) {
+    std::printf("Another window writes the node while the page is edited\n");
+    Screen s(TableGraph(Settings(people, {{"label_column", "y"}})));
+    s.Frame();
+    s.Apply();
+    s.Columns();
+    s.Use(2);  // city
+    s.Node()->parameters["column_roles"] = "{\"name\":\"id\"}";
+    Check(s.Until([&] { return Has(s.text, "[ ] name ID Text") && Has(s.text, "[ ] city"); }), "both show: " + OnOneLine(s.text));
+    s.Apply();
+    Check(s.Saved("column_roles") == "{\"city\":\"ignore\",\"name\":\"id\"}", "and Apply keeps both: " + s.Saved("column_roles"));
+    s.Columns();
+    s.OpenRow(1);
+    s.Choose("Category##type_category");
+    s.Node()->parameters["label_column"] = "code";
+    s.Until([&] { return Has(s.text, "The label is 'code'"); });
+    s.Apply();
+    Check(s.Saved("label_column") == "code" && s.Saved("column_types") == "{\"age\":\"category\"}", "a label set elsewhere stays with a type chosen here: " + s.Saved("label_column") + " " + s.Saved("column_types"));
+}
+
+void TestArrowFile(const std::string& people) {
+    std::printf("An Arrow file read in part, then whole\n");
+    const auto table = cyxwiz::DataRegistry::Instance().LoadCSVToArrow(people, "data_input_dialog_people_2");
+    const std::string file = (folder / "people.feather").string();
+    const auto write = [&](const std::shared_ptr<arrow::Table>& rows) {
+        const auto out = arrow::io::FileOutputStream::Open(file).ValueOrDie();
+        const auto writer = arrow::ipc::MakeFileWriter(out, rows->schema()).ValueOrDie();
+        Must(writer->WriteTable(*rows));
+        Must(writer->Close());
+        Must(out->Close());
+    };
+    write(table->GetArrowTable());
+    Screen s(TableGraph({{"file_path", file}, {"file_type", "feather"}, {"label_column", "y"}}));
+    s.Columns();
+    s.OpenRow(0);
+    s.Choose("Read it from the file");
+    std::string message = s.Apply();
+    Check(s.InMemory() == "age,city,code,y", "a column is left in the file: " + s.InMemory() + " (" + message + ")");
+    s.Columns();
+    s.Use(0);
+    message = s.Apply();
+    Check(s.InMemory() == "name,age,city,code,y", "every column is read again: " + s.InMemory() + " (" + message + ")");
+    // The file is written anew while it is loaded, and applied with other columns.
+    write(table->GetArrowTable()->Slice(0, 20));
+    s.Columns();
+    s.Choose("Read it from the file");
+    message = s.Apply();
+    const auto held = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
+    Check(held && held->GetNumRows() == 20, "a file written anew is read as it is now: " + std::to_string(held ? held->GetNumRows() : -1) + " rows (" + message + ")");
+}
+
+// The rows to skip and to load are read for a CSV: another file's limits would be a promise nothing keeps.
+void TestRowLimits(const std::string& people) {
+    std::printf("Rows to skip and to load\n");
+    const auto rows = [](Screen& s) {
+        const auto held = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
+        return held ? held->GetNumRows() : -1;
+    };
+    {
+        Screen s(TableGraph(Settings(people, {{"max_rows", "10"}})));
+        s.Columns();
+        Check(Has(s.text, "[x] age Numbers 20 to 29"), "of a CSV only the rows it loads are looked at: " + OnOneLine(s.text));
+        s.Apply();
+        s.Tab("Source");
+        Check(rows(s) == 10 && Has(s.text, "only these rows are loaded"), "the limit is kept: " + std::to_string(rows(s)) + " rows; " + OnOneLine(s.text));
+    }
+    {
+        Screen s(TableGraph({{"file_path", (folder / "people.parquet").string()}, {"file_type", "parquet"}, {"label_column", "y"}, {"max_rows", "10"}}));
+        s.Columns();
+        Check(Has(s.text, "[x] age Numbers 20 to 59"), "of another file every row is loaded, and looked at: " + OnOneLine(s.text));
+        s.Apply();
+        s.Tab("Source");
+        Check(rows(s) == 60 && Has(s.text, "read whole") && !Has(s.text, "only these rows are loaded"), "and the page does not say otherwise: " + std::to_string(rows(s)) + " rows; " + OnOneLine(s.text));
+    }
+}
+
+// A text table's label: the graph's label_column, or else text_label_column.
+void TestTextLabel() {
+    std::printf("The label of a text table\n");
+    {
+        std::ofstream out(folder / "statements.csv", std::ios::binary);
+        out << "statement,label,status\n";
+        for (int i = 0; i < 40; ++i) out << "words of statement " << i << "," << i % 5 << "," << (i % 2 ? "calm" : "sad") << "\n";
+    }
+    const std::string file = (folder / "statements.csv").string();
+    const auto of_run = [](Screen& s) { return cyxwiz::DataInputLabelColumn(*s.Node()); };
+    {
+        Screen s(TableGraph(Settings(file, {{"file_category", "text"}, {"label_column", "status"}, {"text_column", "statement"}, {"text_label_column", "status"}})));
+        const std::string message = s.Apply();
+        Check(s.Saved("label_column") == "status" && of_run(s) == "status", "a label saved both ways stays: " + s.Saved("label_column") + ", " + s.Saved("text_label_column") + " (" + message + ")");
+    }
+    {
+        Screen s(TableGraph(Settings(file, {{"file_category", "text"}, {"label_column", "status"}, {"text_column", "statement"}})));
+        s.Frame();
+        Check(of_run(s) == "status", "an older graph has only label_column");
+        const std::string message = s.Apply();
+        Check(of_run(s) == "status", "Apply leaves its label: '" + of_run(s) + "' (" + message + ")");
+        s.Columns();
+        Check(Has(s.text, "The label is 'status'"), "and the page shows it: " + OnOneLine(s.text));
+    }
+}
+
+// The look is a task like another: the Tasks panel can stop it before it began.
+void TestStoppedLook(const std::string& people) {
+    std::printf("A look that is stopped\n");
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    std::atomic<bool> go{false};
+    for (int i = 0; i < 64; ++i)
+        tasks.RunAsync("held", [&go](cyxwiz::LambdaTask&) {
+            while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+    Screen s(TableGraph(Settings(people)));
+    s.Frame();
+    s.Tab("Columns");
+    const auto look = tasks.FindActiveTaskId("Finding the types of the columns");
+    Check(look != 0 && Has(s.text, "Reading the columns"), "the page waits for it");
+    tasks.Cancel(look);
+    go = true;
+    s.Until([&, frames = 0]() mutable { return ++frames > 100; });
+    Check(!Has(s.text, "Reading the columns...") && Has(s.text, "was stopped"), "and does not wait for one that never ran: " + OnOneLine(s.text));
+}
+
+// The window goes, the data goes and the file changes while its columns are read.
+void TestGoneWhileLooking() {
+    std::printf("What goes while the columns are read\n");
+    const std::string file = (folder / "going.csv").string();
+    const auto write = [&](int columns) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        for (int row = -1; row < 4000; ++row) {
+            for (int c = 0; c < columns; ++c) out << (c ? "," : "") << (row < 0 ? "c" + std::to_string(c) : c % 2 ? "words of " + std::to_string(row) : std::to_string(row * 0.5));
+            out << "\n";
+        }
+        return out.good();
+    };
+    Check(write(20), "a file");
+    for (int i = 0; i < 24; ++i) {
+        Screen s(TableGraph(Settings(file, {{"label_column", "c0"}})));
+        s.Frame();
+        s.Tab("Columns");
+        std::this_thread::sleep_for(std::chrono::milliseconds(i * 3));
+        if (i % 4 == 1) s.dialog->Apply();
+        if (i % 4 == 2) cyxwiz::DataRegistry::Instance().UnloadAll();
+        if (i % 4 == 3) s.Frame();
+        s.dialog.reset();
+    }
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    for (int i = 0; i < 1000 && (tasks.FindActiveTaskId("Finding the types of the columns") || tasks.FindActiveTaskId("Loading going")); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    Check(write(20), "the file is free again");
+    Screen s(TableGraph(Settings(file)));
+    s.Columns();
+    Check(Has(s.text, "of 20 columns in use"), "its columns are there: " + OnOneLine(s.text));
+    Check(write(12), "and can be written while the window is open");
+    fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::seconds(5));
+    Check(s.Until([&] { return Has(s.text, "of 12 columns in use"); }), "a changed file is read again: " + OnOneLine(s.text));
+    fs::remove(file);
+    Check(s.Until([&] { return Has(s.text, "going.csv") || Has(s.text, "Could not") || Has(s.text, "cannot be read"); }), "and one that is gone is said: " + OnOneLine(s.text));
+}
+
+// Data Studio's Profile and the node: Undo of a role holds, whoever set it.
+void TestProfile(const std::string& people) {
+    std::printf("Profile and the roles of the node\n");
+    const std::string file = (folder / "profiled.csv").string();
+    fs::copy_file(people, file);
+    Screen s(TableGraph(Settings(file, {{"label_column", "y"}})));
+    s.Apply();
+    const auto open = [&](cyxwiz::ProfileView& profile) {
+        profile.SetNodeWriter([&s](int id, const std::map<std::string, std::string>& values) { return s.editor.SetStepParameters(id, values); });
+        profile.SetActiveDataset(s.Saved("dataset_name"));
+        s.Until([&] { return !profile.IsRunning(); });
+    };
+    // As Data Studio tells it, a few times a second, and what Profile then shows.
+    const auto shown = [&](cyxwiz::ProfileView& profile) {
+        const auto roles = s.Saved().find("column_roles");
+        profile.SetDataInputNode(s.Node()->id, roles == s.Saved().end() ? std::string() : roles->second);
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        ImGui::Begin("Profile");
+        profile.Render();
+        ImGui::End();
+        const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        return text;
+    };
+    auto profile = std::make_unique<cyxwiz::ProfileView>();
+    open(*profile);
+    Check(!Has(shown(*profile), "Ignore 1"), "no column is ignored: " + OnOneLine(shown(*profile)));
+    s.Columns();
+    s.Use(2);
+    s.Apply();
+    Check(s.Saved("column_roles") == "{\"city\":\"ignore\"}" && Has(shown(*profile), "Ignore 1"), "a use set on the Columns page shows on an open Profile: " + OnOneLine(shown(*profile)));
+    profile.reset();
+    s.Undo();
+    const std::string undone = s.Saved("column_roles");
+    Check(undone == "(not there)", "Undo takes it back: " + undone);
+    profile = std::make_unique<cyxwiz::ProfileView>();
+    open(*profile);
+    Check(!Has(shown(*profile), "Ignore 1") && (s.Saved("column_roles") == undone || s.Saved("column_roles").empty()), "and opening Profile does not bring it back: " + s.Saved("column_roles"));
+}
+
+// The committed graphs as they are, their files found from the repository: a
+// look changes nothing, an Apply no choice of the Columns page (it writes out
+// the reader's defaults of a file never applied), and a use taken off and put
+// back leaves the applied graph the one a checkpoint knows.
+void TestSavedGraphs() {
+    std::printf("The Data Inputs of the committed graphs\n");
+    const fs::path repo = CYXWIZ_SOURCE_ROOT;
+    std::set<Params> seen;
+    int graphs = 0, loaded = 0, changed_back = 0;
+    for (const fs::path& place : {repo / "examples", repo / "cyxwiz-engine" / "resources", repo / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures"})
+        for (const auto& entry : fs::recursive_directory_iterator(place)) {
+            if (entry.path().extension() != ".cyxgraph") continue;
+            Graph graph;
+            std::string error;
+            if (!cyxwiz::test::LoadExampleGraph(entry.path(), graph.nodes, graph.links, error)) continue;
+            std::vector<int> inputs;
+            for (auto& node : graph.nodes) {
+                if (node.type != T::DataInput) continue;
+                for (const char* key : {"file_path", "folder_path"})
+                    for (const fs::path& from : {entry.path().parent_path(), entry.path().parent_path().parent_path(), repo})
+                        if (const auto path = node.parameters.find(key); path != node.parameters.end() && !path->second.empty() && fs::exists(from / path->second)) {
+                            path->second = (from / path->second).generic_string();
+                            break;
+                        }
+                if (seen.insert(node.parameters).second) inputs.push_back(node.id);
+            }
+            if (inputs.empty()) continue;
+            ++graphs;
+            Screen s(graph);
+            const auto settings = [&] { return cyxwiz::WithoutSessionState(nlohmann::json::parse(s.editor.GetGraphJson())); };
+            const auto run = [&] { return cyxwiz::TrainingGraphFingerprint(s.editor.GetNodes(), s.editor.GetLinks()); };
+            for (const int input : inputs) {
+                s.Open(input);
+                const std::string name = fs::relative(entry.path(), repo).generic_string() + ", " + s.Node()->name;
+                std::string before = settings().dump(), fingerprint = run();
+                const auto choices = [&] {
+                    std::string all;
+                    for (const char* key : {"label_column", "text_label_column", "event_column", "selected_columns", "column_roles", "column_types"}) {
+                        const auto value = s.Saved().find(key);
+                        all += std::string(key) + " '" + (value == s.Saved().end() ? "" : value->second) + "' ";
+                    }
+                    return all;
+                };
+                const std::string chosen = choices();
+                const auto same = [&](const std::string& after) {
+                    const std::string now = settings().dump();
+                    Check(now == before && run() == fingerprint,
+                          name + " after " + after + ": " + (now == before ? "the same settings, another fingerprint" : cyxwiz::GraphDocumentChanges(before, now)));
+                };
+                s.Frame();
+                s.Tab("Columns");
+                if (!s.Until([&] { return !Has(s.text, "Reading the columns"); })) Check(false, name + ": the look does not end");
+                same("a look");
+                const std::string message = s.Apply();
+                loaded += s.Saved("data_loaded") == "true";
+                Check(choices() == chosen, name + " after Apply (" + message + "): " + chosen + "became " + choices());
+                before = settings().dump(), fingerprint = run();
+                Check(!s.CanUndo(), name + ": an Apply without a change is no edit");
+                const bool loads = std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const auto& node) { return node.type == T::DataLoader; });
+                if (s.Saved("file_category") != "tabular" || s.Saved("data_loaded") != "true" || !loads) continue;
+                s.Columns();
+                const cyxwiz::SetColumns set = s.ReadByLoader();
+                size_t free = 0;
+                while (free < set.size() && (!set[free].in_use || set[free].label || set[free].target > 0)) ++free;
+                if (free == set.size()) continue;
+                s.Use(static_cast<int>(free));
+                s.Use(static_cast<int>(free));
+                s.Apply();
+                same("a use taken off and put back");
+                ++changed_back;
+            }
+        }
+    std::printf("%d graphs, %zu Data Inputs, %d of them loaded, %d changed and put back\n", graphs, seen.size(), loaded, changed_back);
+    Check(graphs >= 20 && loaded >= 8 && changed_back >= 3, "the committed graphs were found");
 }
 
 void TestOtherSources() {
@@ -446,6 +808,17 @@ int main() {
         TestRolesAndTypes(people);
         TestLabelAndColumns(people);
         TestLoadAsTrain(people);
+        TestUndoOfALoad(people);
+        TestPinsWithAMistake(people);
+        TestSameNames();
+        TestTwoWriters(people);
+        TestArrowFile(people);
+        TestRowLimits(people);
+        TestTextLabel();
+        TestStoppedLook(people);
+        TestGoneWhileLooking();
+        TestProfile(people);
+        TestSavedGraphs();
         TestOtherSources();
         TestManyColumns();
     } catch (const std::exception& e) {

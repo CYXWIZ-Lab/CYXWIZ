@@ -15,4 +15,6 @@ Fixed on the way: a Parquet, Feather, Arrow or JSON Lines file of which only som
 
 - Undo of an **Apply** that had read the data in another way (without a column, or with other settings of the file) left the newer data in place: the node is now *Not loaded*, and Apply or Train reads it as the graph says.
 - A Feather or Arrow file applied again with other settings, such as other columns to read, kept the table loaded before.
+- A table used as **Text** kept its old label when another one was chosen on Source.
 - A column without a name, such as the index pandas writes, was trained on in a graph without a label although its role kept it out.
+- **Skip first rows** and **Limit rows** are dimmed for a file they do not change: only a CSV or TSV file can be read in part.
