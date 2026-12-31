@@ -15,6 +15,7 @@ namespace {
 
 constexpr const char* kEvery = "*";
 constexpr const char* kLabelColumn = "*label";
+constexpr int64_t kMostCutAfter = std::numeric_limits<int32_t>::max();
 
 bool IsSpace(char c) { return static_cast<unsigned char>(c) <= 0x20; }
 
@@ -141,7 +142,7 @@ private:
             if (pin.cut_after != 0) return twice();
             const auto [stop, failed] = std::from_chars(value.data(), value.data() + value.size(), pin.cut_after);
             if (failed != std::errc() || stop != value.data() + value.size() || pin.cut_after < 1 ||
-                pin.cut_after > std::numeric_limits<int32_t>::max())
+                pin.cut_after > kMostCutAfter)
                 return Refuse("'cut' of " + which + " must be a whole number, 1 or more, not '" + value + "'");
         } else if (key == "as") {
             if (pin.stored_as) return twice();
@@ -168,7 +169,7 @@ bool ReadsTogether(const std::string& type) {
 
 // A column that can be an input: the run's own "__" columns never are.
 bool IsInput(const SetColumn& column) {
-    return column.in_use && !column.label && !column.type.empty() && column.name.rfind("__", 0) != 0;
+    return column.in_use && !column.label && column.target == 0 && !column.type.empty() && column.name.rfind("__", 0) != 0;
 }
 
 bool GoesTogether(const SetColumn& column) {
@@ -186,6 +187,10 @@ int LabelColumn(const SetColumns& set) {
         if (set[i].label) return static_cast<int>(i);
     return -1;
 }
+
+// An input a pin can name. A second column of one name cannot be told from the
+// first, which may be the label.
+bool IsNamedInput(const SetColumns& set, size_t at) { return IsInput(set[at]) && FindColumn(set, set[at].name) == static_cast<int>(at); }
 
 // The columns pins read by name, by position in the set.
 std::vector<bool> NamedColumns(const std::vector<DataPin>& pins, const SetColumns& set) {
@@ -229,8 +234,7 @@ void AddUnread(std::vector<DataPin>& pins, const SetColumns& set) {
             pin.name = columns == 1 ? PinNameOf(column, i) : word;
             pin.from = DataPin::From::Together;
         } else {
-            // A second column of one name cannot be told from the first.
-            if (FindColumn(set, column.name) != static_cast<int>(i)) continue;
+            if (!IsNamedInput(set, i)) continue;
             pin.name = PinNameOf(column, i);
             pin.columns = {column.name};
         }
@@ -290,8 +294,8 @@ bool IsWired(const std::vector<bool>& wired, size_t at) { return at < wired.size
 // For each pin whose columns the set does not have, the column it takes: the
 // one of its own name, else the first of its type, that nothing reads; -1 for
 // none. Names first for every pin, so no pin takes the column another one is
-// named after. The columns taken are added to `named`.
-std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns& set, std::vector<bool>& named) {
+// named after. `read`: the columns pins read now.
+std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns& set, std::vector<bool> read) {
     std::vector<int> taken(pins.size(), -1);
     for (const bool by_name : {true, false}) {
         for (size_t p = 0; p < pins.size(); ++p) {
@@ -301,9 +305,9 @@ std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns
                 const SetColumn& column = set[i];
                 const bool fits = by_name ? column.name == pin.name && (column.type == pin.type || column.known == SetColumn::Known::Guessed)
                                           : column.type == pin.type;
-                if (!fits || named[i] || !IsInput(column) || FindColumn(set, column.name) != static_cast<int>(i)) continue;
+                if (!fits || read[i] || !IsNamedInput(set, i)) continue;
                 taken[p] = static_cast<int>(i);
-                named[i] = true;
+                read[i] = true;
                 break;
             }
         }
@@ -346,9 +350,12 @@ SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& setti
         SetColumn& column = set[i];
         const auto& field = schema.field(static_cast<int>(i));
         column.name = field->name();
-        // Of two columns of one name the first is the label.
-        column.label = !settings.label.empty() && column.name == settings.label && FindColumn(set, column.name) == static_cast<int>(i);
-        column.in_use = column.label || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
+        // Of two columns of one name the first is the label, or the target.
+        const auto first = [&] { return FindColumn(set, column.name) == static_cast<int>(i); };
+        column.label = !settings.label.empty() && column.name == settings.label && first();
+        const auto target = std::find(settings.more_targets.begin(), settings.more_targets.end(), column.name);
+        if (target != settings.more_targets.end() && !column.label && first()) column.target = static_cast<size_t>(target - settings.more_targets.begin()) + 1;
+        column.in_use = column.label || column.target > 0 || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
         if (const auto chosen = settings.types.find(column.name); chosen != settings.types.end()) {
             column.type = chosen->second;
             column.known = SetColumn::Known::Chosen;
@@ -417,6 +424,8 @@ std::string PinsProblem(const std::vector<DataPin>& pins) {
         if (!pin.shorter_rows.empty() && !type->FindShorterRows(pin.shorter_rows))
             return is + ", which cannot fill up shorter rows with " + Quoted(pin.shorter_rows) + ". Choose another way.";
         if (pin.cut_after > 0 && type->cut_unit.empty()) return is + ", whose rows are not cut. Set Cut after to never.";
+        if (pin.cut_after < 0 || pin.cut_after > kMostCutAfter)
+            return is + " and cannot be cut after " + std::to_string(pin.cut_after) + ". Set Cut after to never or to 1 to " + std::to_string(kMostCutAfter) + ".";
         if (pin.stored_as && std::find(type->stored_as.begin(), type->stored_as.end(), *pin.stored_as) == type->stored_as.end())
             return is + ", which is not stored as " + StoredTypeId(*pin.stored_as) + ". Choose another Stored as.";
     }
@@ -429,12 +438,14 @@ std::vector<DataPin> DataAndLabels(const SetColumns& set) {
     data.type = kNumbersType;
     data.from = DataPin::From::Together;
     const auto together = std::find_if(set.begin(), set.end(), GoesTogether);
-    const auto input = together != set.end() ? together : std::find_if(set.begin(), set.end(), IsInput);
-    if (input != set.end()) {
-        data.type = input->type;
-        if (together == set.end()) {
+    if (together != set.end()) {
+        data.type = together->type;
+    } else {
+        for (size_t i = 0; i < set.size() && data.columns.empty(); ++i) {
+            if (!IsNamedInput(set, i)) continue;
+            data.type = set[i].type;
             data.from = DataPin::From::Columns;
-            data.columns = {input->name};
+            data.columns = {set[i].name};
         }
     }
     return {std::move(data), LabelPin(kLabelsPin, set)};
@@ -461,7 +472,12 @@ std::vector<int> ColumnsOfPin(const std::vector<DataPin>& pins, size_t pin, cons
     if (pin >= pins.size()) return columns;
     const DataPin& reading = pins[pin];
     if (reading.from == DataPin::From::Label) {
-        if (const int label = LabelColumn(set); label >= 0) columns.push_back(label);
+        const int label = LabelColumn(set);
+        if (label < 0) return columns;
+        for (size_t i = 0; i < set.size(); ++i)
+            if (set[i].target > 0) columns.push_back(static_cast<int>(i));
+        std::sort(columns.begin(), columns.end(), [&](int a, int b) { return set[static_cast<size_t>(a)].target < set[static_cast<size_t>(b)].target; });
+        columns.insert(columns.begin(), label);
     } else if (reading.from == DataPin::From::Columns) {
         for (const std::string& name : reading.columns)
             if (const int at = FindColumn(set, name); at >= 0) columns.push_back(at);
@@ -522,8 +538,11 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
         }
         change.pins = std::move(fresh);
     } else {
-        std::vector<bool> named = NamedColumns(pins, set);
-        const std::vector<int> taken = ColumnsTaken(pins, set, named);
+        std::vector<bool> read(set.size(), false);
+        for (size_t i = 0; i < pins.size(); ++i)
+            for (const int column : ColumnsOfPin(pins, i, set)) read[static_cast<size_t>(column)] = true;
+        const std::vector<int> taken = ColumnsTaken(pins, set, read);
+        const bool stay_two = IsDataAndLabels(pins) && IsDataAndLabels(fresh);
         for (size_t i = 0; i < pins.size(); ++i) {
             DataPin pin = pins[i];
             const std::string which = "Pin " + Quoted(pin.name);
@@ -548,6 +567,7 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
                         pin.type = column.type;
                         KeepSettingsOfType(pin);
                         const auto type = TypesOfData::Instance().Find(pin.type);
+                        if (type && !type->columns_together) pin.columns = there;
                         change.reports.push_back(which + " is " + (type ? type->word : pin.type) + " now, as its column.");
                     }
                 }
@@ -561,7 +581,8 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
                     }
                 }
             }
-            if (!reads && !IsWired(wired, i)) {
+            const bool stays = IsWired(wired, i) || (stay_two && pin.from == DataPin::From::Label);
+            if (!reads && !stays) {
                 change.reports.push_back(which + " is removed: the data has no column for it, and nothing was wired to it.");
                 continue;
             }

@@ -8,6 +8,7 @@
 #include "../../core/dataset_audit.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
 #include "../../core/path_text.h"
+#include "../../core/sound_index_service.h"
 
 #include <spdlog/spdlog.h>
 
@@ -120,6 +121,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 // name goes, so IsArrowDataset does not misroute training.
                 reg.UnregisterTabularDataset(name);
                 reg.RegisterAudioDataset(name, final_entry);
+                cyxwiz::BuildSoundIndexInBackground(name, final_entry);
 
                 state->success      = true;
                 state->backend      = 4;

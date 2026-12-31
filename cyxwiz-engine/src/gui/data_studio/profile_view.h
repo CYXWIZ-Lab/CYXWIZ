@@ -19,6 +19,7 @@
 namespace cyxwiz {
 
 class ImageProfileView;
+class SoundProfileView;
 class LiveGraphCompile;
 
 class ProfileView {
@@ -32,13 +33,14 @@ public:
     // missing-value texts are set in Data Studio's Profile only.
     void SetRolesEditable(bool editable) { roles_editable_ = editable; }
     // The canvas graph's compile: an image dataset's profile shows how its Resize
-    // treats the images and which prepared set it trains from.
+    // treats the images, a recording set's what its features are, and both
+    // which prepared set it trains from.
     void SetLiveCompile(const LiveGraphCompile* live_compile) { live_compile_ = live_compile; }
-    // Passed to the image profile: writes a node's settings with an undo point
+    // Passed to the image and the sound profile: writes a node's settings with an undo point
     // (Use in Normalize). Unset where the view is embedded.
     using NodeWriter = std::function<bool(int node_id, const std::map<std::string, std::string>& values)>;
     void SetNodeWriter(NodeWriter writer) { node_writer_ = std::move(writer); }
-    // Passed to the image profile: selects a node on the canvas.
+    // Passed to them too: selects a node on the canvas.
     void SetShowNode(std::function<void(int node_id)> show) { show_node_ = std::move(show); }
     void Reprofile();
     bool IsRunning() const { return task_id_ != 0; }
@@ -61,6 +63,8 @@ public:
     std::function<void(const std::string& column)> on_outliers;
     std::function<void(const std::string& column)> on_distribution;
     std::function<void()> on_correlation;
+    // The recordings a check of the sound profile found, in Explore > Samples.
+    std::function<void(const std::string& check)> on_samples;
 
     // The graph's Data Input node this table is (TOFIX129 D7a G1), -1 for a
     // table that is not one: the roles set here are written into it
@@ -104,9 +108,10 @@ private:
     char missing_buf_[256] = {};
     std::string missing_for_;
     std::string save_error_;
-    // An image dataset has its own profile (no columns to profile).
+    // Images and recordings have their own profiles (no columns to profile).
     std::unique_ptr<ImageProfileView> image_;
-    bool images_ = false;
+    std::unique_ptr<SoundProfileView> sound_;
+    enum class Own { None, Images, Recordings } own_ = Own::None;
     const LiveGraphCompile* live_compile_ = nullptr;
     NodeWriter node_writer_;
     std::function<void(int)> show_node_;

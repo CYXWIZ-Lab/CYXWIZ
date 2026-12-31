@@ -626,12 +626,13 @@ View Build(const Input& in) {
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Open its dialog and Apply, or run the graph, to load it.");
         }
         sources.items.push_back(std::move(item));
-        if (!source || !source->images) continue;
-        // Its index table, one row per image, so the table tools work on images.
+        if (!source || source->tabular) continue;
+        // Its index table, one row per image or recording, so the table tools work on them.
         RailItem index;
         index.kind = RailItem::Kind::ImageIndex;
         index.label = source->name + "_index";
-        index.tip = "One row per image: path, label, size, bytes (and quality once measured).";
+        index.tip = source->images ? "One row per image: path, label, size, bytes (and quality once measured)."
+                                   : "One row per recording: path, label, length, sample rate, level, silence, and what was found.";
         if (const Dataset* table = lookup.Named(index.label)) {
             index.dataset = table->name;
             index.meta = Thousands(static_cast<int64_t>(table->rows)) + " \xC3\x97 " + std::to_string(table->columns);

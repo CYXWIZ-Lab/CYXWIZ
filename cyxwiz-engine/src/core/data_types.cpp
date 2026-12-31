@@ -674,8 +674,12 @@ std::vector<std::shared_ptr<const TypeOfData>> TypesOfData::All() const {
 }
 
 std::shared_ptr<const TypeOfData> TypesOfData::ToldByStorage(const std::shared_ptr<arrow::DataType>& stored) const {
-    for (const auto& type : All())  // called without the lock: a plugin's function may ask the list
-        if (type->told_by_storage && type->told_by_storage(stored)) return type;
+    for (const auto& type : All()) {  // called without the lock: a plugin's function may ask the list
+        try {
+            if (type->told_by_storage && type->told_by_storage(stored)) return type;
+        } catch (const std::exception&) {
+        }
+    }
     return nullptr;
 }
 

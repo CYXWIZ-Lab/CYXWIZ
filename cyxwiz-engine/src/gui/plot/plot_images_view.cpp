@@ -163,35 +163,33 @@ void PlotImagesView::ReadIndex() {
     const auto table = index ? index->GetArrowTable() : nullptr;
     if (table.get() == index_seen_) return;
     index_seen_ = table.get();
-    rows_.rows = table ? ImageGalleryRows(table) : std::vector<ig::Row>();
     const auto* entry = DataRegistry::Instance().GetImageDatasetEntry(source_.dataset);
-    rows_.class_names = entry ? entry->ShownClassNames() : std::vector<std::string>();
+    pictures_ = ig::Pictures(table ? ImageGalleryRows(table) : std::vector<ig::Row>(),
+                             entry ? entry->ShownClassNames() : std::vector<std::string>());
     ++rows_generation_;
     picked_key_.clear();
     index_read_at_ = LocalClockText("%H:%M");
 }
 
-const ig::View& PlotImagesView::Picked(const PlotSpec& spec) {
+const samples::View& PlotImagesView::Picked(const PlotSpec& spec) {
     const bool gallery = source_.gallery;
     const size_t per_page = static_cast<size_t>(gallery ? PerPage(spec) : Samples(spec));
     const bool random = RandomOrder(spec);
-    const std::string filter = spec.image_class >= 0 ? "class:" + std::to_string(spec.image_class) : std::string("all");
-    const std::string key = std::to_string(rows_generation_) + "|" + filter + "|" + (random ? "r" : "f") + "|" +
+    const std::string key = std::to_string(rows_generation_) + "|" + std::to_string(spec.image_class) + "|" + (random ? "r" : "f") + "|" +
                             std::to_string(per_page) + "|" + std::to_string(spec.image_page) + "|" + std::to_string(open_row_);
     if (key == picked_key_) return picked_;
     picked_key_ = key;
-    rows_.filter = filter;
-    rows_.sort = random ? ig::Sort::Random : ig::Sort::DatasetOrder;
-    rows_.seed = kSampleSeed;
-    rows_.per_page = per_page;
-    rows_.page = static_cast<size_t>(std::max(0, spec.image_page));
-    rows_.selected = open_row_;
-    picked_ = ig::Build(rows_);
-    // Past the last page (fewer images now): from the first again.
-    if (picked_.shown.empty() && rows_.page > 0) {
-        rows_.page = 0;
-        picked_ = ig::Build(rows_);
-    }
+    samples::Input pick;
+    pick.source = &pictures_;
+    const samples::Category& classes = pictures_.Categories().front();
+    if (spec.image_class >= 0 && static_cast<size_t>(spec.image_class) < classes.values.size())
+        pick.picks = {{classes.name, classes.values[static_cast<size_t>(spec.image_class)]}};
+    pick.sort = random ? "random" : "";
+    pick.seed = kSampleSeed;
+    pick.per_page = per_page;
+    pick.page = static_cast<size_t>(std::max(0, spec.image_page));
+    pick.selected = open_row_;
+    picked_ = samples::Build(pick);
     return picked_;
 }
 
@@ -238,12 +236,12 @@ void PlotImagesView::Update(const PlotSpec& spec) {
     updated_frame_ = frame;
     Collect();
     if (source_.dataset.empty()) {
-        if (!shown_.empty() || !rows_.rows.empty()) {
+        if (!shown_.empty() || pictures_.Count() > 0) {
             if (task_) AsyncTaskManager::Instance().Cancel(task_);
             task_ = 0;
             job_.reset();
             ReleasePictures();
-            rows_.rows.clear();
+            pictures_ = {};
             index_seen_ = nullptr;
             read_key_.clear();
             picked_key_.clear();
@@ -253,7 +251,7 @@ void PlotImagesView::Update(const PlotSpec& spec) {
     ReadIndex();
     if (source_.gallery) return;
     steps_ = CurrentSteps();
-    const ig::View& picked = Picked(spec);
+    const samples::View& picked = Picked(spec);
     std::string wanted = std::to_string(source_.node_id) + "|" + std::to_string(rows_generation_);
     for (size_t i : picked.shown) wanted += "|" + std::to_string(i);
     wanted_key_ = wanted;
@@ -303,7 +301,7 @@ void PlotImagesView::Start(const Steps& steps) {
         Shown s;
         s.row = i;
         shown_.push_back(std::move(s));
-        const ig::Row& row = rows_.rows[i];
+        const ig::Row& row = pictures_.Rows()[i];
         samples.push_back({row.path, row.width, row.height});
     }
     std::vector<std::string> names;
@@ -447,10 +445,10 @@ bool PlotImagesView::DrawHeader(PlotSpec& spec) {
     ImGui::TextUnformatted(("Images at " + source_.node_name).c_str());
     std::string what;
     if (loaded) {
-        const std::string total = Thousands(static_cast<long long>(rows_.rows.size()));
+        const std::string total = Thousands(static_cast<long long>(pictures_.Count()));
         if (source_.gallery) {
             what = total + " images";
-            if (!rows_.class_names.empty()) what += kDot + std::to_string(rows_.class_names.size()) + " classes";
+            if (const size_t classes = pictures_.Categories().front().values.size()) what += kDot + std::to_string(classes) + " classes";
         } else {
             what = std::to_string(shown_.size()) + " of " + Thousands(static_cast<long long>(picked_.matching)) +
                    " images (sample)" + kDot;
@@ -583,8 +581,8 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
     float last_right = -1.0f;
     for (size_t k = 0; k < shown_.size(); ++k) {
         const Shown& s = shown_[k];
-        if (s.row >= rows_.rows.size()) continue;  // read from rows replaced since
-        const ig::Row& row = rows_.rows[s.row];
+        if (s.row >= pictures_.Count()) continue;  // read from rows replaced since
+        const ig::Row& row = pictures_.Rows()[s.row];
         const std::vector<Shot> after = AfterShots(s);
         const size_t pictures = 1 + std::max<size_t>(1, after.size());
         const float avail = ImGui::GetContentRegionAvail().x;
@@ -639,8 +637,8 @@ void PlotImagesView::DrawPairs(const PlotSpec& spec) {
             ImGui::EndGroup();
         }
         // What the sample is: its class, file and size on disk.
-        const std::string tag = row.label >= 0 && static_cast<size_t>(row.label) < rows_.class_names.size()
-                                    ? rows_.class_names[static_cast<size_t>(row.label)] + kDot
+        const std::string tag = row.label >= 0
+                                    ? pictures_.Categories().front().values[static_cast<size_t>(row.label)] + kDot
                                     : std::string();
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted((tag + row.file).c_str());
@@ -676,11 +674,11 @@ void PlotImagesView::DrawPairDetail() {
     ImGui::TextColored(t.text_dim, "%zu of %zu", k + 1, shown_.size());
 
     const Shown& s = shown_[std::min(static_cast<size_t>(open_sample_), shown_.size() - 1)];
-    if (s.row >= rows_.rows.size()) {  // read from rows replaced since
+    if (s.row >= pictures_.Count()) {  // read from rows replaced since
         open_sample_ = -1;
         return;
     }
-    const ig::Row& row = rows_.rows[s.row];
+    const ig::Row& row = pictures_.Rows()[s.row];
     std::vector<Shot> pictures;
     if (s.before_tiles.size() > 1) {  // each of its channels, as the after pictures show theirs
         for (const auto& tile : s.before_tiles)
@@ -706,8 +704,8 @@ void PlotImagesView::DrawPairDetail() {
     }
     std::vector<ui::KeyValue> facts;
     facts.push_back({"File", row.file});
-    if (row.label >= 0 && static_cast<size_t>(row.label) < rows_.class_names.size())
-        facts.push_back({"Class", rows_.class_names[static_cast<size_t>(row.label)]});
+    if (row.label >= 0)
+        facts.push_back({"Class", pictures_.Categories().front().values[static_cast<size_t>(row.label)]});
     facts.push_back({"Original size", SizeText(row.width, row.height)});
     facts.push_back({"Before", s.before.title + (s.before.detail.empty() ? std::string() : kDot + s.before.detail)});
     for (const auto& p : s.after) facts.push_back({p.title, p.detail});
@@ -722,7 +720,7 @@ bool PlotImagesView::DrawGallery(PlotSpec& spec) {
     bool changed = false;
     if (!thumbs_) thumbs_ = std::make_unique<::gui::ImageThumbnails>(kThumbSize, kThumbCapacity);
     thumbs_->Pump();
-    const ig::View& view = Picked(spec);
+    const samples::View& view = Picked(spec);
     if (open_row_ >= 0) {
         DrawGalleryDetail();
         return changed;
@@ -751,7 +749,7 @@ bool PlotImagesView::DrawGallery(PlotSpec& spec) {
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     for (size_t k = 0; k < view.shown.size(); ++k) {
         const size_t i = view.shown[k];
-        const ig::Row& row = rows_.rows[i];
+        const ig::Row& row = pictures_.Rows()[i];
         if (k > 0 && ImGui::GetItemRectMax().x + gap + tile <= right) ImGui::SameLine(0.0f, gap);
         ImGui::PushID(row.path.c_str());
         const std::string tooltip = row.file + "\n" + (k < view.sizes.size() ? view.sizes[k] : std::string());
@@ -767,7 +765,7 @@ bool PlotImagesView::DrawGallery(PlotSpec& spec) {
 
 void PlotImagesView::DrawGalleryDetail() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const ig::View& view = picked_;
+    const samples::View& view = picked_;
     if (view.selected < 0) {
         open_row_ = -1;
         return;
@@ -784,7 +782,7 @@ void PlotImagesView::DrawGalleryDetail() {
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_dim, "%s", view.position.c_str());
-    const ig::Row& row = rows_.rows[static_cast<size_t>(view.selected)];
+    const ig::Row& row = pictures_.Rows()[static_cast<size_t>(view.selected)];
     if (!viewer_) viewer_ = std::make_unique<ImageViewerView>();
     viewer_->Render(row.path, view.detail, ImageViewerView::ModelPicture(), 0.0f, {});
 }
@@ -819,10 +817,10 @@ bool PlotImagesView::DrawCentre(PlotSpec& spec) {
 std::string PlotImagesView::PythonScript() const {
     std::vector<std::string> paths, captions;
     for (size_t i : picked_.shown) {
-        const ig::Row& row = rows_.rows[i];
+        const ig::Row& row = pictures_.Rows()[i];
         paths.push_back(row.path);
-        const std::string tag = row.label >= 0 && static_cast<size_t>(row.label) < rows_.class_names.size()
-                                    ? rows_.class_names[static_cast<size_t>(row.label)] + kDot
+        const std::string tag = row.label >= 0
+                                    ? pictures_.Categories().front().values[static_cast<size_t>(row.label)] + kDot
                                     : std::string();
         captions.push_back(tag + row.file);
     }
@@ -887,19 +885,22 @@ bool PlotImagesView::DrawSettings(PlotSpec& spec) {
     ImGui::TextColored(t.text_dim, "Class");
     const float right = ImGui::GetCursorScreenPos().x + w;
     bool first = true;
-    for (const auto& chip : picked_.chips) {
-        if (chip.key != "all" && chip.key.rfind("class:", 0) != 0) continue;
-        const int cls = chip.key == "all" ? -1 : std::atoi(chip.key.c_str() + 6);
-        const float chip_w = ui::FilterChipWidth(chip.label.c_str(), chip.count_text.c_str());
+    const auto chip = [&](int cls, const std::string& label, const std::string& count) {
+        const float chip_w = ui::FilterChipWidth(label.c_str(), count.c_str());
         if (!first && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + chip_w <= right) ImGui::SameLine();
         first = false;
-        if (ui::FilterChip(("##class_" + chip.key).c_str(), chip.label.c_str(), chip.count_text.c_str(), spec.image_class == cls) &&
+        if (ui::FilterChip(("##class_" + std::to_string(cls)).c_str(), label.c_str(), count.c_str(), spec.image_class == cls) &&
             spec.image_class != cls) {
             spec.image_class = cls;
             spec.image_page = 0;
             open_row_ = -1;
             changed = true;
         }
+    };
+    if (!picked_.choices.empty() && pictures_.Count() > 0) {
+        chip(-1, "All", Thousands(static_cast<long long>(pictures_.Count())));
+        const auto& classes = picked_.choices.front().options;
+        for (size_t c = 0; c < classes.size(); ++c) chip(static_cast<int>(c), classes[c].value, classes[c].count_text);
     }
     if (first) ImGui::TextColored(t.text_faint, "Classes show once the images are loaded.");
 
@@ -912,7 +913,7 @@ bool PlotImagesView::DrawSettings(PlotSpec& spec) {
         changed = true;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The images' list (path, class, size) as a table, with every table plot.");
-    const char* studio = source_.gallery ? "Open in Data Studio \xE2\x80\xBA Explore \xE2\x80\xBA Images"
+    const char* studio = source_.gallery ? "Open in Data Studio \xE2\x80\xBA Explore \xE2\x80\xBA Samples"
                                          : "Open in Data Studio \xE2\x80\xBA Prepare";
     if (ui::LinkButton(studio, loaded && open_data_studio)) open_data_studio(source_.dataset, !source_.gallery);
     if (!loaded && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

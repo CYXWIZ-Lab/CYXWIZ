@@ -92,6 +92,11 @@ void TestUse() {
     Check(Row(view, "b").in_use && Row(view, "t").in_use && facts.kept_out.empty(), "and on again");
     Check(PinsText(view.pins) == before, "the pins are the same list all along");
 
+    facts.more_targets = {"b"};
+    view = BuildColumnsView(facts);
+    Check(Row(view, "b").pin == "Labels" && !Row(view, "b").can_turn_off && Has(Row(view, "b").use_note, "with the label"), "a further target is shown at Labels, not as an input: " + Row(view, "b").use_note);
+    facts.more_targets.clear();
+
     facts.kept_out = {{"a", "id"}};
     view = BuildColumnsView(facts);
     Check(!Row(view, "a").in_use && Has(Row(view, "a").use_note, "ID"), "a role that keeps a column out is named: " + Row(view, "a").use_note);

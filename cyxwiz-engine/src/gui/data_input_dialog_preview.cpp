@@ -207,7 +207,7 @@ void DataInputDialog::RenderImagePreview() {
     image_preview_->RenderStrip(24);
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(t.text_dim, "The first 24 images, with their class. Data Studio > Explore > Images shows them all, "
+    ImGui::TextColored(t.text_dim, "The first 24 images, with their class. Data Studio > Explore > Samples shows them all, "
                                    "by class and size, with each image's details.");
     ImGui::PopTextWrapPos();
 }

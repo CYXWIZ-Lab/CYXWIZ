@@ -1,0 +1,358 @@
+// The index of an audio dataset (sound_index.h): what is said about a silent,
+// a clipped, a copied, a broken, an empty and a very short recording, about
+// other sample rates and stereo; the columns that group the recordings; what
+// is kept, so a set is read once; and the 400 recordings of
+// examples/datasets/spoken_digits. Then what Explore > Samples shows of them
+// (sound_gallery_presentation.h).
+
+#include "audio_file_test_util.h"
+#include "oracle/oracle_test.h"
+
+#include "../src/core/audio_manifest.h"
+#include "../src/core/path_text.h"
+#include "../src/core/project_cache_dir.h"
+#include "../src/core/sound_gallery_presentation.h"
+#include "../src/core/sound_index.h"
+
+#include <arrow/api.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+namespace sg = cyxwiz::sound_gallery;
+using cyxwiz::BuildSoundIndex;
+using cyxwiz::SoundIndex;
+using cyxwiz::test::kFlac;
+using cyxwiz::test::kWav;
+using cyxwiz::test::Tone;
+using cyxwiz::test::WriteAudio;
+using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool condition, const std::string& message) {
+    std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
+    if (!condition) ++failures;
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+Entry Load(const fs::path& folder, const fs::path& csv = {}, const std::string& group = {}) {
+    Entry entry;
+    entry.folder_path = folder;
+    entry.labeled_subdirs = csv.empty();
+    entry.csv_path = csv;
+    entry.group_col = group;
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    return entry;
+}
+
+size_t RowOf(const SoundIndex& index, const std::string& path) {
+    for (size_t r = 0; r < index.Count(); ++r)
+        if (index.manifest->rows[r].path == path) return r;
+    throw std::runtime_error("no row for " + path);
+}
+
+std::string Found(const SoundIndex& index, const std::string& path) {
+    return cyxwiz::SoundChecksText(index.checks[RowOf(index, path)]);
+}
+
+std::string Fact(const cyxwiz::samples::Facts& facts, const std::string& name) {
+    for (const auto& [what, value] : facts)
+        if (what == name) return value;
+    return {};
+}
+
+std::vector<float> Joined(std::vector<float> a, const std::vector<float>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
+void Write(const fs::path& path, const std::string& bytes) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << bytes;
+}
+
+const std::string kUmlauts = "gr\xC3\xBC\xC3\x9F" "e_\xC3\xB6.wav";
+
+// Two class folders with something of everything.
+void WriteSet(const fs::path& set) {
+    const auto tone = Tone(8000, 440.0, 8000, 0.3);
+    WriteAudio(set / "a/good.wav", kWav, 8000, tone);
+    WriteAudio(set / "a/copy.flac", kFlac, 8000, tone);  // the same samples in another format
+    WriteAudio(set / "a/silent.wav", kWav, 8000, std::vector<float>(4000, 0.0f));
+    WriteAudio(set / "a/quiet.wav", kWav, 8000, Tone(8000, 300.0, 8000, 0.005));
+    auto loud = Tone(8000, 200.0, 8000, 1.6);
+    for (float& v : loud) v = std::clamp(v, -1.0f, 1.0f);
+    WriteAudio(set / "b/clipped.wav", kWav, 8000, loud);
+    // 0.25 s of silence, 0.5 s of sound, 0.25 s of silence.
+    const std::vector<float> pause(4000, 0.0f);
+    WriteAudio(set / "b/pauses.wav", kWav, 16000, Joined(Joined(pause, Tone(8000, 500.0, 16000)), pause));
+    WriteAudio(set / "b/short.wav", kWav, 8000, {0.2f, -0.4f, 0.1f});
+    // The left channel alone: training hears half of it.
+    std::vector<float> stereo;
+    for (const float v : Tone(4410, 440.0, 44100, 0.8)) stereo.insert(stereo.end(), {v, 0.0f});
+    WriteAudio(set / "b/stereo.wav", kWav, 44100, stereo, 2);
+    WriteAudio(set / "b" / cyxwiz::PathFromText(kUmlauts), kWav, 8000, Tone(8000, 660.0, 8000));
+    Write(set / "b/broken.wav", "RIFF this is no sound at all");
+    Write(set / "b/empty.wav", "");
+}
+
+void TestFacts(const fs::path& set) {
+    std::printf("What is said about each recording\n");
+    const auto index = BuildSoundIndex(Load(set));
+    Check(index->Count() == 11 && index->files_read == 11, "every file is a row, read once");
+    // The two files' order is the listing's: the later one is the copy.
+    const size_t good = RowOf(*index, "a/good.wav"), copy = RowOf(*index, "a/copy.flac");
+    Check(index->checks[std::min(good, copy)] == 0, "a plain recording: nothing found");
+    Check(cyxwiz::SoundChecksText(index->checks[std::max(good, copy)]) == "Exact copy",
+          "the same sound as WAV and as FLAC is a copy: " + Found(*index, "a/good.wav") + "|" + Found(*index, "a/copy.flac"));
+    Check(index->copy_of[std::max(good, copy)] == static_cast<int32_t>(std::min(good, copy)), "and says of which");
+    Check(Found(*index, "a/silent.wav") == "Quiet, Long silence", "a silent recording is quiet and all silence");
+    Check(!std::isfinite(index->facts[RowOf(*index, "a/silent.wav")].LevelDb()), "its level is no number");
+    Check(Found(*index, "a/quiet.wav") == "Quiet", "a tone at -49 dB is quiet, and no silence");
+    Check(Found(*index, "b/clipped.wav") == "Clipped", "a tone cut off at full scale is clipped");
+    Check(Found(*index, "b/short.wav").empty() && index->facts[RowOf(*index, "b/short.wav")].frames == 3,
+          "three samples are a recording");
+    Check(Found(*index, "b/broken.wav") == "Cannot be read", "a file that is no sound cannot be read");
+    Check(Has(index->Problem(RowOf(*index, "b/broken.wav")), "cannot be opened as audio"),
+          "with the reason: " + index->Problem(RowOf(*index, "b/broken.wav")));
+    Check(Found(*index, "b/empty.wav") == "Empty", "a file of 0 bytes is empty, not broken");
+
+    const auto& pauses = index->facts[RowOf(*index, "b/pauses.wav")];
+    Check(Found(*index, "b/pauses.wav") == "Long silence" && pauses.sample_rate == 16000, "pauses of half its length are long");
+    Check(std::abs(pauses.silent_start / 16000.0 - 0.25) <= 0.01 && std::abs(pauses.silent_end / 16000.0 - 0.25) <= 0.01,
+          "to 10 ms at either end");
+    const auto& stereo = index->facts[RowOf(*index, "b/stereo.wav")];
+    Check(stereo.channels == 2 && stereo.sample_rate == 44100 && std::abs(stereo.peak - 0.4f) < 0.001f,
+          "stereo is measured as training hears it, the channels averaged");
+    const auto& tone = index->facts[good];
+    Check(std::abs(tone.LevelDb() - 20.0 * std::log10(0.3 / std::sqrt(2.0))) < 0.01 && std::abs(tone.PeakDb() + 10.46) < 0.02,
+          "level and peak in dB of full scale");
+    Check(tone.wave[0] < -120 && tone.wave[1] > 120 && tone.wave[127] > 120, "the small wave reaches from its first to its last column");
+    const auto& three = index->facts[RowOf(*index, "b/short.wav")].wave;
+    Check(three[0] == three[1] && three[2] == -127 && three[6] == 0, "a recording of three samples has three columns");
+    Check(index->File(RowOf(*index, "b/" + kUmlauts)) == kUmlauts && Found(*index, "b/" + kUmlauts).empty(),
+          "a name with umlauts is read and kept as it is");
+
+    Check(index->categories.size() == 1 && index->categories[0].name == "class" &&
+              index->categories[0].values == std::vector<std::string>({"a", "b"}),
+          "class folders: one column, the class");
+    const auto table = cyxwiz::SoundIndexTable(*index);
+    std::string columns;
+    for (const auto& field : table->schema()->fields()) columns += (columns.empty() ? "" : " ") + field->name();
+    Check(columns == "path file label label_name seconds sample_rate channels level_db peak_db silence clipped bytes readable "
+                     "found copy_of",
+          "the table's columns: " + columns);
+    Check(table->ValidateFull().ok() && table->num_rows() == 11 && table->GetColumnByName("level_db")->null_count() == 3,
+          "a level is null for the silent one and the two that cannot be read");
+}
+
+void TestKept(const fs::path& set) {
+    std::printf("What was read is kept\n");
+    Check(BuildSoundIndex(Load(set))->files_read == 0, "the same files again: none is read");
+    WriteAudio(set / "a/quiet.wav", kWav, 8000, Tone(9000, 300.0, 8000, 0.3));
+    fs::remove(set / "b/short.wav");
+    auto index = BuildSoundIndex(Load(set));
+    Check(index->files_read == 1 && index->Count() == 10, "a changed file is read alone: " + std::to_string(index->files_read));
+    Check(Found(*index, "a/quiet.wav").empty(), "and is judged by what it holds now");
+    Check(BuildSoundIndex(Load(set), {}, true)->files_read == 10, "asked to, all are read again");
+
+    size_t calls = 0;
+    WriteAudio(set / "a/new.wav", kWav, 8000, Tone(800, 300.0, 8000));
+    const auto stopped = BuildSoundIndex(Load(set), [&](size_t, size_t) { return ++calls == 0; });
+    Check(stopped == nullptr, "stopped: no index");
+    Check(BuildSoundIndex(Load(set))->files_read == 1, "and nothing that was kept is lost");
+
+    // Cut short, as by a crash.
+    for (const auto& file : fs::directory_iterator(cyxwiz::ProjectCacheDir("audio")))
+        if (Has(cyxwiz::PathText(file.path().filename()), "sounds_")) fs::resize_file(file.path(), 200);
+    index = BuildSoundIndex(Load(set));
+    Check(index->files_read == 11 && index->Count() == 11, "a damaged file of facts is made again");
+}
+
+void TestCategories(const fs::path& project) {
+    std::printf("The columns that group the recordings\n");
+    const fs::path set = project / "flat";
+    std::string csv = "file,word,speaker,mic,note\n";
+    for (int i = 0; i < 8; ++i) {
+        const std::string name = "clip" + std::to_string(i) + ".wav";
+        WriteAudio(set / name, kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+        csv += name + "," + (i % 2 ? "yes" : "no") + "," + (i < 4 ? "J\xC3\xBCrgen" : "Ana") + "," + (i % 4 == 3 ? "" : "m1") +
+               ",note " + std::to_string(i) + "\n";
+    }
+    csv += "gone.wav,no,Ana,m2,lost\n\nclip0.wav,no,J\xC3\xBCrgen,m1,again\n";
+    Write(project / "flat.csv", csv);
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = project / "flat.csv";
+    entry.label_col = "word";
+    entry.group_col = "speaker";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto index = BuildSoundIndex(entry);
+    std::string names;
+    for (const auto& category : index->categories) names += category.name + "(" + std::to_string(category.values.size()) + ") ";
+    Check(names == "class(2) speaker(2) mic(2) ", "class, group and the column with few values; notes group nothing: " + names);
+    Check(index->categories[2].of_row[3] == -1 && index->categories[2].of_row[0] == 0, "an empty cell is in no group");
+    Check(Found(*index, "gone.wav") == "Cannot be read", "a file that is not there");
+    const size_t again = index->Count() - 1;
+    Check(index->Count() == 10 && cyxwiz::SoundChecksText(index->checks[again]) == "Left out" && index->copy_of[again] == -1,
+          "a file listed again is left out, and no copy of itself: " + index->Problem(again));
+    Check(index->files_read == 9, "it is read once");
+    const auto table = cyxwiz::SoundIndexTable(*index);
+    Check(table->GetColumnByName("speaker") && table->GetColumnByName("mic") && table->GetColumnByName("mic")->null_count() == 2,
+          "the columns are in the table, so a query can use them");
+
+    // No labels, and recordings with their text.
+    Entry bare;
+    bare.folder_path = set;
+    bare.labeled_subdirs = false;
+    bare.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(bare);
+    const sg::Recordings recordings(BuildSoundIndex(bare));
+    cyxwiz::samples::Input in;
+    in.source = &recordings;
+    const auto view = cyxwiz::samples::Build(in);
+    Check(recordings.Categories().empty() && view.choices.empty() && view.tags.front().empty() && view.shown.size() == 8,
+          "a set without labels has no lists, and shows");
+
+    std::string pairs = "audio|text|speaker\n";
+    for (int i = 0; i < 4; ++i)
+        pairs += "clip" + std::to_string(i) + ".wav|Sentence number " + std::to_string(i) + "|" + (i < 2 ? "Ana" : "Ben") + "\n";
+    Write(set / "pairs.csv", pairs);
+    Entry paired;
+    paired.paired = true;
+    paired.labeled_subdirs = false;
+    paired.folder_path = set;
+    paired.csv_path = set / "pairs.csv";
+    paired.target_sr = 8000;
+    paired.clip_mode = cyxwiz::AudioClipMode::Whole;
+    cyxwiz::LoadAudioManifest(paired);
+    const sg::Recordings spoken(BuildSoundIndex(paired));
+    Check(spoken.Categories().size() == 1 && spoken.Categories()[0].name == "speaker", "paired speech is grouped by speaker");
+    in.source = &spoken;
+    in.search = "NUMBER 2";
+    Check(cyxwiz::samples::Build(in).shown == std::vector<uint32_t>({2}), "its text can be searched");
+    Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
+}
+
+void TestTexts(const fs::path& set) {
+    std::printf("What the page says\n");
+    const sg::Recordings recordings(BuildSoundIndex(Load(set)));
+    const SoundIndex& index = recordings.Index();
+    const auto say = [&](const std::string& path) { return sg::Sentence(recordings, RowOf(index, path)); };
+    Check(say("b/pauses.wav") == "Class b. 50 % of it is silence at the start and the end.", say("b/pauses.wav"));
+    Check(say("a/silent.wav") == "Class a. It holds only silence.", say("a/silent.wav"));
+    Check(Has(say("b/broken.wav"), "Class b. It cannot be used: the file cannot be opened"), say("b/broken.wav"));
+    Check(say("b/stereo.wav") == "Class b. 0.10 s at -11.0 dB. Nothing found.", say("b/stereo.wav"));
+    const auto facts = recordings.Detail(RowOf(index, "b/stereo.wav"));
+    Check(Fact(facts, "Class") == "b" && Fact(facts, "Length") == "0.10 s" && Fact(facts, "Format") == "44.1 kHz, 2 channels",
+          "its facts");
+    Check(sg::FormatText(8000, 1, "16-bit") == "8 kHz, 16-bit, one channel" && sg::RateText(11025) == "11.025 kHz", "formats");
+    cyxwiz::samples::Input in;
+    in.source = &recordings;
+    in.sort = "level";
+    const auto view = cyxwiz::samples::Build(in);
+    Check(view.files.front() == "silent.wav" && view.cells.front()[1] == "silent" && view.cells.back()[1].empty(),
+          "quietest first, those that cannot be read last");
+    std::string chips;
+    for (const auto& chip : view.chips) chips += chip.label + " " + chip.count_text + ", ";
+    Check(chips == "All 11, Quiet 2, Long silence 2, Cannot be read 1, Clipped 1, Exact copy 1, Empty 1, ", "the checks: " + chips);
+
+    std::printf("The viewer's window\n");
+    const sg::Window whole{0.0, 2.0};
+    const sg::Window half = sg::Zoomed(whole, 0.5, 0.5, 2.0);
+    Check(std::abs(half.from - 0.25) < 1e-9 && std::abs(half.to - 1.25) < 1e-9, "zooming keeps the place under the cursor");
+    Check(sg::Zoomed(half, 100.0, 1.0, 2.0).Whole(2.0), "zooming out stops at the whole sound");
+    Check(std::abs(sg::Zoomed(half, 1e-9, 1.0, 2.0).Length() - 0.01) < 1e-9, "zooming in stops at 10 ms");
+    const sg::Window end = sg::Moved(half, 50.0, 2.0);
+    Check(std::abs(end.to - 2.0) < 1e-9 && std::abs(end.Length() - 1.0) < 1e-9, "moving stops at the end");
+    std::string marks;
+    for (const auto& mark : sg::MarksIn({1.0, 1.4}, 5)) marks += mark.label + " ";
+    Check(marks == "1.0 1.1 1.2 1.3 1.4 s ", "its times: " + marks);
+}
+
+void TestSpokenDigits() {
+    std::printf("examples/datasets/spoken_digits\n");
+    const fs::path folder = fs::path(__FILE__).parent_path().parent_path().parent_path() / "examples/datasets/spoken_digits";
+    const Entry entry = Load(folder, folder / "utterances.csv", "speaker");
+    const auto time = [&](const char* what) {
+        const auto started = std::chrono::steady_clock::now();
+        auto index = BuildSoundIndex(entry);
+        std::printf("  %s: %.0f ms, %zu files read\n", what,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
+                    index->files_read);
+        return index;
+    };
+    const auto first = time("the first index");
+    Check(first->files_read == 400, "the first index reads the 400 recordings");
+    const auto index = time("opened again");
+    Check(index->files_read == 0 && index->checks == first->checks, "opened again, none, and says the same");
+
+    std::map<std::string, int> found, quiet_by, silence_by;
+    double seconds = 0.0;
+    int both = 0;
+    const auto& speaker = index->categories.at(1);
+    for (size_t r = 0; r < index->Count(); ++r) {
+        seconds += index->facts[r].Seconds();
+        const std::string who = speaker.values[static_cast<size_t>(speaker.of_row[r])];
+        const uint32_t checks = index->checks[r];
+        for (size_t c = 0; c < cyxwiz::SoundChecks().size(); ++c)
+            if (checks >> c & 1u) ++found[cyxwiz::SoundChecks()[c].label];
+        if (checks & cyxwiz::kSoundQuiet) ++quiet_by[who];
+        if (checks & cyxwiz::kSoundLongSilence) ++silence_by[who];
+        both += (checks & cyxwiz::kSoundQuiet) && (checks & cyxwiz::kSoundLongSilence);
+    }
+    std::string said;
+    for (const auto& [what, n] : found) said += what + " " + std::to_string(n) + ", ";
+    std::printf("  %.1f s of sound; %susual level %.1f dB\n", seconds, said.c_str(), index->usual_level_db);
+    Check(speaker.name == "speaker" && speaker.values.size() == 4 && index->categories.size() == 3 &&
+              index->categories[2].name == "text",
+          "its class, speaker and word group it");
+    Check(quiet_by == std::map<std::string, int>({{"theo", 100}}), "the quiet ones are all 100 of theo");
+    Check(silence_by == std::map<std::string, int>({{"jackson", 10}, {"lucas", 48}}) && both == 0,
+          "58 have long silence: 48 of lucas, 10 of jackson, none of the quiet ones");
+    Check(found.size() == 2 && std::abs(seconds - 193.47) < 0.01, "nothing else is found in 193.5 s");
+    const sg::Recordings recordings(index);
+    const std::string sentence = sg::Sentence(recordings, RowOf(*index, "6/6_theo_3.wav"));
+    Check(Has(sentence, "Class 6, speaker theo, text six. Very quiet: -49.6 dB, where most are near -2"), sentence);
+}
+
+}  // namespace
+
+int main() {
+    if (!cyxwiz::test::BeginOracleTest("test_sound_index")) return 1;
+    const fs::path project = fs::temp_directory_path() / "cyxwiz_sound_index_test";
+    std::error_code ec;
+    fs::remove_all(project, ec);
+    cyxwiz::SetProjectCacheRoot(project);
+    try {
+        const fs::path set = project / cyxwiz::PathFromText("T\xC3\xB6ne");
+        WriteSet(set);
+        TestFacts(set);
+        TestTexts(set);
+        TestKept(set);
+        TestCategories(project);
+        TestSpokenDigits();
+    } catch (const std::exception& e) {
+        Check(false, std::string("unexpected: ") + e.what());
+    }
+    cyxwiz::SetProjectCacheRoot("");
+    fs::remove_all(project, ec);
+    std::printf(failures == 0 ? "[PASS] sound index\n" : "[FAIL] %d check(s)\n", failures);
+    return failures == 0 ? 0 : 1;
+}

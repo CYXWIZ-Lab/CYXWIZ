@@ -390,7 +390,7 @@ public:
     // "Edit roles in Data Studio" in a Dashboard window (MainWindow opens the Profile tab).
     void SetOpenDataStudioProfileCallback(std::function<void(const std::string&)> cb) { open_data_studio_profile_ = std::move(cb); }
     // A Plot node's images (TOFIX137): Data Studio on the images, Prepare
-    // (true: the image steps) or Explore > Images.
+    // (true: the image steps) or Explore > Samples.
     void SetOpenDataStudioImagesCallback(std::function<void(const std::string&, bool)> cb) {
         open_data_studio_images_ = std::move(cb);
     }

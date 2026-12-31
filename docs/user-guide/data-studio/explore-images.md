@@ -1,34 +1,42 @@
 ---
 title: Look at an image dataset
-description: Browse an image dataset in Explore > Images as a grid, a list or one image at a time, and see what the model gets after the graph's image steps.
+description: Browse an image dataset in Explore > Samples as a grid, a list or one image at a time, and see what the model gets after the graph's image steps.
 type: how-to
 area: data-studio
 audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
-  - explore.md
+  - explore-recordings.md
   - profile.md
   - bring-in-data.md
   - quality-analyzer.md
 ---
 
-**Explore > Images** in Data Studio shows an image dataset's pictures as a
+**Explore > Samples** in Data Studio shows an image dataset's pictures as a
 **Grid**, a **List** or one at a time in the **Viewer** (the first buttons
 of its toolbar). The view appears when you pick an image dataset (its Data
 Input in the rail). It works for any image dataset: the facts come from the
-dataset's [index table](bring-in-data.md#the-image-index).
+dataset's [index table](bring-in-data.md#the-image-index). For a set of
+recordings the same view shows and plays sounds: see [Look at and listen to a
+set of recordings](explore-recordings.md).
 
 ## Filter and page
 
-- The chips filter by class (*All*, *Class 0*, *Class 1*, or the class
-  names) and show the unreadable files when there are any. Once quality is
+- **Class** shows one class, or all. When the graph on the canvas reads the
+  set, **Part** shows its *train*, *validation* or *test* images, as the
+  graph's Data Split divides them.
+- **Search** finds a part of a file name, or of a class.
+- **Sort**: dataset order, smallest or largest first (by pixel count,
+  unreadable files last), blurriest first once measured, largest file first,
+  by file name, or a random order that stays the same.
+- The chips show the unreadable files when there are any. Once quality is
   measured ([Profile](profile.md#measure-image-quality)), there are also
   *Fails a check* and one chip per reason (*blurry*, *low contrast*,
   *dark*, *bright*, *duplicate*).
-- The filter holds in all three views.
+- All of them hold together, in all three views.
 - The arrows at the right turn the pages (*1 to 60 of 25,000*).
 
 ## Grid
@@ -40,7 +48,6 @@ The tiles fill the panel and scroll; hovering shows the file name.
 | **Tile** | The tile size, 64 to 256 px (typed or with - / +) |
 | **Fill** / **Fit** | Crop each image to its square, or show it whole |
 | **Show** | What a tile carries: its **Class** (bottom left), **Name** (bottom right), **Size** in pixels (top left) and **Flags**, the first failed check (top right, *blurry +1*) |
-| **Sort** | Dataset order, smallest first, largest first (by pixel count, unreadable files last) or, once measured, blurriest first |
 
 Click a tile to pick it (a ring and a wash). The panel at the right shows it
 larger with its row, label, original size and colour, size on disk and path
@@ -57,7 +64,7 @@ ones on screen first.
 A row per image: thumbnail, file, class, size, channels, size on disk and
 quality (*not measured* until it is). Click a column to sort by it (File by
 name, Class, Size smallest or largest first, On disk largest first, Quality
-blurriest first); a third click goes back to dataset order. Double-click a
+blurriest first; Part when it shows); a third click goes back to dataset order. Double-click a
 row to open it in the viewer.
 
 ## Viewer
@@ -109,9 +116,12 @@ Normalize is left out so the pictures stay viewable. The section runs again
 when the graph's image steps change. To change the steps, see
 [Prepare images with the image recipe](image-recipe.md).
 
+Changed in 1.0.8: the view was named *Images*.
+
 ## Related
 
 - [Profile a dataset](profile.md)
+- [Look at and listen to a set of recordings](explore-recordings.md)
 - [Bring data into Data Studio](bring-in-data.md)
 - [Quality Analyzer](quality-analyzer.md)
 - [Image transforms](../../reference/nodes/categories/preprocessing.md#image-transforms)

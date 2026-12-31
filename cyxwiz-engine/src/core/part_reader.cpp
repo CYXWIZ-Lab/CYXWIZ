@@ -1,9 +1,11 @@
 #include "part_reader.h"
 
 #include "arrow_number.h"
+#include "data_budget.h"
 #include "feature_column_gather.h"
 #include "label_policy.h"
 #include "missing_values.h"
+#include "path_text.h"
 
 #include <arrow/api.h>
 #include <fmt/format.h>
@@ -12,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -78,15 +81,28 @@ void CopyNumbers(const From* from, size_t count, To* to) {
 }
 
 // Whether `value` is kept as it is by a whole number type (true for the others).
-bool Fits(double value, DataType dtype) {
-    if (dtype == DataType::Float32 || dtype == DataType::Float64) return true;
-    const double most = dtype == DataType::Int32 ? 2147483647.0 : 9007199254740992.0;  // 2^53: whole in a double
-    return std::trunc(value) == value && std::fabs(value) <= most;
+// From 2^53 on a double may stand for another whole number than its text.
+template <typename Whole, typename Number>
+bool FitsWhole(Number value) {
+    if constexpr (std::is_integral_v<Number>) {
+        return std::in_range<Whole>(value);
+    } else {
+        return std::trunc(value) == value && std::fabs(value) < 9007199254740992.0 && std::in_range<Whole>(static_cast<int64_t>(value));
+    }
+}
+template <typename Number>
+bool Fits(Number value, DataType dtype) {
+    switch (dtype) {
+        case DataType::Int32: return FitsWhole<int32_t>(value);
+        case DataType::Int64: return FitsWhole<int64_t>(value);
+        case DataType::UInt8: return FitsWhole<uint8_t>(value);
+        default: return true;
+    }
 }
 
 [[noreturn]] void RefuseNumber(const std::string& where, int64_t row, double value, DataType dtype) {
     throw std::runtime_error(where + "row " + std::to_string(row) + " holds " + fmt::format("{}", value) + ", which " + StoredTypeId(dtype) +
-                             " cannot keep. Set the pin's Stored as to float32.");
+                             " cannot keep as it is. Set the pin's Stored as to float32.");
 }
 
 // A column of names as texts; any other one as it is.
@@ -222,37 +238,74 @@ public:
             });
             if (!whole) return false;
         }
-        return true;
+        return KeepRows(preparation);
     }
 
     void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {
-        scratch.rows.assign(batch.rows.begin(), batch.rows.end());
         auto* values = reinterpret_cast<float*>(out);
+        const size_t width = columns_.size();
+        if (!kept_.empty()) {
+            for (const uint32_t row : batch.rows) values = std::copy_n(kept_.data() + row * width, width, values);
+            return;
+        }
+        scratch.rows.assign(batch.rows.begin(), batch.rows.end());
+        Gather(scratch.rows, values);
+    }
+
+private:
+    void Gather(const std::vector<int64_t>& rows, float* values) const {
         const size_t width = columns_.size();
         for (size_t c = 0; c < width; ++c) {
             if (parsed_[c].empty()) {
-                GatherNumberColumn(*columns_[c], scratch.rows.data(), scratch.rows.size(), static_cast<int64_t>(rows_), values + c, width);
+                GatherNumberColumn(*columns_[c], rows.data(), rows.size(), static_cast<int64_t>(rows_), values + c, width);
             } else {
-                for (size_t i = 0; i < batch.rows.size(); ++i) values[i * width + c] = parsed_[c][batch.rows[i]];
+                for (size_t i = 0; i < rows.size(); ++i) values[i * width + c] = parsed_[c][static_cast<size_t>(rows[i])];
             }
         }
     }
 
-private:
+    // The columns row after row, so a row of a batch is one copy and not a jump
+    // into each column. As the table batchers do, up to a quarter of the data
+    // budget; a larger table is gathered for each batch.
+    bool KeepRows(const PartPreparation& preparation) {
+        constexpr size_t kAtOnce = 256;  // a block of wide rows stays in the processor's cache
+        static_assert(kRowsBetweenStops % kAtOnce == 0);
+        kept_ = {};
+        const size_t width = columns_.size();
+        if (width < 2 || rows_ > DataBudgetBytes() / 4 / sizeof(float) / width) return true;
+        std::vector<float> kept(rows_ * width);
+        std::vector<int64_t> rows;
+        for (size_t from = 0; from < rows_; from += kAtOnce) {
+            if (from % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+            rows.resize(std::min(kAtOnce, rows_ - from));
+            std::iota(rows.begin(), rows.end(), static_cast<int64_t>(from));
+            Gather(rows, kept.data() + from * width);
+        }
+        kept_ = std::move(kept);
+        parsed_.assign(width, {});
+        return true;
+    }
+
     std::vector<std::vector<float>> parsed_;  // of the columns stored as text; empty for the others
+    std::vector<float> kept_;                 // [rows, columns]; empty: gathered from the columns
 };
 
 class CategoryReader final : public TableReader {
 public:
-    explicit CategoryReader(const PartSource& source) : TableReader(source), policy_(source.classes) {
+    explicit CategoryReader(const PartSource& source, std::vector<size_t> row = {}) : TableReader(source), classes_(source.classes) {
+        format_.row = std::move(row);
         if (!IsText(Column()) && !IsNumericBatchFeatureType(Column().type()) && Column().type()->id() != arrow::Type::BOOL)
             RefuseStored(0, "Category reads whole numbers and texts");
     }
 
     bool Prepare(const PartPreparation& preparation) override {
         // The label's numbers that are its classes are read where they lie.
+        policy_ = classes_;
         if (policy_ && policy_->classes.empty() && !IsText(Column())) return true;
-        if (!policy_) policy_ = Values(preparation);
+        if (!policy_) {
+            RefuseNumbersNotToldApart(preparation);
+            policy_ = Values(preparation);
+        }
         return Number(preparation);
     }
 
@@ -271,6 +324,24 @@ public:
     }
 
 private:
+    // Categories are told apart as doubles, and from 2^53 on two whole numbers
+    // can be one double.
+    void RefuseNumbersNotToldApart(const PartPreparation& preparation) const {
+        const auto stored = Column().type()->id();
+        if (stored != arrow::Type::INT64 && stored != arrow::Type::UINT64) return;
+        int64_t start = 0;
+        for (const auto& chunk : Column().chunks()) {
+            WithNumbers(*chunk, [&](const auto* numbers) {
+                for (int64_t i = 0; i < chunk->length(); ++i) {
+                    if (Fits(static_cast<double>(numbers[i]), DataType::Int64) || !preparation.Uses(static_cast<size_t>(start + i))) continue;
+                    throw std::runtime_error(Here() + "row " + std::to_string(start + i) + " holds " + std::to_string(numbers[i]) +
+                                             ", and numbers this large are not told apart. Make text of the column with a step: each is a category of its own then.");
+                }
+            });
+            start += chunk->length();
+        }
+    }
+
     // The Train rows' values by class number, from the fitted step or fitted now.
     std::shared_ptr<const LabelPolicy> Values(const PartPreparation& preparation) const {
         auto policy = std::make_shared<LabelPolicy>();
@@ -290,6 +361,8 @@ private:
             if (summary.fraction)
                 throw std::runtime_error(Here() + "it holds " + fmt::format("{}", summary.first_fraction) +
                                          ", and a category is a whole number or a text. Read the column as Numbers, or round it with a step.");
+            if (!std::all_of(summary.class_names.begin(), summary.class_names.end(), [](const std::string& name) { return IsUtf8(name); }))
+                throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
             fitted.kind = kCategoryValues;
             fitted.node = pin_.name;
             for (size_t row = 0; row < rows_; ++row) fitted.fitted_on += preparation.PartOf(row) == 0;
@@ -355,7 +428,8 @@ private:
         return true;
     }
 
-    std::shared_ptr<const LabelPolicy> policy_;
+    const std::shared_ptr<const LabelPolicy> classes_;  // the run's, for its label
+    std::shared_ptr<const LabelPolicy> policy_;         // those, else the values numbered here
     std::vector<int32_t> ids_;  // one a row; empty: the column's own numbers are the classes
 };
 
@@ -373,6 +447,7 @@ public:
     bool Prepare(const PartPreparation& preparation) override {
         ids_ = {};
         ids_.starts.reserve(rows_ + 1);
+        format_.longest = 1;
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
             if (!cell.empty() && preparation.Uses(static_cast<size_t>(row))) encode_(cell, ids_.values);
             ids_.EndRow(pin_.cut_after);
@@ -432,6 +507,7 @@ public:
     }
 
     bool Prepare(const PartPreparation& preparation) override {
+        format_.longest = 1;
         if (IsText(Column())) return Parse(preparation);
         int64_t row = 0;
         for (const auto& chunk : Column().chunks()) {
@@ -442,9 +518,8 @@ public:
                 format_.longest = std::max(format_.longest, static_cast<size_t>(list.length));
                 if (format_.dtype == DataType::Float32) continue;
                 WithNumbers(*list.values, [&](const auto* numbers) {
-                    if (std::is_integral_v<std::remove_cvref_t<decltype(*numbers)>> && format_.dtype == DataType::Int64) return;
                     for (int64_t k = list.from; k < list.from + list.length; ++k)
-                        if (!Fits(static_cast<double>(numbers[k]), format_.dtype)) RefuseNumber(Here(), row, static_cast<double>(numbers[k]), format_.dtype);
+                        if (!Fits(numbers[k], format_.dtype)) RefuseNumber(Here(), row, static_cast<double>(numbers[k]), format_.dtype);
                 });
             }
         }
@@ -614,7 +689,7 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     std::vector<MissingColumn> missing, all;
     for (const auto& reader : readers_) reader->CountMissing(all);
     for (MissingColumn& column : all)  // a column two pins read is named once
-        if (std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
+        if (column.rows > 0 && std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
     ThrowIfMissingValues(kLoader, missing, static_cast<int64_t>(rows_));
 
     std::map<std::string, const PartReader*> prepared;
@@ -658,7 +733,10 @@ const PartReader* PartReaders::Find(const std::string& pin) const {
     return found == readers_.end() ? nullptr : found->get();
 }
 
-std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) { return std::make_unique<NumbersReader>(source); }
+std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) {
+    if (source.classes) return std::make_unique<CategoryReader>(source, std::vector<size_t>{1});
+    return std::make_unique<NumbersReader>(source);
+}
 std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source) { return std::make_unique<CategoryReader>(source); }
 std::unique_ptr<PartReader> MakeTextReader(const PartSource& source) { return std::make_unique<TextReader>(source); }
 std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source) { return std::make_unique<NumberListReader>(source); }

@@ -828,7 +828,7 @@ MainWindow::MainWindow()
         node_editor_->SetOpenDataStudioImagesCallback([this](const std::string& dataset, bool prepare) {
             if (!data_studio_panel_) return;
             if (prepare) data_studio_panel_->ShowPrepare(dataset);
-            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Images);
+            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Samples);
         });
         node_editor_->SetOpenDataStudioQueryCallback([this](const std::string& dataset, const std::string& sql) {
             if (data_studio_panel_) data_studio_panel_->ShowQuery(dataset, sql);
@@ -2674,7 +2674,7 @@ MainWindow::MainWindow()
     });
 
     // A recording's preview plays it, and shows the open graph's Mel of it.
-    asset_browser_->SetClipPreview(audio_player_.get(), [this]() -> const cyxwiz::clip::GraphMel* {
+    const cyxwiz::ClipView::GraphMelSource graph_mel = [this]() -> const cyxwiz::clip::GraphMel* {
         if (!node_editor_ || !live_compile_) return nullptr;
         const std::string& file = node_editor_->GetCurrentFilePath();
         const std::string seen = std::to_string(live_compile_->GraphRevision()) + '\n' + file;
@@ -2684,7 +2684,9 @@ MainWindow::MainWindow()
                                                          cyxwiz::PathText(cyxwiz::PathFromText(file).stem()));
         }
         return clip_graph_mel_ ? &*clip_graph_mel_ : nullptr;
-    });
+    };
+    asset_browser_->SetClipPreview(audio_player_.get(), graph_mel);
+    data_studio_panel_->SetSounds(audio_player_.get(), graph_mel);
 
     // Set up asset browser callback for "Open in Node Editor" (.cyxgraph files)
     asset_browser_->SetOnOpenInNodeEditor([this](const std::string& path) {
@@ -7395,6 +7397,7 @@ void MainWindow::OnProjectClosed(const std::string& project_root) {
     if (node_editor_) node_editor_->CancelOwnedBackgroundWork();
 
     if (console_) console_->CloseProject(project_root);
+    if (data_studio_panel_) data_studio_panel_->StopSounds();
 
     // Note: Settings should be saved before CloseProject() is called
     // (the toolbar handles this in its Close Project menu action)

@@ -236,7 +236,15 @@ void TestRegistry() {
     TypeOfData broken = cloud;
     broken.id = "broken";
     broken.recognise = [](const ColumnSample&) -> TypeGuess { throw std::runtime_error("no"); };
+    broken.told_by_storage = [](const std::shared_ptr<arrow::DataType>&) -> bool { throw std::runtime_error("no"); };
     Check(types.Register(broken, &error) && Find("t", Texts({"a b"})).id == kTextType, "a type that throws is passed over");
+    bool passed = true;
+    try {
+        passed = !types.ToldByStorage(arrow::utf8());
+    } catch (const std::exception&) {
+        passed = false;
+    }
+    Check(passed, "and so when it is asked of a stored type");
     const auto held = types.Find("point_cloud");
     Check(types.RemoveByProvider("com.example.points") == 2 && !types.Find("point_cloud") && held->word == "Point cloud", "its plugin takes its types away; one in use stays alive");
     Check(types.RemoveByProvider("") == 0 && types.All().size() == 6, "the built-in ones stay");

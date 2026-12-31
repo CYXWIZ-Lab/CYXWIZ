@@ -13,7 +13,8 @@
 #include "../../core/data_studio_presentation.h"
 #include "query_editor.h"
 #include "profile_view.h"
-#include "image_gallery_view.h"
+#include "samples_view.h"
+#include "../clip_view.h"
 #include "missing_view.h"
 #include "outliers_view.h"
 #include "correlation_view.h"
@@ -47,11 +48,13 @@ class NodeEditor;
 
 namespace cyxwiz {
 
+class SoundGalleryView;
+
 class DataStudioPanel {
 public:
     // Explore's tabs, in the order they show.
-    // Images shows only for an image dataset.
-    enum class ExploreTab { Query, Profile, Images, Missing, Outliers, Correlation, Distribution, Tests, Regression, TimeToEvent, Groups, Projection, Series, Forecast, Signal, Text, Visualize, Plugins };
+    // Samples shows only for a dataset whose samples have a preview (images, recordings).
+    enum class ExploreTab { Query, Profile, Samples, Missing, Outliers, Correlation, Distribution, Tests, Regression, TimeToEvent, Groups, Projection, Series, Forecast, Signal, Text, Visualize, Plugins };
 
     DataStudioPanel();
     ~DataStudioPanel() = default;
@@ -76,6 +79,12 @@ public:
     void SetOpenPluginManagerCallback(std::function<void()> cb) {
         if (plugins_) plugins_->open_plugin_manager = std::move(cb);
     }
+
+    // Explore > Samples plays recordings with this, one sound at a time with
+    // the Engine's other windows, and shows the open graph's Mel of them.
+    void SetSounds(AudioPlayer* player, ClipView::GraphMelSource graph_mel);
+    // The project closes: what Samples plays stops.
+    void StopSounds() { samples_->Leave(); }
 
     // Opens Explore > Profile on a dataset (a dashboard's "Edit roles").
     void ShowProfile(const std::string& dataset_name);
@@ -139,7 +148,10 @@ public:
 private:
     std::unique_ptr<QueryEditor> query_editor_;
     std::unique_ptr<ProfileView> profile_;
-    std::unique_ptr<ImageGalleryView> gallery_;
+    std::unique_ptr<SamplesView> samples_;
+    ImageGalleryView* images_ = nullptr;     // samples_'s two kinds
+    SoundGalleryView* recordings_ = nullptr;
+    bool samples_shown_ = false;             // drawn in this frame
     std::unique_ptr<MissingView> missing_;
     std::unique_ptr<OutliersView> outliers_;
     std::unique_ptr<CorrelationView> correlation_;
@@ -186,6 +198,7 @@ private:
     std::string StepBlocker(const std::vector<std::string>& inputs) const;
     std::string TurnIntoStep(const std::string& sql, const std::vector<std::string>& inputs);
     void ShowOnCanvas(const std::vector<int>& node_ids);
+    void RenderWindow();
     void RenderHeader();
     // Beside the job (height = the body's), or stacked above it in a narrow
     // panel (height 0: as tall as its lists, at most max_height).

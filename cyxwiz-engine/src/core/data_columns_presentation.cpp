@@ -71,6 +71,7 @@ SetColumns SetOf(const ColumnsFacts& facts) {
     ColumnSettings settings;
     settings.types = facts.types;
     settings.label = facts.label;
+    settings.more_targets = facts.more_targets;
     for (const auto& [column, role] : facts.kept_out) settings.kept_out.push_back(column);
     return TableColumns(arrow::Schema(std::move(fields)), settings, &facts.samples);
 }
@@ -128,6 +129,9 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
         if (column.label) {
             row.can_turn_off = false;
             row.use_note = "the label, chosen on the Data Input";
+        } else if (column.target > 0) {
+            row.can_turn_off = false;
+            row.use_note = "the loss reads it with the label";
         } else if (column.type.empty()) {
             row.type.reason = row.use_note = NoTypeReason(sample);
         } else if (role && role->second != "ignore") {
@@ -154,17 +158,31 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     return view;
 }
 
+// The row's column alone, as SetOf gives it: the guess is not made again for
+// every other one.
+static SetColumn ColumnOf(const ColumnsFacts& facts, const ColumnRow& row) {
+    ColumnsFacts one;
+    one.samples = {facts.samples[row.column]};
+    one.types = facts.types;
+    one.kept_out = facts.kept_out;
+    if (!row.can_turn_off) {
+        one.label = facts.label;
+        one.more_targets = facts.more_targets;
+    }
+    return SetOf(one).front();
+}
+
 void SetUse(ColumnsFacts& facts, const ColumnRow& row, bool in_use) {
     if (!row.can_turn_off || row.in_use == in_use) return;
     std::erase_if(facts.kept_out, [&](const auto& role) { return role.first == row.name; });
     if (!in_use) facts.kept_out.emplace_back(row.name, "ignore");
-    else if (!SetOf(facts)[row.column].in_use && !row.type.id.empty()) facts.types[row.name] = row.type.id;
+    else if (!ColumnOf(facts, row).in_use && !row.type.id.empty()) facts.types[row.name] = row.type.id;
 }
 
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type) {
     const bool was_in_use = row.in_use;
     facts.types.erase(row.name);
-    const SetColumn found = SetOf(facts)[row.column];
+    const SetColumn found = ColumnOf(facts, row);
     if (found.type != type || found.in_use != was_in_use) facts.types[row.name] = type;
 }
 

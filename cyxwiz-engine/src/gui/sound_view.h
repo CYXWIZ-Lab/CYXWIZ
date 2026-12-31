@@ -39,7 +39,8 @@ public:
     // Scaled to its peak. `position`: the playhead, in seconds; below 0: none.
     // `times`: a line of them under it; a row of a list has its length instead.
     void Waveform(const WaveformPeaks& peaks, double length, double position, float height, bool times = true);
-    void MelImage(const MelPicture& mel, float height);
+    // `from`, `to`: the part of its width shown, 0 to 1.
+    void MelImage(const MelPicture& mel, float height, float from = 0.0f, float to = 1.0f);
 
 private:
     void ReleaseMel();

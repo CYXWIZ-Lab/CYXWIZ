@@ -1,6 +1,6 @@
 #pragma once
 
-// Explore > Images > Viewer: one image at full size. Zoom (Fit, 100 %, a typed
+// Explore > Samples > Viewer: one image at full size. Zoom (Fit, 100 %, a typed
 // percent, - / +, the wheel), drag to pan, rotate and flip the view, one
 // channel at a time, a pixel grid and a checkerboard; the pixel under the
 // cursor, a histogram per channel and the pixels around the cursor. Nothing

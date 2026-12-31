@@ -33,8 +33,8 @@ text, images and audio) is in [Data Input formats](data-input-formats.md).
 | Tab | What it holds |
 | --- | --- |
 | **Source** | The file or folder and how its rows are used (next section) |
-| **Preview** | The first rows; for an image folder, its first 24 images with their class once it is loaded (Data Studio's **Explore > Images** shows them all) |
-| **Profile** | The loaded data's profile; for an image folder, the image profile (counts, classes, sizes, prepared sets; see [Profile](../user-guide/data-studio/profile.md)) |
+| **Preview** | The first rows; for an image folder, its first 24 images with their class once it is loaded (Data Studio's **Explore > Samples** shows them all) |
+| **Profile** | The loaded data's profile; for an image folder, the image profile (counts, classes, sizes, prepared sets), and for recordings theirs (lengths, levels, what was found; see [Profile](../user-guide/data-studio/profile.md)) |
 | **Rows and columns** | Which columns load, the rows to skip and the row limit. Not shown for an image or audio folder, which has no rows to read. |
 | **Memory** | How the data is held, and unloading it |
 | **Audit** | A check of the loaded dataset |

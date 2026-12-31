@@ -840,7 +840,8 @@ TensorFlow, Keras and PyCyxWiz refuse both nodes by name.
   per pin: its type, what it is wired to and, after Compile, which layers
   read its lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
-  speech file*.
+  speech file*, and **Explore > Samples** plays them with their text (see
+  [Look at and listen to a set of recordings](../data-studio/explore-recordings.md)).
 
 The settings are saved with the graph. A reopened project loads the file
 again with them, also when Train loads it without opening the dialog.

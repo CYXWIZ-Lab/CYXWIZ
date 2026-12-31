@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-31
 related:
   - remove-noise.md
   - ../../main-window/data-input-formats.md
@@ -68,6 +68,12 @@ class names can use any language's letters.
 
 Several channels are averaged into one. The classes are numbered in the order
 of their names (`2` before `10`), the same for class folders and a labels CSV.
+
+Listen to the set before you train on it: **Data Studio > Explore > Samples**
+plays the recordings, shows what the model hears of each, and finds the quiet,
+silent, clipped, copied and unreadable ones. **Explore > Profile** shows the
+lengths and levels by class or speaker. See [Look at and listen to a set of
+recordings](../data-studio/explore-recordings.md).
 
 Next, add a **Mel Spectrogram**, **Spectrogram**, **MFCC**, **Kaldi
 Filterbank** or **Chroma** node after the Data Loader: it turns the sound into
