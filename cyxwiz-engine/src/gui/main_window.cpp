@@ -365,8 +365,7 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
     }
 
     if (probe.valid) {
-        observed.parameter_count =
-            static_cast<size_t>(std::max(0, probe.num_parameters));
+        observed.parameter_count = probe.num_parameters;
         observed.layer_count =
             static_cast<size_t>(std::max(0, probe.num_layers));
         observed.optimizer_state_present = probe.has_optimizer_state;
@@ -1824,8 +1823,7 @@ MainWindow::MainWindow()
                 is_cyxmodel && options.include_training_history &&
                 metrics_available;
             if (result.success) {
-                input.expected.parameter_count = static_cast<size_t>(
-                    std::max(0, result.num_parameters));
+                input.expected.parameter_count = result.num_parameters;
                 if (is_cyxmodel) {
                     input.expected.layer_count = static_cast<size_t>(
                         std::max(0, result.num_layers));

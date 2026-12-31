@@ -1,5 +1,6 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
+#include "artifact_parameter_count.h"
 #include "../../core/debug_preparation.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/studio_recording.h"
@@ -4830,17 +4831,17 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
 
             if (JsonBool(trace.payload,
                          "parameter_counts_comparable", false)) {
-                ImGui::Text("Parameters: expected %.0f, observed %.0f (%s)",
-                    JsonNumber(trace.payload, "expected_parameter_count"),
-                    JsonNumber(trace.payload, "observed_parameter_count"),
+                ImGui::TextWrapped("Parameters: expected %s, observed %s (%s)",
+                    ArtifactParameterCount(trace.payload, "expected_parameter_count").c_str(),
+                    ArtifactParameterCount(trace.payload, "observed_parameter_count").c_str(),
                     JsonBool(trace.payload,
                              "parameter_counts_match", false)
                         ? "match"
                         : "MISMATCH");
             } else if (JsonBool(trace.payload,
                                 "observed_parameter_count_available", false)) {
-                ImGui::Text("Parameters observed: %.0f",
-                    JsonNumber(trace.payload, "observed_parameter_count"));
+                ImGui::TextWrapped("Parameters observed: %s",
+                    ArtifactParameterCount(trace.payload, "observed_parameter_count").c_str());
             }
             if (JsonBool(trace.payload, "layer_counts_comparable", false)) {
                 ImGui::Text("Layers: expected %.0f, observed %.0f (%s)",

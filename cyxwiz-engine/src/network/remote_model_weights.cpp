@@ -2,6 +2,7 @@
 
 #include "../core/formats/cyxmodel_archive.h"
 #include "../core/formats/cyxmodel_format.h"
+#include "../core/model_parameter_count.h"
 
 #include <nlohmann/json.hpp>
 
@@ -87,8 +88,9 @@ RemoteModelWeights Decode(std::ifstream& input) {
         auto& shape = decoded.shapes[name];
         shape.reserve(rank);
         uint64_t elements = 1;  // A rank-zero scalar contains one Float32.
-        const auto capacity = static_cast<uint64_t>(std::numeric_limits<int>::max() - decoded.num_parameters);
-        if (!capacity) throw std::runtime_error("too many parameters for model metadata");
+        // Limit the product by the actual remaining Float32 payload. This
+        // also bounds the byte multiplication and each signed shape dimension.
+        const uint64_t capacity = payload_budget / sizeof(float);
         for (uint32_t axis = 0; axis < rank; ++axis) {
             uint64_t dim;
             read(&dim, sizeof(dim));
@@ -111,7 +113,7 @@ RemoteModelWeights Decode(std::ifstream& input) {
         payload_budget -= header + bytes;
         data.resize(bytes);
         read(data.data(), bytes);
-        decoded.num_parameters += static_cast<int>(elements);
+        decoded.num_parameters = cyxwiz::CheckedParameterSum(decoded.num_parameters, elements);
     }
     if (remaining || input.peek() != std::char_traits<char>::eof() || input.bad())
         throw std::runtime_error("unexpected data after the final tensor");

@@ -3,11 +3,13 @@
 // training, a placement that needs attention, and the memory-risk question.
 
 #include "../src/core/compile_report_presentation.h"
+#include "../src/core/graph_parameter_count.h"
 
 #include <cyxwiz/error_codes.h>
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace {
@@ -208,6 +210,16 @@ void CheckReady() {
     Check(r.config[0].rows[1].second == "text, loaded lazily, 52,681 samples", "backing: " + r.config[0].rows[1].second);
     in.issues.push_back({IssueLevel::Warning, -1, "", "No Local Debug (F6) run on this graph yet.", "CW-U-0201"});
     Check(BuildReport(in).verdict == "Ready to train, with 1 warning", "ready with a warning");
+    const auto maximum = (std::numeric_limits<long long>::max)();
+    in.config.parameters = GraphParameterTotal({{0, maximum - 1}, {1, 1}});
+    const auto large = BuildReport(in);
+    Check(large.tiles.size() == 4 && large.tiles[3].value == "9,223,372,036,854,775,807" &&
+              Contains(large.tiles[3].label, "out of range"),
+          "a valid count survives an unrepresentable float32 byte estimate");
+    in.config.parameters = GraphParameterTotal({{0, maximum}, {1, 1}});
+    Check(in.config.parameters == -1 && BuildReport(in).tiles.size() == 3 &&
+              GraphParameterTotal({{0, 15}, {1, -1}}) == -1,
+          "an overflowing or invalid sum leaves the parameter tile unavailable");
 }
 
 // The training-step memory (TOFIX178 6.0d): a tile and a breakdown group,
@@ -238,6 +250,10 @@ void CheckTrainingMemory() {
     const auto& group = r.config.back();
     Check(group.title == "Memory of a training step (estimate)" && group.rows.size() == 6, "memory group");
     Check(group.rows[0].first == "Weights" && Contains(group.rows[0].second, "1,228,097 parameters"), "weights row");
+    m.trained_elements = (std::numeric_limits<uint64_t>::max)();
+    Check(Contains(BuildReport(in).config.back().rows[0].second, "18,446,744,073,709,551,615 parameters"),
+          "the memory breakdown preserves unsigned element counts");
+    m.trained_elements = 1228097;
     Check(group.rows[2].first == "Optimizer state" && Contains(group.rows[2].second, "Adam keeps 2 per parameter"),
           "optimizer row: " + group.rows[2].second);
     Check(group.rows[3].first == "Kept state" && Contains(group.rows[3].second, "BatchNorm running statistics"),

@@ -182,7 +182,7 @@ struct PolicySnapshot {
     std::map<std::string, std::vector<uint8_t>> optimizers;  // the optimizers' files
     bool has_optimizers = false;
     std::optional<VecNormalize> normalizer;
-    int64_t parameters = 0;
+    uint64_t parameters = 0;
     int layers = 0;
 };
 // False with the reason: a tensor of a type a .cyxmodel cannot hold

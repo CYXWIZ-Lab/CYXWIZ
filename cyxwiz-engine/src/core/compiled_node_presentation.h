@@ -9,6 +9,7 @@
 #include "graph_compiler.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
@@ -77,6 +78,8 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
 
 // "3,002,048"
 std::string FormatCompiledCount(long long value);
+// Saved model counts cover the full unsigned range.
+std::string FormatParameterCount(uint64_t value);
 // "1.36 MB", "773.3 KB", "0 bytes" (1024-based, float32 elements in bytes).
 std::string FormatCompiledBytes(unsigned long long bytes);
 // "[96, 116]"
