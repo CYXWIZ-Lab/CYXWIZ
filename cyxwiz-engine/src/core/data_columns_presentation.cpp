@@ -158,17 +158,31 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     return view;
 }
 
+// The row's column alone, as SetOf gives it: the guess is not made again for
+// every other one.
+static SetColumn ColumnOf(const ColumnsFacts& facts, const ColumnRow& row) {
+    ColumnsFacts one;
+    one.samples = {facts.samples[row.column]};
+    one.types = facts.types;
+    one.kept_out = facts.kept_out;
+    if (!row.can_turn_off) {
+        one.label = facts.label;
+        one.more_targets = facts.more_targets;
+    }
+    return SetOf(one).front();
+}
+
 void SetUse(ColumnsFacts& facts, const ColumnRow& row, bool in_use) {
     if (!row.can_turn_off || row.in_use == in_use) return;
     std::erase_if(facts.kept_out, [&](const auto& role) { return role.first == row.name; });
     if (!in_use) facts.kept_out.emplace_back(row.name, "ignore");
-    else if (!SetOf(facts)[row.column].in_use && !row.type.id.empty()) facts.types[row.name] = row.type.id;
+    else if (!ColumnOf(facts, row).in_use && !row.type.id.empty()) facts.types[row.name] = row.type.id;
 }
 
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type) {
     const bool was_in_use = row.in_use;
     facts.types.erase(row.name);
-    const SetColumn found = SetOf(facts)[row.column];
+    const SetColumn found = ColumnOf(facts, row);
     if (found.type != type || found.in_use != was_in_use) facts.types[row.name] = type;
 }
 
