@@ -1,4 +1,5 @@
 #include "graph_training_launcher.h"
+#include "../core/dense_optimizer_node.h"
 #include "../core/training_activity.h"
 #include "graph_training_inputs.h"
 #include "../core/user_folders.h"
@@ -244,12 +245,7 @@ void ApplyLegacyOptimizerLoopParams(
         if (config.optimizer_node_id >= 0 && node.id != config.optimizer_node_id) {
             continue;
         }
-        if (node.type != NodeType::Adam &&
-            node.type != NodeType::SGD &&
-            node.type != NodeType::AdamW &&
-            node.type != NodeType::RMSprop &&
-            node.type != NodeType::Adagrad &&
-            node.type != NodeType::NAdam) {
+        if (!cyxwiz::IsSupportedOptimizerNodeType(node.type)) {
             continue;
         }
 
@@ -414,7 +410,8 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     const std::vector<MLNode>& nodes,
     const cyxwiz::TrainingConfiguration& config,
     cyxwiz::DataRegistry& registry,
-    const cyxwiz::RequestedRouteTrainingReadiness* route) {
+    const cyxwiz::RequestedRouteTrainingReadiness* route,
+    bool* device_only_blocker) {
     std::vector<cyxwiz::ValidationIssue> issues;
     const auto node_name = [&nodes](int node_id) {
         for (const auto& node : nodes) {
@@ -464,6 +461,7 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     }
 
     // 2. Device route qualification (only graphs that train a model).
+    const auto device_issue = issues.size();
     if (!config.layers.empty() && route != nullptr) {
         const cyxwiz::RequestedRouteTrainingReadiness& preview = *route;
         if (preview.route_available && preview.route_unresolved) {
@@ -481,13 +479,13 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
             if (can_fall_back) {
                 issues.push_back({cyxwiz::IssueLevel::Warning, -1, "",
                     "Training device " + device + " is not qualified for training (" +
-                        preview.message + "); the run would fall back to ArrayFire CPU. "
-                        "Run Preferences > Devices > Verify Selected to train on it.",
+                        preview.message + "). The run would fall back to ArrayFire CPU. "
+                        "Open Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             } else {
                 issues.push_back({cyxwiz::IssueLevel::Error, -1, "",
                     "Training device " + device + " is not qualified for training on this machine (" +
-                        preview.message + "). Run Preferences > Devices > Verify Selected before training.",
+                        preview.message + "). Open Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             }
         } else if (preview.route_available && preview.authorized &&
@@ -496,12 +494,15 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
             const std::string device = preview.route_name.empty()
                 ? std::string("the selected device") : "'" + preview.route_name + "'";
             issues.push_back({cyxwiz::IssueLevel::Info, -1, "",
-                "CPU recovery is not verified on this machine: if " + device +
+                "CPU recovery is not verified on this machine. If " + device +
                     " fails its launch check, the run stops instead of falling back to ArrayFire CPU. "
-                    "Preferences > Devices > Verify Selected now verifies the CPU route with the device.",
+                    "To enable recovery, open Preferences > Devices and choose Verify for the CPU.",
                 cyxwiz::errors::Training::InvalidTrainingSetup});
         }
     }
+
+    const bool refused_device = issues.size() > device_issue &&
+        issues[device_issue].level == cyxwiz::IssueLevel::Error;
 
     // 3. Data Input row limits that training does not apply.
     for (const auto& node : nodes) {
@@ -520,6 +521,12 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
                     std::to_string(table->num_rows()) + " rows and training uses all of them.",
                 cyxwiz::errors::Training::InvalidTrainingSetup});
         }
+    }
+    if (device_only_blocker) {
+        *device_only_blocker = refused_device &&
+            std::count_if(issues.begin(), issues.end(), [](const auto& i) {
+                return i.level == cyxwiz::IssueLevel::Error;
+            }) == 1;
     }
     return issues;
 }
@@ -611,7 +618,8 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     std::filesystem::path project_root,
     std::string canvas_prepared_dataset,
     cyxwiz::PreparedDataKey prepared_data_key,
-    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values) {
+    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values,
+    std::function<void(bool started, const std::string& why)> on_launch_end) {
 
     GraphTrainingLaunchResult result;
 
@@ -775,9 +783,13 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         preparation_node_editor_callback(true);
     }
 
+    // Set once the dispatch took the run: the completion's success also
+    // covers a launch that stopped at missing values.
+    auto launched = std::make_shared<std::atomic_bool>(false);
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
-        [steps = std::move(steps),
+        [launched,
+         steps = std::move(steps),
          run_start = std::move(run_start),
          config = std::move(config),
          &registry,
@@ -895,6 +907,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             setup.task_name = task.GetName();
             setup.task_stage = setup.stage = "TrainingSetup";
             setup.metric_scope = "task";
+            setup.training_task = true;
             setup.status = "running";
             setup.message = "Preparing graph materialization and training loaders...";
             cyxwiz::TrainingTraceCollector::Instance().RecordTaskEvent(std::move(setup), task.TraceStart());
@@ -915,6 +928,20 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             if (task.ShouldStop()) {
                 return;
             }
+
+            // The prepared table may predate BeginTrainingTrace. Record the
+            // observed handoff, never assign the cost of an earlier run to this one.
+            cyxwiz::TrainingTraceEvent preparation;
+            preparation.task_id = task.GetId();
+            preparation.task_name = task.GetName();
+            preparation.metric_scope = "materialization";
+            preparation.training_task = true;
+            preparation.stage = preparation.task_stage =
+                use_canvas ? (prepared_dataset == canvas_dataset ? "Canvas output" : "Cache hit") : "Direct input";
+            preparation.message = use_canvas ? prepared_origin : "Training reads the loaded dataset.";
+            preparation.status = "completed";
+            preparation.task_progress = 1.0f;
+            cyxwiz::TrainingTraceCollector::Instance().RecordTaskEvent(std::move(preparation), task.TraceStart());
 
             std::string effective_dataset_name = dataset_name;
             std::string effective_label_column = label_column;
@@ -1055,6 +1082,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             }
 
             task.ReportProgress(1.0f, "Training started");
+            launched->store(true);
             task.MarkCompleted("Training started", "started");
             PostPlotPanelUpdate(
                 plot_panel,
@@ -1063,7 +1091,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 });
         });
     launch_task->SetCompletionCallback(
-        [plot_panel, preparation_node_editor_callback](
+        [plot_panel, preparation_node_editor_callback, launched, on_launch_end = std::move(on_launch_end)](
             bool success,
             const std::string& error) {
             if (!success) {
@@ -1074,6 +1102,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 if (preparation_node_editor_callback) {
                     preparation_node_editor_callback(false);
                 }
+            }
+            if (!on_launch_end) return;
+            if (launched->load()) {
+                on_launch_end(true, std::string());
+            } else if (success) {
+                on_launch_end(false, std::string());  // stopped at missing values: on_missing_values said it
+            } else {
+                on_launch_end(false, error.empty() ? std::string("the training preparation was cancelled") : error);
             }
         });
     cyxwiz::AsyncTaskManager::Instance().Submit(launch_task);

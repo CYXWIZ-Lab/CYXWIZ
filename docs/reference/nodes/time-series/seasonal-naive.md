@@ -34,7 +34,7 @@ Repeat the latest seasonal cycle as a deterministic forecast baseline.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Predictions** | Dataset | Yes | 1 | Long-form actual/prediction rows for filtering and Regression Metrics |
+| **Predictions** | Dataset | Yes | 1 | Long-form actual/prediction rows for filtering and Regression Metrics. An empty feature list in a later step leaves prediction and error out |
 
 ## Settings
 

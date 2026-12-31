@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -155,6 +157,11 @@ void CheckSb3Steps(const char* argv0) {
         batch.next_observations = FromFixture(b.at("next_observations"));
         batch.dones = FromFixture(b.at("dones"));
         const auto l = learner.Step(batch, FromFixture(f.at("noise")[k]));
+        rl::OffPolicyUpdateMetrics report;
+        learner.Report(report);
+        Check(report.policy_health.has_value() == l.policy_updated, "only fresh actor updates have health data");
+        learner.Report(report);
+        Check(!report.policy_health, "the next report clears the previous reading");
         Check(l.policy_updated == ((k + 1) % 2 == 0), "the policy moves on every second step");
         critic += Host(l.critic_loss)[0];
         if (l.policy_updated) {
@@ -189,6 +196,50 @@ void CheckSb3Steps(const char* argv0) {
                 learner.NetworkPath().c_str());
 }
 
+void CheckActorWarmup(const char* argv0) {
+    std::ifstream in(FixturePath(argv0));
+    const json f = json::parse(in);
+    const auto& s = f.at("settings");
+    const size_t obs = s.at("observations"), act = s.at("actions"), hidden = s.at("hidden");
+    const auto& b = f.at("batches").at(0);
+    rl::ReplayBuffer::Batch batch;
+    batch.observations = FromFixture(b.at("observations"));
+    batch.actions = FromFixture(b.at("actions"));
+    batch.rewards = FromFixture(b.at("rewards"));
+    batch.next_observations = FromFixture(b.at("next_observations"));
+    batch.dones = FromFixture(b.at("dones"));
+    const Tensor noise = FromFixture(f.at("noise").at(0));
+    rl::Td3Config config;
+    config.policy_delay = 3;
+    config.actor_warmup_updates = 3;
+    rl::Td3Learner first(Networks(obs, act, hidden, 1), obs, act, config, 1);
+    const auto check = [&](rl::Td3Learner& learner, int step) {
+        const auto result = learner.Step(batch, noise);
+        Check(result.policy_updated == (step % 3 == 0), "warm-up keeps the policy delay");
+        std::map<std::string, OptimizerState> states;
+        std::string error;
+        Check(learner.ExportOptimizers(states, error), "warm-up exports Adam state");
+        const auto& actor = states.at("actor");
+        const int updates = step / 3;
+        const double rate = config.learning_rate * std::min(1.0, updates / 3.0);
+        Check(actor.step_count == updates && std::abs(actor.learning_rate - rate) < 1e-10,
+              "actor rate follows policy updates and stops at the configured rate");
+        for (const auto* name : {"q1", "q2"})
+            Check(states.at(name).step_count == step && states.at(name).learning_rate == config.learning_rate,
+                  "critic rate and update count remain unchanged");
+        return states;
+    };
+    first.Step(batch, noise);
+    first.Step(batch, noise);
+    check(first, 3);
+    const auto saved = check(first, 4);
+    rl::Td3Learner resumed(Networks(obs, act, hidden, 1), obs, act, config, 1);
+    std::string error;
+    Check(resumed.ImportOptimizers(saved, error), "restore warm-up optimizer state");
+    resumed.RestoreCounters(first.Counters());
+    for (int step = 5; step <= 12; ++step) check(resumed, step);
+}
+
 // ------------------------------------------------------- A small task
 
 // Reach: the observation is (x, target) with x, target in [-1, 1]; the action
@@ -217,10 +268,8 @@ rl::TrainingEnvironment Reach(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Reach";
     env.info.name = "Reach";
-    env.info.observation_size = 2;
-    env.info.action_size = 1;
-    env.info.action_low = {-1.0f};
-    env.info.action_high = {1.0f};
+    env.info.observation = {{"State", 2}};
+    env.info.actions = {{.low = -1.0f, .high = 1.0f}};
     env.info.max_episode_steps = 20;
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
@@ -288,6 +337,35 @@ Run TrainReach(rl::Td3Config config, int copies, rl::Td3TrainedState* trained = 
     return run;
 }
 
+void CheckHealth() {
+    std::vector<float> a(40), q1(20), q2(20);
+    const auto sample = [&]() {
+        return rl::PolicyHealthSample{Tensor({20, 2}, a.data()), Tensor({20, 1}, q1.data()),
+                                      Tensor({20, 1}, q2.data())};
+    };
+    for (size_t i = 0; i < 20; ++i) {
+        a[2 * i] = i < 19 ? -1.0f : 0.0f;
+        a[2 * i + 1] = i % 2 ? 1.0f : -1.0f;
+        q1[i] = i % 2 ? 3.0f : 1.0f;
+        q2[i] = i % 2 ? 1.0f : 3.0f;
+    }
+    auto batch = sample();
+    const auto h = batch.Take();
+    Check(h && h->Concentrated() && std::abs(h->lower - 0.95f) < 1e-5f &&
+              std::abs(h->upper - 0.5f) < 1e-5f && std::abs(h->near_limit - 0.975f) < 1e-5f,
+          "one saturated dimension is visible even with a balanced second dimension");
+    Check(h && h->q1 == 2.0f && h->q2 == 2.0f && h->critic_gap == 2.0f,
+          "opposing critic differences do not cancel");
+    Check(!batch.Take(), "a report cannot reuse a previous sample");
+    for (size_t i = 0; i < 20; ++i) a[2 * i] = i % 2 ? 1.0f : -1.0f;
+    const auto balanced = sample().Take();
+    Check(balanced && !balanced->Concentrated() && balanced->near_limit == 1.0f,
+          "reaching both bounds is different from staying at one");
+    rl::PolicyHealthSample tiny{Tensor({1, 2}, a.data()), Tensor({1, 1}, q1.data()), Tensor({1, 1}, q2.data())};
+    const auto one = tiny.Take();
+    Check(one && !one->Concentrated() && one->near_limit == 1.0f, "one row cannot trigger a warning");
+}
+
 void CheckReach() {
     rl::Td3TrainedState trained;
     const Run run = TrainReach(ReachConfig(), 1, &trained);
@@ -295,6 +373,10 @@ void CheckReach() {
     if (run.reports.empty()) return;
     const auto& first = run.reports.front();
     const auto& last = run.reports.back();
+    Check(!first.policy_health || first.updates > 0, "no actor diagnostics during warm-up");
+    Check(last.policy_health && last.policy_health->rows == static_cast<size_t>(ReachConfig().batch_size) &&
+              last.policy_health->dimensions == 1 && std::isfinite(last.policy_health->critic_gap) &&
+              last.policy_health->critic_gap >= 0.0f, "latest policy batch contributes a critic comparison");
     std::printf("Reach: return %.6f at %lld steps -> %.6f at %lld (%lld updates, critic %.8f, actor %.8f, %.0f steps/s, %s)\n",
                 first.mean_episode_return, static_cast<long long>(first.timesteps), last.mean_episode_return,
                 static_cast<long long>(last.timesteps), static_cast<long long>(last.updates), last.critic_loss,
@@ -346,20 +428,79 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment discrete = Reach(1);
-    discrete.info.discrete_actions = true;
+    discrete.info.actions = {{.choices = 2}};
     refused(discrete, ReachConfig(), "TD3 learns continuous actions");
     rl::TrainingEnvironment unbounded = Reach(1);
-    unbounded.info.action_high = {std::numeric_limits<float>::infinity()};
+    unbounded.info.actions[0].high = std::numeric_limits<float>::infinity();
     refused(unbounded, ReachConfig(), "bounded actions");
     rl::Td3Config no_delay = ReachConfig();
     no_delay.policy_delay = 0;
     refused(Reach(1), no_delay, "at least 1");
+    rl::Td3Config negative = ReachConfig();
+    negative.actor_warmup_updates = -1;
+    refused(Reach(1), negative, "actor warm-up");
     rl::Td3Config no_noise = ReachConfig();
     no_noise.action_noise_std = 0.0f;
     refused(Reach(1), no_noise, "noise std must be above 0");
     rl::Td3Config huge = ReachConfig();
+    // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
-    refused(Reach(1), huge, "does not fit on the training device");
+    refused(Reach(1), huge, "The replay buffer exceeds the supported row, column or byte range.");
+}
+
+// ------------------------------------------------------- numbers that are not finite
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A learner's Weights hold every one of its networks: a NaN put into a
+// parameter of each, in turn, is counted among them
+template <class Learner>
+void CheckWeightsHoldEveryNetwork(Learner& learner, const std::string& name) {
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s new weights are finite");
+    for (const auto& [network_name, network] : learner.Networks().Named()) {
+        const auto parameters = network->GetParameters();
+        auto spoiled = parameters;
+        Tensor& first = spoiled.begin()->second;
+        std::vector<float> values = Host(first);
+        values[0] = std::numeric_limits<float>::quiet_NaN();
+        first = Tensor(first.Shape(), values.data());
+        network->SetParameters(spoiled);
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, name + "'s weights hold its " + network_name + " network");
+        network->SetParameters(parameters);
+    }
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s weights are finite again");
+}
+
+// A learner's weights that are not finite end its run before the environment gets an action of them
+void CheckNumbersThatAreNotFinite() {
+    // ---- TD3's own weights: its six networks
+    {
+        rl::Td3Learner learner(Networks(2, 1, 8, 1), 2, 1, ReachConfig(), 1);
+        CheckWeightsHoldEveryNetwork(learner, "TD3");
+    }
+    // ---- A learning rate that blows the weights up, once the run learns (after its first report): it
+    // ends without a second one, and Reach is never asked for a step with an action that is not a number
+    {
+        auto not_finite = std::make_shared<int>(0);
+        rl::TrainingEnvironment env = Reach(1);
+        env.step = [step = env.step, not_finite](const float* actions, const plugin::PluginEnvironmentStepBuffers& out,
+                                                 std::string& error) {
+            if (!std::isfinite(actions[0])) ++*not_finite;
+            return step(actions, out, error);
+        };
+        rl::Td3Config wild = ReachConfig();
+        wild.learning_rate = 1e30f;
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::Td3Trainer trainer(std::move(env), Networks(2, 1, 32, 2), wild);
+        std::vector<int64_t> reports;
+        std::string error;
+        const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& m) { reports.push_back(m.timesteps); }, error);
+        Check(!ok && !trainer.Loop().EndedOnEnvironmentNumber() && Has(error, "The networks became NaN/inf after report 1 (") &&
+                  reports == std::vector<int64_t>{500} && *not_finite == 0,
+              "a TD3 run whose weights blow up ends without another report, and its environment gets no action that is "
+              "not a number (" + std::to_string(reports.size()) + " reports, " + std::to_string(*not_finite) + " such actions): " +
+                  error);
+    }
 }
 
 // ------------------------------------------------------- InvertedPendulum
@@ -418,7 +559,7 @@ void CheckPendulum(const std::filesystem::path& plugin) {
             double total = 0.0;
             for (int step = 0; step < 1000; ++step) {
                 const float a = Host(trained.networks.actor->Forward(Tensor({1, 4}, obs.data())))[0];
-                action[0] = info.action_low[0] + 0.5f * (a + 1.0f) * (info.action_high[0] - info.action_low[0]);
+                action[0] = info.actions[0].low + 0.5f * (a + 1.0f) * (info.actions[0].high - info.actions[0].low);
                 if (!batch->Step(action.data(), out, error)) break;
                 total += reward[0];
                 if (terminated[0] || truncated[0]) break;
@@ -435,8 +576,11 @@ void CheckPendulum(const std::filesystem::path& plugin) {
 int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     try {
+        CheckHealth();
         CheckSb3Steps(argv[0]);
+        CheckActorWarmup(argv[0]);
         CheckRefusals();
+        CheckNumbersThatAreNotFinite();
         CheckReach();
         if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     } catch (const std::exception& e) {

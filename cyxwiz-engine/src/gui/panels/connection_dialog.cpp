@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include "network/cloud_job_datasets.h"
 
 // Undefine Windows macros that conflict with protobuf STATUS_* enums
@@ -220,7 +221,10 @@ void ConnectionDialog::RenderNodeDiscoveryPanel() {
         show_search_filters_ = !show_search_filters_;
     }
     ImGui::SameLine();
-    ImGui::Text("| %zu nodes available", discovered_nodes_.size());
+    const auto count = [this](bool network::NodeDisplayInfo::*is) {
+        return static_cast<std::size_t>(std::count_if(discovered_nodes_.begin(), discovered_nodes_.end(), [is](const auto& node) { return node.*is; }));
+    };
+    ImGui::Text("| %s", NodeCountText(count(&network::NodeDisplayInfo::is_online), count(&network::NodeDisplayInfo::used_by_owner)).c_str());
 
     // Search filters (collapsible)
     if (show_search_filters_) {
@@ -268,6 +272,8 @@ void ConnectionDialog::RenderNodeTable() {
             ImGui::TableNextColumn();
             if (node.is_online) {
                 ImGui::TextColored(t.success, ICON_FA_CIRCLE " On");
+            } else if (node.used_by_owner) {
+                ImGui::TextColored(t.warning, ICON_FA_CIRCLE " Busy");
             } else {
                 ImGui::TextColored(t.pending, ICON_FA_CIRCLE " Off");
             }
@@ -277,6 +283,10 @@ void ConnectionDialog::RenderNodeTable() {
             if (ImGui::Selectable(node.name.c_str(), is_selected, ImGuiSelectableFlags_SpanAllColumns)) {
                 selected_node_index_ = i;
                 selected_node_id_ = node.node_id;
+            }
+            if (node.used_by_owner) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("Busy with its owner's own work");
             }
 
             // Device type
@@ -448,7 +458,7 @@ void ConnectionDialog::RefreshNodeList() {
     }
 
     spdlog::debug("Refreshing node list...");
-    if (client_->ListNodes(discovered_nodes_, true, 50)) {
+    if (client_->ListNodes(discovered_nodes_, true, 50, true)) {
         spdlog::debug("Discovered {} nodes", discovered_nodes_.size());
         // Keep the selection on the same node after the list changes.
         selected_node_index_ = -1;
@@ -721,6 +731,13 @@ void ConnectionDialog::ConnectToReservedNode() {
     }
 }
 
+// What the node's owner sees of the job in its list.
+std::string ConnectionDialog::JobName() const {
+    if (!node_editor_) return {};
+    const auto name = std::filesystem::path(node_editor_->GetCurrentFilePath()).stem().u8string();
+    return {name.begin(), name.end()};  // a message's text is UTF-8
+}
+
 void ConnectionDialog::StartP2PTraining() {
     spdlog::info("[DEBUG] StartP2PTraining called (INITIAL training, not new job)");
     spdlog::info("  IsConnected: {}", p2p_client_ ? p2p_client_->IsConnected() : false);
@@ -759,6 +776,7 @@ void ConnectionDialog::StartP2PTraining() {
     config.set_job_id(active_reservation_.job_id);
     config.set_job_type(cyxwiz::protocol::JOB_TYPE_TRAINING);
     config.set_priority(cyxwiz::protocol::PRIORITY_NORMAL);
+    config.set_name(JobName());
     config.set_model_definition(graph_json);
     config.set_dataset_uri(dataset_uri_);
     // The graph's Data Loader node owns these; the job carries the same
@@ -985,6 +1003,7 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     config.set_job_id(new_job_id);
     config.set_job_type(cyxwiz::protocol::JOB_TYPE_TRAINING);
     config.set_priority(cyxwiz::protocol::PRIORITY_NORMAL);
+    config.set_name(JobName());
     config.set_model_definition(graph_json);
     config.set_dataset_uri(dataset_uri_);
     config.set_batch_size(loop.batch_size);
@@ -1021,10 +1040,32 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     // Check if streaming is active - if not, we need to reconnect and use SendJob + StartTrainingStream
     // This happens when user stopped previous training and wants to start a new one
     bool send_success = false;
+    // Called before the node can answer: its refusal belongs to the new job
+    const auto show_new_job = [&] {
+        if (!p2p_training_panel_) return;
+        // Store training config for .cyxmodel export
+        p2p_training_panel_->SetTrainingConfig(
+            graph_json,
+            loop.epochs,
+            loop.batch_size,
+            0.001f  // Default learning rate
+        );
+
+        p2p_training_panel_->StartMonitoring(
+            new_job_id,
+            active_reservation_.node_endpoint
+        );
+        p2p_training_panel_->Show();
+        spdlog::info("P2P Training Panel: Started monitoring for new job {}", new_job_id);
+    };
     if (p2p_client_->IsStreaming()) {
         // Stream is active, use SendNewJobConfig to send via existing stream
         spdlog::info("Stream active - sending new job config via existing stream");
+        show_new_job();
         send_success = p2p_client_->SendNewJobConfig(config);
+        if (!send_success && p2p_training_panel_) {
+            p2p_training_panel_->OnErrorUpdate("The job could not be sent to the node.", true);
+        }
     } else {
         // Stream is not active (was stopped/closed), need to reconnect and use SendJob + StartTrainingStream
         spdlog::info("Stream not active - need to reconnect to node first");
@@ -1082,9 +1123,11 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
             });
 
             // Start the training stream
+            show_new_job();
             if (!p2p_client_->StartTrainingStream(new_job_id)) {
                 reservation_error_ = "Failed to start training stream: " + p2p_client_->GetLastError();
                 spdlog::error("{}", reservation_error_);
+                if (p2p_training_panel_) p2p_training_panel_->OnErrorUpdate(reservation_error_, true);
                 return;
             }
             spdlog::info("Training stream restarted successfully");
@@ -1101,27 +1144,6 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     }
 
     spdlog::info("New job config sent to Server Node successfully!");
-
-    // Reset waiting state
-    p2p_client_->SetWaitingForNewJob(false);
-
-    // Update P2P training panel with new job ID
-    if (p2p_training_panel_) {
-        // Store training config for .cyxmodel export
-        p2p_training_panel_->SetTrainingConfig(
-            graph_json,
-            loop.epochs,
-            loop.batch_size,
-            0.001f  // Default learning rate
-        );
-
-        p2p_training_panel_->StartMonitoring(
-            new_job_id,
-            active_reservation_.node_endpoint
-        );
-        p2p_training_panel_->Show();
-        spdlog::info("P2P Training Panel: Started monitoring for new job {}", new_job_id);
-    }
 
     job_tokens.running = true;
     ++jobs_started_;

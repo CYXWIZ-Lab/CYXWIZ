@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace cyxwiz::rl {
 
@@ -35,6 +36,18 @@ public:
 
     int64_t Size() const { return size_; }
     int64_t Capacity() const { return capacity_; }
+    // Transitions added since the run began. The buffer holds the last Size()
+    // of them, transition t in row t % Capacity().
+    int64_t Added() const { return added_; }
+    // The values of a transition: observation, action, reward, next
+    // observation, done (what Read gives and Write takes, a row each)
+    size_t Width() const;
+    // Transitions [from, from + count), which the buffer still holds, to the host
+    std::vector<float> Read(int64_t from, int64_t count) const;
+    // A run's transitions back into an empty buffer, in order: `rows` [count x
+    // Width()] are the ones from `from` on. The first call sets where the
+    // buffer starts; each later one goes on where the last ended.
+    void Write(int64_t from, const float* rows, int64_t count);
     uint64_t Bytes() const;  // what the table holds on the device
     // What a buffer of `capacity` transitions holds on the device (0 for
     // none): per transition the observation and the next one, the action,
@@ -59,7 +72,7 @@ private:
     size_t observation_size_ = 0;
     size_t action_size_ = 0;
     int64_t size_ = 0;
-    int64_t next_ = 0;  // the row the next transition goes to
+    int64_t added_ = 0;  // the next transition goes to row added_ % capacity_
 };
 
 }  // namespace cyxwiz::rl

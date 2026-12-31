@@ -36,7 +36,9 @@ Data Loader --Data--> layers ... --> Loss <--Labels-- Data Loader
    **Predictions** or **Log Probabilities**, by loss).
 2. Link the Data Loader's **Labels** output to the loss's second input
    (**Labels** or **Targets**).
-3. Link the loss's **Loss** output to the optimizer's **Loss** input.
+3. Link the loss's **Loss** output to the optimizer's **Loss** input. A graph
+   trains with one optimizer: Compile refuses a second one that a loss
+   reaches.
 4. Optional: put one regularization node between the loss and the
    optimizer ([Regularization nodes](../../reference/nodes/categories/regularization.md)), or a
    learning-rate scheduler on the optimizer's **State** output
@@ -145,6 +147,10 @@ optimizer's **Loss** input, which takes any number of links.
   when both compare it with the clean clips of a [noise removal
   graph](remove-noise.md)), and two losses that read the labels in different
   ways.
+- On a [paired speech set](speech-data.md), a loss's **Targets** come from
+  the Data Loader's pins, a **Monotonic Alignment** node's **Durations** or a
+  **Duration Average**. Compile refuses targets made by another node of the
+  model, such as a second encoder's output.
 - The PyTorch code export writes every loss: a criterion for each, named
   after its target (`criterion_durations`, `criterion_speaker`; `head1`,
   `head2` ... when the losses share the labels), a `forward` that returns

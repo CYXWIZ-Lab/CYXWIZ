@@ -155,7 +155,8 @@ public:
     void SetPreparationState(bool is_preparing,
                              const std::string& status_message = "",
                              float progress = 0.0f);
-    void SetPreparationFailed(const std::string& error_message);
+    void SetPreparationFailed(const std::string& error_message, bool device_only = false);
+    bool ClearVerifiedDeviceFailure();
     bool IsPreparing() const;
     void RecordMaterializationProgress(const std::string& stage,
                                        const std::string& message,
@@ -240,11 +241,15 @@ public:
         std::function<void()> show_input;
     };
     void SetMissingValuesActions(MissingValuesActions actions) { missing_values_actions_ = std::move(actions); }
+    // `measure`: the key of the checkpoint's run's own measure (run_measure.h;
+    // empty: none), with its validation value at the checkpoint's epoch.
     void SetActiveCheckpointLoaded(const std::string& checkpoint_path,
                                    int checkpoint_epoch,
                                    float validation_loss,
                                    float validation_accuracy,
-                                   bool has_validation_metrics);
+                                   bool has_validation_metrics,
+                                   const std::string& measure,
+                                   std::optional<float> validation_measure);
 
     // Per-batch progress updates (thread-safe). Called from TrainingManager's
     // batch_cb so the dashboard shows live activity inside an epoch instead of
@@ -421,6 +426,7 @@ private:
     bool is_training_ = false;
     bool is_preparing_ = false;
     bool preparation_failed_ = false;
+    bool preparation_device_only_ = false;
     std::string preparation_status_message_;
     std::string preparation_error_message_;
     float preparation_progress_ = 0.0f;
@@ -458,6 +464,8 @@ private:
     bool has_checkpoint_validation_metrics_ = false;
     float checkpoint_val_loss_ = 0.0f;
     float checkpoint_val_accuracy_ = 0.0f;
+    std::shared_ptr<const RunMeasure> checkpoint_measure_;  // a loaded checkpoint's run's own measure
+    std::optional<float> checkpoint_val_measure_;  // the active checkpoint's validation value of its run's measure
     int checkpoint_epoch_ = 0;
     int checkpoint_step_ = 0;
     std::string active_model_provenance_;

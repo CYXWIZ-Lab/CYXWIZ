@@ -1,4 +1,6 @@
 #include "layer_capture_store.h"
+#include "studio_visual_store.h"
+#include "training_run_scores_json.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
 #include "debug_run_paths.h"
@@ -13,8 +15,90 @@
 #include <optional>
 #include <system_error>
 #include <utility>
+#include <chrono>
+#include <mutex>
+#include <shared_mutex>
+#include <set>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace cyxwiz {
+namespace sample_trace {
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PairCheck, kind)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PairAudit, validation, test)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GroupAudit, basis, assigned, checked, distinct, shared, crossings, requested, examples)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(WindowSpan, row, first, last, part)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(WindowAudit, total, width, shift, purged, spans)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Facts, available, stratified, shuffled, seed,
+    policy, membership, objective, counts, assigned, evaluation_rows, evaluation_parts, classes,
+    dataset, source_nodes, evaluation_source, source_parts, indexed, before_split, after_split, excluded_before, excluded_after)
+
+// Isolate optional evidence. Damaged diagnostics must not invalidate the base
+// sample trace or cause the reader to report an empty, successful scan.
+static nlohmann::json EncodeFacts(const Facts& facts) {
+    nlohmann::json doc = facts;
+    if (facts.available) {
+        if (facts.pairs.Available()) doc["pairs"] = facts.pairs;
+        if (facts.groups.Valid()) doc["groups"] = facts.groups;
+        if (facts.windows.total && facts.windows.Valid()) doc["windows"] = facts.windows;
+    }
+    return doc;
+}
+template<class T>
+static void ReadAudit(const nlohmann::json& doc, const char* key, T& out) {
+    const auto it = doc.find(key);
+    if (it == doc.end() || !it->is_object()) return;
+    try {
+        auto audit = it->get<T>();
+        // Reject narrowing conversions such as role 0.7 becoming Train.
+        if (audit.Valid() && nlohmann::json(audit) == *it) out = std::move(audit);
+    } catch (const nlohmann::json::exception&) {
+        // Unsupported or incomplete extensions remain unavailable.
+    }
+}
+static Facts DecodeFacts(const nlohmann::json& doc) {
+    auto facts = doc.get<Facts>();
+    if (!facts.available) return facts;
+    ReadAudit(doc, "pairs", facts.pairs);
+    const auto groups = doc.find("groups");
+    if (groups != doc.end() && groups->contains("examples") &&
+        groups->at("examples").size() <= GroupAudit::kExamples)
+        ReadAudit(doc, "groups", facts.groups);
+    const auto matches = [&](int64_t total) {
+        if (facts.assigned.size() != 3) return false;
+        for (auto n : facts.assigned) {
+            if (n < 0 || n > total) return false;
+            total -= n;
+        }
+        return total == 0;
+    };
+    if (!facts.groups.basis.empty()) {
+        auto left = facts.assigned;
+        bool ok = matches(facts.groups.assigned);
+        if (ok) {
+            for (const auto& counts : facts.groups.examples)
+                for (size_t i = 0; i < 3; ++i)
+                    if ((left[i] -= counts[i]) < 0) ok = false;
+        }
+        if (!ok) facts.groups = {};
+    }
+    const auto windows = doc.find("windows");
+    if (windows != doc.end() && windows->contains("spans") && windows->at("spans").size() <= kWindowLimit)
+        ReadAudit(doc, "windows", facts.windows);
+    if (facts.windows.total) {
+        auto left = facts.assigned;
+        bool ok = matches(facts.windows.total - facts.windows.purged);
+        if (ok) {
+            for (const auto& span : facts.windows.spans)
+                if (span.part >= 0 && --left[span.part] < 0) ok = false;
+        }
+        if (!ok) facts.windows = {};
+    }
+    return facts;
+}
+} // namespace sample_trace
 
 namespace fs = std::filesystem;
 
@@ -82,15 +166,57 @@ static bool LooksBatchFirst(const std::vector<CapturedLayer>& layers) {
     return i.size() == 4 && o.size() == 2 && o[0] == i[0] && o[1] == i[1] * i[2] * i[3];
 }
 
+namespace {
+// Legacy indexes have no verified owner and never qualify for automatic cleanup.
+// Keep readers and writers out of the short deletion phase.
+std::shared_mutex capture_io;
+std::mutex leases_mutex;
+std::vector<std::pair<std::string, std::weak_ptr<const LayerCapture>>> leases;
+
+bool InUse(const std::string& id) {
+    std::lock_guard lock(leases_mutex);
+    std::erase_if(leases, [](const auto& item) { return item.second.expired(); });
+    return std::any_of(leases.begin(), leases.end(), [&](const auto& item) { return item.first == id; });
+}
+
+bool Plain(const fs::path& path, bool folder) {
+#ifdef _WIN32
+    // Directory junctions must not lead retention into another store.
+    const DWORD flags = GetFileAttributesW(path.c_str());
+    if (flags == INVALID_FILE_ATTRIBUTES || (flags & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    return bool(flags & FILE_ATTRIBUTE_DIRECTORY) == folder;
+#else
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    if (ec || fs::is_symlink(status)) return false;
+    return folder ? fs::is_directory(status) : fs::is_regular_file(status);
+#endif
+}
+bool SnapshotName(const std::string& label) {
+    return label == kLocalDebugCaptureLabel || (label.starts_with("epoch_") && label.size() >= 10 &&
+                                                label.find_first_not_of("0123456789", 6) == std::string::npos);
+}
+}  // namespace
+
+void ProtectOpenCapture(const std::string& run, const std::shared_ptr<const LayerCapture>& capture) {
+    std::lock_guard lock(leases_mutex);
+    std::erase_if(leases, [](const auto& item) { return item.second.expired(); });
+    leases.emplace_back(run, capture);
+}
+
 bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, const std::string& label,
                       std::string* error) {
     if (!SafeFolderName(run_id) || !SafeFolderName(label))
         return Fail(error, "the run id or capture label is not a folder name", false);
     try {
+        std::shared_lock guard(capture_io);
+        const auto start = std::chrono::steady_clock::now();
         const fs::path dir = LayerCaptureDir(run_id, label);
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        fs::create_directories(dir);
+        if (!fs::create_directories(dir)) {
+            // Replacement is uncommon. A new snapshot needs no removal pass.
+            fs::remove_all(dir);
+            fs::create_directories(dir);
+        }
         nlohmann::json layers = nlohmann::json::array();
         for (const auto& layer : capture.Layers()) {
             nlohmann::json tensors = nlohmann::json::array();
@@ -117,6 +243,17 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
         const auto& options = capture.Options();
         const nlohmann::json index = {
             {"schema", kSchema},
+            {"run", run_id},
+            {"label", label},
+            {"project", options.selection.project},
+            {"revision", options.selection.revision},
+            {"samples", options.samples},
+            {"payload_bytes", capture.BytesHeld()},
+            {"priority_kept", capture.priority_kept},
+            {"priorities", options.selection.stars.size()},
+            {"evaluation_ms", capture.evaluation_ms},
+            {"tensor_write_ms",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()},
             {"options",
              {{"activations", options.activations},
               {"parameters", options.parameters},
@@ -132,6 +269,7 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
             {"layers", std::move(layers)}};
         std::ofstream file(dir / kIndexFile, std::ios::trunc);
         file << index.dump(1) << '\n';
+        file.close();
         if (!file.good()) return Fail(error, "writing " + (dir / kIndexFile).string() + " failed", false);
         return true;
     } catch (const std::exception& e) {
@@ -141,6 +279,7 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
 
 std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const std::string& label,
                                                std::string* error) {
+    std::shared_lock guard(capture_io);
     const std::shared_ptr<LayerCapture> none;
     if (!SafeFolderName(run_id) || !SafeFolderName(label))
         return Fail(error, "the run id or capture label is not a folder name", none);
@@ -152,7 +291,13 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
         file >> index;
         if (index.value("schema", std::string{}) != kSchema)
             return Fail(error, "the layer capture at " + dir.string() + " has an unknown schema", none);
+        if ((index.contains("run") && index.at("run") != run_id) ||
+            (index.contains("label") && index.at("label") != label))
+            return Fail(error, "the saved layer capture belongs to a different run or snapshot", none);
         LayerCaptureOptions options;
+        options.selection.project = index.value("project", std::string{});
+        options.selection.revision = index.value("revision", uint64_t{0});
+        options.samples = index.value("samples", size_t{1});
         const auto& o = index.at("options");
         options.activations = o.value("activations", options.activations);
         options.parameters = o.value("parameters", options.parameters);
@@ -197,11 +342,63 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
                     if (t.role == CapturedTensorRole::Input || t.role == CapturedTensorRole::Output)
                         t.tensor = ImagesBatchLast(t.tensor);
         }
-        return std::make_shared<LayerCapture>(options, std::move(layers), index.value("skipped_tensors", size_t{0}),
-                                              index.value("skipped_bytes", size_t{0}));
+        auto loaded =
+            std::make_shared<LayerCapture>(options, std::move(layers), index.value("skipped_tensors", size_t{0}),
+                                           index.value("skipped_bytes", size_t{0}));
+        loaded->evaluation_ms = index.value("evaluation_ms", -1.0);
+        loaded->priority_kept = index.value("priority_kept", size_t{0});
+        ProtectOpenCapture(run_id, loaded);
+        return loaded;
     } catch (const std::exception& e) {
         return Fail(error, std::string("reading the layer capture failed: ") + e.what(), none);
     }
+}
+
+std::optional<studio_visuals::Output> studio_visuals::ReadOutput(const std::string& run, int epoch) {
+    if (!SafeFolderName(run) || epoch < 1) return {};
+    const auto label = EpochCaptureLabel(epoch);
+    std::shared_lock guard(capture_io);
+    const auto dir = LayerCaptureDir(run, label);
+    std::ifstream file(dir / kIndexFile);
+    if (!file) return {};
+    nlohmann::json index;
+    file >> index;
+    if (index.at("schema") != kSchema || index.at("run") != run || index.at("label") != label ||
+        index.at("layers").empty()) return {};
+    const auto& last = index.at("layers").back();
+    const nlohmann::json* output = nullptr;
+    for (const auto& t : last.at("tensors")) {
+        if (RoleFromName(t.at("role").get<std::string>()) != CapturedTensorRole::Output) continue;
+        if (output) return {}; // Do not pair ambiguous output ports by position.
+        output = &t;
+    }
+    if (!output) return {};
+    const auto name = output->at("file").get<std::string>();
+    if (!SafeFolderName(name) || fs::file_size(dir / name) > 65536 * sizeof(double) + 24) return {};
+    const auto tensor = ReadTensorFile(dir / name);
+    if (!tensor || tensor->Shape().size() != 2 || tensor->NumElements() > 65536 ||
+        tensor->Shape()[0] > 256 || tensor->Shape()[1] < 2 || tensor->Shape()[1] > 4096) return {};
+    Output result;
+    result.project = index.value("project", std::string{});
+    result.revision = index.value("revision", uint64_t{0});
+    result.node = last.value("node_id", -1);
+    result.module = last.at("module_index").get<size_t>();
+    result.call = last.value("invocation", size_t{0});
+    result.port = output->at("name").get<std::string>();
+    result.rows = tensor->Shape()[0];
+    result.classes = tensor->Shape()[1];
+    // The file already holds row-major host data. Avoid a device round trip during replay.
+    const auto copy = [&](const auto* data) {
+        result.scores.reserve(tensor->NumElements());
+        for (size_t i = 0; i < tensor->NumElements(); ++i)
+            result.scores.push_back(static_cast<float>(data[i]));
+    };
+    switch (tensor->GetDataType()) {
+        case DataType::Float32: copy(static_cast<const float*>(tensor->ReadData())); break;
+        case DataType::Float64: copy(static_cast<const double*>(tensor->ReadData())); break;
+        default: return {};
+    }
+    return result;
 }
 
 std::vector<std::string> ListLayerCaptures(const std::string& run_id) {
@@ -215,16 +412,21 @@ std::vector<std::string> ListLayerCaptures(const std::string& run_id) {
     return labels;
 }
 
-std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id) {
+std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id, CaptureRead read) {
     std::vector<LayerCaptureInfo> infos;
     for (const auto& label : ListLayerCaptures(run_id)) {
         LayerCaptureInfo info;
         info.label = label;
         int epoch = 0;
         if (std::sscanf(label.c_str(), "epoch_%d", &epoch) == 1) info.epoch = epoch;
-        std::error_code ec;
-        for (const auto& entry : fs::directory_iterator(LayerCaptureDir(run_id, label), ec))
-            if (entry.is_regular_file(ec)) info.bytes += entry.file_size(ec);
+        if (read == CaptureRead::Full) {
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(LayerCaptureDir(run_id, label), ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const auto bytes = entry.file_size(ec);
+                if (!ec) info.bytes += bytes;
+            }
+        }
         infos.push_back(std::move(info));
     }
     return infos;
@@ -254,19 +456,29 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         fs::create_directories(dir);
         nlohmann::json epochs = nlohmann::json::array();
         for (const auto& e : record.epochs) {
-            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}, {"train_metric", e.train_metric}};
+            nlohmann::json row = {{"epoch", e.epoch}, {"train_loss", e.train_loss}};
+            if (!e.log_line.empty()) row["log"] = e.log_line;
+            if (e.train_metric) row["train_metric"] = *e.train_metric;
+            if (e.train_rmse) row["train_rmse"] = *e.train_rmse;
+            if (e.val_rmse) row["val_rmse"] = *e.val_rmse;
+            if (e.train_no_pairs) row["train_no_pairs"] = true;
+            if (e.val_no_pairs) row["val_no_pairs"] = true;
+            if (!e.train_detail.empty()) row["train_detail"] = e.train_detail;
+            if (!e.val_detail.empty()) row["val_detail"] = e.val_detail;
             if (e.val_loss) row["val_loss"] = *e.val_loss;
             if (e.val_metric) row["val_metric"] = *e.val_metric;
             epochs.push_back(std::move(row));
         }
         const nlohmann::json json = {{"schema", kTrainingSchema},
                                      {"graph_name", record.graph_name},
+                                     {"sample_trace", sample_trace::EncodeFacts(record.trace)},
                                      {"studio_graph", record.studio_graph},
                                      {"checkpoint_id", record.checkpoint_id},
                                      {"module_nodes", record.module_nodes},
                                      {"checkpoint_folder", record.checkpoint_folder},
                                      {"total_epochs", record.total_epochs},
                                      {"regression", record.regression},
+                                     {"run_scores", record.scores},
                                      {"epochs", std::move(epochs)},
                                      {"sample",
                                       {{"item_names", record.item_names},
@@ -288,13 +500,20 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
     }
 }
 
-std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id) {
+std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id, CaptureRead read) {
     if (!SafeFolderName(run_id)) return std::nullopt;
     try {
         std::ifstream file(GetDebugRunStoreRoot() / run_id / "layers" / kTrainingFile);
         if (!file.is_open()) return std::nullopt;
-        nlohmann::json json;
-        file >> json;
+        using Json = nlohmann::json;
+        Json::parser_callback_t filter;
+        if (read == CaptureRead::History) {
+            filter = [](int depth, Json::parse_event_t event, Json& value) {
+                if (depth != 1 || event != Json::parse_event_t::key) return true;
+                return value != "sample_trace" && value != "sample";
+            };
+        }
+        const auto json = Json::parse(file, filter);
         if (json.value("schema", std::string{}) != kTrainingSchema) return std::nullopt;
         TrainingRunRecord record;
         record.run_id = run_id;
@@ -303,16 +522,37 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         record.module_nodes = json.value("module_nodes", std::vector<int>{});
         record.checkpoint_folder = json.value("checkpoint_folder", "");
         record.graph_name = json.value("graph_name", std::string{});
+        if (json.contains("sample_trace")) {
+            try { record.trace = sample_trace::DecodeFacts(json.at("sample_trace")); }
+            catch (const nlohmann::json::exception&) { record.trace = {}; }
+        }
         record.total_epochs = json.value("total_epochs", 0);
         record.regression = json.value("regression", false);
+        record.scores = json.value("run_scores", TrainingRunScores{});
         for (const auto& row : json.at("epochs")) {
             TrainingEpochRecord e;
             e.epoch = row.at("epoch").get<int>();
             e.train_loss = row.value("train_loss", 0.0f);
-            e.train_metric = row.value("train_metric", 0.0f);
-            if (row.contains("val_loss")) e.val_loss = row.at("val_loss").get<float>();
-            if (row.contains("val_metric")) e.val_metric = row.at("val_metric").get<float>();
-            record.epochs.push_back(e);
+            const auto number = [&](const char* key) -> std::optional<float> {
+                if (row.contains(key) && row.at(key).is_number()) return row.at(key).get<float>();
+                return std::nullopt;
+            };
+            e.log_line = row.value("log", "");
+            e.train_metric = number("train_metric");
+            e.val_loss = number("val_loss");
+            e.val_metric = number("val_metric");
+            e.train_rmse = number("train_rmse");
+            e.val_rmse = number("val_rmse");
+            e.train_no_pairs = row.value("train_no_pairs", false);
+            e.val_no_pairs = row.value("val_no_pairs", false);
+            e.train_detail = row.value("train_detail", "");
+            e.val_detail = row.value("val_detail", "");
+            if (record.Metric() == RunMetric::Unknown) {
+                // An older untyped zero may be an unused accumulator.
+                e.train_metric.reset();
+                e.val_metric.reset();
+            }
+            record.epochs.push_back(std::move(e));
         }
         if (json.contains("sample")) {
             const auto& s = json.at("sample");
@@ -328,21 +568,145 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
     }
 }
 
-size_t PruneLayerCaptures(size_t keep_runs) {
-    std::vector<std::pair<fs::file_time_type, fs::path>> runs;
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(GetDebugRunStoreRoot(), ec)) {
-        const fs::path layers = entry.path() / "layers";
-        if (!entry.is_directory(ec) || !fs::is_directory(layers, ec)) continue;
-        const auto stamp = fs::last_write_time(layers, ec);
-        if (!ec) runs.emplace_back(stamp, layers);
+std::optional<CaptureTiming> ReadCaptureTiming(const std::string& run, const std::string& label) {
+    if (!SafeFolderName(run) || !SnapshotName(label)) return {};
+    try {
+        const auto dir = LayerCaptureDir(run, label);
+        std::ifstream file(dir / kIndexFile);
+        nlohmann::json index;
+        if (!(file >> index) || index.at("schema") != kSchema) return {};
+        CaptureTiming timing;
+        timing.evaluation_ms = index.value("evaluation_ms", -1.0);
+        timing.write_ms = index.value("tensor_write_ms", -1.0);
+        timing.samples = index.value("samples", size_t{0});
+        timing.payload = index.value("payload_bytes", uintmax_t{0});
+        timing.missed = index.value("skipped_tensors", size_t{0});
+        timing.priorities = index.value("priorities", size_t{0});
+        timing.kept = index.value("priority_kept", size_t{0});
+        for (const auto& l : index.at("layers")) timing.tensors += l.at("tensors").size();
+        for (const auto& entry : fs::directory_iterator(dir))
+            if (Plain(entry.path(), false)) timing.files += entry.file_size();
+        return timing;
+    } catch (const std::exception&) {
+        return {};
     }
-    if (runs.size() <= keep_runs) return 0;
-    std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+}
+
+namespace {
+struct OwnedSnapshot {
+    fs::path dir;
+    std::set<fs::path> payload;
+};
+bool InspectFolder(const fs::path& dir, const std::string& project, CaptureFolder& row,
+                   std::vector<OwnedSnapshot>& snapshots) {
+    if (!Plain(dir.parent_path(), true) || !Plain(dir, true)) return false;
+    row.run = dir.parent_path().filename().string();
+    if (!SafeFolderName(row.run)) return false;
+    std::set<std::string> records;
+    for (const auto& item : fs::directory_iterator(dir)) {
+        const auto name = item.path().filename().string();
+        if (Plain(item.path(), false)) {
+            row.other_bytes += item.file_size();
+            records.insert(name == kTrainingFile             ? "Training"
+                           : name == "preparation.json"      ? "Data preparation"
+                           : name.starts_with("backward-")   ? "Backward history"
+                           : name.starts_with("validation-") ? "Validation"
+                                                             : "Other");
+            continue;
+        }
+        if (!Plain(item.path(), true)) return false;
+        if (!SnapshotName(name)) continue;
+        const auto index_path = item.path() / kIndexFile;
+        if (!fs::exists(index_path)) continue;  // unfinished write
+        if (!Plain(index_path, false)) return false;
+        std::ifstream input(index_path);
+        nlohmann::json index;
+        if (!(input >> index) || index.at("schema") != kSchema || index.at("project") != project ||
+            index.at("run") != row.run || index.at("label") != name || !index.at("layers").is_array())
+            return false;
+        OwnedSnapshot snap{item.path(), {}};
+        size_t i = 0;
+        for (const auto& layer : index.at("layers")) {
+            size_t j = 0;
+            for (const auto& tensor : layer.at("tensors")) {
+                auto role = RoleFromName(tensor.at("role").get<std::string>());
+                if (!role) return false;
+                auto expected =
+                    std::to_string(i) + "_" + std::to_string(j++) + "_" +
+                    FileName(layer.at("module_index").get<size_t>(), *role, tensor.at("name").get<std::string>());
+                if (tensor.at("file") != expected || !Plain(item.path() / expected, false)) return false;
+                snap.payload.insert(item.path() / expected);
+            }
+            ++i;
+        }
+        for (const auto& entry : fs::directory_iterator(item.path())) {
+            if (entry.path() != index_path && !snap.payload.contains(entry.path())) return false;
+            row.snapshot_bytes += entry.file_size();
+        }
+        row.latest =
+            row.snapshots ? std::max(row.latest, fs::last_write_time(index_path)) : fs::last_write_time(index_path);
+        ++row.snapshots;
+        snapshots.push_back(std::move(snap));
+    }
+    for (const auto& name : records) row.records += (row.records.empty() ? "" : ", ") + name;
+    row.loaded = InUse(row.run);
+    return row.snapshots > 0;
+}
+}  // namespace
+
+std::vector<CaptureFolder> ProjectCaptures(const std::string& project) {
+    std::vector<CaptureFolder> folders;
+    if (project.empty()) return folders;
+    std::error_code ec;
+    for (fs::directory_iterator it(GetDebugRunStoreRoot(), ec), end; !ec && it != end; it.increment(ec)) {
+        try {
+            CaptureFolder row;
+            std::vector<OwnedSnapshot> snapshots;
+            if (InspectFolder(it->path() / "layers", project, row, snapshots)) folders.push_back(std::move(row));
+        } catch (const std::exception&) { /* Unknown ownership or incomplete records stay untouched. */
+        }
+    }
+    if (ec) return {};
+    std::sort(folders.begin(), folders.end(),
+              [](const auto& a, const auto& b) { return a.latest != b.latest ? a.latest > b.latest : a.run > b.run; });
+    return folders;
+}
+
+size_t PruneLayerCaptures(size_t keep_runs, const std::string& project, const std::string& current) {
+    if (!keep_runs || project.empty() || !SafeFolderName(current)) return 0;
+    // All entries, including other projects, bound the number of eligible runs.
+    // Under the limit there is no need to open indexes or stat any tensor files.
+    std::error_code ec;
+    size_t count = 0;
+    for (fs::directory_iterator it(GetDebugRunStoreRoot(), ec), end; !ec && it != end; it.increment(ec))
+        if (++count > keep_runs) break;
+    if (ec || count <= keep_runs) return 0;
+    const auto folders = ProjectCaptures(project);
+    if (folders.size() <= keep_runs || folders.front().run != current) return 0;
     size_t cleared = 0;
-    for (size_t i = keep_runs; i < runs.size(); ++i) {
-        fs::remove_all(runs[i].second, ec);
-        if (!ec) ++cleared;
+    for (size_t i = keep_runs; i < folders.size(); ++i) {
+        const auto& candidate = folders[i];
+        if (candidate.loaded) continue;
+        try {
+            std::unique_lock guard(capture_io, std::try_to_lock);
+            if (!guard) break;
+            CaptureFolder verified;
+            std::vector<OwnedSnapshot> snapshots;
+            if (!InspectFolder(GetDebugRunStoreRoot() / candidate.run / "layers", project, verified, snapshots) ||
+                verified.loaded || verified.latest != candidate.latest || verified.snapshots != candidate.snapshots)
+                continue;
+            bool complete = true;
+            for (const auto& snap : snapshots) {
+                if (!fs::remove(snap.dir / kIndexFile)) {
+                    complete = false;
+                    break;
+                }
+                for (const auto& payload : snap.payload) fs::remove(payload);
+                fs::remove(snap.dir);  // only an empty snapshot folder
+            }
+            if (complete) ++cleared;
+        } catch (const std::exception&) { /* Leave inaccessible files in place. */
+        }
     }
     return cleared;
 }

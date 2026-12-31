@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 related:
   - faq.md
   - concepts/index.md
@@ -601,8 +601,9 @@ another computer. See [The CyxWiz ecosystem](concepts/ecosystem.md).
 Engine checks every file of an installed pack against its signed list before
 the pack loads. A `plugin.json` carries no signature.
 
-**Smoke Run**: a short run on real data that the Studio Debugger makes to
-check a text graph end to end.
+**Smoke Run** in [Studio Debugger](user-guide/training/studio-debugger.md)
+checks real Train batches on a temporary model. It supports image, audio,
+tabular and prepared text graphs with one supported loss.
 
 **Softmax**: an activation that turns scores into class probabilities.
 

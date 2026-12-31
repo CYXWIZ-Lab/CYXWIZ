@@ -284,11 +284,12 @@ inline PairScoreOutputResponse BuildPairScoreOutputResponse(
     return response;
 }
 
-inline nlohmann::json EmbeddingOutputResponseToJson(
+template <class Json = nlohmann::json>
+Json EmbeddingOutputResponseToJson(
     const EmbeddingOutputResponse& response) {
-    nlohmann::json records = nlohmann::json::array();
+    Json records = Json::array();
     for (const auto& record : response.records) {
-        nlohmann::json item = {
+        Json item = {
             {"embedding", record.embedding},
         };
         if (record.has_sample_id) {

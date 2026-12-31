@@ -1,4 +1,4 @@
-"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
+"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners (train(checkpoints=folder) keeps the run on disk, resume(folder) goes on with it and runs(folder) lists what a folder holds), load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
 
 # Compiled into pycyxwiz and installed as the submodule pycyxwiz.rl when
 # pycyxwiz is imported.
@@ -6,7 +6,7 @@
 import importlib as _importlib
 
 __all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy",
-           "suggested_conditions", "evaluate"]
+           "suggested_conditions", "evaluate", "resume", "runs"]
 
 _classes = {}
 
@@ -49,9 +49,11 @@ def load_plugin(folder):
 def environments():
     """The environments the loaded plugins offer: one dict each.
 
-    key, id, name, sizes, action range and settings; reward_terms (the parts
-    of its reward: name, note) and endings (the names of what ends an episode
-    before its step limit). The environment_info of an Env or VectorEnv has
+    key, id, name, sizes, action range and settings; observation (its groups of
+    numbers: name, size, unit, and policy_sees: False for what only a value
+    network may see) and actions (name, unit, low and high, or how many choices
+    and their names); reward_terms (the parts of its reward: name, note) and
+    endings (the names of what ends an episode before its step limit). The environment_info of an Env or VectorEnv has
     the same, worked out with its settings, and quantities: what it can
     measure (name, label, group, description, size, unit); here that list is
     empty.
@@ -70,8 +72,54 @@ def load_graph(file, changes=None):
     pause(), resume(), stop(), state, message, device and, after its end,
     policy(). Load the plugin of the graph's environment first. Not for a
     script inside the Engine, which trains with Train.
+
+    train(checkpoints=folder) keeps the run on disk: it makes a folder of its
+    own in `folder` (run.folder) and writes a checkpoint there as the learner
+    node's Checkpoints settings say (every 5 minutes, at a stop and at the
+    end; the newest 2 are kept), and save_now() asks for one at the next
+    update. run.saved says what the last one holds, run.best which update had
+    the highest mean return over 100 episodes. A run whose best policy is not
+    its last plays both on the same starts when it ends (run.compared);
+    policy() then gives the one it kept, and keep("best") or keep("last")
+    chooses. train(resume=run_folder) goes on with a run with this graph;
+    see resume().
     """
     return _native().Graph(file, changes or {})
+
+
+def resume(folder, changes=None):
+    """Goes on with a training run from its checkpoints and returns the Run.
+
+    folder: the run's own folder (run.folder, or "folder" of an entry of
+    runs()), or one checkpoint in it; a run's folder gives its newest
+    checkpoint that can be used. The graph is the one the checkpoint holds.
+    changes ({node name: {parameter: value}}) may raise the total steps, which
+    is how a run is made longer, and change the return it stops at and the
+    report interval; a run that would differ in anything else is refused with
+    what differs. run.resumed says where it started; its copies start new
+    episodes unless the environment saves its copies, as CartPole-v1 and
+    the MuJoCo plugin's environments do (resumed["same_copies"]; when the
+    checkpoint held them and they started anew all the same,
+    resumed["copies_note"] says why). Iterating the run gives the updates its
+    checkpoint held first, then the new ones. Load the environment's plugin
+    first.
+    """
+    return _native().resume(folder, changes or {})
+
+
+def runs(folder):
+    """The training runs a checkpoints folder holds, the one saved last first.
+
+    Each is a dict by the run's newest checkpoint: folder (the run's own, for
+    resume()), checkpoint, learner, environment, copies, update, steps,
+    total_steps, mean_return, best_update, best_mean_return, saved_utc,
+    seconds, same_copies, ended ("finished", "stopped" or "failed"; None when
+    it was cut off or trains now), kept ("best" or "last" when the ended run
+    had a best policy apart from its last one, else None), policy (the file of
+    the policy it kept, for load_policy()) and training (a process trains it
+    now).
+    """
+    return _native().runs(folder)
 
 
 def load_policy(file):
@@ -156,12 +204,27 @@ def _term_names(info):
     return names
 
 
+def _policy_sees(info, rows, out, name):
+    """The numbers of the rows a policy may see. Those only a value network may see go into `out`."""
+    seen = info["policy_observation_size"]
+    if seen < info["observation_size"]:
+        out[name] = rows[..., seen:]
+        return rows[..., :seen]
+    return rows
+
+
 def _spaces(info):
     import numpy as np
     from gymnasium import spaces
-    observation = spaces.Box(-np.inf, np.inf, shape=(info["observation_size"],), dtype=np.float32)
+    observation = spaces.Box(-np.inf, np.inf, shape=(info["policy_observation_size"],), dtype=np.float32)
+    choices = [action["choices"] for action in info["actions"]]
     if info["discrete_actions"]:
         action = spaces.Discrete(info["action_count"])
+    elif all(choices):
+        action = spaces.MultiDiscrete(choices)
+    elif any(choices):
+        raise ValueError("%s takes numbers and choices in one action: pycyxwiz.rl has no action space for both "
+                         "together." % info["name"])
     else:
         action = spaces.Box(np.array(info["action_low"], dtype=np.float32),
                             np.array(info["action_high"], dtype=np.float32), dtype=np.float32)
@@ -179,7 +242,9 @@ def _make_classes():
 
         A step's info holds reward_terms ({name: its part of the reward}) for an
         environment that names them, and ended_by (a name of its endings) when
-        one of them ended the episode."""
+        one of them ended the episode. The info of a step and a reset holds
+        value_only (the numbers only a value network may see) for an environment
+        that has some."""
 
         metadata = {"render_modes": []}
 
@@ -194,13 +259,10 @@ def _make_classes():
 
         def reset(self, *, seed=None, options=None):
             super().reset(seed=seed)
-            if seed is None and self._next_obs is not None:
-                obs, self._next_obs = self._next_obs, None
-                return obs, {}
-            if seed is None:
-                seed = int(self.np_random.integers(0, 2**63 - 1))
-            self._next_obs = None
-            return self._batch.reset(seed)[0], {}
+            obs, self._next_obs, info = self._next_obs, None, {}
+            if seed is not None or obs is None:
+                obs = self._batch.reset(int(self.np_random.integers(0, 2**63 - 1)) if seed is None else seed)[0]
+            return _policy_sees(self.environment_info, obs, info, "value_only"), info
 
         def step(self, action):
             actions = np.asarray(action, dtype=np.float32).reshape(1, -1)
@@ -213,7 +275,8 @@ def _make_classes():
             ended = bool(terminated[0] or truncated[0])
             if ended:
                 self._next_obs = obs[0]
-            return (final_obs[0] if ended else obs[0]), float(rewards[0]), bool(terminated[0]), bool(truncated[0]), info
+            seen = _policy_sees(self.environment_info, final_obs[0] if ended else obs[0], info, "value_only")
+            return seen, float(rewards[0]), bool(terminated[0]), bool(truncated[0]), info
 
         def close(self):
             self._batch.close()
@@ -223,7 +286,9 @@ def _make_classes():
         an ended copy's last observation is info["final_obs"], masked by info["_final_obs"]).
 
         info["reward_terms"] is {name: each copy's part of its reward}; info["ended_by"] holds for
-        each copy the name of the ending that ended it, masked by info["_ended_by"]."""
+        each copy the name of the ending that ended it, masked by info["_ended_by"]. The numbers
+        only a value network may see are in info["value_only"], those of an ended copy's last
+        observation in info["final_value_only"], for an environment that has some."""
 
         metadata = {"render_modes": [], "autoreset_mode": AutoresetMode.SAME_STEP}
 
@@ -237,6 +302,7 @@ def _make_classes():
             self.action_space = batch_space(self.single_action_space, self.num_envs)
             self._terms = _term_names(self.environment_info)
             self._endings = np.array(self.environment_info["endings"] + [""], dtype=object)  # -1: none
+            self._every = np.ones(self.num_envs, dtype=bool)
             self._np_random_seed = None
 
         def reset(self, *, seed=None, options=None):
@@ -245,16 +311,25 @@ def _make_classes():
             if isinstance(seed, (list, tuple)):
                 seed = seed[0]
             self._np_random_seed = seed
-            return self._batch.reset(int(seed)), {}
+            info = {}
+            return self._see(self._batch.reset(int(seed)), info, "value_only", self._every), info
+
+        def _see(self, rows, info, name, which):
+            seen = _policy_sees(self.environment_info, rows, info, name)
+            if name in info:
+                info["_" + name] = which  # as Gymnasium marks the copies an entry is about
+            return seen
 
         def step(self, actions):
             batch = np.asarray(actions, dtype=np.float32).reshape(self.num_envs, -1)
             obs, rewards, terminated, truncated, final_obs, parts, by = self._batch.step(batch)
-            ended = terminated | truncated
-            info = {"final_obs": final_obs, "_final_obs": ended} if ended.any() else {}
+            ended, info = terminated | truncated, {}
+            obs = self._see(obs, info, "value_only", self._every)
+            if ended.any():
+                info["final_obs"], info["_final_obs"] = self._see(final_obs, info, "final_value_only", ended), ended
             if self._terms:
                 info["reward_terms"] = {name: parts[:, at] for at, name in enumerate(self._terms)}
-                info["_reward_terms"] = np.ones(self.num_envs, dtype=bool)
+                info["_reward_terms"] = self._every
             if (by >= 0).any():
                 info["ended_by"], info["_ended_by"] = self._endings[by], by >= 0
             return obs, rewards, terminated, truncated, info

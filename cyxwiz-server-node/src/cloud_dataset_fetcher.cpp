@@ -1,7 +1,9 @@
 #include "cloud_dataset_fetcher.h"
 #include "common/server_address.h"
 
+#include "core/path_text.h"
 #include "core/sha256_digest.h"
+#include "node_data_dir.h"
 
 #include <cyxcloud_data.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -43,7 +45,7 @@ std::string SafeCloudFileName(const std::string& dataset_name) {
 }
 
 std::string CloudFileExtension(const std::string& file_name) {
-    std::string extension = fs::path(file_name).extension().string();
+    std::string extension = PathText(PathFromText(file_name).extension());
     for (auto& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return extension == ".parquet" ? ".parquet" : ".arrow";
 }
@@ -79,10 +81,11 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
     fs::create_directories(directory_, ec);
     const fs::path final_path =
         directory_ / (SafeCloudFileName(source.dataset_name()) + CloudFileExtension(source.file_name()));
-    const fs::path part_path = final_path.string() + ".part";
+    fs::path part_path = final_path;
+    part_path += ".part";
     std::ofstream out(part_path, std::ios::binary | std::ios::trunc);
     if (!out) {
-        error = where + ": cannot write " + part_path.string();
+        error = where + ": cannot write " + PathText(part_path);
         return false;
     }
 
@@ -133,7 +136,7 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
         if (!chunk.data().empty()) {
             out.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
             if (!out) {
-                error = where + ": write failed at byte " + std::to_string(bytes_received_);
+                error = where + ": " + servernode::WhyNotWritten();
                 break;
             }
             if (!hasher.Update(chunk.data(), error)) break;
@@ -148,6 +151,7 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
     }
     finished.store(true);
     out.close();
+    if (!out && error.empty()) error = where + ": " + servernode::WhyNotWritten();
     const grpc::Status status = reader->Finish();
     watchdog.join();
 

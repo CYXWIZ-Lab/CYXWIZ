@@ -61,6 +61,17 @@ bool ProbePreparedData(const MaterializationCacheConfig& config,
                        const PreparedDataKey& key,
                        MaterializationCacheManifest* manifest = nullptr);
 
+// Opens the cached data without registering it, changing the active project
+// or updating the cache. Used to reconstruct a private debugger reader.
+struct PreparedReaders {
+    std::shared_ptr<SparseFeatureDataset> sparse;
+    std::shared_ptr<ArrowDataset> table;
+    std::shared_ptr<ParquetBackedDataset> stream;
+};
+std::optional<PreparedReaders> ReadPreparedData(const MaterializationCacheConfig& config,
+                                                const PreparedDataKey& key, const std::string& name,
+                                                std::string* error = nullptr);
+
 // Registers the entry: a table as `name`, sparse features under the name
 // they were saved with. Returns the registered name; nothing (with the
 // reason) when it cannot be read.

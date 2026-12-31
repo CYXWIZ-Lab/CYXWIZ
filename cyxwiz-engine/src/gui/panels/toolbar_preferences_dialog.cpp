@@ -95,7 +95,7 @@ constexpr PreferencePage kPreferencePages[] = {
     {"Script Editor", ICON_FA_PEN, "STUDIO", "editor tab size whitespace syntax colours minimap word wrap indent line endings trim newline utf-8 files"},
     {"Python", ICON_FA_CODE, "STUDIO", "interpreter venv virtual environment packages pip startup script numpy pycyxwiz console commands"},
     {"Nodes panel", ICON_FA_CUBES, "STUDIO", "nodes grid list recent"},
-    {"Training", ICON_FA_GRADUATION_CAP, "TRAINING", "batchnorm frozen fine-tuning resume checkpoints data loader audio clips clip mode length dashboard charts auto scale smooth log loss follow epochs"},
+    {"Training", ICON_FA_GRADUATION_CAP, "TRAINING", "batchnorm frozen fine-tuning resume checkpoints data loader ppo sac td3 dqn save every minutes keep compare best last policy starts audio clips clip mode length dashboard charts auto scale smooth log loss follow epochs"},
     {"Search", ICON_FA_SLIDERS, "TRAINING", "hyperparameter search nas neural architecture trials grid random bayesian"},
     {"Studio Debugger", ICON_FA_BUG, "TRAINING", "debugger layer capture views"},
     {"Simulation", ICON_FA_WAVE_SQUARE, "TRAINING", "mujoco simulation viewport watch ppo policy stress test"},
@@ -1244,8 +1244,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         route_qualification_task_refreshed_ = true;
                     }
 
-                    // selected_only: Verify Selected (merge into existing
-                    // evidence, no benchmark); otherwise Verify All (replace).
+                    // Individual device and pack checks merge into existing
+                    // evidence without a benchmark. Verify all replaces it.
                     const auto begin_verification =
                         [&](std::vector<cyxwiz::DeviceInfo> routes,
                             bool selected_only) {
@@ -1471,6 +1471,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                     fastest->median_iteration_ms,
                                     fastest->sample_count,
                                     fastest->iterations_per_sample);
+                                if (fastest->oneapi_left_out) ImGui::BulletText("%s", cyxwiz::kOneApiLeftOut);
                                 ImGui::TextDisabled(
                                     "Fixed 512x512 dense forward/backward compute; actual model performance may differ.");
                                 if (fastest_index >= 0) {

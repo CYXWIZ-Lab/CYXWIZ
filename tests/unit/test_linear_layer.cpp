@@ -1,14 +1,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <cyxwiz/layers/linear.h>
+#include <cyxwiz/linear_execution.h>
 #include <cyxwiz/memory_manager.h>
 #include <cyxwiz/tensor.h>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include <arrayfire.h>
 
 TEST_CASE("LinearLayer matches PyTorch forward and backward fixtures",
           "[linear][pytorch][route]") {
+    const cyxwiz::ScopedLinearExecution short_run(true);
     SECTION("rank-2 biased") {
         cyxwiz::LinearLayer layer(3, 2, true);
         const float weights[] = {
@@ -107,6 +111,94 @@ TEST_CASE("LinearLayer matches PyTorch forward and backward fixtures",
                     Catch::Approx(expected_grad_weight[i]).margin(1e-5f));
         }
     }
+}
+
+TEST_CASE("LinearLayer checks Dense products across the small OpenCL size limit", "[linear][route]") {
+    const cyxwiz::ScopedLinearExecution short_run(true);
+    struct Shape { size_t rows, inputs, outputs; };
+    for (const auto& [rows, inputs, outputs] : std::vector<Shape>{
+             {1, 1, 1}, {1, 3, 5}, {5, 1, 3}, {3, 5, 1}, {1, 16, 1},
+             {3, 5, 7}, {8, 12, 16}, {8, 16, 4}, {16, 16, 16},
+             {17, 3, 2}, {3, 17, 2}, {3, 2, 17}}) {
+        CAPTURE(rows, inputs, outputs);
+        // Exactly representable, asymmetric values make the contracted axes observable.
+        const auto values = [](size_t count, size_t offset) {
+            std::vector<float> v(count);
+            for (size_t i = 0; i < count; ++i)
+                v[i] = static_cast<float>(static_cast<int>((i * 3 + offset) % 13) - 6) / 8;
+            return v;
+        };
+        const auto x = values(rows * inputs, 1);
+        const auto w = values(outputs * inputs, 2);
+        const auto dy = values(rows * outputs, 5);
+        const auto bias = values(outputs, 7);
+        std::vector<float> y(rows * outputs), dx(rows * inputs), dw(outputs * inputs), db(outputs);
+        for (size_t r = 0; r < rows; ++r) {
+            for (size_t o = 0; o < outputs; ++o) {
+                y[r * outputs + o] = bias[o];
+                db[o] += dy[r * outputs + o];
+                for (size_t i = 0; i < inputs; ++i) {
+                    y[r * outputs + o] += x[r * inputs + i] * w[o * inputs + i];
+                    dx[r * inputs + i] += dy[r * outputs + o] * w[o * inputs + i];
+                    dw[o * inputs + i] += dy[r * outputs + o] * x[r * inputs + i];
+                }
+            }
+        }
+        using cyxwiz::Tensor;
+        constexpr auto f32_type = cyxwiz::DataType::Float32;
+        cyxwiz::LinearLayer layer(inputs, outputs, true);
+        layer.SetParameters({{"weight", Tensor({outputs, inputs}, w.data(), f32_type)},
+                             {"bias", Tensor({outputs}, bias.data(), f32_type)}});
+        const auto output = layer.Forward(Tensor({rows, inputs}, x.data(), f32_type));
+        const auto grad = layer.Backward(Tensor({rows, outputs}, dy.data(), f32_type));
+        const auto gradients = layer.GetGradients();
+        const auto check = [](const Tensor& tensor, const std::vector<size_t>& shape,
+                              const std::vector<float>& expected) {
+            REQUIRE(tensor.Shape() == shape);
+            const float* data = tensor.ReadData<float>();
+            REQUIRE(std::vector<float>(data, data + expected.size()) == expected);
+        };
+        check(output, {rows, outputs}, y);
+        check(grad, {rows, inputs}, dx);
+        check(gradients.at("weight"), {outputs, inputs}, dw);
+        check(gradients.at("bias"), {outputs}, db);
+    }
+}
+
+TEST_CASE("LinearLayer rejects mismatched gradients and stale inputs", "[linear][contract]") {
+    using cyxwiz::Tensor;
+    const cyxwiz::ScopedLinearExecution short_run(true);
+    cyxwiz::LinearLayer layer(3, 2);
+    const auto x = Tensor::Ones({4, 3});
+    const auto dy = Tensor::Ones({4, 2});
+    REQUIRE_THROWS_AS(layer.Backward(dy), std::invalid_argument);
+    layer.Forward(x);
+    REQUIRE_THROWS_AS(layer.Backward(Tensor::Ones({4, 1})), std::invalid_argument);
+    REQUIRE_THROWS_AS(layer.Backward(Tensor::Ones({1, 2})), std::invalid_argument);
+    REQUIRE_THROWS_AS(layer.Backward(Tensor::Ones({2})), std::invalid_argument);
+    REQUIRE_THROWS(layer.Forward(Tensor::Ones({4, 2})));
+    REQUIRE_THROWS_AS(layer.Backward(dy), std::invalid_argument);
+    layer.Forward(x);
+    REQUIRE(layer.Backward(dy).Shape() == x.Shape());
+}
+
+TEST_CASE("LinearLayer refuses transposed weights with the same element count", "[linear][weights]") {
+    cyxwiz::LinearLayer layer(3, 2, false);
+    REQUIRE_THROWS_AS(layer.SetParameters({{"weight", cyxwiz::Tensor::Ones({3, 2})}}), std::invalid_argument);
+    REQUIRE(layer.GetParameters().at("weight").Shape() == std::vector<size_t>{2, 3});
+    REQUIRE(layer.Forward(cyxwiz::Tensor::Ones({4, 3})).Shape() == std::vector<size_t>{4, 2});
+}
+
+TEST_CASE("Linear execution keeps short-run work bounded without overflow", "[linear][contract]") {
+    using cyxwiz::ScopedLinearExecution;
+    CHECK(ScopedLinearExecution::ShortRun(8, 8));
+    CHECK(ScopedLinearExecution::ShortRun(64, 1));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun(65, 1));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun(8, 9));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun(0, 1));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun(5, 0));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun(5, -1));
+    CHECK_FALSE(ScopedLinearExecution::ShortRun((std::numeric_limits<size_t>::max)(), 2));
 }
 
 static bool HasArrayFireDeviceBackend() {

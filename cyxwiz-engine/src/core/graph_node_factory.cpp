@@ -226,7 +226,17 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::AdamW:
         case NodeType::RMSprop:
         case NodeType::Adagrad:
-        case NodeType::NAdam: {
+        case NodeType::NAdam:
+        case NodeType::Adadelta:
+        case NodeType::Lion:
+        case NodeType::Adamax:
+        case NodeType::RAdam:
+        case NodeType::Adafactor:
+        case NodeType::Muon:
+        case NodeType::ASGD:
+        case NodeType::Rprop:
+        case NodeType::LARS:
+        case NodeType::LAMB: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -1317,6 +1327,12 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::PolynomialRegressionNode:
         case NodeType::SVMRegressor:
         case NodeType::CoxModel: {
+            PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
+            break;
+        }
+
+        // A blend of several prediction columns (TOFIX274 274.4a).
+        case NodeType::CombinePredictions: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

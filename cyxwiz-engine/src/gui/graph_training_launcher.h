@@ -107,12 +107,14 @@ cyxwiz::MaterializationCachePruneResult ClearGraphMaterializationCache(
 //  - a Data Input max_rows limit that training does not apply.
 // `route` is the device decision previewed by the caller (Compile uses
 // PreviewRequestedRouteTrainingReadiness, the run preflight's own route
-// resolution); null skips the device check.
+// resolution); null skips the device check. A sole device refusal can be
+// retired after verification. Other findings can share its error code.
 std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
     const std::vector<MLNode>& nodes,
     const cyxwiz::TrainingConfiguration& config,
     cyxwiz::DataRegistry& registry,
-    const cyxwiz::RequestedRouteTrainingReadiness* route = nullptr);
+    const cyxwiz::RequestedRouteTrainingReadiness* route = nullptr,
+    bool* device_only_blocker = nullptr);
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,
@@ -137,7 +139,12 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     // start: this runs on the main thread with them, and neither the
     // Dashboard nor `node_editor_callback(false)` is called. Without it the
     // task fails instead (its completion releases the canvas).
-    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values = {});
+    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values = {},
+    // Once the queued launch has ended, on the main thread: started (the
+    // dispatch took the run), or not and why ("" after `on_missing_values`
+    // already said it). Not called when the launch is refused before it is
+    // queued (the result says why).
+    std::function<void(bool started, const std::string& why)> on_launch_end = {});
 
 // True while a graph's training data is being prepared (before the run
 // starts).

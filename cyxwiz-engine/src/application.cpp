@@ -7,6 +7,7 @@
 
 #include "application.h"
 #include "core/frame_pace.h"
+#include "core/rl/rl_training_run.h"
 #include "gui/appearance_settings.h"
 #include "gui/main_window.h"
 #include "gui/node_editor.h"
@@ -514,16 +515,30 @@ bool CyxWizApp::Initialize() {
 
     // Setup Platform/Renderer backends
 #ifdef _WIN32
-    // A Windows virtual Delete can arrive with only the extended flag
-    // and no scan code. GLFW cannot map that event. Queue one complete
-    // tap for ImGui so normal focus/text handling still owns the key.
+    // Windows can deliver an extended navigation key without a scan code.
+    // Only recover unmapped taps. GLFW still handles ordinary hardware keys.
     glfwSetKeyCallback(window_, [](GLFWwindow*, int key, int scan, int action, int) {
         constexpr int extended_without_scan = 0x100;
-        if (key != GLFW_KEY_UNKNOWN || scan != extended_without_scan || action != GLFW_PRESS ||
-            !(GetKeyState(VK_DELETE) & 0x8000)) return;
+        if (key != GLFW_KEY_UNKNOWN || scan != extended_without_scan || action != GLFW_PRESS) return;
+        const bool del = (GetKeyState(VK_DELETE) & 0x8000) != 0;
+        const bool left = (GetKeyState(VK_LEFT) & 0x8000) != 0;
+        const bool right = (GetKeyState(VK_RIGHT) & 0x8000) != 0;
+        if (!del && left == right) return;
+        const auto mapped = del ? ImGuiKey_Delete : left ? ImGuiKey_LeftArrow : ImGuiKey_RightArrow;
         auto& io = ImGui::GetIO();
-        io.AddKeyEvent(ImGuiKey_Delete, true);
-        io.AddKeyEvent(ImGuiKey_Delete, false);
+        io.AddKeyEvent(mapped, true);
+        io.AddKeyEvent(mapped, false);
+    });
+    // GLFW reports hovered viewports at NewFrame. With a queued down/up pair,
+    // ImGui consumes the press one frame before that report. Submit the press
+    // location and viewport first. The backend still owns the actual button
+    // events, including releases captured during a drag.
+    glfwSetMouseButtonCallback(window_, [](GLFWwindow* window, int, int action, int) {
+        if (action != GLFW_PRESS || !glfwGetWindowAttrib(window, GLFW_HOVERED)) return;
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+        gui::QueuePressViewport(window);
     });
     // Windows can deliver a wheel tick before the pending cursor move. Queue its
     // position first so ImGui routes the tick to the panel under the pointer.
@@ -826,7 +841,7 @@ void CyxWizApp::HandleInput() {
         is_idle_ = true;
     }
 
-    const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0;
+    const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0 || gui::SeparateWindowFocused();
     const bool minimised = glfwGetWindowAttrib(window_, GLFW_ICONIFIED) != 0;
 
     // One decision for the frame (core/frame_pace.h). Every change is noted
@@ -865,6 +880,13 @@ void CyxWizApp::Update(float delta_time) {
 
     // Process async task completion callbacks
     cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();
+    // A run or a task the user waits for goes on at full speed while the
+    // window is covered or minimised.
+    if (cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::rl::RLTrainingRun::AnyActive() ||
+        cyxwiz::AsyncTaskManager::Instance().HasActiveTasks())
+        work_activity_.Begin(cyxwiz::AppActivity::Kind::Work, "The Engine is training or running a task");
+    else
+        work_activity_.End();
     // Dataset changes (loaded, replaced, removed) to their subscribers, on this thread.
     // Each change is logged once (one subscriber for the app's lifetime), with
     // its bytes and what loaded data holds after the batch (one report a batch).

@@ -22,6 +22,7 @@
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "rl_graph_test_support.h"
 #include "route_qualification_test_fixture.h"
+#include "python_test_import_util.h"
 
 #include <pybind11/embed.h>
 
@@ -140,6 +141,36 @@ std::vector<float> Run(const std::map<std::string, std::string>& settings, int s
     return all;
 }
 
+// A task with terms written in Python does not save its copies: what the terms' code remembers between two
+// steps is not the environment's to save. Cart Pole by itself does
+void CheckCopiesNotSaved(const std::map<std::string, std::string>& settings) {
+    auto& environments = plugin::PluginEnvironmentRegistry::Instance();
+    std::string error;
+    const auto plain = environments.Create(kCartPole, {}, kCopies, error);
+    Check(plain && plain->CanSaveState(), "Cart Pole by itself saves its copies: " + error);
+    const auto with_terms = environments.Create(kCartPole, settings, kCopies, error);
+    if (!with_terms) {
+        Check(false, "Cart Pole with Python terms is made: " + error);
+        return;
+    }
+    const size_t columns = with_terms->Info().reward_terms.size();
+    const size_t seen = static_cast<size_t>(kCopies) * static_cast<size_t>(with_terms->ObservationSize());
+    std::vector<float> obs(seen), finals(seen), rewards(kCopies), terms(kCopies * columns), actions(kCopies);
+    std::vector<uint8_t> terminated(kCopies), truncated(kCopies);
+    plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), finals.data()};
+    out.reward_terms = terms.data();
+    std::vector<uint8_t> state{1, 2, 3};
+    std::string saved;
+    std::string taken;
+    Check(!with_terms->CanSaveState() && with_terms->Reset(3, obs.data(), error) && !with_terms->SaveState(state, saved) &&
+              state.empty() && Has(saved, "does not save its copies"),
+          "with Python terms it does not: " + error + saved);
+    // And bytes it is given are refused without a word to the environment: its copies step on
+    Check(!with_terms->RestoreState({1, 2, 3}, taken) && Has(taken, "does not take saved copies back") &&
+              with_terms->Step(actions.data(), out, error),
+          "nor does it take copies back, and it steps on: " + taken + error);
+}
+
 void CheckSameAsCpp(PythonNodeProvider& provider) {
     std::printf("the Python terms give what the same terms written in C++ give\n");
     const auto settings = Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")},
@@ -154,6 +185,7 @@ void CheckSameAsCpp(PythonNodeProvider& provider) {
     const auto python = Run(settings, 120, error, &cost);
     Check(!python.empty(), "Cart Pole steps with four Python terms: " + error);
     Check(Has(cost, "Python terms: ") && Has(cost, "ms a step"), "their cost is measured: " + cost);
+    CheckCopiesNotSaved(settings);
 
     auto kinds = rl::EngineTermRegistry::Instance().Kinds();
     rl::EngineTermRegistry::Instance().Set(std::move(kinds), [](const std::vector<rl::EngineTerm>& terms, std::string&) {
@@ -351,19 +383,7 @@ int main() {
 #endif
     py::scoped_interpreter interpreter;
     {
-        py::module_ sys = py::module_::import("sys");
-        py::module_ os = py::module_::import("os");
-        const std::string exe_dir = fs::path(CYXWIZ_TEST_EXE_DIR).string();
-        sys.attr("path").attr("insert")(0, exe_dir);
-        sys.attr("path").attr("insert")(0, fs::path(CYXWIZ_TEST_PYCYXWIZ_DIR).string());
-#ifdef _WIN32
-        for (const std::string& dir : {exe_dir, std::string(R"(C:\Program Files\ArrayFire\v3\lib)")})
-            if (fs::is_directory(dir)) os.attr("add_dll_directory")(dir);
-        if (const char* cuda = std::getenv("CUDA_PATH")) {
-            const std::string bin = (fs::path(cuda) / "bin").string();
-            if (fs::is_directory(bin)) os.attr("add_dll_directory")(bin);
-        }
-#endif
+        cyxwiz::test::AddBuiltPycyxwiz(CYXWIZ_TEST_EXE_DIR, CYXWIZ_TEST_PYCYXWIZ_DIR);
     }
     {
         py::gil_scoped_release released;  // as in the Engine: a run's thread takes the lock

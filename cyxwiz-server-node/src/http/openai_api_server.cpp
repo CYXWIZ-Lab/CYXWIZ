@@ -1,835 +1,393 @@
-// openai_api_server.cpp - HTTP REST API server implementation
+// openai_api_server.cpp - HTTP API through which the owner's programs ask the served models
 #include "openai_api_server.h"
+#include "../core/grpc_listen.h"
 #include "../deployment_manager.h"
+#include "../model_tensors.h"
+#include "inference/local_http.h"
+
+#include <cyxwiz/tensor.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+
 #include <chrono>
-#include <functional>
-#include <cyxwiz/tensor.h>
+#include <ctime>
+#include <stdexcept>
+#include <vector>
 
 namespace cyxwiz::servernode {
 
+namespace {
+
 using json = nlohmann::json;
+using local_http::FloatJson;
 
-OpenAIAPIServer::OpenAIAPIServer(int port)
-    : port_(port)
-    , deployment_manager_(nullptr)
-    , server_(std::make_unique<httplib::Server>()) {
+// A request that is answered with an error
+struct Problem {
+    int status;
+    const char* code;
+    std::string message;
+};
+
+template <class Json>
+void Give(httplib::Response& res, const Json& body) {
+    // PowerShell reads what does not say its letters as Latin-1
+    res.set_content(body.dump(-1, ' ', false, Json::error_handler_t::replace), "application/json; charset=utf-8");
 }
 
-OpenAIAPIServer::OpenAIAPIServer(int port, DeploymentManager* deployment_manager)
-    : port_(port)
-    , deployment_manager_(deployment_manager)
-    , server_(std::make_unique<httplib::Server>()) {
+void Refuse(httplib::Response& res, const Problem& problem) {
+    res.status = problem.status;
+    Give(res, json{{"error",
+                    {{"message", problem.message},
+                     {"type", problem.status < 500 ? "invalid_request_error" : "server_error"},
+                     {"code", problem.code}}}});
 }
 
-OpenAIAPIServer::~OpenAIAPIServer() {
-    Stop();
+[[noreturn]] void WrongRequest(std::string message) { throw Problem{400, "invalid_request", std::move(message)}; }
+
+json Body(const httplib::Request& req) {
+    auto body = json::parse(req.body, nullptr, false);
+    if (!body.is_object()) WrongRequest("The request is not a JSON object.");
+    return body;
 }
 
-void OpenAIAPIServer::SetDeploymentManager(DeploymentManager* manager) {
-    deployment_manager_ = manager;
+std::string Text(const json& body, const char* key) {
+    const auto found = body.find(key);
+    if (found == body.end()) return {};
+    if (!found->is_string()) WrongRequest(std::string("\"") + key + "\" is not a text.");
+    return found->get<std::string>();
 }
+
+double Number(const json& body, const char* key, double usual) {
+    const auto found = body.find(key);
+    if (found == body.end() || found->is_null()) return usual;
+    if (!found->is_number()) WrongRequest(std::string("\"") + key + "\" is not a number.");
+    return found->get<double>();
+}
+
+// Its id or its name
+std::string ModelAsked(const json& body) {
+    auto model = Text(body, "model");
+    if (model.empty()) model = Text(body, "deployment_id");
+    if (model.empty()) WrongRequest("Say which model is asked: \"model\", with its name or its id.");
+    return model;
+}
+
+ModelAnswer Ask(DeploymentManager& models, const httplib::Request& req, const std::string& model, Tensors inputs) {
+    auto answer = models.Run(model, std::move(inputs), req.is_connection_closed);
+    switch (answer.kind) {
+        case ModelAnswer::Kind::Given: return answer;
+        case ModelAnswer::Kind::NoSuchModel: throw Problem{404, "model_not_found", answer.problem};
+        case ModelAnswer::Kind::NotReady: throw Problem{503, "model_not_ready", answer.problem};
+        case ModelAnswer::Kind::WrongRequest: throw Problem{400, "invalid_input", answer.problem};
+        case ModelAnswer::Kind::Failed: break;
+    }
+    throw Problem{500, "inference_error", answer.problem};
+}
+
+// ---- numbers -------------------------------------------------------------
+
+constexpr size_t kMostDimensions = 8;
+constexpr size_t kLargestRequest = 256u * 1024 * 1024;
+
+void Append(const json& level, const std::vector<size_t>& shape, size_t depth, std::vector<float>& values) {
+    if (depth == shape.size()) {
+        if (!level.is_number()) WrongRequest("\"input\" holds something that is not a number.");
+        values.push_back(level.get<float>());
+        return;
+    }
+    if (!level.is_array() || level.size() != shape[depth]) WrongRequest("The rows of \"input\" are not all of one size.");
+    for (const auto& next : level) Append(next, shape, depth + 1, values);
+}
+
+// Numbers nested as the model takes them, or in one row with their shape beside them
+cyxwiz::Tensor NumbersOf(const json& input, const json& given_shape) {
+    std::vector<size_t> shape;
+    for (const json* level = &input; level->is_array(); level = &level->front()) {
+        if (level->empty()) WrongRequest("\"input\" has an empty row.");
+        if (shape.size() == kMostDimensions) WrongRequest("\"input\" has more than 8 dimensions.");
+        shape.push_back(level->size());
+    }
+    if (shape.empty()) WrongRequest("\"input\" is not an array of numbers.");
+    std::vector<float> values;
+    Append(input, shape, 0, values);
+    if (!given_shape.is_null()) {
+        shape.clear();
+        size_t left = values.size();
+        if (!given_shape.is_array() || given_shape.empty() || given_shape.size() > kMostDimensions) {
+            WrongRequest("\"shape\" is not an array of up to 8 sizes.");
+        }
+        for (const auto& size : given_shape) {
+            const auto wanted = size.is_number_unsigned() ? size.get<uint64_t>() : 0;
+            if (wanted == 0 || left % wanted != 0) WrongRequest("\"shape\" does not fit the numbers of \"input\".");
+            shape.push_back(static_cast<size_t>(wanted));
+            left /= static_cast<size_t>(wanted);
+        }
+        if (left != 1) WrongRequest("\"shape\" does not fit the numbers of \"input\".");
+    }
+    return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
+}
+
+// The first of its outputs, as the model lists them. One that was given tokens has another than for a text.
+const cyxwiz::Tensor& FirstOutput(const ModelAnswer& answer) {
+    const auto listed = answer.outputs.find(answer.first_output);
+    return listed != answer.outputs.end() ? listed->second : answer.outputs.begin()->second;
+}
+
+// Not a copy, as value() gives: that of lists in lists without end needs more stack than there is
+const json& Part(const json& object, const char* key) {
+    static const json none;
+    const auto found = object.find(key);
+    return found != object.end() ? *found : none;
+}
+
+Tensors InputsOf(const json& body) {
+    static const json none;
+    Tensors inputs;
+    if (const auto several = body.find("inputs"); several != body.end()) {
+        if (!several->is_object() || several->empty()) WrongRequest("\"inputs\" is not an object with the inputs by name.");
+        for (const auto& [name, input] : several->items()) {
+            const bool with_shape = input.is_object();
+            inputs.emplace(name, NumbersOf(with_shape ? Part(input, "values") : input,
+                                           with_shape ? Part(input, "shape") : none));
+        }
+    } else if (const auto one = body.find("input"); one != body.end()) {
+        inputs.emplace("input", NumbersOf(*one, Part(body, "shape")));
+    } else {
+        WrongRequest("The request has no \"input\".");
+    }
+    return inputs;
+}
+
+// ---- text ----------------------------------------------------------------
+
+cyxwiz::Tensor TextTensor(const std::string& text) {
+    if (text.empty()) WrongRequest("The text is empty.");
+    return cyxwiz::Tensor({text.size()}, text.data(), cyxwiz::DataType::UInt8);
+}
+
+struct Completion {
+    ModelAnswer answer;
+    std::string text;
+    json usage;
+    const char* finish_reason = "stop";
+};
+
+Completion Complete(DeploymentManager& models, const httplib::Request& req, const json& body, const std::string& prompt) {
+    if (const auto stream = body.find("stream"); stream != body.end() && *stream == true) {
+        WrongRequest("The node answers in one piece: leave out \"stream\".");
+    }
+    Tensors inputs;
+    inputs.emplace("prompt", TextTensor(prompt));
+    for (const char* setting : {"max_tokens", "temperature"}) {
+        const auto value = static_cast<float>(Number(body, setting, -1));
+        if (value >= 0) inputs.emplace(setting, cyxwiz::Tensor({1}, &value, cyxwiz::DataType::Float32));
+    }
+    Completion made;
+    made.answer = Ask(models, req, ModelAsked(body), std::move(inputs));
+    const auto text = made.answer.outputs.find("completion");
+    if (text == made.answer.outputs.end()) throw Problem{400, "invalid_input", "This model does not write text."};
+    made.text.assign(static_cast<const char*>(text->second.ReadData()), text->second.NumElements());
+    const auto* tokens = made.answer.outputs.at("tokens").ReadData<int32_t>();
+    made.usage = {{"prompt_tokens", tokens[0]}, {"completion_tokens", tokens[1]}, {"total_tokens", tokens[0] + tokens[1]}};
+    if (tokens[2]) made.finish_reason = "length";
+    return made;
+}
+
+// In the ChatML form
+std::string PromptOf(const json& body) {
+    const auto messages = body.find("messages");
+    if (messages == body.end() || !messages->is_array() || messages->empty()) WrongRequest("The request has no \"messages\".");
+    std::string prompt;
+    for (const auto& message : *messages) {
+        if (!message.is_object()) WrongRequest("A message is not a JSON object.");
+        const auto role = Text(message, "role");
+        if (role != "system" && role != "user" && role != "assistant") {
+            WrongRequest("The role of a message is \"system\", \"user\" or \"assistant\".");
+        }
+        prompt += "<|im_start|>" + role + "\n" + Text(message, "content") + "<|im_end|>\n";
+    }
+    return prompt + "<|im_start|>assistant\n";
+}
+
+// ---- the list ------------------------------------------------------------
+
+json Specs(const std::vector<TensorSpec>& specs) {
+    auto list = json::array();
+    for (const auto& spec : specs) list.push_back({{"name", spec.name}, {"shape", spec.shape}, {"dtype", spec.dtype}});
+    return list;
+}
+
+json Details(const ServedModelInfo& info) {
+    json details = {{"id", info.model.id},
+                    {"name", info.model.name},
+                    {"format", info.model.format},
+                    {"status", info.state == ModelState::Answers   ? "answers"
+                               : info.state == ModelState::Loading ? "loading"
+                                                                   : "failed"},
+                    {"requests", info.requests}};
+    if (!info.problem.empty()) details["problem"] = info.problem;
+    if (info.state != ModelState::Answers) return details;
+    details["runs_on"] = info.runs_on;
+    details["memory_bytes"] = info.memory;
+    details["since"] = info.since;
+    details["input_specs"] = Specs(info.inputs);
+    details["output_specs"] = Specs(info.outputs);
+    if (info.rows_at_once > 0) details["rows_at_once"] = info.rows_at_once;
+    if (info.requests > 0) {
+        details["last_request"] = info.last_request;
+        details["average_ms"] = info.mean_ms;
+    }
+    return details;
+}
+
+}  // namespace
+
+OpenAIAPIServer::OpenAIAPIServer(std::string address, int port, DeploymentManager& models)
+    : address_(std::move(address)), port_(port), models_(models) {}
+
+OpenAIAPIServer::~OpenAIAPIServer() { Stop(); }
 
 bool OpenAIAPIServer::Start() {
-    if (running_) {
-        spdlog::warn("HTTP server already running on port {}", port_);
-        return true;
-    }
-
-    if (!server_) {
-        spdlog::error("HTTP server not initialized");
+    if (!listeners_.empty()) return true;
+    const bool both = address_ == "127.0.0.1" || address_ == "localhost";
+    if (!Listen(both ? "127.0.0.1" : address_) || (both && local_http::HasIPv6() && !Listen("::1"))) {
+        spdlog::error("The HTTP API cannot listen on {}:{}. Does another program use the port?", address_, port_);
+        Stop();
         return false;
     }
+    spdlog::info("The HTTP API listens on {}:{}", address_, port_);
+    return true;
+}
 
-    RegisterRoutes();
-
-    // Start server in a separate thread
-    server_thread_ = std::thread([this]() {
-        spdlog::info("Starting HTTP REST API server on port {}", port_);
-        running_ = true;
-
-        if (!server_->listen("0.0.0.0", port_)) {
-            spdlog::error("Failed to start HTTP server on port {}", port_);
-            running_ = false;
-        }
-    });
-
-    // Give server a moment to start
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    if (running_) {
-        spdlog::info("HTTP REST API server started successfully on port {}", port_);
-    }
-
-    return running_;
+bool OpenAIAPIServer::Listen(const std::string& address) {
+    auto server = std::make_unique<httplib::Server>();
+    server->set_payload_max_length(kLargestRequest);
+    local_http::OwnThePort(*server);
+    RegisterRoutes(*server);
+    const int port = port_ == 0 ? server->bind_to_any_port(address) : server->bind_to_port(address, port_) ? port_ : -1;
+    if (port < 0) return false;
+    port_ = port;
+    auto* listens = server.get();
+    listeners_.push_back({std::move(server), std::thread([listens] { listens->listen_after_bind(); })});
+    listens->wait_until_ready();
+    return true;
 }
 
 void OpenAIAPIServer::Stop() {
-    if (!running_) {
-        return;
+    for (auto& listener : listeners_) {
+        listener.server->stop();
+        listener.thread.join();
     }
-
-    spdlog::info("Stopping HTTP server...");
-    running_ = false;
-
-    if (server_) {
-        server_->stop();
-    }
-
-    if (server_thread_.joinable()) {
-        server_thread_.join();
-    }
-
-    spdlog::info("HTTP server stopped");
+    listeners_.clear();
 }
 
-bool OpenAIAPIServer::IsRunning() const {
-    return running_;
-}
-
-void OpenAIAPIServer::RegisterRoutes() {
-    // CORS middleware
-    server_->set_default_headers({
-        {"Access-Control-Allow-Origin", "*"},
-        {"Access-Control-Allow-Methods", "GET, POST, OPTIONS"},
-        {"Access-Control-Allow-Headers", "Content-Type, Authorization"}
+void OpenAIAPIServer::RegisterRoutes(httplib::Server& server) {
+    // Asked once a request is read: one that is turned away unread gets no answer on Windows
+    server.set_pre_request_handler([only_this_machine = core::OnlyThisMachine(address_)](const auto& req, auto& res) {
+        if (!local_http::FromAWebsite(req, only_this_machine)) return httplib::Server::HandlerResponse::Unhandled;
+        Refuse(res, Problem{403, "not_a_program", "The node answers programs, not websites."});
+        return httplib::Server::HandlerResponse::Handled;
     });
-
-    // Handle OPTIONS preflight requests
-    server_->Options(".*", [](const httplib::Request&, httplib::Response& res) {
-        res.status = 204;  // No Content
-    });
-
-    // Health check
-    server_->Get("/health", [this](const httplib::Request&, httplib::Response& res) {
-        json response = {
-            {"status", "healthy"},
-            {"version", "1.0.0"},
-            {"server_type", "cyxwiz-server-node"}
-        };
-
-        if (deployment_manager_) {
-            response["active_deployments"] = deployment_manager_->GetActiveDeploymentCount();
-        }
-
-        res.set_content(response.dump(), "application/json");
-    });
-
-    // List models/deployments (OpenAI-compatible format)
-    server_->Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
-        if (!deployment_manager_) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment manager not available"},
-                    {"type", "server_error"},
-                    {"code", "service_unavailable"}
-                }}
-            };
-            res.status = 503;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        auto deployments = deployment_manager_->GetAllDeployments();
-        json data = json::array();
-        for (const auto& dep : deployments) {
-            data.push_back({
-                {"id", dep.id},
-                {"object", "model"},
-                {"created", 0},
-                {"owned_by", "cyxwiz"}
-            });
-        }
-
-        json response = {
-            {"object", "list"},
-            {"data", data}
-        };
-
-        res.set_content(response.dump(), "application/json");
-    });
-
-    // List all deployments with details
-    server_->Get("/v1/deployments", [this](const httplib::Request&, httplib::Response& res) {
-        if (!deployment_manager_) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment manager not available"},
-                    {"type", "server_error"},
-                    {"code", "service_unavailable"}
-                }}
-            };
-            res.status = 503;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        auto deployments = deployment_manager_->GetAllDeployments();
-        json data = json::array();
-        for (const auto& dep : deployments) {
-            data.push_back({
-                {"deployment_id", dep.id},
-                {"model_id", dep.model_id},
-                {"type", static_cast<int>(dep.type)},
-                {"status", static_cast<int>(dep.status)}
-            });
-        }
-
-        json response = {
-            {"deployments", data},
-            {"count", deployments.size()}
-        };
-
-        res.set_content(response.dump(), "application/json");
-    });
-
-    // Predict endpoint
-    server_->Post("/v1/predict", [this](const httplib::Request& req, httplib::Response& res) {
-        auto start_time = std::chrono::high_resolution_clock::now();
-
-        // Check deployment manager
-        if (!deployment_manager_) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment manager not available"},
-                    {"type", "server_error"},
-                    {"code", "service_unavailable"}
-                }}
-            };
-            res.status = 503;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Parse request body
-        json request_body;
+    server.set_exception_handler([](const auto&, auto& res, std::exception_ptr thrown) {
         try {
-            request_body = json::parse(req.body);
-        } catch (const json::exception& e) {
-            json error = {
-                {"error", {
-                    {"message", std::string("Invalid JSON: ") + e.what()},
-                    {"type", "invalid_request_error"},
-                    {"code", "parse_error"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Validate required fields
-        if (!request_body.contains("deployment_id")) {
-            json error = {
-                {"error", {
-                    {"message", "Missing required field: deployment_id"},
-                    {"type", "invalid_request_error"},
-                    {"code", "missing_field"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        if (!request_body.contains("input")) {
-            json error = {
-                {"error", {
-                    {"message", "Missing required field: input"},
-                    {"type", "invalid_request_error"},
-                    {"code", "missing_field"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        std::string deployment_id = request_body["deployment_id"];
-
-        // Check if deployment exists
-        if (!deployment_manager_->HasDeployment(deployment_id)) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment not found: " + deployment_id},
-                    {"type", "invalid_request_error"},
-                    {"code", "deployment_not_found"}
-                }}
-            };
-            res.status = 404;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Get the model's input specs to determine the correct input name
-        auto input_specs = deployment_manager_->GetInputSpecs(deployment_id);
-        std::string input_name = "input";  // Default fallback
-        if (!input_specs.empty()) {
-            input_name = input_specs[0].name;  // Use the model's actual input name
-            spdlog::debug("Using model input name: {}", input_name);
-        }
-
-        // Parse input tensor
-        std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-        try {
-            const auto& input_json = request_body["input"];
-
-            if (!input_json.is_array()) {
-                throw std::runtime_error("input must be an array");
-            }
-
-            if (input_json.empty()) {
-                throw std::runtime_error("input array cannot be empty");
-            }
-
-            // Recursively determine shape and flatten data
-            std::vector<float> input_data;
-            std::vector<size_t> shape;
-
-            // Helper lambda to recursively process JSON array
-            std::function<void(const json&, size_t)> flatten_array;
-            flatten_array = [&](const json& arr, size_t depth) {
-                if (depth >= shape.size()) {
-                    shape.push_back(arr.size());
-                } else if (shape[depth] != arr.size()) {
-                    throw std::runtime_error("Inconsistent array dimensions at depth " + std::to_string(depth));
-                }
-
-                for (const auto& elem : arr) {
-                    if (elem.is_array()) {
-                        flatten_array(elem, depth + 1);
-                    } else if (elem.is_number()) {
-                        input_data.push_back(elem.get<float>());
-                    } else {
-                        throw std::runtime_error("Array elements must be numbers or arrays");
-                    }
-                }
-            };
-
-            flatten_array(input_json, 0);
-
-            // Create tensor with detected shape using the model's actual input name
-            inputs[input_name] = cyxwiz::Tensor(shape, input_data.data());
-
+            std::rethrow_exception(thrown);
+        } catch (const Problem& problem) {
+            Refuse(res, problem);
         } catch (const std::exception& e) {
-            json error = {
-                {"error", {
-                    {"message", std::string("Failed to parse input: ") + e.what()},
-                    {"type", "invalid_request_error"},
-                    {"code", "invalid_input"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
+            Refuse(res, Problem{500, "inference_error", e.what()});
         }
-
-        // Run inference
-        std::unordered_map<std::string, cyxwiz::Tensor> outputs;
-        bool success = deployment_manager_->RunInference(deployment_id, inputs, outputs);
-
-        auto end_time = std::chrono::high_resolution_clock::now();
-        double latency_ms = std::chrono::duration<double, std::milli>(
-            end_time - start_time
-        ).count();
-
-        if (!success) {
-            json error = {
-                {"error", {
-                    {"message", "Inference failed"},
-                    {"type", "server_error"},
-                    {"code", "inference_error"}
-                }},
-                {"latency_ms", latency_ms}
-            };
-            res.status = 500;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Format response
-        json response;
-        response["deployment_id"] = deployment_id;
-        response["latency_ms"] = latency_ms;
-
-        // Convert output tensors to JSON
-        for (const auto& [name, tensor] : outputs) {
-            const auto& output_shape = tensor.Shape();
-            size_t total_size = 1;
-            for (size_t dim : output_shape) {
-                total_size *= dim;
-            }
-
-            // Get output data - copy from raw pointer
-            std::vector<float> output_data(total_size);
-            const float* data_ptr = tensor.Data<float>();
-            if (data_ptr) {
-                std::copy(data_ptr, data_ptr + total_size, output_data.begin());
-            }
-
-            // Add to response
-            response["output"] = output_data;
-            response["shape"] = output_shape;
-
-            // Only return first output for now
-            break;
-        }
-
-        res.set_content(response.dump(), "application/json");
     });
 
-    // Get deployment info
-    server_->Get("/v1/deployments/:id", [this](const httplib::Request& req, httplib::Response& res) {
-        if (!deployment_manager_) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment manager not available"},
-                    {"type", "server_error"},
-                    {"code", "service_unavailable"}
-                }}
-            };
-            res.status = 503;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        std::string deployment_id = req.path_params.at("id");
-
-        if (!deployment_manager_->HasDeployment(deployment_id)) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment not found: " + deployment_id},
-                    {"type", "invalid_request_error"},
-                    {"code", "deployment_not_found"}
-                }}
-            };
-            res.status = 404;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Get deployment status and metrics
-        auto status = deployment_manager_->GetDeploymentStatus(deployment_id);
-        auto metrics = deployment_manager_->GetDeploymentMetrics(deployment_id);
-
-        json response = {
-            {"id", deployment_id},
-            {"status", static_cast<int>(status)},
-            {"input_specs", json::array()},
-            {"output_specs", json::array()}
-        };
-
-        // Add input/output specs
-        auto input_specs = deployment_manager_->GetInputSpecs(deployment_id);
-        for (const auto& spec : input_specs) {
-            response["input_specs"].push_back({
-                {"name", spec.name},
-                {"shape", spec.shape},
-                {"dtype", spec.dtype}
-            });
-        }
-
-        auto output_specs = deployment_manager_->GetOutputSpecs(deployment_id);
-        for (const auto& spec : output_specs) {
-            response["output_specs"].push_back({
-                {"name", spec.name},
-                {"shape", spec.shape},
-                {"dtype", spec.dtype}
-            });
-        }
-
-        // Add metrics
-        if (!metrics.empty()) {
-            response["metrics"] = {
-                {"request_count", metrics[0].request_count},
-                {"avg_latency_ms", metrics[0].avg_latency_ms}
-            };
-        }
-
-        res.set_content(response.dump(), "application/json");
+    server.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
+        Give(res, json{{"status", "healthy"}, {"server_type", "cyxwiz-server-node"}, {"active_deployments", models_.Answering()}});
     });
 
-    // POST /v1/completions - Text completions for LLM models (GGUF)
-    server_->Post("/v1/completions", [this](const httplib::Request& req, httplib::Response& res) {
-        auto start_time = std::chrono::high_resolution_clock::now();
-
-        json request_body;
-        try {
-            request_body = json::parse(req.body);
-        } catch (const json::exception& e) {
-            json error = {
-                {"error", {
-                    {"message", std::string("Invalid JSON: ") + e.what()},
-                    {"type", "invalid_request_error"},
-                    {"code", "invalid_json"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
+    server.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+        auto data = json::array();
+        for (const auto& info : models_.List()) {
+            if (info.state != ModelState::Answers) continue;
+            data.push_back({{"id", info.model.id}, {"object", "model"}, {"created", info.since}, {"owned_by", "cyxwiz"},
+                            {"name", info.model.name}});
         }
-
-        // Get deployment_id (required)
-        if (!request_body.contains("deployment_id") && !request_body.contains("model")) {
-            json error = {
-                {"error", {
-                    {"message", "Missing required field: deployment_id or model"},
-                    {"type", "invalid_request_error"},
-                    {"code", "missing_field"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        std::string deployment_id = request_body.contains("deployment_id")
-            ? request_body["deployment_id"].get<std::string>()
-            : request_body["model"].get<std::string>();
-
-        // Get prompt (required)
-        if (!request_body.contains("prompt")) {
-            json error = {
-                {"error", {
-                    {"message", "Missing required field: prompt"},
-                    {"type", "invalid_request_error"},
-                    {"code", "missing_field"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        std::string prompt = request_body["prompt"].get<std::string>();
-
-        // Get optional parameters (TODO: use these for generation)
-        [[maybe_unused]] int max_tokens = request_body.value("max_tokens", 256);
-        [[maybe_unused]] float temperature = request_body.value("temperature", 0.8f);
-
-        // Check deployment exists
-        if (!deployment_manager_->HasDeployment(deployment_id)) {
-            json error = {
-                {"error", {
-                    {"message", "Deployment not found: " + deployment_id},
-                    {"type", "invalid_request_error"},
-                    {"code", "deployment_not_found"}
-                }}
-            };
-            res.status = 404;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Create text input tensor
-        std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-        std::vector<size_t> shape = {prompt.length()};
-        cyxwiz::Tensor prompt_tensor(shape, cyxwiz::DataType::UInt8);
-        std::memcpy(prompt_tensor.Data(), prompt.data(), prompt.length());
-        inputs["prompt"] = std::move(prompt_tensor);
-
-        // Run inference
-        std::unordered_map<std::string, cyxwiz::Tensor> outputs;
-        bool success = deployment_manager_->RunInference(deployment_id, inputs, outputs);
-
-        auto end_time = std::chrono::high_resolution_clock::now();
-        double latency_ms = std::chrono::duration<double, std::milli>(
-            end_time - start_time).count();
-
-        if (!success) {
-            json error = {
-                {"error", {
-                    {"message", "Inference failed"},
-                    {"type", "server_error"},
-                    {"code", "inference_error"}
-                }}
-            };
-            res.status = 500;
-            res.set_content(error.dump(), "application/json");
-            return;
-        }
-
-        // Extract completion text from output
-        std::string completion_text;
-        if (outputs.count("completion")) {
-            const auto& tensor = outputs["completion"];
-            completion_text = std::string(
-                static_cast<const char*>(tensor.Data()),
-                tensor.NumElements()
-            );
-        } else if (outputs.count("output")) {
-            const auto& tensor = outputs["output"];
-            completion_text = std::string(
-                static_cast<const char*>(tensor.Data()),
-                tensor.NumElements()
-            );
-        }
-
-        // Build OpenAI-compatible response
-        json response = {
-            {"id", "cmpl-" + deployment_id.substr(4, 8)},
-            {"object", "text_completion"},
-            {"created", std::time(nullptr)},
-            {"model", deployment_id},
-            {"choices", json::array({
-                {
-                    {"text", completion_text},
-                    {"index", 0},
-                    {"logprobs", nullptr},
-                    {"finish_reason", "stop"}
-                }
-            })},
-            {"usage", {
-                {"prompt_tokens", -1},  // TODO: get actual token counts
-                {"completion_tokens", -1},
-                {"total_tokens", -1}
-            }}
-        };
-
-        res.set_content(response.dump(), "application/json");
-        spdlog::debug("Completions request completed in {:.2f}ms", latency_ms);
+        Give(res, json{{"object", "list"}, {"data", std::move(data)}});
     });
 
-    // POST /v1/chat/completions - Chat completions for LLMs (OpenAI-compatible)
-    server_->Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
-        auto start_time = std::chrono::high_resolution_clock::now();
-
-        if (!deployment_manager_) {
-            res.status = 503;
-            res.set_content(R"({"error":{"message":"Deployment manager not available"}})", "application/json");
-            return;
-        }
-
-        json request_body;
-        try {
-            request_body = json::parse(req.body);
-        } catch (const json::exception&) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Invalid JSON"}})", "application/json");
-            return;
-        }
-
-        // Get deployment_id or model
-        std::string deployment_id = request_body.value("deployment_id",
-            request_body.value("model", ""));
-        if (deployment_id.empty()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Missing deployment_id or model"}})", "application/json");
-            return;
-        }
-
-        // Check deployment exists
-        if (!deployment_manager_->HasDeployment(deployment_id)) {
-            res.status = 404;
-            res.set_content(R"({"error":{"message":"Deployment not found"}})", "application/json");
-            return;
-        }
-
-        // Get messages array
-        if (!request_body.contains("messages") || !request_body["messages"].is_array()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Missing messages array"}})", "application/json");
-            return;
-        }
-
-        // Build prompt from messages (ChatML format)
-        std::string prompt;
-        for (const auto& msg : request_body["messages"]) {
-            std::string role = msg.value("role", "user");
-            std::string content = msg.value("content", "");
-
-            if (role == "system") {
-                prompt += "<|im_start|>system\n" + content + "<|im_end|>\n";
-            } else if (role == "user") {
-                prompt += "<|im_start|>user\n" + content + "<|im_end|>\n";
-            } else if (role == "assistant") {
-                prompt += "<|im_start|>assistant\n" + content + "<|im_end|>\n";
-            }
-        }
-        prompt += "<|im_start|>assistant\n";  // Start assistant response
-
-        // Create input tensor
-        std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-        std::vector<size_t> shape = {prompt.length()};
-        cyxwiz::Tensor prompt_tensor(shape, cyxwiz::DataType::UInt8);
-        std::memcpy(prompt_tensor.Data(), prompt.data(), prompt.length());
-        inputs["prompt"] = std::move(prompt_tensor);
-
-        // Run inference
-        std::unordered_map<std::string, cyxwiz::Tensor> outputs;
-        bool success = deployment_manager_->RunInference(deployment_id, inputs, outputs);
-
-        auto end_time = std::chrono::high_resolution_clock::now();
-        double latency_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
-
-        if (!success) {
-            res.status = 500;
-            res.set_content(R"({"error":{"message":"Inference failed"}})", "application/json");
-            return;
-        }
-
-        // Extract completion text
-        std::string completion_text;
-        if (outputs.count("completion")) {
-            const auto& tensor = outputs["completion"];
-            completion_text = std::string(static_cast<const char*>(tensor.Data()), tensor.NumElements());
-        } else if (outputs.count("output")) {
-            const auto& tensor = outputs["output"];
-            completion_text = std::string(static_cast<const char*>(tensor.Data()), tensor.NumElements());
-        }
-
-        // Build OpenAI-compatible response
-        json response = {
-            {"id", "chatcmpl-" + deployment_id.substr(4, 8)},
-            {"object", "chat.completion"},
-            {"created", std::time(nullptr)},
-            {"model", deployment_id},
-            {"choices", json::array({
-                {
-                    {"index", 0},
-                    {"message", {
-                        {"role", "assistant"},
-                        {"content", completion_text}
-                    }},
-                    {"finish_reason", "stop"}
-                }
-            })},
-            {"usage", {
-                {"prompt_tokens", -1},
-                {"completion_tokens", -1},
-                {"total_tokens", -1}
-            }}
-        };
-
-        res.set_content(response.dump(), "application/json");
-        spdlog::debug("Chat completions request completed in {:.2f}ms", latency_ms);
+    server.Get("/v1/deployments", [this](const httplib::Request&, httplib::Response& res) {
+        auto list = json::array();
+        for (const auto& info : models_.List()) list.push_back(Details(info));
+        Give(res, json{{"count", list.size()}, {"deployments", list}});
     });
 
-    // POST /v1/embeddings - Generate embeddings (OpenAI-compatible)
-    server_->Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
-        if (!deployment_manager_) {
-            res.status = 503;
-            res.set_content(R"({"error":{"message":"Deployment manager not available"}})", "application/json");
-            return;
+    server.Get("/v1/deployments/:id", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto& id = req.path_params.at("id");
+        for (const auto& info : models_.List()) {
+            if (info.model.id == id || info.model.name == id) return Give(res, Details(info));
         }
-
-        json request_body;
-        try {
-            request_body = json::parse(req.body);
-        } catch (const json::exception&) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Invalid JSON"}})", "application/json");
-            return;
-        }
-
-        std::string deployment_id = request_body.value("deployment_id",
-            request_body.value("model", ""));
-        if (deployment_id.empty()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Missing deployment_id or model"}})", "application/json");
-            return;
-        }
-
-        if (!deployment_manager_->HasDeployment(deployment_id)) {
-            res.status = 404;
-            res.set_content(R"({"error":{"message":"Deployment not found"}})", "application/json");
-            return;
-        }
-
-        // Get input text(s)
-        if (!request_body.contains("input")) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"Missing input field"}})", "application/json");
-            return;
-        }
-
-        std::vector<std::string> texts;
-        if (request_body["input"].is_string()) {
-            texts.push_back(request_body["input"].get<std::string>());
-        } else if (request_body["input"].is_array()) {
-            for (const auto& item : request_body["input"]) {
-                if (item.is_string()) {
-                    texts.push_back(item.get<std::string>());
-                }
-            }
-        }
-
-        if (texts.empty()) {
-            res.status = 400;
-            res.set_content(R"({"error":{"message":"No valid input texts provided"}})", "application/json");
-            return;
-        }
-
-        json embeddings_array = json::array();
-
-        for (size_t i = 0; i < texts.size(); ++i) {
-            const auto& text = texts[i];
-
-            // Create input with "text" key (triggers embedding mode in GGUFLoader)
-            std::unordered_map<std::string, cyxwiz::Tensor> inputs;
-            std::vector<size_t> shape = {text.length()};
-            cyxwiz::Tensor text_tensor(shape, cyxwiz::DataType::UInt8);
-            std::memcpy(text_tensor.Data(), text.data(), text.length());
-            inputs["text"] = std::move(text_tensor);
-
-            std::unordered_map<std::string, cyxwiz::Tensor> outputs;
-            if (!deployment_manager_->RunInference(deployment_id, inputs, outputs)) {
-                res.status = 500;
-                res.set_content(R"({"error":{"message":"Embedding inference failed"}})", "application/json");
-                return;
-            }
-
-            // Extract embedding vector
-            std::vector<float> embedding;
-            if (outputs.count("embedding")) {
-                const auto& tensor = outputs["embedding"];
-                const float* data = tensor.Data<float>();
-                size_t count = tensor.NumElements();
-                embedding.assign(data, data + count);
-            } else if (outputs.count("output")) {
-                // Fallback to generic output
-                const auto& tensor = outputs["output"];
-                const float* data = tensor.Data<float>();
-                size_t count = tensor.NumElements();
-                embedding.assign(data, data + count);
-            }
-
-            embeddings_array.push_back({
-                {"object", "embedding"},
-                {"index", i},
-                {"embedding", embedding}
-            });
-        }
-
-        json response = {
-            {"object", "list"},
-            {"data", embeddings_array},
-            {"model", deployment_id},
-            {"usage", {
-                {"prompt_tokens", -1},
-                {"total_tokens", -1}
-            }}
-        };
-
-        res.set_content(response.dump(), "application/json");
-        spdlog::debug("Embeddings request completed for {} texts", texts.size());
+        throw Problem{404, "model_not_found", "No model \"" + id + "\" is served here."};
     });
 
-    spdlog::info("Registered HTTP routes: /health, /v1/models, /v1/deployments, /v1/predict, /v1/completions, /v1/chat/completions, /v1/embeddings, /v1/deployments/:id");
-}
+    server.Post("/v1/predict", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto body = Body(req);
+        const auto model = ModelAsked(body);
+        const auto answer = Ask(models_, req, model, InputsOf(body));
+        const auto& output = FirstOutput(answer);
+        Give(res, FloatJson{{"deployment_id", answer.id},
+                            {"model", answer.name},
+                            {"latency_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()},
+                            {"output", AsFloats(output)},
+                            {"shape", output.Shape()}});
+    });
 
-void OpenAIAPIServer::HandleHealth() {
-    // Implemented inline in RegisterRoutes
-}
+    server.Post("/v1/completions", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto body = Body(req);
+        const auto made = Complete(models_, req, body, Text(body, "prompt"));
+        Give(res, json{{"id", "cmpl-" + made.answer.id.substr(4)},
+                       {"object", "text_completion"},
+                       {"created", std::time(nullptr)},
+                       {"model", made.answer.name},
+                       {"choices", json::array({{{"text", made.text},
+                                                 {"index", 0},
+                                                 {"logprobs", nullptr},
+                                                 {"finish_reason", made.finish_reason}}})},
+                       {"usage", made.usage}});
+    });
 
-void OpenAIAPIServer::HandleModels() {
-    // Implemented inline in RegisterRoutes
-}
+    server.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto body = Body(req);
+        const auto made = Complete(models_, req, body, PromptOf(body));
+        Give(res, json{{"id", "chatcmpl-" + made.answer.id.substr(4)},
+                       {"object", "chat.completion"},
+                       {"created", std::time(nullptr)},
+                       {"model", made.answer.name},
+                       {"choices", json::array({{{"index", 0},
+                                                 {"message", {{"role", "assistant"}, {"content", made.text}}},
+                                                 {"finish_reason", made.finish_reason}}})},
+                       {"usage", made.usage}});
+    });
 
-void OpenAIAPIServer::HandlePredict() {
-    // Implemented inline in RegisterRoutes
+    server.Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto body = Body(req);
+        const auto model = ModelAsked(body);
+        const auto& input = Part(body, "input");
+        const auto one = input.is_string() ? json::array({input}) : json();
+        const auto& texts = input.is_string() ? one : input;
+        if (!texts.is_array() || texts.empty()) WrongRequest("\"input\" is not a text, nor an array of texts.");
+        auto data = FloatJson::array();
+        std::string name;
+        for (const auto& text : texts) {
+            if (!text.is_string()) WrongRequest("\"input\" is not a text, nor an array of texts.");
+            Tensors inputs;
+            inputs.emplace("text", TextTensor(text.get<std::string>()));
+            const auto answer = Ask(models_, req, model, std::move(inputs));
+            const auto vector = answer.outputs.find("embedding");
+            if (vector == answer.outputs.end()) throw Problem{400, "invalid_input", "This model makes no embeddings."};
+            data.push_back({{"object", "embedding"}, {"index", data.size()}, {"embedding", AsFloats(vector->second)}});
+            name = answer.name;
+        }
+        Give(res, FloatJson{{"object", "list"}, {"data", std::move(data)}, {"model", name}});
+    });
 }
 
 } // namespace cyxwiz::servernode

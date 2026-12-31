@@ -183,9 +183,41 @@ arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Tab
     return events;
 }
 
-arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<arrow::Table>& table,
-                                                         const SplitPartitionOptions& split, const TrainingSplitFold& fold,
-                                                         const std::string& log_context) {
+SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const arrow::Table& table,
+                                     const std::string& log_context) {
+    const auto has = [&table](const std::string& column) {
+        return !column.empty() && table.schema()->GetFieldIndex(column) >= 0;
+    };
+    const std::string stratify_column = !has(policy.stratify_column) && has(policy.stratify_fallback_column)
+                                            ? policy.stratify_fallback_column
+                                            : policy.stratify_column;
+    const std::string& column = stratify_column.empty() ? policy.label_column : stratify_column;
+    bool stratify = policy.stratified && has(column);
+    if (stratify && policy.shares_by_model) {
+        // Nobody chose this column for the split, so one its rule cannot read
+        // is no reason to stop a run.
+        const bool bins = policy.continuous_target && stratify_column.empty();
+        const auto groups = [&]() -> arrow::Result<std::vector<uint32_t>> {
+            ARROW_ASSIGN_OR_RAISE(const auto alone, table.SelectColumns({table.schema()->GetFieldIndex(column)}));
+            return bins ? QuantileBinIdsOfColumn(alone, column, /*missing_is_group=*/true)
+                        : ClassIdsOfColumn(alone, column, /*missing_is_class=*/true);
+        }();
+        if (!groups.ok()) {
+            spdlog::warn("{}: the model's column '{}' has no shares to keep before the data steps ({})", log_context, column,
+                         groups.status().message());
+            stratify = false;
+        }
+    }
+    // The source's rows, before the data steps: a missing label is a group of
+    // its own, so a step after the source can still drop or fill it.
+    return SplitPartitionOptions{policy.label_column, policy.train,   policy.val, policy.test,
+                                 policy.shuffle,      policy.seed,    stratify,   log_context,
+                                 policy.continuous_target, stratify_column, policy.whole_classes,
+                                 /*missing_is_group=*/true};
+}
+
+arrow::Result<TableFoldPlan> FoldPlanOfTable(const std::shared_ptr<arrow::Table>& table, const SplitPartitionOptions& split,
+                                             const TrainingSplitFold& fold, const std::string& log_context) {
     if (!table) return arrow::Status::Invalid(log_context + ": no table to mark");
     ARROW_ASSIGN_OR_RAISE(auto split_marked, AddSplitPartitionColumn(table, split));
     const std::vector<int8_t> split_parts = PartitionValues(split_marked);
@@ -199,28 +231,35 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
             spdlog::warn("{}: '{}' is not in the table: the folds are not stratified", log_context, fold.stratify_column);
         }
     }
+    TableFoldPlan plan;
     // The validation part's strata: the folds' unless another column is named.
-    std::vector<int> validation_strata = strata;
+    plan.validation_strata = strata;
     if (!fold.validation_stratify_column.empty() && fold.validation_stratify_column != fold.stratify_column) {
-        validation_strata.clear();
+        plan.validation_strata.clear();
         if (table->schema()->GetFieldIndex(fold.validation_stratify_column) >= 0) {
-            ARROW_ASSIGN_OR_RAISE(validation_strata, StrataOfColumn(table, fold.validation_stratify_column));
+            ARROW_ASSIGN_OR_RAISE(plan.validation_strata, StrataOfColumn(table, fold.validation_stratify_column));
         } else {
             spdlog::warn("{}: '{}' is not in the table: the validation part is not stratified", log_context,
                          fold.validation_stratify_column);
         }
     }
-    FoldPlanSettings settings;
-    settings.folds = fold.folds;
-    settings.repeats = fold.repeat + 1;
-    settings.seed = fold.seed;
-    settings.validation_share = fold.validation_share;
-    settings.given_folds = fold.given_folds;
-    settings.given_validation = fold.given_validation;
+    plan.settings.folds = fold.folds;
+    plan.settings.repeats = fold.repeat + 1;
+    plan.settings.seed = fold.seed;
+    plan.settings.validation_share = fold.validation_share;
+    plan.settings.given_folds = fold.given_folds;
+    plan.settings.given_validation = fold.given_validation;
     std::string error;
-    const std::vector<int> fold_of_row = FoldOfRows(out, strata, settings, fold.repeat, error);
-    if (fold_of_row.empty()) return arrow::Status::Invalid("cross-validation: " + error);
-    const std::vector<int8_t> marks = FoldMarks(fold_of_row, validation_strata, settings, fold.repeat, fold.fold);
+    plan.fold_of_row = FoldOfRows(out, strata, plan.settings, fold.repeat, error);
+    if (plan.fold_of_row.empty()) return arrow::Status::Invalid("cross-validation: " + error);
+    return plan;
+}
+
+arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<arrow::Table>& table,
+                                                         const SplitPartitionOptions& split, const TrainingSplitFold& fold,
+                                                         const std::string& log_context) {
+    ARROW_ASSIGN_OR_RAISE(const TableFoldPlan plan, FoldPlanOfTable(table, split, fold, log_context));
+    const std::vector<int8_t> marks = FoldMarks(plan.fold_of_row, plan.validation_strata, plan.settings, fold.repeat, fold.fold);
 
     arrow::BooleanBuilder keep;
     ARROW_RETURN_NOT_OK(keep.Reserve(static_cast<int64_t>(marks.size())));
@@ -241,6 +280,13 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
                  log_context, fold.fold + 1, fold.folds, fold.repeat + 1, counts[0], counts[1], counts[2],
                  marks.size() - kept.size());
     return split_partition_detail::AppendPartitionColumn(filtered.table(), kept);
+}
+
+arrow::Result<std::shared_ptr<arrow::Table>> JoinValidationToTrain(const std::shared_ptr<arrow::Table>& table) {
+    std::vector<int8_t> marks = PartitionValues(table);
+    if (std::find(marks.begin(), marks.end(), kFoldValidation) == marks.end()) return table;
+    std::replace(marks.begin(), marks.end(), kFoldValidation, kFoldTrain);
+    return split_partition_detail::AppendPartitionColumn(table, marks);
 }
 
 }  // namespace cyxwiz

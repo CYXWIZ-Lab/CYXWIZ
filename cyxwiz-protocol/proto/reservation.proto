@@ -4,7 +4,6 @@ package cyxwiz.protocol;
 
 import "common.proto";
 import "job.proto";
-import "execution.proto";  // For P2P training control messages
 
 // ============================================================================
 // Node Reservation Service
@@ -233,6 +232,18 @@ message EngineHeartbeatResponse {
 // When a job completes WITHIN a reservation, we report for reputation only.
 // Payment is NOT released until reservation timer expires.
 
+// Why a job ended. Only what is the node's own doing counts against its score.
+enum JobEnd {
+  JOB_END_UNSPECIFIED = 0;        // a node that does not say it: only `success` is known
+  JOB_END_FINISHED = 1;
+  JOB_END_STOPPED_BY_SENDER = 2;  // Stop in the Engine, or its Engine went away
+  JOB_END_RESERVATION_OVER = 3;
+  JOB_END_STOPPED_BY_OWNER = 4;   // the node's owner stopped the job or the node
+  JOB_END_JOB_AT_FAULT = 5;       // its graph cannot train, its data did not come or does not
+                                  // fit it, or it needs more memory than it said
+  JOB_END_NODE_AT_FAULT = 6;      // the device or the node's program failed, or is not lent any more
+}
+
 // Server Node → Central Server: Report job completion (reputation only)
 message ReportJobCompleteFromNodeRequest {
   string reservation_id = 1;
@@ -245,6 +256,7 @@ message ReportJobCompleteFromNodeRequest {
   int32 epochs_completed = 8;
   JobTiming timing = 9;                    // where the time went (TOFIX118 P3)
   EnvironmentFingerprint environment = 10; // what ran it
+  JobEnd end = 11;
 }
 
 message ReportJobCompleteFromNodeResponse {
@@ -347,21 +359,4 @@ service JobReservationService {
   // Called when the reservation countdown reaches 0
   // Payment is released when BOTH Engine and Node have reported
   rpc ReportReservationEndFromNode(ReportReservationEndFromNodeRequest) returns (ReportReservationEndFromNodeResponse);
-}
-
-// ============================================================================
-// P2P Training Service (Runs on Server Node, called by Engine)
-// ============================================================================
-// This service handles direct P2P communication during training.
-// Central Server is NOT involved in these RPCs.
-// Note: The message types (PauseTrainingRequest, etc.) are defined in execution.proto
-
-service P2PTrainingService {
-  // Training control commands (P2P direct)
-  rpc PauseTraining(PauseTrainingRequest) returns (PauseTrainingResponse);
-  rpc ResumeTraining(ResumeTrainingRequest) returns (ResumeTrainingResponse);
-  rpc CancelTraining(CancelTrainingRequest) returns (CancelTrainingResponse);
-
-  // Start new training job (within same reservation)
-  rpc StartNewJob(StartNewJobRequest) returns (StartNewJobResponse);
 }

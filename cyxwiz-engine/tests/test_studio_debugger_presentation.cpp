@@ -10,6 +10,10 @@
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
+#include <cyxwiz/loss.h>
+#include "../src/core/validation_trace_presentation.h"
+#include "../src/core/classification_argmax.h"
+#include <arrayfire.h>
 #include "../src/core/studio_optimizer_presentation.h"
 #include "../src/gui/panels/studio_evaluation_notice.h"
 #include "../src/core/studio_live_debug.h"
@@ -55,7 +59,7 @@ void TestModeAndStateKeysRoundTrip() {
     for (auto outcome : {StudioDebuggerOutcome::NotStarted, StudioDebuggerOutcome::Running,
                          StudioDebuggerOutcome::Passed, StudioDebuggerOutcome::NeedsAttention,
                          StudioDebuggerOutcome::Failed, StudioDebuggerOutcome::Stopped,
-                         StudioDebuggerOutcome::Unsupported}) {
+                         StudioDebuggerOutcome::Unsupported, StudioDebuggerOutcome::Partial}) {
         StudioDebuggerOutcome parsed = StudioDebuggerOutcome::NotStarted;
         Check(ParseStudioDebuggerOutcomeKey(StudioDebuggerOutcomeKey(outcome), parsed) && parsed == outcome,
               std::string("outcome key round trip: ") + StudioDebuggerOutcomeLabel(outcome));
@@ -80,34 +84,62 @@ void TestSmokeCapabilityBeforeDispatch() {
     const auto text = EvaluateSmokeCapability("Text");
     Check(text.supported, "text graphs support Smoke Run");
     const auto tabular = EvaluateSmokeCapability("Tabular");
-    Check(!tabular.supported, "tabular graphs do not support Smoke Run");
-    Check(tabular.reason.find("Tabular") != std::string::npos, "reason names the graph's domain");
-    Check(!tabular.alternative.empty(), "an alternative is offered");
+    Check(tabular.supported && EvaluateSmokeCapability("Audio").supported, "table and audio enabled");
+    TrainingConfiguration graph;
+    graph.preprocessing_domain = PreprocessingDomain::Image;
+    graph.batch_size = 64;
+    const auto image = CompiledSmokeCapability(graph);
+    Check(image.supported && image.image_pipeline && image.batch_size == 32, "image Train batches bounded");
+    graph.losses.resize(2);
+    const auto heads = CompiledSmokeCapability(graph);
+    Check(!heads.supported && !heads.local_supported && heads.image_pipeline, "pipeline independent of head count");
+    graph.losses.clear();
+    graph.preprocessing_domain = PreprocessingDomain::Tabular;
+    graph.loss_type = gui::NodeType::CoxLoss;
+    const auto risk = CompiledSmokeCapability(graph);
+    Check(!risk.supported && risk.local_supported && risk.alternative.find("Local Debug") != std::string::npos,
+          "a local comparison is available even when Smoke cannot cover the risk set");
+    graph.loss_type = gui::NodeType::MSELoss;
+    graph.sequence_batch.enabled = true;
+    Check(!CompiledSmokeCapability(graph).supported, "sequence masks not supported");
+    graph.sequence_batch.enabled = false;
+    graph.is_time_series = true;
+    Check(!CompiledSmokeCapability(graph).supported, "window membership required");
     Check(!EvaluateSmokeCapability("").supported, "unknown domain is not supported");
+    TrainingTraceSummary summary;
+    summary.available = true;
+    Check(RuntimeCoverage(summary, false, false).state == StudioDebuggerStepState::Warning, "metrics alone are partial");
+    summary.recent_events.resize(1);
+    Check(RuntimeCoverage(summary, false, false).state == StudioDebuggerStepState::Passed, "live events");
+    Check(RuntimeCoverage(summary, true, false).state == StudioDebuggerStepState::Warning, "historical events");
 }
 
 void TestStepPlans() {
-    const auto tabular = EvaluateSmokeCapability("Tabular");
-    const auto full = PlanStudioDebuggerSteps(StudioDebuggerRunMode::FullWorkflow, tabular);
+    const auto windows = EvaluateSmokeCapability("Time series");
+    Check(PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, windows).size() == 2, "configuration only");
+    const auto image = EvaluateSmokeCapability("Image");
+    const auto check = PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, image, true);
+    Check(check.size() == 3 && check.back().id == "pipeline" && check.back().required, "one-batch preflight");
+    const auto full = PlanStudioDebuggerSteps(StudioDebuggerRunMode::FullWorkflow, windows);
     Check(full.size() == 5, "Full Workflow has five steps");
     bool smoke_found = false;
     for (const auto& step : full) {
         if (step.id == "smoke") {
             smoke_found = true;
-            Check(step.state == StudioDebuggerStepState::Unsupported, "tabular smoke step pre-marked unsupported");
+            Check(step.state == StudioDebuggerStepState::Unsupported, "window smoke step pre-marked unsupported");
             Check(!step.required, "unsupported smoke step is optional in Full Workflow");
         }
         if (step.id == "runtime") Check(!step.required, "runtime evidence is optional in Full Workflow");
     }
     Check(smoke_found, "Full Workflow plans a smoke step");
 
-    const auto smoke_only = PlanStudioDebuggerSteps(StudioDebuggerRunMode::SmokeRun, tabular);
+    const auto smoke_only = PlanStudioDebuggerSteps(StudioDebuggerRunMode::SmokeRun, windows);
     Check(smoke_only.back().id == "smoke" && smoke_only.back().required,
           "Smoke Run mode keeps smoke required");
     Check(AggregateStudioDebuggerOutcome(smoke_only, false, false) == StudioDebuggerOutcome::Unsupported,
-          "Smoke Run on tabular graph is Unsupported before running");
+          "Smoke Run on window graph is Unsupported before running");
 
-    const auto runtime = PlanStudioDebuggerSteps(StudioDebuggerRunMode::RuntimeTrace, tabular);
+    const auto runtime = PlanStudioDebuggerSteps(StudioDebuggerRunMode::RuntimeTrace, windows);
     Check(runtime.size() == 1 && runtime[0].required, "Runtime Trace requires runtime evidence");
 }
 
@@ -129,8 +161,8 @@ void TestOutcomeAggregation() {
               StudioDebuggerOutcome::NeedsAttention,
           "optional failure -> Needs attention");
     Check(AggregateStudioDebuggerOutcome({MakeStep("a", S::Passed), MakeStep("b", S::Unsupported, false)}, false, false) ==
-              StudioDebuggerOutcome::Passed,
-          "optional unsupported step does not block Passed");
+              StudioDebuggerOutcome::Partial,
+          "optional unsupported step limits coverage");
     Check(AggregateStudioDebuggerOutcome({MakeStep("a", S::Passed), MakeStep("b", S::Warning)}, false, false) ==
               StudioDebuggerOutcome::NeedsAttention,
           "warning step -> Needs attention");
@@ -393,16 +425,28 @@ void TestNodeAggregation() {
 void TestRunSummaryRoundTrip() {
     auto original = OwnerMachineSnapshot();
     original.training_trace_historical = true;
-    original.steps[2].detail = "Smoke Run supports text graphs only";
+    original.steps[2].detail = "Train samples";
+    original.smoke_result.requested_samples = 77;
+    original.smoke_result.train_samples = 336;
     const auto trace = BuildStudioDebuggerRunSummaryTrace(original);
     Check(trace.phase == "RunSummary" && trace.role == DebugTraceRole::StudioEvent, "summary trace identity");
     Check(trace.status == "needs_attention", "summary trace status");
 
     StudioDebuggerSnapshot restored;
+    restored.failure_summary = "Full Workflow · Partial coverage";
     restored.traces.push_back(trace);
     Check(ApplyStudioDebuggerRunSummaryTrace(restored), "summary trace applied");
     Check(restored.mode == original.mode, "mode restored");
     Check(restored.outcome == original.outcome, "outcome restored");
+    Check(restored.failure_summary.empty(), "a saved list caption is not a failure message");
+    auto failed = original;
+    failed.failure_summary = "Sample could not be prepared";
+    StudioDebuggerSnapshot failure;
+    failure.traces.push_back(BuildStudioDebuggerRunSummaryTrace(failed));
+    Check(ApplyStudioDebuggerRunSummaryTrace(failure) && failure.failure_summary == failed.failure_summary,
+          "restore a recorded failure reason");
+    Check(restored.smoke_result.requested_samples == 77 && restored.smoke_result.train_samples == 336,
+          "saved Train count and target preserved");
     Check(restored.graph_domain == "Tabular", "domain restored");
     Check(restored.duration_seconds == 18.4, "duration restored");
     Check(restored.training_trace_historical, "provenance restored");
@@ -429,7 +473,11 @@ void TestRunSummaryRoundTrip() {
     detailed.smoke_result.samples_seen = 128;
     detailed.smoke_result.batches_seen = 4;
     detailed.smoke_result.average_loss = 1.94859f;
+    detailed.smoke_result.images.emplace_back().source = "private-image.jpg";
     detailed.has_debug_result = true;
+    detailed.debug_result.input_description = "Train sample 17";
+    detailed.debug_result.params_with_grad = 5;
+    detailed.debug_result.params_missing_grad = 1;
     detailed.debug_result.success = true;
     detailed.debug_result.reached = DebugStage::Complete;
     detailed.debug_result.forward_total_ms = 1.5f;
@@ -438,6 +486,11 @@ void TestRunSummaryRoundTrip() {
     reloaded.traces.push_back(BuildStudioDebuggerRunSummaryTrace(detailed));
     Check(ApplyStudioDebuggerRunSummaryTrace(reloaded), "detailed summary applied");
     Check(reloaded.graph_summary == "Layers: 7", "graph summary restored");
+    Check(reloaded.debug_result.input_description == "Train sample 17" &&
+          reloaded.debug_result.params_with_grad == 5 && reloaded.debug_result.params_missing_grad == 1,
+          "local step input and gradient coverage survive reopening");
+    Check(reloaded.smoke_result.images.empty() && reloaded.traces.front().payload.dump().find("private-image.jpg") == std::string::npos,
+          "saved run does not retain image paths from the live gallery");
     Check(reloaded.sample_summary == detailed.sample_summary, "sample summary restored");
     Check(reloaded.preflight.ready && reloaded.preflight.summary == "Preflight ready" &&
               reloaded.preflight.issues.size() == 1 &&
@@ -562,7 +615,141 @@ static void TestEvaluationDetails() {
     ImGui::DestroyContext();
 }
 
+// Exercise both class-index paths through the real device reduction.
+void TestLossTrace() {
+    const float tied[]={2.f,0.f,2.f,3.f,1.f,3.f};
+    int32_t chosen[2]={};
+    FirstArgmaxRows(af::array(2,3,tied)).host(chosen);
+    Check(chosen[0]==0 && chosen[1]==1,"retained decisions break ties like the epoch metric");
+    struct Probe final : LossTrace {
+        int calls=0;
+        void OnRowReduction(const Loss* owner,const char*,const af::array& rows,const af::array& weights,
+                            const af::array& mask,const af::array* denominator,
+                            const af::array& reduced) noexcept override {
+            OnCrossEntropy(owner,rows,weights,mask,denominator,reduced,0.f);
+        }
+        float terms[3]{}, mass[3]{}, valid[3]{}, divisor=0, scalar=0, smooth=0;
+        void OnCrossEntropy(const Loss*,const af::array& rows,const af::array& weights,
+                            const af::array& mask,const af::array* denominator,
+                            const af::array& reduced,float smoothing) noexcept override try {
+            if (rows.elements()!=3 || weights.elements()!=3 || mask.elements()!=3) return;
+            rows.host(terms);
+            weights.host(mass);
+            mask.host(valid);
+            divisor=denominator?denominator->scalar<float>():1.f;
+            scalar=reduced.scalar<float>();
+            smooth=smoothing;
+            ++calls;
+        } catch (...) {}
+    } probe;
+    const float data[6]={};
+    const int32_t ids[3]={0,-100,1};
+    const Tensor logits({3,2},data,DataType::Float32), labels({3},ids,DataType::Int32);
+    for (bool weighted:{false,true}) for (auto mode:{Reduction::Mean,Reduction::Sum,Reduction::None}) {
+        CrossEntropyLoss loss(mode,-100,weighted?std::vector<float>{2,3}:std::vector<float>{},weighted?.2f:0.f);
+        probe.calls=0;
+        auto* prior=ExchangeLossTrace(&probe);
+        auto actual=loss.Forward(logits,labels);
+        ExchangeLossTrace(prior);
+        if (mode==Reduction::None) {
+            Check(!probe.calls,"no scalar contribution for unreduced loss");
+            continue;
+        }
+        const auto baseline=loss.Forward(logits,labels);
+        const float denom=mode==Reduction::Mean?(weighted?5.f:2.f):1.f;
+        Check(probe.calls==1 && probe.divisor==denom && probe.valid[1]==0 && probe.terms[1]==0 &&
+              probe.mass[0]==(weighted?2.f:1.f) && probe.smooth==(weighted?.2f:0.f) &&
+              std::abs(probe.terms[0]-(weighted?2.1f:1.f)*std::log(2.f))<1e-5f &&
+              std::abs((probe.terms[0]+probe.terms[2])/denom-probe.scalar)<1e-5f &&
+              actual.ReadData<float>()[0]==baseline.ReadData<float>()[0],
+              "mean and sum preserve smoothing, ignored rows, class weights and the original loss");
+    }
+    const float values[]={.1f,.2f,.3f,.4f,.5f,.6f};
+    const float zeros[6]={};
+    const int32_t lens[]={2,0,1};
+    const Tensor predicted({3,2},values,DataType::Float32), target({3,2},zeros,DataType::Float32);
+    const auto lengths=std::make_shared<SequenceLengths>(Tensor({3},lens,DataType::Int32),2);
+    for (auto mode:{Reduction::Mean,Reduction::Sum,Reduction::None}) {
+        const auto verify=[&](Loss& loss,const Tensor& y,float first,float mass,bool ignored) {
+            probe.calls=0;
+            const auto baseline=loss.Forward(predicted,y);
+            auto* prior=ExchangeLossTrace(&probe);
+            const auto observed=loss.Forward(predicted,y);
+            ExchangeLossTrace(prior);
+            const auto* a=baseline.ReadData<float>();
+            const auto* b=observed.ReadData<float>();
+            Check(baseline.Shape()==observed.Shape() && std::equal(a,a+baseline.NumElements(),b),
+                  "trace preserves "+loss.GetName());
+            if (mode==Reduction::None) {
+                Check(!probe.calls,"no invented scalar for "+loss.GetName());
+                return;
+            }
+            const auto denom=mode==Reduction::Mean?mass:1.f;
+            Check(probe.calls==1 && probe.divisor==denom &&
+                  std::abs(probe.terms[0]-first)<1.e-5f &&
+                  (!ignored || (probe.valid[1]==0 && probe.terms[1]==0)) &&
+                  std::abs((probe.terms[0]+probe.terms[1]+probe.terms[2])/denom-probe.scalar)<1.e-5f,
+                  "observed row order, valid count and reduction for "+loss.GetName());
+        };
+        MSELoss mse(mode);
+        L1Loss l1(mode);
+        HuberLoss huber(2.f,mode);
+        SmoothL1Loss smooth(2.f,mode);
+        BCELoss bce(mode);
+        BCEWithLogitsLoss logits_loss(mode);
+        NLLLoss nll(mode,-100);
+        for (bool mask:{false,true}) {
+            for (RegressionLoss* loss:std::vector<RegressionLoss*>{&mse,&l1,&smooth,&huber})
+                loss->SetSequenceLengths(mask?lengths:nullptr);
+            const float mass=mask?3.f:6.f;
+            verify(mse,target,.05f,mass,mask);
+            verify(l1,target,.3f,mass,mask);
+            verify(smooth,target,.0125f,mass,mask);
+            verify(huber,target,.025f,mass,mask);
+        }
+        verify(bce,target,-std::log(.9f*.8f),6,false);
+        verify(logits_loss,target,std::log1p(std::exp(.1f))+std::log1p(std::exp(.2f)),6,false);
+        verify(nll,labels,-.1f,2,true);
+    }
+}
+
+void TestValidationList() {
+    namespace bh=backward_history;
+    namespace vt=validation_trace;
+    bh::Validation v;
+    v.processed=3;
+    v.heads.push_back({9,19,"Main",.3f,1.f,.5f,3.,false});
+    auto& b=v.prefix.emplace_back();
+    b.batch=1;
+    b.rows={5,9,5};
+    auto& in=b.inputs.emplace_back();
+    in.targets={1,1,0};
+    in.predictions={1,0,0};
+    in.reduction.node=9;
+    in.reduction.pin=19;
+    in.reduction.terms={2,2,2};
+    in.reduction.valid={1,1,1};
+    in.reduction.denominator=6;
+    in.pass_weight=3;
+    vt::Cursor c;
+    c.node=9; c.pin=19; c.row=5; c.occurrence=1;
+    vt::List list(v,vt::HeadIndex(v,c),c);
+    Check(list.selected==2 && list.Next()==1 && list.complete && std::abs(list.sum-.3)<1.e-6,
+          "duplicate occurrence and separate batch and epoch weights");
+    c.filtered=true;
+    Check(!list.Visible(c),"filter clears hidden values");
+    list.items[1].Select(c);
+    Check(vt::List(v,0,c).Next()==SIZE_MAX,"sole mismatch disabled");
+    v.processed=4;
+    c.row=50;
+    Check(!vt::List(v,0,c).complete && vt::List(v,0,c).selected==SIZE_MAX,"missing retained row");
+    c.pin=20;
+    Check(vt::HeadIndex(v,c)==SIZE_MAX,"pin mismatch is not silently remapped");
+}
+
 int main() {
+    TestValidationList();
+    TestLossTrace();
     namespace diff = cyxwiz::training_difference;
     diff::Request q;
     q.absolute = 0.25;
@@ -586,6 +773,22 @@ int main() {
             ("studio-compare-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         if (!fs::create_directory(path)) return EXIT_FAILURE;
         ScopedDebugRunRootOverrideForTesting store(path);
+        {
+            TrainingRunRecord legacy;
+            legacy.run_id = "untyped";
+            legacy.epochs = {{1, 1.25f, 0.f, .99f, 0.f}};
+            legacy.trace.available = true;
+            legacy.trace.assigned = {1, 1, 1};
+            legacy.trace.groups = {"Whole classes", 3, 3, 1, 0, {0, 0, 0}, {}, {{3, 0, 0}}};
+            legacy.trace.windows = {3, 4, 1, 0, {{0, 4, 5, 0}, {1, 6, 7, 0}, {2, 8, 9, 0}}};
+            Check(SaveTrainingRunRecord(legacy), "save untyped metrics");
+            const auto old = LoadTrainingRunRecord(legacy.run_id);
+            Check(old && old->trace.available && !old->trace.groups.Valid() && !old->trace.windows.total &&
+                  !old->trace.pairs.Available(), "contradictory assignments drop only optional evidence");
+            Check(old && old->Metric() == RunMetric::Unknown && !old->epochs.front().train_metric &&
+                  !old->epochs.front().val_metric && old->epochs.front().val_loss == .99f,
+                  "ambiguous untyped zero keeps loss without inventing a score");
+        }
         q = {"reference", "candidate", path};
         StudioRecording graph;
         graph.project = StudioProjectKey(path);
@@ -596,9 +799,55 @@ int main() {
             run.run_id = id;
             run.studio_graph = graph.Encode();
             run.epochs = {{1}, {2}};
+            run.scores.kind = RunMetric::Concordance;
+            run.epochs[0].train_metric = 0.f;
+            run.epochs[0].log_line = "Epoch one";
+            run.epochs[1].val_loss = .05f;
+            run.epochs[1].val_no_pairs = true;
+            run.scores.best = ReportScore(run.scores.kind, 1, .1f, 0, 0, 0, .731f, "detail");
             run.label_values = {1};
             run.label_shape = {1};
+            run.trace.available = true;
+            run.trace.dataset = "source-key";
+            run.trace.source_nodes = {1, 5, 9};
+            run.trace.evaluation_source = 5;
+            run.trace.source_parts = {{0, 0}, {}, {2, -1}};
+            run.trace.evaluation_parts = {1};
+            run.trace.evaluation_rows = {0};
+            run.trace.indexed = 12;
+            run.trace.before_split = 1;
+            run.trace.after_split = 1;
+            run.trace.excluded_before = {11};
+            run.trace.excluded_after = {7};
+            run.trace.assigned = {1, 1, 1};
+            run.trace.pairs.validation.kind = sample_trace::PairCheck::IdentifierClear;
+            run.trace.pairs.test.kind = sample_trace::PairCheck::ExactLimit;
+            run.trace.groups = {"Manifest groups", 3, 3, 2, 1, {1, 0, 0}, {.5, .25, .25}, {{1, 1, 0}, {0, 0, 1}}};
+            run.trace.windows = {3, 4, 1, 0, {{0, 4, 6, 0}, {1, 5, 7, 1}, {2, 8, 10, 2}}};
             Check(SaveTrainingRunRecord(run), "save numerical difference run");
+            const auto summary = LoadTrainingRunRecord(id, CaptureRead::History);
+            Check(summary && summary->epochs.size() == run.epochs.size() &&
+                  summary->studio_graph == run.studio_graph && summary->scores.best.value == .731f &&
+                  summary->trace.dataset.empty() && summary->label_values.empty(),
+                  "history keeps identity and scores without restoring samples or traces");
+            const auto restored = LoadTrainingRunRecord(id);
+            Check(restored && restored->Metric() == RunMetric::Concordance &&
+                  restored->scores.best.value == .731f && restored->epochs[0].train_metric == 0.f &&
+                  restored->epochs[0].log_line == "Epoch one" && !restored->epochs[0].val_loss &&
+                  restored->epochs[1].val_no_pairs && !restored->epochs[1].val_metric &&
+                  restored->epochs[1].val_loss == .05f, "epoch metric presence and original messages survive restart");
+            Check(restored && restored->trace.dataset == run.trace.dataset &&
+                  restored->trace.source_nodes == run.trace.source_nodes &&
+                  restored->trace.source_parts == run.trace.source_parts &&
+                  restored->trace.evaluation_source == 5 && restored->trace.indexed == 12 &&
+                  restored->trace.excluded_before == run.trace.excluded_before &&
+                  restored->trace.excluded_after == run.trace.excluded_after,
+                  "preserve split sources and exclusions across restart");
+            Check(restored && restored->trace.groups.Complete() && restored->trace.groups.shared == 1 &&
+                  restored->trace.windows.Complete() && sample_trace::WindowPairs(restored->trace.windows).size() == 1 &&
+                  sample_trace::PairVerified(restored->trace.pairs.validation) &&
+                  restored->trace.pairs.test.kind == sample_trace::PairCheck::ExactLimit,
+                  "role checks, anonymous groups and target overlaps survive restart");
             for (int epoch : {1, 2}) {
                 std::vector<CapturedLayer> layers;
                 for (size_t call : {0, 1, 2}) {
@@ -629,6 +878,14 @@ int main() {
         save(q.a, 1, false);
         save(q.b, 1, true);
         {
+            const auto labels = ListLayerCaptureInfo(q.a, CaptureRead::History);
+            const auto full = ListLayerCaptureInfo(q.a);
+            Check(labels.size() == 2 && full.size() == labels.size(), "history lists every epoch");
+            for (size_t i = 0; i < full.size(); ++i)
+                Check(labels[i].label == full[i].label && labels[i].epoch == full[i].epoch &&
+                      labels[i].bytes == 0 && full[i].bytes > 0, "only opened captures measure disk usage");
+        }
+        {
             namespace bh = cyxwiz::backward_history;
             auto pins = q;
             pins.kind = diff::Kind::History;
@@ -647,13 +904,56 @@ int main() {
             e.input = true;
             a.events.push_back(e);
             bh::Save(a);
-            Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
+            const auto standalone = diff::Compare(pins);
+            Check(standalone.observed_only, "B without history permits A inspection only");
+            Check(standalone.rows.at(0).output == "Output slot 1" && standalone.rows.at(1).output == "Input slot 1",
+                  "legacy slot zero must never look like a directed canvas pin");
+            const auto legacy = bh::Load(a.run, 1);
+            Check(legacy && !legacy->columns && legacy->scores.empty(), "old pin capture has no inferred scores");
+            Check(legacy->losses.empty() && legacy->transforms.empty(),"older batches have no inferred details");
+            bh::RowLoss term{7,9,true,2.f,.25f,.1f,{.5f,0.f},{2.f,0.f},{1.f,0.f}};
+            a.losses={term};
+            a.transforms={{"Crop","8 x 8","4 x 4",{"x 1","x 2"}}};
+            bh::Save(a);
+            const auto detail=bh::Load(a.run,1);
+            Check(detail && detail->transforms.at(0).decisions.at(1)=="x 2" &&
+                  bh::Contribution(detail->losses.at(0),0,.5f)==.125 &&
+                  bh::Contribution(detail->losses.at(0),1,1.f)==0.,
+                  "slot decisions, weighted mean and ignored rows survive replay");
+            term.denominator=0;
+            Check(!bh::Contribution(term,0,1.f),"undefined mean remains unavailable");
+            bh::Pass fork;
+            e.source=7;
+            e.output=9;
+            e.values={.1f};
+            fork.events={e,e};
+            e.input=false;
+            e.pin=9;
+            e.values={.2f};
+            fork.events.push_back(e);
+            Check(bh::CheckBranch(fork,2,0,{0,1})->matches && !bh::CheckBranch(fork,2,1,{0,1}),
+                  "branch checks require every term at the selected offset");
+            fork.events[2].values[0]=.3f;
+            Check(!bh::CheckBranch(fork,2,0,{0,1})->matches,"mismatched sum fails");
+            fork.truncated=true;
+            Check(!bh::CheckBranch(fork,2,0,{0,1}),"truncated pass has no branch verdict");
+            a.events[0].pin = 12;
+            a.events[1].pin = 11;
+            a.columns = 2;
+            a.scores = {-1.f, 2.f, 3.f, 4.f};
+            a.targets = {1.f, 0.f};
+            bh::Save(a);
+            const auto saved = bh::Load(a.run, 1);
+            Check(saved && saved->columns == 2 && saved->scores == a.scores && saved->targets == a.targets &&
+                  saved->rows == a.rows, "opt-in class targets stay aligned with row order");
             auto b = a;
             b.run = q.b;
             std::swap(b.events[0], b.events[1]);
             b.events[0].values[9] = .75f;
             bh::Save(b);
             auto paired = diff::Compare(pins);
+            Check(paired.rows.at(0).output == "OUT 12" && paired.rows.at(1).output == "IN 11",
+                  "backward history uses the live directed pin IDs even for the first slot");
             Check(paired.reordered && !paired.blocked && paired.partial == 2 && paired.hits == 1 &&
                   paired.first.row == 1 && paired.first.offset == 9 && paired.rows[1].other_order == 1,
                   "order differs but identity and partial coverage survive");

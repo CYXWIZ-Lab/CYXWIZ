@@ -680,7 +680,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         break;
     }
     case RunState::Preparing: out.status = "Getting the data and model ready"; break;
-    case RunState::PreparationFailed: out.status = "The data or the model could not be made ready"; break;
+    case RunState::PreparationFailed: out.status = "Training did not start"; break;
     case RunState::Idle: out.status = "No training run yet"; break;
     case RunState::ModelLoaded: break;
     case RunState::EarlyStopped:
@@ -798,14 +798,22 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
             out.active_model = "Active model: the final state of the run";
             if (run.last_executed_epoch > 0) out.active_model += ", epoch " + std::to_string(run.last_executed_epoch);
         }
-        if ((loaded || restored) && h.checkpoint_epoch > 0 && h.has_checkpoint_validation) {
-            out.active_model_detail = "(validation loss " + Format("%.4f", h.checkpoint_val_loss);
-            if (h.classification && !MeasuredInsteadOfAccuracy(h.measure)) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
-            out.active_model_detail += ")";
-        } else if (restored && MeasuresHeldOutClasses(h.measure) && run.measure && run.measure->best &&
-                   run.measure->best_epoch == h.checkpoint_epoch) {
-            out.active_model_detail = "(validation " + MeasureMidName(*h.measure) + " " +
-                                      MeasureText(*h.measure, *run.measure->best) + ")";
+        if ((loaded || restored) && h.checkpoint_epoch > 0) {
+            std::string figures;
+            const auto add = [&figures](const std::string& figure) {
+                if (!figures.empty()) figures += ", ";
+                figures += figure;
+            };
+            // First the figure that chose the epoch: the run's own measure
+            // when it judges the run, else the loss.
+            if (h.measure && h.measure->judges_run && h.checkpoint_val_measure)
+                add(MeasureMidName(*h.measure) + " " + MeasureText(*h.measure, *h.checkpoint_val_measure));
+            if (h.has_checkpoint_validation) {
+                add("loss " + Format("%.4f", h.checkpoint_val_loss));
+                if (h.classification && !MeasuredInsteadOfAccuracy(h.measure))
+                    add("accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0));
+            }
+            if (!figures.empty()) out.active_model_detail = "(validation " + figures + ")";
         }
     }
     if (ended && h.has_test) {

@@ -96,6 +96,8 @@ struct GradNormEntry {
     bool is_nan = false;
     bool is_inf = false;
     bool is_zero = false;
+    bool score_shift = false;     // A common additive risk offset cancels out.
+    bool penalty_only = false;    // Measured after regularization and after the step.
     DebugTensorNumericSummary numerics;
     std::string missing_gradient_reason;
 };
@@ -123,6 +125,7 @@ struct DebugResult {
     std::vector<size_t> loss_prediction_shape;
     std::vector<size_t> loss_target_shape;
     DebugPredictionTargetCompatibility loss_target_compatibility;
+    DebugLossBatch loss_batch;
 
     std::vector<GradNormEntry> grad_norms;
     size_t params_with_grad = 0;

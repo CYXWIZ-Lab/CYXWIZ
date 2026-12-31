@@ -13,6 +13,9 @@
 //   images are analyzed on the device first and training leaves the rejects out.
 //   (CYXWIZ_TEST_ARRAYFIRE_BACKEND / CYXWIZ_OPENCL_TEST_DEVICE pick the device)
 #include "../src/core/data_registry.h"
+#include "../src/core/smoke_run_executor.h"
+#include "../src/core/debug_run_paths.h"
+#include "../src/core/image_pipeline_preview.h"
 #include "role_transform_test_util.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -221,7 +224,58 @@ int main(int argc, char** argv) {
               "three image transforms; the CNN sees 64 x 64 crops");
     }
     config.epochs = epochs;
+    config.early_stopping_patience = 0;  // Fixed-length run: verify one report per epoch.
     config.batch_size = 32;
+
+    if (!augment && !quality) {
+        cyxwiz::DataRegistry::Instance().RegisterImageDataset(config.dataset_name, entry);
+        cyxwiz::SmokeRunExecutor smoke;
+        cyxwiz::SmokeRunOptions options;
+        options.pipeline_only = true;
+        const auto prepared = smoke.Run(config, nodes, links, "data-only", 100, options);
+        Check(prepared.success && prepared.batches_seen == 1 && prepared.traces.size() == 1 &&
+              prepared.traces.front().phase == "DataPipeline.BatchInput", "data-only check: " + prepared.summary);
+        const auto result = smoke.Run(config, nodes, links, "image-check", 33);
+        const auto available = static_cast<int>(result.train_samples);
+        Check(result.success && result.samples_seen == std::min(available, 64) &&
+              result.batches_seen == (available > 32 ? 2 : 1), "bounded image step: " + result.summary);
+        Check(result.train_samples == prepared.train_samples, "same Train split for both checks");
+        Check(result.images.size() == std::min<size_t>(32, result.train_samples) &&
+              result.images.front().probabilities.size() == entry.num_classes &&
+              !result.images.front().source.empty(), "inspect real first-batch predictions");
+        Check(result.traces.front().payload.at("validation_samples").get<size_t>() +
+              result.traces.front().payload.at("test_samples").get<size_t>() +
+              result.train_samples == entry.num_images, "image partition counts");
+        const auto root = fs::temp_directory_path() /
+            ("cyxwiz-gallery-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        {
+            cyxwiz::ScopedDebugRunRootOverrideForTesting isolated(root);
+            const auto run_folder = cyxwiz::GetDebugRunStoreRoot() / "image-check";
+            fs::create_directories(run_folder);
+            cyxwiz::SmokeRunResult saved;
+            Check(!saved.LoadGallery("image-check") && !result.SaveGallery("../outside"), "old run and invalid ID");
+            Check(result.SaveGallery("image-check") && saved.LoadGallery("image-check"), "reload the first batch");
+            Check(saved.images.size() == result.images.size() && saved.classes == result.classes, "all gallery rows");
+            for (size_t i = 0; i < saved.images.size(); ++i) {
+                const auto& before = result.images[i];
+                const auto& after = saved.images[i];
+                Check(after.source == fs::path(before.source).filename().string() && before.preview && after.preview &&
+                      before.preview->rgba == after.preview->rgba && before.preview->width == after.preview->width &&
+                      before.preview->height == after.preview->height && after.preview->width <= 180 &&
+                      after.preview->height <= 180 && before.row == after.row && before.label == after.label &&
+                      before.predicted == after.predicted && before.probabilities == after.probabilities,
+                      "saved preview pixels and class scores match the captured row");
+            }
+            const auto file = run_folder / "first-batch.cbor";
+            fs::resize_file(file, fs::file_size(file) / 2);
+            cyxwiz::SmokeRunResult incomplete;
+            Check(!incomplete.LoadGallery("image-check") && incomplete.images.empty(), "reject an incomplete gallery");
+        }
+        fs::remove_all(root);
+        options.should_stop = [] { return true; };
+        const auto stopped = smoke.Run(config, nodes, links, "stop", 1, options);
+        Check(stopped.stopped && !stopped.success && !stopped.batches_seen, "stop before reading data");
+    }
 
     // What ImageTrainingRecipe builds: the images decoded
     // once (or opened from the cache), then the batcher on them.

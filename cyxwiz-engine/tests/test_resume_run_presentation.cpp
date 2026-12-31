@@ -15,6 +15,9 @@
 #include "../src/core/resume_run_presentation.h"
 #include "../src/core/sound_gain.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/gui/panels/resume_run_dialog.h"
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include <cyxwiz/optimizers/sgd.h>
 #include <nlohmann/json.hpp>
@@ -187,6 +190,65 @@ std::string GraphJson(const std::vector<gui::MLNode>& nodes, const std::vector<g
     return document.dump(4);
 }
 
+// Exercise a real ImGui frame without a display. Both rows have the
+// same run label. Their paths, details and eligibility differ.
+void CheckDialogSelection() {
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1100, 720);
+    io.DeltaTime = 1.0f / 60.0f;
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+    cyxwiz::ResumeRunDialog dialog;
+    cyxwiz::ResumeRunList runs;
+    runs.heading = "Checkpoints";
+    for (int i = 0; i < 2; ++i) {
+        auto& row = runs.rows.emplace_back();
+        row.run = "same-run";
+        row.path = i ? "second" : "first";
+        row.can_resume = i == 0;
+        row.line = i ? "SECOND DETAILS" : "FIRST DETAILS";
+        if (i) row.status_tooltip = "Changed graph";
+    }
+    dialog.Open(std::move(runs));
+    fs::path resumed;
+    dialog.SetOnResume([&](const fs::path& path) { resumed = path; });
+    auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        dialog.Render();
+        std::string log = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        return log;
+    };
+    frame();
+    Check(Contains(frame(), "FIRST DETAILS"), "the first resumable checkpoint is selected");
+    auto& tables = ImGui::GetCurrentContext()->Tables;
+    if (tables.GetAliveCount() == 1) {
+        const ImGuiTable& table = *tables.GetByIndex(0);
+        const ImVec2 point(table.InnerRect.Min.x + 25.0f, table.RowPosY2 - ImGui::GetTextLineHeight() / 2);
+        io.AddMousePosEvent(point.x, point.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto click = frame();
+        Check(Contains(click, "SECOND DETAILS") && !Contains(click, "FIRST DETAILS"),
+              "the click frame displays the newly selected checkpoint");
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        Check(Contains(frame(), "SECOND DETAILS") && resumed.empty(), "double-click cannot resume a blocked row");
+    } else {
+        Check(false, "expected the resume table");
+    }
+    ImGui::DestroyContext();
+}
+
 }  // namespace
 
 int main() {
@@ -208,6 +270,7 @@ int main() {
         loaded[0].parameters["data_loaded"] = "true";
         loaded[0].parameters["loaded_rows"] = "1000";
         loaded[1].parameters["keep_resume_checkpoints"] = "3";
+        loaded[1].parameters["resume_checkpoint_every_minutes"] = "5";
         loaded[2].description = "units=3";
         Check(cyxwiz::TrainingGraphFingerprint(loaded, links) == graph_a,
               "the data a node loaded, a description and the checkpoint settings are not the graph");
@@ -337,6 +400,14 @@ int main() {
             Check(best_named, "Details name the run's best so far");
         }
     }
+
+    for (const std::string bad : {"8rows", "-8", "0", "4294967304", "8.5"}) {
+        const auto request = cyxwiz::ResumeRequestFromGraph(Graph("3", "6", bad), links);
+        const auto list = cyxwiz::BuildResumeRunList(folder, request);
+        Check(list.rows.size() == 1 && !list.rows.front().can_resume && Contains(list.rows.front().refusal, "batch_size"),
+              "refuse invalid Data Loader batch size " + bad);
+    }
+    CheckDialogSelection();
 
     // A run judged by its own measure says how good its best was by it.
     {

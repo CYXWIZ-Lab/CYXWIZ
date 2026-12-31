@@ -57,6 +57,12 @@ constexpr int kTrainingRuntimeSchemaVersion = 2;
 enum class CheckpointKind { Best, Resume };
 const char* CheckpointKindName(CheckpointKind kind);
 
+// What a manifest records of its writing: the time now in UTC
+// ("2026-12-26T19:04:11Z"), and the ArrayFire build the weights were computed
+// with ("arrayfire 3.10.0"; a resume is bitwise only on the same one)
+std::string CheckpointUtcNow();
+std::string CheckpointBackendVersion();
+
 // The plan the run trained under (the resume compares it with the run that
 // continues it: CheckResumePlan).
 struct TrainingRunPlan {
@@ -172,6 +178,12 @@ struct TrainingResumeRuntime {
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
+// The run's best epoch so far: its best checkpoint's or, for a run that keeps
+// none, the first epoch whose validation value is the best one (the measure's
+// when it judges the run, else the loss: an equal value later does not
+// replace it). 0: not known, also when the run did not validate every epoch
+// (the histories do not number the epochs they hold).
+int BestEpochSoFar(const TrainingResumeRuntime& runtime);
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.
 struct RunIdentity {
@@ -250,6 +262,14 @@ struct CheckpointMetadata {
     float val_accuracy = 0.0f;
     float val_mae = 0.0f;
     float val_rmse = 0.0f;
+    // The run's own measure by its key (run_measure.h; empty: none), its last
+    // validation value (none: that epoch had nothing to measure) and its best.
+    std::string measure;
+    std::optional<float> val_measure;
+    std::optional<float> best_val_measure;
+    // The run's best epoch when it was saved, by its measure when that judges
+    // the run, else by its validation loss (0: not recorded).
+    int best_epoch = 0;
     std::string model_name;
     std::string optimizer_type;
     float learning_rate = 0.0f;
@@ -261,6 +281,7 @@ struct CheckpointMetadata {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
+    std::vector<float> measure_history, val_measure_history;  // NaN: an epoch with nothing to measure
     std::string timestamp;
     std::string version = "1.0";
     std::string tokenizer_sha256;   // sha256 of the training token-window vocabulary
@@ -375,6 +396,9 @@ std::optional<CheckpointView> OpenCheckpoint(const std::filesystem::path& path, 
 // 1.0 best/), or the newest complete resume checkpoint.
 enum class RunCheckpoint { Best, LatestResume };
 std::optional<std::filesystem::path> FindRunCheckpoint(const std::filesystem::path& run_folder, RunCheckpoint which);
+
+// Read the verified graph payload only. Never load parameters or optimizer state for this lookup.
+std::string ReadCheckpointGraph(const std::filesystem::path& path, const std::string& run_id);
 // Every complete resume checkpoint a run folder keeps, oldest first.
 std::vector<std::filesystem::path> RunResumeCheckpoints(const std::filesystem::path& run_folder);
 // A checkpoint folder as it is, or a run folder's best; empty when it is

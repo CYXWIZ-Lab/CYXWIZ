@@ -20,7 +20,7 @@ Build the template plugin from an installed CyxWiz, check it, load it, train
 with its node, and update it after a change. You need no CyxWiz sources:
 every installation carries the plugin SDK and the check tool.
 
-> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.9.0 and pycyxwiz 0.2.0.
 > Windows x64 is the main platform; Linux and macOS differences are given
 > where they exist.
 
@@ -100,10 +100,11 @@ The SDK folder holds:
 | `include/cyxwiz/` | The backend headers: `cyxwiz::Tensor`, `cyxwiz::Module`, the built-in layers |
 | `lib/` | The library your plugin links: `cyxwiz-backend.lib` on Windows, `libcyxwiz-backend.so` on Linux, `libcyxwiz-backend.dylib` on macOS. At run time your plugin uses the Engine's own copy. (The 1.0.7 Linux and macOS SDKs lack it: there, add `-DCYXWIZ_SDK_BACKEND_LIBRARY="$sdk/../libcyxwiz-backend.so"` (`.dylib` on macOS) to the first `cmake` line of section 2) |
 | `include/imgui/`, `lib/imgui.lib` (`libimgui.a` on Linux and macOS) | The Engine's own Dear ImGui, for plugins with panels: the target `CyxWiz::PluginImGui`. Its MIT licence is in `licenses/imgui-LICENSE.txt` |
-| `lib/cmake/CyxWizSDK/` | The CMake package: `find_package(CyxWizSDK)`, the targets `CyxWiz::PluginSDK` and `CyxWiz::PluginImGui`, the function `cyxwiz_plugin_folder()` |
+| `lib/cmake/CyxWizSDK/` | The CMake package: `find_package(CyxWizSDK)`, the targets `CyxWiz::PluginSDK`, `CyxWiz::PluginImGui` and `CyxWiz::EnvironmentSDK`, the function `cyxwiz_plugin_folder()` |
 | `template/` | My Nodes: a plugin with one trainable node, Bent Identity, that builds as delivered |
 | `examples/python-nodes/` | Python example nodes ([python-nodes.md](../guides/python-nodes.md)) |
 | `examples/plugins/data-formats/` | A data plugin: an ARFF format for Data Input and an analytic for Explore > Plugins, as source and ready to Install in `built/` ([Data plugins](../guides/data-plugins.md)) |
+| `examples/plugins/motor-environment/` | A plugin that is only an environment for reinforcement learning, as source and ready to Install in `built/` ([Environments in a plugin](../plugin-api-reference.md#environments-in-a-plugin-api-19)) |
 | `LICENSE`, `NOTICE` | The Apache License 2.0, which covers every file of the SDK except Dear ImGui (MIT, `licenses/imgui-LICENSE.txt`) |
 
 Every header is listed in [sdk-contents.md](../sdk-contents.md). The SDK has
@@ -210,7 +211,7 @@ cyxwiz_plugin_folder(my_nodes)
 | `cmake_minimum_required(VERSION 3.20)` | Also turns on the CMake behaviour (policy CMP0091) that lets `cyxwiz_plugin_folder` choose the Visual C++ runtime. Without it a Debug build is refused |
 | `if(NOT TARGET CyxWiz::PluginSDK)` | The same file builds inside the CyxWiz source tree, where the target already exists |
 | `CyxWiz::PluginSDK` | The headers, the backend's import library, and C++20 |
-| `cyxwiz_plugin_folder(my_nodes)` | Makes `build/my_nodes/` a plugin folder (below) and builds every configuration with the release Visual C++ runtime, which the Engine uses |
+| `cyxwiz_plugin_folder(my_nodes)` | Makes `build/my_nodes/` a plugin folder (below) and builds every configuration with the release Visual C++ runtime, which the Engine uses. In Visual C++ it also reads your sources as UTF-8 (`/utf-8`): the text a plugin gives the Engine is UTF-8 |
 
 The result is the plugin folder `my_nodes/build/my_nodes/`:
 
@@ -274,7 +275,7 @@ lines, with a time stamp, are mixed in; the result lines are:
 
 ```
 D:\work\my_nodes\build\my_nodes
-  plugin com.example.my-nodes 1.0.0 (API 1.8.0)
+  plugin com.example.my-nodes 1.0.0 (API 1.9.0)
   ok   node com.example.my-nodes:BentIdentity: Passed: largest relative error 5.8e-06 in input (tolerance 2.0e-02)
 cyxwiz-plugin-check: all plugins pass
 ```

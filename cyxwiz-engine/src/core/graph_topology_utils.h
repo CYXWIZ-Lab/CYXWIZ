@@ -76,12 +76,16 @@ std::unordered_set<int> RecordingsInputIds(const std::vector<gui::MLNode>& nodes
                                            const std::vector<gui::NodeLink>& links);
 
 // Data Input nodes Train loads before it compiles (a reopened project keeps
-// the settings, not the loaded data): they name a file or folder, feed a
-// Data Loader or a recordings pin, and `is_loaded` says their dataset_name is
-// not loaded (an empty name is not loaded). HDF5 file sources follow the same rule.
+// the settings, not the loaded data): they name a file or folder, feed one
+// of `readers` (empty: the graph's Data Loaders, which training reads; a
+// cross-validation of a graph that trains nothing reads its Data Split's
+// training rows, given as the node that feeds them) or a recordings pin,
+// and `is_loaded` says their dataset_name is not loaded (an empty name is
+// not loaded). HDF5 file sources follow the same rule.
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
-    const std::function<bool(const std::string& dataset_name)>& is_loaded);
+    const std::function<bool(const std::string& dataset_name)>& is_loaded,
+    std::vector<int> readers = {});
 
 } // namespace cyxwiz

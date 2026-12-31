@@ -72,6 +72,12 @@ for file in CMakeLists.txt plugin.json data_formats_plugin.cpp README.md weather
 done
 ls "$data_example/built/bin" 2>/dev/null | grep -qE "^(lib)?data_formats\.(dll|so|dylib)$" \
     || fail "the data plugin example's built/bin has no library"
+motor_example="$work/sdk/examples/plugins/motor-environment"
+for file in CMakeLists.txt plugin.json motor_environment.cpp README.md built/plugin.json; do
+    [ -f "$motor_example/$file" ] || fail "the environment example lacks $file"
+done
+ls "$motor_example/built/bin" 2>/dev/null | grep -qE "^(lib)?motor_environment\.(dll|so|dylib)$" \
+    || fail "the environment example's built/bin has no library"
 
 # name source-folder [config]
 build_plugin() {
@@ -96,6 +102,7 @@ build_plugin my_nodes "$source_root/plugins/template"
 build_plugin my_nodes_debug "$source_root/plugins/template" Debug
 build_plugin activation_nodes "$source_root/plugins/examples/activation_nodes"
 build_plugin data_formats "$data_example"
+build_plugin motor_environment "$motor_example"
 build_plugin panel_example "$source_root/plugins/examples/panel_example"
 build_plugin program_example "$source_root/plugins/examples/program_example"
 
@@ -106,7 +113,8 @@ folders=()
 for folder in "$work/build/my_nodes/my_nodes" "$work/build/my_nodes_debug/my_nodes" \
               "$work/build/activation_nodes/activation_nodes" "$work/build/data_formats/data_formats" \
               "$work/build/panel_example/panel_example" "$work/build/program_example/program_example" \
-              "$data_example/built"; do
+              "$work/build/motor_environment/motor_environment" \
+              "$data_example/built" "$motor_example/built"; do
     if [ -f "$folder/plugin.json" ]; then folders+=("$folder"); else fail "no plugin folder $folder"; fi
 done
 if [ ${#folders[@]} -gt 0 ]; then

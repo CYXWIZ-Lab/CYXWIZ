@@ -232,6 +232,15 @@ void TestTags() {
     Check(cyxwiz::training_flow::Present(regression, run).readout == "mean absolute error 0.125",
           "the regression figure as the Dashboard writes it");
 
+    auto risk_nodes = nodes;
+    risk_nodes[7] = Node(8, NodeType::CoxLoss, {P::Tensor, P::Labels}, {P::Loss});
+    auto risk_config = config;
+    risk_config.loss_type = NodeType::CoxLoss;
+    for (const auto& flow : {Build(risk_nodes, links, &risk_config), Build(risk_nodes, links, nullptr)}) {
+        Check(cyxwiz::training_flow::Present(flow, run).readout == "C-index after pass",
+              "a time-to-event objective never shows a batch accuracy");
+    }
+
     auto extension_config = config;
     extension_config.loss_extension_type_id = "test.loss";
     const FlowGraph extension = Build(MnistNodes(), links, &extension_config);

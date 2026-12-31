@@ -11,7 +11,9 @@
 // reports. Loading rebuilds the networks from the graph, so the environment
 // must be available (for a MuJoCo task, its plugin loaded). GUI-free.
 
+#include "../model_format.h"
 #include "../rl_graph_compile.h"
+#include "policy_parts.h"
 #include "ppo_trainer.h"
 #include "sac_trainer.h"
 #include "td3_trainer.h"
@@ -65,6 +67,9 @@ struct TrainedPolicy {
     // with the saved policy as its provenance; empty when not recorded (a
     // policy saved before the record existed).
     std::string compute_path_json;
+    // Saved only for this snapshot. Resuming training must not reuse its scores.
+    std::string reference_json;
+    std::string training_world;
     // Steps trained and the last mean return of 100 episodes
     int64_t steps = 0;
     float mean_return = std::numeric_limits<float>::quiet_NaN();
@@ -140,6 +145,13 @@ std::unique_ptr<TrainedPolicy> MakeTd3TrainedPolicy(const RLTrainingConfiguratio
 // What a DQN run leaves (DqnTrainer::TakeTrained), with its graph and reports.
 std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguration& config, std::string graph_json,
                                                     DqnTrainedState state, std::vector<OffPolicyUpdateMetrics> reports);
+// The other way, for a run that goes on from a policy file: the learner's
+// state out of a loaded policy, which keeps its graph and reports and no
+// networks (the trainer gets them; ContinueFrom gets the rest).
+PpoTrainedState TakePpoState(TrainedPolicy& policy);
+SacTrainedState TakeSacState(TrainedPolicy& policy);
+Td3TrainedState TakeTd3State(TrainedPolicy& policy);
+DqnTrainedState TakeDqnState(TrainedPolicy& policy);
 
 // One action per row of `observations` (rows x observation size, raw from the
 // environment; normalised here when the policy was trained so). best: the most
@@ -149,7 +161,7 @@ std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguratio
 // epsilon, one draw for all the rows as SB3's predict). Continuous actions are
 // clipped to the bounds (SAC's and
 // TD3's are scaled from [-1, 1] to them, as in training).
-std::vector<float> PolicyActions(TrainedPolicy& policy, std::vector<float> observations, size_t rows, bool best,
+std::vector<float> PolicyActions(TrainedPolicy& policy, const std::vector<float>& observations, size_t rows, bool best,
                                  uint64_t seed);
 
 // Why `policy` does not fit the compiled graph `graph` (another environment,
@@ -157,11 +169,60 @@ std::vector<float> PolicyActions(TrainedPolicy& policy, std::vector<float> obser
 std::string PolicyMismatch(const TrainedPolicy& policy, const RLTrainingConfiguration& graph);
 
 bool SaveTrainedPolicy(const TrainedPolicy& policy, const std::filesystem::path& path, std::string& error);
+
+// A policy file in two parts, for a run that saves itself while it trains: the
+// thread that trains copies its numbers to host memory (SnapshotPolicy, between
+// two updates, on the networks' device), and another thread writes the file
+// (WritePolicyFile), with the graph and the run so far.
+struct PolicySnapshot {
+    std::map<std::string, std::vector<uint8_t>> weights;  // "<network>.<parameter>", and each loose tensor
+    std::map<std::string, std::vector<int64_t>> shapes;
+    std::map<std::string, TensorDType> dtypes;
+    std::vector<std::string> networks, tensors;              // their names
+    std::map<std::string, std::vector<uint8_t>> optimizers;  // the optimizers' files
+    bool has_optimizers = false;
+    std::optional<VecNormalize> normalizer;
+    int64_t parameters = 0;
+    int layers = 0;
+};
+// False with the reason: a tensor of a type a .cyxmodel cannot hold
+bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& error);
+// The same for a policy that is not being trained (any thread; its networks
+// are held only while their numbers are copied)
+bool SnapshotTrainedPolicy(const TrainedPolicy& policy, PolicySnapshot& out, std::string& error);
+// The copy without the optimizers' states (a run's best policy keeps none)
+PolicySnapshot WithoutOptimizers(PolicySnapshot snapshot);
+// A policy to play from a copy: the learner's networks built for `config` on
+// the device given, with the copy's weights, statistics and optimizers. The
+// run's reports, steps and mean return are the caller's to set. Null with the
+// reason.
+std::unique_ptr<TrainedPolicy> PolicyFromSnapshot(const RLTrainingConfiguration& config, std::string graph_json,
+                                                  const PolicySnapshot& snapshot, DeviceType device_type, int device_id,
+                                                  std::string& error);
+
+// The rest of the file. The pointers are read during WritePolicyFile only.
+struct PolicyRecord {
+    const RLTrainingConfiguration* config = nullptr;
+    const std::string* graph_json = nullptr;
+    const std::vector<PpoUpdateMetrics>* updates = nullptr;         // PPO's run so far
+    const std::vector<OffPolicyUpdateMetrics>* reports = nullptr;   // SAC's, TD3's or DQN's
+    std::string compute_path_json;  // TrainedPolicy::compute_path_json
+    std::string reference_json;
+    std::string training_world;
+    int64_t steps = 0;
+    float mean_return = std::numeric_limits<float>::quiet_NaN();
+};
+bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot, const std::filesystem::path& path,
+                     std::string& error);
 // Null with the reason: not an RL policy, the environment is not available,
 // or the graph's networks differ from the saved weights. The networks are
 // built on the device the Engine would train on (the route chosen in
 // Preferences > Devices when it may train, else the qualified CPU route), and
 // the policy records it.
 std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& path, std::string& error);
+// The same with the networks built on a device of the caller's choice (a run
+// that goes on builds them where it trains)
+std::unique_ptr<TrainedPolicy> LoadTrainedPolicyOn(const std::filesystem::path& path, DeviceType device_type,
+                                                   int device_id, std::string& error);
 
 }  // namespace cyxwiz::rl

@@ -15,7 +15,8 @@ redirect_from:
   - cyxwiz-server-node/MACOS_SMC_SETUP.md
 ---
 
-On macOS a server node detects the GPUs and reads their memory and use,
+On macOS a server node detects the GPUs and reads how much memory they have
+(not how much of it is in use) and, where the driver says it, how busy they are,
 the CPU (name, cores, frequency) and the system memory. **CPU and GPU
 temperatures and power read 0 on macOS in this build**: the node does not
 read Apple's System Management Controller (SMC), so signing the programs
@@ -27,7 +28,7 @@ and library entitlements macOS asks for when you hand them to other Macs.
 
 ## Before you start
 
-- The daemon and the GUI built in `build/macos-release/bin/` (see
+- The daemon and the window built in `build/macos-release/bin/` (see
   [Build and install a server node](install.md)).
 
 ## Sign with the script

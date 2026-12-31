@@ -7,7 +7,10 @@
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "noise_removal.h"
+#include "parameter_visibility.h"
 #include "prepared_audio_set.h"
+#include "rl_graph_compile.h"
+#include "rl_graph_presentation.h"
 #include "speaker_presentation.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
@@ -55,7 +58,12 @@ std::string HumanizeParameterName(const std::string& name) {
     return label.empty() ? name : label;
 }
 
-std::string ParameterLabel(const ParameterDefinition& param) {
+// The label under the node's current values (parameter_visibility.h: Gradient
+// Boosting's target column is the Time column when it learns a time to event),
+// else the registry's, else the parameter's name as words.
+std::string ParameterLabel(const gui::MLNode& node, const ParameterDefinition& param) {
+    std::string label = ParameterLabelFor(node.type, param.name, node.parameters);
+    if (!label.empty()) return label;
     return param.display_name.empty() ? HumanizeParameterName(param.name) : param.display_name;
 }
 
@@ -277,6 +285,18 @@ void AddVoiceActivityResult(const Inputs& in, const gui::MLNode& node, View& vie
     view.groups.push_back(std::move(result));
 }
 
+// A learner (PPO, SAC, TD3, DQN) says under its Checkpoints settings what they
+// take on disk, once the graph compiles (the networks' and the replay
+// buffer's sizes come from the compile).
+void AddRunDiskNote(const Inputs& in, const gui::MLNode& node, View& view) {
+    if (!IsRLLearnerNode(node.type) || !in.compiled || !in.compiled->config || !in.compiled->config->rl) return;
+    const RLTrainingConfiguration& rl = *in.compiled->config->rl;
+    SettingGroup* group = GroupNamed(view, "Checkpoints");
+    if (rl.learner_node_id != node.id || !group) return;
+    group->notes.push_back(
+        {rl_graph::RunDiskText(rl_graph::RunDiskFor(rl)), GroupNote::Tone::Muted, group->rows.size()});
+}
+
 // The lines under the settings of the Data Split, Cosine Dense, Angular
 // Margin Loss and Pair Metrics (speaker_presentation.h), each under its row.
 void AddSpeakerNotes(const Inputs& in, const gui::MLNode& node, View& view) {
@@ -449,7 +469,7 @@ View Build(const Inputs& in) {
             row.param = &param;
             row.key = param.name;
             const std::string group_name = param.advanced ? "Advanced settings" : param.group;
-            row.full_label = ParameterLabel(param);
+            row.full_label = ParameterLabel(node, param);
             row.label = ShortLabel(row.full_label, group_name);
             const auto it = node.parameters.find(param.name);
             row.stored = it != node.parameters.end() && !it->second.empty();
@@ -472,6 +492,7 @@ View Build(const Inputs& in) {
         AddMaskKindNote(in, node, v);
         AddStftResolutionNotes(in, node, v);
         AddSpeakerNotes(in, node, v);
+        AddRunDiskNote(in, node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";

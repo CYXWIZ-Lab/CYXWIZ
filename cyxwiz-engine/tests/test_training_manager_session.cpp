@@ -1,4 +1,20 @@
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/node_executors/text_tokenizer_operator.h"
+#include "../src/core/sparse_feature_dataset.h"
+#include "../src/core/sparse_feature_dataset_cache.h"
+#include "../src/core/sha256_digest.h"
+#include "../src/gui/engine_graph_training_dispatch.h"
+#include "audio_file_test_util.h"
+#include <opencv2/imgcodecs.hpp>
+#include "../src/core/data_registry.h"
+#include "../src/core/graph_training_prep.h"
+#include <fstream>
+#include "../src/core/backward_history.h"
+#include "../src/core/studio_restart.h"
+#include "../src/core/parquet_backed_dataset.h"
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 #include "../src/core/async_task_manager.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/debug_run_paths.h"
@@ -118,6 +134,8 @@ cyxwiz::TrainingConfiguration MakeConfig(
     return config;
 }
 
+#include "studio_reader_restart.inl"
+
 bool WaitFor(const std::function<bool()>& predicate,
              std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -204,13 +222,173 @@ void CheckTerminalTrace(const cyxwiz::TrainingMetrics& metrics,
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
 
+    if (argc == 4) {
+        const std::string backend = argv[1], action = argv[2], kind = argv[3];
+        Check(backend == "cpu" || backend == "cuda" || backend == "opencl", "backend");
+        Check(action == "record" || action == "verify", "mode");
+        Check(kind == "image" || kind == "audio" || kind == "sequence" || kind == "stream" || kind == "sparse", "reader");
+        auto root = fs::temp_directory_path() / ("cyxwiz_reader_restart_" + backend + "_" + kind);
+        if (action == "record") fs::remove_all(root);
+        fs::create_directories(root / "private");
+        const cyxwiz::ScopedDebugRunRootOverrideForTesting isolated(root / "private");
+        cyxwiz::test::InstallQualifiedRouteSnapshot();
+        const auto type = backend == "cpu" ? cyxwiz::DeviceType::CPU :
+            backend == "cuda" ? cyxwiz::DeviceType::CUDA : cyxwiz::DeviceType::OPENCL;
+        const auto active = cyxwiz::Device(type,0).ActivateExact(true);
+        Check(active.success && active.execution_validated,"activate replay device");
+        cyxwiz::CommitExecutionDeviceSelectionState({type,0,{}});
+        TestReaderRestart(root,kind,action == "record");
+        return 0;
+    }
+
     const auto work_dir = fs::temp_directory_path() /
         "cyxwiz_training_manager_session";
     fs::remove_all(work_dir);
     fs::create_directories(work_dir);
     const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(
         work_dir / "debug_runs");
+    {
+        cyxwiz::TrainingPlotPanel panel;
+        panel.SetPreparationState(true);
+        panel.SetPreparationFailed("Route check", true);
+        Check(panel.GetStatusSnapshot().preparation_failed && panel.ClearVerifiedDeviceFailure(),
+              "an authorized route releases a device-only preparation refusal");
+        const auto idle = panel.GetStatusSnapshot();
+        Check(!idle.preparation_failed && !idle.is_preparing && !idle.is_training &&
+              idle.terminal_status.empty() && idle.status_message.empty() &&
+              idle.terminal_reason.empty() && !panel.ClearVerifiedDeviceFailure(),
+              "verification clears the dashboard and viewport without starting a run");
+        panel.SetPreparationFailed("Route check", true);
+        panel.SetPreparationFailed("Missing column");
+        Check(!panel.ClearVerifiedDeviceFailure() && panel.GetStatusSnapshot().status_message=="Missing column",
+              "late verification cannot erase a newer data error");
+        panel.SetPreparationFailed("Route check", true);
+        panel.SetPreparationState(true, "Loading");
+        Check(!panel.ClearVerifiedDeviceFailure() && panel.GetStatusSnapshot().is_preparing,
+              "a new preparation owns its status");
+    }
+    {
+        namespace bh=cyxwiz::backward_history;
+        bh::Pass pass;
+        pass.run="sample-origin";
+        pass.epoch=pass.batch=1;
+        pass.rows={15,22,15};
+        pass.transforms.push_back({"Gain","Clip","Clip",{"Gain 1","Skipped","Gain 2"}});
+        pass.origin={bh::ReaderKind::Audio,0,1};
+        bh::Save(pass);
+        auto saved=bh::Load(pass.run,1);
+        Check(saved && saved->origin.reader==bh::ReaderKind::Audio && saved->origin.stages==1 &&
+              saved->rows==pass.rows && saved->transforms[0].decisions[2]=="Gain 2",
+              "reader identity and distinct occurrences survive reopening with no pin events");
+        pass.epoch=2;
+        pass.origin={};
+        bh::Save(pass);
+        saved=bh::Load(pass.run,2);
+        Check(saved && saved->origin.reader==bh::ReaderKind::Unknown && saved->transforms.size()==1,
+              "legacy decisions remain readable without guessing the reader");
+        pass.epoch=3;
+        pass.origin={bh::ReaderKind::Image,0,35};
+        pass.transforms.resize(32,pass.transforms.front());
+        bh::Save(pass);
+        saved=bh::Load(pass.run,3);
+        Check(saved && saved->origin.stages==35 && saved->transforms.size()==32,
+              "omitted stages remain explicit after saving");
+        pass.epoch=4;
+        pass.origin.first_draw=99;
+        bh::Save(pass);
+        saved=bh::Load(pass.run,4);
+        Check(saved && saved->origin.reader==bh::ReaderKind::Unknown && saved->rows==pass.rows,
+              "reject inconsistent draw offset without discarding valid rows");
+    }
     cyxwiz::test::InstallQualifiedRouteSnapshot();
+    {
+        auto& registry = cyxwiz::DataRegistry::Instance();
+        const auto csv = (work_dir / "source.csv").string();
+        std::ofstream(csv) << "x,label\n1.5,0\n-3.1,1\n0.3,0\n4.7,1\n";
+        std::string status;
+        auto load = [&] {
+            Check(registry.LoadTabularCSV(csv, "source", true, ',', 0, 0, false, {}, {}, '.', true,
+                                          {}, &status, work_dir.string()) ==
+                      cyxwiz::DataRegistry::TabularLoadBackend::InMemory, "load replay CSV");
+            auto data = registry.GetArrowDataset("source");
+            Check(bool(data), "resident CSV reader");
+            cyxwiz::TrainingRecipe recipe;
+            recipe.replay_inputs.push_back({"source", "train", "label", data, {}});
+            cyxwiz::RunIdentity identity;
+            identity.dataset_manifest_json = cyxwiz::DataFilesManifestJson({{"source", csv}});
+            Check(cyxwiz::IdentifyReplayInputs(identity, recipe).empty(), "bind resident CSV");
+            registry.UnregisterTabularDataset("source");
+            return std::pair{data->GetMemoryUsage(), identity.dataset_manifest_json};
+        };
+        const auto first = load();
+        const auto cached = load();
+        Check(status == "Restored from persistent ingestion cache", "restart must exercise the cache");
+        Check(first.first == cached.first, "cached CSV does not change the recorded graph memory field");
+        Check(first.second == cached.second, "same prepared CSV values retain replay identity");
+        cyxwiz::ResolvedDatasetRoles roles;
+        roles.train.label_column = "target";
+        roles.dev.dataset_name = "validation";
+        roles.dev.externally_supplied = true;
+        roles.test.dataset_name = "test";
+        roles.test.externally_supplied = true;
+        roles.test.label_column = "other";
+        cyxwiz::ResolveSuppliedRoleInputs(roles);
+        Check(roles.dev.label_column == "target" && roles.test.label_column == "other",
+              "restart inherits only missing supplied labels");
+        std::ofstream(work_dir / "nullable.csv") << "x,label\n1.5,0\nNA,1\n3.5,0\n";
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            Check(registry.LoadTabularCSV((work_dir / "nullable.csv").string(), "nullable", true, ',', 0, 0,
+                                          false, {"NA"}, {}, '.', true, {}, &status, work_dir.string()) ==
+                      cyxwiz::DataRegistry::TabularLoadBackend::InMemory, "nullable CSV reader");
+            auto data = registry.GetArrowDataset("nullable");
+            Check(data && data->GetArrowTable()->column(0)->chunk(0)->IsNull(1),
+                  "preserve real missing values when reloading CSV");
+            registry.UnregisterTabularDataset("nullable");
+        }
+    }
+    {
+        const auto table=MakeDataset();
+        const auto path=(work_dir/"prepared.parquet").string();
+        auto file=arrow::io::FileOutputStream::Open(path).ValueOrDie();
+        Check(parquet::arrow::WriteTable(*table->GetArrowTable(),arrow::default_memory_pool(),file,2).ok()
+              && file->Close().ok(),"write multi-group replay fixture");
+        auto stream=cyxwiz::ParquetBackedDataset::Open(path,"table");
+        Check(stream && stream->GetNumRowGroups()==3,"streamed fixture has three groups");
+        cyxwiz::TrainingRecipe recipe;
+        recipe.replay_inputs.push_back({"table","train","label",{},stream});
+        cyxwiz::RunIdentity first;
+        first.dataset_manifest_json=cyxwiz::DataFilesManifestJson({{"table",path}});
+        auto reopened=first;
+        Check(cyxwiz::IdentifyReplayInputs(first,recipe).empty() &&
+              cyxwiz::IdentifyReplayInputs(reopened,recipe).empty() &&
+              first.dataset_fingerprint==reopened.dataset_fingerprint &&
+              first.dataset_manifest_json.find("replay_groups")!=std::string::npos,
+              "stream evidence is reproducible across restart checks");
+        const auto other=(work_dir/"dev.parquet").string();
+        fs::copy_file(path,other);
+        recipe.replay_inputs.push_back({"held","validation","label",table,{}});
+        cyxwiz::RunIdentity pair;
+        pair.dataset_manifest_json=cyxwiz::DataFilesManifestJson({{"table",path},{"held",other}});
+        auto changed=pair;
+        auto prepared_pair = pair;
+        auto window_recipe = recipe;
+        window_recipe.replay_sequence = "window-reader-settings";
+        for (auto& input : window_recipe.replay_inputs) input.kind = "sequence";
+        window_recipe.replay_inputs.front().name = "prepared_train";
+        Check(cyxwiz::IdentifyReplayInputs(prepared_pair, window_recipe).empty(),
+              "match prepared training data and a named supplied file");
+        auto ambiguous = pair;
+        window_recipe.replay_inputs.back().name = "unknown";
+        Check(!cyxwiz::IdentifyReplayInputs(ambiguous, window_recipe).empty(),
+              "unknown supplied input cannot authorize a guessed train source");
+        Check(cyxwiz::IdentifyReplayInputs(pair,recipe).empty(),"bind a different reader to each supplied role");
+        recipe.replay_inputs.back().role="test";
+        Check(cyxwiz::IdentifyReplayInputs(changed,recipe).empty() && pair.dataset_fingerprint!=changed.dataset_fingerprint,
+              "equal file contents with different roles do not share replay identity");
+        recipe.replay_inputs.back().name="table";
+        changed.dataset_manifest_json=cyxwiz::DataFilesManifestJson({{"table",path},{"held",other}});
+        Check(!cyxwiz::IdentifyReplayInputs(changed,recipe).empty(),"reject ambiguous bindings");
+    }
 
     if (argc == 2) {
         const std::string backend = argv[1];
@@ -887,6 +1065,9 @@ int main(int argc, char** argv) {
               early_stop_model.checkpoint_path ==
                   early_stop_metrics.checkpoint_used,
           "active model should identify the restored checkpoint path");
+    // What an exported model's training history names as the best epoch.
+    Check(manager.GetActiveModelSnapshot().metrics->best_loss_epoch == 1,
+          "the trained model's metrics name the epoch the validation loss chose");
     CheckTerminalTrace(early_stop_metrics, "early_stopped");
 
     // Checkpoint admission must fail closed on device activation failure,
@@ -915,6 +1096,8 @@ int main(int argc, char** argv) {
     Check(reloaded.model_device && reloaded.model_device->type == owner.type &&
               reloaded.model_device->device_id == owner.device_id,
           "checkpoint load publishes the actual weight owner for later testing");
+    Check(manager.GetActiveModelSnapshot().metrics->best_loss_epoch == 1,
+          "a loaded checkpoint's metrics name its run's best epoch");
     cyxwiz::Device::RecordProcessDevice(selected.type, selected.device_id);
     // A kept decision (TOFIX129 D11) goes into the checkpoint and comes back with it.
     {

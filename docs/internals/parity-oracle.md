@@ -105,14 +105,16 @@ device: cpu 0 (float64)
 - `commit` is the commit the binary was built from, so a result from an old
   build tree shows as such.
 - `CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu|cuda|opencl|oneapi` picks the device;
-  `CYXWIZ_OPENCL_TEST_DEVICE=N` picks the OpenCL device. The test runs on
+  `CYXWIZ_CUDA_TEST_DEVICE`, `CYXWIZ_OPENCL_TEST_DEVICE` or
+  `CYXWIZ_ONEAPI_TEST_DEVICE` sets its index (default 0). The test runs on
   exactly that device or fails. Unset, it runs on the CPU; `default` leaves
   the choice to ArrayFire and says so. It is the switch every test obeys
   ([Tests and checks](testing.md#devices)).
 - Tests that train pin every run to that device with the Strict policy and
   check at the end that every run used it:
   `training device: every run (N) on arrayfire_cpu 0, strict`.
-- Host-only tests (text, utilities, VecNormalize) print `device: host`.
+- Host-only tests (text, utilities, VecNormalize, Gradient Boosting's time to
+  event) print `device: host`.
 
 CMake registers each test once per device in `CYXWIZ_ORACLE_DEVICES` as
 `oracle_<test>_<device>` with labels `oracle;<device>` (host tests once, as

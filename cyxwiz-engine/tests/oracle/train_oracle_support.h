@@ -172,6 +172,7 @@ struct Difference {
     double abs = 0.0;
     double excess = 0.0;  // worst |a - e| / (atol + rtol |e|); <= 1 passes
     std::string where;
+    size_t over = 0;  // how many values miss
 };
 
 // `noise` (optional, the same size): elements only rounding noise moves (no
@@ -182,6 +183,7 @@ inline void Compare(const std::vector<float>& actual, const std::vector<float>& 
              double noise_atol = 0.0) {
     if (actual.size() != expected.size()) {
         worst.excess = 1e30;
+        worst.over += std::max(actual.size(), expected.size());
         worst.where = where + " (" + std::to_string(actual.size()) + " values, the fixture " +
                       std::to_string(expected.size()) + ")";
         return;
@@ -191,6 +193,7 @@ inline void Compare(const std::vector<float>& actual, const std::vector<float>& 
         const bool noisy = noise && i < noise->size() && (*noise)[i] > 0.5f;
         const double bound = noisy ? noise_atol : atol + rtol * std::abs(expected[i]);
         const double excess = std::isfinite(d) ? d / bound : 1e30;
+        if (excess > 1.0) ++worst.over;
         if (excess > worst.excess) {
             worst.abs = d;
             worst.excess = excess;

@@ -6,7 +6,7 @@ project(cyxwiz-backend VERSION 0.1.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # ArrayFire is required: every computation runs on it (its CUDA, OpenCL or CPU
-# backend; TOFIX140). Download from: https://arrayfire.com/download
+# backend; TOFIX140). INSTALL.md has the version and its download.
 find_package(ArrayFire QUIET)
 if(NOT ArrayFire_FOUND)
     message(FATAL_ERROR
@@ -15,6 +15,11 @@ if(NOT ArrayFire_FOUND)
         "its CMake package directory.")
 endif()
 message(STATUS "ArrayFire found: ${ArrayFire_DIR}")
+if(WIN32)
+    include(CyxWizArrayFireWindows)
+    get_filename_component(CYXWIZ_ARRAYFIRE_ROOT "${ArrayFire_DIR}/.." ABSOLUTE)
+    cyxwiz_refuse_arrayfire_dll_conflict("${CYXWIZ_ARRAYFIRE_ROOT}")
+endif()
 # Find other packages
 find_package(fmt CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
@@ -145,6 +150,7 @@ set(BACKEND_SOURCES
     src/algorithms/optimizers/gradient_clipping.cpp
     src/algorithms/optimizers/adaptive_optimizers.cpp
     src/algorithms/optimizers/lamb.cpp
+    src/algorithms/optimizers/dense.cpp
     src/algorithms/optimizers/lr_warmup.cpp
     src/algorithms/loss.cpp
     src/algorithms/losses/loss_utils.cpp
@@ -324,6 +330,8 @@ set(BACKEND_HEADERS
     include/cyxwiz/optimizers/adaptive.h
     include/cyxwiz/optimizers/adam.h
     include/cyxwiz/optimizers/lamb.h
+    include/cyxwiz/optimizers/dense.h
+    include/cyxwiz/optimizers/optimizer_limits.h
     include/cyxwiz/optimizers/lr_warmup.h
     include/cyxwiz/optimizers/optimizer_base.h
     include/cyxwiz/optimizers/sgd.h

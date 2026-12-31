@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-30
 related:
   - guided-steps.md
   - prepare.md
@@ -91,7 +91,7 @@ error.
 | Tab | What it shows |
 | --- | --- |
 | **Results** | The first 500 rows in the [table grid](../../main-window/table-viewer.md#the-grid) (sort by a header, select and copy cells, hover a long value). **Copy shown rows** copies them in the grid's order; **Export** writes the whole result to CSV or Parquet. |
-| **Column profile** | Per column: its type, missing, empty and distinct values, how many rows repeat an earlier value, and its most common values; numbers also get minimum, median, mean and maximum. |
+| **Column profile** | Per column: its type, missing, empty and distinct values, how many rows repeat an earlier value, and its most common values; numbers also get minimum, median, mean and maximum. On a wide or large result the distinct and repeated counts are estimates, marked *(about)*. |
 | **Rows removed** | The rows each part dropped compared with the part before it, so you can see what a filter took out. |
 | **Checks** | The step's Check nodes, run on the draft's result before you save it. |
 | **Messages** | What happened, newest last. |

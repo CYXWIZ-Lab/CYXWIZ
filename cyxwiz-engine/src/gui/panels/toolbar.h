@@ -121,7 +121,9 @@ public:
         int selected_nodes = 0;
         menu::TrainingState training = menu::TrainingState::Idle;
         bool run_keeps_checkpoints = false;  // Stop and keep a checkpoint
-        bool rl_training = false;            // a PPO run trains (it has its own dashboard)
+        bool rl_run = false;                 // the run in `training` is the canvas's RL run
+        bool rl_comparing = false;           // it has ended and compares its two policies
+        std::string rl_busy;                 // an RL run is active on the canvas: why no training may start
         bool script_open = false;
         bool script_running = false;
         // The open graph's simulation run (Simulation menu)
@@ -328,6 +330,9 @@ public:
     void SetPythonDiagnosticsCallback(std::function<std::string()> callback) { python_diagnostics_callback_ = callback; }
 
     // Compute device selection callback
+    void SetDeviceEvidenceAppliedCallback(std::function<void()> cb) {
+        device_evidence_applied_callback_ = std::move(cb);
+    }
     void SetComputeDeviceChangedCallback(
         std::function<bool(DeviceType,
                            int,
@@ -661,6 +666,7 @@ private:
     // Keep the last verification error visible even after task history rotates.
     std::shared_ptr<AsyncTask> route_qualification_task_;
     bool route_qualification_task_refreshed_ = true;
+    std::function<void()> device_evidence_applied_callback_;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the
     // providers it started with)

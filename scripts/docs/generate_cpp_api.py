@@ -66,8 +66,8 @@ INDEX_META = dict(META, **{
     "description": "Every class, function and enum the plugin SDK headers declare, one page per header.",
 })
 PLUGIN_GROUP, BACKEND_GROUP = "Plugin interface", "Backend (`cyxwiz`)"
-# Macros the headers use only to mark exports: empty for Doxygen, so the declarations parse.
-PREDEFINED = ["__cplusplus=201703L", "CYXWIZ_API=", "CYXWIZ_C_API=", "CYXWIZ_EXPORT="]
+# Macros the headers use only to mark exports or to assert a layout: empty for Doxygen, so the declarations parse.
+PREDEFINED = ["__cplusplus=201703L", "CYXWIZ_API=", "CYXWIZ_C_API=", "CYXWIZ_EXPORT=", "CYXWIZ_FROZEN(what)="]
 HIDDEN_NAMESPACES = {"detail", "internal"}
 
 
@@ -296,6 +296,8 @@ def annotate(text):
                     out[i] = out[i][:s] + "// " + out[i][s + 3:]
                     continue
                 head = 3 if out[i].startswith(("///", "//!", "/**", "/*!"), s) else 0
+                if head and out[i].startswith("<", s + head):
+                    head += 1  # "///<" and "/**<": the comment of the member before it
                 tail = 2 if kind == "doc_block" and out[i][:e].endswith("*/") and e - s >= head + 2 else 0
                 inner = out[i][s + head:e - tail]
                 out[i] = out[i][:s + head] + _escape_doc(inner, state) + out[i][e - tail:]
@@ -879,6 +881,9 @@ def header_page(display, path, model, labels, display_to_page):
             if values:
                 lines += values + [""]
             sections.append((_line(m), qualified, lines))
+        elif kind == "typedef" and _text(m.find("name")) in {s[1] for s in sections} and re.fullmatch(
+                r"(struct|enum|union)\s+" + re.escape(_text(m.find("name"))), _text(m.find("type"))):
+            continue  # C's "typedef struct Name {...} Name": the struct above, not a second type
         elif kind in groups and not (kind == "define" and _skip_define(m)):
             if kind == "define" and len(re.findall(r"^\s*#\s*define\s+{}\b".format(
                     re.escape(_text(m.find("name")))), text, flags=re.M)) > 1:
@@ -915,7 +920,7 @@ def header_page(display, path, model, labels, display_to_page):
 
 def _skip_define(m):
     name = _text(m.find("name"))
-    return name.endswith("_H") or name.endswith("_H_") or name in {p.split("=")[0] for p in PREDEFINED}
+    return name.endswith("_H") or name.endswith("_H_") or name in {re.split(r"[(=]", p)[0] for p in PREDEFINED}
 
 
 def page_of(display):

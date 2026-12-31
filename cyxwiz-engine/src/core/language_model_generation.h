@@ -48,6 +48,9 @@ struct LanguageModelGenerationConfig {
     float repetition_penalty = 1.0f;
     // Called after each new token, before the stop checks (streaming).
     std::function<void(const LanguageModelGenerationStep&)> on_step;
+    // Keeps each token's step, with the probability of every candidate, in the result. A caller
+    // that wants the tokens alone sets this off: the same ones are chosen, without that work.
+    bool keep_steps = true;
     // Keeps candidates whose probability is at least min_p times the most
     // likely one's (after temperature and top-k); 0 = off.
     float min_p = 0.0f;
@@ -71,6 +74,11 @@ struct LanguageModelGenerationConfig {
     // Reuse attention keys/values between tokens when every module supports
     // incremental decoding (same tokens as full recomputation, much faster).
     bool use_kv_cache = true;
+    // Token IDs that are never chosen, by greedy, sampling or beam search:
+    // their logits become -infinity after the penalties. IDs outside the
+    // vocabulary are ignored; the end token is refused. Callers that hold a
+    // tokenizer fill it with BlockedGenerationTokenIds.
+    std::vector<int64_t> blocked_token_ids;
 };
 
 struct NextTokenCandidate {
@@ -116,6 +124,15 @@ std::vector<std::string> ValidateLanguageModelGenerationConfig(
 
 void RequireValidLanguageModelGenerationConfig(
     const LanguageModelGenerationConfig& config);
+
+// What generation must never write for a tokenizer with this padding token.
+// The padding token is not text: it decodes to nothing, so an answer that
+// holds it silently loses a piece. A model can still prefer it: an Embedding
+// keeps its padding row at zero, and an output layer tied to that table
+// (logits = h E^T, no bias) therefore scores the padding token exactly 0 at
+// every position, above every real token wherever those all score below 0.
+// Empty when there is no padding token (negative) or it is the end token.
+std::vector<int64_t> BlockedGenerationTokenIds(int64_t pad_token_id, int64_t eos_token_id);
 
 std::vector<NextTokenCandidate> BuildNextTokenDistribution(
     const std::vector<float>& logits,

@@ -3,6 +3,7 @@
 // its metadata and kept name, never replacing a file, and the list newest first.
 #include "../src/core/kept_tests.h"
 #include "../src/core/test_predictions_table.h"
+#include "../src/core/test_predictions_metrics.h"
 
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
@@ -82,6 +83,24 @@ int main() {
           "newest first, by kept name");
     Check(Metadata(cyxwiz::ReadKeptTest(second, error), cyxwiz::kKeptTestNameKey) == "Retrained",
           "kept again: the new name only");
+    // A line break in one label must not invent another class or drop binary scores.
+    const std::vector<std::string> names{"first\r\nline", "literal\\ntext"};
+    const auto labelled = cyxwiz::BuildTestPredictionsTable(
+        {1, 0, 1}, {1, 0, 0}, {0.75f, 1.0f, 0.5f}, {0.25f, 0.75f, 1.0f, 0.0f, 0.5f, 0.5f}, 2, names, source);
+    const auto special = folder / "multiline.parquet";
+    error.clear();
+    Check(labelled && cyxwiz::WriteKeptTest(*labelled, "Multiline", special, error), "write multiline labels");
+    const auto loaded = cyxwiz::ReadKeptTest(special, error);
+    cyxwiz::TestingMetrics metrics;
+    Check(loaded && cyxwiz::MetricsFromPredictionsTable(*loaded, metrics, error) &&
+              metrics.confusion_matrix.class_names == names && metrics.per_class_metrics.size() == 2 &&
+              metrics.row_ids == source.row_ids && metrics.probability_classes == 2 &&
+              metrics.class_probabilities == std::vector<float>({0.25f, 0.75f, 1.0f, 0.0f, 0.5f, 0.5f}),
+          "Parquet preserves multiline labels, literal escapes, rows and binary scores");
+    Check(back && cyxwiz::MetricsFromPredictionsTable(*back, metrics, error) &&
+              metrics.confusion_matrix.class_names == std::vector<std::string>({"Class 0", "Class 1"}),
+          "legacy line-separated names are still readable");
+
     Check(cyxwiz::ListKeptTests(root / "missing").empty(), "no folder: none");
     Check(!cyxwiz::ReadKeptTest(root / "missing.parquet", error) && !error.empty(), "a missing file says why");
     fs::remove_all(root);

@@ -27,6 +27,8 @@
 #include <cyxwiz/tensor.h>
 
 #include "../src/core/training_health.h"
+#include "algorithms/arrayfire_eval.h"
+#include "algorithms/arrayfire_launch_limits.h"
 #include "computation_truth/test_device_selection.h"
 
 #include <arrayfire.h>
@@ -38,11 +40,20 @@
 #include <cstdlib>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace {
 
 using cyxwiz::Tensor;
+
+static_assert(cyxwiz::detail::AlignmentFramesPerEvaluation(9, 0) == 9);
+static_assert(cyxwiz::detail::AlignmentFramesPerEvaluation(9, 1024) == 2);
+static_assert(cyxwiz::detail::AlignmentFramesPerEvaluation(9, 2048) == 4);
+static_assert(cyxwiz::detail::AlignmentFramesPerEvaluation(1, 4096) == 1);
+static_assert(cyxwiz::detail::PitchFramesPerEvaluation(0) == 2);
+static_assert(cyxwiz::detail::PitchFramesPerEvaluation(4095) == 1);
+static_assert(cyxwiz::detail::PitchFramesPerEvaluation(4096) == 2);
 
 constexpr size_t kFeatures = 2048;
 constexpr size_t kBatch = 32;
@@ -67,11 +78,87 @@ double Seconds(std::chrono::steady_clock::time_point since) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
 }
 
+void CheckEvaluationGroups() {
+    using cyxwiz::ArrayEvalMode;
+    using cyxwiz::EvalArrayList;
+    using cyxwiz::EvalArrays;
+    EvalArrayList({});
+
+    // Each update has three independent buffers. A single launch for these
+    // means exceeded a 1024-byte OpenCL parameter budget on the second sample.
+    std::vector<af::array> means(40);
+    std::vector<af::array*> list;
+    for (auto& mean : means) {
+        mean = af::constant(0, 2, f32);
+        list.push_back(&mean);
+    }
+    for (int step = 0; step < 3; ++step) {
+        for (size_t i = 0; i < means.size(); ++i) {
+            const float x = static_cast<float>(i + 1);
+            const float values[] = {x, -x}, weights[] = {2.f, 3.f};
+            means[i] = (means[i] + af::array(2, values) * af::array(2, weights)) * 0.5f;
+        }
+        EvalArrayList(list);
+    }
+    auto check_pair = [](const af::array& value, float first, float second) {
+        if (value.dims() != af::dim4(2) || value.type() != f32)
+            throw std::runtime_error("incorrect grouped evaluation shape or dtype");
+        float pair[2];
+        value.host(pair);
+        if (pair[0] != first || pair[1] != second) throw std::runtime_error("incorrect grouped evaluation");
+    };
+    for (size_t i = 0; i < means.size(); ++i) {
+        const float x = static_cast<float>(i + 1);
+        check_pair(means[i], 1.75f * x, -2.625f * x);
+    }
+
+    // Shared inputs at the fusion boundary and a fixed pack just beyond it.
+    af::array out[9];
+    for (int count : {7, 8, 9}) {
+        list.clear();
+        for (int i = 0; i < count; ++i) {
+            out[i] = means[0] + static_cast<float>(i);
+            list.push_back(&out[i]);
+        }
+        if (count == 9) {
+            EvalArrays(out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8]);
+        } else {
+            EvalArrayList(list, ArrayEvalMode::SharedInputs);
+        }
+        for (int i = 0; i < count; ++i) check_pair(out[i], 1.75f + i, -2.625f + i);
+    }
+
+    // Validate the tail even when the first eight outputs form a valid group.
+    auto expect_error = [](af_err code, auto evaluate) {
+        try {
+            evaluate();
+        } catch (af::exception& error) {
+            if (error.err() == code) return;
+            throw;
+        }
+        throw std::runtime_error("invalid evaluation group accepted");
+    };
+    out[8] = af::constant(0, 1, 2, f32);  // same element count, different dimensions
+    expect_error(AF_ERR_SIZE, [&] { EvalArrayList(list, ArrayEvalMode::SharedInputs); });
+    out[8] = af::constant(0, 2, s32);
+    expect_error(AF_ERR_TYPE, [&] { EvalArrayList(list); });
+    expect_error(AF_ERR_TYPE, [&] {
+        EvalArrays(out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8]);
+    });
+    list.back() = nullptr;
+    try {
+        EvalArrayList(list);
+        throw std::runtime_error("null evaluation input accepted");
+    } catch (const std::invalid_argument&) {
+    }
+}
+
 int Run() {
     std::optional<cyxwiz::test::RequestedTestDevice> request;
     if (!cyxwiz::test::ReadRequestedTestDevice(request)) return EXIT_FAILURE;
     if (!request) request = cyxwiz::test::RequestedTestDevice{cyxwiz::DeviceType::CPU, 0, "cpu"};
     if (!cyxwiz::test::ActivateTestDevice(*request)) return EXIT_FAILURE;
+    CheckEvaluationGroups();
 
     cyxwiz::SequentialModel model;
     model.Add<cyxwiz::FlattenModule>();

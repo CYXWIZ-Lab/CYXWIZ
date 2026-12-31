@@ -6,16 +6,26 @@
 // scikit-learn 1.8 fitted on the Train rows (StandardScaler, TfidfVectorizer
 // with norm=None, CountVectorizer) and from the smoothing formula on the
 // Train rows (TargetEncoder). Steps that rebuild the table row for row carry
-// the partition; exports leave it out.
+// the partition; exports leave it out. A stratified split that cannot be
+// made stops a run whose step learns from the Train rows, with the reason.
+// Select Columns keeps the marks; a step that leaves them out is named in a
+// warning.
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/training_input_preparation.h"
 #include "../src/core/data_registry.h"
+#include "../src/core/debug_preparation.h"
+#include "../src/core/debug_run_paths.h"
+#include "../src/core/materialization_cache.h"
+#include "../src/core/text_token_metadata.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/node_executors/linear_algebra_operators.h"
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/preprocessing_operators.h"
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include "../src/core/node_executors/tfidf_vectorizer_operator.h"
+#include "../src/core/pipeline_data_steps.h"
 #include "../src/core/pipeline_executor.h"
 #include "../src/core/sparse_feature_dataset.h"
 #include "../src/core/sparse_feature_dataset_batcher.h"
@@ -25,14 +35,19 @@
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -251,11 +266,79 @@ void CheckOperators() {
         TextTokenizerOperator marked, every;
         const std::map<std::string, std::string> params = {{"text_col", "text"}, {"label_col", ""}};
         auto out = Run(marked, params, table);
-        (void)Run(every, params, Table(false));
+        const auto unmarked = Run(every, params, Table(false));
         Check(marked.GetLastVocabSize() + 1 == every.GetLastVocabSize(),
               "Tokenizer: the vocabulary leaves out 'zebra' (only in validation / test rows): " +
                   std::to_string(marked.GetLastVocabSize()) + " vs " + std::to_string(every.GetLastVocabSize()));
         CheckPartitionCarried(out, "Tokenizer");
+        using Audit = sample_trace::VocabularyAudit;
+        const auto fit = sample_trace::ReadVocabularyAudit(*out->schema(), out->num_rows());
+        const auto all = sample_trace::ReadVocabularyAudit(*unmarked->schema(), unmarked->num_rows());
+        Check(fit.kind == Audit::Train && fit.fitted == 4 && fit.applied == 6, "Tokenizer: marked fit and apply");
+        Check(all.kind == Audit::Unmarked && all.fitted == 6 && all.applied == 6, "Tokenizer: no role assumption");
+        Check(!sample_trace::ReadVocabularyAudit(*out->schema(), 3).Available(), "Tokenizer: stale row count");
+        for (const auto* bad : {"1/7/6", "1/4/6x", "2/1/6", "3/1/-1", "4/1/2", "7/1/2", "4/9223372036854775808/-1"})
+            Check(!sample_trace::DecodeVocabularyAudit(bad).Available(), "Tokenizer: invalid counts are unavailable");
+
+        auto metadata = out->schema()->metadata()->Copy();
+        metadata->Append(sample_trace::kVocabularyAuditKey, "1/2/6");
+        Check(!sample_trace::ReadVocabularyAudit(*out->schema()->WithMetadata(metadata)).Available(),
+              "Tokenizer: conflicting evidence is unavailable");
+        metadata = out->schema()->metadata()->Copy();
+        Check(metadata->Delete(sample_trace::kVocabularyAuditKey).ok(), "Tokenizer: remove audit for legacy fixture");
+        const auto legacy = out->schema()->WithMetadata(metadata);
+        Check(!sample_trace::ReadVocabularyAudit(*legacy).Available() &&
+                  SchemaForTrainingIdentity(*out->schema()) == legacy->ToString(true) &&
+                  ComputeSchemaFingerprint(out->schema()) == ComputeSchemaFingerprint(legacy),
+              "Tokenizer: original token metadata and schema identity are unchanged");
+
+        Check(marked.BeginStream(table->schema()).ok(), "Tokenizer: begin stream");
+        for (int offset : {0, 3}) {
+            auto rows = TrainRowsOf(table->Slice(offset, 3));
+            Check(rows.ok() && marked.FitBatch(*rows).ok(), "Tokenizer: stream fit");
+        }
+        Check(marked.EndFit().ok(), "Tokenizer: stream end fit");
+        auto batch = marked.ApplyBatch(table->Slice(0, 3));
+        Check(batch.ok() && marked.EndStream().ok(), "Tokenizer: stream apply");
+        const auto stream = sample_trace::ReadVocabularyAudit(*(*batch)->schema(), (*batch)->num_rows());
+        Check(stream.kind == Audit::Stream && stream.fitted == 4 && stream.applied == -1,
+              "Tokenizer: streamed fit counts span batches, first batch size is not a total");
+
+        const auto temp = fs::temp_directory_path() /
+                          ("cyxwiz_fit_audit_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Check(fs::create_directory(temp), "Tokenizer: create temporary directory");
+        auto saved = params;
+        saved["vocab_file"] = (temp / "vocab.json").string();
+        saved["vocab_build_if_missing"] = "true";
+        const auto built = Run(marked, saved, table);
+        const auto loaded = Run(marked, saved, table);
+        const auto external = sample_trace::ReadVocabularyAudit(*loaded->schema(), loaded->num_rows());
+        Check(sample_trace::ReadVocabularyAudit(*built->schema()).kind == Audit::Train &&
+                  external.kind == Audit::External && external.fitted == 0 && external.applied == 6,
+              "Tokenizer: a newly built vocabulary differs from an external load");
+        Check(marked.BeginStream(table->schema()).ok() && marked.FitBatch(table).ok() && marked.EndFit().ok(),
+              "Tokenizer: begin external stream");
+        const auto replay = marked.ApplyBatch(table);
+        Check(replay.ok() && marked.EndStream().ok(), "Tokenizer: apply external stream");
+        const auto reused = sample_trace::ReadVocabularyAudit(*(*replay)->schema());
+        Check(reused.kind == Audit::External && reused.fitted == 0 && reused.applied == -1,
+              "Tokenizer: external stream resets previous fit count");
+        {
+            ScopedDebugRunRootOverrideForTesting root(temp);
+            debug_prep::History history;
+            history.origin = "Training input";
+            Check(debug_prep::Save(history, "legacy", 1), "Tokenizer: save pre-audit history");
+            const auto old = debug_prep::Load("legacy", 1);
+            Check(old && !old->vocabulary.Available() && !old->column_measured, "Tokenizer: read pre-audit history");
+            history.vocabulary = fit;
+            history.column_measured = true;
+            Check(debug_prep::Save(history, "captured", 2, true), "Tokenizer: save run-owned history");
+            const auto restored = debug_prep::Load("captured", 2, true);
+            Check(restored && restored->column_measured && restored->vocabulary.kind == Audit::Train &&
+                      restored->vocabulary.fitted == 4 && restored->vocabulary.applied == 6,
+                  "Tokenizer: fit evidence survives restart");
+        }
+        fs::remove_all(temp);
     }
 }
 
@@ -298,6 +381,14 @@ void CheckExecutor() {
     Check(plain.ExecutePipeline(pipeline(false)), "a run without a split: " + plain.GetLastError());
     Check(scaled(plain)->schema()->GetFieldIndex(kSplitPartitionColumn) < 0, "no split: the rows are not marked");
 
+    auto invalid = nlohmann::json::parse(pipeline(true));
+    invalid["training_split"]["training_input"] = 1;
+    invalid["training_split"]["label_column"] = "absent";
+    PipelineExecutor missing;
+    Check(!missing.ExecutePipeline(invalid.dump()), "unavailable source label must stop before fitting");
+    Check(missing.GetLastError().find("absent") != std::string::npos,
+          "missing target diagnostic names the column: " + missing.GetLastError());
+
     PipelineExecutor split;
     Check(split.ExecutePipeline(pipeline(true)), "a run with the training split: " + split.GetLastError());
     const auto out = scaled(split);
@@ -329,12 +420,41 @@ void CheckExecutor() {
     Check(header.find(kSplitPartitionColumn) == std::string::npos, "the export leaves out the partition: " + header);
     in.close();
 
-    // Missing Value records how many rows it learned from: the 16 Train rows.
+    // Execute Pipeline runs Fill Missing on the 16 Train rows. Normalize
+    // reads batches from the Data Loader and belongs to training.
     {
+        using gui::NodeType;
+        const auto node = [](int id, NodeType type, const char* name) {
+            gui::MLNode n{};
+            n.id = id;
+            n.type = type;
+            n.name = name;
+            n.inputs = {{id * 10 + 1}};
+            n.outputs = {{id * 10 + 2}};
+            return n;
+        };
+        auto source_node = node(1, NodeType::DataInput, "Rows");
+        source_node.parameters = nlohmann::json::parse(pipeline(true))["nodes"][0]["parameters"]
+                                     .get<std::map<std::string, std::string>>();
+        auto fill_node = node(2, NodeType::FillMissingValues, "Fill");
+        fill_node.parameters = {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}};
+        auto partition = node(3, NodeType::DataSplit, "Split");
+        partition.parameters = {{"stratified", "true"}, {"label_column", "y"}};
+        auto normalize = node(5, NodeType::Normalize, "Normalize (each column)");
+        normalize.parameters = {{"statistics", "training"}, {"per", "column"}};
+        const std::vector<gui::MLNode> nodes = {source_node, fill_node, partition,
+            node(4, NodeType::DataLoader, "Loader"), normalize, node(6, NodeType::Dense, "Model")};
+        const std::vector<gui::NodeLink> links = {{1,1,12,2,21}, {2,2,22,3,31}, {3,3,32,4,41},
+                                                 {4,4,42,5,51}, {5,5,52,6,61}};
+        nlohmann::json j;
+        std::string error;
+        Check(PipelineJsonFromGraph(nodes, links, j, error), "serialize a training graph: " + error);
+        auto broken = j;
+        const auto omitted = LeaveTrainingNodesOut(nodes, j);
+        Check(omitted.size() == 4 && omitted.contains(5) && j["nodes"].size() == 2 &&
+                  j["links"].size() == 1 && j["training_split"] == broken["training_split"],
+              "only the two data steps run with the original split");
         const fs::path fill_root = dir / "fill_artifacts";
-        auto j = nlohmann::json::parse(pipeline(true));
-        j["nodes"][1] = {{"id", 2}, {"type", "FillMissing"}, {"name", "Fill"},
-                         {"parameters", {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}}}};
         PipelineExecutor fill;
         fill.SetArtifactRoot(fill_root.string());
         Check(fill.ExecutePipeline(j.dump()), "a fill with the training split: " + fill.GetLastError());
@@ -346,6 +466,37 @@ void CheckExecutor() {
             if (!state.is_discarded()) fit_rows = state.value("fit_rows", int64_t{-1});
         }
         Check(fit_rows == 16, "the fill's state records its 16 Train rows, not " + std::to_string(fit_rows));
+
+        // An actually unconnected Normalize must still fail visibly.
+        broken["links"].erase(3);
+        Check(!LeaveTrainingNodesOut(nodes, broken).contains(5), "an orphaned Normalize remains in validation");
+        int failed_id = -1;
+        std::string status;
+        fill.SetNodeExecutionCallback([&](int id, PipelineNodeExecutionEvent event, const std::string& message) {
+            if (event == PipelineNodeExecutionEvent::Error) {
+                failed_id = id;
+                status = message;
+            }
+        });
+        Check(!fill.ExecutePipeline(broken.dump()) && failed_id == 5 &&
+                  status.find("Normalize (each column)") != std::string::npos &&
+                  status.find("requires an input connection") != std::string::npos,
+              "the canvas receives the failing node and reason: " + status);
+        const auto facts = fill.GetNodeRunFacts();
+        Check(facts.contains(5) && facts.at(5).error == status && !facts.at(5).finished_at.empty() &&
+                  facts.at(5).completion_id > facts.at(2).completion_id && !facts.at(5).stale,
+              "the validation error is the latest Data Studio result");
+        fill.SetNodeExecutionCallback({});
+
+        // Restoring a previously successful graph must replace the failure
+        // even if the original step could otherwise be served from cache.
+        auto missing_link = j;
+        missing_link["links"].clear();
+        Check(!fill.ExecutePipeline(missing_link.dump()) && !fill.GetNodeRunFacts().at(2).error.empty() &&
+                  !fill.NodeResults().contains(2), "validation replaces the earlier Fill result");
+        Check(fill.ExecutePipeline(j.dump()) && fill.GetNodeRunFacts().at(2).error.empty() &&
+                  fill.GetNodeRunFacts().at(2).completion_id > facts.at(5).completion_id,
+              "the corrected Fill step produces a fresh success");
     }
 
     // The file changes and the same executor runs again (TOFIX223 0.8): the
@@ -365,6 +516,99 @@ void CheckExecutor() {
     Check(TrainRowMask(rescaled).size() == 30, "the new rows carry their partition");
     fs::remove_all(dir, ec);
 }
+// A step that fitted the Train rows predicts every row slice by slice
+// (PredictInSlices): a slice holds no more cells than the fit read, and the
+// answers come back in row order across slices and chunks.
+void CheckPredictInSlices() {
+    Check(PredictSliceRows(20000, 5000) == 20000, "a slice of a wide table holds as many rows as the fit");
+    Check(PredictSliceRows(8, 5000) == 838, "a small fit of a wide table gets slices of 4,194,304 cells");
+    Check(PredictSliceRows(8, 1) == 65536 && PredictSliceRows(1000000, 5) == 65536, "no slice passes 65,536 rows");
+    Check(PredictSliceRows(0, 0) == 65536, "no rows and no features still give a slice size");
+
+    // 70,000 rows of one column x = the row number, in two uneven chunks: two
+    // slices (65,536 and 4,464 rows) whose answers are the row numbers.
+    const int64_t rows = 70000, first_chunk = 30001;
+    arrow::DoubleBuilder head, tail;
+    bool appended = true;
+    for (int64_t i = 0; i < rows; ++i)
+        appended = appended && (i < first_chunk ? head : tail).Append(static_cast<double>(i)).ok();
+    std::shared_ptr<arrow::Array> head_chunk, tail_chunk;
+    Check(appended && head.Finish(&head_chunk).ok() && tail.Finish(&tail_chunk).ok(), "build the x column");
+    const std::vector<std::shared_ptr<arrow::ChunkedArray>> columns = {
+        std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{head_chunk, tail_chunk})};
+    const auto table = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::float64())}), columns);
+    std::vector<size_t> slices;
+    const std::vector<std::string> features = {"x"};
+    const auto answers = PredictInSlices<double>(
+        table, features, "test", 8, [&slices](const std::vector<std::vector<double>>& matrix) {
+            slices.push_back(matrix.size());
+            std::vector<double> out;
+            for (const auto& row : matrix) out.push_back(row[0]);
+            return out;
+        });
+    Check(answers.ok(), "predict in slices: " + answers.status().ToString());
+    Check(slices == std::vector<size_t>{65536, 4464}, "70,000 rows of one feature are two slices");
+    bool in_order = answers.ok() && answers->size() == static_cast<size_t>(rows);
+    for (size_t i = 0; in_order && i < answers->size(); ++i) in_order = (*answers)[i] == static_cast<double>(i);
+    Check(in_order, "the answers are in row order across slices and chunks");
+}
+
+// A model step's columns stay marked across a step that runs as SQL (a Row
+// Filter here): DuckDB hands back plain fields, and the run marks the result
+// again by column name, so a model step after the filter still leaves the
+// first model's prediction out of an empty feature list (TOFIX274 274.2a).
+void CheckModelOutputMarkCrossesSqlSteps() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_model_output_mark";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y\n";
+        // A number label, so the prediction is a number column: one an empty
+        // feature list would take if it were not marked.
+        for (int i = 1; i <= 20; ++i) csv << (i % 2 ? i : 100 + i) << ',' << i % 2 << '\n';
+    }
+    nlohmann::json j;
+    j["nodes"] = nlohmann::json::array(
+        {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+          {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                          {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                          {"force_disk_backed", "false"}}}},
+         {{"id", 2}, {"type", "NaiveBayesClassifier"}, {"name", "First model"},
+          {"parameters", {{"target_col", "y"}, {"model_path", (dir / "first.cyxclassic.json").string()}}}},
+         {{"id", 3}, {"type", "FilterRows"}, {"name", "Keep labelled"}, {"parameters", {{"condition", "y IS NOT EMPTY"}}}}});
+    j["links"] = nlohmann::json::array({{{"start_node", 1}, {"end_node", 2}}, {{"start_node", 2}, {"end_node", 3}}});
+    PipelineExecutor run;
+    Check(run.ExecutePipeline(j.dump()), "a model step, then a Row Filter: " + run.GetLastError());
+    const auto table_of = [&run](int node) -> std::shared_ptr<arrow::Table> {
+        const auto it = run.NodeResults().find(node);
+        const auto dataset = it == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(it->second);
+        return dataset ? dataset->GetArrowTable() : nullptr;
+    };
+    const auto predicted = table_of(2);
+    const auto filtered = table_of(3);
+    Check(predicted && predicted->schema()->GetFieldByName("prediction") &&
+              IsModelOutputField(*predicted->schema()->GetFieldByName("prediction")),
+          "the model step marks its prediction column");
+    Check(filtered && filtered->num_rows() == 20 && filtered->schema()->GetFieldByName("prediction") &&
+              filtered->schema()->GetFieldByName("a"),
+          "the Row Filter keeps the 20 rows and both columns");
+    if (filtered && filtered->schema()->GetFieldByName("prediction") && filtered->schema()->GetFieldByName("a")) {
+        Check(IsModelOutputField(*filtered->schema()->GetFieldByName("prediction")),
+              "the prediction column is still marked after the Row Filter");
+        Check(!IsModelOutputField(*filtered->schema()->GetFieldByName("a")),
+              "the Row Filter marks no column of the data");
+        Check(filtered->schema()->GetFieldByName("prediction")->type()->id() != arrow::Type::STRING,
+              "the prediction of a number label is a number column");
+        std::vector<std::string> features;
+        Check(ResolveFeatureColumns(filtered, {}, "y", "test", features).ok() && features == std::vector<std::string>{"a"},
+              "an empty feature list after the Row Filter leaves the prediction out");
+    }
+    fs::remove_all(dir, ec);
+}
+
 // Remove Duplicates in a training graph compares the data, not the split's
 // partition column (TOFIX223 0.10): 40 distinct rows, each twice, shuffled
 // 80 / 10 / 10. A copy in Train and its twin in Test once both stayed.
@@ -824,13 +1068,329 @@ void CheckLinearSteps() {
     fs::remove(comma_state);
 }
 
+void CheckGraphSplitPolicy() {
+    using gui::NodeType;
+    const auto node = [](int id, NodeType type) {
+        gui::MLNode n{};
+        n.id = id;
+        n.type = type;
+        n.inputs = {{id * 10 + 1}, {id * 10 + 2}, {id * 10 + 3}};
+        n.outputs = {{id * 10 + 4}};
+        return n;
+    };
+    auto source = node(9, NodeType::DataInput);
+    source.parameters = {{"file_category", "text"}, {"text_label_column", " genre "}};
+    auto tokenizer = node(2, NodeType::TextTokenizer);
+    tokenizer.parameters["label_col"] = "genre";
+    auto split = node(3, NodeType::DataSplit);
+    split.parameters["stratified"] = "true";
+    const auto loader = node(4, NodeType::DataLoader);
+    const auto loss = node(5, NodeType::CrossEntropyLoss);
+    std::vector<gui::NodeLink> links = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    const auto policy = TrainingSplitPolicyOf({source, tokenizer, split, loader, loss}, links);
+    Check(policy && policy->stratified && policy->label_column == "genre",
+          "partitioning must read the text target before tokenization");
+    const auto restored = TrainingSplitPolicyFromJson({{"training_split", TrainingSplitPolicyJson(*policy)}});
+    Check(restored && restored->label_column == "genre", "pipeline and cache retain the raw label");
+
+    auto renamed = split;
+    renamed.parameters["label_column"] = "y";
+    const auto mapped = TrainingSplitPolicyOf({source, tokenizer, renamed, loader, loss}, links);
+    Check(mapped && mapped->label_column == "genre", "map the declared token class output to its source label");
+    auto first = node(2, NodeType::RenameColumns);
+    first.parameters["mapping"] = "genre:category,extra:other";
+    auto second = node(7, NodeType::RenameColumns);
+    second.parameters["rename_map"] = "foo:bar; category:target";
+    renamed.parameters["label_column"] = "target";
+    const auto twice = TrainingSplitPolicyOf({renamed, first, loader, second, loss, source},
+        {{1,9,94,2,21}, {2,2,24,7,71}, {3,7,74,3,31}, {4,3,34,4,41}, {5,4,44,5,51}});
+    Check(twice && twice->label_column == "genre", "follow both rename steps back to the source field");
+    auto other = node(8, NodeType::DataSplit);
+    other.parameters["label_column"] = "wrong";
+    links.push_back({7,9,94,8,81});
+    auto unused = node(6, NodeType::MSELoss);
+    const auto scoped = TrainingSplitPolicyOf({other, unused, loss, loader, split, tokenizer, source}, links);
+    Check(scoped && scoped->label_column == "genre" && !scoped->continuous_target &&
+              TrainingInputFeeder({other, split, tokenizer, source, loader, loss}, links) == 2,
+          "unrelated nodes and creation order cannot override the active path");
+    links.pop_back();
+    auto val = node(10, NodeType::DataInput);
+    val.parameters = {{"file_category", "text"}, {"text_label_column", "dev_kind"}};
+    auto test = node(11, NodeType::DataInput);
+    test.parameters = {{"file_category", "text"}, {"text_label_column", "test_kind"}};
+    auto supplied = links;
+    supplied.push_back({5,10,104,3,32});
+    supplied.push_back({6,11,114,3,33});
+    const auto roles = TrainingSplitPolicyOf({test, val, source, tokenizer, split, loader, loss}, supplied);
+    Check(roles && roles->training_input == 9 && roles->validation_label_column == "dev_kind" &&
+              roles->test_label_column == "test_kind" && roles->train == 1,
+          "each supplied pin resolves its own label");
+    source.parameters["label_column"] = "category";
+    links = {{1,9,94,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    const auto generic = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(generic && generic->label_column == "category", "explicit input label takes precedence");
+    split.parameters["label_column"] = " score ";
+    const auto override_label = TrainingSplitPolicyOf({source, split, loader, node(5, NodeType::MSELoss)}, links);
+    Check(override_label && override_label->label_column == "score" && override_label->continuous_target,
+          "split override and connected continuous loss");
+    source.parameters.erase("label_column");
+    source.parameters["file_category"] = "tabular";
+    split.parameters.erase("label_column");
+    const auto none = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(none && none->label_column.empty(), "a stale text setting cannot label a tabular graph");
+    split.parameters["stratified"] = "false";
+    split.parameters["shuffle"] = "false";
+    Check(!TrainingSplitPolicyOf({source, split, loader, loss}, links), "ordered input keeps row order");
+    const std::vector<gui::NodeLink> fitting = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    auto fill = node(2,NodeType::FillMissingValues);
+    const auto ordered = TrainingSplitPolicyOf({source, fill, split, loader, loss}, fitting);
+    Check(ordered && !ordered->shuffle && !ordered->stratified && ordered->training_input == 9,
+          "mark ordered partitions before fitting the replacement");
+    fill.parameters["operation_mode"] = "transform_only";
+    Check(!TrainingSplitPolicyOf({source, fill, split, loader, loss}, fitting),
+          "no new fit when applying saved state");
+    Check(!TrainingSplitPolicyOf({source, tokenizer, split, loader, loss}, links),
+          "a disconnected fitting node cannot change the ordered split");
+    split.parameters["shuffle"] = "true";
+    const auto shuffled = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(shuffled && shuffled->shuffle && !shuffled->stratified, "explicit shuffle without labels");
+    auto series = node(2, NodeType::TimeSeriesWindow);
+    links = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    Check(!TrainingSplitPolicyOf({source, series, split, loader, loss}, links),
+          "a time series path owns its partition");
+}
+
+// A label with an empty cell: the source's rows are still marked, those rows
+// a group of their own, so a Row Filter after the Data Input can drop them
+// and a scaler after it learns from the Train rows only. A stratified split
+// that cannot be made (quantile bins of a text target): the run stops with
+// the reason when a step after the Data Input learns from the Train rows (it
+// would learn from every row, the Validation and Test rows too), and goes on
+// with the rows unmarked when no step learns.
+void CheckSplitThatCannotBeMade() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_fit_on_train_rows_unsplit";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y,word\n";
+        for (int i = 1; i <= 20; ++i) {
+            csv << i * i << ',';
+            if (i != 7) csv << i % 2;
+            csv << ',' << (i % 3 == 0 ? "low" : "high") << '\n';
+        }
+    }
+    const auto pipeline = [&](const std::string& label, bool by_bins, const std::vector<nlohmann::json>& steps) {
+        nlohmann::json j;
+        j["nodes"] = nlohmann::json::array(
+            {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+              {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                              {"has_header", "true"}, {"delimiter", ","}, {"label_column", label},
+                              {"force_disk_backed", "false"}}}}});
+        j["links"] = nlohmann::json::array();
+        int previous = 1;
+        for (const auto& step : steps) {
+            j["nodes"].push_back(step);
+            j["links"].push_back({{"start_node", previous}, {"end_node", step["id"]}});
+            previous = step["id"].get<int>();
+        }
+        j["training_split"] = {{"label_column", label}, {"train", 0.8}, {"val", 0.1}, {"test", 0.1},
+                               {"seed", 42}, {"stratified", true}, {"shuffle", true}};
+        if (by_bins) j["training_split"]["continuous_target"] = true;
+        return j.dump();
+    };
+    const nlohmann::json scale = {{"id", 3}, {"type", "StandardScaler"}, {"name", "Scale"},
+                                  {"parameters", {{"columns", "a"}}}};
+    const nlohmann::json drop = {{"id", 2}, {"type", "FilterRows"}, {"name", "Drop Missing"},
+                                 {"parameters", {{"condition", "y IS NOT EMPTY"}}}};
+    const auto table_of = [](const PipelineExecutor& run, int node) -> std::shared_ptr<arrow::Table> {
+        const auto it = run.NodeResults().find(node);
+        const auto dataset = it == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(it->second);
+        return dataset ? dataset->GetArrowTable() : nullptr;
+    };
+
+    // The empty label, by its classes or by the target's quantile bins: the
+    // rows are marked and the Row Filter drops the row without a label.
+    for (const bool by_bins : {false, true}) {
+        const std::string how = by_bins ? " (quantile bins)" : " (classes)";
+        PipelineExecutor cleaned;
+        Check(cleaned.ExecutePipeline(pipeline("y", by_bins, {drop, scale})),
+              "a label with an empty cell is a group of its own" + how + ": " + cleaned.GetLastError());
+        const auto rows = table_of(cleaned, 3);
+        const auto parts = rows ? PartitionValues(rows) : std::vector<int8_t>();
+        Check(rows && rows->num_rows() == 19 && parts.size() == 19 &&
+                  std::count(parts.begin(), parts.end(), int8_t{0}) >= 14,
+              "the Row Filter drops it and the scaler's rows keep their partition" + how);
+    }
+
+    // Quantile bins of a text target cannot be made.
+    PipelineExecutor learning;
+    const bool ran = learning.ExecutePipeline(pipeline("word", true, {scale}));
+    const std::string error = learning.GetLastError();
+    Check(!ran && error.find("'word'") != std::string::npos && error.find("'Scale'") != std::string::npos &&
+              error.find("Stratified") != std::string::npos,
+          "a split that cannot be made stops a run whose step learns from the Train rows, with the reason: " + error);
+    // Parts of whole classes need a class in every row: the same stop, and
+    // the way out it names is the Data Split's Parts are made of (Stratified
+    // has no say there).
+    {
+        nlohmann::json whole = nlohmann::json::parse(pipeline("y", false, {scale}));
+        whole["training_split"]["whole_classes"] = true;
+        PipelineExecutor classes;
+        const bool went = classes.ExecutePipeline(whole.dump());
+        const std::string why = classes.GetLastError();
+        Check(!went && why.find("a class in every row") != std::string::npos && why.find("'Scale'") != std::string::npos &&
+                  why.find("Parts are made of to Rows") != std::string::npos && why.find("Stratified") == std::string::npos,
+              "a split of whole classes that cannot be made names the Data Split's Parts are made of: " + why);
+    }
+    PipelineExecutor filtering;
+    nlohmann::json keep_all = drop;
+    keep_all["parameters"]["condition"] = "a IS NOT EMPTY";
+    Check(filtering.ExecutePipeline(pipeline("word", true, {keep_all})),
+          "with no step that learns, the run goes on: " + filtering.GetLastError());
+    const auto unmarked = table_of(filtering, 2);
+    Check(unmarked && unmarked->num_rows() == 20 && unmarked->schema()->GetFieldIndex(kSplitPartitionColumn) < 0,
+          "and its 20 rows are not marked (training splits them itself)");
+    // Training on all rows keeps the graph's test rows out by these marks:
+    // with no marks it stops, with or without a step that learns, and names
+    // the way out at the Data Split.
+    for (const bool whole_classes : {false, true}) {
+        nlohmann::json all =
+            nlohmann::json::parse(whole_classes ? pipeline("y", false, {keep_all}) : pipeline("word", true, {keep_all}));
+        all["training_split"]["all_rows"] = true;
+        if (whole_classes) all["training_split"]["whole_classes"] = true;
+        PipelineExecutor every_row;
+        const bool went = every_row.ExecutePipeline(all.dump());
+        const std::string why = every_row.GetLastError();
+        const bool way_out = whole_classes ? why.find("Parts are made of to Rows") != std::string::npos &&
+                                                 why.find("Stratified") == std::string::npos
+                                           : why.find("turn the Data Split's Stratified off") != std::string::npos;
+        Check(!went && why.find("Training on all rows marks the rows") != std::string::npos &&
+                  why.find("cannot be marked") != std::string::npos && way_out,
+              std::string("training on all rows stops when its rows cannot be marked") +
+                  (whole_classes ? " (whole classes)" : " (stratified)") + ": " + why);
+    }
+    fs::remove_all(dir, ec);
+}
+
+class WarningLines : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::string text;
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        if (msg.level == spdlog::level::warn) text += std::string(msg.payload.data(), msg.payload.size()) + "\n";
+    }
+    void flush_() override {}
+};
+
+// A step between the Data Input and one that learns from the Train rows:
+// Select Columns keeps the marks, a query that names its columns drops them
+// unless it names them too, and a Group By makes other rows. Whoever drops
+// them is named; the scaler's values show which rows it learned from.
+void CheckMarksThroughColumnSteps() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_marks_through_columns";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y,word\n";
+        for (int i = 1; i <= 20; ++i) csv << i * i << ',' << i % 2 << ',' << (i % 3 == 0 ? "low" : "high") << '\n';
+    }
+    const nlohmann::json scale = {{"type", "StandardScaler"}, {"name", "Scale"}, {"parameters", {{"columns", "a"}}}};
+    const auto sql = [](const std::string& query) {
+        return nlohmann::json{{"type", "SQLQuery"}, {"name", "Pick"},
+                              {"parameters", {{"sql_contract_version", "1"}, {"input_alias", "input"}, {"query", query}}}};
+    };
+    const nlohmann::json filter = {{"type", "FilterRows"}, {"name", "Keep"}, {"parameters", {{"condition", "a IS NOT EMPTY"}}}};
+    struct Case {
+        std::string what;
+        std::vector<nlohmann::json> steps;
+        bool split, keeps;
+        std::string named, way_out;
+    };
+    const std::string own_graph = "in a graph of its own";
+    const std::vector<Case> cases = {
+        {"Select Columns", {{{"type", "SelectColumns"}, {"name", "Pick"}, {"parameters", {{"columns", "a,y"}}}}, scale}, true, true, "", ""},
+        {"a query of every column", {sql("SELECT * FROM input"), scale}, true, true, "", ""},
+        {"a query that names the marks", {sql("SELECT a, __partition__ FROM input"), scale}, true, true, "", ""},
+        {"a query that names its columns", {sql("SELECT a, y FROM input"), scale}, true, false, "'Pick'", "Add __partition__"},
+        {"that query and a filter after it", {sql("SELECT a, y FROM input"), filter, scale}, true, false, "'Pick'", "Add __partition__"},
+        {"a Group By", {{{"type", "GroupBy"}, {"name", "Totals"},
+                         {"parameters", {{"group_columns", "y"}, {"aggregations", "SUM(a) AS total"}}}},
+                        {{"type", "StandardScaler"}, {"name", "Scale"}, {"parameters", {{"columns", "total"}}}}},
+         true, false, "'Totals'", own_graph},
+        {"no Data Split", {sql("SELECT a, y FROM input"), scale}, false, false, "", ""},
+        {"no step that learns", {sql("SELECT a, y FROM input"), filter}, true, false, "", ""}};
+    for (const Case& c : cases) {
+        nlohmann::json j;
+        j["nodes"] = nlohmann::json::array(
+            {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+              {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                              {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                              {"force_disk_backed", "false"}}}}});
+        j["links"] = nlohmann::json::array();
+        int id = 1;
+        for (nlohmann::json step : c.steps) {
+            step["id"] = id + 1;
+            j["nodes"].push_back(step);
+            j["links"].push_back({{"start_node", id}, {"end_node", id + 1}});
+            ++id;
+        }
+        if (c.split)
+            j["training_split"] = {{"label_column", "y"}, {"train", 0.6}, {"val", 0.2}, {"test", 0.2},
+                                   {"seed", 42}, {"stratified", false}, {"shuffle", true}};
+        const auto lines = std::make_shared<WarningLines>();
+        spdlog::default_logger()->sinks().push_back(lines);
+        PipelineExecutor run;
+        const bool ran = run.ExecutePipeline(j.dump());
+        spdlog::default_logger()->sinks().pop_back();
+        Check(ran, c.what + ": " + run.GetLastError());
+        const bool said = lines->text.find("learns from every row") != std::string::npos;
+        Check(said == !c.named.empty(), c.what + (said ? ": no warning is due: " : ": a warning is due: ") + lines->text);
+        if (said)
+            Check(lines->text.find("'Scale' learns from every row") != std::string::npos &&
+                      lines->text.find(c.named + " before it left out") != std::string::npos &&
+                      lines->text.find(c.way_out) != std::string::npos,
+                  c.what + ": the warning names both steps and the way out: " + lines->text);
+        const auto result = run.NodeResults().find(id);
+        const auto dataset = result == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(result->second);
+        const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+        Check(table && (table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) == c.keeps,
+              c.what + (c.keeps ? ": the rows keep their marks" : ": the rows have no marks"));
+        if (!c.keeps) continue;
+        // Learned from the Train rows: their scaled values have mean 0, all
+        // rows' values do not.
+        const auto scaled = Column(table, "a");
+        const auto parts = PartitionValues(table);
+        double train = 0.0, all = 0.0;
+        for (size_t i = 0; i < scaled.size(); ++i) {
+            all += scaled[i];
+            if (parts[i] == 0) train += scaled[i];
+        }
+        Check(scaled.size() == 20 && std::count(parts.begin(), parts.end(), int8_t{0}) == 12 && std::fabs(train) < 1e-4 &&
+                  std::fabs(all) > 1e-3,
+              c.what + ": the scaler learned from the 12 Train rows (sums " + std::to_string(train) + " and " + std::to_string(all) + ")");
+    }
+    fs::remove_all(dir, ec);
+}
+
 int main() {
+    CheckGraphSplitPolicy();
     CheckOperators();
     CheckPCA();
     CheckTrainSubsetAndLabels();
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();
+    CheckPredictInSlices();
+    CheckModelOutputMarkCrossesSqlSteps();
+    CheckSplitThatCannotBeMade();
+    CheckMarksThroughColumnSteps();
     CheckRemoveDuplicatesAcrossSplit();
     CheckSuppliedInputs();
     std::cout << "fit on Train rows: scaler, target encoder, PCA, Truncated SVD, Whitening, Linear Solve, TF-IDF, count and tokenizer learn from the Train rows "

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <memory>
 #include <functional>
@@ -10,7 +12,6 @@
 #include <atomic>
 #include <vector>
 #include <optional>
-#include <queue>
 
 // Protocol includes
 #include "job.pb.h"
@@ -19,10 +20,9 @@
 #include <cyxwiz/cyxwiz.h>
 
 // Core includes
-#include "core/device_pool.h"
 #include "core/executable_model.h"
 #include "core/graph_training_job_timing.h"
-#include "core/training_failure.h"
+#include "stop_reason.h"
 
 namespace cyxwiz {
 namespace servernode {
@@ -70,17 +70,19 @@ using CompletionCallback = std::function<void(const std::string& job_id, bool su
  */
 class JobExecutor {
 public:
-    explicit JobExecutor(const std::string& node_id, cyxwiz::Device* device = nullptr);
+    explicit JobExecutor(const std::string& node_id);
     ~JobExecutor();
 
     // Execute a job asynchronously
     bool ExecuteJobAsync(const protocol::JobConfig& job_config);
 
     // Cancel a running job
-    bool CancelJob(const std::string& job_id);
+    bool CancelJob(const std::string& job_id, const StopReason& why);
     // Stop a running job, writing a resume checkpoint at the batch it stops
     // on; its checkpoints stay for a resume (TOFIX118 gap 6).
-    bool StopJobWithCheckpoint(const std::string& job_id);
+    bool StopJobWithCheckpoint(const std::string& job_id, const StopReason& why);
+    // The same for every job, and waits until they have ended.
+    void StopAllWithCheckpoint();
 
     // Pause a running job
     bool PauseJob(const std::string& job_id);
@@ -88,37 +90,40 @@ public:
     // Resume a paused job
     bool ResumeJob(const std::string& job_id);
 
-    // Stop a running job (same as cancel, for P2P API consistency)
-    bool StopJob(const std::string& job_id);
-
-    // Get current model weights (for checkpointing)
-    std::vector<char> GetCurrentWeights(const std::string& job_id);
-
-    // Load weights into a job's model
-    bool LoadWeights(const std::string& job_id, const std::vector<char>& weights);
-
-    // Check if a job is running
-    bool IsJobRunning(const std::string& job_id) const;
-
-    // Check if a job is paused
-    bool IsJobPaused(const std::string& job_id) const;
+    // Writes the weights of the job's model, one tensor after the other. False:
+    // `out` failed (no error), or the weights could not be read. For the
+    // callbacks `save` and `completion`; before them there is no model.
+    bool SaveWeights(const std::string& job_id, std::ostream& out, std::string& error);
 
     // Get active job count
     size_t GetActiveJobCount() const;
 
-    // Get list of active job IDs
-    std::vector<std::string> GetActiveJobIds() const;
-
-    // Set progress callback
-    void SetProgressCallback(ProgressCallback callback);
+    // Each running job's id and the memory its Engine measured for it (0: not known).
+    std::vector<std::pair<std::string, std::uint64_t>> ActiveJobMemory() const;
 
     // A resume checkpoint of a running job was written (TOFIX118 P4e-3).
-    using CheckpointCallback = std::function<void(const std::string& job_id, const std::string& checkpoint,
+    using CheckpointCallback = std::function<void(const std::string& job_id, const std::filesystem::path& checkpoint,
                                                   int epoch, int next_batch)>;
-    void SetCheckpointCallback(CheckpointCallback callback);
+    // The training finished: its model goes to disk now. With a `problem` the
+    // job has failed. Its checkpoints stay either way: whoever sent it removes
+    // them once nobody has to go on from them.
+    using SaveCallback = std::function<void(const std::string& job_id, std::string& problem)>;
 
-    // Set completion callback
-    void SetCompletionCallback(CompletionCallback callback);
+    // What one job tells whoever sent it. Clear them, with what Set returned,
+    // before what they use goes away: it waits for a call that is under way, and
+    // leaves alone what a later run of the job set.
+    struct JobCallbacks {
+        ProgressCallback progress;
+        CheckpointCallback checkpoint;
+        CompletionCallback completion;
+        SaveCallback save;
+    };
+    struct JobCallbackSlot;
+    std::shared_ptr<JobCallbackSlot> SetJobCallbacks(const std::string& job_id, JobCallbacks callbacks);
+    void ClearJobCallbacks(const std::string& job_id, const std::shared_ptr<JobCallbackSlot>& slot);
+
+    // Waits until a job that was told to stop has ended; false: it still runs.
+    bool WaitUntilEnded(const std::string& job_id, std::chrono::milliseconds limit) const;
 
     // The job's prepare/train split once training ended; readable from the
     // completion callback (TOFIX118 P3).
@@ -139,10 +144,10 @@ private:
         std::atomic<bool> stop_with_checkpoint{false};
         std::atomic<bool> is_running{false};
         std::atomic<bool> is_paused{false};  // Pause flag for P2P control
+        StopReason stop_reason;              // the first one; guarded by jobs_mutex_
         protocol::JobConfig config;
         TrainingMetrics current_metrics;
         std::chrono::steady_clock::time_point start_time;
-        int assigned_device_id = -1;  // Device from pool
 
         // Model storage for weights extraction
         std::unique_ptr<cyxwiz::IExecutableModel> model;  // what RunGraphTrainingJob hands back
@@ -151,67 +156,35 @@ private:
         // model_mutex).
         std::optional<cyxwiz::GraphTrainingJobTiming> run_timing;
         cyxwiz::TrainingFailureKind failure = cyxwiz::TrainingFailureKind::None;
-
-        // Pause/resume synchronization
-        std::condition_variable pause_cv;
-        std::mutex pause_mutex;
     };
 
     // Execute job in worker thread (synchronous)
     void ExecuteJob(const std::string& job_id);
 
+    // How the job ended, for the node's list of jobs
+    void NoteEnd(const std::string& job_id, JobState* state, bool success, const std::string& error);
 
     // Training loop
     bool RunTraining(const std::string& job_id, JobState* state);
 
-    // Result saving
-    bool SaveResults(const std::string& job_id, cyxwiz::Model* model, const TrainingMetrics& final_metrics);
-
     // Progress reporting
     void ReportProgress(const std::string& job_id, JobState* state);
 
-    // Process pending jobs when a device becomes available
-    void ProcessPendingJobs();
-
     // Member variables
     std::string node_id_;
-    cyxwiz::Device* device_;  // Legacy single device (for backward compatibility)
-
-    // Device pool for multi-GPU management
-    std::unique_ptr<core::DevicePool> device_pool_;
-    bool use_device_pool_ = false;
 
     // Job management
-    std::unordered_map<std::string, std::unique_ptr<JobState>> active_jobs_;
+    std::unordered_map<std::string, std::shared_ptr<JobState>> active_jobs_;
     mutable std::mutex jobs_mutex_;
 
-    // Pending jobs queue (when all devices are busy)
-    std::queue<protocol::JobConfig> pending_jobs_;
-    mutable std::mutex pending_mutex_;
-
     // Callbacks
-    ProgressCallback progress_callback_;
-    CheckpointCallback checkpoint_callback_;
-    CompletionCallback completion_callback_;
+    std::unordered_map<std::string, std::shared_ptr<JobCallbackSlot>> job_callbacks_;
     std::mutex callback_mutex_;
+    template <class Callback, class... Args>
+    void Call(Callback JobCallbacks::*member, const std::string& job_id, Args&&... args);
 
     // Node client for reporting
     NodeClient* node_client_ = nullptr;
-
-    // Progress reporting interval (milliseconds)
-    int progress_interval_ms_ = 1000;
-
-public:
-    // Device pool access
-    core::DevicePool* GetDevicePool() { return device_pool_.get(); }
-    const core::DevicePool* GetDevicePool() const { return device_pool_.get(); }
-    bool IsUsingDevicePool() const { return use_device_pool_; }
-
-    // Get pending job count
-    size_t GetPendingJobCount() const {
-        std::lock_guard<std::mutex> lock(pending_mutex_);
-        return pending_jobs_.size();
-    }
 };
 
 } // namespace servernode

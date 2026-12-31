@@ -2,8 +2,9 @@
 """pycyxwiz.rl trains a graph with the Engine's own learners.
 
 A CartPole graph trains from Python to the very numbers the Engine's run gives
-(tool_rl_run_reference); its policy saves, loads and acts the same; a run is
-paused, resumed and stopped; and what cannot train says why. Trains on the CPU
+(tool_rl_run_reference); its policy saves, loads and acts the same; a run kept
+on disk is listed and goes on; a run is paused, resumed and stopped; and what
+cannot train says why. Trains on the CPU
 with an empty user folder of its own. What the policy does needs numpy: without
 it those checks are left out, and that is said. Run with the Python pycyxwiz
 was built for:
@@ -51,7 +52,7 @@ with open(os.path.join(examples, "ppo_cartpole.cyxgraph"), encoding="utf-8") as 
     pattern = json.load(f)
 for node in pattern["template"]["nodes"]:
     if node["type"] == "PPO":
-        node["params"].update(total_timesteps="4096", stop_at_return="false")
+        node["params"].update(total_timesteps="4096", stop_at_return="false", learning_rate="0.001")
 short = os.path.join(user.name, "short.cyxgraph")
 with open(short, "w", encoding="utf-8") as f:
     json.dump(pattern, f)
@@ -161,10 +162,69 @@ check("not setings" in refusal(lambda: rl.evaluate(policy, [{"name": "x", "setin
 check("Two conditions" in refusal(lambda: rl.evaluate(policy, one + one)), "a condition's name used twice")
 check("Two players" in refusal(lambda: rl.evaluate({"Random actions": policy}, one, baselines="random_actions")), "a player's name used twice")
 
+# ---- Checkpoints: a run kept on disk is listed, and goes on for more steps with the graph it holds
+runs_in = os.path.join(user.name, "runs \u00e9t\u00e9")
+part = rl.load_graph(short, {"PPO": {"total_timesteps": 2048}}).train(checkpoints=runs_in)
+first_half = list(part)
+check(part.state == "finished" and part.folder is not None and part.saved["steps"] == 2048 and part.saved["error"] == "" and
+      os.path.isdir(part.saved["checkpoint"]) and part.resumed is None and part.compared is None,
+      "a run with a checkpoints folder keeps its end there: %s" % ascii(part.saved))
+listed = rl.runs(runs_in)
+check(len(listed) == 1 and listed[0]["folder"] == part.folder and listed[0]["checkpoint"] == part.saved["checkpoint"] and
+      listed[0]["steps"] == 2048 and listed[0]["total_steps"] == 2048 and listed[0]["ended"] == "finished" and
+      not listed[0]["training"] and listed[0]["learner"] == "PPO" and listed[0]["environment"] == graph.environment and
+      listed[0]["copies"] >= 1 and listed[0]["kept"] in (None, "best", "last") and os.path.isfile(listed[0]["policy"]),
+      "the folder lists the run: %s" % ascii(listed))
+kept = rl.load_policy(listed[0]["policy"])
+check(kept.environment == graph.environment and kept.steps <= 2048, "and the policy it kept loads from its file")
+check(run.folder is None and run.saved is None and "no checkpoints" in refusal(run.save_now),
+      "a run without a checkpoints folder writes none")
+check("trained all its steps" in refusal(lambda: rl.resume(part.folder)), "a run at its end goes on only for more steps")
+said = refusal(lambda: rl.resume(part.folder, {"PPO": {"total_timesteps": 4096, "learning_rate": 0.002}}))
+check("not the one this run was trained with" in said and "PPO learning_rate" in said,
+      "another learning rate is refused by name: " + said)
+check("no checkpoint" in refusal(lambda: rl.resume(user.name)), "a folder that holds no run is refused")
+check(rl.runs(os.path.join(user.name, "none")) == [], "a folder that is not there lists nothing")
+whole = rl.resume(part.folder, {"PPO": {"total_timesteps": 4096}})
+second_half = list(whole)
+check(whole.state == "finished" and whole.resumed["steps"] == 2048 and whole.folder == part.folder and
+      whole.policy().steps == 4096 and rl.runs(runs_in)[0]["steps"] == 4096,
+      "it goes on from its folder to the new end: %s %s" % (ascii(whole.resumed), second_half[-1:]))
+# Cart Pole saves its copies, so the run went on in the middle of their episodes
+check(listed[0]["same_copies"] and whole.resumed["same_copies"] and whole.resumed["copies_note"] == "",
+      "and in the same episodes: %s" % ascii(whole.resumed))
+# What it gives is the run as it is now: the updates its checkpoint held, then the new ones
+check([u["steps"] for u in second_half[:len(first_half)]] == [u["steps"] for u in first_half] and
+      [u["update"] for u in second_half] == list(range(1, len(second_half) + 1)) and second_half[-1]["steps"] == 4096 and
+      len(second_half) > len(first_half), "a run that goes on gives its earlier updates first: %s" % [u["steps"] for u in second_half])
+longer = rl.load_graph(short, {"PPO": {"total_timesteps": 6144}}).train(resume=part.folder)
+check(longer.wait() == "finished" and longer.resumed["steps"] == 4096 and longer.policy().steps == 6144 and
+      len(rl.runs(runs_in)) == 1, "a loaded graph goes on with the run too: %s" % ascii(longer.resumed))
+check("takes a folder" in refusal(lambda: graph.train(checkpoints=3)), "a checkpoints folder is a path")
+check("best" in refusal(lambda: longer.keep("first")), "keep takes best or last")
+longer.keep("last")
+check("trains no more" in refusal(longer.save_now), "no checkpoint is asked of a run that ended: " + refusal(longer.save_now))
+# The newest checkpoint's graph file is damaged: the run goes on from the checkpoint before it
+with open(os.path.join(rl.runs(runs_in)[0]["checkpoint"], "graph.cyxgraph"), "w") as damaged:
+    damaged.write("{")
+earlier = rl.resume(part.folder, {"PPO": {"total_timesteps": 8192}})
+check(earlier.wait() == "finished" and earlier.resumed["steps"] == 4096 and earlier.policy().steps == 8192 and
+      "could not be used" in earlier.resumed["note"] and len(rl.runs(runs_in)) == 1,
+      "a run goes on from the checkpoint before a damaged one: %s" % ascii(earlier.resumed))
+
 # ---- Pause, resume and stop; one run at a time
-long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()
+long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train(checkpoints=runs_in)
 first = next(long)
 check(first["update"] == 1 and first["steps"] > 0, "a run is read while it trains")
+long.save_now()
+for _ in range(400):  # written at the next update, on a thread of its own
+    if long.saved["checkpoint"] or long.saved["error"]:
+        break
+    next(long)
+now = [r for r in rl.runs(runs_in) if r["folder"] == long.folder]
+check(long.saved["checkpoint"] and long.saved["steps"] > 0 and len(now) == 1 and now[0]["training"] and now[0]["ended"] is None,
+      "save_now writes at the next update, and the run is listed as training: %s %s" % (ascii(long.saved), ascii(now)))
+check("training now" in refusal(lambda: rl.resume(long.folder)), "a run that trains is not gone on with")
 check("training" in refusal(long.policy), "no policy while it trains")
 check("active" in refusal(graph.train), "a second run at the same time is refused: " + refusal(graph.train))
 long.pause()
@@ -172,6 +232,9 @@ check(long.state == "paused" and "paused" in refusal(long.wait), "a paused run i
 long.resume()
 long.stop()
 check(long.wait() == "stopped" and long.policy().steps > 0, "a stopped run keeps its policy")
+stopped = [r for r in rl.runs(runs_in) if r["folder"] == long.folder]
+check(len(stopped) == 1 and stopped[0]["ended"] == "stopped" and not stopped[0]["training"] and
+      stopped[0]["steps"] == long.policy().steps, "and its folder holds where it stopped: %s" % ascii(stopped))
 
 # ---- What cannot train, or be changed, says why
 check("no node named 'SAC'" in refusal(lambda: rl.load_graph(short, {"SAC": {}})), "an unknown node")

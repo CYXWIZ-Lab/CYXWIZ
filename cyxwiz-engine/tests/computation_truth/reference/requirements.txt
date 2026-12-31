@@ -6,3 +6,7 @@ torchaudio==2.10.0
 scikit-learn==1.8.0
 # Time-to-event fixtures (generate_time_to_event_fixtures.py): the C-index reference.
 lifelines==0.30.3
+# Combine Predictions fixture (generate_combine_predictions_fixtures.py): rank(pct=True) and groupby.
+pandas==2.3.3
+# Gradient Boosting, time to event (generate_gradient_boosting_time_to_event_fixtures.py): survival:cox.
+xgboost-cpu==3.4.1

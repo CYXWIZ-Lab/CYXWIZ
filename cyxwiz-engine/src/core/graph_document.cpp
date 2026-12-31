@@ -1,9 +1,12 @@
 #include "graph_document.h"
 
+#include <unordered_map>
+
 #include "data_input_parameters.h"
 #include "extension_node_document.h"
 #include "fitted_state_link.h"
 #include "graph_node_factory.h"
+#include "graph_pin_identity.h"
 #include "pipeline_runtime_capabilities.h"
 #include "../gui/node_import_guardrails.h"
 
@@ -477,10 +480,14 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
 
         if (options.restore_extra_pins) options.restore_extra_pins(out.nodes, next_pin_id);
 
-        const auto find_loaded_node = [&out](int node_id) -> const MLNode* {
-            const auto it = std::find_if(out.nodes.begin(), out.nodes.end(),
-                                         [node_id](const MLNode& node) { return node.id == node_id; });
-            return it == out.nodes.end() ? nullptr : &*it;
+        // Index after pin restoration, which can change the vector. Keep
+        // the first match for each saved ID, like the former linear scan.
+        std::unordered_map<int, const MLNode*> by_id;
+        by_id.reserve(out.nodes.size());
+        for (const auto& node : out.nodes) by_id.emplace(node.id, &node);
+        const auto find_loaded_node = [&by_id](int node_id) -> const MLNode* {
+            const auto it = by_id.find(node_id);
+            return it == by_id.end() ? nullptr : it->second;
         };
 
         out.links.reserve(content["links"].size());
@@ -509,11 +516,37 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
         out.next_node_id = max_node_id + 1;
         out.next_link_id = max_link_id + 1;
         out.next_pin_id = next_pin_id;
+        const bool restored = graph_pins::Restore(content, out);
+        if (restored && !preserve_legacy_data_boundary) {
+            // RebuildDataBoundaryPins annotates a migrated node. Adding the same
+            // marker to an unmodified v2 node changes the recorded model hash.
+            for (size_t i = 0; i < out.nodes.size(); ++i) {
+                auto& node = out.nodes[i];
+                if (node.type != NodeType::DataInput && node.type != NodeType::DataSplit &&
+                    node.type != NodeType::DataLoader) continue;
+                const auto& saved = content.at("nodes")[i];
+                if (!saved.contains("parameters") || !saved.at("parameters").contains("data_boundary_pin_contract"))
+                    node.parameters.erase("data_boundary_pin_contract");
+            }
+        }
         return true;
     } catch (const std::exception& e) {
         error = e.what();
         return false;
     }
+}
+
+bool HasSubgraphs(const nlohmann::json& document) {
+    if (document.contains("subgraphs")) return true;
+    const auto nodes = document.find("nodes");
+    if (nodes == document.end()) return false;
+    // Type-checked: a node whose type is not a number (a pattern template's
+    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
+    return std::any_of(nodes->begin(), nodes->end(), [](const nlohmann::json& node) {
+        const auto type = node.find("type");  // end() when node is not an object
+        return type != node.end() && type->is_number_integer() &&
+               type->get<int>() == static_cast<int>(gui::NodeType::Subgraph);
+    });
 }
 
 bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::string& error) {
@@ -530,19 +563,9 @@ bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::s
         error = "the graph has no nodes and links arrays";
         return false;
     }
-    if (root.contains("subgraphs")) {
+    if (HasSubgraphs(root)) {
         error = "the graph contains subgraphs; expand them in the Engine before running it here";
         return false;
-    }
-    // Type-checked: a node whose type is not a number (a pattern template's
-    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
-    for (const auto& node : root["nodes"]) {
-        const auto type = node.find("type");  // end() when node is not an object
-        if (type != node.end() && type->is_number_integer() &&
-            type->get<int>() == static_cast<int>(gui::NodeType::Subgraph)) {
-            error = "the graph contains subgraphs; expand them in the Engine before running it here";
-            return false;
-        }
     }
     if (!BuildGraphDocument(root, root, {}, out, error)) {
         error = "the graph could not be loaded: " + error;

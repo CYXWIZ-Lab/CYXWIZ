@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -75,6 +76,9 @@ void TestDenseBatchAndLabelModes() {
     }
     cyxwiz::SparseFeatureDatasetBatcher batcher(
         dataset, 2, false, 1.0f, true);
+    batcher.SkipBatches(std::numeric_limits<size_t>::max() / 2 + 1);
+    Check(batcher.IsEpochComplete(), "oversized sparse skip reaches the end");
+    batcher.Reset();
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() == 6 && batcher.GetNumBatches() == 3,
           "full split shape mismatch");

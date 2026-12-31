@@ -14,6 +14,7 @@
 // (results/tests) and adds a Data Input reading them and a Test Evaluation
 // node; kept tests open from Test's Showing picker.
 
+#include "explore_tab.h"
 #include "folds_view.h"
 #include "test_view.h"
 #include "../generation_preview_view.h"
@@ -75,6 +76,12 @@ private:
     std::shared_ptr<FoldsView> cross_validation_ = std::make_shared<FoldsView>(FoldsView::Mode::CrossValidation);
     std::shared_ptr<FoldsView> learning_curve_ = std::make_shared<FoldsView>(FoldsView::Mode::LearningCurve);
 
+    struct RunScan {
+        std::vector<GenerationPreviewRun> runs;
+        std::string error;
+        bool ok() const { return error.empty(); }
+    };
+    ExploreJob<RunScan> run_scan_;
     std::vector<GenerationPreviewRun> runs_;
     std::string runs_project_;
     double runs_time_ = -1.0;

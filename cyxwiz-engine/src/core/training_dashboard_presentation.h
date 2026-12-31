@@ -201,10 +201,12 @@ struct HeaderFacts {
     bool has_checkpoint_validation = false;
     double checkpoint_val_loss = 0.0;
     double checkpoint_val_accuracy = 0.0;  // a fraction
+    std::optional<double> checkpoint_val_measure;  // `measure`'s at the checkpoint's epoch (none: not known)
     bool classification = true;           // accuracy means something (not a regression)
-    // The run's own measure (null: none) and its held-out test value ("0.718
-    // (A 0.733, B 0.703)"; empty text: nothing to measure). A run that shows
-    // it instead of accuracy (Cox Loss) has no accuracy anywhere.
+    // The run's own measure (null: none; a loaded checkpoint's is its own
+    // run's) and its held-out test value ("0.718 (A 0.733, B 0.703)"; empty
+    // text: nothing to measure). A run that shows it instead of accuracy (Cox
+    // Loss) has no accuracy anywhere.
     std::shared_ptr<const RunMeasure> measure;
     RunMeasureValue test_measure;
     // The held-out test after the run.
@@ -250,7 +252,9 @@ struct Header {
     std::string outcome;        // "Finished: every epoch ran."
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
-    std::string active_model_detail;  // "(validation loss 0.2554, accuracy 92.61%)"
+    // "(validation loss 0.2554, accuracy 92.61%)"; a run its own measure judges:
+    // "(validation C-index 0.718, loss 4.3125)"
+    std::string active_model_detail;
     std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220" ("C-index 0.718 (...)" for a run with its own measure)
     std::string test_detail;    // "(188 rows the model never saw)"
     bool missing_values = false;  // failed for missing values: the fix card goes under the outcome

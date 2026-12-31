@@ -141,6 +141,7 @@ std::optional<RLReference> FindSacReference(const std::string& json_text, const 
 
 std::optional<RLReference> FindTd3Reference(const std::string& json_text, const std::string& environment_id,
                                             int copies, const Td3Config& c) {
+    if (c.actor_warmup_updates > 0) return std::nullopt;  // reference runs use a constant actor rate
     return Find(json_text, environment_id, copies, [&c](const nlohmann::json& task) {
         const auto& s = task.at("td3");
         // The recorded runs explore with Gaussian noise of "noise_std" (none

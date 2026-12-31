@@ -84,6 +84,8 @@ struct DebugReplayCompiledConfigSummary {
     float beta2 = 0.0f;
     float epsilon = 0.0f;
     float rmsprop_alpha = 0.0f;
+    float adadelta_rho = 0.0f;
+    std::map<std::string, double> dense_options;
     float weight_decay = 0.0f;
     // The optimizer node's training recipe; two runs that differ only here
     // are different runs.

@@ -399,6 +399,23 @@ extern "C" __global__ void cyxwiz_conv_bias_grad(
 // passed to the kernels as ATTN_BR.
 constexpr unsigned kAttentionBlockThreads = 128;
 
+// The grid's Y/Z dimensions enumerate heads and batches. Both the delta
+// launch and every padded row/tile position are signed int in the kernels.
+bool AttentionFitsCuda(const NeuralOpRequest& r) {
+    constexpr size_t limit = (std::numeric_limits<int>::max)();
+    constexpr size_t max_elements = (std::numeric_limits<size_t>::max)() / sizeof(float);
+    if (!r.batch || !r.heads || !r.kv_heads || !r.head_dim || !r.kv_seq || !r.seq ||
+        r.batch > 65535 || r.heads > 65535 || r.kv_heads > 65535 ||
+        r.query_offset > limit - kAttentionBlockThreads ||
+        r.seq > limit - kAttentionBlockThreads - r.query_offset ||
+        r.kv_seq > limit - kAttentionBlockThreads || r.sliding_window > limit - (r.kv_seq - 1)) {
+        return false;
+    }
+    return r.seq <= limit / r.batch / r.heads &&
+           r.seq <= max_elements / r.batch / r.heads / r.head_dim &&
+           r.kv_seq <= max_elements / r.batch / r.kv_heads / r.head_dim;
+}
+
 constexpr const char* kAttentionKernelSource = R"(
 #ifndef ATTN_BR
 #define ATTN_BR 64
@@ -548,6 +565,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
     const float* __restrict__ slopes, const float* __restrict__ key_lengths, float* __restrict__ dQ,
+    float* __restrict__ inv_mass,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -573,6 +591,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     }
     const float lse = active ? LSE[row_index] : 0.0f;
     const float dl = active ? delta[row_index] : 0.0f;
+    // A large score offset can round away log(sum) in the Float32 LSE.
+    // Recover the common row factor while recomputing the probabilities.
+    float mass = 0.0f;
     const float slope = slopes ? slopes[h] : 0.0f;
     const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool row_ok = active && lse > -CYX_INF;
@@ -608,6 +629,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
             float t;
             const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
             const float p = __expf(x - lse);
+            mass += p;  // pre-dropout, including keys dropped in the forward
             const float keep = cyx_keep(seed, drop_row + key, dropout);
             float ds = p * (dp * keep - dl);
             if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -618,8 +640,12 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
         __syncthreads();
     }
     if (active) {
+        // Both parts see the same reduced dot products. Only one writes
+        // the row scalar. A fully masked row keeps zero mass and zero dQ.
+        const float inv = mass > 0.0f ? 1.0f / mass : mass;
+        if (part == 0) inv_mass[row_index] = inv;
         #pragma unroll
-        for (int d = 0; d < ATTN_PART; ++d) dQ[q_base + d] = dq[d];
+        for (int d = 0; d < ATTN_PART; ++d) dQ[q_base + d] = dq[d] * inv;
     }
 }
 
@@ -629,7 +655,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
     const float* __restrict__ slopes, const float* __restrict__ key_lengths,
-    float* __restrict__ dK, float* __restrict__ dV,
+    float* __restrict__ dK, float* __restrict__ dV, const float* __restrict__ inv_mass,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -637,6 +663,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     __shared__ float Gs[ATTN_BC][HEAD_DIM];
     __shared__ float Ls[ATTN_BC];
     __shared__ float Ds[ATTN_BC];
+    __shared__ float inv_masses[ATTN_BC];
     const int kvh = blockIdx.y;
     const int b = blockIdx.z;
     const int part = threadIdx.x % ATTN_SPLIT;
@@ -679,6 +706,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 const int row = i0 + i;
                 Ls[i] = row < Sq ? LSE[head_rows + row] : -CYX_INF;
                 Ds[i] = row < Sq ? delta[head_rows + row] : 0.0f;
+                inv_masses[i] = row < Sq ? inv_mass[head_rows + row] : 0.0f;
             }
             __syncthreads();
             for (int i = 0; i < ATTN_BC; ++i) {
@@ -697,7 +725,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 if (!valid) continue;
                 float t;
                 const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
-                const float p = __expf(x - Ls[i]);
+                const float p = __expf(x - Ls[i]) * inv_masses[i];
                 const float keep = cyx_keep(seed, (((unsigned long long)b * H + h) * Sq + row) * Sk + key, dropout);
                 float ds = p * (dp * keep - Ds[i]);
                 if (softcap > 0.0f) ds *= (1.0f - t * t);
@@ -793,20 +821,38 @@ __device__ float mlp_dact(int a, float z, float slope, float alpha) {
   }
 }
 
+// Pointwise work between large matrix products. With no bias or save
+// buffer this also reconstructs A from a saved Z for the weight gradient.
+extern "C" __global__ void cyxwiz_mlp_activate(const float* product, const float* bias,
+    float* save, float* output, int rows, int count, int act, float slope, float alpha) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  const float z = product[i] + (bias ? bias[i / rows] : 0.0f);
+  if (save) save[i] = z;
+  output[i] = mlp_act(act, z, slope, alpha);
+}
+
+extern "C" __global__ void cyxwiz_mlp_delta(const float* upstream, const float* z,
+    float* delta, int count, int act, float slope, float alpha) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < count) delta[i] = upstream[i] * mlp_dact(act, z[i], slope, alpha);
+}
+
 // Y (and Z, the pre-activations, when z is given) of network blockIdx.y for
-// MLP_RB rows per block. Shared memory: 2 * MLP_RB * maxw floats.
-extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict__ x, int rows, int maxw) {
+// RowsPerBlock rows per block. Shared memory: 2 * RowsPerBlock * maxw floats.
+template<int RowsPerBlock>
+__device__ __forceinline__ void mlp_forward(const MlpNets& P, const float* __restrict__ x, int rows, int maxw) {
   const MlpShape& s = P.s[blockIdx.y];
   const MlpWeights& p = P.p[blockIdx.y];
   float* __restrict__ y = P.y[blockIdx.y];
   float* __restrict__ z = P.z[blockIdx.y];
   extern __shared__ float sh[];
   float* cur = sh;
-  float* nxt = sh + MLP_RB * maxw;
-  const int r0 = blockIdx.x * MLP_RB;
-  const int nr = min(MLP_RB, rows - r0);
+  float* nxt = sh + RowsPerBlock * maxw;
+  const int r0 = blockIdx.x * RowsPerBlock;
+  const int nr = min(RowsPerBlock, rows - r0);
   const int w0 = s.widths[0];
-  for (int k = threadIdx.x; k < MLP_RB * w0; k += blockDim.x) {
+  for (int k = threadIdx.x; k < RowsPerBlock * w0; k += blockDim.x) {
     const int rb = k / w0, i = k - rb * w0;
     cur[rb * maxw + i] = rb < nr ? x[(r0 + rb) + (size_t)i * rows] : 0.0f;
   }
@@ -817,25 +863,34 @@ extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict
     const float* __restrict__ B = p.b[l];
     for (int u = threadIdx.x; u < wout; u += blockDim.x) {
       const float bias = B ? B[u] : 0.0f;
-      float acc[MLP_RB];
-      for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] = bias;
+      float acc[RowsPerBlock];
+      for (int rb = 0; rb < RowsPerBlock; ++rb) acc[rb] = bias;
       for (int i = 0; i < win; ++i) {
         const float wv = W[u + (size_t)i * wout];
-        for (int rb = 0; rb < MLP_RB; ++rb) acc[rb] += cur[rb * maxw + i] * wv;
+        for (int rb = 0; rb < RowsPerBlock; ++rb) acc[rb] += cur[rb * maxw + i] * wv;
       }
-      for (int rb = 0; rb < MLP_RB; ++rb) {
+      for (int rb = 0; rb < RowsPerBlock; ++rb) {
         float a = 0.0f;
         if (rb < nr) {
           if (z) z[(r0 + rb) + (size_t)(s.zoff[l] + u) * rows] = acc[rb];
           a = mlp_act(s.acts[l], acc[rb], s.slope, s.alpha);
           if (l + 1 == s.layers) y[(r0 + rb) + (size_t)u * rows] = a;
         }
-        nxt[rb * maxw + u] = a;
+        if (l + 1 < s.layers) nxt[rb * maxw + u] = a;
       }
     }
+    if (l + 1 == s.layers) return;  // no shared activation to consume after the output
     __syncthreads();
     float* t = cur; cur = nxt; nxt = t;
   }
+}
+
+
+extern "C" __global__ void cyxwiz_mlp_forward(MlpNets P, const float* __restrict__ x, int rows, int maxw) {
+  // A block per row avoids computing padding on single observations. All
+  // threads in a block take the same path, including its barriers.
+  if (gridDim.x == (unsigned)rows) mlp_forward<1>(P, x, rows, maxw);
+  else mlp_forward<MLP_RB>(P, x, rows, maxw);
 }
 
 // Every layer's delta (dLoss/dZ) from dY, for MLP_RB rows per block, and the
@@ -962,7 +1017,9 @@ extern "C" __global__ void cyxwiz_mlp_param_grads(MlpNets P, const float* __rest
   __shared__ float dt[MLP_GR][MLP_GT + 1];
   __shared__ float at[MLP_GR][MLP_GT + 1];
   const int tu = threadIdx.x % MLP_GT, ti = threadIdx.x / MLP_GT;
-  float acc = 0.0f;
+  // Bound the float dot product to a single tile. Repeated small gradients
+  // otherwise lose precision against the running total on long batches.
+  double acc = 0.0;
   for (int r0 = 0; r0 < rows; r0 += MLP_GR) {
     const int nr = min(MLP_GR, rows - r0);
     for (int k = threadIdx.x; k < MLP_GR * MLP_GT; k += blockDim.x) {
@@ -981,7 +1038,9 @@ extern "C" __global__ void cyxwiz_mlp_param_grads(MlpNets P, const float* __rest
       at[rr][ii] = a;
     }
     __syncthreads();
-    for (int rr = 0; rr < nr; ++rr) acc += dt[rr][tu] * at[rr][ti];
+    float partial = 0.0f;
+    for (int rr = 0; rr < nr; ++rr) partial += dt[rr][tu] * at[rr][ti];
+    acc += partial;
     __syncthreads();
   }
   const int u = u0 + tu, i = i0 + ti;
@@ -1045,6 +1104,24 @@ MlpShapeArg MlpShapeOf(const mlp_contract::Chain& c, size_t& z_width, int& max_w
     return s;
 }
 
+// The four-row kernels amortize launch costs on small chains. On large
+// single networks the extra launches for cuBLAS pay for themselves. Keep
+// the engine's measured placement limit independent of this kernel choice.
+size_t MlpGemmStride(const NeuralOpRequest& r) {
+    if (r.mlp_networks != 1 || r.batch < 128) return 0;
+    const auto c = mlp_contract::ChainOf(r, 0);
+    size_t weights = 0, widest = 0;
+    for (size_t l = 0; l < c.layers; ++l) {
+        weights += c.widths[l] * c.widths[l + 1];
+        widest = std::max(widest, c.widths[l + 1]);
+    }
+    constexpr size_t kMinWork = 32'000'000;
+    constexpr size_t kMaxScratch = 64 * 1024 * 1024;
+    const size_t stride = r.batch * widest;
+    if (r.batch * weights < kMinWork || 2 * stride * sizeof(float) > kMaxScratch) return 0;
+    return stride;
+}
+
 // One Adam step over many tensors (TOFIX206 3.2 C): a small network's
 // optimizer step is one kernel per tensor plus about two per tensor for the
 // global-norm clip; here it is two launches for all of them. Kernel 1 sums
@@ -1078,13 +1155,15 @@ __device__ __forceinline__ int adam_tensor_of(const AdamTable& t, long long k) {
   return lo;
 }
 
-extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ partial) {
-  __shared__ float sh[ADAM_THREADS];
+// Widen before squaring. A double covers even the smallest Float32 square
+// and a signed 64-bit element count of the largest finite Float32 squares.
+extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, double* __restrict__ partial) {
+  __shared__ double sh[ADAM_THREADS];
   const long long total = t.off[t.tensors];
-  float acc = 0.0f;
+  double acc = 0.0;
   for (long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x; k < total; k += (long long)gridDim.x * blockDim.x) {
     const int i = adam_tensor_of(t, k);
-    const float g = t.g[i][k - t.off[i]];
+    const double g = t.g[i][k - t.off[i]];
     acc += g * g;
   }
   sh[threadIdx.x] = acc;
@@ -1096,29 +1175,34 @@ extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ pa
   if (threadIdx.x == 0) partial[blockIdx.x] = sh[0];
 }
 
-extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restrict__ partial, int partials,
+extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const double* __restrict__ partial, int partials,
                                              float max_norm, float lr, float b1, float b2, float eps,
                                              float bc1, float bc2, float* __restrict__ norm_out) {
-  __shared__ float scale_sh;
+  __shared__ double scale_sh;
   if (threadIdx.x == 0) {
-    float scale = 1.0f;
+    double scale = 1.0;
     if (max_norm > 0.0f) {
-      float sum = 0.0f;
+      double sum = 0.0;
       for (int b = 0; b < partials; ++b) sum += partial[b];
-      if (norm_out && blockIdx.x == 0) norm_out[0] = sqrtf(sum);
-      // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fminf would turn NaN into 1)
-      const float coef = max_norm / (sqrtf(sum) + 1e-6f);
-      scale = coef >= 1.0f ? 1.0f : coef;
+      // The reported Float32 norm can overflow while the update is finite.
+      const double norm = sqrt(sum);
+      const double coef = max_norm / (norm + 1e-6);
+      scale = coef >= 1.0 ? 1.0 : coef;  // preserve NaN, including mixed NaN/Inf
+      if (norm_out && blockIdx.x == 0) norm_out[0] = (float)norm;
     }
     scale_sh = scale;
   }
   __syncthreads();
-  const float scale = scale_sh;
+  // A subnormal coefficient may round or flush to zero before it multiplies
+  // a large gradient. Keep the ordinary update in Float32.
+  const double scale = scale_sh;
+  const bool tiny = scale < 1.17549435e-38f;  // smallest normal Float32
   const long long total = t.off[t.tensors];
   for (long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x; k < total; k += (long long)gridDim.x * blockDim.x) {
     const int i = adam_tensor_of(t, k);
     const long long j = k - t.off[i];
-    const float g = t.g[i][j] * scale;
+    const float raw = t.g[i][j];
+    const float g = tiny ? (float)(raw * scale) : raw * (float)scale;
     const float m = b1 * t.m[i][j] + (1.0f - b1) * g;
     const float v = b2 * t.v[i][j] + (1.0f - b2) * g * g;
     t.mo[i][j] = m;
@@ -1131,6 +1215,7 @@ extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restric
 constexpr int kAdamMaxTensors = 32;
 constexpr unsigned kAdamBlocks = 64;
 constexpr unsigned kAdamThreads = 256;
+constexpr size_t kAdamScratchBytes = kAdamBlocks * sizeof(double);
 struct AdamTableArg {
     const float* p[kAdamMaxTensors] = {};
     const float* g[kAdamMaxTensors] = {};
@@ -1504,6 +1589,8 @@ public:
         for (auto& [dim, kernel] : attention_forward_) {
             if (kernel.module) cuModuleUnload(kernel.module);
         }
+        if (attention_mass_) cudaFree(attention_mass_);
+        if (attention_done_) cudaEventDestroy(attention_done_);
         if (workspace_) cudaFree(workspace_);
         if (cublas_) cublasDestroy(cublas_);
         if (module_) cuModuleUnload(module_);
@@ -1556,6 +1643,8 @@ public:
             cuModuleGetFunction(&mlp_forward_, module_, "cyxwiz_mlp_forward") != CUDA_SUCCESS ||
             cuModuleGetFunction(&mlp_deltas_, module_, "cyxwiz_mlp_backward_deltas") != CUDA_SUCCESS ||
             cuModuleGetFunction(&mlp_grads_, module_, "cyxwiz_mlp_param_grads") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&mlp_activate_, module_, "cyxwiz_mlp_activate") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&mlp_delta_, module_, "cyxwiz_mlp_delta") != CUDA_SUCCESS ||
             cuModuleGetFunction(&adam_sumsq_, module_, "cyxwiz_adam_sumsq") != CUDA_SUCCESS ||
             cuModuleGetFunction(&adam_apply_, module_, "cyxwiz_adam_apply") != CUDA_SUCCESS ||
             cuModuleGetFunction(&ppo_sample_, module_, "cyxwiz_ppo_sample") != CUDA_SUCCESS ||
@@ -1581,6 +1670,8 @@ public:
     CUfunction MlpForward() const { return mlp_forward_; }
     CUfunction MlpDeltas() const { return mlp_deltas_; }
     CUfunction MlpGrads() const { return mlp_grads_; }
+    CUfunction MlpActivate() const { return mlp_activate_; }
+    CUfunction MlpDelta() const { return mlp_delta_; }
     CUfunction AdamSumsq() const { return adam_sumsq_; }
     CUfunction AdamApply() const { return adam_apply_; }
     CUfunction PpoSample() const { return ppo_sample_; }
@@ -1610,6 +1701,36 @@ public:
     }
 
     CUfunction Probe() const { return probe_; }
+
+    // Ensure binds this state to one CUDA device. Keep a single attention
+    // scratch separate from the other operations' workspace. The caller
+    // serializes enqueue through RecordAttentionUse, including launch errors.
+    std::mutex& AttentionLaunchMutex() { return attention_launch_mutex_; }
+    float* AttentionWorkspace(size_t rows, CUstream stream) {
+        if (attention_failed_) return nullptr;
+        if (!attention_done_ && cudaEventCreateWithFlags(&attention_done_, cudaEventDisableTiming) != cudaSuccess)
+            return nullptr;
+        if (rows > attention_capacity_) {
+            // cudaFree of a cudaMalloc allocation retires prior users on
+            // growth. No host wait or allocation on steady-state reuse.
+            if (attention_mass_ && cudaFree(attention_mass_) != cudaSuccess) return nullptr;
+            attention_mass_ = nullptr;
+            attention_capacity_ = 0;
+            void* ptr = nullptr;
+            if (cudaMalloc(&ptr, rows * sizeof(float)) != cudaSuccess) return nullptr;
+            attention_mass_ = static_cast<float*>(ptr);
+            attention_capacity_ = rows;
+        } else if (stream != attention_stream_ || stream == CU_STREAM_PER_THREAD || !stream) {
+            if (cudaStreamWaitEvent(reinterpret_cast<cudaStream_t>(stream), attention_done_, 0) != cudaSuccess)
+                return nullptr;
+        }
+        return attention_mass_;
+    }
+    bool RecordAttentionUse(CUstream stream) {
+        attention_stream_ = stream;
+        attention_failed_ = cudaEventRecord(attention_done_, reinterpret_cast<cudaStream_t>(stream)) != cudaSuccess;
+        return !attention_failed_;
+    }
 
     // Attention kernels are compiled per head width (HEAD_DIM is a
     // compile-time constant so q/acc live in registers).
@@ -1685,6 +1806,8 @@ private:
     CUfunction mlp_forward_ = nullptr;
     CUfunction mlp_deltas_ = nullptr;
     CUfunction mlp_grads_ = nullptr;
+    CUfunction mlp_activate_ = nullptr;
+    CUfunction mlp_delta_ = nullptr;
     CUfunction adam_sumsq_ = nullptr;
     CUfunction adam_apply_ = nullptr;
     CUfunction ppo_sample_ = nullptr;
@@ -1693,6 +1816,12 @@ private:
     cublasHandle_t cublas_ = nullptr;
     float* workspace_ = nullptr;
     size_t workspace_floats_ = 0;
+    std::mutex attention_launch_mutex_;
+    float* attention_mass_ = nullptr;
+    size_t attention_capacity_ = 0;
+    CUstream attention_stream_ = nullptr;
+    cudaEvent_t attention_done_ = nullptr;
+    bool attention_failed_ = false;
     std::map<int, CompiledKernel> attention_forward_;
 };
 
@@ -1819,6 +1948,10 @@ public:
             request.device_resident) {
             capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
+            if (!AttentionFitsCuda(request)) {
+                capability.detail = "attention dimensions exceed CUDA grid, row or buffer limits";
+                return capability;
+            }
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
             return capability;
@@ -1896,6 +2029,27 @@ public:
         // backward ops are self-contained recompute-forward + BPTT calls,
         // so nothing is retained between forward and backward.
         NeuralResourceEstimate estimate;
+        if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
+            if (request.op == NeuralOp::AttentionBackward && AttentionFitsCuda(request)) {
+                estimate.workspace_bytes = request.seq * request.batch * request.heads * sizeof(float);
+            }
+            return estimate;
+        }
+        if (request.op == NeuralOp::AdamStep) {
+            estimate.workspace_bytes = request.adam_max_norm > 0.0f ? kAdamScratchBytes : 0;
+            return estimate;
+        }
+        if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
+            if (!mlp_contract::Error(request).empty()) return estimate;
+            if (const size_t stride = MlpGemmStride(request)) {
+                estimate.workspace_bytes = 2 * stride * sizeof(float);
+            } else if (request.op == NeuralOp::MlpBackward) {
+                for (size_t n = 0; n < request.mlp_networks; ++n)
+                    estimate.workspace_bytes += request.batch * mlp_contract::ZWidth(mlp_contract::ChainOf(request, n)) *
+                                                sizeof(float);
+            }
+            return estimate;
+        }
         if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
             estimate.workspace_bytes = conv2d_contract::ColumnWorkspaceFloats(
                 conv2d_contract::GeometryOf(request), request.op == NeuralOp::Conv2dBackward) * sizeof(float);
@@ -2654,6 +2808,12 @@ private:
         const auto* kernels = device_state_.AttentionKernels(static_cast<int>(r.head_dim), failure);
         if (!kernels) return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
+        // dQ produces one reciprocal per query for dK/dV on the same stream.
+        // Keep the public LSE input and delta output in their original units.
+        const std::lock_guard<std::mutex> launch_lock(device_state_.AttentionLaunchMutex());
+        float* inv_mass = device_state_.AttentionWorkspace(rows, stream);
+        if (!inv_mass)
+            return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "attention row workspace");
         void* q = in[0].handle; void* k = in[1].handle; void* v = in[2].handle;
         void* o = in[3].handle; void* go = in[4].handle; void* lse = in[5].handle;
         void* slopes = alibi ? in[6].handle : nullptr;
@@ -2671,11 +2831,10 @@ private:
         // Must match ATTN_SPLIT in the kernel source (rows split over 2 threads).
         const unsigned rows_per_block = (r.head_dim >= 64 && r.head_dim % 2 == 0) ? kRows / 2 : kRows;
         void* delta_args[] = {&o, &go, &delta, &row_count};
-        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &batch, &heads, &kv_heads, &sq, &sk,
-                           &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
-        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &batch, &heads, &kv_heads,
-                             &sq, &sk,
-                             &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
+        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &inv_mass, &batch,
+                           &heads, &kv_heads, &sq, &sk, &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
+        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &inv_mass, &batch,
+                             &heads, &kv_heads, &sq, &sk, &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         const bool launched =
             cuLaunchKernel(kernels->delta, static_cast<unsigned>((rows + 255) / 256), 1, 1, 256, 1, 1, 0, stream,
                            delta_args, nullptr) == CUDA_SUCCESS &&
@@ -2685,7 +2844,7 @@ private:
             cuLaunchKernel(kernels->dkdv, static_cast<unsigned>((r.kv_seq + rows_per_block - 1) / rows_per_block),
                            static_cast<unsigned>(r.kv_heads), static_cast<unsigned>(r.batch), kRows, 1, 1, 0, stream,
                            dkdv_args, nullptr) == CUDA_SUCCESS;
-        if (!launched) {
+        if (!device_state_.RecordAttentionUse(stream) || !launched) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "attention_backward launch failed");
         }
         return Ok();
@@ -2818,6 +2977,78 @@ private:
         return static_cast<unsigned>(std::min(256, (widest + 31) / 32 * 32));
     }
 
+    template <typename... Args>
+    static bool LaunchMlpPointwise(CUfunction kernel, CUstream stream, unsigned blocks, Args... args) {
+        void* params[] = {&args...};
+        return cuLaunchKernel(kernel, blocks, 1, 1, 256, 1, 1, 0, stream, params, nullptr) == CUDA_SUCCESS;
+    }
+
+    // All products stay on the caller's stream, in the native column-major
+    // layout. Two reusable matrices suffice regardless of the layer count.
+    NeuralOpStatus ExecuteMlpGemm(const NeuralOpRequest& r, const MlpNetsArg& p, const float* x,
+                                  size_t stride, CUstream stream) {
+        float* current = device_state_.Workspace(2 * stride, stream);
+        if (!current) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "mlp matrix workspace");
+        float* other = current + stride;
+        const auto& s = p.s[0];
+        const int rows = static_cast<int>(r.batch);
+        const float one = 1.0f, zero = 0.0f;
+        const auto blas = device_state_.Cublas(stream);
+        constexpr auto error = BackendFallbackReason::NvidiaProviderExecutionFailed;
+        const auto activate = [&](int l, const float* product, const float* bias, float* save, float* out) {
+            const int count = rows * s.widths[l + 1];
+            return LaunchMlpPointwise(device_state_.MlpActivate(), stream, Blocks(count, 256), product, bias,
+                                      save, out, rows, count, s.acts[l], s.slope, s.alpha);
+        };
+        if (r.op == NeuralOp::MlpForward) {
+            const float* input = x;
+            for (int l = 0; l < s.layers; ++l) {
+                const int in = s.widths[l], out = s.widths[l + 1];
+                float* output = l + 1 == s.layers ? p.y[0] : current;
+                float* z = p.z[0] ? p.z[0] + rows * s.zoff[l] : nullptr;
+                float* product = z ? z : output;
+                if (cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, rows, out, in, &one, input, rows,
+                                p.p[0].w[l], out, &zero, product, rows) != CUBLAS_STATUS_SUCCESS)
+                    return Fail(error, "mlp forward product failed");
+                if (!activate(l, product, p.p[0].b[l], z, output)) return Fail(error, "mlp activation failed");
+                input = output;
+                std::swap(current, other);
+            }
+            return Ok();
+        }
+
+        const float* upstream = p.dy[0];
+        for (int l = s.layers - 1; l >= 0; --l) {
+            const int in = s.widths[l], out = s.widths[l + 1];
+            const float* z = p.z[0] + rows * s.zoff[l];
+            const int count = rows * out;
+            if (!LaunchMlpPointwise(device_state_.MlpDelta(), stream, Blocks(count, 256), upstream, z,
+                                    current, count, s.acts[l], s.slope, s.alpha))
+                return Fail(error, "mlp activation gradient failed");
+            if (r.mlp_parameter_gradients) {
+                // Rebuild A from Z without mutating the recorded pre-activations.
+                // The other matrix is available for dA once dW has consumed A.
+                if (l && !activate(l - 1, p.z[0] + rows * s.zoff[l - 1], nullptr, nullptr, other))
+                    return Fail(error, "mlp activation reconstruction failed");
+                if (cublasSgemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, out, in, rows, &one, current, rows,
+                                l ? other : x, rows, &zero, p.g[0].dw[l], out) != CUBLAS_STATUS_SUCCESS)
+                    return Fail(error, "mlp weight gradient failed");
+                // [rows, out] is the bias reducer's [positions, channels, 1].
+                if (!LaunchMlpPointwise(device_state_.ConvBiasGrad(), stream, out, current, p.g[0].db[l],
+                                        rows, out, 1))
+                    return Fail(error, "mlp bias gradient failed");
+            }
+            if (l || r.mlp_input_gradient) {
+                if (cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_N, rows, in, out, &one, current, rows,
+                                p.p[0].w[l], out, &zero, l ? other : p.dx[0], rows) != CUBLAS_STATUS_SUCCESS)
+                    return Fail(error, "mlp input gradient failed");
+                upstream = other;
+                std::swap(current, other);
+            }
+        }
+        return Ok();
+    }
+
     NeuralOpStatus ExecuteMlpForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
         const std::string mismatch = mlp_contract::BufferError(r, buffers);
         if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
@@ -2842,10 +3073,15 @@ private:
             P.z[n] = r.training ? static_cast<float*>(out[nets + n].handle) : nullptr;
         }
         const float* x = static_cast<const float*>(in[0].handle);
+        if (const size_t stride = MlpGemmStride(r))
+            return ExecuteMlpGemm(r, P, x, stride, static_cast<CUstream>(buffers.queue.cuda_stream));
         int rows_arg = static_cast<int>(rows);
         void* args[] = {&P, const_cast<float**>(&x), &rows_arg, &max_width};
-        const unsigned blocks = static_cast<unsigned>((rows + kMlpRowsPerBlock - 1) / kMlpRowsPerBlock);
-        const unsigned shared = static_cast<unsigned>(2 * kMlpRowsPerBlock * max_width * sizeof(float));
+        // Short forward batches otherwise leave only one or two blocks
+        // per network. Larger batches still reuse weights across four rows.
+        const unsigned tile = rows <= 2 * kMlpRowsPerBlock ? 1u : kMlpRowsPerBlock;
+        const unsigned blocks = static_cast<unsigned>((rows + tile - 1) / tile);
+        const unsigned shared = static_cast<unsigned>(2 * tile * max_width * sizeof(float));
         if (cuLaunchKernel(device_state_.MlpForward(), blocks, static_cast<unsigned>(nets), 1, threads, 1, 1, shared,
                            static_cast<CUstream>(buffers.queue.cuda_stream), args, nullptr) != CUDA_SUCCESS) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "mlp_forward launch failed");
@@ -2889,12 +3125,13 @@ private:
             if (r.mlp_input_gradient) P.dx[n] = static_cast<float*>(out[gradients + n].handle);
         }
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
+        const float* x = static_cast<const float*>(in[0].handle);
+        if (const size_t stride = MlpGemmStride(r)) return ExecuteMlpGemm(r, P, x, stride, stream);
         float* delta = device_state_.Workspace(rows * (z_width[0] + z_width[1]), stream);
         if (!delta) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "mlp delta workspace");
         P.delta[0] = delta;
         P.delta[1] = delta + rows * z_width[0];
         P.tiles0 = tiles[0];
-        const float* x = static_cast<const float*>(in[0].handle);
         int rows_arg = static_cast<int>(rows);
         // The weight tile's inputs: one thread each, as many as the block has
         // threads (in whole warps) while cur + nxt + the 32-unit tile (33
@@ -2970,9 +3207,16 @@ private:
         const auto& out = buffers.outputs;
         AdamTableArg table;
         table.tensors = static_cast<int>(T);
+        // Leave room for the final grid-stride increment in both kernels.
+        constexpr long long max_total = (std::numeric_limits<long long>::max)() - kAdamBlocks * kAdamThreads;
         long long total = 0;
         for (size_t t = 0; t < T; ++t) {
             const size_t n = in[4 * t].elements;
+            if (n > (std::numeric_limits<size_t>::max)() / sizeof(float) ||
+                n > static_cast<unsigned long long>(max_total - total)) {
+                return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
+                            "adam_step tensor offsets exceed the CUDA index limit");
+            }
             table.p[t] = static_cast<const float*>(in[4 * t].handle);
             table.g[t] = static_cast<const float*>(in[4 * t + 1].handle);
             table.m[t] = static_cast<const float*>(in[4 * t + 2].handle);
@@ -2985,11 +3229,12 @@ private:
         }
         table.off[T] = total;
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
-        float* partial = nullptr;
+        double* partial = nullptr;
         int partials = 0;
         float max_norm = r.adam_max_norm;
         if (max_norm > 0.0f) {
-            partial = device_state_.Workspace(kAdamBlocks, stream);
+            // Workspace counts Float32 slots and returns a cudaMalloc-aligned base.
+            partial = reinterpret_cast<double*>(device_state_.Workspace(kAdamScratchBytes / sizeof(float), stream));
             if (!partial) return Fail(BackendFallbackReason::NvidiaProviderWorkspaceExhausted, "adam partial sums");
             partials = static_cast<int>(kAdamBlocks);
             void* sum_args[] = {&table, &partial};

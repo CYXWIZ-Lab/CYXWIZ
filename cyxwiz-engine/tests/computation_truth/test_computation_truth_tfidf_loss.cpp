@@ -16,6 +16,7 @@
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
+#include <cyxwiz/training_trace.h>
 
 #include "algorithms/arrayfire_backend_utils.h"
 
@@ -49,6 +50,12 @@ void RecordHostSyncEvent(const cyxwiz::ArrayFireHostSyncEvent& event) {
     if (g_host_sync_events != nullptr) {
         g_host_sync_events->push_back(event);
     }
+}
+
+bool IsClassValidationScalar(const cyxwiz::ArrayFireHostSyncEvent& event) {
+    return event.selected_backend == "opencl" && event.attribution_category == "loss_input_validation" &&
+           event.attribution_operation == "CrossEntropy" && event.reason_code == "class_index_validation" &&
+           event.tensor_layout == "scalar" && event.tensor_dtype == "float32" && event.bytes == sizeof(float);
 }
 
 bool IsDeclaredMetricReadback(
@@ -1212,7 +1219,161 @@ void TestOverlapLinearMultiBatchUpdateParity(const json& cases) {
     }
 }
 
+void TestCrossEntropyLabelResidency() {
+    using namespace cyxwiz;
+    Check(g_host_sync_events != nullptr, "CE label residency requires a host-sync observer");
+    const auto logits = DeviceFloatTensor({2, 2}, {0.f, 0.f, 0.f, 0.f});
+    const int32_t ids[] = {0, -100};
+    Tensor labels({2}, ids, DataType::Int32);
+    CrossEntropyLoss loss(Reduction::Mean, -100);
+    const auto check_batch = [&](bool device_only, float valid, const std::vector<float>& expected) {
+        const size_t before = g_host_sync_events->size();
+        const auto value = loss.Forward(logits, labels);
+        const auto gradient = loss.Backward(logits, labels);
+        const bool scalar = device_only && CurrentArrayFireBackendName() == "opencl";
+        Check(g_host_sync_events->size() == before + (scalar ? 1 : 0) &&
+                  (!scalar || IsClassValidationScalar(g_host_sync_events->at(before))),
+              "CE must validate current host labels without a readback and leave device-only labels resident");
+        const auto* denominator = loss.GetLastMeanReductionDenominator();
+        Check(denominator && ReadBack(*denominator, "CE valid count")[0] == valid,
+              "CE must count the current batch's non-ignored labels");
+        CheckNear(ReadBack(value, "CE mean")[0], std::log(2.f), 1e-6f, "CE uniform logits");
+        const auto actual = ReadBack(gradient, "CE label residency gradient");
+        Check(actual.size() == expected.size(), "CE gradient size mismatch");
+        for (size_t i = 0; i < actual.size(); ++i)
+            CheckNear(actual[i], expected[i], 1e-6f, "CE current label gradient");
+    };
+    check_batch(false, 1.f, {-.5f, .5f, 0.f, 0.f});
+    labels.MutableData<int32_t>()[1] = 1;
+    check_batch(false, 2.f, {-.25f, .25f, .25f, -.25f});
+    // A change between Forward and Backward must discard the all-valid
+    // shortcut as well as the old target indices and mean denominator.
+    const size_t before_mutation = g_host_sync_events->size();
+    loss.Forward(logits, labels);
+    labels.MutableData<int32_t>()[1] = -100;
+    const auto changed = loss.Backward(logits, labels);
+    Check(g_host_sync_events->size() == before_mutation, "CE changed host labels triggered a readback");
+    const auto changed_gradient = ReadBack(changed, "CE changed target gradient");
+    const std::vector<float> expected_changed = {-.5f, .5f, 0.f, 0.f};
+    Check(changed_gradient.size() == expected_changed.size(), "CE changed target gradient size mismatch");
+    for (size_t i = 0; i < expected_changed.size(); ++i)
+        CheckNear(changed_gradient[i], expected_changed[i], 1e-6f, "CE gradient after changing labels");
+    // Replacing the device view invalidates this tensor's old host labels.
+    const int32_t replacement[] = {-100, 0};
+    labels.SetFromSemanticArray(Tensor({2}, replacement, DataType::Int32).GetSemanticArray(), {2});
+    check_batch(true, 1.f, {0.f, 0.f, -.5f, .5f});
+
+    // Both IDs would become acceptable if narrowed before validation.
+    const int64_t invalid[] = {int64_t{1} << 32, (int64_t{1} << 32) - 100};
+    const Tensor bad({2}, invalid, DataType::Int64);
+    const size_t before = g_host_sync_events->size();
+    const auto error = ThrownText([&] { loss.Forward(logits, bad); });
+    Check(error.find("CrossEntropy: target class 4294967296 is outside the 2 classes") != std::string::npos &&
+              !loss.GetLastMeanReductionDenominator() && g_host_sync_events->size() == before,
+          "CE must report the first invalid Int64 host label without narrowing, readback or a stale count");
+}
+
+void TestCrossEntropyAllValidRows() {
+    using namespace cyxwiz;
+    struct Rows final : LossTrace {
+        Tensor terms, mass, valid;
+        bool has_denominator = false;
+        int calls = 0;
+        void OnCrossEntropy(const Loss*, const af::array& losses, const af::array& weights,
+                            const af::array& mask, const af::array* denominator,
+                            const af::array&, float) noexcept override try {
+            terms = Tensor::FromSemanticArray(losses, {3});
+            mass = Tensor::FromSemanticArray(weights, {3});
+            valid = Tensor::FromSemanticArray(mask, {3});
+            has_denominator = denominator != nullptr;
+            ++calls;
+        } catch (...) {
+            calls = -1;
+        }
+    };
+    // A non-power-of-two batch distinguishes a scalar mean from the sum.
+    const auto logits = DeviceFloatTensor({3, 2}, std::vector<float>(6, 0.f));
+    const int32_t ids[] = {0, 1, 0};
+    const Tensor labels({3}, ids, DataType::Int32);
+    for (const auto reduction : {Reduction::Mean, Reduction::Sum}) {
+        CrossEntropyLoss loss(reduction);
+        const bool mean = reduction == Reduction::Mean;
+        const size_t before = g_host_sync_events->size();
+        Rows rows;
+        struct RestoreTrace {
+            LossTrace* previous;
+            ~RestoreTrace() { ExchangeLossTrace(previous); }
+        } restore{ExchangeLossTrace(&rows)};
+        const auto value = loss.Forward(logits, labels);
+        const auto gradient = loss.Backward(logits, labels);
+        Check(g_host_sync_events->size() == before, "CE all-valid rows triggered a readback");
+        Check(rows.calls == 1 && rows.has_denominator == mean, "CE all-valid trace reduction");
+        Check(ReadBack(rows.mass, "CE trace mass") == std::vector<float>(3, 1.f) &&
+                  ReadBack(rows.valid, "CE trace validity") == std::vector<float>(3, 1.f),
+              "CE all-valid trace must keep unit mass and validity for each row");
+        for (float term : ReadBack(rows.terms, "CE trace loss"))
+            CheckNear(term, std::log(2.f), 1e-6f, "CE all-valid trace row loss");
+        CheckNear(ReadBack(value, "CE all-valid loss")[0], (mean ? 1.f : 3.f) * std::log(2.f),
+                  1e-6f, "CE all-valid reduced loss");
+        const auto actual = ReadBack(gradient, "CE all-valid gradient");
+        Check(actual.size() == 6, "CE all-valid gradient size");
+        for (size_t i = 0; i < actual.size(); ++i) {
+            const float delta = ids[i / 2] == static_cast<int32_t>(i % 2) ? -.5f : .5f;
+            CheckNear(actual[i], mean ? delta / 3.f : delta, 1e-6f, "CE all-valid gradient");
+        }
+    }
+}
+
+void TestCrossEntropyCachedRowLogarithms() {
+    using namespace cyxwiz;
+    // At these offsets, adding log(2) to the row maximum in Float32
+    // would erase it. The last row also catches broadcasting one row's
+    // denominator to the others. Its class probabilities are 3/4 and 1/4.
+    const auto logits = DeviceFloatTensor({3, 2}, {5e7f, 5e7f, -5e7f, -5e7f, std::log(3.f), 0.f});
+    for (const bool masked : {false, true}) {
+        const int32_t ids[] = {0, masked ? -100 : 1, 1};
+        const Tensor labels({3}, ids, DataType::Int32);
+        for (const auto reduction : {Reduction::Mean, Reduction::Sum, Reduction::None}) {
+            CrossEntropyLoss loss(reduction);
+            const float divisor = reduction == Reduction::Mean ? (masked ? 2.f : 3.f) : 1.f;
+            const size_t before = g_host_sync_events->size();
+            const auto value = loss.Forward(logits, labels);
+            const auto cached = loss.Backward(logits, labels);
+            const auto repeated = loss.Backward(logits, labels);
+            Check(g_host_sync_events->size() == before, "CE cached or repeated backward read a tensor");
+            const auto actual = ReadBack(value, "CE offset loss");
+            if (reduction == Reduction::None) {
+                Check(value.Shape() == std::vector<size_t>{3}, "CE unreduced rows");
+                CheckNear(actual[0], std::log(2.f), 1e-6f, "CE positive offset");
+                CheckNear(actual[1], masked ? 0.f : std::log(2.f), 1e-6f, "CE negative offset");
+                CheckNear(actual[2], std::log(4.f), 1e-6f, "CE unequal logits");
+            } else {
+                Check(value.Shape() == std::vector<size_t>{1}, "CE scalar shape");
+                CheckNear(actual[0], (masked ? 3.f : 4.f) * std::log(2.f) / divisor, 1e-6f, "CE offset loss");
+            }
+            const float expected[] = {-.5f, .5f, masked ? 0.f : .5f, masked ? 0.f : -.5f, .75f, -.75f};
+            for (const auto* grad : {&cached, &repeated}) {
+                Check(grad->Shape() == logits.Shape(), "CE gradient shape");
+                const auto dx = ReadBack(*grad, "CE cached and repeated gradient");
+                for (size_t i = 0; i < dx.size(); ++i)
+                    CheckNear(dx[i], expected[i] / divisor, 1e-6f, "CE per-row gradient");
+            }
+        }
+    }
+    if (af::isDoubleAvailable(af::getDevice())) {
+        const Tensor wide = Tensor::Zeros({3, 2}, DataType::Float64);
+        const Tensor labels = Tensor::Zeros({3}, DataType::Int32);
+        CrossEntropyLoss loss;
+        Check(ThrownText([&] { loss.Forward(wide, labels); }).find("Float32 predictions") != std::string::npos &&
+                  ThrownText([&] { loss.Backward(wide, labels); }).find("Float32 predictions") != std::string::npos,
+              "CE rejects Float64 predictions instead of narrowing them for the row cache");
+    }
+}
+
 void TestCrossEntropyMatrixParity(const json& cases) {
+    TestCrossEntropyLabelResidency();
+    TestCrossEntropyAllValidRows();
+    TestCrossEntropyCachedRowLogarithms();
     const auto& matrix = cases.at("cross_entropy_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "CrossEntropy matrix fixture must be non-empty");
@@ -1257,13 +1418,23 @@ void TestCrossEntropyMatrixParity(const json& cases) {
             test_case.at("ignore_index").get<int>(),
             test_case.at("class_weights").get<std::vector<float>>(),
             test_case.at("label_smoothing").get<float>());
-        const size_t host_sync_count_before =
-            g_host_sync_events == nullptr ? 0 : g_host_sync_events->size();
+        // The small OpenCL head reports the range check and valid count
+        // together. No logits, label tensors or backward reads are allowed.
+        const bool scalar = cyxwiz::CurrentArrayFireBackendName() == "opencl" && target_form == "index" &&
+                            predictions.Shape().size() == 2 && predictions.NumElements() <= 4096 &&
+                            test_case.at("class_weights").empty() && test_case.at("label_smoothing").get<float>() == 0.f &&
+                            loss.GetReduction() != cyxwiz::Reduction::None;
+        const size_t before = g_host_sync_events == nullptr ? 0 : g_host_sync_events->size();
         const auto actual_loss = loss.Forward(predictions, targets);
+        if (g_host_sync_events) {
+            Check(g_host_sync_events->size() == before + (scalar ? 1 : 0),
+                  name + " unexpected number of forward readbacks");
+            if (scalar) Check(IsClassValidationScalar(g_host_sync_events->at(before)),
+                              name + " expected one attributed Float32 validation scalar");
+        }
         const auto actual_gradient = loss.Backward(predictions, targets);
-        Check(g_host_sync_events == nullptr ||
-                  g_host_sync_events->size() == host_sync_count_before,
-              name + " materialized a tensor during compute");
+        Check(g_host_sync_events == nullptr || g_host_sync_events->size() == before + (scalar ? 1 : 0),
+              name + " materialized a tensor during backward");
 
         const auto& expected_loss = test_case.at("expected").at("loss");
         if (expected_loss.value("non_finite", "") == "nan") {
@@ -1285,7 +1456,70 @@ void TestCrossEntropyMatrixParity(const json& cases) {
     }
 }
 
+void TestNLLLossEdges() {
+    using namespace cyxwiz;
+    // The selected value alone matters. Ignore class 1 even when every
+    // value in that position is non-finite. Unequal batch and time axes
+    // catch a misplaced transpose in the class-last gather or scatter.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const Tensor scores = DeviceFloatTensor({2, 3, 3}, {
+        -1.f, nan, -inf,   nan, -inf, nan,   -inf, nan, -3.f,
+        nan, nan, nan,     nan, inf, -2.f,   -4.f, nan, inf});
+    const int32_t ids[] = {0, 1, 2, 1, 2, 0};
+    const Tensor labels({2, 3}, ids, DataType::Int32);
+    for (const auto reduction : {Reduction::None, Reduction::Sum, Reduction::Mean}) {
+        NLLLoss loss(reduction, 1);
+        Check(!loss.GetLastMeanReductionDenominator(), "uninitialized NLL reported a denominator");
+        const auto terms = loss.Forward(scores, labels);
+        const auto* count = loss.GetLastMeanReductionDenominator();
+        Check(reduction == Reduction::Mean ? count && ReadBack(*count, "NLL valid positions")[0] == 4.f
+                                           : !count,
+              "NLL mean weight must count only non-ignored targets");
+        const auto expected = reduction == Reduction::None ? std::vector<float>{1, 0, 3, 0, 2, 4}
+                              : std::vector<float>{reduction == Reduction::Sum ? 10.f : 2.5f};
+        Check(ReadBack(terms, "NLL masked loss") == expected, "NLL non-target values must not affect the loss");
+        const auto gradient = loss.Backward(scores, labels);
+        std::vector<float> expected_gradient(scores.NumElements(), 0.f);
+        for (size_t p = 0; p < labels.NumElements(); ++p)
+            if (ids[p] != 1) expected_gradient[3 * p + ids[p]] = reduction == Reduction::Mean ? -.25f : -1.f;
+        Check(gradient.Shape() == scores.Shape() && ReadBack(gradient, "NLL masked gradient") == expected_gradient,
+              "NLL must write gradients only at valid class positions");
+    }
+
+    NLLLoss loss;
+    const Tensor row = DeviceFloatTensor({1, 3}, {nan, -inf, -2.f});
+    const int32_t zero = 0, one = 1;
+    Check(std::isnan(ReadBack(loss.Forward(row, Tensor({1}, &zero, DataType::Int32)), "NLL selected NaN")[0]) &&
+              ReadBack(loss.Forward(row, Tensor({1}, &one, DataType::Int32)), "NLL selected infinity")[0] == inf,
+          "NLL must preserve selected non-finite log probabilities");
+    for (const int64_t bad : {int64_t{-1}, int64_t{3}, int64_t{1} << 32, (int64_t{1} << 32) - 100}) {
+        const Tensor target({1}, &bad, DataType::Int64);
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump,
+                                                          "NLL invalid class diagnostic");
+        const auto expected = "NLL: target class " + std::to_string(bad);
+        Check(ThrownText([&] { loss.Backward(row, target); }).find(expected) != std::string::npos &&
+                  ThrownText([&] { loss.Forward(row, target); }).find(expected) != std::string::npos,
+              "NLL must validate class indices before narrowing in both directions");
+        Check(!loss.GetLastMeanReductionDenominator(), "rejected NLL forward retained a stale count");
+    }
+
+    // The old classes-by-classes identity would exceed 16 GiB for one row.
+    constexpr int classes = 65537;
+    std::vector<float> values(classes, -4.f);
+    values.back() = -2.f;
+    const Tensor wide = DeviceFloatTensor({1, classes}, values);
+    const int32_t last = classes - 1;
+    const Tensor target({1}, &last, DataType::Int32);
+    const auto gradient = loss.Backward(wide, target);
+    Check(ReadBack(loss.Forward(wide, target), "NLL wide head")[0] == 2.f &&
+              ReadBack(gradient.Slice(1, last, classes), "NLL last class")[0] == -1.f &&
+              ReadBack(gradient.Sum(), "NLL gradient sum")[0] == -1.f,
+          "NLL must support wide heads with one target and bounded readback");
+}
+
 void TestNLLLossParity(const json& cases) {
+    TestNLLLossEdges();
     const auto& matrix = cases.at("nll_loss_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "NLL loss matrix fixture must be non-empty");
@@ -1342,7 +1576,69 @@ void TestNLLLossParity(const json& cases) {
     }
 }
 
+void TestFocalLossEdges() {
+    const auto labels = [](const std::vector<int64_t>& ids) {
+        return cyxwiz::Tensor({ids.size()}, ids.data(), cyxwiz::DataType::Int64);
+    };
+    // Both correct-class probabilities round to 1 in Float32. The first
+    // still has a representable loss and gradient, the second has zero.
+    const auto confident = DeviceFloatTensor({2, 2}, {20.f, 0.f, 1000.f, -1000.f});
+    const auto both_first = labels({0, 0});
+    cyxwiz::FocalLoss fractional(0.25f, 0.5f, cyxwiz::Reduction::None);
+    const auto losses = ReadBack(fractional.Forward(confident, both_first), "fractional focal loss");
+    const auto gradients = ReadBack(fractional.Backward(confident, both_first), "fractional focal gradient");
+    const double tail = std::exp(-20.0);
+    const double q = tail / (1.0 + tail);
+    const double nll = std::log1p(tail);
+    const float expected = static_cast<float>(0.25 * std::sqrt(q) * nll);
+    const float derivative = static_cast<float>(0.25 * std::sqrt(q) * (q + 0.5 * (1.0 - q) * nll));
+    CheckNear(losses[0], expected, expected * 1e-4f, "focal loss retains a small probability tail");
+    CheckNear(gradients[0], -derivative, derivative * 1e-4f, "focal target derivative retains the tail");
+    CheckNear(gradients[1], derivative, derivative * 1e-4f, "focal other derivative retains the tail");
+    Check(losses[1] == 0.f && gradients[2] == 0.f && gradients[3] == 0.f,
+          "fractional focal gamma has a zero gradient at a perfect prediction");
+
+    // The logit gap exceeds Float32, while alpha times the gap fits.
+    const auto extreme = DeviceFloatTensor({2, 2}, {-3e38f, 3e38f, 3e38f, -3e38f});
+    const auto extreme_losses = ReadBack(fractional.Forward(extreme, both_first), "extreme focal loss");
+    const auto extreme_grad = ReadBack(fractional.Backward(extreme, both_first), "extreme focal gradient");
+    CheckNear(extreme_losses[0], 1.5e38f, 1e33f, "opposite extreme logits retain a finite weighted loss");
+    Check(extreme_losses[1] == 0.f && extreme_grad == std::vector<float>{-0.25f, 0.25f, 0.f, 0.f},
+          "extreme focal gradients reach their finite limits");
+
+    const auto small = DeviceFloatTensor({1, 2}, {0.f, 1.f});
+    for (const int64_t bad : {int64_t{-100}, int64_t{2}, (int64_t{1} << 32) + 1}) {
+        const cyxwiz::ScopedArrayFireHostSyncAttribution readback(
+            cyxwiz::ArrayFireHostSyncCategory::DebugSampleDump, "focal invalid label");
+        const auto invalid = labels({bad});
+        const auto forward = ThrownText([&] { (void)fractional.Forward(small, invalid); });
+        const auto backward = ThrownText([&] { (void)fractional.Backward(small, invalid); });
+        const auto message = "target class " + std::to_string(bad) + " is outside";
+        Check(forward.find(message) != std::string::npos && backward.find(message) != std::string::npos,
+              "focal checks each exact Int64 label in forward and independent backward");
+    }
+
+    // A classes-squared identity for this one-row head would take 1 GiB.
+    // Sample only the first and last derivatives from the device.
+    constexpr int classes = 16384;
+    const auto wide = DeviceFloatTensor({1, classes}, std::vector<float>(classes, 0.f));
+    const int32_t last = classes - 1;
+    const cyxwiz::Tensor id({1}, &last, cyxwiz::DataType::Int32);
+    cyxwiz::FocalLoss uniform(0.25f, 2.f, cyxwiz::Reduction::Mean);
+    const auto wide_loss = ReadBack(uniform.Forward(wide, id), "wide focal loss");
+    const auto gradient = uniform.Backward(wide, id);
+    const float first_grad = ReadBack(gradient.Slice(1, 0, 1), "wide focal first class")[0];
+    const float last_grad = ReadBack(gradient.Slice(1, last, classes), "wide focal last class")[0];
+    const double p = 1.0 / classes;
+    const double weight = 0.25 * (1.0 - p) * (1.0 - p);
+    const double scale = weight * (1.0 + 2.0 * p * std::log(classes) / (1.0 - p));
+    CheckNear(wide_loss[0], static_cast<float>(weight * std::log(classes)), 1e-5f, "wide focal class count");
+    CheckNear(first_grad, static_cast<float>(scale * p), 1e-9f, "wide focal non-target derivative");
+    CheckNear(last_grad, static_cast<float>(scale * (p - 1.0)), 1e-6f, "wide focal final class derivative");
+}
+
 void TestFocalLossParity(const json& cases) {
+    TestFocalLossEdges();
     const auto& matrix = cases.at("focal_loss_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "Focal loss matrix fixture must be non-empty");
@@ -1578,6 +1874,43 @@ void TestElementwiseActivationParity(const json& cases) {
 }
 
 void TestSoftmaxParity(const json& cases) {
+    // The graph node uses the last axis. Two timesteps must never share
+    // a normalizer, even for large offsets and a trailing singleton axis.
+    using namespace cyxwiz;
+    const float logits[] = {1000.f, 1001.f, 1002.f, -1.f, -1.f, -1.f};
+    const float upstream[] = {1.f, 0.f, -1.f, -1.f, 1.f, 0.f};
+    const Tensor tokens({1, 2, 3}, logits), grad({1, 2, 3}, upstream);
+    SoftmaxModule op;
+    Tensor output = op.Forward(tokens);
+    {
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax output");
+        const auto* y = output.ReadData<float>();
+        CheckNear(y[0], 0.09003057f, 1e-6f, "per-token stable softmax");
+        CheckNear(y[5], 1.f / 3.f, 1e-6f, "uniform second token");
+        output.MutableData<float>()[0] = 0.f;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto dx = op.Backward(grad);
+        const ScopedArrayFireHostSyncAttribution readback(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax gradient");
+        CheckNear(dx.ReadData<float>()[0], 0.1418171f, 1e-6f, "repeated Softmax backward");
+    }
+    bool bad_input = false, stale = false;
+    try { op.Forward(Tensor(tokens.Shape(), DataType::Int32)); }
+    catch (const std::exception&) { bad_input = true; }
+    try { op.Backward(grad); } catch (const std::exception&) { stale = true; }
+    Check(bad_input && stale, "failed Softmax forward must invalidate the saved output");
+    const auto one = Tensor::Ones({2, 3, 1});
+    const auto single = op.Forward(one);
+    const auto zero = op.Backward(one);
+    Check(single.Shape() == one.Shape() && zero.Shape() == one.Shape(), "Softmax trailing singleton shape");
+    {
+        const ScopedArrayFireHostSyncAttribution singleton(ArrayFireHostSyncCategory::DebugSampleDump, "Softmax singleton");
+        for (size_t i = 0; i < one.NumElements(); ++i) {
+            CheckNear(single.ReadData<float>()[i], 1.f, 0.f, "singleton Softmax output");
+            CheckNear(zero.ReadData<float>()[i], 0.f, 0.f, "singleton Softmax derivative");
+        }
+    }
+
     for (const auto& test_case : cases.at("softmax_forward_backward_f32")) {
         const std::string name = test_case.at("name").get<std::string>();
         Check(test_case.value("operation", "") ==
@@ -2510,7 +2843,7 @@ void TestInstalledAcceleratorTrainingCoreTruth(
                       route);
             Check((event.attribution_category == "debug_sample_dump" &&
                        event.bytes <= 4096) ||
-                      IsDeclaredMetricReadback(event),
+                      IsDeclaredMetricReadback(event) || IsClassValidationScalar(event),
                   "accelerator training-core performed an undeclared host sync for " +
                       route + ": " + event.attribution_category +
                       " operation=" + event.operation_name);

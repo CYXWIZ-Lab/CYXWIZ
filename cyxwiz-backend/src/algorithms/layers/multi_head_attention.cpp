@@ -59,10 +59,10 @@ void MultiHeadAttentionLayer::InitializeWeights() {
     const std::vector<size_t> kv_bias_shape{static_cast<size_t>(kv_dim)};
     try {
         // Xavier initialization for projection weights
-        float limit = std::sqrt(6.0f / (embed_dim_ + embed_dim_));
+        const float limit = std::sqrt(3.0f / static_cast<float>(embed_dim_));
 
         af::array w_q = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
-        const float kv_limit = std::sqrt(6.0f / (embed_dim_ + kv_dim));
+        const float kv_limit = std::sqrt(6.0f / (static_cast<float>(embed_dim_) + static_cast<float>(kv_dim)));
         af::array w_k = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
         af::array w_v = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
         af::array w_o = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
@@ -71,10 +71,13 @@ void MultiHeadAttentionLayer::InitializeWeights() {
         w_v.eval();
         w_o.eval();
 
-        W_q_ = AfToTensor(w_q);
-        W_k_ = AfToTensor(w_k);
-        W_v_ = AfToTensor(w_v);
-        W_o_ = AfToTensor(w_o);
+        // ArrayFire omits trailing singleton dimensions. A width-one
+        // projection is still a matrix for forward, backward and checkpoints.
+        const std::vector<size_t> weight_shape{static_cast<size_t>(embed_dim_), static_cast<size_t>(embed_dim_)};
+        W_q_ = Tensor::FromSemanticArray(w_q, weight_shape);
+        W_k_ = Tensor::FromSemanticArray(w_k, kv_weight_shape);
+        W_v_ = Tensor::FromSemanticArray(w_v, kv_weight_shape);
+        W_o_ = Tensor::FromSemanticArray(w_o, weight_shape);
 
         if (use_bias_) {
             const std::vector<size_t> bias_shape{
@@ -116,7 +119,7 @@ void MultiHeadAttentionLayer::SetRotaryEmbedding(bool enabled, float base, float
     if (enabled && (!std::isfinite(fraction) || fraction <= 0.0f || fraction > 1.0f)) {
         throw std::invalid_argument("Rotary position embedding fraction must be in (0, 1]");
     }
-    const int dims = enabled ? static_cast<int>(std::floor(fraction * head_dim_ / 2.0f + 1e-6f)) * 2 : 0;
+    const int dims = enabled ? static_cast<int>(std::floor(static_cast<double>(fraction) * head_dim_ / 2 + 1e-6)) * 2 : 0;
     if (enabled && fraction == 1.0f && head_dim_ % 2 != 0) {
         throw std::invalid_argument("Rotary position embedding requires an even head dimension (d_model / num_heads)");
     }
@@ -157,19 +160,18 @@ void MultiHeadAttentionLayer::SetAlibi(bool enabled) {
 std::vector<float> MultiHeadAttentionLayer::AlibiSlopes() const {
     // Press et al.: for n a power of two, slopes 2^(-8/n * i), i = 1..n; else
     // those of the closest lower power of two plus every other slope of 2x it.
-    const auto power_of_two = [](int n) {
-        std::vector<float> slopes;
-        const double start = std::pow(2.0, -8.0 / n);
-        for (int i = 1; i <= n; ++i) slopes.push_back(static_cast<float>(std::pow(start, i)));
-        return slopes;
-    };
-    int closest = 1;
-    while (closest * 2 <= num_heads_) closest *= 2;
-    std::vector<float> slopes = power_of_two(closest);
-    if (closest != num_heads_) {
-        const std::vector<float> extra = power_of_two(2 * closest);
-        for (int i = 0; static_cast<int>(slopes.size()) < num_heads_; i += 2) slopes.push_back(extra[i]);
-    }
+    const size_t heads = static_cast<size_t>(num_heads_);
+    size_t closest = 1;
+    while (closest <= heads / 2) closest *= 2;
+    std::vector<float> slopes;
+    slopes.reserve(heads);
+    const double start = std::pow(2.0, -8.0 / closest);
+    for (size_t i = 1; i <= closest; ++i)
+        slopes.push_back(static_cast<float>(std::pow(start, i)));
+    // Only the odd powers from the next power-of-two schedule are used.
+    const double extra = std::pow(2.0, -4.0 / closest);
+    for (size_t i = 1; slopes.size() < heads; i += 2)
+        slopes.push_back(static_cast<float>(std::pow(extra, i)));
     return slopes;
 }
 
@@ -193,15 +195,25 @@ void MultiHeadAttentionLayer::SetQKNorm(bool enabled, float eps) {
     grad_k_norm_gamma_ = enabled ? Tensor::Zeros(shape) : Tensor();
 }
 
+void MultiHeadAttentionLayer::ClearForwardState() {
+    cached_query_ = cached_key_ = cached_value_ = Tensor();
+    cached_Q_ = cached_K_ = cached_V_ = Tensor();
+    cached_attn_weights_ = cached_context_ = dropout_mask_ = Tensor();
+    cached_grad_key_ = cached_grad_value_ = Tensor();
+    cached_fused_q_ = cached_fused_k_ = cached_fused_v_ = Tensor();
+    cached_fused_o_ = cached_fused_lse_ = cached_fused_lengths_ = Tensor();
+    cached_fused_ = cached_fused_has_lengths_ = cached_self_attention_ = cached_attention_dropout_ = false;
+}
+
 Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
                                          const Tensor& value, const Tensor* attn_mask) {
-    // The keys' lengths, for this Forward only: taken first, so an
-    // incremental step or a Forward that throws does not leave them for the
-    // next one.
-    forward_key_lengths_ = std::move(key_lengths_);
-    key_lengths_.reset();
+    // A new attempt invalidates the last backward, including when validation
+    // fails or decoding switches to the KV cache. Leave the decode cache alone.
+    ClearForwardState();
+    // Consume lengths even if this step is incremental or rejected.
+    auto lengths = std::move(key_lengths_);
     if (incremental_) {
-        forward_key_lengths_.reset();  // one decoded step reads no padding
+        lengths.reset();  // one decoded step reads no padding
         return ForwardIncrementalArrayFire(query);
     }
     const auto& q_shape = query.Shape();
@@ -254,18 +266,22 @@ Tensor MultiHeadAttentionLayer::Forward(const Tensor& query, const Tensor& key,
         }
     }
 
-    if (forward_key_lengths_ &&
-        (forward_key_lengths_->Batch() != k_shape[0] || forward_key_lengths_->MaxLength() != k_shape[1])) {
+    if (lengths && (lengths->Batch() != k_shape[0] || lengths->MaxLength() != k_shape[1])) {
         throw std::invalid_argument("MultiHeadAttention: the key lengths are for " +
-                                    std::to_string(forward_key_lengths_->Batch()) + " rows of " +
-                                    std::to_string(forward_key_lengths_->MaxLength()) + " keys, the keys are " +
+                                    std::to_string(lengths->Batch()) + " rows of " +
+                                    std::to_string(lengths->MaxLength()) + " keys, the keys are " +
                                     std::to_string(k_shape[0]) + " rows of " + std::to_string(k_shape[1]));
     }
 
     try {
+        forward_key_lengths_ = std::move(lengths);
         return ForwardArrayFire(query, key, value, attn_mask);
     } catch (const af::exception& e) {
+        ClearForwardState();
         ThrowAttentionDeviceError("MultiHeadAttentionLayer::Forward", e);
+    } catch (...) {
+        ClearForwardState();
+        throw;
     }
 }
 
@@ -353,22 +369,41 @@ void MultiHeadAttentionLayer::ReleaseGradients() {
 }
 
 void MultiHeadAttentionLayer::SetParameters(const std::map<std::string, Tensor>& params) {
-    if (params.count("W_q")) W_q_ = params.at("W_q");
-    if (params.count("W_k")) W_k_ = params.at("W_k");
-    if (params.count("W_v")) W_v_ = params.at("W_v");
-    if (params.count("W_o")) W_o_ = params.at("W_o");
-
+    if (params.empty()) return;
+    // Stage only supplied weights. The layer's tensors already have the
+    // exact projection widths, including reduced K/V heads and singleton axes.
+    // A rejected update must preserve the whole block and its cached prefix.
+    std::vector<std::pair<Tensor*, Tensor>> updates;
+    updates.reserve(std::min<size_t>(params.size(), 10));
+    const auto stage = [&](const char* name, Tensor& destination) {
+        const auto found = params.find(name);
+        if (found == params.end()) return;
+        const auto& value = found->second;
+        if (value.GetDataType() != DataType::Float32 || value.Shape() != destination.Shape()) {
+            throw std::invalid_argument(std::string("MultiHeadAttention invalid Float32 shape or type for ") + name);
+        }
+        updates.emplace_back(&destination, value);
+    };
+    stage("W_q", W_q_);
+    stage("W_k", W_k_);
+    stage("W_v", W_v_);
+    stage("W_o", W_o_);
     if (use_bias_) {
-        if (params.count("b_q")) b_q_ = params.at("b_q");
-        if (params.count("b_k")) b_k_ = params.at("b_k");
-        if (params.count("b_v")) b_v_ = params.at("b_v");
-        if (params.count("b_o")) b_o_ = params.at("b_o");
+        stage("b_q", b_q_);
+        stage("b_k", b_k_);
+        stage("b_v", b_v_);
+        stage("b_o", b_o_);
     }
-
     if (qk_norm_) {
-        if (params.count("q_norm_gamma")) q_norm_gamma_ = params.at("q_norm_gamma");
-        if (params.count("k_norm_gamma")) k_norm_gamma_ = params.at("k_norm_gamma");
+        stage("q_norm_gamma", q_norm_gamma_);
+        stage("k_norm_gamma", k_norm_gamma_);
     }
+    if (updates.empty()) return;
+    if (incremental_ && incremental_offset_ != 0)
+        throw std::logic_error("MultiHeadAttention cannot replace parameters during a KV continuation");
+    for (auto& [destination, value] : updates) *destination = std::move(value);
+    ResetKvCache();
+    ClearForwardState();
 }
 
 } // namespace cyxwiz

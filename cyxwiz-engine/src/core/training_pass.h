@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -96,11 +97,26 @@ public:
     bool Sequences() const { return kind_ != StepKind::Rows; }
     size_t NumBatches() const { return batcher_->GetNumBatches(); }
     const IBatcher* Batcher() const { return batcher_; }
+    void TracePrefix(size_t rows);
     bool Complete() const { return batcher_->IsEpochComplete(); }
     void Reset() { batcher_->Reset(); }
     // A run resumed inside an epoch skips the batches its checkpoint trained
     // (every kind of data, TOFIX242 2.6e).
-    void Skip(size_t batches) { batcher_->SkipBatches(batches); }
+    bool Skip(size_t batches, const std::function<bool()>& stopped = {}) {
+        if (!stopped) {
+            batcher_->SkipBatches(batches);
+            return true;
+        }
+        // Some sources must actually read every skipped batch to replay
+        // their random draws. Let Stop interrupt that work between reads.
+        for (size_t i = 0; i < batches; ++i) {
+            if (stopped()) return false;
+            if (batcher_->IsEpochComplete())
+                throw std::runtime_error("Training data ended before the saved batch position");
+            batcher_->SkipBatches(1);
+        }
+        return !stopped();
+    }
     // The next batch into step; false at the pass's end. A loss whose target
     // the model makes has its lengths (the text's: one per character) and
     // no targets until ReadMadeTargets.
@@ -169,6 +185,8 @@ public:
 struct LossAggregationWeightValue {
     float host = 1.0f;
     const Tensor* device = nullptr;
+    // The metric already counted this exact denominator on the host.
+    bool known_on_host = false;
 };
 LossAggregationWeightValue ResolveLossAggregationWeight(const Loss& loss, size_t observation_count);
 // The batch's weight in the pass's mean loss: the loss's mean denominator on
@@ -240,7 +258,7 @@ public:
     // counts: whether a language model's next-token counts are taken (a
     // training pass takes them on report batches: the argmax over the
     // vocabulary is ~10% of a step, owner decision 2026-09-26).
-    void Add(const TrainingStepInput& step, const Tensor& predictions, bool counts);
+    std::optional<size_t> Add(const TrainingStepInput& step, const Tensor& predictions, bool counts);
     void Restore(const MetricAccumulator::Totals& saved, const SequenceTagMetrics& saved_tags);
     void Read(std::string_view sums_operation, std::string_view counts_operation);
 
@@ -387,6 +405,8 @@ Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfigura
 // The same for every loss of the objective: each loss's sums in `pass`, the
 // targets the model makes read into `step` after the forward
 // (batches.ReadMadeTargets). Returns the first head's output.
+std::vector<Tensor> EvaluateHeads(IExecutableModel& model, const TrainingConfiguration& config,
+                                  TrainingPassBatches& batches, TrainingStepInput& step, ObjectivePass& pass);
 Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
                     TrainingStepInput& step, ObjectivePass& pass);
 

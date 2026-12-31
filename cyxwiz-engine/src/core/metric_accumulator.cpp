@@ -14,6 +14,13 @@ namespace {
 
 af::dtype ComputeType() { return DeviceHasDouble() ? f64 : f32; }
 
+uint64_t CheckedCount(uint64_t current, uint64_t added) {
+    if (added > (std::numeric_limits<uint64_t>::max)() - current) {
+        throw std::overflow_error("MetricAccumulator: decision count exceeds the pass limit");
+    }
+    return current + added;
+}
+
 af::array Scalar(const Tensor& value, const char* what) {
     if (value.NumElements() != 1) {
         throw std::invalid_argument(std::string("MetricAccumulator: the ") + what + " is not one value (" +
@@ -26,6 +33,8 @@ af::array Scalar(const Tensor& value, const char* what) {
 
 double MetricTotals::Loss(Reduction reduction) const {
     if (reduction == Reduction::Sum) return loss_sum;
+    // Device weights can overflow in Float32 before the weighted loss does.
+    if (!std::isfinite(weight_sum)) return std::numeric_limits<double>::quiet_NaN();
     return weight_sum > 0.0 ? loss_sum / weight_sum : 0.0;
 }
 
@@ -34,7 +43,14 @@ double MetricTotals::Rmse() const {
 }
 
 void MetricAccumulator::AddSums(const af::array& values) {
-    af::array next = has_sums_ ? sums_ + values : values;
+    af::array next = values;
+    if (has_sums_) {
+        // The first regression batch can follow a loss or restored pass
+        // with no error totals yet. Extend the running sum only once.
+        const af::array prior = sums_.elements() == values.elements()
+            ? sums_ : af::join(0, sums_, af::constant(0.0, 2, values.type()));
+        next = prior + values;
+    }
     next.eval();
     sums_ = next;
     has_sums_ = true;
@@ -43,17 +59,24 @@ void MetricAccumulator::AddSums(const af::array& values) {
 void MetricAccumulator::AddLoss(const Tensor& loss, const Tensor* device_weight, float host_weight) {
     try {
         const af::array value = Scalar(loss, "loss");
-        const af::array zero = af::constant(0.0, 1, ComputeType());
-        if (device_weight != nullptr) {
-            const af::array weight = Scalar(*device_weight, "loss weight");
-            AddSums(af::join(0, value * weight, weight, zero, zero));
-        } else {
-            if (!std::isfinite(host_weight) || host_weight < 0.0f) {
-                throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
-            }
-            AddSums(af::join(0, value * static_cast<double>(host_weight), zero, zero, zero));
-            host_weight_sum_ += host_weight;
+        if (!device_weight && (!std::isfinite(host_weight) || host_weight < 0.0f)) {
+            throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
         }
+        const af::array weight = device_weight ? Scalar(*device_weight, "loss weight")
+                                               : af::constant(0.0, 1, value.type());
+        // A mean over entirely ignored targets is 0/0. Its denominator
+        // says it contributes nothing to the pass, but NaN * 0 is NaN.
+        // Preserve infinities and all invalid losses with positive mass.
+        const af::array weighted = device_weight
+            ? af::select((weight == 0.0) && af::isNaN(value), 0.0, value * weight)
+            : value * static_cast<double>(host_weight);
+        if (has_sums_ && sums_.elements() == 4) {
+            const af::array zero = af::constant(0.0, 1, value.type());
+            AddSums(af::join(0, weighted, weight, zero, zero));
+        } else {
+            AddSums(af::join(0, weighted, weight));
+        }
+        if (!device_weight) host_weight_sum_ += host_weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::AddLoss", e));
     }
@@ -65,38 +88,72 @@ void MetricAccumulator::AddCounts(const af::array& counts) {
         throw std::invalid_argument("MetricAccumulator: counts are [correct, total] or [correct, total, outside, "
                                     "non-finite], not " + std::to_string(counts.elements()) + " values");
     }
+    AccumulateCounts(counts, 0);
+}
+
+void MetricAccumulator::AccumulateCounts(const af::array& counts, uint64_t known_total) {
+    const uint64_t total = CheckedCount(host_total_, known_total);
     try {
-        af::array values = af::flat(counts).as(s64);
-        if (values.elements() == 2) values = af::join(0, values, af::constant(0, 2, s64));
-        af::array next = has_counts_ ? counts_ + values : values;
+        const af::array values = af::flat(counts).as(s64);
+        // A known total needs only the correct count. Pad the shorter
+        // operand on mixed batches so a scalar cannot broadcast into other slots.
+        af::array next = values;
+        if (has_counts_) {
+            if (counts_.elements() == values.elements()) {
+                next = counts_ + values;
+            } else {
+                const bool growing = values.elements() > counts_.elements();
+                const af::array& prefix = growing ? counts_ : values;
+                const af::array& full = growing ? values : counts_;
+                next = full + af::join(0, prefix, af::constant(0, full.elements() - prefix.elements(), s64));
+            }
+        }
         next.eval();
         counts_ = next;
         has_counts_ = true;
+        host_total_ = total;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::AddCounts", e));
     }
 }
 
 void MetricAccumulator::AddHostCounts(uint64_t correct, uint64_t total) {
-    host_correct_ += correct;
-    host_total_ += total;
+    const uint64_t next_correct = CheckedCount(host_correct_, correct);
+    host_total_ = CheckedCount(host_total_, total);
+    host_correct_ = next_correct;
 }
 
 void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& targets, size_t rows, size_t width,
                                       const RegressionTargetTransform& transform) {
     if (rows == 0 || width == 0) return;
-    const auto as_rows = [rows, width](const Tensor& values, const char* what) {
-        if (values.NumElements() != rows * width) {
+    if (rows > (std::numeric_limits<size_t>::max)() / width) {
+        throw std::overflow_error("MetricAccumulator: regression shape exceeds the element limit");
+    }
+    const size_t elements = rows * width;
+    if (elements > static_cast<size_t>((std::numeric_limits<dim_t>::max)()) ||
+        elements > (std::numeric_limits<uint64_t>::max)() - regression_values_) {
+        throw std::overflow_error("MetricAccumulator: regression value count exceeds the device or pass limit");
+    }
+    const bool scaled = transform.enabled && transform.resolved && transform.scales.size() == width;
+    if (scaled && rows > (std::numeric_limits<unsigned>::max)()) {
+        throw std::overflow_error("MetricAccumulator: regression scale repeats exceed the ArrayFire tile limit");
+    }
+    const auto as_rows = [rows, width, elements](const Tensor& values, const char* what) {
+        if (values.NumElements() != elements) {
             throw std::invalid_argument(std::string("MetricAccumulator: regression ") + what + " hold " +
                                         std::to_string(values.NumElements()) + " values, expected " +
                                         std::to_string(rows) + " x " + std::to_string(width));
+        }
+        const auto& shape = values.Shape();
+        if (shape.size() == 2 && shape[0] == rows && shape[1] == width) {
+            return values.GetArrayRowMajor2D().as(ComputeType());
         }
         return values.Reshape({rows, width}).GetArrayRowMajor2D().as(ComputeType());
     };
     try {
         af::array error = as_rows(predictions, "predictions") - as_rows(targets, "targets");
         // In the target's original units when a scaler was resolved for it
-        if (transform.enabled && transform.resolved && transform.scales.size() == width) {
+        if (scaled) {
             const af::array scale_row = af::moddims(HostValuesToDevice(transform.scales), 1, static_cast<dim_t>(width));
             error = error * af::tile(scale_row, static_cast<unsigned>(rows), 1U);
         }
@@ -105,7 +162,7 @@ void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& t
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::AddRegression", e));
     }
-    regression_values_ += rows * width;
+    regression_values_ += elements;
 }
 
 void MetricAccumulator::AddMaskedRegression(const Tensor& predictions, const Tensor& targets,
@@ -124,10 +181,15 @@ void MetricAccumulator::AddMaskedRegression(const Tensor& predictions, const Ten
         const af::array t =
             (targets.Shape() == shape ? targets.GetSemanticArray() : targets.Reshape(shape).GetSemanticArray())
                 .as(ComputeType());
+        if (p.dims(2) > (std::numeric_limits<unsigned>::max)() ||
+            p.dims(3) > (std::numeric_limits<unsigned>::max)()) {
+            throw std::overflow_error("MetricAccumulator: regression feature dimension exceeds the ArrayFire tile limit");
+        }
         const af::array valid = lengths.Valid().GetSemanticArray();
         const af::array mask =
-            af::tile(valid, 1, 1, static_cast<unsigned>(p.dims(2)), static_cast<unsigned>(p.dims(3))).as(ComputeType());
-        const af::array error = (p - t) * mask;
+            af::tile(valid > 0.5f, 1, 1, static_cast<unsigned>(p.dims(2)), static_cast<unsigned>(p.dims(3)));
+        // Multiplying a padded NaN or infinity by zero still produces NaN.
+        const af::array error = af::select(mask, p - t, 0.0);
         const af::array zero = af::constant(0.0, 1, ComputeType());
         AddSums(af::join(0, zero, zero, af::sum(af::flat(af::abs(error))), af::sum(af::flat(error * error))));
         const long long values_per_step = static_cast<long long>(p.dims(2) * p.dims(3));
@@ -142,6 +204,8 @@ void MetricAccumulator::AddMaskedRegression(const Tensor& predictions, const Ten
 }
 
 void MetricAccumulator::Restore(const Totals& totals) {
+    const uint64_t correct = CheckedCount(host_correct_, totals.correct);
+    const uint64_t total = CheckedCount(host_total_, totals.total);
     // The saved sums seed the device's (TOFIX242 2.6e): the batches after
     // them add in the order the uninterrupted pass added them, so its sums
     // come out bit for bit (kept apart, (a + b) + (c + d) is not
@@ -154,14 +218,20 @@ void MetricAccumulator::Restore(const Totals& totals) {
         const bool keep_host = !DeviceHasDouble() &&
             (std::abs(weight) > (std::numeric_limits<float>::max)() ||
              static_cast<double>(static_cast<float>(weight)) != weight);
-        AddSums(HostValuesToDevice(
-            {totals.loss_sum, keep_host ? 0.0 : weight, totals.absolute_error_sum, totals.squared_error_sum}));
+        const double device_weight = keep_host ? 0.0 : weight;
+        if ((has_sums_ && sums_.elements() == 4) || totals.regression_values != 0 ||
+            totals.absolute_error_sum != 0.0 || totals.squared_error_sum != 0.0) {
+            AddSums(HostValuesToDevice(
+                {totals.loss_sum, device_weight, totals.absolute_error_sum, totals.squared_error_sum}));
+        } else {
+            AddSums(HostValuesToDevice({totals.loss_sum, device_weight}));
+        }
         if (keep_host) host_weight_sum_ += weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Restore", e));
     }
-    host_correct_ += totals.correct;
-    host_total_ += totals.total;
+    host_correct_ = correct;
+    host_total_ = total;
     regression_values_ += totals.regression_values;
     batches_ += totals.batches;
 }
@@ -194,6 +264,7 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
             out.squared_error_sum = sums[3];
         }
         if (has_counts_) {
+            // Shorter reads leave any missing counters at zero.
             int64_t counts[4] = {0, 0, 0, 0};
             af::array data = counts_;
             data.eval();
@@ -201,8 +272,11 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
                                        std::string(counts_operation), "arrayfire_column_major");
             if (counts[2] != 0) throw std::runtime_error("a target is outside the classes the model predicts");
             if (counts[3] != 0) throw std::runtime_error("the model's outputs hold NaN or infinite values");
-            out.correct += static_cast<uint64_t>(counts[0]);
-            out.total += static_cast<uint64_t>(counts[1]);
+            if (counts[0] < 0 || counts[1] < 0) {
+                throw std::overflow_error("MetricAccumulator: negative or overflowing device decision count");
+            }
+            out.correct = CheckedCount(out.correct, static_cast<uint64_t>(counts[0]));
+            out.total = CheckedCount(out.total, static_cast<uint64_t>(counts[1]));
         }
         if (has_regression_count_) {
             int64_t count = 0;
@@ -215,7 +289,7 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Read", e));
     }
-    out.finite = std::isfinite(out.loss_sum);
+    out.finite = std::isfinite(out.loss_sum) && std::isfinite(out.weight_sum);
     return out;
 }
 

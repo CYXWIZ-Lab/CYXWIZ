@@ -1,6 +1,8 @@
 #include "training_scheduler_controller.h"
+#include <cyxwiz/optimizers/optimizer_limits.h>
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -108,9 +110,9 @@ bool ValidateTrainingSchedulerSpec(
             } else if constexpr (
                 std::is_same_v<Spec, CosineAnnealingLRSchedulerSpec>) {
                 if (spec.t_max <= 0 ||
-                    !IsFiniteNonNegative(spec.eta_min)) {
+                    !optimizer_detail::ValidNonNegative(spec.eta_min)) {
                     error = "CosineAnnealingLR requires positive t_max and "
-                            "finite non-negative eta_min";
+                            "non-negative Float32 eta_min";
                 }
             } else if constexpr (
                 std::is_same_v<Spec, ReduceLROnPlateauSchedulerSpec>) {
@@ -118,22 +120,22 @@ bool ValidateTrainingSchedulerSpec(
                     !std::isfinite(spec.factor) || spec.factor < 0.0 ||
                     spec.factor >= 1.0 || spec.patience < 0 ||
                     !IsFiniteNonNegative(spec.threshold) ||
-                    !IsFiniteNonNegative(spec.min_lr)) {
+                    !optimizer_detail::ValidNonNegative(spec.min_lr)) {
                     error = "ReduceLROnPlateau requires mode min/max, factor "
                             "in [0,1), non-negative patience, threshold, and "
-                            "min_lr";
+                            "Float32 min_lr";
                 }
             } else if constexpr (
                 std::is_same_v<Spec, LinearWarmupLRSchedulerSpec>) {
                 if (spec.warmup_epochs <= 0 ||
-                    !IsFiniteNonNegative(spec.base_lr) ||
-                    !IsFiniteNonNegative(spec.start_lr)) {
+                    !optimizer_detail::ValidNonNegative(spec.base_lr) ||
+                    !optimizer_detail::ValidNonNegative(spec.start_lr)) {
                     error = "LinearWarmupLR requires positive warmup_epochs "
-                            "and finite non-negative base/start learning rates";
+                            "and non-negative Float32 base/start learning rates";
                 }
             } else if constexpr (
                 std::is_same_v<Spec, WarmupDecayLRSchedulerSpec>) {
-                if (!IsFinitePositive(spec.peak_lr) || spec.total_steps <= 0 ||
+                if (!optimizer_detail::ValidNonNegative(spec.peak_lr) || spec.peak_lr == 0.0 || spec.total_steps <= 0 ||
                     spec.warmup_steps < 0 || spec.warmup_steps > spec.total_steps ||
                     (spec.decay != "cosine" && spec.decay != "linear" &&
                      spec.decay != "constant") ||
@@ -144,7 +146,7 @@ bool ValidateTrainingSchedulerSpec(
                             "constant and min_lr_ratio in [0,1]";
                 }
             } else {
-                if (!IsFinitePositive(spec.max_lr) || spec.total_steps <= 0 ||
+                if (!optimizer_detail::ValidNonNegative(spec.max_lr) || spec.max_lr == 0.0 || spec.total_steps <= 0 ||
                     !std::isfinite(spec.pct_start) || spec.pct_start < 0.0 ||
                     spec.pct_start >= 1.0 ||
                     !IsFinitePositive(spec.div_factor) ||
@@ -256,13 +258,17 @@ TrainingSchedulerController::OnOptimizerStep() {
         return MakeResult(*this, false, "training scheduler is not attached");
     }
 
-    ++completed_optimizer_steps_;
+    if (completed_optimizer_steps_ == (std::numeric_limits<int>::max)()) {
+        return MakeResult(*this, false, "scheduler optimizer step count overflow");
+    }
     if (GetCadence() != TrainingSchedulerCadence::OptimizerUpdate) {
+        ++completed_optimizer_steps_;
         return MakeResult(*this, false);
     }
 
     try {
-        scheduler_->Step(completed_optimizer_steps_);
+        scheduler_->Step(completed_optimizer_steps_ + 1);
+        ++completed_optimizer_steps_;
         return MakeResult(*this, true);
     } catch (const std::exception& exception) {
         return MakeResult(
@@ -280,13 +286,13 @@ TrainingSchedulerController::OnEpochCompleted(
         return MakeResult(*this, false, "training scheduler is not attached");
     }
 
-    ++completed_epochs_;
-    const auto cadence = GetCadence();
-    if (cadence == TrainingSchedulerCadence::OptimizerUpdate) {
-        return MakeResult(*this, false);
+    if (completed_epochs_ == (std::numeric_limits<int>::max)()) {
+        return MakeResult(*this, false, "scheduler epoch count overflow");
     }
-    if (cadence == TrainingSchedulerCadence::ValidatedEpoch &&
-        !validation_loss.has_value()) {
+    const auto cadence = GetCadence();
+    if (cadence == TrainingSchedulerCadence::OptimizerUpdate ||
+        (cadence == TrainingSchedulerCadence::ValidatedEpoch && !validation_loss)) {
+        ++completed_epochs_;
         return MakeResult(*this, false);
     }
     if (validation_loss.has_value() &&
@@ -298,9 +304,8 @@ TrainingSchedulerController::OnEpochCompleted(
     }
 
     try {
-        scheduler_->Step(
-            completed_epochs_,
-            validation_loss.value_or(0.0f));
+        scheduler_->Step(completed_epochs_ + 1, validation_loss.value_or(0.0f));
+        ++completed_epochs_;
         return MakeResult(*this, true);
     } catch (const std::exception& exception) {
         return MakeResult(

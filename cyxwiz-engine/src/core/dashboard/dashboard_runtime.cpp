@@ -1,5 +1,7 @@
 #include "dashboard_runtime.h"
 
+#include "../data_explore.h"
+#include "../nan_as_null_sql.h"
 #include "../plot/plot_prepare.h"
 #include "stop_words.h"
 
@@ -39,16 +41,25 @@ std::string StopWordFilter(const std::string& word, bool keep) {
     return " AND " + word + " NOT IN (" + in + ")";
 }
 
+// SQL that is true when `column` is missing, as Data Studio counts it: empty,
+// NaN, or one of the texts marked as missing for it.
+std::string MissingSql(const std::string& column, const explore::MissingTexts& missing_text, std::vector<QueryParam>& params) {
+    const auto texts = missing_text.find(column);
+    return explore::MissingCondition(column, texts == missing_text.end() ? std::vector<std::string>{} : texts->second, params);
+}
+
 std::string MeasureSql(Measure m, const std::string& col) {
+    // The figures are those of the values that are not missing.
+    const std::string value = AnyColumnNanAsNullSql(col);
     switch (m) {
         case Measure::Count: return "CAST(count(*) AS DOUBLE)";
-        case Measure::Sum: return "CAST(sum(" + col + ") AS DOUBLE)";
-        case Measure::Mean: return "CAST(avg(" + col + ") AS DOUBLE)";
-        case Measure::Median: return "CAST(median(" + col + ") AS DOUBLE)";
-        case Measure::Min: return "CAST(min(" + col + ") AS DOUBLE)";
-        case Measure::Max: return "CAST(max(" + col + ") AS DOUBLE)";
-        case Measure::Distinct: return "CAST(count(DISTINCT " + col + ") AS DOUBLE)";
-        case Measure::MissingPct: return "100.0 * count_if(" + col + " IS NULL) / greatest(count(*), 1)";
+        case Measure::Sum: return "CAST(sum(" + value + ") AS DOUBLE)";
+        case Measure::Mean: return "CAST(avg(" + value + ") AS DOUBLE)";
+        case Measure::Median: return "CAST(median(" + value + ") AS DOUBLE)";
+        case Measure::Min: return "CAST(min(" + value + ") AS DOUBLE)";
+        case Measure::Max: return "CAST(max(" + value + ") AS DOUBLE)";
+        case Measure::Distinct: return "CAST(count(DISTINCT " + value + ") AS DOUBLE)";
+        case Measure::MissingPct: return "100.0 * count_if(" + col + " IS NULL OR " + IsNanSql(col) + ") / greatest(count(*), 1)";
         case Measure::MedianWords: return "CAST(median(len(" + TokensSql(col) + ")) AS DOUBLE)";
         case Measure::EmptyTexts: return "CAST(count_if(" + col + " IS NULL OR trim(CAST(" + col + " AS VARCHAR)) = '') AS DOUBLE)";
         case Measure::Vocabulary: return "CAST(count(DISTINCT word) AS DOUBLE)";  // over the words (KpiQuery)
@@ -261,18 +272,7 @@ QueryRequest MissingQuery(const WidgetSpec& w, const std::string& table, const F
     r.cache = true;
     std::string sql = "SELECT count(*) AS rows";
     for (size_t i = 0; i < columns.size(); ++i) {
-        const std::string col = Quote(columns[i]);
-        std::string cond = col + " IS NULL";
-        auto mt = missing_text.find(columns[i]);
-        if (mt != missing_text.end() && !mt->second.empty()) {
-            std::string in;
-            for (const auto& text : mt->second) {
-                in += in.empty() ? "?" : ", ?";
-                r.params.push_back(QueryParam::Of(text));
-            }
-            cond += " OR CAST(" + col + " AS VARCHAR) IN (" + in + ")";
-        }
-        sql += ", count_if(" + cond + ") AS m" + std::to_string(i);
+        sql += ", count_if(" + MissingSql(columns[i], missing_text, r.params) + ") AS m" + std::to_string(i);
     }
     const std::string where = filters.WhereFor(w.id, r.params);  // after the IN values: params in text order
     r.sql = sql + " FROM " + Quote(table) + Where(where);
@@ -317,27 +317,15 @@ QueryRequest StripQuery(const std::string& table, const FilterState& filters, co
     const std::string t = Quote(table);
     std::string sql = "SELECT (SELECT count(*) FROM " + t + with_cond() + ") AS rows_now, (SELECT count(*) FROM " + t + ") AS rows_all";
     if (!profile.columns.empty() && profile.columns.size() <= kDetailColumns) {
-        // Missing cells: nulls plus the texts marked as missing (as the profile counts them).
+        // Missing cells, as the profile counts them.
         std::string missing;
-        for (const auto& c : profile.columns) {
-            const std::string col = Quote(c.facts.name);
-            std::string missing_cond = col + " IS NULL";
-            auto mt = missing_text.find(c.facts.name);
-            if (mt != missing_text.end() && !mt->second.empty()) {
-                std::string in;
-                for (const auto& text : mt->second) {
-                    in += in.empty() ? "?" : ", ?";
-                    r.params.push_back(QueryParam::Of(text));
-                }
-                missing_cond += " OR CAST(" + col + " AS VARCHAR) IN (" + in + ")";
-            }
-            missing += (missing.empty() ? "" : " + ") + std::string("count_if(") + missing_cond + ")";
-        }
+        for (const auto& c : profile.columns)
+            missing += (missing.empty() ? "count_if(" : " + count_if(") + MissingSql(c.facts.name, missing_text, r.params) + ")";
         sql += ", (SELECT " + missing + " FROM " + t;
         sql += with_cond() + ") AS missing_now";
     }
     if (!target.empty()) {
-        const std::string tc = Quote(target);
+        const std::string tc = AnyColumnNanAsNullSql(Quote(target));
         const std::string agg = target_numeric ? "CAST(avg(" + tc + ") AS DOUBLE)" : "CAST(mode(" + tc + ") AS VARCHAR)";
         sql += ", (SELECT " + agg + " FROM " + t + with_cond() + ") AS target_now, (SELECT " + agg + " FROM " + t + ") AS target_all";
     }

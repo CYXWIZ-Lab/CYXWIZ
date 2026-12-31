@@ -7,7 +7,7 @@
 //   - the loss, weighted by its mean denominator (a device scalar: the
 //     observations a Mean loss divided by) or by a host weight (Sum: 1);
 //   - decision counts (classification, pair, triplet, next token): correct,
-//     total, and two refusal counts the caller's builder reports (a target
+//     total (kept on the host when already known), and two refusal counts (a target
 //     outside the classes, a non-finite logit), checked at Read();
 //   - regression: |error| and error^2 sums in the target's original units;
 //     a padded target's over its real elements only, with their count.
@@ -25,9 +25,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace cyxwiz {
+
+enum class ClassificationDecisionMode;
 
 class MetricAccumulator {
 public:
@@ -37,6 +40,10 @@ public:
     // null) is the loss's mean denominator on the device; otherwise
     // `host_weight` weighs it.
     void AddLoss(const Tensor& loss, const Tensor* device_weight, float host_weight);
+    // Return the valid class-index row count when already available on the host.
+    std::optional<size_t> AddClassification(const Tensor& predictions, const Tensor& targets, size_t batch_size,
+                                            size_t output_width, ClassificationDecisionMode mode,
+                                            std::optional<int> ignore_index = std::nullopt, float pair_threshold = 0.0f);
     // A device array of 2 or 4 counts: [correct, total] or [correct, total,
     // targets outside the classes, non-finite logits]; any integer or float type.
     void AddCounts(const af::array& counts);
@@ -64,8 +71,8 @@ public:
     Totals Read(std::string_view sums_operation, std::string_view counts_operation);
 
 private:
-    af::array sums_;    // compute precision: [loss_sum, device_weight_sum, |e| sum, e^2 sum]
-    af::array counts_;  // s64: [correct, total, outside the classes, non-finite logits]
+    af::array sums_;    // [loss_sum, device_weight_sum], followed by [|e| sum, e^2 sum] for regression
+    af::array counts_;  // s64 prefix of length 1, 2 or 4: [correct, total, outside, non-finite]
     af::array regression_count_;  // s64 [1]: the real elements of masked regression batches
     bool has_sums_ = false;
     bool has_counts_ = false;
@@ -76,7 +83,8 @@ private:
     uint64_t regression_values_ = 0;
     uint64_t batches_ = 0;
 
-    void AddSums(const af::array& values);  // 4 values in sums_'s order
+    void AddSums(const af::array& values);  // 2 or 4 values in sums_'s order
+    void AccumulateCounts(const af::array& counts, uint64_t known_total);
 };
 
 }  // namespace cyxwiz

@@ -1,13 +1,15 @@
 #pragma once
 
-// Plugin environments for reinforcement learning (IEnvironmentProvider,
-// plugin API 1.4), and the Engine's own (builtin/classic_control_environments,
-// provider id "cyxwiz.builtin", registered when the registry is first used).
-// Keyed by "<plugin id>:<environment id>". A batch the
-// Engine creates keeps its plugin's library loaded until the batch goes, so a
-// training run survives the plugin being disabled under it.
+// Plugin environments for reinforcement learning (plugin/environment_api.h),
+// and the Engine's own (builtin/classic_control_environments, provider id
+// "cyxwiz.builtin", registered when the registry is first used).
+// Keyed by "<plugin id>:<environment id>". A batch the Engine creates keeps
+// its plugin's library loaded until the batch goes, so a training run survives
+// the plugin being disabled under it.
 
 #include "../../core/rl/engine_terms.h"
+#include "../environment_client.h"
+#include "../environment_state_api.h"
 #include "../interfaces/i_environment_evaluation_provider.h"
 #include "../interfaces/i_environment_provider.h"
 #include "../interfaces/i_environment_rules_provider.h"
@@ -35,8 +37,8 @@ public:
     const std::string& PluginId() const { return plugin_id_; }
     const PluginEnvironmentInfo& Info() const { return info_; }
     int Count() const { return count_; }
-    int ObservationSize() const { return info_.observation_size; }
-    int ActionSize() const { return info_.action_size; }
+    int ObservationSize() const { return info_.ObservationSize(); }
+    int ActionSize() const { return info_.ActionSize(); }
 
     bool Reset(uint64_t seed, float* observations, std::string& error);
     bool Step(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
@@ -53,12 +55,13 @@ public:
     // says why).
     bool ShowCopyAsGhost(int copy, const std::string& name, std::string& error);
 
-    // Named quantities (PluginEnvironmentInfo::quantities, plugin API 1.7).
-    // Once, before the first Reset: the quantities ReadQuantities gives, in
-    // this order (a task's Python terms select theirs when the batch is made). False with the reason: a name the environment does not
-    // list, one given twice, a second selection, one after a Reset, more
-    // than kMaxQuantityNumbers numbers per copy, or a plugin that refuses or
-    // makes a selection of another width than its description's sizes give.
+    // Named quantities (PluginEnvironmentInfo::quantities). Once, before the
+    // first Reset: the quantities ReadQuantities gives, in this order (a
+    // task's Python terms select theirs when the batch is made). False with
+    // the reason: a name the environment does not list, one given twice, a
+    // second selection, one after a Reset, more than kMaxQuantityNumbers
+    // numbers per copy, or a plugin that refuses or makes a selection of
+    // another width than its description's sizes give.
     static constexpr int kMaxQuantityNumbers = 1 << 20;
     bool SelectQuantities(const std::vector<std::string>& names, std::string& error);
     // Numbers per copy of the selection (0 without one), and each selected
@@ -71,16 +74,40 @@ public:
     // writes nothing and is true. False before the first Reset.
     bool ReadQuantities(float* values, float* final_values, std::string& error);
 
-    // PluginEnvironmentInfo::restarts_copies (plugin API 1.7): ends the
-    // episode of each copy with which[i] != 0 after a Step it went on in, and
-    // writes its next one's first observation, in a batch without Python
-    // terms (with them, Step does it for the copies their endings end).
-    // False with the reason.
+    // PluginEnvironmentInfo::restarts_copies: ends the episode of each copy
+    // with which[i] != 0 after a Step it went on in, and writes its next one's
+    // first observation, in a batch without Python terms (with them, Step does
+    // it for the copies their endings end). False with the reason.
     bool RestartCopies(const uint8_t* which, float* observations, std::string& error);
+
+    // The copies in the middle of their episodes, as bytes of the plugin's own
+    // (plugin/environment_state_api.h), for a training that goes on later.
+    // CanSaveState: the plugin offers it and the task has no Python terms,
+    // whose code may remember what no one can save. SaveState: after a
+    // Reset, a Step, a RestartCopies or a RestoreState that returned true.
+    // False with the reason: the plugin's, or that it gave no bytes, a piece
+    // at no address or more than kMaxStateBytes. Nothing is refused after
+    // it. RestoreState: bytes SaveState gave for a batch of the same key,
+    // settings and count; the next Step then gives what the saved batch's
+    // would have. False with the reason. Without bytes the plugin is not
+    // asked and the copies are as they were. Else they are in no known
+    // state: Step, RestartCopies, ReadQuantities and SaveState are refused
+    // until a Reset returned true (the view's calls and Stats still reach
+    // the plugin).
+    static constexpr uint64_t kMaxStateBytes = uint64_t{1} << 30;
+    const std::string& TrainingWorld() const { return training_world_; }
+    bool CanSaveState() const { return state_.save != nullptr && !terms_; }
+    bool SaveState(std::vector<uint8_t>& state, std::string& error);
+    bool RestoreState(const std::vector<uint8_t>& state, std::string& error);
 
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
+    // One call into the plugin. False with the reason: the plugin's own
+    // words, or that it did not `what` ("step").
+    template <class Call> bool Run(const char* what, Call&& call, std::string& error);
+    template <class With> PluginReply Ask(const char* question, const With& with, std::string& words) const;
+    bool Show(const char* question, const text::BatchQuestion& with, std::string& error);
     bool ResetPlugin(uint64_t seed, float* observations, std::string& error);
     bool StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
     bool RestartPlugin(const uint8_t* which, float* observations, std::string& error);
@@ -92,9 +119,12 @@ private:
     int quantity_width_ = 0;
     std::vector<int> quantity_sizes_;
     bool quantities_selected_ = false;
-    bool started_ = false;  // a Reset returned true
+    bool started_ = false;  // a Reset or a RestoreState returned true
+    bool lost_ = false;     // a RestoreState was refused: the copies wait for a Reset
     std::unique_ptr<rl::EngineTermRun> terms_;  // null: the task has no Python terms
-    IEnvironmentBatch* batch_ = nullptr;
+    std::string training_world_;
+    CyxwizEnvironmentState state_{};            // save null: the plugin does not offer its copies' state
+    const CyxwizEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch
 };
 
@@ -111,12 +141,10 @@ public:
         PluginEnvironmentInfo info;
     };
 
-    // The info is copied into the Engine's own strings. library_lease keeps
-    // the plugin's library loaded while a batch lives (may be null in tests).
-    // rules, evaluation: the same plugin's optional providers; null: it has none.
-    void Register(const std::string& plugin_id, const PluginEnvironmentInfo& info, IEnvironmentProvider* provider,
-                  std::shared_ptr<void> library_lease, IEnvironmentRulesProvider* rules = nullptr,
-                  IEnvironmentEvaluationProvider* evaluation = nullptr);
+    // Adds the environments a plugin lists; one the Engine cannot use, or has
+    // already, is left out with a warning. library_lease keeps the plugin's
+    // library loaded while a batch lives (may be null in tests).
+    PluginOffer Register(const std::string& plugin_id, const CyxwizEnvironmentApi* api, std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
     // As registered, without their quantities (there can be hundreds): Describe
@@ -124,7 +152,7 @@ public:
     std::vector<Environment> Environments() const;
     bool Find(const std::string& key, Environment& out) const;
     // The environment as these settings make it (what it observes may follow
-    // them; IEnvironmentProvider::DescribeEnvironment), the task's Python terms
+    // them; the question "describe"), the task's Python terms
     // (rl::kEngineTermsSetting, which the plugin is not handed) included. False
     // with the reason.
     bool Describe(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
@@ -179,17 +207,14 @@ private:
 
     struct Registered {
         Environment environment;
-        IEnvironmentProvider* provider = nullptr;    // non-owning
-        IEnvironmentRulesProvider* rules = nullptr;  // non-owning; null: the plugin has none
-        IEnvironmentEvaluationProvider* evaluation = nullptr;  // the same
-        std::shared_ptr<void> library_lease;
+        EnvironmentClient client;
     };
     // As Describe, without the task's Python terms; `settings` are the plugin's
     bool DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
                         std::string& error) const;
 
-    // A copy, whose lease keeps the library loaded while the plugin is called. False: not here
-    bool Entry(const std::string& key, Registered& out) const;
+    // A copy, whose client keeps the library loaded while the plugin is called. False with the reason: not here
+    bool Entry(const std::string& key, Registered& out, std::string& error) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> environments_;

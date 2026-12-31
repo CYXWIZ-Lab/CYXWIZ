@@ -16,6 +16,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/image_dataset_batcher.h"
+#include "../src/core/sample_transform_history.h"
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/image_quality_analysis.h"
@@ -642,7 +643,12 @@ void CheckBatcher() {
 
     batcher.SetPhase(cyxwiz::BatcherPhase::Val);
     batcher.Reset();
+    batcher.TracePrefix(2);
     const auto val = batcher.GetNextBatch();
+    Check(val.trace && val.trace->rows==val.row_ids && val.trace->steps.size()>=3 &&
+          val.trace->steps[1].decisions.at(0)=="Skipped for validation" &&
+          val.trace->steps[2].decisions.at(1)=="Center crop   x 1   y 1",
+          "validation history reports the actual center crop and disabled training-only flip");
     Check(val.size == 2 && val.data.Shape() == std::vector<size_t>({2, 2, 2, 3}),
           "validation batch is [2, 2, 2, 3]");
     const float* v = val.data.ReadData<float>();
@@ -681,7 +687,13 @@ void CheckBatcher() {
     }
     Check(refused, "an image number past the set is refused");
 
+    batcher.TracePrefix(1);
     const auto train = batcher.GetNextBatch();
+    auto receipt=train.trace;
+    Check(receipt->rows==train.row_ids && receipt->steps.size()>=3 &&
+          receipt->steps[1].decisions.at(0)=="Applied" &&
+          receipt->steps[2].decisions.at(1).find("x ")!=std::string::npos,
+          "actual flip and crop draws follow training slot order");
 
     // MixUp on every Train batch: one-hot labels come out mixed (rows still sum
     // to 1), validation labels stay one-hot.
@@ -700,7 +712,11 @@ void CheckBatcher() {
           "validation labels stay one-hot");
     mixing.SetPhase(cyxwiz::BatcherPhase::Train);
     mixing.Reset();
+    mixing.TracePrefix(1);
     const auto mixed = mixing.GetNextBatch();
+    receipt=mixed.trace;
+    Check(receipt->rows==mixed.row_ids && receipt->steps.at(1).name=="MixUp" &&
+          receipt->steps[1].decisions.size()==2,"mix decisions belong to individual batch slots");
     Check(mixed.labels.Shape() == std::vector<size_t>({2, 2}), "mixed labels keep [N, C]");
 
     // Normalize per channel (TOFIX178 1.4): each channel its own mean and std.
@@ -1059,6 +1075,14 @@ void CheckImageSplit() {
                 same += n == counted.parts[part] ? 1 : 0;
             }
             Check(smaller == 1 && same == 2, "an image that does not decode leaves only its own part");
+            const auto& failed = cut_batcher.DecodeFailures();
+            Check(failed.size() == 1 && failed.front() < cut_images->Files().size() &&
+                      cut_images->Files()[failed.front()] == cut_images->Unreadable().front() &&
+                      !cut_batcher.SourceSamplePart(failed.front()),
+                  "Split audit retains the source index of a post-split decode failure");
+            cut_batcher.ExcludeFiles(cut_images->Unreadable());
+            Check(cut_batcher.DecodeFailures().empty(),
+                  "A pre-split exclusion cannot also be a post-split failure after repartitioning");
         } else {
             std::cout << "note: this OpenCV decodes or the index rejects the truncated BMP; case skipped\n";
         }

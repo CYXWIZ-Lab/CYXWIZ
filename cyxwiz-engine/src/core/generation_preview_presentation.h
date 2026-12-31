@@ -65,6 +65,20 @@ struct GenerationPreviewReport {
     int pass_number = 1;  // The writer's retry suffix, independent of the other files still present.
 };
 
+// Positions refer to the supplied reports. Rebuild after a reload.
+struct GenerationPreviewPair {
+    std::optional<size_t> left, right;
+};
+std::vector<GenerationPreviewPair> CompareGenerationSamples(const GenerationPreviewReport& left,
+                                                           const GenerationPreviewReport& right);
+
+struct GenerationPromptHistory {
+    int prompt_index;
+    std::string prompt;
+    std::vector<std::pair<size_t, size_t>> positions;  // (report, sample) in time order
+};
+std::vector<GenerationPromptHistory> GenerationPromptHistories(const std::vector<GenerationPreviewReport>& reports);
+
 constexpr int kGenerationPreviewReportSchema = 2;
 
 // Reads one report file. Returns nullopt with `error` set when the file is not a
@@ -96,7 +110,7 @@ GenerationPreviewFiles GenerationPreviewFolderStamp(const std::filesystem::path&
 void ReloadGenerationPreviewReports(const GenerationPreviewFiles& previous, const GenerationPreviewFiles& current,
                                     std::vector<GenerationPreviewReport>& reports, std::vector<std::string>* skipped);
 
-// Every sample of `reports` as one JSON object per line (point, epoch, step,
+// Every sample of `reports` as one JSON object per line (point, pass_number, epoch, step,
 // prompt, output, stop reason, check). Returns false with `error` set.
 bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& reports,
                                     const std::filesystem::path& path, std::string& error);

@@ -6,6 +6,9 @@
 #include "../src/core/node_executors/time_series_features_operator.h"
 #include "../src/core/node_executors/time_series_segment_operator.h"
 #include "../src/core/node_executors/time_series_split_operator.h"
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/dataset_batcher.h"
+#include "../src/core/sample_trace_presentation.h"
 #include "../src/core/node_executors/time_series_window_operator.h"
 
 #include <arrow/api.h>
@@ -514,6 +517,11 @@ void TestTimeSeriesWindowClearsOptionalFeatureAndTimeColumns() {
     cyxwiz::TimeSeriesWindowOperator op;
     const auto input = MakeTimeSeriesTable();
     std::string error;
+    Check(!op.Configure({{"value_col", "value"}, {"input_width", "2x"}}, error) &&
+              error.find("input_width") != std::string::npos, "reject a partial integer");
+    Check(!op.Configure({{"value_col", "value"}, {"feature_cols", "extra"}, {"input_width", "1073741824"}}, error) &&
+              error.find("column count") != std::string::npos, "reject too many columns before schema creation");
+    error.clear();
 
     Check(op.Configure({
         {"value_col", "value"},
@@ -725,6 +733,26 @@ void TestTimeSeriesSplitPurgesCrossBoundaryTargets() {
     const std::vector<int8_t> expected = {0, -1, -1, 1, 1, -1, -1, 2, 2};
     Check(partitions->length() == static_cast<int64_t>(expected.size()),
           "target-contained split should preserve every window row");
+    const auto audit = [](const std::shared_ptr<arrow::Table>& table) {
+        auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "window boundaries");
+        cyxwiz::ArrowDatasetBatcher batcher(dataset, "y", 2, false, 1.f, true, "__partition__", 0);
+        cyxwiz::sample_trace::Facts facts;
+        batcher.DescribePartition(facts);
+        return facts.windows;
+    };
+    const auto contained = audit(result.ValueOrDie());
+    Check(contained.Complete() && contained.purged == 4 &&
+          cyxwiz::sample_trace::WindowPairs(contained).empty(),
+          "time audit excludes the actual purged windows");
+    cyxwiz::TimeSeriesSplitOperator ordinary;
+    Check(ordinary.Configure({{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"}}, error), error);
+    auto plain = ordinary.Apply(windowed.ValueOrDie());
+    Check(plain.ok(), plain.status().ToString());
+    const auto overlapping = audit(plain.ValueOrDie());
+    Check(overlapping.Complete() && overlapping.purged == 0 &&
+          cyxwiz::sample_trace::WindowPairs(overlapping).size() == 6 &&
+          cyxwiz::sample_trace::HistoryStart(overlapping, overlapping.spans.front()) == 0,
+          "window and split operators preserve target evidence and input history");
     for (int64_t row = 0; row < partitions->length(); ++row) {
         Check(partitions->Value(row) == expected[static_cast<size_t>(row)],
               "target-contained split should purge only boundary-crossing targets");

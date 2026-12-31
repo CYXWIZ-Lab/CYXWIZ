@@ -114,6 +114,8 @@ The OpenCL provider is a module of its own too, `cyxwiz-opencl-provider`
 OpenCL SDK (headers and the `OpenCL` import library; the vcpkg port `opencl`
 or a GPU toolkit's). `cyxwiz-backend` imports no OpenCL library: the module
 imports the system's OpenCL ICD loader, which the GPU driver installs.
+Building `cyxwiz-engine` also builds the OpenCL and NVIDIA modules this
+configuration has: nothing links them, so an older one would stay in use.
 
 - **One loader for both modules.** The registry loads each module once per
   process, at its first use, from a two-row table
@@ -185,6 +187,14 @@ oneAPI packs go without them.
 How a build says which providers it made, the registry of record, the
 placement record, the provider checks of Verify and the test switches are in
 [The compute path standard](compute-path-standard.md).
+
+## No windows from ArrayFire
+
+With a graphics card, ArrayFire opens a hidden window for its own drawing
+functions. CyxWiz uses none of them, so `cyxwiz-backend` sets
+`AF_DISABLE_GRAPHICS` to 1 when it is loaded, unless the variable is set. The
+window belongs to a thread that computes and does not answer Windows, which
+then ends the program at a shutdown before it has saved.
 
 ## Memory kept for reuse
 

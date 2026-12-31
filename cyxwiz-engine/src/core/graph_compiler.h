@@ -660,6 +660,7 @@ struct TrainingConfiguration {
     std::vector<int> graph_op_node_ids;
     // Each graph op's output sample shapes by node id (one per output pin),
     // from the compiler's shape walk; the Model window's Summary lists them.
+    std::unordered_map<int, std::vector<size_t>> output_pin_shapes;  // per sample, graph execution
     std::map<int, std::vector<std::vector<size_t>>> graph_op_output_shapes;
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
@@ -754,6 +755,9 @@ struct TrainingConfiguration {
     // Resume checkpoints an Engine run keeps in its folder, written at each
     // epoch end (the newest N; 0: none). TOFIX242 2.6h, D6-14.
     int keep_resume_checkpoints = 1;
+    // With them on, also one inside an epoch once this many minutes have
+    // passed since the last (0: only at epoch ends).
+    int resume_checkpoint_every_minutes = 15;
     std::string initialize_from_checkpoint; // warm start: model weights only (TOFIX143)
     // A published weight file (.pth / .pt state-dict, .safetensors): layers named
     // as the file's entries start from its weights, the others start fresh.
@@ -855,6 +859,8 @@ struct TrainingConfiguration {
     float beta2 = 0.999f;
     float epsilon = 1e-8f;
     float rmsprop_alpha = 0.99f;
+    float adadelta_rho = 0.9f;
+    std::map<std::string, double> dense_options;
     float weight_decay = 0.0f;
     // Training recipe (optimizer node, all optimizers): per-update learning-rate
     // schedule, global-norm gradient clipping, AdamW weight-decay exclusions.
@@ -1010,6 +1016,16 @@ struct TrainingConfiguration {
             case gui::NodeType::RMSprop: return OptimizerType::RMSprop;
             case gui::NodeType::Adagrad: return OptimizerType::AdaGrad;
             case gui::NodeType::NAdam: return OptimizerType::NAdam;
+            case gui::NodeType::Adadelta: return OptimizerType::Adadelta;
+            case gui::NodeType::LAMB: return OptimizerType::LAMB;
+            case gui::NodeType::Lion: return OptimizerType::Lion;
+            case gui::NodeType::Adamax: return OptimizerType::Adamax;
+            case gui::NodeType::RAdam: return OptimizerType::RAdam;
+            case gui::NodeType::Adafactor: return OptimizerType::Adafactor;
+            case gui::NodeType::Muon: return OptimizerType::Muon;
+            case gui::NodeType::ASGD: return OptimizerType::ASGD;
+            case gui::NodeType::Rprop: return OptimizerType::Rprop;
+            case gui::NodeType::LARS: return OptimizerType::LARS;
             default: return OptimizerType::Adam;
         }
     }
@@ -1052,6 +1068,16 @@ struct TrainingConfiguration {
             case gui::NodeType::RMSprop: return "RMSprop";
             case gui::NodeType::Adagrad: return "Adagrad";
             case gui::NodeType::NAdam: return "NAdam";
+            case gui::NodeType::Adadelta: return "Adadelta";
+            case gui::NodeType::LAMB: return "LAMB";
+            case gui::NodeType::Lion: return "Lion";
+            case gui::NodeType::Adamax: return "Adamax";
+            case gui::NodeType::RAdam: return "RAdam";
+            case gui::NodeType::Adafactor: return "Adafactor";
+            case gui::NodeType::Muon: return "Muon";
+            case gui::NodeType::ASGD: return "ASGD";
+            case gui::NodeType::Rprop: return "Rprop";
+            case gui::NodeType::LARS: return "LARS";
             default: return "Adam";
         }
     }
@@ -1261,7 +1287,9 @@ struct GraphLoopSettings {
 class GraphCompiler {
 public:
     GraphCompiler() = default;
-    enum class Purpose { Training, ModelImport };
+    // CodeExport needs model semantics and validation, without a device
+    // placement report or a local provider fingerprint for a future run.
+    enum class Purpose { Training, ModelImport, CodeExport };
 
     // Whether Compile may read a table kept on disk (Parquet) for the note on
     // its columns' spreads (TableColumnSampleOf). Off by default: a compile on
@@ -1479,7 +1507,8 @@ private:
     // CompiledLoss::target_made_by, target_padded (0
     // after each row's characters); a loss that does not read each row's
     // length (LossReadsTargetLengths) is refused, as one whose prediction is
-    // made from that node too (it would learn to copy its target).
+    // made from that node too (it would learn to copy its target). On a set
+    // of named parts, a target made by any other node of the model is refused.
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
 

@@ -1,393 +1,196 @@
-// server_main_window.cpp - Main window implementation
 #include "gui/server_main_window.h"
+
+#include "common/server_address.h"
 #include "gui/icons.h"
-#include "gui/theme.h"
-#include "gui/panels/dashboard_panel.h"
-#include "gui/panels/job_monitor_panel.h"
-#include "gui/panels/model_browser_panel.h"
-#include "gui/panels/deployment_panel.h"
-#include "gui/panels/api_keys_panel.h"
-#include "gui/panels/settings_panel.h"
-#include "gui/panels/logs_panel.h"
-#include "gui/panels/analytics_panel.h"
-#include "gui/panels/fine_tuning_panel.h"
-#include "gui/panels/login_panel.h"
-#include "gui/panels/account_settings_panel.h"
+#include "gui/look.h"
 #include "gui/panels/hardware_panel.h"
-#include "gui/panels/allocation_panel.h"
-#include "auth/auth_manager.h"
-#include "core/backend_manager.h"
-#include "ipc/daemon_client.h"
+#include "gui/ui_tokens.h"
+#include "gui/ui_widgets.h"
 
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <spdlog/spdlog.h>
+
+#include <chrono>
+#include <cmath>
+#include <ctime>
+#include <utility>
 
 namespace cyxwiz::servernode::gui {
 
-const ServerMainWindow::SidebarEntry ServerMainWindow::sidebar_entries_[] = {
-    { SidebarItem::Dashboard,   ICON_FA_GAUGE_HIGH,       "Dashboard",    "System overview" },
-    { SidebarItem::Hardware,    ICON_FA_MICROCHIP,        "Hardware",     "Detected hardware & resources" },
-    { SidebarItem::Allocation,  ICON_FA_SLIDERS,          "Allocation",   "Resource allocation for sharing" },
-    { SidebarItem::Analytics,   ICON_FA_CHART_LINE,       "Analytics",    "Historical metrics & trends" },
-    { SidebarItem::Jobs,        ICON_FA_BARS_PROGRESS,    "Jobs",         "Active training jobs" },
-    { SidebarItem::Models,      ICON_FA_CUBE,             "Models",       "Browse and manage models" },
-    { SidebarItem::FineTuning,  ICON_FA_BRAIN,            "Fine-tuning",  "Model fine-tuning & transfer learning" },
-    { SidebarItem::Deploy,      ICON_FA_ROCKET,           "Deploy",       "Deploy models for inference" },
-    { SidebarItem::APIKeys,     ICON_FA_KEY,              "API Keys",     "Manage API keys" },
-    { SidebarItem::Settings,    ICON_FA_GEAR,             "Settings",     "Node configuration" },
-    { SidebarItem::Logs,        ICON_FA_SCROLL,           "Logs",         "View logs" },
-    { SidebarItem::Account,     ICON_FA_CIRCLE_USER,      "Account",      "Account settings" },
-};
+namespace ui = cyxwiz::ui;
+using core::NodeAction;
 
-ServerMainWindow::ServerMainWindow(ipc::DaemonClient* daemon_client)
-    : daemon_client_(daemon_client) {
-    spdlog::info("Creating ServerMainWindow (daemon_client={})",
-                 daemon_client ? "connected" : "disconnected");
-
-    // Create panels
-    login_ = std::make_unique<LoginPanel>();
-    dashboard_ = std::make_unique<DashboardPanel>();
-    hardware_ = std::make_unique<HardwarePanel>();
-    allocation_ = std::make_unique<AllocationPanel>();
-    analytics_ = std::make_unique<AnalyticsPanel>();
-    job_monitor_ = std::make_unique<JobMonitorPanel>();
-    model_browser_ = std::make_unique<ModelBrowserPanel>();
-    fine_tuning_ = std::make_unique<FineTuningPanel>();
-    deployment_ = std::make_unique<DeploymentPanel>();
-    api_keys_ = std::make_unique<APIKeysPanel>();
-    settings_ = std::make_unique<SettingsPanel>();
-    logs_ = std::make_unique<LogsPanel>();
-    account_settings_ = std::make_unique<AccountSettingsPanel>();
-
-    // Set daemon client on all panels
-    if (daemon_client_) {
-        dashboard_->SetDaemonClient(daemon_client_);
-        hardware_->SetDaemonClient(daemon_client_);
-        allocation_->SetDaemonClient(daemon_client_);
-        analytics_->SetDaemonClient(daemon_client_);
-        job_monitor_->SetDaemonClient(daemon_client_);
-        model_browser_->SetDaemonClient(daemon_client_);
-        fine_tuning_->SetDaemonClient(daemon_client_);
-        deployment_->SetDaemonClient(daemon_client_);
-        api_keys_->SetDaemonClient(daemon_client_);
-        settings_->SetDaemonClient(daemon_client_);
-        logs_->SetDaemonClient(daemon_client_);
-        account_settings_->SetDaemonClient(daemon_client_);
-        login_->SetDaemonClient(daemon_client_);
-    }
-
-    // Register as state observer
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        state_manager->AddObserver(this);
-    }
+ServerMainWindow::ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings)
+    : node_(node), settings_(settings), sign_in_(node), allocation_(node), jobs_(node), models_(node), logs_(node), settings_page_(node) {
+    if (const auto logo = FindResourceFile("node_mark.png"); !logo.empty()) LoadTexture(logo, logo_);
 }
 
-ServerMainWindow::~ServerMainWindow() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        state_manager->RemoveObserver(this);
-    }
+void ServerMainWindow::Update(bool visible, bool focused) {
+    using Jobs = ipc::NodeWatch::Jobs;
+    ipc::NodeWatch::Needs needs;
+    needs.visible = visible;
+    needs.focused = focused;
+    needs.devices = !card_shown_ && (page_ == Page::Overview || page_ == Page::Devices);
+    needs.jobs = card_shown_ ? Jobs::None : page_ == Page::Overview ? Jobs::Last : page_ == Page::Jobs ? Jobs::All : Jobs::None;
+    needs.models = !card_shown_ && page_ == Page::Models;
+    node_.Update(needs);
+    if (meeting_ == node_.Meetings()) return;
+    meeting_ = node_.Meetings();
+    // The window looks whether the node's server answers, and trusts for that what the node trusts
+    node_.Ask(&ipc::NodeWatch::Methods::GetConfig, cyxwiz::daemon::GetConfigRequest(), std::chrono::seconds(10),
+              [](const grpc::Status& status, const cyxwiz::daemon::GetConfigResponse& settings) {
+                  if (status.ok()) cyxwiz::protocol::SetServerCaFile(settings.server_ca_file());
+              });
 }
 
-void ServerMainWindow::Render() {
-    // Update login panel (check async login results)
-    if (login_) {
-        login_->Update();
-        if (login_->TakeOpenAllocationRequest()) selected_item_ = SidebarItem::Allocation;
+void ServerMainWindow::Draw() {
+    const auto node = core::ShowNode(node_.Answers(), std::time(nullptr));
+    if (node_.TakeSignedIn()) other_account_ = false;
+    if (!node.runs || node.signed_out) other_account_ = false;
+    const bool card = node.signed_out || other_account_;
+    if (card_shown_ && !card) {
+        sign_in_.Leave();
+        page_ = Page::Overview;
     }
+    card_shown_ = card;
 
-    // Check if user is logged in
-    bool logged_in = login_ && login_->IsLoggedIn();
-
-    if (logged_in) {
-        // Normal app rendering when logged in
-        RenderDockSpace();
-        RenderSidebar();
-        RenderCurrentPanel();
-        RenderStatusBar();
-
-        if (first_frame_) {
-            BuildInitialDockLayout();
-            first_frame_ = false;
-        }
-    }
-
-    // Login overlay renders on top when not logged in
-    if (login_) {
-        login_->Render();
-    }
-}
-
-void ServerMainWindow::RenderDockSpace() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-
-    // Setup dockspace window
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::SetNextWindowViewport(viewport->ID);
-
-    ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoDocking |
-                                    ImGuiWindowFlags_NoTitleBar |
-                                    ImGuiWindowFlags_NoCollapse |
-                                    ImGuiWindowFlags_NoResize |
-                                    ImGuiWindowFlags_NoMove |
-                                    ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                    ImGuiWindowFlags_NoNavFocus |
-                                    ImGuiWindowFlags_NoBackground;
-
+    const ImGuiViewport* screen = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(screen->WorkPos);
+    ImGui::SetNextWindowSize(screen->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-
-    ImGui::Begin("##ServerNodeDockSpace", nullptr, window_flags);
-    ImGui::PopStyleVar(3);
-
-    ImGuiID dockspace_id = ImGui::GetID("ServerNodeDockSpace");
-    ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
-
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+    ImGui::Begin("##node", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (!card) {
+        Navigation(node);
+        ImGui::SameLine();
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, card ? ImVec2{Px(20.0f), Px(24.0f)} : ImVec2{Px(28.0f), Px(24.0f)});
+    if (std::exchange(drawn_, page_) != page_) ImGui::SetNextWindowScroll({0.0f, 0.0f});  // each begins at its top
+    ImGui::BeginChild(card ? "##card" : "##page", {0.0f, 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar(3);  // inside, distances and corners are the usual ones again
+    if (card) {
+        if (sign_in_.Render(logo_, other_account_)) other_account_ = false;
+    } else {
+        Contents(node);
+    }
+    ImGui::EndChild();
     ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
-void ServerMainWindow::RenderSidebar() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float sidebar_width = 200.0f;
-    const float status_bar_height = 28.0f;
-
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(ImVec2(sidebar_width, viewport->WorkSize.y - status_bar_height));
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
-                             ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse |
-                             ImGuiWindowFlags_NoDocking;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.10f, 0.10f, 0.12f, 1.0f));
-
-    if (ImGui::Begin("##Sidebar", nullptr, flags)) {
-        // Header
-        ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[2]);  // Large font
-        ImGui::TextColored(ImVec4(0.4f, 0.7f, 1.0f, 1.0f), ICON_FA_SERVER);
-        ImGui::SameLine();
-        ImGui::Text("CyxWiz Node");
-        ImGui::PopFont();
-
-        ImGui::Separator();
-        ImGui::Spacing();
-
-        // Sidebar items
-        for (const auto& entry : sidebar_entries_) {
-            bool selected = (selected_item_ == entry.item);
-
-            // Style for selected item
-            if (selected) {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.45f, 0.75f, 1.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.50f, 0.80f, 1.0f));
-            } else {
-                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.15f, 0.15f, 0.20f, 1.0f));
-            }
-
-            // Full-width button
-            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
-            std::string label = std::string(entry.icon) + "  " + entry.label;
-
-            if (ImGui::Button(label.c_str(), ImVec2(sidebar_width - 16.0f, 32.0f))) {
-                selected_item_ = entry.item;
-            }
-
-            ImGui::PopStyleVar();
-            ImGui::PopStyleColor(2);
-
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", entry.tooltip);
-            }
+void ServerMainWindow::Navigation(const core::NodeWindow& node) {
+    struct Item {
+        Page page;
+        const char* icon;
+        const char* label;
+        std::string mark;
+        ImVec4 colour;
+    };
+    const auto& t = ui::CurrentTokens();
+    const Item items[] = {
+        {Page::Overview, ICON_FA_GAUGE, "Overview", "", {}},
+        {Page::Devices, ICON_FA_MICROCHIP, "Devices", node.devices_mark, t.warning},
+        {Page::Jobs, ICON_FA_LIST_CHECK, "Jobs", node.jobs_mark, t.running},
+        {Page::Models, ICON_FA_CUBE, "Models", node.models_mark, t.running},
+        {Page::Logs, ICON_FA_FILE_LINES, "Logs", "", {}},
+        {Page::Settings, ICON_FA_GEAR, "Settings", "", {}},
+    };
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, CurrentSurfaces().navigation);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Px(12.0f), Px(16.0f)});
+    ImGui::BeginChild("##navigation", {Px(208.0f), 0.0f}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+    const float inset = Px(10.0f), width = ImGui::GetContentRegionAvail().x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);
+    if (logo_.Loaded()) {
+        ImGui::Image(logo_.ImGuiId(), {Px(22.0f), Px(22.0f)});
+        ImGui::SameLine(0.0f, Px(10.0f));
+    }
+    Say(Face::Brand, t.text_bright, "CyxWiz Node");
+    Gap(14.0f);
+    for (const auto& item : items) {
+        const bool chosen = page_ == item.page;
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{width, Px(36.0f)};
+        if (ImGui::InvisibleButton(item.label, size, ImGuiButtonFlags_EnableNav)) page_ = item.page;
+        const bool hovered = ImGui::IsItemHovered();
+        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImVec2 next = ImGui::GetCursorScreenPos();
+        if (chosen || hovered) {
+            const ImVec4 fill = chosen ? t.selection : ui::Mix(CurrentSurfaces().navigation, t.text, 0.06f);
+            ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + size.x, at.y + size.y}, ImGui::GetColorU32(fill), t.rounding_button);
         }
-
-        // Bottom section
-        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 80.0f);
-        ImGui::Separator();
-
-        // Connection status indicator - use daemon_client if available
-        ImVec4 status_color;
-        const char* status_text;
-
-        if (daemon_client_ && daemon_client_->IsConnected()) {
-            status_color = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-            status_text = "Daemon Connected";
-        } else if (daemon_client_) {
-            status_color = ImVec4(0.8f, 0.2f, 0.2f, 1.0f);
-            status_text = "Daemon Disconnected";
+        const float top = at.y + std::floor((size.y - LineOf(Face::Body)) * 0.5f);
+        const Face face = chosen ? Face::Strong : Face::Body;
+        const ImVec4& ink = chosen ? t.text_bright : t.text_dim;
+        ImGui::SetCursorScreenPos({at.x + Px(12.0f), top});
+        Say(face, ink, item.icon);
+        ImGui::SetCursorScreenPos({at.x + Px(38.0f), top});
+        Say(face, ink, item.label);
+        if (!item.mark.empty()) {
+            ImGui::SetCursorScreenPos({at.x + size.x - Px(12.0f) - WidthOf(Face::Strong, item.mark), top});
+            Say(Face::Strong, item.colour, item.mark);
+        }
+        ImGui::SetCursorScreenPos(next);
+        Gap(4.0f);
+    }
+    // How it is doing, at the foot
+    const float foot = LineOf(Face::Body) + Px(3.0f) + LineOf(Face::Small) + inset;
+    const float bottom = ImGui::GetWindowHeight() - Px(16.0f) - foot;
+    if (bottom > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(bottom);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);
+    Mark(ToneColour(node.tone), 9.0f, Face::Body);
+    ImGui::SameLine(0.0f, Px(8.0f));
+    SayIn(width - inset - Px(17.0f), Face::Strong, t.text_bright, node.brief);
+    const std::string& below = node.as_of.empty() ? node.machine : node.as_of;
+    if (!below.empty() || node.start) {
+        Gap(3.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset + Px(17.0f));
+        if (!node.start) {
+            SayIn(width - inset - Px(17.0f), Face::Small, t.text_dim, below);
         } else {
-            // Fallback to state manager (single-process mode)
-            auto* state_manager = core::BackendManager::Instance().GetStateManager();
-            if (state_manager) {
-                auto status = state_manager->GetConnectionStatus();
-                switch (status) {
-                    case core::ConnectionStatus::Connected:
-                        status_color = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-                        status_text = "Connected";
-                        break;
-                    case core::ConnectionStatus::Connecting:
-                    case core::ConnectionStatus::Reconnecting:
-                        status_color = ImVec4(1.0f, 0.8f, 0.0f, 1.0f);
-                        status_text = "Connecting...";
-                        break;
-                    default:
-                        status_color = ImVec4(0.8f, 0.2f, 0.2f, 1.0f);
-                        status_text = "Disconnected";
-                        break;
-                }
-            } else {
-                status_color = ImVec4(0.5f, 0.5f, 0.5f, 1.0f);
-                status_text = "Standalone";
-            }
-        }
-
-        ImGui::TextColored(status_color, ICON_FA_CIRCLE);
-        ImGui::SameLine();
-        ImGui::Text("%s", status_text);
-    }
-    ImGui::End();
-
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-}
-
-void ServerMainWindow::RenderCurrentPanel() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float sidebar_width = 200.0f;
-    const float status_bar_height = 28.0f;
-
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + sidebar_width, viewport->WorkPos.y));
-    ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x - sidebar_width, viewport->WorkSize.y - status_bar_height));
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
-                             ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse |
-                             ImGuiWindowFlags_NoDocking;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 16.0f));
-
-    if (ImGui::Begin("##MainContent", nullptr, flags)) {
-        switch (selected_item_) {
-            case SidebarItem::Dashboard:
-                if (dashboard_) dashboard_->Render();
-                break;
-            case SidebarItem::Hardware:
-                if (hardware_) hardware_->Render();
-                break;
-            case SidebarItem::Allocation:
-                if (allocation_) allocation_->Render();
-                break;
-            case SidebarItem::Analytics:
-                if (analytics_) analytics_->Render();
-                break;
-            case SidebarItem::Jobs:
-                if (job_monitor_) job_monitor_->Render();
-                break;
-            case SidebarItem::Models:
-                if (model_browser_) model_browser_->Render();
-                break;
-            case SidebarItem::FineTuning:
-                if (fine_tuning_) fine_tuning_->Render();
-                break;
-            case SidebarItem::Deploy:
-                if (deployment_) deployment_->Render();
-                break;
-            case SidebarItem::APIKeys:
-                if (api_keys_) api_keys_->Render();
-                break;
-            case SidebarItem::Settings:
-                if (settings_) settings_->Render();
-                break;
-            case SidebarItem::Logs:
-                if (logs_) logs_->Render();
-                break;
-            case SidebarItem::Account:
-                if (account_settings_) account_settings_->Render();
-                break;
-            default:
-                ImGui::Text("Select an item from the sidebar");
-                break;
+            if (Link(Face::Small, node.start->label, node.start->enabled)) Do(node.start->action);
+            ui::Tooltip(node.start->hint.c_str());
         }
     }
-    ImGui::End();
-
+    ImGui::EndChild();
     ImGui::PopStyleVar();
-}
-
-void ServerMainWindow::RenderStatusBar() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float status_bar_height = 28.0f;
-
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + viewport->WorkSize.y - status_bar_height));
-    ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x, status_bar_height));
-
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
-                             ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoScrollbar |
-                             ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoDocking;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
-
-    if (ImGui::Begin("##StatusBar", nullptr, flags)) {
-        // Left side - Status
-        ImGui::Text("%s Ready", ICON_FA_CIRCLE_CHECK);
-
-        ImGui::SameLine(150);
-        ImGui::Text("%s Jobs: %d", ICON_FA_BARS_PROGRESS, active_jobs_count_);
-
-        ImGui::SameLine(280);
-        ImGui::Text("%s Models: %d", ICON_FA_CUBE, deployed_models_count_);
-
-        // Right side - Version
-        ImGui::SameLine(ImGui::GetWindowWidth() - 150);
-        ImGui::TextDisabled("CyxWiz Server Node v0.3.0");
-    }
-    ImGui::End();
-
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
 }
 
-void ServerMainWindow::BuildInitialDockLayout() {
-    // For now, we're using fixed layout instead of docking
-    // Docking can be added later if needed
+void ServerMainWindow::Contents(const core::NodeWindow& node) {
+    if (!node.late.empty()) {
+        ui::NoticeLine(node.late, ToneColour(core::WindowTone::Caution));
+        Gap(6.0f);
+    }
+    if (page_ == Page::Settings) return settings_page_.Render(settings_);
+    // Without a node the other pages have nothing to show; they say what the overview says
+    if (page_ == Page::Overview || !node.runs) {
+        bool goes_on = !settings_.knows_node_goes_on;
+        const auto asked = overview_.Render(node, &goes_on);
+        settings_.knows_node_goes_on = !goes_on;
+        if (asked.action) Do(*asked.action);
+        if (asked.go == OverviewPage::Go::Devices) page_ = Page::Devices;
+        if (asked.go == OverviewPage::Go::Jobs) page_ = Page::Jobs;
+        return;
+    }
+    if (page_ == Page::Jobs) return jobs_.Render();
+    if (page_ == Page::Models) {
+        if (models_.Render()) page_ = Page::Settings;
+        return;
+    }
+    if (page_ == Page::Logs) return logs_.Render();
+    allocation_.Render();
+    Gap(24.0f);
+    RenderHardware(node_.Answers());
 }
 
-void ServerMainWindow::ResetDockLayout() {
-    first_frame_ = true;
-}
-
-// StateObserver callbacks
-void ServerMainWindow::OnJobsChanged() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        active_jobs_count_ = static_cast<int>(state_manager->GetActiveJobs().size());
+void ServerMainWindow::Do(NodeAction action) {
+    switch (action) {
+        case NodeAction::SignIn: other_account_ = true; return;
+        case NodeAction::ChooseDevices: page_ = Page::Devices; return;
+        case NodeAction::OpenSettings: page_ = Page::Settings; return;
+        default: node_.Do(action);
     }
 }
 
-void ServerMainWindow::OnDeploymentsChanged() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        deployed_models_count_ = static_cast<int>(state_manager->GetDeployments().size());
-    }
-}
-
-void ServerMainWindow::OnMetricsUpdated() {
-    // Dashboard panel will handle this
-}
-
-void ServerMainWindow::OnConnectionStatusChanged() {
-    // Connection status is read directly in RenderSidebar
-}
-
-} // namespace cyxwiz::servernode::gui
+}  // namespace cyxwiz::servernode::gui

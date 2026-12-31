@@ -193,6 +193,19 @@ Avoid evaluating after every primitive. Avoid using host reads as a JIT flush.
 Track allocations and synchronize only when evidence or an external output
 requires it.
 
+A kernel's inputs and outputs are its arguments, and the device caps their
+total size: 4352 bytes on NVIDIA OpenCL, 1024 on Intel's integrated GPU under
+macOS (`CL_DEVICE_MAX_PARAMETER_SIZE`). Arrays evaluated together
+(`EvalArrays`, `EvalArrayList`) share one kernel, so the inputs of all of them
+count. A list sized on one device can be refused on another: sixteen
+per-weight running means in one launch stopped training on the integrated GPU
+at its second progress report (`CL_INVALID_KERNEL` at `clCreateKernel`), while
+the tests passed on ArrayFire CPU. Evaluate together only arrays that share
+work, and keep each expression to few inputs. Evaluate independent carried
+values, one per parameter tensor, one at a time. A value whose expression
+gains inputs after its first update (a first sample, then a running mean)
+needs a test past its second update with as many tensors as a real model has.
+
 Cache small immutable device tensors, such as class weights, when reuse avoids
 per-batch upload. Invalidate or rebuild cache state when shape, values, dtype,
 device context, or ownership can change.

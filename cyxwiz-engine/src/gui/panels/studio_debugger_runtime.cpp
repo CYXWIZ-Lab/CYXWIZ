@@ -34,7 +34,24 @@ void Timing(const char* name, float ms, const char* tip) {
 }
 
 std::string Position(const Event& e) {
-    return "Epoch " + std::to_string(e.epoch) + "    Batch " + std::to_string(e.batch);
+    if (e.epoch <= 0) return "Run event";
+    auto text = "Epoch " + std::to_string(e.epoch);
+    if (e.batch > 0) text += "    Batch " + std::to_string(e.batch);
+    return text;
+}
+
+bool MatchesScope(const Event& e, int scope) {
+    switch (scope) {
+        case 1: return e.stage == "ValidationCompleted" || e.stage == "ValidationSkipped";
+        case 2: return e.metric_scope == "checkpoint" || e.stage == "CheckpointRestored" ||
+                       e.stage.starts_with("ResumeCheckpoint.");
+        case 3: return e.training_task;
+        case 4: return e.stage == "CheckpointRestored" || e.stage == "HeldOutTestCompleted";
+        case 5: return e.metric_scope == "background";
+        case 6: return e.metric_scope == "batch" || e.metric_scope == "train" ||
+                       e.stage == "TrainingTerminal" || e.stage == "EarlyStopped";
+        default: return true;
+    }
 }
 
 Events Requests(const TrainingTraceSummary& trace) {
@@ -92,7 +109,7 @@ std::string StudioDebuggerPanel::EventKey(const TrainingTraceEvent& e) const {
 std::vector<const TrainingTraceEvent*> StudioDebuggerPanel::VisibleEvents() const {
     auto rows = Window(session_.training_trace, selected_runtime_event_key_);
     std::erase_if(rows, [&](const auto* e) {
-        return (timed_only_ && e->duration_ms <= 0) || (event_batch_ && e->batch != event_batch_) ||
+        return !MatchesScope(*e, event_scope_) || (timed_only_ && e->duration_ms <= 0) || (event_batch_ && e->batch != event_batch_) ||
                (!ContainsIgnoreCase(e->stage, event_filter_) && !ContainsIgnoreCase(e->thread_id, event_filter_) &&
                 !ContainsIgnoreCase(e->message, event_filter_) && !ContainsIgnoreCase(e->status, event_filter_));
     });
@@ -103,6 +120,11 @@ void StudioDebuggerPanel::RenderEventPicker() {
     ImGui::SetNextItemWidth(std::min(220.f, ImGui::GetContentRegionAvail().x));
     bool changed =
         ImGui::InputTextWithHint("##filter", "Stage, thread or message", event_filter_, sizeof(event_filter_));
+    SameLineIfFits(166.f);
+    ImGui::SetNextItemWidth(std::min(158.f, ImGui::GetContentRegionAvail().x));
+    changed |= ImGui::Combo("##scope", &event_scope_,
+                            "All events\0Validation\0Checkpoints\0Training tasks\0Model and test\0Background\0Training\0");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Filter recorded events by their role in this run");
     SameLineIfFits(105.f);
     changed |= ImGui::Checkbox("Timed only", &timed_only_);
     SameLineIfFits(138.f);
@@ -113,6 +135,7 @@ void StudioDebuggerPanel::RenderEventPicker() {
         ImGui::SetTooltip("Enter 0 to include all batches");
     SameLineIfFits(73.f);
     if (ui::GhostButton("Clear")) {
+        event_scope_ = 0;
         event_filter_[0] = 0;
         event_batch_ = 0;
         timed_only_ = false;
@@ -156,6 +179,19 @@ void StudioDebuggerPanel::RenderEventList() {
     ImGui::TableHeadersRow();
     ImGuiListClipper clipper;
     clipper.Begin(int(rows.size()));
+    const auto anchor = ImGui::GetID("##focusedEvent");
+    const auto selected = static_cast<int>(ImGui::GetID(selected_runtime_event_key_.c_str()));
+    auto* state = ImGui::GetStateStorage();
+    int reveal = -1;
+    if (!selected_runtime_event_key_.empty() && state->GetInt(anchor) != selected) {
+        for (int i = 0; i < int(rows.size()); ++i) {
+            if (EventKey(*rows[i]) != selected_runtime_event_key_) continue;
+            reveal = i;
+            clipper.IncludeItemByIndex(i);
+            state->SetInt(anchor, selected);
+            break;
+        }
+    }
     while (clipper.Step())
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
             const auto& e = *rows[i];
@@ -173,15 +209,19 @@ void StudioDebuggerPanel::RenderEventList() {
             if (ImGui::Selectable(e.stage.c_str(), key == selected_runtime_event_key_,
                                   ImGuiSelectableFlags_SpanAllColumns))
                 selected_runtime_event_key_ = key;
+            if (i == reveal) ImGui::SetScrollHereY(.5f);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s   %s\n%s", e.stage.c_str(), Position(e).c_str(), e.message.c_str());
             ImGui::TableNextColumn();
-            ImGui::Text("%d", e.batch);
+            if (e.batch > 0) ImGui::Text("%d", e.batch);
+            else ImGui::TextDisabled("-");
             ImGui::TableNextColumn();
             if (memory)
                 ImGui::Text("%llu", static_cast<unsigned long long>(e.af_allocated_bytes));
-            else
+            else if (e.duration_ms > 0)
                 ImGui::Text("%.4f", e.duration_ms);
+            else
+                ImGui::TextDisabled("-");
             if (wide) {
                 ImGui::TableNextColumn();
                 if (memory)
@@ -248,6 +288,7 @@ void StudioDebuggerPanel::RenderLoader() {
     SameLineIfFits(160.f);
     if (ui::SecondaryButton("Open in Timeline", true, "Clear filters and select this exact batch request")) {
         selected_runtime_event_key_ = EventKey(e);
+        event_scope_ = 0;
         event_batch_ = 0;
         event_filter_[0] = 0;
         timed_only_ = false;
@@ -330,6 +371,10 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
     const int view = section_view_[static_cast<int>(active_section_)];
     const auto& trace = session_.training_trace;
     if (view == 9) {
+        if (show_health_) {
+            RenderHealthInspector();
+            return;
+        }
         ImGui::TextColored(DebuggerBright(), "Tensor watch");
         Field("Capture", layer_capture_run_id_);
         Field("Snapshot", layer_capture_label_);
@@ -366,8 +411,25 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
         Field("Sequence", std::to_string(e.sequence));
     Field("Thread", e.thread_id);
     Field("Time", e.timestamp);
-    Timing("Host time", e.duration_ms, "Time on the host can include dispatch without device completion");
-    Field("Backend", e.stage_backend);
+    Timing(e.stage == "TrainingEpochCompleted" ? "Epoch time" : "Host time", e.duration_ms > 0 ? e.duration_ms : -1.f, "Time on the host can include dispatch without device completion");
+    Field("Event device", e.stage_backend.empty() ? std::string{} :
+          e.stage_backend + ":" + std::to_string(e.stage_device_id) + " " + e.stage_device_name);
+    if (e.stage_backend.empty())
+        Field("Run device", trace.effective_backend.empty() ? std::string{} :
+              trace.effective_backend + ":" + std::to_string(trace.effective_device_id) + " " + trace.effective_device_name);
+    if (e.reading) {
+        const auto& s = *e.reading;
+        Field("Scope", e.metric_scope);
+        Field("Loss", ScoreNumber(s.loss));
+        Field("Result", ScoreText(trace.scores.kind, s, e.metric_scope == "batch"));
+        if (!s.detail.empty()) Field("Breakdown", s.detail);
+        if (s.step >= 0) Field("Step", std::to_string(s.step));
+        if (s.samples) Field("Samples", std::to_string(s.samples));
+    } else if (e.stage == "ValidationCompleted" || e.stage == "BestCheckpointUpdated" || e.stage == "CheckpointRestored") {
+        Field("Validation loss", ScoreNumber(e.validation_loss));
+        ImGui::TextDisabled("Metric type not recorded");
+    }
+    if (!e.checkpoint_path.empty()) Field("Checkpoint", e.checkpoint_path);
     if (!e.message.empty())
         ImGui::TextWrapped("%s", e.message.c_str());
     ImGui::Separator();
@@ -382,6 +444,13 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
 void StudioDebuggerPanel::RenderWatches() {
     RefreshLayerCaptureSource();
     ImGui::BeginChild("##watched");
+    if (ui::SecondaryButton(show_health_ ? "Tensor watches" : "Health over time")) show_health_ = !show_health_;
+    ImGui::SetItemTooltip("Switch between individual tensor checks and sustained changes over several observations.");
+    if (show_health_) {
+        RenderHealth();
+        ImGui::EndChild();
+        return;
+    }
     ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Tensor watches");
     SameLineIfFits(182.f);
     if (ui::SecondaryButton("Live breakpoints", true, "Watch the next training run on the worker"))

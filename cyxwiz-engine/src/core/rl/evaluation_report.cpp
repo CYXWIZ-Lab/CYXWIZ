@@ -77,7 +77,8 @@ std::string EvaluationJson(const EvaluationRecord& record) {
             const auto& part = record.results[p][c];
             json episodes = json::array();
             for (const auto& e : part.episodes)
-                episodes.push_back({{"return", e.total_return}, {"steps", e.steps}, {"ended", Ended(part, e)}});
+                episodes.push_back({{"return", e.total_return}, {"steps", e.steps}, {"ended", Ended(part, e)},
+                                    {"initial_observation_sha256", e.initial_observation_sha256}});
             results.push_back({{"player", spec.players[p].name},
                                {"condition", spec.conditions[c].name},
                                {"mean_return", part.MeanReturn()},

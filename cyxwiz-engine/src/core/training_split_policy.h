@@ -42,9 +42,8 @@ struct TrainingSplitFold {
 // with partition 1 / 2, so the Training branch's steps (fitted on the Train
 // rows) transform them as well; a supplied role's share is 0. None when the
 // graph has no Data Split, is a time series (its own split marks rows),
-// neither shuffles nor stratifies and supplies no input (the rows keep their
-// order), or supplies an input while the Training branch has more than one
-// Data Input.
+// or has a simple ordered split without a fitted step on one source.
+// Supplied roles also require a unique training input.
 struct TrainingSplitPolicy {
     std::string label_column;
     float train = 0.8f;
@@ -53,7 +52,7 @@ struct TrainingSplitPolicy {
     uint32_t seed = 42;
     bool stratified = false;
     bool shuffle = true;
-    int training_input = -1;    // the Data Input the supplied rows join (-1: none supplied)
+    int training_input = -1;    // unique training source, or -1 for legacy / multiple inputs
     int validation_input = -1;  // the Data Input on the Split's Validation pin
     int test_input = -1;        // the Data Input on the Split's Test pin
     std::string validation_label_column;  // its label column, renamed to label_column
@@ -66,11 +65,28 @@ struct TrainingSplitPolicy {
     // time-to-event graph (Cox Loss) keeps each part's share of events, by
     // its event column (owner D7, TOFIX272). Empty: the label.
     std::string stratify_column;
+    // When the source table lacks stratify_column (a data step makes it: a
+    // Rename Columns before a Cox Model), this column instead: the Data
+    // Input's own event column (TOFIX272 272.3). Empty: none.
+    std::string stratify_fallback_column;
+    // The column above, or the label, is the one the graph's model step
+    // learns, and neither the Data Split nor the Data Input names one: its
+    // shares are kept when the source's rows can say them. A data step may
+    // still make the column into what the model reads (text into a number),
+    // so a column that cannot be read there leaves the split unstratified
+    // instead of stopping the run (TOFIX274 274.2c).
+    bool shares_by_model = false;
     // The parts are made of whole classes of label_column (the Data Split's
     // Parts are made of); `stratified` has no say then.
     bool whole_classes = false;
     // A cross-validation's fold: the rows are marked by it (see above).
     std::optional<TrainingSplitFold> fold;
+    // Train on all rows after a cross-validation (TOFIX272 272.4): the rows
+    // are marked by the split, then its validation rows (1) are marked 0 with
+    // its training rows, so the steps that learn from the Train rows learn
+    // from the whole pool the folds used; its test rows stay 2. A separate
+    // Validation input has no place in it.
+    bool all_rows = false;
     bool Supplies() const { return validation_input >= 0 || test_input >= 0; }
 };
 
@@ -80,10 +96,12 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
                         {"test", policy.test}, {"seed", policy.seed}, {"stratified", policy.stratified},
                         {"shuffle", policy.shuffle}};
     if (policy.continuous_target) j["continuous_target"] = true;
+    if (policy.training_input >= 0) j["training_input"] = policy.training_input;
     if (policy.whole_classes) j["whole_classes"] = true;
     if (!policy.stratify_column.empty()) j["stratify_column"] = policy.stratify_column;
+    if (!policy.stratify_fallback_column.empty()) j["stratify_fallback_column"] = policy.stratify_fallback_column;
+    if (policy.shares_by_model) j["shares_by_model"] = true;
     if (policy.Supplies()) {
-        j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
         j["test_input"] = policy.test_input;
         j["validation_label_column"] = policy.validation_label_column;
@@ -97,6 +115,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
         if (!f.given_folds.empty()) j["fold"]["given_folds"] = f.given_folds;
         if (!f.given_validation.empty()) j["fold"]["given_validation"] = f.given_validation;
     }
+    if (policy.all_rows) j["all_rows"] = true;
     return j;
 }
 
@@ -113,6 +132,8 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
     policy.shuffle = it->value("shuffle", policy.shuffle);
     policy.continuous_target = it->value("continuous_target", false);
     policy.stratify_column = it->value("stratify_column", std::string());
+    policy.stratify_fallback_column = it->value("stratify_fallback_column", std::string());
+    policy.shares_by_model = it->value("shares_by_model", false);
     policy.whole_classes = it->value("whole_classes", false);
     policy.training_input = it->value("training_input", policy.training_input);
     policy.validation_input = it->value("validation_input", policy.validation_input);
@@ -134,6 +155,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
             fold.given_validation = given->get<std::vector<std::vector<int>>>();
         policy.fold = std::move(fold);
     }
+    policy.all_rows = it->value("all_rows", false);
     return policy;
 }
 

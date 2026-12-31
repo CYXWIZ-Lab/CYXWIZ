@@ -100,7 +100,9 @@ af::array Pcen(const af::array& features, const AudioFeatureSpec& spec, const Pc
 
     // The smoother's weight for a new frame, from the time constant in frames.
     const double t = static_cast<double>(pcen.time_constant) * spec.sample_rate / spec.HopLength();
-    const double weight = (std::sqrt(1.0 + 4.0 * t * t) - 1.0) / (2.0 * t * t);
+    // Rationalize the numerator. Subtracting 1 from sqrt(1+4t^2)
+    // loses the update entirely for short time constants (w tends to 1).
+    const double weight = 2.0 / (std::sqrt(1.0 + 4.0 * t * t) + 1.0);
 
     // M(f) = (1 - w) M(f - 1) + w E(f), M(0) = E(0), without a loop over
     // frames: after pass k a value holds its last 2^k terms, all of them 0 or

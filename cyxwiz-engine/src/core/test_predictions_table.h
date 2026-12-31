@@ -24,6 +24,8 @@ inline constexpr const char* kTestPredictionsSourceKey = "source_dataset";
 // the class names (one per line, a classifier's), the test loss and the
 // seconds it took (as text), and "partial" = "true" for a quick test.
 inline constexpr const char* kTestPredictionsClassNamesKey = "class_names";
+// Only for multiline labels. Older readers still see one display name per line.
+inline constexpr const char* kTestPredictionsClassNamesJsonKey = "class_names_json";
 inline constexpr const char* kTestPredictionsLossKey = "test_loss";
 inline constexpr const char* kTestPredictionsSecondsKey = "seconds";
 inline constexpr const char* kTestPredictionsPartialKey = "partial";
@@ -44,6 +46,10 @@ struct TestPredictionsSource {
     std::vector<std::string> files{};
     uint64_t model_serial = 0;  // written when not 0
 };
+
+// Read a complete column of integer IDs without rounding through double.
+// Discard the output on failure (missing, fractional or out of range).
+bool ReadPredictionIntegers(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out);
 
 // The model serial a table was made by; 0 when it does not say.
 uint64_t TestPredictionsModelSerial(const arrow::Table& table);

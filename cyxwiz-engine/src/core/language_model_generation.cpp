@@ -99,7 +99,17 @@ std::vector<std::string> ValidateLanguageModelGenerationConfig(
     if (!std::isfinite(config.length_penalty)) {
         issues.emplace_back("length_penalty must be finite");
     }
+    if (config.eos_token_id >= 0 &&
+        std::find(config.blocked_token_ids.begin(), config.blocked_token_ids.end(), config.eos_token_id) !=
+            config.blocked_token_ids.end()) {
+        issues.emplace_back("blocked_token_ids must not hold the end token");
+    }
     return issues;
+}
+
+std::vector<int64_t> BlockedGenerationTokenIds(int64_t pad_token_id, int64_t eos_token_id) {
+    if (pad_token_id < 0 || pad_token_id == eos_token_id) return {};
+    return {pad_token_id};
 }
 
 void RequireValidLanguageModelGenerationConfig(
@@ -176,17 +186,18 @@ std::vector<NextTokenCandidate> BuildNextTokenDistribution(
                                exp_sum);
     }
 
-    std::sort(candidates.begin(),
-              candidates.end(),
-              [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
-                  if (a.probability == b.probability) {
-                      return a.token_id < b.token_id;
-                  }
-                  return a.probability > b.probability;
-              });
-
+    const auto likelier = [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
+        if (a.probability == b.probability) {
+            return a.token_id < b.token_id;
+        }
+        return a.probability > b.probability;
+    };
     if (config.top_k > 0 && candidates.size() > config.top_k) {
+        std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(config.top_k),
+                          candidates.end(), likelier);
         candidates.resize(config.top_k);
+    } else {
+        std::sort(candidates.begin(), candidates.end(), likelier);
     }
 
     if (config.min_p > 0.0f && !candidates.empty()) {
@@ -327,6 +338,29 @@ void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>&
             if (valid(banned)) logits[static_cast<size_t>(banned)] = -std::numeric_limits<float>::infinity();
         }
     }
+    // Last, so that no penalty above gives a blocked token a score again.
+    for (const int64_t id : config.blocked_token_ids)
+        if (valid(id)) logits[static_cast<size_t>(id)] = -std::numeric_limits<float>::infinity();
+}
+
+// The token that greedy decoding writes next, without the probabilities of all others. -1: two are
+// so close that their probabilities may round to the same number, or a score is none; the
+// distribution settles that.
+int64_t ClearlyBestToken(const std::vector<float>& logits, float temperature) {
+    float best = -std::numeric_limits<float>::infinity(), second = best;
+    size_t token = 0;
+    for (size_t i = 0; i < logits.size(); ++i) {
+        const float scaled = logits[i] / temperature;
+        if (std::isnan(scaled)) return -1;
+        if (scaled > best) {
+            second = best;
+            best = scaled;
+            token = i;
+        } else {
+            second = std::max(second, scaled);
+        }
+    }
+    return std::isfinite(best) && best - second > 1e-4f ? static_cast<int64_t>(token) : -1;
 }
 
 // The last position's logits as host values, checked for shape.
@@ -352,8 +386,7 @@ LanguageModelGenerationResult GenerateWithForward(
     size_t start_offset,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
-    uint32_t seed,
-    bool keep_steps) {
+    uint32_t seed) {
 
     RequireValidLanguageModelGenerationConfig(config);
     if (prompt_ids.empty()) {
@@ -379,7 +412,9 @@ LanguageModelGenerationResult GenerateWithForward(
     std::vector<int64_t> generated = prompt_ids;
     std::vector<int64_t> new_tokens;
     new_tokens.reserve(config.max_new_tokens);
-    if (keep_steps) result.steps.reserve(config.max_new_tokens);
+    if (config.keep_steps) result.steps.reserve(config.max_new_tokens);
+    const bool best_alone = !config.keep_steps && !config.on_step &&
+                            config.sampling_mode == LanguageModelSamplingMode::Greedy;
 
     std::mt19937 rng(seed);
     result.used_kv_cache = use_cache;
@@ -402,27 +437,23 @@ LanguageModelGenerationResult GenerateWithForward(
         std::vector<float> logits_values = LastLogits(logits, fed, "GenerateTokenIdsWithReport");
         const size_t vocab = logits_values.size();
         ApplyLogitPenalties(logits_values, generated, prompt_ids.size(), config);
-        auto selection = SelectNextTokenFromLogits(
-            logits_values,
-            1,
-            1,
-            vocab,
-            config,
-            rng,
-            0);
+        NextTokenSelection selection;
+        selection.token_id = best_alone ? ClearlyBestToken(logits_values, config.temperature) : -1;
+        if (selection.token_id < 0)
+            selection = SelectNextTokenFromLogits(logits_values, 1, 1, vocab, config, rng, 0);
 
-        // The IDs-only caller may stream the current distribution, but it
+        // A caller that keeps no steps may stream the current distribution, but it
         // does not need the previous tokens' vocabulary-sized distributions.
         LanguageModelGenerationStep current{
             step, generated.size(), selection.token_id, selection.probability, std::move(selection.candidates)};
-        if (keep_steps) result.steps.push_back(std::move(current));
+        if (config.keep_steps) result.steps.push_back(std::move(current));
         generated.push_back(selection.token_id);
         new_tokens.push_back(selection.token_id);
         result.remaining_budget = RemainingGenerationBudget(
             config.max_new_tokens - new_tokens.size(),
             generated.size(),
             config.max_context_tokens);
-        if (config.on_step) config.on_step(keep_steps ? result.steps.back() : current);
+        if (config.on_step) config.on_step(config.keep_steps ? result.steps.back() : current);
 
         if (config.eos_token_id >= 0 &&
             selection.token_id == config.eos_token_id) {
@@ -549,12 +580,13 @@ LanguageModelGenerationResult GenerateBeamSearch(
     return result;
 }
 
-LanguageModelGenerationResult GenerateSequential(
+}  // namespace
+
+LanguageModelGenerationResult GenerateTokenIdsWithReport(
     SequentialModel& model,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
-    uint32_t seed,
-    bool keep_steps) {
+    uint32_t seed) {
     if (config.num_beams > 1) {
         if (config.reuse_cache) config.reuse_cache->clear();
         return GenerateBeamSearch([&model](const Tensor& input) { return model.Forward(input); }, prompt_ids, config);
@@ -582,7 +614,7 @@ LanguageModelGenerationResult GenerateSequential(
         [&model, use_cache](const Tensor& input, size_t offset) {
             return use_cache ? model.ForwardIncremental(input, offset) : model.Forward(input);
         },
-        use_cache, start_offset, prompt_ids, config, seed, keep_steps);
+        use_cache, start_offset, prompt_ids, config, seed);
     // Cancellation before the first forward leaves the prompt unevaluated.
     // Let CacheRelease discard the stale prefix and the model state together.
     if (result.new_token_ids.empty()) {
@@ -601,16 +633,6 @@ LanguageModelGenerationResult GenerateSequential(
     return result;
 }
 
-}  // namespace
-
-LanguageModelGenerationResult GenerateTokenIdsWithReport(
-    SequentialModel& model,
-    const std::vector<int64_t>& prompt_ids,
-    const LanguageModelGenerationConfig& config,
-    uint32_t seed) {
-    return GenerateSequential(model, prompt_ids, config, seed, /*keep_steps=*/true);
-}
-
 LanguageModelGenerationResult GenerateTokenIdsWithReport(
     IExecutableModel& model,
     const std::vector<int64_t>& prompt_ids,
@@ -623,7 +645,7 @@ LanguageModelGenerationResult GenerateTokenIdsWithReport(
         return GenerateBeamSearch([&model](const Tensor& input) { return model.Forward(input); }, prompt_ids, config);
     return GenerateWithForward(
         [&model](const Tensor& input, size_t) { return model.Forward(input); },
-        false, 0, prompt_ids, config, seed, /*keep_steps=*/true);
+        false, 0, prompt_ids, config, seed);
 }
 
 std::vector<int64_t> GenerateTokenIdsWithConfig(
@@ -631,6 +653,8 @@ std::vector<int64_t> GenerateTokenIdsWithConfig(
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
     uint32_t seed) {
-    return GenerateSequential(model, prompt_ids, config, seed, /*keep_steps=*/false).token_ids;
+    auto ids_only = config;
+    ids_only.keep_steps = false;
+    return GenerateTokenIdsWithReport(model, prompt_ids, ids_only, seed).token_ids;
 }
 } // namespace cyxwiz

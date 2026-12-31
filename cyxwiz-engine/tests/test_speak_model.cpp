@@ -54,6 +54,7 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
+#include "shell_command_test_util.h"
 
 #include <cyxwiz/audio_processing.h>
 #include <cyxwiz/optimizer.h>
@@ -376,13 +377,10 @@ int SpeakInChild(int argc, char** argv) {
 }
 
 bool SpeakInFreshProcess(const fs::path& run, const std::string& text, const std::string& speaker, const fs::path& wav) {
-    std::string command = "\"" + this_program.string() + "\" --speak \"" + run.string() + "\" \"" + text + "\" \"" +
+    const std::string command = "\"" + this_program.string() + "\" --speak \"" + run.string() + "\" \"" + text + "\" \"" +
                           speaker + "\" \"" + wav.string() + "\"";
-#ifdef _WIN32
-    command = "\"" + command + "\"";  // cmd.exe takes the outer pair away
-#endif
     std::fflush(stdout);
-    return std::system(command.c_str()) == 0;
+    return cyxwiz::test::RunShellCommand(command) == 0;
 }
 
 // --- The trained cases --------------------------------------------------

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-30
 related:
   - ../../concepts/model-formats.md
   - serve-a-model.md
@@ -20,6 +20,9 @@ redirect_from:
 Use this when a graph has trained and you want to keep the model, use its
 weights in another framework, or open it again later. What each format
 holds is explained in [Model formats](../../concepts/model-formats.md).
+A graph that trains no network and fits a **Cox Model** or trees is exported
+another way: see
+[Run a table model without the Engine](run-a-table-model-without-the-engine.md).
 
 ## Before you start
 
@@ -42,7 +45,8 @@ holds is explained in [Model formats](../../concepts/model-formats.md).
    switching the format changes the extension. **Browse...** picks another
    file.
 4. For a package, set **Include**: **Graph** and **Training history**
-   (loss and accuracy per epoch).
+   (loss and accuracy per epoch, the run's own measure when it has one, such
+   as a C-index, and the epoch the run judged best).
    - **Graph** is ticked and cannot be cleared for a graph with branches
      (Split, Add, Concatenate, multi-input layers) or with an extension
      node: the graph is what rebuilds the model around the weights. Hover
@@ -86,7 +90,9 @@ sequence vocabularies together. To use a newer export, stop the server and
 load the updated package.
 
 1. Choose **Deploy > Model Serving**. **Embedded** opens without a sign-in.
-   See [Serve a model](serve-a-model.md) for package and port settings.
+   See [Serve a model](serve-a-model.md) for package and port settings. A
+   [server node](../../server-and-cloud/server-node/serve-models.md) on this
+   computer serves the package also while the Engine is closed.
 2. Choose **File**, open a `.cyxmodel` package with its graph, and select
    **Start Server**. **Active Deployments** shows the prediction endpoint.
 3. To change the model or device, choose **Stop** under **Active Deployments**.

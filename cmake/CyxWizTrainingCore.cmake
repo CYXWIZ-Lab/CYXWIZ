@@ -85,6 +85,8 @@ add_library(cyxwiz-training-hooks STATIC
     # Here, not in training-core: python_node_bundle hashes the bundle code, and
     # GNU ld resolves a static library only from the libraries after it.
     ${_cyxwiz_engine_src}/core/sha256_digest.cpp
+    # A file one holder has at a time: the Engine's instance number, a training run's folder
+    ${_cyxwiz_engine_src}/core/exclusive_file.cpp
     # The Engine's folder, for what ships beside it (core/user_folders.h).
     ${_cyxwiz_engine_src}/core/executable_directory.cpp
 )
@@ -109,6 +111,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/episode_terms.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
+    ${_cyxwiz_engine_src}/core/rl/run_progress.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
     ${_cyxwiz_engine_src}/core/rl/learner_networks.cpp
     ${_cyxwiz_engine_src}/core/fused_work_limit.cpp
@@ -162,7 +165,13 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
     ${_cyxwiz_engine_src}/core/studio_recording.cpp
     ${_cyxwiz_engine_src}/core/studio_live_debug.cpp
+    ${_cyxwiz_engine_src}/core/rolling_capture.cpp
+    ${_cyxwiz_engine_src}/core/rolling_store.cpp
+    ${_cyxwiz_engine_src}/core/studio_health.cpp
+    ${_cyxwiz_engine_src}/core/studio_health_presentation.cpp
     ${_cyxwiz_engine_src}/core/backward_history.cpp
+    ${_cyxwiz_engine_src}/core/update_history.cpp
+    ${_cyxwiz_engine_src}/core/update_capture.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
@@ -213,6 +222,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
     ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/model_importer.cpp
+    ${_cyxwiz_engine_src}/core/formats/cyxmodel_format.cpp
+    ${_cyxwiz_engine_src}/core/formats/cyxmodel_archive.cpp
     ${_cyxwiz_engine_src}/core/loaded_model.cpp
     ${_cyxwiz_engine_src}/core/speak_plan.cpp
     ${_cyxwiz_engine_src}/core/speak_model.cpp
@@ -238,6 +250,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/held_training_input.cpp
     ${_cyxwiz_engine_src}/core/new_node_graph_defaults.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp
+    ${_cyxwiz_engine_src}/core/parameter_visibility.cpp
     ${_cyxwiz_engine_src}/core/extension_node_metadata.cpp
     ${_cyxwiz_engine_src}/core/pipeline_runtime_capabilities.cpp
     ${_cyxwiz_engine_src}/core/sequence_arrow_batcher.cpp

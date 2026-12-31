@@ -48,9 +48,16 @@ message NodeInfo {
   NodePricing pricing = 25;                // Pricing configuration
 
   // Measured training capability (TOFIX118 P3). compute_score (11) is the
-  // best current training benchmark in tokens/s over these routes.
-  repeated RouteCapability routes = 26;    // each route this machine verified
+  // current training benchmark, in tokens/s, of the route jobs take there.
+  repeated RouteCapability routes = 26;    // each verified route on a device the owner lends
   EnvironmentFingerprint environment = 27;
+
+  NotOffered not_offered = 28;             // why nobody can reserve it while is_online is false
+}
+
+enum NotOffered {
+  NOT_OFFERED_UNSPECIFIED = 0;    // it does not say, or it is offered
+  NOT_OFFERED_OWNER_USES_IT = 1;  // its owner's own programs keep the lent card busy; it comes back by itself
 }
 
 // A device route the node verified (route-qualification evidence) and how
@@ -170,6 +177,7 @@ message HeartbeatResponse {
   bool keep_alive = 2;
   repeated string jobs_to_cancel = 3;
   Error error = 4;
+  int64 reserved_until = 5;  // Unix time; the node hears it before the first job comes. 0: nobody has it
 }
 
 // Job assignment (Central Server -> Server Node)
@@ -349,6 +357,10 @@ message ListNodesRequest {
   // Sorting (reuse FindNodesRequest.SortBy enum)
   FindNodesRequest.SortBy sort_by = 8;
   bool sort_descending = 9;            // Default is ascending
+
+  // With online_only: also the nodes that are there and whose owner uses them now
+  // (is_online false, not_offered says it). After the online ones.
+  bool also_used_by_owner = 10;
 }
 
 message ListNodesResponse {

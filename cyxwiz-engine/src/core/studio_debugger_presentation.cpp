@@ -1,4 +1,5 @@
 #include "studio_debugger_presentation.h"
+#include "loss_node_types.h"
 
 #include <algorithm>
 #include <cctype>
@@ -86,6 +87,7 @@ const char* StudioDebuggerOutcomeLabel(StudioDebuggerOutcome outcome) {
         case StudioDebuggerOutcome::NotStarted: return "Not started";
         case StudioDebuggerOutcome::Running: return "Running";
         case StudioDebuggerOutcome::Passed: return "Passed";
+        case StudioDebuggerOutcome::Partial: return "Partial coverage";
         case StudioDebuggerOutcome::NeedsAttention: return "Needs attention";
         case StudioDebuggerOutcome::Failed: return "Failed";
         case StudioDebuggerOutcome::Stopped: return "Stopped";
@@ -99,6 +101,7 @@ const char* StudioDebuggerOutcomeKey(StudioDebuggerOutcome outcome) {
         case StudioDebuggerOutcome::NotStarted: return "not_started";
         case StudioDebuggerOutcome::Running: return "running";
         case StudioDebuggerOutcome::Passed: return "passed";
+        case StudioDebuggerOutcome::Partial: return "partial";
         case StudioDebuggerOutcome::NeedsAttention: return "needs_attention";
         case StudioDebuggerOutcome::Failed: return "failed";
         case StudioDebuggerOutcome::Stopped: return "stopped";
@@ -111,7 +114,7 @@ bool ParseStudioDebuggerOutcomeKey(const std::string& key, StudioDebuggerOutcome
     for (auto candidate : {StudioDebuggerOutcome::NotStarted, StudioDebuggerOutcome::Running,
                            StudioDebuggerOutcome::Passed, StudioDebuggerOutcome::NeedsAttention,
                            StudioDebuggerOutcome::Failed, StudioDebuggerOutcome::Stopped,
-                           StudioDebuggerOutcome::Unsupported}) {
+                           StudioDebuggerOutcome::Unsupported, StudioDebuggerOutcome::Partial}) {
         if (key == StudioDebuggerOutcomeKey(candidate)) {
             outcome = candidate;
             return true;
@@ -123,6 +126,7 @@ bool ParseStudioDebuggerOutcomeKey(const std::string& key, StudioDebuggerOutcome
 DebuggerTone StudioDebuggerOutcomeTone(StudioDebuggerOutcome outcome) {
     switch (outcome) {
         case StudioDebuggerOutcome::Passed: return DebuggerTone::Success;
+        case StudioDebuggerOutcome::Partial: return DebuggerTone::Warning;
         case StudioDebuggerOutcome::NeedsAttention: return DebuggerTone::Warning;
         case StudioDebuggerOutcome::Failed: return DebuggerTone::Danger;
         case StudioDebuggerOutcome::Running: return DebuggerTone::Info;
@@ -204,21 +208,66 @@ const char* StudioDebuggerDomainLabel(PreprocessingDomain domain) {
 SmokeCapability EvaluateSmokeCapability(const std::string& graph_domain) {
     SmokeCapability capability;
     const std::string domain = Lower(graph_domain);
-    if (domain == "text") {
-        capability.supported = true;
-        return capability;
+    capability.image_pipeline = domain == "image";
+    capability.supported = capability.image_pipeline || domain == "text" || domain == "audio" || domain == "tabular";
+    if (!capability.supported) {
+        capability.reason = domain == "time series"
+            ? "The Train membership of chronological windows cannot be verified."
+            : "Smoke Run needs an image, text, audio or tabular training source.";
+        capability.alternative = "Use Preflight to check the graph or Local Debug to inspect one step.";
     }
-    capability.supported = false;
-    capability.reason = domain.empty()
-        ? "Smoke Run needs a compiled graph with a loaded dataset."
-        : "Smoke Run supports text graphs only; this graph's data is " + graph_domain + ".";
-    capability.alternative =
-        "Use Local Debug to check the model on one sample, then Train.";
     return capability;
 }
 
+SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config) {
+    auto result = EvaluateSmokeCapability(StudioDebuggerDomainLabel(
+        config.is_time_series ? PreprocessingDomain::TimeSeries : config.preprocessing_domain));
+    result.batch_size = std::clamp(config.batch_size, 1, 32);
+    if (config.losses.size() > 1) {
+        result.local_supported = false;
+        result.reason = OneLossFeatureRefusal(config, "Smoke Run");
+        result.alternative = "Use Preflight to check every head, then Train for joint optimization.";
+    } else if (config.sequence_batch.enabled) {
+        result.reason = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
+    } else if (LossComparesRows(config.loss_type)) {
+        result.alternative = "Use Local Debug to inspect peers from one split. Train to evaluate the full risk set.";
+        result.reason = "A bounded batch cannot guarantee complete Cox risk sets.";
+    } else if (config.HasFields()) {
+        result.reason = "Named input parts need the paired training path.";
+    }
+    if (!result.reason.empty()) {
+        result.supported = false;
+        if (result.alternative.empty()) result.alternative = "Use Preflight to check the graph, then Train.";
+    }
+    return result;
+}
+
+StudioDebuggerStep RuntimeCoverage(const TrainingTraceSummary& trace, bool historical, bool heartbeat) {
+    auto step = Step("runtime", "Runtime evidence");
+    const bool observed = trace.available && (!trace.recent_events.empty() || !trace.loader_events.empty() ||
+        !trace.stage_timings.empty() || trace.transfer_event_count || trace.synchronization_event_count ||
+        trace.arrayfire_host_sync_count || trace.provider_dispatch_count || trace.host_upload_count);
+    step.state = observed && !historical ? StudioDebuggerStepState::Passed : StudioDebuggerStepState::Warning;
+    if (observed) step.detail = std::string(historical ? "Historical events only · " : "Live events · ") + trace.run_id;
+    else if (trace.available) step.detail = "Training summary only. No runtime events were recorded.";
+    else step.detail = heartbeat ? "Crash heartbeat only. No training events." : "No runtime evidence available.";
+    return step;
+}
+
+std::string DebuggerRunScope(const StudioDebuggerSnapshot& session) {
+    std::string label = StudioDebuggerRunModeLabel(session.mode);
+    if (session.mode == StudioDebuggerRunMode::Preflight) {
+        const bool pipeline = std::any_of(session.steps.begin(), session.steps.end(),
+            [](const auto& step) { return step.id == "pipeline"; });
+        label += pipeline ? " + Data Pipeline Check" : " · Configuration";
+    } else if (session.mode == StudioDebuggerRunMode::SmokeRun || session.mode == StudioDebuggerRunMode::FullWorkflow) {
+        label += " · Target " + std::to_string(session.smoke_result.requested_samples);
+    }
+    return label;
+}
+
 std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
-    StudioDebuggerRunMode mode, const SmokeCapability& smoke) {
+    StudioDebuggerRunMode mode, const SmokeCapability& smoke, bool pipeline) {
     std::vector<StudioDebuggerStep> steps;
     const auto add_smoke = [&](bool required_when_supported) {
         StudioDebuggerStep step = Step("smoke", "Smoke Run", required_when_supported);
@@ -241,6 +290,7 @@ std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
         case StudioDebuggerRunMode::Preflight:
             steps.push_back(Step("compile", "Compile"));
             steps.push_back(Step("preflight", "Preflight"));
+            if (pipeline) steps.push_back(Step("pipeline", "Data Pipeline Check"));
             break;
         case StudioDebuggerRunMode::LocalDebug:
             steps.push_back(Step("compile", "Compile"));
@@ -261,6 +311,7 @@ std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
 
 StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
     const std::vector<StudioDebuggerStep>& steps, bool stopped, bool has_warnings) {
+    bool partial = false;
     bool any_run = false;
     bool any_required_failed = false;
     bool any_warning = has_warnings;
@@ -268,6 +319,9 @@ StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
     bool required_unsupported = false;
     bool any_running = false;
     for (const auto& step : steps) {
+        if ((!step.required && (step.state == StudioDebuggerStepState::Unsupported ||
+                                step.state == StudioDebuggerStepState::Skipped)) ||
+            (step.id == "runtime" && step.state == StudioDebuggerStepState::Warning)) partial = true;
         switch (step.state) {
             case StudioDebuggerStepState::Running:
                 any_running = true;
@@ -302,6 +356,7 @@ StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
     if (any_running) return StudioDebuggerOutcome::Running;
     if (required_unsupported) return StudioDebuggerOutcome::Unsupported;
     if (!any_run) return StudioDebuggerOutcome::NotStarted;
+    if (partial) return StudioDebuggerOutcome::Partial;
     if (any_warning) return StudioDebuggerOutcome::NeedsAttention;
     return any_required_passed ? StudioDebuggerOutcome::Passed : StudioDebuggerOutcome::NeedsAttention;
 }
@@ -639,6 +694,8 @@ DebugTraceRecord BuildStudioDebuggerRunSummaryTrace(const StudioDebuggerSnapshot
                               {"success", smoke.success},
                               {"stopped", smoke.stopped},
                               {"summary", smoke.summary},
+                              {"requested_samples", smoke.requested_samples},
+                              {"train_samples", smoke.train_samples},
                               {"samples_seen", smoke.samples_seen},
                               {"batches_seen", smoke.batches_seen},
                               {"average_loss", smoke.average_loss},
@@ -651,6 +708,9 @@ DebugTraceRecord BuildStudioDebuggerRunSummaryTrace(const StudioDebuggerSnapshot
                                 {"forward_total_ms", debug.forward_total_ms},
                                 {"backward_total_ms", debug.backward_total_ms},
                                 {"optimizer_step_ms", debug.optimizer_step_ms},
+                                {"input_description", debug.input_description},
+                                {"params_with_grad", debug.params_with_grad},
+                                {"params_missing_grad", debug.params_missing_grad},
                                 {"loss_finite", debug.loss_finite}};
         if (std::isfinite(debug.loss_value)) {
             local["loss_value"] = debug.loss_value;
@@ -677,9 +737,10 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
         snapshot.node_count = payload.value("node_count", snapshot.node_count);
         snapshot.link_count = payload.value("link_count", snapshot.link_count);
         snapshot.training_trace_historical = payload.value("training_trace_historical", false);
-        if (snapshot.failure_summary.empty()) {
-            snapshot.failure_summary = payload.value("failure_summary", std::string{});
-        }
+        // Older recordings only have a list caption. An explicit empty failure
+        // in the run summary clears that fallback for partial coverage.
+        if (const auto failure = payload.find("failure_summary"); failure != payload.end() && failure->is_string())
+            failure->get_to(snapshot.failure_summary);
         if (snapshot.graph_summary.empty()) {
             snapshot.graph_summary = payload.value("graph_summary", std::string{});
         }
@@ -723,6 +784,8 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
             snapshot.smoke_result.success = smoke.value("success", false);
             snapshot.smoke_result.stopped = smoke.value("stopped", false);
             snapshot.smoke_result.summary = smoke.value("summary", std::string{});
+            snapshot.smoke_result.requested_samples = smoke.value("requested_samples", 100);
+            snapshot.smoke_result.train_samples = smoke.value("train_samples", size_t{0});
             snapshot.smoke_result.samples_seen = smoke.value("samples_seen", 0);
             snapshot.smoke_result.batches_seen = smoke.value("batches_seen", 0);
             snapshot.smoke_result.average_loss = smoke.value("average_loss", 0.0f);
@@ -737,6 +800,9 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
             snapshot.debug_result.forward_total_ms = local.value("forward_total_ms", 0.0f);
             snapshot.debug_result.backward_total_ms = local.value("backward_total_ms", 0.0f);
             snapshot.debug_result.optimizer_step_ms = local.value("optimizer_step_ms", 0.0f);
+            snapshot.debug_result.input_description = local.value("input_description", snapshot.sample_summary);
+            snapshot.debug_result.params_with_grad = local.value("params_with_grad", size_t{0});
+            snapshot.debug_result.params_missing_grad = local.value("params_missing_grad", size_t{0});
             snapshot.debug_result.loss_finite = local.value("loss_finite", false);
             if (local.contains("loss_value")) {
                 snapshot.debug_result.loss_value = local.value("loss_value", 0.0f);

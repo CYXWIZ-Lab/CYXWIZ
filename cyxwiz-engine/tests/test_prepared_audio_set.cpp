@@ -23,6 +23,7 @@
 #include "../src/core/audio_augmentation.h"
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/sample_transform_history.h"
 #include "../src/core/audio_features.h"
 #include "../src/core/cache_prune.h"
 #include "../src/core/data_budget.h"
@@ -47,6 +48,7 @@
 #include <atomic>
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -347,7 +349,14 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     {
         entry.clip_mode = cyxwiz::AudioClipMode::Head;
         auto augmented = Batcher(entry, Augmented(true, false));
+        augmented->TracePrefix(1);
         const auto batch = augmented->GetNextBatch();
+        Check(batch.trace && batch.trace->origin.reader==cyxwiz::backward_history::ReaderKind::Audio &&
+              batch.trace->origin.first_draw==0 && batch.trace->rows==batch.row_ids &&
+              !batch.trace->steps.empty() && batch.trace->steps.front().name=="Waveform augmentation" &&
+              batch.trace->steps.front().decisions.size()==batch.size &&
+              batch.trace->steps.front().decisions.front()!="Draw unavailable",
+              "waveform decisions captured on the actual batch in draw order");
         Check(augmented->PreparedSet() && augmented->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
                   batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, augmented->FeatureShape().frames, kMels}),
               "a run with gain and noise reads the waveform set and computes each batch's features");
@@ -672,6 +681,10 @@ void TestOverBudget(const fs::path& root, const Entry& entry) {
         Check(!resident->SetOnDevice(), "on the CPU each batch is read from the file");
         return;  // the gathers from a resident set: TestGatherPreparedRows
     }
+    if (cyxwiz::ActiveDeviceMemoryBytes() == 0) {  // ArrayFire's oneAPI does not say
+        Check(!resident->SetOnDevice(), "a device of unknown memory keeps nothing: each batch is read from the file");
+        return;
+    }
     Check(resident->SetOnDevice(), "a set within the budget stays on the device");
     cyxwiz::SetDataBudgetBytes(64);  // under any set, on any backend's share of it
     const bool small = cyxwiz::ResidentDataBudgetBytes() < resident->PreparedSet()->TotalValues() * sizeof(float);
@@ -679,10 +692,6 @@ void TestOverBudget(const fs::path& root, const Entry& entry) {
     auto mapped = Batcher(entry, Mel());
     const std::vector<float> from_file = Pass(*mapped);
     cyxwiz::SetDataBudgetBytes(0);
-    if (cyxwiz::ActiveDeviceMemoryBytes() == 0 && af::getActiveBackend() != AF_BACKEND_CPU) {
-        Check(true, "the device's memory is not known here: nothing stays on it");
-        return;
-    }
     Check(!small || (!mapped->SetOnDevice() && log.Lines().Count("over the device budget") == 1),
           "over the budget it is read from the file");
     Check(from_file == on_device, "with the same batches");
@@ -747,19 +756,33 @@ void TestTwoAtOnce(const fs::path& root, const Entry& entry) {
     const af::Backend backend = af::getActiveBackend();
     const int device = af::getDevice();
     cyxwiz::PreparedAudioResult results[2];
+    // Bring both writers to the final chunk before either publishes. Bound
+    // the wait so a failed peer cannot hang the suite.
+    std::mutex mutex;
+    std::condition_variable ready;
+    int staged = 0;
+    const auto together = [&](size_t done, size_t total) {
+        if (done != total) return true;
+        std::unique_lock<std::mutex> lock(mutex);
+        ++staged;
+        ready.notify_all();
+        return ready.wait_for(lock, std::chrono::seconds(15), [&] { return staged == 2; });
+    };
     std::vector<std::thread> threads;
     for (int t = 0; t < 2; ++t)
         threads.emplace_back([&, t] {
             af::setBackend(backend);
             af::setDevice(device);
-            results[t] = cyxwiz::PrepareAudioSet(entry, spec, 2);
+            results[t] = cyxwiz::PrepareAudioSet(entry, spec, 2, together);
         });
     for (auto& thread : threads) thread.join();
+    Check(staged == 2, "two writers reach publication together");
     Check(results[0].set && results[1].set && Rows(*results[0].set) == Rows(*results[1].set),
           "both have the whole set (" + results[0].error + results[1].error + ")");
     Check(FilesIn(cache, ".arrow") == 1 && FilesIn(cache, ".tmp") == 0, "one set file is left, no temporary file");
     const auto later = cyxwiz::PrepareAudioSet(entry, spec);
-    Check(later.set && later.from_cache && Rows(*later.set) == Rows(*results[0].set), "a later run opens it");
+    Check(results[0].set && later.set && later.from_cache && Rows(*later.set) == Rows(*results[0].set),
+          "a later run opens it");
 }
 
 // A project folder named outside ASCII (outside the Windows code page): the

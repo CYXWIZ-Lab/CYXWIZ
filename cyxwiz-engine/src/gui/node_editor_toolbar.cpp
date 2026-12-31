@@ -20,6 +20,7 @@
 #include "../core/graph_run_identity.h"
 #include "../core/live_graph_compile.h"
 #include "../core/rl/rl_training_run.h"
+#include "../core/rl_dashboard_presentation.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/training_manager.h"
@@ -368,8 +369,10 @@ void NodeEditor::ShowToolbar() {
     const auto pipeline_task = pipeline_execution_active_ ? pipeline_task_ : nullptr;
     const bool pipeline_running = execution_mode_ == ExecutionMode::DuckDBPipeline && pipeline_task;
     const bool sim_graph = HasSimulationNodes();
-    const bool rl_active = IsRLTrainingActive();  // the Engine's PPO on an RL graph
-    const bool rl_paused = rl_active && rl_run_ && rl_run_->Paused();
+    const bool rl_active = IsRLTrainingActive();  // the Engine's PPO, SAC, TD3 or DQN on an RL graph
+    // Its end, while it compares its best policy with its last one: nothing to pause, Stop skips the comparison
+    const bool rl_comparing = rl_active && rl_run_->Comparing();
+    const bool rl_paused = rl_active && !rl_comparing && rl_run_->Paused();
     const int num_selected = ImNodes::NumSelectedNodes();
     const st::Mode mode = ModeOf(execution_mode_);
     const std::string locked = GetGraphReplacementBlockReason();
@@ -817,7 +820,7 @@ void NodeEditor::ShowToolbar() {
         }
         const bool paused = training_active ? training_paused : rl_paused;
         const bool waiting = training_active ? waiting_gpu : rl_run_ && !rl_run_->Waiting().empty();
-        const st::RunControl control = st::RunControlFor(paused, waiting);
+        const st::RunControl control = rl_comparing ? st::RunControl::None : st::RunControlFor(paused, waiting);
         if (control == st::RunControl::Resume) {
             ImGui::SameLine();
             if (ui::GhostButton(resume_label)) {
@@ -838,8 +841,16 @@ void NodeEditor::ShowToolbar() {
             if (training_active) training_mgr.StopTraining();
             else StopRLTraining();
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(training_active ? "Stop training (the last epoch-end checkpoint stays)" : "Stop RL training");
+        if (ImGui::IsItemHovered()) {
+            if (training_active) {
+                ImGui::SetTooltip("Stop training (the last epoch-end checkpoint stays)");
+            } else if (rl_comparing) {
+                ImGui::SetTooltip("Skip the comparison: the run keeps its last policy");
+            } else {  // as the dashboard's Stop says it
+                const RLRunState rl = RLRun();
+                ImGui::SetTooltip("%s", cyxwiz::rl_dashboard::StopHelp(rl.off_policy, rl.keeps_checkpoints).c_str());
+            }
+        }
         if (training_active) {
             // Stop's options (Unreal's Play options): keep a checkpoint where it stops.
             ImGui::SameLine(0.0f, 2.0f);
@@ -852,8 +863,8 @@ void NodeEditor::ShowToolbar() {
                 if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
                     training_mgr.StopTrainingWithCheckpoint();
                 ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
-                                    "Train > Resume a run... continues it from there. Between two steps of a "
-                                    "gradient accumulation nothing is saved: it continues from the newest one."
+                                    "Train > Resume a run... continues it from there. With gradient accumulation it "
+                                    "first finishes the step it is in; Stop ends it at once."
                                   : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
                                     "is 0.");
                 ImGui::EndPopup();

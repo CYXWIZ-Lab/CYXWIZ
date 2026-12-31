@@ -1075,13 +1075,40 @@ void TestTrainingStatusProvenanceContract() {
           "clearing the dashboard should remove stale lifecycle provenance");
 
     panel.SetActiveCheckpointLoaded(
-        "runs/fixture/manual", 7, 0.42f, 0.88f, true);
+        "runs/fixture/manual", 7, 0.42f, 0.88f, true, "", std::nullopt);
     const auto loaded = panel.GetStatusSnapshot();
     Check(loaded.checkpoint_epoch == 7 &&
               loaded.checkpoint_used == "runs/fixture/manual" &&
               loaded.active_model_provenance ==
                   "loaded_checkpoint_for_testing",
           "dashboard should distinguish a manually loaded checkpoint");
+
+    // The active-model line gives the figure the run was judged by: a run its
+    // own measure judges names that measure at the checkpoint's epoch.
+    const auto active_model_detail = [&panel] {
+        cyxwiz::training_dashboard::HeaderFacts facts;
+        panel.GetStatusSnapshot(&facts);
+        return cyxwiz::training_dashboard::BuildHeader({}, facts).active_model_detail;
+    };
+    Check(active_model_detail() == "(validation loss 0.4200, accuracy 88.00%)",
+          "a checkpoint of a run judged by its loss: " + active_model_detail());
+    metrics.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
+    metrics.best_val_measure = 0.7214f;
+    metrics.best_measure_epoch = metrics.restored_checkpoint_epoch;
+    metrics.restored_checkpoint_val_loss = 4.3125f;
+    panel.SetTrainingComplete(1.5f, metrics);
+    Check(active_model_detail() == "(validation C-index 0.721, loss 4.3125)",
+          "the best checkpoint of a run judged by its measure: " + active_model_detail());
+    // A checkpoint loaded after that run has its own run's measure, or none.
+    panel.SetActiveCheckpointLoaded(
+        "runs/fixture/manual", 7, 0.42f, 0.88f, true, "", std::nullopt);
+    Check(active_model_detail() == "(validation loss 0.4200, accuracy 88.00%)",
+          "a loaded checkpoint does not take the earlier run's measure: " + active_model_detail());
+    panel.Clear();
+    panel.SetActiveCheckpointLoaded(
+        "runs/fixture/manual", 7, 4.25f, 0.0f, true, cyxwiz::kCIndexKey, 0.7018f);
+    Check(active_model_detail() == "(validation C-index 0.702, loss 4.2500)",
+          "a loaded checkpoint of a run judged by its measure: " + active_model_detail());
 }
 
 } // namespace

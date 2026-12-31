@@ -34,6 +34,8 @@ bool EpsilonGreedy(std::vector<float>& choices, float epsilon, size_t count, con
 struct DqnNetworks {
     std::unique_ptr<IExecutableModel> q;
     std::unique_ptr<IExecutableModel> q_target;
+    // By the names a policy file gives them
+    NamedNetworks Named() const { return {{"q", q.get()}, {"q_target", q_target.get()}}; }
 };
 
 // One gradient step's numbers, on the device ([1] each)
@@ -66,6 +68,7 @@ public:
     void AfterStep(int64_t timesteps, int64_t vector_steps) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    std::vector<Tensor> Weights() const override { return NetworkWeights(networks_.Named()); }
     const NetworkRoute& Route() const override { return network_route_; }
     const AdamRoute& Adam() const override { return adam_; }
 
@@ -74,6 +77,13 @@ public:
     int64_t TargetUpdates() const { return target_updates_; }
     // "q"
     bool ExportOptimizers(std::map<std::string, OptimizerState>& out, std::string& error) const;
+    bool ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error);
+    LearnerCounters Counters() const override { return {updates_, target_updates_, epsilon_}; }
+    void RestoreCounters(const LearnerCounters& counters) override {
+        updates_ = counters.updates;
+        target_updates_ = counters.target_updates;
+        epsilon_ = counters.exploration_rate;
+    }
 
 private:
     void DropFused(const std::exception& e);

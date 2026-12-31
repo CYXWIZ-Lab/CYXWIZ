@@ -3,81 +3,69 @@
 #include <memory>
 #include <string>
 #include <grpcpp/grpcpp.h>
-#include "deployment.pb.h"
 #include "deployment.grpc.pb.h"
-#include "deployment_manager.h"
 
 namespace cyxwiz {
 namespace servernode {
 
-// gRPC service implementation for receiving deployment assignments from Central Server
+class DeploymentManager;
+
+// What the Engine asks: to serve a model, which ones are served, and to stop one.
+// `http_address`: where programs ask them, for the Engine to show.
 class DeploymentServiceImpl final : public protocol::DeploymentService::Service {
 public:
-    explicit DeploymentServiceImpl(std::shared_ptr<DeploymentManager> manager);
-    ~DeploymentServiceImpl() override = default;
+    DeploymentServiceImpl(DeploymentManager& models, std::string http_address)
+        : models_(models), http_address_(std::move(http_address)) {}
 
-    // Called by Central Server to create a deployment on this node
     grpc::Status CreateDeployment(
         grpc::ServerContext* context,
         const protocol::CreateDeploymentRequest* request,
         protocol::CreateDeploymentResponse* response) override;
 
-    // Called by Central Server to stop a running deployment
     grpc::Status StopDeployment(
         grpc::ServerContext* context,
         const protocol::StopDeploymentRequest* request,
         protocol::StopDeploymentResponse* response) override;
 
-    // Called by Central Server to query deployment status
     grpc::Status GetDeployment(
         grpc::ServerContext* context,
         const protocol::GetDeploymentRequest* request,
         protocol::GetDeploymentResponse* response) override;
 
-    // Called by Central Server to get deployment metrics
-    grpc::Status GetDeploymentMetrics(
-        grpc::ServerContext* context,
-        const protocol::GetDeploymentMetricsRequest* request,
-        protocol::GetDeploymentMetricsResponse* response) override;
-
-    // Called by Engine/Central Server to list all deployments on this node
     grpc::Status ListDeployments(
         grpc::ServerContext* context,
         const protocol::ListDeploymentsRequest* request,
         protocol::ListDeploymentsResponse* response) override;
 
-    // Called by Engine/Central Server to delete a deployment from this node
+    // The same as to stop it: a model that is not served is not kept
     grpc::Status DeleteDeployment(
         grpc::ServerContext* context,
         const protocol::DeleteDeploymentRequest* request,
         protocol::DeleteDeploymentResponse* response) override;
 
 private:
-    std::shared_ptr<DeploymentManager> manager_;
+    DeploymentManager& models_;
+    const std::string http_address_;
 };
 
 // Main handler class that manages the gRPC server lifecycle
 class DeploymentHandler {
 public:
-    DeploymentHandler(const std::string& listen_address,
-                     std::shared_ptr<DeploymentManager> manager);
-    ~DeploymentHandler();
+    DeploymentHandler(std::string listen_address, DeploymentManager& models)
+        : listen_address_(std::move(listen_address)), models_(models) {}
+    ~DeploymentHandler() { Stop(); }
 
-    // Start the gRPC server (blocking call)
-    bool Start();
-
-    // Stop the gRPC server gracefully
+    bool Start(const std::string& http_address);
     void Stop();
 
-    // Check if server is running
-    bool IsRunning() const { return running_; }
+    int GetPort() const { return port_; }  // the one it listens on, once started: ":0" takes a free one
 
 private:
-    std::string listen_address_;
-    std::shared_ptr<DeploymentManager> manager_;
-    std::unique_ptr<grpc::Server> server_;
+    const std::string listen_address_;
+    int port_ = 0;
+    DeploymentManager& models_;
     std::unique_ptr<DeploymentServiceImpl> service_;
-    bool running_;
+    std::unique_ptr<grpc::Server> server_;
 };
 
 } // namespace servernode

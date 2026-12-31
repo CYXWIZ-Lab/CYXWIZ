@@ -25,8 +25,17 @@ bool IsOutsideTheModel(gui::NodeType type);
 // FNV-1a 64-bit over the parts above (not a cryptographic use).
 uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
+// Only for Studio replay. Keep model, checkpoint and run revisions unchanged.
+uint64_t StudioReplayRevision(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
 // The same, as kept with a model (lower-case hex, no leading zeros).
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// ModelGraphHash over an editor's whole graph: the canvas's nodes and links,
+// then every subgraph's own. A collapsed recipe keeps its steps apart from
+// the canvas's nodes, so an edit of one moves this and not the canvas's hash.
+uint64_t EditorGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const std::vector<gui::SubgraphData>& subgraphs);
 
 // What one pipeline step's run depends on: ModelGraphHash over the node, every
 // node upstream of it and their links, and the graph's Data Splits (their

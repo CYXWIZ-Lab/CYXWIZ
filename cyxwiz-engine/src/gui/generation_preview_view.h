@@ -48,7 +48,10 @@ private:
     int view_ = 0;        // 0 latest, 1 compare, 2 one prompt over time
     int shown_ = -1;      // report shown by Latest; -1 = the newest
     int left_ = -1, right_ = -1;  // Compare; -1 = the two newest
-    int prompt_ = 0;      // One prompt over time
+    int compared_left_ = -1, compared_right_ = -1;
+    std::vector<GenerationPreviewPair> comparison_;
+    std::vector<GenerationPromptHistory> histories_;
+    size_t prompt_ = 0;  // Index into histories_, including prompts missing from the newest pass.
     std::set<int> open_timelines_;  // "Same prompt over time" open per prompt card
     double copied_until_ = 0.0;     // "Copied" notice after Copy as Markdown
     std::string export_note_;

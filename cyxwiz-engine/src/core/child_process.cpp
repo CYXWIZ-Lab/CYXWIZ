@@ -270,11 +270,15 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     const std::wstring folder = start.working_directory.wstring();
     PROCESS_INFORMATION process{};
     // Suspended until it is in its job: nothing it starts escapes.
-    const BOOL started = CreateProcessW(
-        wide.front().c_str(), command.data(), nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-        environment.data(), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &process);
-    if (!started) {
+    const auto create = [&](DWORD flags) {
+        return CreateProcessW(
+            wide.front().c_str(), command.data(), nullptr, nullptr, TRUE,
+            flags | CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.data(), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &process);
+    };
+    // One that stays open leaves the job this process may be in, where that is
+    // allowed: the end of an SSH session ends all that is in the session's.
+    if (!(!start.ends_with_parent && create(CREATE_BREAKAWAY_FROM_JOB)) && !create(0)) {
         error = WindowsError(GetLastError());
         return nullptr;
     }

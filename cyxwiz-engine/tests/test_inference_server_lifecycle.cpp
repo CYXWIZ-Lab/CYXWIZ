@@ -13,14 +13,18 @@
 #include "core/model_builder.h"
 #include "core/model_exporter.h"
 #include "core/model_importer.h"
+#include "core/path_text.h"
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
+#include "core/training_pass.h"
+#include "inference/local_http.h"
 #include "inference/local_inference_server.h"
-#include "serving/inference_server.h"
+#include "inference/text_inference_input.h"
 #include "oracle/oracle_test.h"
 #include "core/execution_device_context.h"
 
 #include <cyxwiz/sequential.h>
+#include <cyxwiz/tokenizer.h>
 #include <cyxwiz/utilities.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -36,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <utility>
 #include <vector>
 #include <stdexcept>
@@ -62,11 +67,10 @@ void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Reserve the same IPv4 wildcard address used by both production listeners.
-// Readiness requests below still use loopback.
+// Another program that already listens on a port.
 class OccupiedPort {
 public:
-    OccupiedPort() {
+    explicit OccupiedPort(const char* address = "127.0.0.1") {
         // Override httplib's default SO_REUSEPORT/ADDR on every platform so a
         // second listener cannot intentionally share this fixture's port.
         server_.set_socket_options([](auto socket) {
@@ -80,8 +84,8 @@ public:
             (void)socket;
 #endif
         });
-        port = server_.bind_to_any_port("0.0.0.0");
-        Check(port > 0, "reserve fixture port on the listener's bind address");
+        port = server_.bind_to_any_port(address);
+        Check(port > 0, std::string("reserve a fixture port on ") + address);
         worker_ = std::thread([this] { server_.listen_after_bind(); });
         server_.wait_until_ready();
         Check(server_.is_running(), "fixture port is listening");
@@ -96,8 +100,8 @@ private:
     std::thread worker_;
 };
 
-void CheckHealth(int port) {
-    httplib::Client client("127.0.0.1", port);
+void CheckHealth(int port, const char* address = "127.0.0.1") {
+    httplib::Client client(address, port);
     client.set_connection_timeout(2);
     client.set_read_timeout(2);
     const auto response = client.Get("/health");
@@ -247,34 +251,6 @@ void TestSequenceRequests(bool batch_first) {
     server.Stop();
 }
 
-void TestLegacy(int occupied_port) {
-    cyxwiz::InferenceServer server;
-    const auto owner = std::this_thread::get_id();
-    int ready_callbacks = 0;
-    server.SetStatusCallback([&](bool running, const std::string&) {
-        Check(std::this_thread::get_id() == owner, "status callback runs on owner thread");
-        if (running) {
-            ++ready_callbacks;
-            Check(server.IsRunning(), "ready callback observes running server");
-        }
-    });
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        Check(!server.Start(occupied_port), "legacy occupied port returns false");
-        Check(!server.IsRunning(), "legacy bind failure leaves stopped state");
-    }
-    for (int cycle = 0; cycle < 3; ++cycle) {
-        Check(server.Start(0), "legacy restart succeeds after bind failure or stop");
-        CheckHealth(server.GetPort());
-        server.Stop();
-        server.Stop();
-        Check(!server.IsRunning(), "legacy Stop is idempotent");
-    }
-    Check(ready_callbacks == 3, "no ready notification on failed bind");
-    Check(!server.Start(-1), "legacy invalid port rejected");
-    { cyxwiz::InferenceServer failed; Check(!failed.Start(occupied_port), "legacy failure before destruction"); }
-    { cyxwiz::InferenceServer active; Check(active.Start(0), "legacy active destruction fixture"); }
-}
-
 void TestLocal(int occupied_port, const std::filesystem::path& model) {
     cyxwiz::LocalInferenceServer server;
     Check(!server.Start(0), "local start requires a model");
@@ -303,6 +279,95 @@ void TestLocal(int occupied_port, const std::filesystem::path& model) {
         Check(active.LoadModel(model.string()), "load active-destruction fixture");
         Check(active.Start(0), "local active destruction fixture");
     }
+}
+
+// "localhost" is two addresses, and a program may hold a port on every network
+void TestPortOfAnotherProgram(const std::filesystem::path& model) {
+    std::vector<const char*> addresses;
+    if (cyxwiz::local_http::HasIPv6()) addresses.push_back("::1");
+#ifndef __APPLE__  // macOS lets a program listen on one address of a port that another holds on all
+    addresses.push_back("0.0.0.0");
+#endif
+    for (const auto* address : addresses) {
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(model.string()), "load the fixture of a taken port");
+        int port = 0;
+        {
+            OccupiedPort other(address);
+            port = other.port;
+            Check(!server.Start(port), std::string("a port that is taken on ") + address + " is refused");
+            Check(!server.IsRunning() && server.GetEndpointUrl().empty(), "and nothing is left listening");
+            Check(server.GetLastError().find(std::to_string(port)) != std::string::npos, "the reason names the port");
+        }
+        Check(server.Start(port), std::string("the port is free again on ") + address + ": " + server.GetLastError());
+        CheckHealth(port);
+    }
+}
+
+// This computer's own address in its network, empty without one. Nothing is sent.
+std::string NetworkAddress() {
+    const socket_t probe = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (probe == INVALID_SOCKET) return {};
+    sockaddr_in far_away{};
+    far_away.sin_family = AF_INET;
+    far_away.sin_port = htons(9);
+    ::inet_pton(AF_INET, "192.0.2.1", &far_away.sin_addr);
+    sockaddr_in own{};
+    socklen_t size = sizeof(own);
+    char text[INET_ADDRSTRLEN] = {};
+    if (::connect(probe, reinterpret_cast<const sockaddr*>(&far_away), sizeof(far_away)) == 0 &&
+        ::getsockname(probe, reinterpret_cast<sockaddr*>(&own), &size) == 0) {
+        ::inet_ntop(AF_INET, &own.sin_addr, text, sizeof(text));
+    }
+    httplib::detail::close_socket(probe);
+    return text;
+}
+
+void TestOnlyThisComputer(const std::filesystem::path& model) {
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(model.string()) && server.Start(0), "serve on this computer");
+    const int port = server.GetPort();
+    CheckHealth(port, "127.0.0.1");
+    CheckHealth(port, "localhost");
+    if (cyxwiz::local_http::HasIPv6()) CheckHealth(port, "::1");
+
+    const auto network = NetworkAddress();
+    if (network.empty()) {
+        std::cout << "No network here: whether another computer can ask is not tested\n";
+    } else {
+        httplib::Client other(network, port);
+        other.set_connection_timeout(3);
+        Check(!other.Get("/health"), "the server is not reachable from the network");
+    }
+
+    // Websites in this computer's browser are not its user's programs
+    httplib::Client client("127.0.0.1", port);
+    client.set_connection_timeout(2);
+    client.set_read_timeout(20);
+    const auto here = "127.0.0.1:" + std::to_string(port);
+    const auto ask = [&](const httplib::Headers& headers) {
+        const auto answer = client.Post("/v1/predict", headers, R"({"input":[[2,3]]})", "application/json");
+        Check(answer != nullptr, "each request gets an answer");
+        for (const auto& [name, value] : answer->headers)
+            Check(name.find("Access-Control") == std::string::npos, "no page is allowed to read an answer");
+        if (answer->status == 403)
+            Check(nlohmann::json::parse(answer->body).at("error").at("code") == "not_a_program", "a refusal says why");
+        return answer->status;
+    };
+    for (const auto& host : {std::string("localhost:") + std::to_string(port), "[::1]:" + std::to_string(port), here})
+        Check(ask({{"Host", host}}) == 200, "a program reaches the model as " + host);
+    Check(server.GetRequestCount() == 3, "three programs asked the model");
+    for (const auto& headers : std::vector<httplib::Headers>{{{"Origin", "https://example.com"}},
+                                                             {{"Origin", "null"}},
+                                                             {{"Host", here}, {"Origin", "http://" + here}},
+                                                             {{"Host", "example.com:" + std::to_string(port)}},
+                                                             {{"Host", "localhost.example.com"}}})
+        Check(ask(headers) == 403, "a website is refused");
+    Check(client.Get("/health", {{"Origin", "https://example.com"}})->status == 403, "also what is no model question");
+    const auto options = client.Options("/v1/predict", {{"Origin", "https://example.com"}});
+    Check(options && options->status != 204 && !options->has_header("Access-Control-Allow-Origin"),
+          "no page is told that it may ask");
+    Check(server.GetRequestCount() == 3, "no website reached the model");
 }
 
 using json = nlohmann::json;
@@ -337,9 +402,7 @@ json TokenGraph() {
     return json{{"nodes", nodes}, {"links", links}};
 }
 
-// The graph as the importer compiles it, for a run on padded token rows
-// (pad id 0, as a Text Tokenizer's table gives them).
-cyxwiz::TrainingConfiguration CompiledTokenRun(const json& graph) {
+cyxwiz::TrainingConfiguration Compiled(const json& graph) {
     std::vector<gui::MLNode> nodes;
     for (const auto& n : graph["nodes"]) {
         gui::MLNode node;
@@ -359,7 +422,14 @@ cyxwiz::TrainingConfiguration CompiledTokenRun(const json& graph) {
     }
     cyxwiz::TrainingConfiguration config =
         cyxwiz::GraphCompiler{}.Compile(nodes, links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
-    Check(config.is_valid, "the token graph compiles: " + config.error_message);
+    Check(config.is_valid, "the graph compiles: " + config.error_message);
+    return config;
+}
+
+// The graph as the importer compiles it, for a run on padded token rows
+// (pad id 0, as a Text Tokenizer's table gives them).
+cyxwiz::TrainingConfiguration CompiledTokenRun(const json& graph) {
+    auto config = Compiled(graph);
     config.token_padding = cyxwiz::TokenPadding{0};
     return config;
 }
@@ -379,15 +449,25 @@ std::filesystem::path SaveTokenPackage(const std::filesystem::path& root, const 
     return path;
 }
 
-json Post(int port, const json& body) {
+json Post(int port, const json& body, const char* route = "/v1/predict", int status = 200) {
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(5);
     client.set_read_timeout(30);
-    const auto response = client.Post("/v1/predict", body.dump(), "application/json");
-    Check(response != nullptr, "the predict request reaches the server");
-    Check(response->status == 200, "predict answers 200: " + response->body);
+    const auto response = client.Post(route, body.dump(), "application/json");
+    Check(response != nullptr, std::string("a request reaches ") + route);
+    Check(response->status == status, std::string(route) + " answers " + std::to_string(status) + ": " + response->body);
     return json::parse(response->body);
 }
+
+struct TempFolder {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("cyxwiz-serving-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
+    TempFolder() { std::filesystem::create_directory(path); }
+    ~TempFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
 
 void TestLengthsContract() {
     const auto root = std::filesystem::temp_directory_path() /
@@ -500,6 +580,251 @@ void TestLengthsContract() {
     std::filesystem::remove_all(root, ignored);
 }
 
+// Graphs in the importer's saved form, from their layers in order; a loss of the
+// last layer and an optimizer close them.
+json ChainGraph(const std::vector<std::pair<gui::NodeType, json>>& layers) {
+    json nodes = json::array(), links = json::array();
+    const auto node = [&](gui::NodeType type, const json& parameters) {
+        nodes.push_back({{"id", static_cast<int>(nodes.size() + 1)}, {"name", "Layer " + std::to_string(nodes.size() + 1)},
+                         {"type", static_cast<int>(type)}, {"parameters", parameters}});
+        return static_cast<int>(nodes.size());
+    };
+    const auto link = [&](int from, int to) {
+        links.push_back({{"id", static_cast<int>(links.size() + 1)}, {"from_node", from}, {"to_node", to}});
+    };
+    for (const auto& [type, parameters] : layers) {
+        const int id = node(type, parameters);
+        if (id > 1) link(id - 1, id);
+    }
+    const int last = static_cast<int>(nodes.size());
+    const int loss = node(gui::NodeType::CrossEntropyLoss, json::object());
+    link(last - 1, loss);  // the last is the Output node
+    link(node(gui::NodeType::Adam, {{"learning_rate", "0.001"}}), loss);
+    return {{"nodes", nodes}, {"links", links}};
+}
+
+// Pictures go to the model as its training gave them, whatever way the request holds them.
+void TestPictures() {
+    TempFolder folder;
+    const json graph = ChainGraph({{gui::NodeType::DataInput, {{"shape", "[6,5,2]"}, {"dataset_name", "lifecycle_pictures"}}},
+                                   {gui::NodeType::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "valid"}}},
+                                   {gui::NodeType::ReLU, json::object()},
+                                   {gui::NodeType::Flatten, json::object()},
+                                   {gui::NodeType::Dense, {{"units", "3"}}},
+                                   {gui::NodeType::Output, {{"num_classes", "3"}}}});
+    const auto run = Compiled(graph);
+    auto built = cyxwiz::BuildExecutableFromConfig(run);
+    Check(built.ok(), "the picture model builds: " + built.error_message);
+    built.model->SetTraining(false);
+    constexpr size_t kPixels = 6 * 5 * 2;
+    std::vector<float> pixels(2 * kPixels);
+    for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = std::sin(0.7f * static_cast<float>(i));
+    cyxwiz::Batch batch;
+    batch.data = cyxwiz::Tensor({2, kPixels}, pixels.data());
+    batch.size = 2;
+    const auto expected = HostValues(cyxwiz::ForwardRows(*built.model, run, batch));
+    const auto package = SaveTokenPackage(folder.path, "pictures", *built.model->AsSequentialModel(), graph,
+                                          cyxwiz::TrainingExportMetadata(run));
+
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(package.string()), "the picture package loads: " + server.GetLastError());
+    Check(server.Start(0), "the server starts: " + server.GetLastError());
+    const auto same = [&](const json& answer, size_t rows, const std::string& what) {
+        Check(answer.at("shape") == json::array({rows, 3}), what + ": a row of scores for each picture");
+        const auto scores = answer.at("output").get<std::vector<float>>();
+        for (size_t i = 0; i < rows * 3; ++i)
+            Check(std::abs(scores[i] - expected[i]) <= 1e-5f, what + ": the scores of Run Test");
+    };
+    json nested = json::array();
+    for (size_t picture = 0, at = 0; picture < 2; ++picture) {
+        json lines = json::array();
+        for (int y = 0; y < 6; ++y) {
+            json line = json::array();
+            for (int x = 0; x < 5; ++x, at += 2) line.push_back({pixels[at], pixels[at + 1]});
+            lines.push_back(line);
+        }
+        nested.push_back(lines);
+    }
+    const std::vector<float> first(pixels.begin(), pixels.begin() + kPixels), second(pixels.begin() + kPixels, pixels.end());
+    const int port = server.GetPort();
+    same(Post(port, {{"input", nested}}), 2, "nested as height, width and channels");
+    same(Post(port, {{"input", pixels}, {"shape", {2, 6, 5, 2}}}), 2, "flat with the shape beside it");
+    same(Post(port, {{"input", nested}, {"shape", {2, kPixels}}}), 2, "nested with another shape");
+    same(Post(port, {{"input", {first, second}}}), 2, "a row for each picture");
+    same(Post(port, {{"input", first}}), 1, "one picture as one row");
+    for (const json& wrong : {json{{"input", first}, {"shape", {1, 5, 6, 3}}}, json{{"input", first}, {"shape", "[1,6,5,2]"}},
+                              json{{"input", first}, {"shape", {1, 2, 5, 6}}}, json{{"input", std::vector<float>(7, 1.0f)}},
+                              json{{"input", {{1, 2}, {3}}}}}) {
+        Check(Post(port, wrong, "/v1/predict", 400).at("error").at("code") == "invalid_input",
+              "numbers that are no picture of the model: " + wrong.dump());
+    }
+
+    // The routes for embeddings take pictures as well
+    const auto embeddings = Post(port, {{"input", {first, second}}}, "/v1/embeddings").at("records");
+    Check(embeddings.size() == 2 && embeddings[1].at("embedding").size() == 3, "an embedding for each picture");
+    const auto pair = Post(port, {{"input_a", first}, {"input_b", second}}, "/v1/pair-score").at("records");
+    Check(pair.size() == 1, "a score for the pair of pictures");
+    Check(Post(port, {{"input", {{1, 2, 3}}}}, "/v1/embeddings", 400).at("error").at("code") == "invalid_input",
+          "numbers that are no picture get no embedding");
+    server.Stop();
+}
+
+// A small language model over a vocabulary of words w0, w1...; its tokenizer holds `context` tokens.
+struct LanguageModelPackage {
+    TempFolder folder;
+    std::filesystem::path path;
+    static constexpr int kWords = 40;
+
+    // `scores`: how many the model gives for each token; the vocabulary has kWords + 4
+    explicit LanguageModelPackage(int context, int scores = kWords + 4) {
+        const auto text = [](int number) { return std::to_string(number); };
+        json graph = ChainGraph({{gui::NodeType::DataInput, {{"shape", "[4]"}, {"dataset_name", "lifecycle_language_model"},
+                                                             {"create_causal_lm_targets", "true"}, {"max_sequence_length", "4"}}},
+                                 {gui::NodeType::Embedding, {{"num_embeddings", text(kWords + 4)}, {"embedding_dim", "16"},
+                                                             {"padding_idx", "0"}}},
+                                 {gui::NodeType::TransformerDecoder, {{"d_model", "16"}, {"num_heads", "2"}, {"dim_feedforward", "32"},
+                                                                      {"dropout", "0"}, {"norm_first", "false"}}},
+                                 {gui::NodeType::TimeDistributed, {{"units", text(scores)}}},
+                                 {gui::NodeType::Output, {{"num_classes", text(scores)}}}});
+        // The next tokens are what it learns from
+        auto& links = graph["links"];
+        links.push_back({{"id", static_cast<int>(links.size() + 1)}, {"from_node", 1}, {"to_node", 6}});
+        cyxwiz::SequentialModel model;
+        model.Add<cyxwiz::EmbeddingModule>(kWords + 4, 16, 0);
+        model.Add<cyxwiz::TransformerDecoderModule>(16, 2, 32, 0.0f, false);
+        model.Add<cyxwiz::TimeDistributedDenseModule>(16, scores, true);
+
+        const auto words = folder.path / "words.txt";
+        {
+            std::ofstream file(words, std::ios::binary);
+            file << "[PAD]\n[UNK]\n";
+            for (int word = 0; word < kWords; ++word) file << 'w' << word << '\n';
+        }
+        cyxwiz::ExportOptions options;
+        options.include_tokenizer_assets = true;
+        options.text_tokenizer_config_json =
+            json{{"method", "word"}, {"lowercase", true}, {"max_length", context}}.dump();
+        options.text_tokenizer_vocab_path = words.string();
+        options.include_sequence_assets = true;
+        options.sequence_create_causal_lm_targets = true;
+        options.sequence_max_sequence_length = 4;
+        path = SaveTokenPackage(folder.path, "language_model", model, graph, options);
+    }
+
+    static std::string Words(int count, int first = 0) {
+        std::string text;
+        for (int word = 0; word < count; ++word) text += (word ? " w" : "w") + std::to_string((first + 7 * word) % kWords);
+        return text;
+    }
+};
+
+json Generate(int port, const std::string& input, int most, int status = 200) {
+    return Post(port, {{"input", input}, {"max_new_tokens", most}, {"eos_token_id", -1}}, "/v1/generate", status);
+}
+
+// The model learned no longer texts than its context
+void TestGenerationKeepsToTheContext() {
+    LanguageModelPackage small(12);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(small.path.string()) && server.Start(0), "serve a language model: " + server.GetLastError());
+    const auto info = json::parse(httplib::Client("127.0.0.1", server.GetPort()).Get("/v1/model")->body);
+    Check(info.at("language_model_contract").at("compatible") == true, "it can write: " + info.dump());
+    const auto answer = Generate(server.GetPort(), LanguageModelPackage::Words(5), 50);
+    Check(answer.at("prompt_token_ids").size() == 5 && answer.at("new_token_ids").size() == 7 &&
+              answer.at("stop_reason") == "max_tokens",
+          "the text ends where the context does: " + answer.dump());
+    const auto refused = Generate(server.GetPort(), LanguageModelPackage::Words(12), 1, 400);
+    Check(refused.at("error").at("code") == "invalid_prompt" &&
+              refused.at("error").at("message").get<std::string>().find("room") != std::string::npos,
+          "a prompt that fills the context is refused with what to do: " + refused.dump());
+    Check(Generate(server.GetPort(), LanguageModelPackage::Words(11), 50).at("new_token_ids").size() == 1, "one token has room");
+}
+
+// A chat that goes on, another one, and a shorter beginning: each as from a server that never answered before
+void TestGenerationForgetsNothingAndMixesNothing() {
+    LanguageModelPackage package(400);
+    cyxwiz::LocalInferenceServer kept;
+    Check(kept.LoadModel(package.path.string()) && kept.Start(0), "serve a language model that remembers: " + kept.GetLastError());
+    const auto same = [&](const std::string& input, int most) {
+        cyxwiz::LocalInferenceServer anew;
+        Check(anew.LoadModel(package.path.string()) && anew.Start(0), "serve the model anew: " + anew.GetLastError());
+        const auto expected = Generate(anew.GetPort(), input, most);
+        const auto answer = Generate(kept.GetPort(), input, most);
+        Check(answer.at("new_token_ids") == expected.at("new_token_ids") && answer.at("stop_reason") == expected.at("stop_reason") &&
+                  answer.at("text") == expected.at("text"),
+              "the answer does not depend on earlier requests: " + answer.dump() + " and not " + expected.dump());
+        return answer.at("text").get<std::string>();
+    };
+    std::string chat = LanguageModelPackage::Words(6);
+    for (int turn = 1; turn < 4; ++turn) {
+        chat = same(chat, 12) + " " + LanguageModelPackage::Words(4, turn);
+        (void)Post(kept.GetPort(), {{"input", LanguageModelPackage::Words(5, 20)}});  // somebody else, between two messages
+    }
+    const auto last = same(chat, 12);
+    same(chat, 12);                            // again
+    same(LanguageModelPackage::Words(3), 12);  // shorter than what it read
+    same("w39 " + last, 12);                   // another beginning
+    same(LanguageModelPackage::Words(6, 3), 12);
+    same(last, 12);
+}
+
+void TestCallerThatLeaves() {
+    LanguageModelPackage package(400);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(package.path.string()) && server.Start(0), "serve a language model: " + server.GetLastError());
+    const int port = server.GetPort();
+    httplib::Client impatient("127.0.0.1", port);
+    impatient.set_read_timeout(0, 20000);
+    const json body = {{"input", LanguageModelPackage::Words(8, 5)}, {"max_new_tokens", 256}, {"eos_token_id", -1}};
+    Check(!impatient.Post("/v1/generate", body.dump(), "application/json"), "the caller does not wait for its text");
+    impatient.stop();
+    Check(Generate(port, LanguageModelPackage::Words(4), 2).at("new_token_ids").size() == 2, "the next one is answered");
+    Check(server.GetRequestCount() == 1, "a text that nobody waits for is not written to its end");
+}
+
+// It gives scores for other tokens than its tokenizer has: found when it loads, and said at each request
+void TestLanguageModelOfAnotherTokenizer() {
+    LanguageModelPackage package(400, LanguageModelPackage::kWords);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(package.path.string()) && server.Start(0), "the package itself loads: " + server.GetLastError());
+    const auto info = json::parse(httplib::Client("127.0.0.1", server.GetPort()).Get("/v1/model")->body);
+    Check(info.at("language_model_contract").at("compatible") == false, "it cannot write");
+    const auto refused = Generate(server.GetPort(), "w1 w2", 3, 400);
+    Check(refused.at("error").at("code") == "generation_contract_error", "and says why: " + refused.dump());
+}
+
+// The name of a file in any language
+void TestFileNames(const std::filesystem::path& model) {
+    TempFolder folder;
+    const std::string name = "Bl\xC3\xBCten \xE2\x9C\x93.cyxmodel";
+    const auto file = folder.path / cyxwiz::PathFromText(name);
+    std::filesystem::copy_file(model, file);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(cyxwiz::PathText(file)), "a file name of another language: " + server.GetLastError());
+    Check(server.GetModelName() == name, "and its name: " + server.GetModelName());
+    Check(server.Start(0), "serve it");
+    Check(json::parse(httplib::Client("127.0.0.1", server.GetPort()).Get("/health")->body).at("model_name") == name,
+          "the name in the answers");
+}
+
+// Each request of a program that keeps its connection is answered at once: an answer in two parts
+// must not wait until the caller has confirmed the first.
+void TestNoWaitForTheSecondPart(const std::filesystem::path& model) {
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(model.string()) && server.Start(0), "serve for a program that asks often");
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_keep_alive(true);
+    std::vector<double> times;
+    for (int request = 0; request < 21; ++request) {
+        const auto start = std::chrono::steady_clock::now();
+        Check(static_cast<bool>(client.Get("/health")), "the server answers");
+        times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    std::nth_element(times.begin(), times.begin() + 10, times.end());
+    std::cout << "a request on a kept connection: " << times[10] << " ms\n";
+    Check(times[10] < 20, "an answer does not wait for the network: " + std::to_string(times[10]) + " ms");
+}
+
 void TestServingModel(const std::filesystem::path& model) {
     using namespace std::chrono_literals;
     using namespace cyxwiz;
@@ -539,6 +864,13 @@ void TestServingModel(const std::filesystem::path& model) {
     };
     auto a = std::async(std::launch::async, predict);
     Check(first.wait_for(20s) == std::future_status::ready, "first request reached forward");
+    // Whoever asks how the server is does not wait for the model
+    for (const auto* path : {"/health", "/v1/model"}) {
+        httplib::Client asks("127.0.0.1", server.GetPort());
+        asks.set_read_timeout(2);
+        const auto answer = asks.Get(path);
+        Check(answer && answer->status == 200, std::string(path) + " answers while the model works");
+    }
     auto b = std::async(std::launch::async, predict);
     const bool reloaded = server.LoadModel(model.string());
     server.UnloadModel();
@@ -574,6 +906,90 @@ void TestServingModel(const std::filesystem::path& model) {
     Check(server.LoadModel(model.string()) && server.GetLastError().empty(), "reload after stop");
 }
 }  // namespace
+
+// A language model can write a byte token that is only part of a character
+// (0xA2, the end of a cent sign). JSON text cannot hold it: the reply has
+// U+FFFD in its place and the token IDs as generated. Before, the request
+// failed with a 500 and the whole answer was lost.
+static void TestGeneratedPartOfACharacter() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("cyxwiz-serving-bytes-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
+    std::filesystem::create_directory(root);
+    cyxwiz::Tokenizer tokenizer(cyxwiz::TokenizerType::ByteBPE);
+    tokenizer.SetBPEFitPiecePolicy(cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2);
+    tokenizer.SetLowercase(false);
+    tokenizer.SetPadding(false);
+    tokenizer.Train({"In the beginning", "And God said"}, 1, 280);
+    const size_t width = tokenizer.GetVocabulary().Size();
+    const int64_t half = static_cast<int64_t>(tokenizer.Encode("\xC2\xA2").back());
+    Check(cyxwiz::DecodeGeneratedTokenIds(tokenizer, {half}) == "\xA2", "the token is one byte of a character");
+
+    const auto node = [](int id, gui::NodeType type, const json& parameters) {
+        return json{{"id", id}, {"name", "Bytes " + std::to_string(id)},
+                    {"type", static_cast<int>(type)}, {"parameters", parameters}};
+    };
+    const std::string words = std::to_string(width);
+    const json nodes = json::array({
+        node(1, gui::NodeType::DataInput, {{"shape", "[32]"}, {"dataset_name", "lifecycle_bytes"},
+                                           {"create_causal_lm_targets", "true"}, {"max_sequence_length", "32"}}),
+        node(2, gui::NodeType::Embedding, {{"num_embeddings", words}, {"embedding_dim", "4"}, {"padding_idx", "0"}}),
+        node(3, gui::NodeType::TransformerDecoder, {{"d_model", "4"}, {"num_heads", "2"}, {"dim_feedforward", "8"},
+                                                    {"dropout", "0"}, {"norm_first", "false"}}),
+        node(4, gui::NodeType::TimeDistributed, {{"units", words}}),
+        node(5, gui::NodeType::Output, {{"num_classes", words}}),
+        node(6, gui::NodeType::CrossEntropyLoss, json::object()),
+        node(7, gui::NodeType::Adam, {{"learning_rate", "0.001"}})});
+    const std::vector<std::pair<int, int>> edges = {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {4, 6}, {1, 6}, {7, 6}};
+    json links = json::array();
+    for (size_t i = 0; i < edges.size(); ++i)
+        links.push_back(json{{"id", static_cast<int>(i + 1)}, {"from_node", edges[i].first}, {"to_node", edges[i].second}});
+
+    // Whatever it reads, this model writes that one byte
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::EmbeddingModule>(width, 4, 0);
+    model.Add<cyxwiz::TransformerDecoderModule>(4, 2, 8, 0.0f, false);
+    model.Add<cyxwiz::TimeDistributedDenseModule>(4, width, true);
+    auto head = model.GetModule(2)->GetParameters();
+    for (auto& [name, parameter] : head) {
+        float* values = parameter.MutableData<float>();
+        std::fill_n(values, parameter.NumElements(), 0.0f);
+        if (parameter.NumElements() == width) values[half] = 1.0f;
+    }
+    model.GetModule(2)->SetParameters(head);
+    model.SetTraining(false);
+
+    std::ostringstream vocabulary;
+    Check(tokenizer.GetVocabulary().SaveToStream(vocabulary), "the vocabulary is written");
+    cyxwiz::TrainingConfiguration config;
+    config.batch_size = 1;
+    config.input_shape = {32};
+    config.output_size = width;
+    config.sequence_batch.enabled = true;
+    config.sequence_batch.create_causal_lm_targets = true;
+    config.sequence_batch.max_sequence_length = 32;
+    config.sequence_batch.tokenizer_config_json =
+        R"({"effective":{"tokenizer_type":"3","lowercase":"false","max_length":32}})";
+    config.sequence_batch.tokenizer_vocabulary_artifact = vocabulary.str();
+    const auto saved = SaveTokenPackage(root, "bytes", model, json{{"nodes", nodes}, {"links", links}},
+                                        cyxwiz::TrainingExportMetadata(config));
+    {
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(saved.string()), "the byte model loads: " + server.GetLastError());
+        Check(server.Start(0), "the server starts: " + server.GetLastError());
+        httplib::Client client("127.0.0.1", server.GetPort());
+        client.set_read_timeout(30);
+        const json request = {{"input", "In the"}, {"max_new_tokens", 2}, {"eos_token_id", -1}};
+        const auto response = client.Post("/v1/generate", request.dump(), "application/json");
+        Check(response && response->status == 200,
+              "a generated part of a character is answered: " + (response ? response->body : "no response"));
+        const json answer = json::parse(response->body);
+        Check(answer.at("new_token_ids") == json::array({half, half}), "the token IDs are the generated ones");
+        Check(answer.at("new_text") == "\xEF\xBF\xBD\xEF\xBF\xBD", "each lone byte reads as U+FFFD");
+        server.Stop();
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+}
 
 static void TestServingSelection(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
@@ -619,12 +1035,21 @@ int main() {
     try {
         if (!cyxwiz::test::BeginOracleTest("test_inference_server_lifecycle")) return 1;
         OccupiedPort occupied;
-        TestLegacy(occupied.port);
         ModelFixture model;
         TestServingSelection(model.root);
         TestLocal(occupied.port, model.path);
+        TestPortOfAnotherProgram(model.path);
+        TestOnlyThisComputer(model.path);
+        TestFileNames(model.path);
+        TestNoWaitForTheSecondPart(model.path);
         TestServingModel(model.path);
+        TestPictures();
+        TestGenerationKeepsToTheContext();
+        TestGenerationForgetsNothingAndMixesNothing();
+        TestCallerThatLeaves();
+        TestLanguageModelOfAnotherTokenizer();
         TestLengthsContract();
+        TestGeneratedPartOfACharacter();
         TestServingAssetsSnapshot();
         TestSequenceRequests(true);
         TestSequenceRequests(false);

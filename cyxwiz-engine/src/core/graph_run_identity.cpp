@@ -21,8 +21,8 @@ bool IsRunControl(const std::string& key) {
     static const std::set<std::string> kKeys = {
         "epochs", "batch_size", training_contract::kGradientAccumulationStepsKey, "validation_freq",
         "early_stopping_patience", "log_interval", "num_workers", "prefetch_factor", "pin_memory",
-        "save_best_checkpoint", "checkpoint_dir", "keep_resume_checkpoints", "initialize_from_checkpoint",
-        "initialize_from_weights_file"};
+        "save_best_checkpoint", "checkpoint_dir", "keep_resume_checkpoints", "resume_checkpoint_every_minutes",
+        "initialize_from_checkpoint", "initialize_from_weights_file"};
     return kKeys.count(key) > 0 || key.rfind("generation_preview", 0) == 0;
 }
 
@@ -242,6 +242,8 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
     return Sha256Text(graph.dump());
 }
 
+}  // namespace
+
 // The nodes and links a graph.cyxgraph holds, as the canvas held them when
 // it was written (NodeEditor::GetGraphJson): its top level and each expanded
 // subgraph's nodes, which are on the canvas too. A node lists the pins its
@@ -299,8 +301,6 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
         return false;
     }
 }
-
-}  // namespace
 
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     return FingerprintBy(nodes, links, FingerprintRule::kByPlace);

@@ -45,6 +45,7 @@ struct ClassicTrainingData {
 };
 
 // Features, labels and the sorted class order; numeric labels sort by value.
+// Refuses a prediction column the input already has, before it reads a row.
 arrow::Status ReadClassicTrainingData(const std::shared_ptr<arrow::Table>& input, const ClassicColumns& columns,
                                       const std::string& op_name, const PipelineOperatorCancellationQuery& cancelled,
                                       ClassicTrainingData& out);
@@ -60,6 +61,7 @@ bool SaveClassicModelArtifact(const std::string& path, const std::string& model_
 // The input plus the predicted label column (the class text or number) and,
 // with `probability_columns`, one float64 column per class in class order:
 // <prediction_col>_p_<class>. Refuses probability columns the model lacks.
+// Every column it adds is marked as model output (feature_matrix_utils.h).
 arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std::shared_ptr<arrow::Table>& input,
                                                                      const std::string& prediction_col,
                                                                      bool probability_columns,
@@ -68,8 +70,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> AppendClassicPredictions(const std:
                                                                      const ClassicPrediction& prediction,
                                                                      const std::string& op_name);
 
-// The input plus a float64 prediction column (regressors); refuses a column
-// name already in the input.
+// The input plus a float64 prediction column (regressors), marked as model
+// output (feature_matrix_utils.h); refuses a column name already in the input
+// (CheckPredictionColumn, tree_classification_utils.h).
 arrow::Result<std::shared_ptr<arrow::Table>> AppendNumericPredictions(const std::shared_ptr<arrow::Table>& input,
                                                                      const std::string& prediction_col,
                                                                      const std::vector<double>& values,

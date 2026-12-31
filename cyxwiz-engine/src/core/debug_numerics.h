@@ -42,6 +42,17 @@ struct DebugTensorNumericSummary {
     bool softmax_saturation_candidate = false;
 };
 
+// Evidence for a row-comparing loss on the actual Local or Smoke batch.
+// No source rows or target values are retained.
+struct DebugLossBatch {
+    size_t rows = 0;
+    size_t events = 0;
+    std::string unavailable;
+    void Attach(DebugTraceRecord& record) const;
+};
+
+DebugLossBatch InspectDebugLossBatch(gui::NodeType loss_type, const Tensor& targets);
+
 struct DebugPredictionTargetCompatibility {
     bool available = false;
     bool compatible = false;

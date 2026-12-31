@@ -42,7 +42,7 @@ Exact t-SNE of the chosen numeric columns (scikit-learn's method=exact, init=pca
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns. |
+| Columns | Feature columns | `feature_cols` | Text | (empty) |   | The run | Comma-separated numeric features; empty auto-detects numeric columns except the columns earlier model steps added. |
 | Columns | Label column | `label_col` | Text | (empty) |   | The run | Optional column excluded from automatic feature detection. |
 |   | n_components | `n_components` | Integer | `2` | `2-3` | The run | Output dimensions (2 or 3) |
 |   | perplexity | `perplexity` | Integer | `30` | `1-2147483647` | The run | About how many neighbours each row keeps close; below the rows used. |

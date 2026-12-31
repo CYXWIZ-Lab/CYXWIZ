@@ -32,14 +32,16 @@ std::string MissingRule(size_t texts_columns);
 
 // SQL for the Query tab listing the rows where `column` is missing in
 // `table` (texts as quoted literals; the Query tab takes no parameters).
-std::string MissingRowsSql(const std::string& table, const std::string& column, const std::vector<std::string>& texts);
+// `has_nan`: the column holds NaN, so those rows are listed too.
+std::string MissingRowsSql(const std::string& table, const std::string& column, const std::vector<std::string>& texts, bool has_nan);
 
 // A figure in a few significant digits: 4201.754 -> "4202", 15021.6 ->
 // "15022", 0.18772 -> "0.1877", 1437000 -> "1.437e+06"; "" for NaN.
 std::string Figure(double v);
 
 // SQL for the Query tab listing the rows of `column` outside lo .. hi.
-std::string OutlierRowsSql(const std::string& table, const std::string& column, double lo, double hi);
+// `has_nan`: the column holds NaN, which DuckDB sorts above `hi`; left out.
+std::string OutlierRowsSql(const std::string& table, const std::string& column, double lo, double hi, bool has_nan);
 
 // Words for |r|: "very strong" (>= .8), "strong" (.6), "moderate" (.4),
 // "weak" (.2), "none"; "unknown" for NaN.
@@ -60,8 +62,8 @@ std::string Csv(const std::vector<std::vector<std::string>>& rows);
 
 // The Preparation Recipe step "Drop these rows": a guided Keep rows step
 // keeping the rows where the column is not empty and (with texts marked as
-// missing) is not one of them.
-guided::GuidedStep KeepRowsWithValue(const std::string& column, const std::vector<std::string>& texts);
+// missing, or `has_nan`: the column holds NaN) is not one of them.
+guided::GuidedStep KeepRowsWithValue(const std::string& column, const std::vector<std::string>& texts, bool has_nan);
 
 // Hover words of Explore's graph buttons (TOFIX129 D7a): what a step and a
 // branch mean for training, so no button misleads. `node` is the node's name

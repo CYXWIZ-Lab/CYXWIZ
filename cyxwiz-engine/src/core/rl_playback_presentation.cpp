@@ -215,6 +215,18 @@ View Build(const Inputs& in) {
     return v;
 }
 
+std::string Duration(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0) return "\xE2\x80\x94";
+    if (seconds < 59.95) {
+        std::string s = Number(seconds, "%.1f");
+        if (s.size() > 2 && s.compare(s.size() - 2, 2, ".0") == 0) s.resize(s.size() - 2);
+        return s + " s";
+    }
+    const long long total = std::llround(seconds);
+    if (total < 3600) return std::to_string(total / 60) + " m " + std::to_string(total % 60) + " s";
+    return std::to_string(total / 3600) + " h " + std::to_string((total % 3600) / 60) + " m";
+}
+
 std::string NetworksAt(int update, int64_t steps, bool by_steps) {
     return by_steps ? "step " + Thousands(steps) : "update " + Thousands(update);
 }

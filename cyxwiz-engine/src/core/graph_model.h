@@ -739,6 +739,21 @@ enum class NodeType {
     CosineDense,          // scale x how well the input's direction fits each class; the scale's one place
     AngularMarginLoss,    // cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
 
+    // ===== Appended prediction blend (TOFIX274 274.4a) =====
+    CombinePredictions,   // several prediction columns blended into one: rank average or mean, an SQL step
+
+    // Appended optimizers. Keep all earlier serialized node IDs stable.
+    Adadelta,
+    LAMB,
+    Lion,
+    Adamax,
+    RAdam,
+    Adafactor,
+    Muon,
+    ASGD,
+    Rprop,
+    LARS,
+
     // Special sentinel value
     Unknown
 };

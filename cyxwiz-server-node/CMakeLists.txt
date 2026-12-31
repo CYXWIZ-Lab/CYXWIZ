@@ -18,7 +18,6 @@ find_package(Threads REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(jwt-cpp CONFIG REQUIRED)
 
 # ArrayFire (and CYXWIZ_HAS_ARRAYFIRE) comes with cyxwiz-backend, which requires it.
@@ -26,7 +25,6 @@ find_package(jwt-cpp CONFIG REQUIRED)
 # ========== GUI Dependencies (Conditional) ==========
 if(CYXWIZ_BUILD_GUI)
     find_package(imgui CONFIG REQUIRED)
-    find_package(implot CONFIG REQUIRED)
     find_package(glfw3 CONFIG REQUIRED)
     find_package(glad CONFIG REQUIRED)
     find_package(Stb REQUIRED)
@@ -49,20 +47,19 @@ include(${CMAKE_SOURCE_DIR}/cmake/CyxWizTrainingCore.cmake)
 
 # ========== Shared Core Sources (Used by both daemon and client) ==========
 set(SHARED_CORE_SOURCES
+    src/core/secret_file.cpp
     src/core/backend_manager.cpp
-    src/core/allocation_device_type.cpp
-    src/core/state_manager.cpp
     src/core/config_manager.cpp
+    src/core/card_use.cpp
     src/core/metrics_collector.cpp
-    src/core/metrics_storage.cpp
-    src/core/device_pool.cpp
-    src/api/api_key_manager.cpp
-    src/auth/token_refresh.cpp
+    src/core/node_options.cpp
+    src/auth/account_service.cpp
 )
 
 # Every target that compiles SHARED_CORE_SOURCES links these: on macOS the
-# metrics collector reads GPU use through IOKit.
-set(SHARED_CORE_PLATFORM_LIBS)
+# metrics collector reads GPU use through IOKit. stay_awake.cpp needs them too, and
+# on Linux the functions that open a library.
+set(SHARED_CORE_PLATFORM_LIBS ${CMAKE_DL_LIBS})
 if(APPLE)
     find_library(COREFOUNDATION_LIBRARY CoreFoundation REQUIRED)
     find_library(IOKIT_LIBRARY IOKit REQUIRED)
@@ -72,26 +69,75 @@ endif()
 # ========== IPC Sources ==========
 # Daemon service (server-side) - only for daemon
 set(IPC_SERVER_SOURCES
+    src/core/node_devices.cpp
+    src/core/own_work.cpp
+    src/core/processor.cpp
+    src/core/sign_in_presentation.cpp
+    src/device_check.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+    src/core/stay_awake.cpp
     src/ipc/daemon_service.cpp
+    src/ipc/job_messages.cpp
+    src/machine_account.cpp
 )
 
 # Daemon client (client-side) - only for GUI
 set(IPC_CLIENT_SOURCES
+    src/core/node_jobs.cpp
+    src/core/node_questions.cpp
+    src/core/node_status.cpp
     src/ipc/daemon_client.cpp
+    src/ipc/job_messages.cpp
+)
+
+# ========== The commands (cyxwiz-node) ==========
+set(NODE_COMMAND_SOURCES
+    src/cli/node_commands.cpp
+    src/core/config_manager.cpp
+    src/core/model_words.cpp
+    src/core/node_jobs.cpp
+    src/core/node_questions.cpp
+    src/core/node_status.cpp
+    src/core/node_words.cpp
+    src/core/secret_file.cpp
+    src/core/start_by_hand.cpp
+    src/core/start_with_computer.cpp
+    src/ipc/job_messages.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+)
+
+# ========== Models for the owner's own programs ==========
+set(SERVING_SOURCES
+    src/deployment_manager.cpp
+    src/model_loader.cpp
+    src/model_loader_cyxwiz.cpp
+    src/model_tensors.cpp
+    src/core/lent_devices.cpp
+    src/core/lent_memory.cpp
+    src/core/node_memory.cpp
+)
+# The ports through which they are asked
+set(MODEL_SERVICE_SOURCES
+    src/deployment_handler.cpp
+    src/http/openai_api_server.cpp
+    src/inference_handler.cpp
+    src/model_services.cpp
 )
 
 # ========== Daemon-Specific Sources ==========
 set(DAEMON_SOURCES
+    ${SERVING_SOURCES}
+    ${MODEL_SERVICE_SOURCES}
     src/daemon_main.cpp
-    src/core/secret_file.cpp
-    src/deployment_handler.cpp
-    src/deployment_manager.cpp
-    src/model_loader.cpp
-    src/terminal_handler.cpp
+    src/core/end_requests.cpp
+    src/core/folder_use.cpp
+    src/core/node_log.cpp
+    src/core/start_with_computer.cpp
+    src/core/node_jobs.cpp
+    src/core/node_status.cpp
+    src/core/node_words.cpp
     src/node_client.cpp
-    src/node_service.cpp
     src/job_execution_service.cpp
-    src/node_server.cpp
     src/job_executor.cpp
     src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
@@ -100,25 +146,15 @@ set(DAEMON_SOURCES
     src/device_verification.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
-    src/api/api_key_manager.cpp
     src/api/rate_limiter.cpp
-    src/api/endpoint_manager.cpp
-    # HTTP API server
-    src/http/openai_api_server.cpp
-    src/http/routes/models_route.cpp
-    # gRPC InferenceService
-    src/inference_handler.cpp
-    src/http/routes/chat_route.cpp
-    src/http/routes/completions_route.cpp
-    src/http/routes/embeddings_route.cpp
     # Security
-    src/security/api_key_validator.cpp
-    src/security/tls_config.cpp
-    src/security/audit_logger.cpp
     src/security/docker_manager.cpp
     # P2P Authentication
     src/auth/p2p_jwt_validator.cpp
 )
+if(WIN32)
+    list(APPEND DAEMON_SOURCES src/core/node_icon.cpp src/core/node_questions.cpp src/core/one_window.cpp)
+endif()
 
 # ========== GUI Client Sources ==========
 set(GUI_CLIENT_SOURCES
@@ -129,37 +165,59 @@ set(GUI_CLIENT_SOURCES
 set(GUI_SOURCES "")
 if(CYXWIZ_BUILD_GUI)
     set(GUI_SOURCES
-        src/gui/server_application.cpp
+        src/core/model_words.cpp
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/core/sign_in_presentation.cpp
+        src/core/window_settings.cpp
+        src/ipc/node_watch.cpp
         src/gui/server_main_window.cpp
-        src/gui/server_panel.cpp
-        src/gui/theme.cpp
-        src/gui/dock_style.cpp
-        src/gui/ui_widgets.cpp
-        src/gui/texture.cpp
-        src/gui/window_frame.cpp
-        src/gui/ui_watchdog.cpp
-        src/gui/panels/dashboard_panel.cpp
-        src/gui/panels/hardware_panel.cpp
+        src/gui/overview_page.cpp
+        src/gui/sign_in_page.cpp
+        src/gui/job_views.cpp
+        src/gui/log_lines.cpp
+        src/gui/look.cpp
         src/gui/panels/allocation_panel.cpp
+        src/gui/panels/hardware_panel.cpp
         src/gui/panels/job_monitor_panel.cpp
-        src/gui/panels/model_browser_panel.cpp
-        src/gui/panels/deployment_panel.cpp
-        src/gui/panels/api_keys_panel.cpp
+        src/gui/panels/logs_panel.cpp
+        src/gui/panels/models_panel.cpp
         src/gui/panels/settings_panel.cpp
         src/gui/panels/settings_network.cpp
         src/gui/server_probe.cpp
+        src/gui/settings_edit.cpp
         src/gui/server_address_widgets.cpp
-        src/gui/panels/logs_panel.cpp
-        src/gui/panels/analytics_panel.cpp
-        src/gui/panels/fine_tuning_panel.cpp
-        src/gui/panels/login_panel.cpp
-        src/core/sign_in_presentation.cpp
-        src/gui/panels/account_settings_panel.cpp
-        # Authentication
-        src/auth/auth_manager.cpp
-        # External: imnodes from engine
+    )
+    # The Engine's look: its theme, tokens, buttons and dialogs. The theme also colours
+    # the node editor, so that one is here too.
+    list(APPEND GUI_SOURCES
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/appearance_options.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/executable_directory.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/dock_style.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_dock.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_nodes.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/theme_presets.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_buttons.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_platform.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_tokens.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/gui/ui_widgets.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes/imnodes.cpp
     )
+    # So far the pages, which test_window_pages draws without a screen
+    set(WINDOW_PAGE_SOURCES ${GUI_SOURCES})
+    list(APPEND GUI_SOURCES
+        src/core/start_by_hand.cpp
+        src/core/start_with_computer.cpp
+        src/gui/server_application.cpp
+        src/gui/texture.cpp
+        src/gui/window_frame.cpp
+        src/gui/ui_watchdog.cpp
+    )
+    if(WIN32)
+        list(APPEND GUI_SOURCES src/core/one_window.cpp)
+    endif()
 endif()
 
 # ========== TUI Source Files (Conditional) ==========
@@ -167,7 +225,6 @@ set(TUI_SOURCES "")
 if(CYXWIZ_BUILD_TUI)
     set(TUI_SOURCES
         src/tui/tui_application.cpp
-        src/tui/components/resource_gauges.cpp
     )
 endif()
 
@@ -204,12 +261,12 @@ if(CYXWIZ_BUILD_DAEMON)
         yaml-cpp::yaml-cpp
         OpenSSL::SSL
         OpenSSL::Crypto
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
     )
 
     # Platform-specific libraries for daemon
     if(WIN32)
+        cyxwiz_windows_resources(cyxwiz-server-daemon DESCRIPTION "CyxWiz Server Node" ICON)  # also at the clock
         target_link_libraries(cyxwiz-server-daemon PRIVATE ws2_32 pdh iphlpapi)
         target_compile_definitions(cyxwiz-server-daemon PRIVATE
             NOMINMAX
@@ -221,7 +278,7 @@ if(CYXWIZ_BUILD_DAEMON)
     elseif(APPLE)
         target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     else()
-        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread)
+        target_link_libraries(cyxwiz-server-daemon PRIVATE util pthread ${SHARED_CORE_PLATFORM_LIBS})
     endif()
 
     # ONNX Runtime linkage
@@ -251,7 +308,6 @@ if(CYXWIZ_BUILD_DAEMON)
     endif()
 
     # Mark as daemon build (for conditional includes in shared code)
-    target_compile_definitions(cyxwiz-server-daemon PRIVATE CYXWIZ_IS_DAEMON)
 
     target_compile_features(cyxwiz-server-daemon PRIVATE cxx_std_20)
 
@@ -263,6 +319,40 @@ if(CYXWIZ_BUILD_DAEMON)
 
     install(TARGETS cyxwiz-server-daemon RUNTIME DESTINATION bin)
     message(STATUS "Building cyxwiz-server-daemon (headless service)")
+
+    # Its commands for a terminal and for scripts: a small program that asks the
+    # daemon, without the compute libraries
+    add_executable(cyxwiz-node src/cli/node_main.cpp ${NODE_COMMAND_SOURCES}
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/executable_directory.cpp)
+    target_include_directories(cyxwiz-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_link_libraries(cyxwiz-node PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog yaml-cpp::yaml-cpp Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(cyxwiz-node PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(cyxwiz-node PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(cyxwiz-node PRIVATE /W4)
+    else()
+        target_compile_options(cyxwiz-node PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    install(TARGETS cyxwiz-node RUNTIME DESTINATION bin)
+
+    # What Windows starts at the sign-in: the node, without a console window. The
+    # Task Manager lists it by its description.
+    if(WIN32)
+        add_executable(cyxwiz-node-starter WIN32 src/node_starter.cpp src/core/start_with_computer.cpp
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+        cyxwiz_windows_resources(cyxwiz-node-starter DESCRIPTION "CyxWiz Server Node" ICON)
+        target_include_directories(cyxwiz-node-starter PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+        target_compile_definitions(cyxwiz-node-starter PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_compile_features(cyxwiz-node-starter PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(cyxwiz-node-starter PRIVATE /W4)
+        endif()
+        install(TARGETS cyxwiz-node-starter RUNTIME DESTINATION bin)
+    endif()
 endif()
 
 # ========================================
@@ -308,7 +398,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
         protobuf::libprotobuf
         Threads::Threads
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         httplib::httplib
     )
 
@@ -316,7 +405,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     if(CYXWIZ_BUILD_GUI)
         target_link_libraries(cyxwiz-server-gui PRIVATE
             imgui::imgui
-            implot::implot
             glfw
             glad::glad
             OpenGL::GL
@@ -383,10 +471,11 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
 
     # The GUI's logo and fonts beside it, where FindResourceFile looks first:
     # a node-only build has no Engine resources folder to borrow from. The
-    # files are the same as the Engine's, so a shared bin folder is fine.
-    set(_node_gui_images "${CMAKE_CURRENT_SOURCE_DIR}/resources/cyxwiz.png")
+    # fonts are the same as the Engine's, so a shared bin folder is fine.
+    set(_node_gui_images "${CMAKE_CURRENT_SOURCE_DIR}/resources/node_mark.png")
     set(_node_gui_fonts
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Regular.ttf"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Medium.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/JetBrainsMono-Regular.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/fa-solid-900.ttf")
     add_custom_command(TARGET cyxwiz-server-gui POST_BUILD
@@ -403,13 +492,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     message(STATUS "Building cyxwiz-server-gui (GUI/TUI client)")
 endif()
 
-# ========================================
-# Legacy: Single executable (for backward compatibility)
-# Can be removed once dual-process is fully adopted
-# ========================================
-# Keeping the old main.cpp target commented out for reference
-# add_executable(cyxwiz-server-node src/main.cpp ...)
-
 # ========== Tests ==========
 if(CYXWIZ_BUILD_TESTS)
     find_package(Catch2 CONFIG REQUIRED)
@@ -419,10 +501,17 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/folder_use.cpp
+        src/core/lent_devices.cpp
+        src/core/lent_memory.cpp
+        src/core/node_jobs.cpp
+        src/core/node_words.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
+        src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         src/auth/p2p_jwt_validator.cpp
@@ -450,14 +539,12 @@ if(CYXWIZ_BUILD_TESTS)
         protobuf::libprotobuf
         Threads::Threads
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
         httplib::httplib
         ${SHARED_CORE_PLATFORM_LIBS}
     )
 
     target_compile_definitions(test_job_execution_service PRIVATE
-        CYXWIZ_P2P_TEST_SHORT_DISCONNECT_WAIT
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
     )
 
@@ -474,6 +561,8 @@ if(CYXWIZ_BUILD_TESTS)
     # A node's part in a training group (TOFIX166): a scripted coordinator in-process
     add_executable(test_group_worker
         tests/test_group_worker.cpp
+        src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
     )
@@ -504,6 +593,8 @@ if(CYXWIZ_BUILD_TESTS)
     # A group worker without the rest of the daemon, for a whole group on one machine
     add_executable(group_worker_tool
         tests/group_worker_tool.cpp
+        src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
         src/core/secret_file.cpp
@@ -566,18 +657,198 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_sign_in_presentation PRIVATE cxx_std_17)
     add_test(NAME test_sign_in_presentation COMMAND test_sign_in_presentation)
 
-    # The runtime behind a lent GPU (TOFIX139 P8): pure mapping
-    add_executable(test_allocation_device_type
-        tests/test_allocation_device_type.cpp
-        src/core/allocation_device_type.cpp
+    # What the owner lends decides which path a job trains on, and how much memory it may need
+    add_executable(test_lent_devices tests/test_lent_devices.cpp src/core/lent_devices.cpp)
+    target_include_directories(test_lent_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_lent_devices PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
+    add_test(NAME test_lent_devices COMMAND test_lent_devices)
+
+    # The node's list of jobs: where each one is, why it ended, and its file
+    add_executable(test_node_jobs tests/test_node_jobs.cpp src/core/node_jobs.cpp src/ipc/job_messages.cpp)
+    target_include_directories(test_node_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_jobs PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_jobs PRIVATE cxx_std_20)
+    add_test(NAME test_node_jobs COMMAND test_node_jobs)
+
+    # How the node says it is doing
+    add_executable(test_node_status tests/test_node_status.cpp src/core/node_status.cpp)
+    target_include_directories(test_node_status PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_status PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_status PRIVATE cxx_std_20)
+    add_test(NAME test_node_status COMMAND test_node_status)
+
+    # Whether the owner's own programs keep the lent card busy
+    add_executable(test_own_work tests/test_own_work.cpp src/core/card_use.cpp src/core/own_work.cpp)
+    target_include_directories(test_own_work PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_own_work PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_own_work PRIVATE cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(test_own_work PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME test_own_work COMMAND test_own_work)
+
+    # What the node's window shows, state by state, made of the node's answers
+    add_executable(test_node_window_presentation
+        tests/test_node_window_presentation.cpp
+        src/core/model_words.cpp
+        src/core/node_jobs.cpp
+        src/core/node_questions.cpp
+        src/core/node_status.cpp
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/ipc/job_messages.cpp
     )
-    target_include_directories(test_allocation_device_type PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+    target_include_directories(test_node_window_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_window_presentation PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json
+        spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_window_presentation PRIVATE cxx_std_20)
+    add_test(NAME test_node_window_presentation COMMAND test_node_window_presentation)
+
+    # How the window asks its node, against a node that answers what the test says
+    add_executable(test_node_watch
+        tests/test_node_watch.cpp
+        src/core/model_words.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_window_presentation.cpp
+        src/core/node_words.cpp
+        src/ipc/job_messages.cpp
+        src/ipc/node_watch.cpp
     )
-    target_link_libraries(test_allocation_device_type PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
-    target_compile_features(test_allocation_device_type PRIVATE cxx_std_17)
-    add_test(NAME test_allocation_device_type COMMAND test_allocation_device_type)
+    target_include_directories(test_node_watch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_watch PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+    if(WIN32)
+        target_compile_definitions(test_node_watch PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(test_node_watch PRIVATE cxx_std_20)
+    add_test(NAME test_node_watch COMMAND test_node_watch)
+
+    # The window's own pages, drawn without a screen
+    if(CYXWIZ_BUILD_GUI AND CYXWIZ_BUILD_GUI_CLIENT)
+        add_executable(test_window_pages
+            tests/test_window_pages.cpp
+            src/core/config_manager.cpp
+            src/core/node_jobs.cpp
+            src/core/node_options.cpp
+            src/core/node_questions.cpp
+            src/core/node_status.cpp
+            src/core/secret_file.cpp
+            src/ipc/job_messages.cpp
+            ${WINDOW_PAGE_SOURCES}
+        )
+        target_include_directories(test_window_pages PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/external/imnodes
+            ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src
+        )
+        target_link_libraries(test_window_pages PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+            nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt httplib::httplib imgui::imgui nfd::nfd
+            yaml-cpp::yaml-cpp Threads::Threads Catch2::Catch2 Catch2::Catch2WithMain)
+        # The test reads the sources for the icons that they use
+        list(TRANSFORM WINDOW_PAGE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" REGEX "^src/")
+        list(JOIN WINDOW_PAGE_SOURCES "|" WINDOW_PAGE_SOURCES)
+        target_compile_definitions(test_window_pages PRIVATE
+            CPPHTTPLIB_OPENSSL_SUPPORT
+            CYXWIZ_NODE_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/resources"
+            CYXWIZ_ENGINE_SOURCES="${CMAKE_SOURCE_DIR}/cyxwiz-engine/src"
+            CYXWIZ_WINDOW_SOURCES="${WINDOW_PAGE_SOURCES}")
+        if(WIN32)
+            target_compile_definitions(test_window_pages PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+            target_link_libraries(test_window_pages PRIVATE ws2_32)
+        endif()
+        target_compile_features(test_window_pages PRIVATE cxx_std_20)
+        add_test(NAME test_window_pages COMMAND test_window_pages)
+    endif()
+
+    # What the window remembers of its own
+    add_executable(test_window_settings tests/test_window_settings.cpp src/core/window_settings.cpp)
+    target_include_directories(test_window_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_window_settings PRIVATE nlohmann_json::nlohmann_json Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_window_settings PRIVATE cxx_std_20)
+    add_test(NAME test_window_settings COMMAND test_window_settings)
+
+    # The commands against a node that answers what the test says
+    add_executable(test_node_commands tests/test_node_commands.cpp ${NODE_COMMAND_SOURCES})
+    target_include_directories(test_node_commands PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_link_libraries(test_node_commands PRIVATE cyxwiz-protocol gRPC::grpc++ protobuf::libprotobuf
+        nlohmann_json::nlohmann_json spdlog::spdlog yaml-cpp::yaml-cpp Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    if(WIN32)
+        target_compile_definitions(test_node_commands PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN PROTOBUF_USE_DLLS)
+    endif()
+    target_compile_features(test_node_commands PRIVATE cxx_std_20)
+    add_test(NAME test_node_commands COMMAND test_node_commands)
+
+    # How the system starts the node by itself, and how the node hears that it has to end
+    add_executable(test_start_with_computer tests/test_start_with_computer.cpp
+        src/core/end_requests.cpp src/core/start_with_computer.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+    target_include_directories(test_start_with_computer PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_link_libraries(test_start_with_computer PRIVATE Threads::Threads Catch2::Catch2)
+    target_compile_features(test_start_with_computer PRIVATE cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(test_start_with_computer PRIVATE CYXWIZ_NODE_STARTER="$<TARGET_FILE:cyxwiz-node-starter>")
+        add_dependencies(test_start_with_computer cyxwiz-node-starter)
+    endif()
+    add_test(NAME test_start_with_computer COMMAND test_start_with_computer)
+
+    # Its icon at the clock of the taskbar, on a desktop of the test's own
+    if(WIN32)
+        add_executable(test_node_icon tests/test_node_icon.cpp
+            src/core/end_requests.cpp src/core/node_icon.cpp src/core/node_status.cpp src/core/one_window.cpp)
+        cyxwiz_windows_resources(test_node_icon DESCRIPTION "CyxWiz Server Node icon test" ICON)
+        target_include_directories(test_node_icon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(test_node_icon PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(test_node_icon PRIVATE gRPC::grpc++ spdlog::spdlog Catch2::Catch2)
+        target_compile_features(test_node_icon PRIVATE cxx_std_20)
+        add_test(NAME test_node_icon COMMAND test_node_icon)
+    endif()
+
+    # That the computer does not go to sleep under a job
+    add_executable(test_stay_awake tests/test_stay_awake.cpp src/core/stay_awake.cpp)
+    target_include_directories(test_stay_awake PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_stay_awake PRIVATE Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
+    if(WIN32)
+        target_link_libraries(test_stay_awake PRIVATE PowrProf)
+    endif()
+    target_compile_features(test_stay_awake PRIVATE cxx_std_20)
+    add_test(NAME test_stay_awake COMMAND test_stay_awake)
+
+    # This machine's devices as their owner sees them, and their check
+    add_executable(test_node_devices tests/test_node_devices.cpp
+        src/core/node_devices.cpp src/core/processor.cpp src/core/lent_devices.cpp src/device_check.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp)
+    target_include_directories(test_node_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_devices PRIVATE cyxwiz-training-core cyxwiz-backend spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_devices PRIVATE cxx_std_20)
+    add_test(NAME test_node_devices COMMAND test_node_devices)
+
+    # What the daemon answers the window: its state, its jobs, a stop, a restart;
+    # and `cyxwiz-node sign-in`, from the command to the accounts service
+    add_executable(test_daemon_service
+        tests/test_daemon_service.cpp
+        tests/test_sign_in_with_code.cpp
+        ${IPC_SERVER_SOURCES}
+        ${NODE_COMMAND_SOURCES}
+        src/ipc/daemon_client.cpp
+        ${SERVING_SOURCES}
+        src/core/node_log.cpp
+        src/node_client.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_daemon_service PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_daemon_service PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_daemon_service PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
+        gRPC::grpc++ protobuf::libprotobuf fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp
+        jwt-cpp::jwt-cpp httplib::httplib Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
+    target_compile_features(test_daemon_service PRIVATE cxx_std_20)
+    add_test(NAME test_daemon_service COMMAND test_daemon_service)
 
     # A daemon's gRPC ports are its own: a second daemon cannot share them
     add_executable(test_grpc_listen tests/test_grpc_listen.cpp)
@@ -586,125 +857,126 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_grpc_listen PRIVATE cxx_std_17)
     add_test(NAME test_grpc_listen COMMAND test_grpc_listen)
 
+    # Services that check no caller answer this machine only, unless told otherwise
+    add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp src/core/secret_file.cpp)
+    target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_compile_definitions(test_node_open_ports PRIVATE
+        CYXWIZ_NODE_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/config")
+    target_link_libraries(test_node_open_ports PRIVATE cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_open_ports PRIVATE cxx_std_20)
+    add_test(NAME test_node_open_ports COMMAND test_node_open_ports)
+
+    # Every setting of the node's file does what it says, and so does its log
+    add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp
+        src/core/node_options.cpp src/core/secret_file.cpp)
+    target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_compile_definitions(test_node_settings PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(test_node_settings PRIVATE cyxwiz-backend cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_settings PRIVATE cxx_std_20)
+    add_test(NAME test_node_settings COMMAND test_node_settings)
+
     # The P2P secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
-    target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_secret_file PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
-    target_compile_features(test_secret_file PRIVATE cxx_std_17)
+    target_compile_features(test_secret_file PRIVATE cxx_std_20)
     add_test(NAME test_secret_file COMMAND test_secret_file)
 
+    # What the node remembers over a restart
+    add_executable(test_node_memory tests/test_node_memory.cpp src/core/node_memory.cpp src/core/secret_file.cpp)
+    target_include_directories(test_node_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
+    target_link_libraries(test_node_memory PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_memory PRIVATE cxx_std_20)
+    add_test(NAME test_node_memory COMMAND test_node_memory)
+
     # The GUI's daemon client reconnects after the daemon restarts
-    add_executable(test_daemon_client_reconnect tests/test_daemon_client_reconnect.cpp src/ipc/daemon_client.cpp)
+    add_executable(test_daemon_client_reconnect tests/test_daemon_client_reconnect.cpp ${IPC_CLIENT_SOURCES})
     target_include_directories(test_daemon_client_reconnect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(test_daemon_client_reconnect PRIVATE cyxwiz-protocol spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_link_libraries(test_daemon_client_reconnect PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_daemon_client_reconnect PRIVATE cxx_std_17)
     add_test(NAME test_daemon_client_reconnect COMMAND test_daemon_client_reconnect)
 
-    # Admission and the job thread use the route the process chose, on any thread
-    add_executable(test_node_job_route tests/test_node_job_route.cpp)
-    target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(test_node_job_route PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
-    add_test(NAME test_node_job_route COMMAND test_node_job_route)
-
-    # Mock Engine Client (standalone test tool)
-    add_executable(mock_engine_client
-        tests/mock_engine_client.cpp
-    )
-
-    target_include_directories(mock_engine_client PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-
-    target_link_libraries(mock_engine_client PRIVATE
-        cyxwiz-protocol
-        gRPC::grpc++
-        protobuf::libprotobuf
-        Threads::Threads
-    )
-
-    if(WIN32)
-        target_compile_definitions(mock_engine_client PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-            NOGDI
-            PROTOBUF_USE_DLLS
-            GOOGLE_PROTOBUF_NO_THREADLOCAL
-        )
-    endif()
-
-    # JWT Token Generator (for testing P2P auth)
-    add_executable(generate_test_jwt
-        tests/generate_test_jwt.cpp
-    )
-
-    target_link_libraries(generate_test_jwt PRIVATE
-        jwt-cpp::jwt-cpp
-        nlohmann_json::nlohmann_json
-    )
-
-    if(WIN32)
-        target_compile_definitions(generate_test_jwt PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-        )
-    endif()
-
-    target_compile_features(generate_test_jwt PRIVATE cxx_std_17)
-
-    # Standalone P2P Server (for manual testing)
-    add_executable(standalone_p2p_server
-        tests/standalone_p2p_server.cpp
-        src/job_execution_service.cpp
-        src/job_executor.cpp
-        src/remote_dataset_fetcher.cpp
-    src/cloud_dataset_fetcher.cpp
+    # A node whose sign-in ran out goes on after its owner signs in again
+    add_executable(test_node_sign_in
+        tests/test_node_sign_in.cpp
+        src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_memory.cpp
         src/node_client.cpp
-        src/auth/p2p_jwt_validator.cpp
+        src/node_doctor.cpp
         ${SHARED_CORE_SOURCES}
     )
-
-    target_include_directories(standalone_p2p_server PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-
-    # The shared sources include cpp-httplib with TLS (token_refresh.cpp)
-    target_compile_definitions(standalone_p2p_server PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(standalone_p2p_server PRIVATE
+    target_include_directories(test_node_sign_in PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_sign_in PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_node_sign_in PRIVATE
         cyxwiz-training-core
         cyxwiz-backend
         cyxwiz-protocol
-        gRPC::grpc++
-        protobuf::libprotobuf
+        Catch2::Catch2
+        Catch2::Catch2WithMain
         spdlog::spdlog
-        fmt::fmt
-        Threads::Threads
-        httplib::httplib
-        OpenSSL::SSL
-        OpenSSL::Crypto
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
+        httplib::httplib
         ${SHARED_CORE_PLATFORM_LIBS}
     )
-
     if(WIN32)
-        target_compile_definitions(standalone_p2p_server PRIVATE
-            NOMINMAX
-            WIN32_LEAN_AND_MEAN
-            NOGDI
-            PROTOBUF_USE_DLLS
-            GOOGLE_PROTOBUF_NO_THREADLOCAL
-        )
+        target_compile_definitions(test_node_sign_in PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
     endif()
+    add_test(NAME test_node_sign_in COMMAND test_node_sign_in)
+
+    # The machine in its owner's account: it registers, renews the sign-in with
+    # its own key, and is signed out when its owner removes it there
+    add_executable(test_machine_account
+        tests/test_machine_account.cpp
+        src/core/lent_devices.cpp
+        src/core/node_devices.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/node_memory.cpp
+        src/core/processor.cpp
+        src/machine_account.cpp
+        src/node_client.cpp
+        src/node_doctor.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_machine_account PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_machine_account PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_machine_account PRIVATE
+        cyxwiz-training-core
+        cyxwiz-backend
+        cyxwiz-protocol
+        Catch2::Catch2
+        Catch2::Catch2WithMain
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
+        yaml-cpp::yaml-cpp
+        jwt-cpp::jwt-cpp
+        httplib::httplib
+        ${SHARED_CORE_PLATFORM_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_machine_account PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
+    endif()
+    add_test(NAME test_machine_account COMMAND test_machine_account)
+
+    # Admission and the job thread use the route the process chose, on any thread
+    add_executable(test_node_job_route tests/test_node_job_route.cpp src/core/lent_devices.cpp)
+    target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_job_route PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
+    add_test(NAME test_node_job_route COMMAND test_node_job_route)
 
     # Security Tests
     add_executable(test_security
         tests/test_security.cpp
         src/api/api_key_manager.cpp
         src/api/rate_limiter.cpp
-        src/security/tls_config.cpp
-        src/security/audit_logger.cpp
         src/security/docker_manager.cpp
     )
 
@@ -739,81 +1011,43 @@ if(CYXWIZ_BUILD_TESTS)
         )
     endif()
 
-    # CyxWizLoader refuses models with extension nodes (TOFIX125 P6)
-    add_executable(test_cyxwiz_loader_extension
-        tests/test_cyxwiz_loader_extension.cpp
-        src/model_loader.cpp
+    # Models for the owner's own programs, from the Engine's file to the answer
+    add_executable(test_served_models
+        tests/test_served_models.cpp
+        ${SERVING_SOURCES}
+        ${MODEL_SERVICE_SOURCES}
+        src/core/model_words.cpp
+        src/core/node_jobs.cpp
+        src/core/node_status.cpp
+        src/core/processor.cpp
+        src/core/node_words.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/model_exporter.cpp
+        ${SHARED_CORE_SOURCES}
     )
-    target_include_directories(test_cyxwiz_loader_extension PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-    )
-    target_link_libraries(test_cyxwiz_loader_extension PRIVATE
-        Catch2::Catch2
-        Catch2::Catch2WithMain
-        fmt::fmt
-        spdlog::spdlog
-        nlohmann_json::nlohmann_json
-        cyxwiz-backend
-        Threads::Threads
-    )
+    target_include_directories(test_served_models PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_served_models PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(test_served_models PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
+        gRPC::grpc++ gRPC::grpc++_reflection protobuf::libprotobuf fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json
+        yaml-cpp::yaml-cpp httplib::httplib OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
     if(CYXWIZ_HAS_ONNX)
-        target_link_libraries(test_cyxwiz_loader_extension PRIVATE onnxruntime::onnxruntime)
-        target_compile_definitions(test_cyxwiz_loader_extension PRIVATE CYXWIZ_HAS_ONNX)
+        target_link_libraries(test_served_models PRIVATE onnxruntime::onnxruntime)
+        target_compile_definitions(test_served_models PRIVATE CYXWIZ_HAS_ONNX)
     endif()
-    # model_loader.cpp defines NOMINMAX and WIN32_LEAN_AND_MEAN itself.
+    if(CYXWIZ_HAS_GGUF)
+        target_link_libraries(test_served_models PRIVATE llama)
+        target_compile_definitions(test_served_models PRIVATE CYXWIZ_HAS_GGUF)
+    endif()
     if(WIN32)
-        target_compile_definitions(test_cyxwiz_loader_extension PRIVATE NOGDI)
+        target_compile_definitions(test_served_models PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI PROTOBUF_USE_DLLS)
     endif()
-
-    # ONNX Loader Tests (conditional on ONNX support)
-    if(CYXWIZ_HAS_ONNX)
-        add_executable(test_onnx_loader
-            tests/test_onnx_loader.cpp
-            src/model_loader.cpp
-        )
-
-        target_include_directories(test_onnx_loader PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-protocol
-        )
-
-        target_link_libraries(test_onnx_loader PRIVATE
-            Catch2::Catch2
-            Catch2::Catch2WithMain
-            fmt::fmt
-            spdlog::spdlog
-            nlohmann_json::nlohmann_json
-            cyxwiz-backend
-            onnxruntime::onnxruntime
-            Threads::Threads
-        )
-
-        target_compile_definitions(test_onnx_loader PRIVATE
-            CYXWIZ_HAS_ONNX
-            "CYXWIZ_ONNX_TEST_MODEL_PATH=\"${CMAKE_SOURCE_DIR}/mnist.onnx\""
-        )
-
-        add_custom_command(TARGET test_onnx_loader POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:onnxruntime::onnxruntime>
-                $<TARGET_FILE_DIR:test_onnx_loader>
-        )
-
-        if(WIN32)
-            target_compile_definitions(test_onnx_loader PRIVATE
-                NOMINMAX
-                WIN32_LEAN_AND_MEAN
-                NOGDI
-            )
-        endif()
-
-        add_test(NAME ONNXLoaderTests COMMAND test_onnx_loader)
-        message(STATUS "Server Node ONNX Loader tests enabled")
-    endif()
+    target_compile_features(test_served_models PRIVATE cxx_std_20)
+    add_test(NAME test_served_models COMMAND test_served_models)
 
     # Register tests with CTest
     add_test(NAME P2PServiceTests COMMAND test_job_execution_service)
+    set_tests_properties(P2PServiceTests PROPERTIES TIMEOUT 900)  # a stop that hangs must fail
     add_test(NAME SecurityTests COMMAND test_security)
 
     message(STATUS "Server Node P2P tests enabled")

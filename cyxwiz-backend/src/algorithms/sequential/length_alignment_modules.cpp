@@ -10,6 +10,7 @@
 #include <cyxwiz/sequential.h>
 
 #include "../arrayfire_eval.h"
+#include "../arrayfire_launch_limits.h"
 
 #include <arrayfire.h>
 
@@ -468,10 +469,10 @@ std::string DurationAverageModule::GetName() const { return "DurationAverage"; }
 // room the kernel parameter space of CUDA (4 KB) and of desktop OpenCL
 // (NVIDIA 4352 bytes, AMD about 3.5 KB), where K = 8 would be at the limit;
 // the JIT tree is about 3 K + 4 deep, far below ArrayFire's height limit (100;
-// 50 on macOS OpenCL). Intel integrated GPUs give OpenCL kernels 1 KB, which
-// holds K = 2: there ArrayFire's own JIT heuristic evaluates part of the tree
-// first (more launches, the same values). The CPU backend has no parameter
-// limit. Nothing here is timed: the bound for a faster path (pointer doubling
+// 50 on macOS OpenCL). A 1 KB argument budget holds K = 2. Bound the
+// recurrence before constructing the expression, including explicit K
+// overrides. The CPU backend has no kernel argument limit.
+// Nothing here is timed: the bound for a faster path (pointer doubling
 // or a custom kernel) is measured at 251.20.
 //
 // The backtrack goes the other way, K frames a chunk: one gather reads the
@@ -580,8 +581,10 @@ Tensor MonotonicAlignmentModule::BestPathDurations(const Tensor& score, const Se
     CheckLengths(frame_lengths, "frame", batch, frames);
     try {
         const dim_t rows = static_cast<dim_t>(batch), steps = static_cast<dim_t>(tokens);
-        const unsigned per = static_cast<unsigned>(frames_per_evaluation);
-        const unsigned copies = static_cast<unsigned>((std::min)(frames_per_evaluation, frames));
+        const auto group = detail::AlignmentFramesPerEvaluation(
+            frames_per_evaluation, detail::SelectedKernelParameterBytes());
+        const unsigned per = static_cast<unsigned>(group);
+        const unsigned copies = static_cast<unsigned>((std::min)(group, frames));
 
         // The score as [tokens, batch, frames]: frame j is the slice
         // (span, span, j), a scalar index. shifted[m](t, b, j) = S(t - m, b, j)

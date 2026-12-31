@@ -33,6 +33,7 @@ bool ClassicModelPredictorOperator::CollectCacheDependencies(std::vector<Pipelin
 arrow::Result<std::shared_ptr<arrow::Table>> ClassicModelPredictorOperator::Apply(
     const std::shared_ptr<arrow::Table>& input) {
     if (!input) return arrow::Status::Invalid(GetName() + ": input table is null");
+    ARROW_RETURN_NOT_OK(CheckPredictionColumn(*input, prediction_col_, GetName()));
     ClassicModelArtifact artifact;
     std::string error;
     if (!LoadClassicModelArtifact(model_path_, artifact, &error))
@@ -62,8 +63,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> ClassicModelPredictorOperator::Appl
     if (artifact.model_type == "CoxModel") {
         // The risk: the log partial hazard, centred on the fitted rows' means.
         spdlog::info("ClassicModelPredictor: CoxModel on {} rows", x.size());
-        return AppendNumericPredictions(input, prediction_col_, CoxLogPartialHazard(x, artifact.cox_coef, artifact.cox_mean),
-                                        GetName());
+        return AppendNumericPredictions(input, prediction_col_,
+                                        CoxLogPartialHazard(x, artifact.cox_coef, artifact.cox_mean), GetName());
     }
     if (artifact.IsRegressor()) {
         const std::vector<double> predicted = ClassicML::PredictSVR(artifact.svm, x, &error);

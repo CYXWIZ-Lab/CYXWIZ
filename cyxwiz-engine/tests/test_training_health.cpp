@@ -15,7 +15,10 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_health.h"
 #include "../src/core/training_health_presentation.h"
-#include "route_qualification_test_fixture.h"
+#include "oracle/training_oracle_test.h"
+#include "algorithms/arrayfire_backend_utils.h"
+
+#include <arrayfire.h>
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/sequential.h>
@@ -227,20 +230,142 @@ cyxwiz::TrainingConfiguration CompileGraph() {
     return config;
 }
 
-void SelectArrayFireCpu() {
-    const auto devices = cyxwiz::Device::GetAvailableDevices();
-    const auto cpu = std::find_if(devices.begin(), devices.end(),
-                                  [](const cyxwiz::DeviceInfo& device) { return device.type == cyxwiz::DeviceType::CPU; });
-    Check(cpu != devices.end(), "an ArrayFire CPU route is required");
-    cyxwiz::test::InstallQualifiedRouteSnapshot(devices);
-    cyxwiz::ClearPendingExecutionDeviceSelection();
-    cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, cpu->device_id);
-    cyxwiz::ClearSessionExecutionPolicy();
-    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
+void CheckNormRange() {
+    for (float scale : {1.0e20f, 1.0e-25f, 4.0e37f, 8.0e37f}) {
+        const float values[] = {3.f * scale, 0.f, 0.f, 4.f * scale};
+        const std::map<std::string, cyxwiz::Tensor> tensors = {
+            {"layer0.weight", cyxwiz::Tensor({2, 2}, values)}};
+        cyxwiz::TrainingHealthRecorder recorder;
+        recorder.OnStep(tensors);
+        recorder.OnStep(tensors);
+        const auto health = recorder.EndEpoch(1, tensors);
+        const auto& weight = health.weights.at(0);
+        const double expected = 5.0 * scale;
+        Check(std::abs(weight.norm / expected - 1.0) < 1e-5, "weight norm survives squaring large and tiny values");
+        Check(std::abs(weight.mean_gradient_norm / expected - 1.0) < 1e-5,
+              "mean gradient norm survives squaring large and tiny values");
+    }
+}
+
+struct ReportReads {
+    size_t histograms = 0, stats = 0, relus = 0;
+    uint64_t bytes = 0;
+};
+thread_local ReportReads report_reads;
+
+void ObserveReport(const cyxwiz::ArrayFireHostSyncEvent& read) {
+    if (read.attribution_operation == "TrainingHealth::EpochWeights") {
+        if (read.tensor_dtype == "uint32") ++report_reads.histograms;
+        else ++report_reads.stats;
+    } else if (read.attribution_operation == "TrainingHealth::DeadUnits" && read.tensor_dtype == "uint32") {
+        ++report_reads.relus;
+    } else {
+        return;
+    }
+    report_reads.bytes += read.bytes;
+}
+
+// Exercise more than four layers and a partial group. Layer order and the
+// integer type at the synchronization boundary are both part of the check.
+void CheckCompactReport() {
+    constexpr size_t layers = 9;
+    cyxwiz::TrainingHealthRecorder recorder;
+    const cyxwiz::ReLUModule relu;
+    std::map<std::string, cyxwiz::Tensor> weights;
+    for (size_t i = 0; i < layers; ++i) {
+        std::vector<float> values(layers, 1.0f);
+        std::fill_n(values.begin(), i, 0.0f);
+        cyxwiz::Tensor tensor({1, layers}, values.data());
+        weights.emplace("layer" + std::to_string(i) + ".weight", tensor);
+        recorder.OnValidationOutput(i, relu, tensor);
+    }
+    report_reads = {};
+    cyxwiz::EpochHealth health;
+    {
+        const cyxwiz::ScopedArrayFireHostSyncObserver observe(ObserveReport);
+        health = recorder.EndEpoch(1, weights);
+    }
+    Check(health.weights.size() == layers && health.relus.size() == layers, "all report records returned");
+    for (const auto& w : health.weights) {
+        Check(w.layer < layers && w.histogram.size() == cyxwiz::kHealthHistogramBins &&
+                  w.histogram.front() == static_cast<long long>(w.layer ? w.layer : layers) &&
+                  w.histogram.back() == static_cast<long long>(w.layer ? layers - w.layer : 0) &&
+                  Near(w.norm, std::sqrt(static_cast<double>(layers - w.layer))) && w.mean_gradient_norm == 0,
+              "histogram and norm match " + w.parameter);
+    }
+    for (const auto& r : health.relus)
+        Check(r.units == layers && r.dead == static_cast<long long>(r.layer), "exact dead units match ReLU layer");
+    const size_t real_bytes = af::isDoubleAvailable(af::getDevice()) ? sizeof(double) : sizeof(float);
+    Check(report_reads.histograms == 1 && report_reads.stats == 1 && report_reads.relus == 1,
+          "three named reads with integer histogram and ReLU counts");
+    Check(report_reads.bytes == layers * (4 * real_bytes + (cyxwiz::kHealthHistogramBins + 1) * sizeof(uint32_t)),
+          "report transfers only the four real statistics and exact counters per layer");
+}
+
+// A model of many weight tensors, sampled more than once. On a GPU that takes
+// 1024 bytes of kernel parameters the second sample was refused when sixteen
+// weights went into one launch (a small language model's run stopped at its
+// second progress report). Run it on that GPU to guard it:
+// CYXWIZ_TEST_ARRAYFIRE_BACKEND=opencl.
+void CheckManyWeights() {
+    // Use independent device inputs. Distinct norms expose swapped layers
+    // and changing samples distinguish a running mean from the last value.
+    const auto make_weights = [](int sample) {
+        std::map<std::string, cyxwiz::Tensor> weights;
+        for (int i = 0; i < 40; ++i) {
+            const float scale = static_cast<float>((i + 1) * sample);
+            const float values[] = {3.f * scale, 0.f, 0.f, 4.f * scale};
+            weights.emplace("layer" + std::to_string(i) + ".weight", cyxwiz::Tensor({2, 2}, values));
+        }
+        return weights;
+    };
+    cyxwiz::TrainingHealthRecorder recorder;
+    try {
+        const auto weights = make_weights(1);
+        recorder.OnStep(weights);
+        recorder.OnStep(make_weights(2));
+        recorder.OnStep(make_weights(3));
+        const auto health = recorder.EndEpoch(1, weights);
+        Check(health.weights.size() == 40, "all 40 weights appear in the health report");
+        for (const auto& w : health.weights) {
+            const double norm = 5.0 * (static_cast<double>(w.layer) + 1.0);
+            Check(w.layer < 40 && w.parameter == "layer" + std::to_string(w.layer) + ".weight" &&
+                      Near(w.norm, norm) && Near(w.mean_gradient_norm, 2.0 * norm),
+                  w.parameter + " keeps its own norm and mean over three samples");
+        }
+    } catch (const std::exception& e) {
+        Check(false, std::string("40 weight tensors, three samples: ") + e.what());
+    }
+}
+
+void CheckPartialGradients() {
+    Check(cyxwiz::HealthLayerIndex("layer" + std::string(100, '9') + ".weight") == std::string::npos &&
+              cyxwiz::HealthLayerIndex("layer.weights") == std::string::npos &&
+              cyxwiz::HealthLayerIndex("layer0.weight") == 0,
+          "invalid or oversized layer indices are unmapped without throwing");
+
+    const float values[] = {3.f, 0.f, 0.f, 4.f};
+    const float zeros[] = {0.f, 0.f, 0.f, 0.f};
+    const cyxwiz::Tensor weight({2, 2}, values);
+    const cyxwiz::Tensor zero({2, 2}, zeros);
+    const std::map<std::string, cyxwiz::Tensor> parameters = {
+        {"layer0.weight", weight}, {"layer1.weight", weight}, {"layer2.weight", weight}};
+    cyxwiz::TrainingHealthRecorder recorder;
+    recorder.OnStep({{"layer0.weight", weight}});
+    recorder.OnStep({{"layer1.weight", weight}});
+    recorder.OnStep({{"layer0.weight", zero}});
+    const auto health = recorder.EndEpoch(1, parameters);
+    Check(health.weights.size() == 3 && Near(health.weights[0].mean_gradient_norm, 2.5) &&
+              Near(health.weights[1].mean_gradient_norm, 5.0) && health.weights[2].mean_gradient_norm == 0.0,
+          "per-weight means count observed zeros, skip absent gradients and handle no samples");
+    recorder.OnStep({{"layer0.weight", weight}});
+    const auto next = recorder.EndEpoch(2, parameters);
+    Check(next.weights.size() == 3 && Near(next.weights[0].mean_gradient_norm, 5.0) &&
+              next.weights[1].mean_gradient_norm == 0.0,
+          "per-weight samples and totals reset at the epoch boundary");
 }
 
 void CheckExecutor() {
-    SelectArrayFireCpu();
     auto config = CompileGraph();
     cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     executor.Train(3, 10, nullptr, nullptr, nullptr);
@@ -308,7 +433,7 @@ void CheckExecutor() {
     auto range = CompileGraph();
     range.learning_rate_range.enabled = true;
     range.learning_rate_range.steps = 4;
-    SelectArrayFireCpu();
+    cyxwiz::test::PinTrainingDevice();
     cyxwiz::TrainingExecutor range_executor(range, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     range_executor.Train(4, 10, nullptr, nullptr, nullptr);
     Check(range_executor.GetMetrics().health.epochs.empty(), "a range test records no health");
@@ -375,11 +500,18 @@ void CheckView() {
 }  // namespace
 
 int main(int, char** argv) {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_training_health")) return 1;
+    CheckNormRange();
+    CheckManyWeights();
+    CheckCompactReport();
+    CheckPartialGradients();
     std::ifstream in(FixturePath(argv[0]));
     Check(in.good(), "the fixture opens");
     if (in.good()) CheckRecorder(json::parse(in));
     CheckView();
     CheckExecutor();
+    const auto problem = cyxwiz::test::TrainingDeviceProblem();
+    Check(problem.empty(), "strict device for all health runs: " + problem);
     if (failures > 0) {
         std::cerr << failures << " of " << checks << " checks failed\n";
         return 1;

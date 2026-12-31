@@ -2,6 +2,7 @@
 #include "common/server_address.h"
 
 #include "node_data_dir.h"
+#include "core/path_text.h"
 
 #include <grpcpp/grpcpp.h>
 
@@ -148,28 +149,20 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
 
     if (!facts.data_dir_writable) {
         checks.push_back({"Job data folder", DoctorStatus::Fail,
-                          facts.data_dir.string() + " is not writable: " + facts.data_dir_error});
+                          PathText(facts.data_dir) + " is not writable: " + facts.data_dir_error});
     } else if (facts.data_dir_free_bytes < kDoctorMinimumFreeBytes) {
         checks.push_back({"Job data folder", DoctorStatus::Warn,
-                          facts.data_dir.string() + " has " + Gigabytes(facts.data_dir_free_bytes) +
+                          PathText(facts.data_dir) + " has " + Gigabytes(facts.data_dir_free_bytes) +
                               " free; remote datasets may not fit (set CYXWIZ_NODE_DATA_DIR to a data drive)"});
     } else {
         checks.push_back({"Job data folder", DoctorStatus::Ok,
-                          facts.data_dir.string() + " (" + Gigabytes(facts.data_dir_free_bytes) + " free)"});
+                          PathText(facts.data_dir) + " (" + Gigabytes(facts.data_dir_free_bytes) + " free)"});
     }
 
     checks.push_back(facts.central_server_reachable
                          ? DoctorCheck{"Central server", DoctorStatus::Ok, facts.central_server + " reachable"}
                          : DoctorCheck{"Central server", DoctorStatus::Warn,
                                        facts.central_server + " not reachable; direct Engine (P2P) jobs still work"});
-
-    if (facts.tls_enabled && !facts.tls_files_present && !facts.tls_auto) {
-        checks.push_back({"TLS", DoctorStatus::Fail, "enabled but the certificate or key file is missing"});
-    } else {
-        checks.push_back({"TLS", DoctorStatus::Ok,
-                          facts.tls_enabled ? (facts.tls_files_present ? "certificate present" : "auto-generated")
-                                            : "off"});
-    }
 
     checks.push_back({"Environment", DoctorStatus::Ok,
                       "build " + facts.build + ", " + facts.capability.environment.os + ", fingerprint " +
@@ -235,12 +228,6 @@ DoctorFacts GatherDoctorFacts(const DoctorOptions& options) {
         facts.central_server_reachable =
             channel->WaitForConnected(std::chrono::system_clock::now() + std::chrono::seconds(3));
     }
-
-    facts.tls_enabled = options.tls_enabled;
-    facts.tls_auto = options.tls_auto;
-    facts.tls_files_present = !options.tls_cert_path.empty() && !options.tls_key_path.empty() &&
-                              std::filesystem::exists(options.tls_cert_path, ec) &&
-                              std::filesystem::exists(options.tls_key_path, ec);
     return facts;
 }
 

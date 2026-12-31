@@ -1,79 +1,137 @@
 ---
 title: Server node settings
-description: The server node GUI's pages, the Settings tabs, and every key of server_config.yaml with its default.
+description: The settings in the server node's window, what lending a device means, and every key of server_config.yaml with its default.
 type: reference
 area: server-and-cloud
 audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - run-a-server-node.md
+  - serve-models.md
   - sign-in.md
   - ../server-address.md
   - ../ports.md
 ---
 
-The node reads its settings from `server_config.yaml`; the GUI's
-**Settings** page edits the same file. Command-line options override the
+The node reads its settings from `server_config.yaml`; the window's
+**Settings** page has the node write the same file. Command-line options override the
 file (see [Run a server node](run-a-server-node.md#options)).
 
-## The GUI's pages
+## What you lend
 
-The sidebar on the left of `cyxwiz-server-gui`:
+The **Devices** page lists this machine's graphics cards and its processor, as
+the node sees them; `cyxwiz-node devices` and `cyxwiz-node lend` show and change
+the same choice. Jobs train only on a device that you lend, from the moment you
+click **Apply**:
 
-| Page | What it shows |
-| --- | --- |
-| **Dashboard** | The system overview: devices, load, jobs, connection |
-| **Hardware** | The detected CPU, GPUs, memory and disks |
-| **Allocation** | What to lend: devices, memory and cores. **Apply** registers the node and starts its heartbeat; **Retry** sends Apply again after a failure. |
-| **Analytics** | Metrics over time |
-| **Jobs** | Training jobs on this node |
-| **Models** | Model files in the models folder |
-| **Fine-tuning** | Fine-tuning jobs on a local model |
-| **Deploy** | Deploy a model on this node for the [HTTP API](http-api.md) |
-| **API Keys** | Keys for the node's API |
-| **Settings** | The tabs below |
-| **Logs** | The daemon's log |
-| **Account** | Who is signed in; sign in or out |
+- **Which path.** A job takes the path you prefer for this machine
+  (**Preferences > Devices** in the Engine) when you lend that device.
+  Otherwise it takes the path the Engine would recommend on what you lend: a
+  graphics card before the processor, the fastest verified path first.
+- **Only checked devices.** A device that has not passed this machine's
+  device check cannot be lent; **Apply** names it. Check it with
+  `cyxwiz-node check-devices`, or switch it off. The same goes for a path that
+  fails the training test at the end of that check: small tests can pass on a
+  driver that then crashes in training.
+- **Memory.** What you lend is the limit: with 4,000 MB a job gets 4,000 MB.
+  A graphics driver can count more memory for a card than jobs can use of it;
+  then the lower number counts, and the node shows that one everywhere. A job
+  that needs more is refused before it starts, and the Engine shows why. Jobs share the amount
+  from the moment the node takes them, also while their data still arrives, and
+  [models that you serve](serve-models.md#the-memory-of-models-and-jobs) have their
+  part of it. It is a check before the start: a job that turns out to need more than it said
+  is not stopped.
+- **Threads.** The node and the jobs it trains keep to the number of the
+  processor's threads that you lend, on Windows and Linux; see
+  [Lending some of the processor](commands.md#lending-some-of-the-processor).
+  With only a graphics card lent, there is no such limit.
+  The Engine shows the number to whoever chooses a node.
 
-## Settings tabs
+A change on the page counts once you click **Apply**: the central server then
+shows the new devices. A job that is running goes on where it is; one that has
+not started yet, and the next ones, follow the change. To stop lending, untick
+every **Lend it** and click **Apply**, which asks first while somebody uses the
+machine; for a while only, **Go offline** on the **Overview** page is enough. The choice counts over a restart. When a device you lent no
+longer passes its check then, the node says so and takes no job until you
+check the device or choose again.
 
-**General**: **Node Name** and **Region**, kept in the settings file. The
-node does not send them yet: the Engine's node list shows every node as
-"CyxWiz-Node-" and the first 8 characters of its id, with the region
-"unknown". Tell nodes apart by their device and memory.
+## The window's settings
 
-**Network**:
+The window writes no settings file: the node checks a change and saves it in the
+file it was started with, also when that lies in another folder. **Save** and
+**Undo** appear as soon as you change something. A save writes the whole file
+again: comments, and keys the node does not know, are not kept. The node puts a new
+file in the place of the old one, so it needs the right to write in that folder.
+When something does not work with what you saved, such as a port that another program
+has, the page says so in a line of its own: the setting is saved all the same.
 
-- **CyxWiz server**: **Server address**, its examples, and whether central
-  and sign-in answer (**Check again**). See
-  [The server address](../server-address.md). Datasets come from the
-  gateway address in each job, so there is no gateway field.
+An option on the node's command line goes before the file. A node that was started
+with `--server=` or `--central-server=` shows the address it uses in place of the
+address fields, and one with `--http-port=` its port, each with the option that
+decides it. To choose them here, start the node without the option.
+
+**This machine**: **Name** and **Region**, which the Engine's node list
+shows. Everyone who can list nodes sees them, so leave out anything private.
+Left empty, a node is listed as "CyxWiz-Node-" and the first 8 characters of
+its id, with the region "unknown".
+
+**CyxWiz server**:
+
+- **Address**, its examples, and whether central and sign-in answer (**Check
+  again**). See [The server address](../server-address.md). Datasets come from
+  the gateway address in each job, so there is no gateway field.
 - **Certificate authority (optional)**, for an `https://` server whose
   certificate comes from a private CA: **Browse...**, **Clear**, and the
   CA's SHA-256 fingerprint.
-- **Separate addresses (development)**: **Central server** and **Sign-in**,
-  used only while the server address is empty.
-- **This node's own API**: **HTTP API port**, and **Serve this node's API
-  over TLS** (writes `network.enable_tls`; see
-  [Security notes](../security.md#what-is-not-protected-yet) for what it covers).
+- **Separate addresses, for development**: **Central server** and **Accounts
+  service**, used only while the address is empty.
 
-**Remote Connection**: connect this GUI to a daemon on another machine
-(**Daemon Address**, **TLS Security Settings**). Prefer an ssh tunnel to the daemon's IPC
-port; leave **Skip Certificate Verification** off.
+**Jobs**: **Take training jobs** and **Jobs at once**. The node follows them as soon
+as you save. A job that runs goes on when you turn jobs off;
+only new ones are refused, and the Engine shows why. Jobs that run together share
+the device, so one job at a time is the safe choice for a single graphics card. A
+reservation keeps its place between two of its jobs.
 
-**Training**: **Enable Training**, **Max Concurrent Jobs**, **GPU
-Allocation**. **API**: **Require Authentication**, **Default Rate Limit**.
-These five are saved to the file, but this build of the daemon does not act
-on them: what a node lends is set on **Allocation**, and the HTTP API does
-not check keys (see [Security notes](../security.md)).
+**Offer this machine only while I don't use its graphics card** is on from the start.
+While your own programs keep the card busy, nobody can reserve the machine; a job that
+already runs goes on. See
+[When you use the machine yourself](run-a-server-node.md#when-you-use-the-machine-yourself).
+Where the system does not tell the node which programs use the card (macOS and Linux),
+the switch cannot be used and says so.
 
-**Save changes** writes the config file the node loaded and names it
-("Saved to ..."); **Discard** drops the edits. Saving a new server address
-signs the node out, because a sign-in belongs to the server that issued it.
-The daemon uses new server settings after it restarts.
+**Models**, for [your own programs](serve-models.md):
+
+- **Serve models**: whether the node answers programs on this computer with models that
+  you deploy from the Engine. Off, every model leaves the memory; on again, the node
+  loads them again. **Save** asks before it switches this off while models answer.
+- **Memory for models, at most**: how much of the memory you lend all models together may
+  have. 0 is a quarter of what you lend of the device that jobs train on, in whole
+  hundreds of MB; the field shows that number. Models that are loaded stay when you lower it.
+- **Serve them again after a restart**: off, the node forgets its models when it ends.
+- **Port** of the [HTTP API](http-api.md).
+
+The first three count as soon as you save. The name, the region, the addresses, the CA
+and the port count from the node's next start. The page says so and offers **Restart the node**. It asks first while
+somebody uses the machine: a restart ends a job and the part in a training group,
+and it can [end a reservation early](run-a-server-node.md#leaving-a-reservation-early).
+
+A sign-in belongs to the server and the accounts service that gave it. So **Save**
+asks before it changes one of them: the node signs out, leaves your account's
+**Devices** page and starts again at the new server. Sign in there, and choose what
+you lend.
+
+**Account**: **Sign out**. See [Sign out](sign-in.md#sign-out).
+
+**The node**: **Stop the node** ends the node itself, which goes on working when you
+only close the window. It asks first: nobody can reserve the machine until the node
+is started again, and whoever uses it now
+[loses it](run-a-server-node.md#leaving-a-reservation-early). The question also says
+whether the node starts by itself [with the computer](start-with-the-computer.md).
+
+**Appearance**: **Dark** or **Light**, for this window only.
 
 ## server_config.yaml
 
@@ -84,8 +142,8 @@ on Windows (`~/.config/cyxwiz/server_config.yaml` elsewhere).
 
 ```yaml
 node:
-  name: CyxWiz Server Node
-  region: us-west-2
+  name: ""                                    # empty: CyxWiz-Node- and the start of its id
+  region: ""                                  # empty: unknown
 network:
   cyxwiz_server: https://cloud.example.com   # the one server address; empty: the two keys below
   server_ca_file: ""                          # private CA (PEM) for an https:// server
@@ -94,22 +152,21 @@ network:
   p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
-  terminal_address: 0.0.0.0:50053
-  node_service_address: 0.0.0.0:50055
-  deployment_address: 0.0.0.0:50056
-  inference_address: 0.0.0.0:50057
+  deployment_address: 127.0.0.1:50056
+  inference_address: 127.0.0.1:50057
+  http_api_address: 127.0.0.1
   http_api_port: 8082
-  enable_tls: false
-  cert_path: ""
-  key_path: ""
-  ca_path: ""
+training:
+  enabled: true
+  max_concurrent_jobs: 2
+  offered_while_in_use: false
 deployment:
   enabled: true
-  models_directory: ./models
-  max_loaded_models: 3
+  memory_for_models_mb: 0                     # 0: a quarter of what you lend
+  again_after_restart: true
 logging:
   level: info
-  file: ./logs/server-node.log
+  file: ""                                    # empty: the "Log" row below
 ```
 
 | Key | Default | Meaning |
@@ -118,17 +175,37 @@ logging:
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
 | `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
-| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens; see [Ports](../ports.md) |
-| `network.enable_tls`, `cert_path`, `key_path`, `ca_path` | off | TLS for the node service (port 50055) |
-| `deployment.models_directory` | `./models` | Where the **Models** page looks for model files |
-| `logging.level`, `logging.file` | `info`, `./logs/server-node.log` | The log level and file |
+| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
+| `node.name`, `node.region` | empty | What the Engine's node list shows |
+| `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
+| `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
+| `training.offered_while_in_use` | `false` | `true`: others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep the graphics card busy |
+| `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
+| `deployment.memory_for_models_mb` | `0` | The most memory that all [served models](serve-models.md#the-memory-of-models-and-jobs) together may have, in MB. `0`: a quarter of what you lend |
+| `deployment.again_after_restart` | `true` | `false`: the node does not load its models again after a restart |
+| `logging.level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `off` |
+| `logging.file` | empty | The daemon's log file, relative to this file's folder. At 10 MB a new one is started; the last five are kept |
 
-The file also holds `training` and `api` sections for the tabs above.
+When you change the server in the file of a node that is signed in, sign it out
+first (`cyxwiz-node sign-out`). At another server, or with another accounts service,
+the node starts signed out, and your old account would go on listing the machine
+until you remove it there.
+
+A key that is not in this list does nothing, and the daemon's log names it at
+start: "... is not a setting of this node; it does nothing". Files written by
+earlier versions can hold `node.id`, `training.gpu_allocation`,
+`deployment.models_directory`, `deployment.max_loaded_models` and an `api`
+section, which never had an effect.
 
 ## Where else the node keeps things
 
 | What | Where |
 | --- | --- |
-| Session and node registration | `%APPDATA%\CyxWiz\server-node\auth.json` on Windows |
-| Dataset files and resume checkpoints of remote jobs | `CYXWIZ_NODE_DATA_DIR`, else `<temp>/cyxwiz-node` |
+| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend, whether it takes part, and the models it serves with the place of their files | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| The window's appearance, and which note it has shown | `window.json` in the same folder |
+| The jobs it had | `jobs.jsonl` in the same folder |
+| The log of the window, and of the terminal interface | `logs/server-node-window.log` and `logs/server-node-terminal.log` in the same folder |
+| What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |
+| Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
+| Dataset files of remote jobs (deleted when the job ends), their models (until five minutes after the reservation) and the checkpoints of unfinished ones (seven days) | `cyxwiz-node` in `CYXWIZ_NODE_DATA_DIR`; when that is not set, in `%TEMP%` on Windows, `~/Library/Caches` on macOS, `~/.cache` (or `XDG_CACHE_HOME`) on Linux |
 | Device verification results | Shared with the Engine on the same machine |

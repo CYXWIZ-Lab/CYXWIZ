@@ -39,6 +39,8 @@ namespace studio_hover { struct Evidence; }
 struct StudioRestart;
 struct StudioOptimizerView;
 struct StudioDifferenceView;
+struct StudioHealthView;
+struct StudioRollingView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -77,16 +79,15 @@ public:
     // graph); the returned function runs on a worker and reports through the
     // control it is given.
     using RunDebugCallback = std::function<std::function<StudioDebuggerSnapshot(
-        const StudioDebuggerRunControl&)>(StudioDebuggerRunMode, int sample_index, int explain_node_id)>;
+        const StudioDebuggerRunControl&)>(StudioDebuggerRunMode, int sample_index, int explain_node_id,
+                                   int smoke_target, bool check_pipeline)>;
     using RunCompletedCallback = std::function<void(const StudioDebuggerSnapshot&)>;
     using FocusNodeCallback = std::function<void(int)>;
-    // The current graph's compiled data domain, for Smoke capability.
-    using GraphDomainCallback = std::function<std::string()>;
-
     // Asked on the UI thread before a run starts: a message when the run
     // waits (its data loads first, as for Train) and is started again later.
     using RunWaitCallback =
-        std::function<std::optional<std::string>(StudioDebuggerRunMode, int sample_index, int explain_node_id)>;
+        std::function<std::optional<std::string>(StudioDebuggerRunMode, int sample_index, int explain_node_id,
+                                   int smoke_target, bool check_pipeline)>;
 
     void SetRunDebugCallback(RunDebugCallback callback) { run_debug_callback_ = std::move(callback); }
     // Items from the graph's data, prepared as validation sees them, in the
@@ -128,10 +129,9 @@ public:
     // Start or join the open graph's missing file loads. Returns pending input names.
     std::function<std::string()> load_replay_data;
     bool MarkerMatchesCanvas() const;
-    void RefreshMarkerAfterInputLoad();
+    void TrackInputLoad(const std::function<void()>& load);
     std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
-    void SetGraphDomainCallback(GraphDomainCallback callback) { graph_domain_callback_ = std::move(callback); }
     // The way back to the canvas and on to training (TOFIX178 UI-1): the
     // canvas, its compile report, and Train once Local Debug passed on the
     // graph as it is now.
@@ -146,7 +146,8 @@ public:
     void SetCanvasLinks(CanvasLinks links) { canvas_links_ = std::move(links); }
 
     // One run path for Run, F6 and Explain Node. False if a run is active.
-    bool StartRun(StudioDebuggerRunMode mode, int sample_index, int explain_node_id = -1);
+    bool StartRun(StudioDebuggerRunMode mode, int sample_index, int explain_node_id = -1,
+                  int saved_target = 0, bool saved_pipeline = false);
     void RequestStop();
     bool IsRunning() const { return run_in_progress_; }
     // The sample the debugger runs on (Local Debug, training layer snapshots).
@@ -155,6 +156,7 @@ public:
     // views colour maps: the user's defaults (Preferences > Studio Debugger)
     // until this session's capture control changes them.
     core::StudioDebuggerConfig CaptureSettings() const;
+    layer_capture::Selection CaptureSelection() const;
     // A view's choice, for this session only.
     void ChangeSessionSettings(const std::function<void(core::StudioDebuggerConfig&)>& change);
     // "Save as my default" for one view's choices: `copy` moves them from
@@ -223,10 +225,18 @@ private:
     void MatchTraceLayer();
     void SeekReplayEpoch(int epoch);
     void ResetReplay();
+    struct SampleTraceView;
+    void RenderSampleTrace(bool inspector);
     void RenderSnapshotComparison();
     struct ReplayPreviews;
     struct ReplayCursor {
         std::shared_ptr<ReplayPreviews> previews;
+        std::shared_ptr<SampleTraceView> trace;
+        bool samples = false;
+        int trace_tab = 0;
+        size_t trace_item = 0;
+        bool audit_batch = false;
+        std::string audit_reference;
         bool playing = false;
         bool detail = false;
         bool values_tab = false;
@@ -261,7 +271,17 @@ private:
     void RenderRunningBoard();
     void RenderSessionStatusStrip();
     void RenderSampleStepper();
-    void RenderSummaryCards();
+    struct RunView;
+    std::shared_ptr<RunView> run_view_;
+    void RestoreRunView();
+    void ShowRunPlan();
+    void RenderRunOutline();
+    bool RenderRunInspectorDetails();
+    void RenderRunSteps(const std::vector<StudioDebuggerStep>& steps);
+    void RenderTrainingSubset(bool recorded);
+    void RenderRunGallery();
+    void RenderRunReadiness(bool recorded);
+    bool RenderRunSummary();
     void RenderInspectorHeader();
     // Rebuilds the graph layout and per-node / per-section status only when
     // the shown run changes, not every frame.
@@ -275,6 +295,14 @@ private:
     // snapshots (studio_debugger_runs.cpp, TOFIX178 6.3d).
     void RenderRunHistory();
     void RenderRunComparison();
+    void RenderCompareStart();
+    void RenderRunInspector();
+    void BrowseRuns();
+    void InspectRun(const training_snapshots::RunRow& row);
+    bool RecordingBusy() const;
+    std::string RunScope() const;
+    void EnsureHistory();
+    std::vector<training_snapshots::RunRow> recent_runs_;
     // Overview > Compare for a shown training run: its snapshot table.
     void RenderSnapshotTable();
     void RenderNumericalDifferences();
@@ -287,6 +315,7 @@ private:
     // The shown training run's epochs (none for a debug run).
     const std::optional<TrainingRunRecord>& ShownTrainingRecord() const;
     void LoadStoredRun(const std::string& run_id);
+    void InvalidateHistory() { history_loaded_ = false; ++history_revision_; }
     void RequestRunHistoryRefresh();
     void PollRunProgress();
     void RefreshSmokeCapability();
@@ -298,7 +327,12 @@ private:
     void RenderGraphTraceView(float height = 0.0f);
     void RenderLastRun();
     void RenderTrainingTrace();
+    void RenderPreparation(bool inspector);
     void RenderMaterializationTrace(const TrainingTraceSummary& trace);
+    std::string preparation_run_;
+    std::shared_ptr<debug_prep::History> training_preparation_;
+    size_t preparation_row_ = 0;
+    int preparation_step_ = 0, preparation_column_ = 0, preparation_filter_ = -1;
     void RenderRuntimeTimeline(const TrainingTraceSummary& trace);
     void RenderMemoryTrace(const TrainingTraceSummary& trace);
     void RenderBatchInspector();
@@ -375,13 +409,17 @@ private:
     RunCompletedCallback run_completed_callback_;
     FocusNodeCallback focus_node_callback_;
     CanvasLinks canvas_links_;
-    GraphDomainCallback graph_domain_callback_;
     std::shared_ptr<AsyncRunState> pending_run_state_;
     uint64_t pending_task_id_ = 0;
     std::shared_ptr<AsyncLoadState> pending_load_state_;
     bool load_in_progress_ = false;
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
+    std::uint64_t history_revision_ = 0;
+    bool history_failed_ = false;
+    bool open_capture_requested_ = false;
+    std::string history_error_;
+    std::string selection_error_;
     bool all_projects_ = false;
     std::string history_scope_;
     mutable std::shared_ptr<StudioRecording> recording_;
@@ -392,7 +430,9 @@ private:
     const StudioRecording& Recording() const;
     bool CanFocusRecorded(int id) const;
     void RenderRecordedGraph(bool replay);
+    void SelectRecordedGraphNode(int id);
     LiveMarker marker_;
+    int selected_watch_ = 0;
     struct WatchSet {
         std::map<std::string, WatchRule> pins;
         std::string selected, result, match;
@@ -405,6 +445,12 @@ private:
     std::string watch_page_key_;
     std::vector<float> watch_page_, watch_before_;
     void RenderWatches();
+    std::shared_ptr<StudioHealthView> health_view_;
+    bool show_health_ = false;
+    void RenderHealth();
+    void RenderHealthInspector();
+    StudioRecording* NextHealthGraph();
+    void PrepareHealth(const StudioRecording& graph);
     void RenderLoader();
     void RenderEventPicker();
     void RenderEventList();
@@ -417,14 +463,22 @@ private:
     char event_filter_[100]{}, diagnostic_filter_[100]{};
     int event_batch_ = 0, diagnostic_kind_ = 0;
     bool timed_only_ = false;
+    int event_scope_ = 0;
+    bool original_log_ = false;
+    bool all_log_epochs_ = false;
+    std::string log_anchor_;
     int diagnostic_node_ = -1;
     int live_index_ = 0, live_sequence_ = 0;
     std::map<std::pair<int, bool>, int> live_offsets_;
     std::shared_ptr<StudioLiveDebug> live_;
+    std::shared_ptr<StudioRollingView> rolling_view_;
+    bool rolling_open_ = false;
+    void RenderRolling();
+    void AttachRolling();
     void RenderBreakpoints();
     void RenderLiveStatus();
     std::shared_ptr<StudioOptimizerView> optimizer_;
-    void RenderOptimizer();
+    void RenderOptimizer(const std::string& sample_scope = {});
     // Live view of the running run, copied from the worker each frame.
     StudioDebuggerRunMode running_mode_ = StudioDebuggerRunMode::FullWorkflow;
     std::vector<StudioDebuggerStep> running_steps_;
@@ -434,6 +488,10 @@ private:
     std::chrono::steady_clock::time_point run_started_{};
     int pending_explain_node_id_ = -1;
     SmokeCapability smoke_capability_;
+    int smoke_target_ = 100;
+    int smoke_batch_ = 1;
+    bool check_pipeline_ = false;
+    void RenderRunControls(bool running);
     bool smoke_capability_known_ = false;
 
     // View model for the shown run (see RebuildViewModelIfNeeded).
@@ -509,6 +567,11 @@ private:
     // This session's capture settings once changed here; empty = the user's
     // defaults. Save as my default writes them and empties it.
     std::optional<core::StudioDebuggerConfig> capture_session_;
+    struct CapturePanel;
+    std::shared_ptr<CapturePanel> capture_panel_;
+    std::string layer_view_identity_, layer_view_tensor_, layer_view_notice_;
+    uint64_t view_capture_id_ = 0;
+    size_t view_layer_ = static_cast<size_t>(-1);
     const LiveGraphCompile* live_compile_ = nullptr;
     bool full_size_ = false;
     std::function<void(bool)> full_size_callback_;

@@ -99,7 +99,7 @@ using FailureCallback = std::function<void(const TrainingFailureReport&)>;
  *   P2PClient client;
  *   client.SetProgressCallback([](const TrainingProgress& prog) { ... });
  *   client.ConnectToNode("localhost:50052", "job_123", "jwt_token");
- *   client.SendJob(job_config, dataset);
+ *   client.SendJob(job_config);
  *   client.StartTrainingStream("job_123");
  *   // ... wait for completion
  *   client.DownloadWeights("job_123", "./model.pt");
@@ -125,8 +125,7 @@ public:
     const NodeCapabilities& GetNodeCapabilities() const { return capabilities_; }
 
     // Job submission
-    bool SendJob(const cyxwiz::protocol::JobConfig& config,
-                const std::string& initial_dataset = "");
+    bool SendJob(const cyxwiz::protocol::JobConfig& config);
 
     bool SendJobWithDatasetURI(const cyxwiz::protocol::JobConfig& config,
                               const std::string& dataset_uri);
@@ -149,7 +148,6 @@ public:
     // end from it (TOFIX118 gap 5).
     bool SendReservationExtension(const std::string& p2p_auth_token);
     bool IsWaitingForNewJob() const { return waiting_for_new_job_; }
-    void SetWaitingForNewJob(bool waiting) { waiting_for_new_job_ = waiting; }
 
     // Weights download
     std::shared_ptr<WeightDownload> PrepareWeightDownload();
@@ -178,11 +176,6 @@ public:
 
     // Error handling
     std::string GetLastError() const { return last_error_; }
-
-    // Authentication
-    void SetAuthToken(const std::string& token) { auth_token_ = token; }
-    void ClearAuthToken() { auth_token_.clear(); }
-    bool HasAuthToken() const { return !auth_token_.empty(); }
 
     // Remote jobs ship whole dataset files (TOFIX118 P2): registers the job's
     // graph datasets, served when the node asks; false with the reason when
@@ -220,7 +213,8 @@ private:
     std::string current_job_id_;
     NodeCapabilities capabilities_;
     std::string last_error_;
-    std::string auth_token_;  // JWT token for authentication
+    std::mutex auth_token_mutex_;
+    std::string auth_token_;  // the reservation's ticket, sent with every call; an extension brings a new one
 
     // gRPC communication
     std::shared_ptr<grpc::Channel> channel_;
