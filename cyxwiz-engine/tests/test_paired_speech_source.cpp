@@ -30,7 +30,7 @@
 // with each speaker's rows in one part, the vocabulary, every row's ids and
 // the characters each part lacks, the speaker map, and the Mel set (Features,
 // Whole) prepared through PrepareAudioSet against torchaudio's
-// MelSpectrogram and AmplitudeToDB. Then the batches of SpeechBatcher
+// MelSpectrogram and AmplitudeToDB. Then the batches of RecordingsBatcher
 // (TOFIX251 251.12) on the same file, durations from its column and
 // Normalize per bin: the per-bin statistics, and every batch of Train epochs
 // 1-2 (the order from the epoch's seed), Validation and Test field by field
@@ -45,6 +45,7 @@
 #include "audio_file_test_util.h"
 #include "audio_graph_test_util.h"
 #include "oracle/oracle_test.h"
+#include "recordings_run_test_util.h"
 
 #include "../src/core/audio_clip_list.h"
 #include "../src/core/audio_clip_policy.h"
@@ -65,7 +66,6 @@
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/sha256_digest.h"
-#include "../src/core/speech_batcher.h"
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/audio_dsp.h>
@@ -413,12 +413,12 @@ void TestRefusals(const fs::path& root) {
             node.parameters["file_category"] = "paired_speech";
             node.parameters["file_path"] = cyxwiz::PathText(folder / "metadata.csv");
         }
-    // Read as clips through the Data Loader's Data: Compile names the pins it
-    // leaves by.
+    // Read as clips through the Data Loader's Data: Compile says how the set
+    // leaves.
     const auto config = ag::Compile(graph);
-    Check(Has(ag::ErrorsOf(config), "'Loader' gives Data and Labels, and 'Data Input' is paired speech: its parts "
-                                    "leave the Data Loader by the text, speaker, audio and durations pins. Unwire "
-                                    "Data and Labels, and the Data Loader gives the four pins"),
+    Check(Has(ag::ErrorsOf(config), "'Loader' gives Data and Labels, and 'Data Input' holds recordings with their "
+                                    "texts, which leave the Data Loader by a pin each: choose Match to the data again "
+                                    "in its Properties, then wire the pins"),
           "Compile refuses it: " + ag::ErrorsOf(config));
 
     // The recipe is the speech one (it trains through the named pins); a run
@@ -504,6 +504,13 @@ cyxwiz::AudioManifest Texts(const std::vector<std::pair<std::string, std::string
     return manifest;
 }
 
+cyxwiz::SpeechTokenIds Encoded(const cyxwiz::AudioManifest& manifest, const std::vector<size_t>& rows,
+                              const cyxwiz::CharacterVocabulary& vocabulary, cyxwiz::SpeechUnknownCharacters* unknown) {
+    std::vector<std::string> texts;
+    for (const size_t row : rows) texts.push_back(manifest.rows[row].text);
+    return cyxwiz::EncodeSpeechText(texts, vocabulary, unknown);
+}
+
 std::string Decoded(const cyxwiz::SpeechTokenIds& ids, size_t row, const std::vector<std::string>& tokens) {
     std::string text;
     for (int32_t i = ids.offsets.at(row); i < ids.offsets.at(row + 1); ++i) text += tokens.at(static_cast<size_t>(ids.ids[i]));
@@ -522,14 +529,14 @@ void TestVocabulary() {
               step.state.at("lowercase") == std::vector<double>{1.0},
           "the Train rows' characters by count, then by character, after the four special tokens");
     const cyxwiz::CharacterVocabulary vocabulary = cyxwiz::CharacterVocabularyOf(step);
-    const auto train_ids = cyxwiz::EncodeSpeechText(manifest, train, vocabulary, nullptr);
+    const auto train_ids = Encoded(manifest, train, vocabulary, nullptr);
     Check(train_ids.offsets == std::vector<int32_t>{0, 4, 7, 10} &&
               std::vector<int32_t>(train_ids.ids.begin(), train_ids.ids.begin() + 4) == std::vector<int32_t>{4, 5, 5, 4} &&
               Decoded(train_ids, 0, vocabulary.tokens) == "abba" && Decoded(train_ids, 1, vocabulary.tokens) == "bad" &&
               Decoded(train_ids, 2, vocabulary.tokens) == "cab",
           "ids in one buffer with offsets; they read back as the normalised Train texts");
     cyxwiz::SpeechUnknownCharacters unknown;
-    const auto test_ids = cyxwiz::EncodeSpeechText(manifest, test, vocabulary, &unknown);
+    const auto test_ids = Encoded(manifest, test, vocabulary, &unknown);
     Check(test_ids.ids == std::vector<int32_t>{7, 1, 1} &&
               unknown == cyxwiz::SpeechUnknownCharacters{{"\xC3\xA9", 1}, {"\xE2\x82\xAC", 1}},
           "a character the Train rows do not have is [UNK] (1), counted");
@@ -564,20 +571,13 @@ void TestVocabulary() {
 }
 
 void TestSpeakers() {
-    std::cout << "the speaker map, fitted on the Train rows\n";
+    std::cout << "the speakers of the Train rows\n";
     const auto manifest = Texts({{"a", "theo"}, {"b", "george"}, {"c", "lucas"}, {"d", "theo"}, {"e", "jackson"}});
-    const cyxwiz::FittedStep step = cyxwiz::FitSpeakerMap(manifest, {0, 1, 2, 3}, "Speech");
-    const auto speakers = cyxwiz::SpeakerMapOf(step);
-    Check(speakers == std::vector<std::string>{"george", "lucas", "theo"} && step.fitted_on == 4,
-          "the Train speakers by name: george, lucas, theo");
-    Check(cyxwiz::SpeakerMapOf(cyxwiz::FitSpeakerMap(manifest, {3, 2, 1, 0}, "Speech")) == speakers,
-          "the rows in another order: the same map");
+    const auto speakers = cyxwiz::SpeakerNames(manifest, {0, 1, 2, 3});
+    Check(speakers == std::vector<std::string>{"george", "lucas", "theo"}, "the Train speakers by name: george, lucas, theo");
+    Check(cyxwiz::SpeakerNames(manifest, {3, 2, 1, 0}) == speakers, "the rows in another order: the same names");
     Check(cyxwiz::SpeakerIds(manifest, {0, 1, 4}, speakers) == std::vector<int32_t>{2, 0, -1},
-          "ids by the map; a speaker only in another part is -1");
-    auto later = step;
-    later.state["version"] = {2.0};
-    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeakerMapOf(later); }), "another version of the Engine"),
-          "a later Engine's speaker map is refused");
+          "ids by their place; a speaker only in another part is -1");
 }
 
 void TestDurationsSum() {
@@ -818,18 +818,18 @@ void TestAgainstPython() {
           "the vocabulary is Python's Counter of the Train texts, by count then character");
     std::vector<size_t> every(files.size());
     for (size_t i = 0; i < every.size(); ++i) every[i] = i;
-    const auto ids = cyxwiz::EncodeSpeechText(manifest, every, vocabulary, nullptr);
+    const auto ids = Encoded(manifest, every, vocabulary, nullptr);
     Check(ids.offsets == f.at("offsets").get<std::vector<int32_t>>() && ids.ids == f.at("ids").get<std::vector<int32_t>>(),
           "every row's ids and offsets are Python's");
     const std::vector<std::pair<std::string, const std::vector<size_t>*>> named = {
         {"train", &parts.train}, {"val", &parts.val}, {"test", &parts.test}};
     for (const auto& [part, rows] : named) {
         cyxwiz::SpeechUnknownCharacters unknown;
-        (void)cyxwiz::EncodeSpeechText(manifest, *rows, vocabulary, &unknown);
+        (void)Encoded(manifest, *rows, vocabulary, &unknown);
         Check(unknown == f.at("unknown").at(part).get<cyxwiz::SpeechUnknownCharacters>(),
               part + ": the characters read as unknown are Python's");
     }
-    const auto speaker_map = cyxwiz::SpeakerMapOf(cyxwiz::FitSpeakerMap(manifest, parts.train, "Speech"));
+    const auto speaker_map = cyxwiz::SpeakerNames(manifest, parts.train);
     Check(speaker_map == f.at("speaker_map").get<std::vector<std::string>>() &&
               cyxwiz::SpeakerIds(manifest, every, speaker_map) == f.at("speaker_ids").get<std::vector<int32_t>>(),
           "the speaker map and every row's speaker id are Python's");
@@ -905,13 +905,13 @@ std::string BatchFault(const cyxwiz::Batch& b, const nlohmann::json& want, const
     const auto* speaker = b.FindField(cyxwiz::kSpeechSpeakerField);
     const auto* durations = b.FindField(cyxwiz::kSpeechDurationsField);
     const auto* audio = b.FindField(cyxwiz::kSpeechAudioField);
-    if (!text || !speaker || !durations || !audio) return "a field is missing";
+    if (!text || !durations || !audio) return "a field is missing";
+    if (speaker) return "a part for the pin that is not wired";
     const auto text_lengths = want.at("text_lengths").get<std::vector<int32_t>>();
     const size_t width = want.at("text").at(0).size();
     if (text->values.Shape() != std::vector<size_t>({n, width}) || Read<int64_t>(text->values) != Flat<int64_t>(want.at("text")))
         return "the text ids";
     if (Read<int32_t>(text->lengths) != text_lengths) return "the text lengths";
-    if (Read<int64_t>(speaker->values) != want.at("speakers").get<std::vector<int64_t>>()) return "the speaker ids";
     if (durations->values.Shape() != std::vector<size_t>({n, width}) ||
         Read<int32_t>(durations->values) != Flat<int32_t>(want.at("durations")))
         return "the durations";
@@ -940,27 +940,7 @@ std::string BatchFault(const cyxwiz::Batch& b, const nlohmann::json& want, const
     return {};
 }
 
-// SpeechBatcher on the fixture's file, against the batches Python works out.
-// A batch row with no real step is refused by name (TOFIX251 251.14, ruling
-// Q3): a loss masked by the lengths divides by the batch's real steps on the
-// device, so every row brings at least one.
-void TestRowWithoutSteps() {
-    std::cout << "a row without steps is refused by name\n";
-    cyxwiz::AudioManifest manifest;
-    manifest.rows.resize(3);
-    manifest.rows[2].path = "speaker_b/b.wav";
-    const uint32_t rows[] = {0, 2};
-    const std::string said = ThrownBy([&] {
-        cyxwiz::RefuseSpeechRowsWithoutSteps(manifest, rows, std::vector<int32_t>{4, 0}, "audio frames");
-    });
-    Check(said == "recording 2 ('b.wav') has 0 audio frames: every row of a batch needs at least one real step",
-          "a row of 0 frames is refused, naming its recording (" + said + ")");
-    Check(ThrownBy([&] {
-              cyxwiz::RefuseSpeechRowsWithoutSteps(manifest, rows, std::vector<int32_t>{4, 1}, "text characters");
-          }).empty(),
-          "rows with at least one step pass");
-}
-
+// RecordingsBatcher on the fixture's file, against the batches Python works out.
 void TestBatchesAgainstPython() {
     const fs::path fixtures = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
     std::ifstream in(fixtures / "data_parity_speech.json");
@@ -998,19 +978,23 @@ void TestBatchesAgainstPython() {
     const double tolerance = f.at("mel_tolerance").get<double>();
     const auto mean = f.at("per_bin").at("mean").get<std::vector<double>>();
     const auto deviation = f.at("per_bin").at("std").get<std::vector<double>>();
-    cyxwiz::RoleTransform per_bin;
-    per_bin.normalize = true;
-    per_bin.statistics = "per_bin";
 
     for (const auto& [name, c] : batching.at("cases").items()) {
         const bool drop_last = c.at("drop_last").get<bool>();
-        cyxwiz::SpeechBatcher batcher(entry, mel, batching.at("batch_size").get<int>(), split, true,
-                                      static_cast<uint32_t>(loader_seed));
-        batcher.SetRoleTransform(per_bin);
+        cyxwiz::test::RecordingsRun run{mel, batching.at("batch_size").get<int>(), split, true, static_cast<uint32_t>(loader_seed)};
+        run.normalize = "per_bin";
+        // Each speaker's recordings are in one part, so no Validation row has a
+        // speaker of Train's: that pin can only stay unwired.
+        const std::string unseen = ThrownBy([&] { (void)cyxwiz::test::RecordingsOf(entry, run)->PrepareFittedSteps({}, true); });
+        Check(Has(unseen, "Pin 'speaker'") && Has(unseen, "hold values the Train rows do not have"),
+              "the speaker pin wired is refused, naming the first one: " + unseen);
+        run.wired = {cyxwiz::kSpeechTextField, cyxwiz::kSpeechAudioField, cyxwiz::kSpeechDurationsField};
+        const auto made = cyxwiz::test::RecordingsOf(entry, run);
+        cyxwiz::RecordingsBatcher& batcher = *made;
         batcher.SetDropLast(drop_last);
         const auto steps = batcher.PrepareFittedSteps({}, true);
         if (!drop_last) {
-            const cyxwiz::AudioBinStatistics fitted = cyxwiz::AudioBinStatisticsOf(steps.back());
+            const cyxwiz::AudioBinStatistics fitted = cyxwiz::AudioBinStatisticsOf(*cyxwiz::FindFittedStep(steps, cyxwiz::kAudioBinStatistics));
             double off = 0.0;
             bool same_size = fitted.mean.size() == mean.size() && fitted.std.size() == deviation.size();
             for (size_t k = 0; same_size && k < mean.size(); ++k)
@@ -1081,7 +1065,6 @@ int main() {
         TestDurationsCount();
         TestAgainstPython();
         TestBatchesAgainstPython();
-        TestRowWithoutSteps();
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

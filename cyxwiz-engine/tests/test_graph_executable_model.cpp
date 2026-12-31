@@ -1,3 +1,4 @@
+#include "../src/core/data_parts.h"
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/backward_history.h"
 #include "../src/core/studio_recording.h"
@@ -1191,6 +1192,8 @@ cyxwiz::CompiledFieldPin FieldPin(const char* name, int pin, cyxwiz::FieldRole r
                                   cyxwiz::DataType dtype) {
     cyxwiz::CompiledFieldPin field;
     field.name = name;
+    for (const auto& pin_of : cyxwiz::RecordingPins({}))
+        if (pin_of.name == name) field.type = pin_of.type;
     field.pin_id = pin;
     field.role = role;
     field.lengths_padded = padded;
@@ -1252,8 +1255,8 @@ cyxwiz::Tensor Ints32(const std::vector<int32_t>& values, std::vector<size_t> sh
     return cyxwiz::Tensor(std::move(shape), values.data(), cyxwiz::DataType::Int32);
 }
 
-// One row, the parts in the speech batcher's order (text, speaker,
-// durations, audio): not the pins' order, so a part is found by its name.
+// One row, its parts in another order than the pins' (text, speaker,
+// durations, audio), so a part is found by its name.
 cyxwiz::Batch PairedBatch() {
     cyxwiz::Batch batch;
     batch.size = 1;

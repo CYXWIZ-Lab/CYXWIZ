@@ -205,6 +205,10 @@ private:
     PreparedAudioReader reader_;
 };
 
+// Each row's seconds: its file's own, counted when the entry was loaded, or what
+// a Voice Activity left of them in the prepared `set` (null: not prepared).
+std::vector<float> SecondsOfRows(const AudioManifest& manifest, const PreparedAudioSet* set, double step_seconds);
+
 // The order an audio set's rows are read in (SplitRowOrder, over the parts
 // SplitSamples makes) and the round its Train clips' windows and changes are
 // drawn from.
@@ -215,8 +219,8 @@ public:
                     bool shuffle, uint32_t shuffle_seed, const char* name);
 
     // The run's Data Loader (SplitRowOrder::SetLoader). A row's class is its
-    // label, of paired speech its speaker; its length its seconds. Clips cut or
-    // padded to one length have none: Count by Length changes nothing.
+    // label, its length its seconds. Clips cut or padded to one length have
+    // none: Count by Length changes nothing.
     void SetLoader(const RowOrderSettings& settings);
     // Once the set is prepared: a recording's length without its silence, when
     // a Voice Activity took that out.
@@ -237,7 +241,6 @@ public:
 
 private:
     std::shared_ptr<const AudioManifest> manifest_;
-    bool paired_ = false;
     bool one_length_ = false;   // every clip is cut or padded to one
     std::vector<int> classes_;  // by row, when the loader reads them
     std::vector<float> seconds_;

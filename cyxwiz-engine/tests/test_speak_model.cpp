@@ -696,10 +696,7 @@ void TestLoadRefusals(const fs::path& root) {
             return graph;
         };
         const paired::Graph column = Frames();
-        size_t durations = 0;
-        for (size_t i = 0; i < 4; ++i)
-            if (std::string(gui::kPairedSpeechFieldPins[i]) == "durations") durations = i;
-        refused("a Mel made from the set's durations", Made(counted(column, column.loader, durations)),
+        refused("a Mel made from the set's durations", Made(counted(column, column.loader, 3)),
                 {"'Length embedding' reads the durations", "Lead only the text and the speaker"});
         const paired::Graph aligned = paired::AlignerGraph(kBins).g;
         refused("a Mel made from the recording", Made(counted(aligned, NodeNamed(aligned, "Aligner"), 0)),
@@ -729,8 +726,8 @@ void TestLoadRefusals(const fs::path& root) {
         paired::Graph voices = Frames();
         AddSpeaker(voices, NodeNamed(voices, "Text embedding"));
         Made made(voices);
-        made.Drop(cyxwiz::kSpeakerMap);
-        refused("no speaker map", made, {"speaker map was not kept with it: train again"});
+        made.Drop(cyxwiz::kCategoryValues);
+        refused("no list of speakers", made, {"names of the model's speakers were not kept with it: train again"});
     }
     {
         // A decoder that reads each character's pitch, and no head to predict it.
@@ -821,7 +818,7 @@ void TestSpeakRefusals(const fs::path& root) {
     refused("too slow for a duration scale of 2", *three, "cat", "ann", options, {"speed must be from 0.5 to 4"});
     Made alone_made(voices);
     for (auto& step : alone_made.state.preparation.fitted_steps)
-        if (step.kind == cyxwiz::kSpeakerMap) step.text["speakers"] = {"ann"};
+        if (step.kind == cyxwiz::kCategoryValues) step.text["values"] = {"ann"};
     const auto alone = SpeakModel::Load(alone_made.Save(root));
     Check(alone->Speak("cat", "").mel == alone->Speak("cat", "ann").mel, "one speaker needs no choice");
 

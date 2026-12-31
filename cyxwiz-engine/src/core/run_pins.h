@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,6 +45,9 @@ struct LabelReading {
 };
 LabelReading ReadsLabel(const TrainingConfiguration& config);
 
+// How a pin's reader is made, for a set that makes some itself (recordings).
+using PartReaderMaker = std::function<std::unique_ptr<PartReader>(const PartSource&)>;
+
 // What a PinsBatcher of `batch_size` reads: the wired pins' readers over
 // `table`, whose rows are divided by `parts` (0 Train, 1 Validation, 2 Test).
 // `labels` gets the label's classes, from the Train rows; `given_labels`: a
@@ -52,7 +56,8 @@ LabelReading ReadsLabel(const TrainingConfiguration& config);
 PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<arrow::Table> table,
                           const std::string& label, std::vector<int8_t> parts, int batch_size,
                           std::shared_ptr<const LabelPolicy>& labels,
-                          const std::shared_ptr<const LabelPolicy>* given_labels = nullptr);
+                          const std::shared_ptr<const LabelPolicy>* given_labels = nullptr,
+                          const PartReaderMaker& make = MakePartReader);
 
 // The batches of `table` for a run, its readers not prepared yet. `whole`:
 // every row is a Test row, and with no `given_labels` the label's classes are

@@ -126,11 +126,9 @@ std::string DescriptionText(const Settings& settings);
 struct NodePins {
     std::vector<DataPin> pins;
     bool saved = false;
-    // The four parts of batch_parts: shown, and not changed here.
-    bool fixed = false;
     std::string problem;
 };
-NodePins PinsOf(const gui::MLNode& loader, const Facts& facts, const RecordingColumns& recordings = {});
+NodePins PinsOf(const gui::MLNode& loader, const Facts& facts);
 
 // The list as a screen edits it: every change kept as one, from the node's list
 // to the present one, so the links follow however many steps were made.
@@ -222,7 +220,5 @@ std::vector<std::pair<std::string, std::string>> PinFacts(const PinsView& view);
 std::vector<std::string> MatchLines(const std::vector<DataPin>& pins, const PinsChange& change);
 
 inline constexpr const char* kPinsNote = "One pin for each column you use. The data says the type; the wire says what it is for.";
-inline constexpr const char* kFixedPinsNote =
-    "These four pins are the parts of the recordings, by the columns chosen on the Data Input.";
 
 }  // namespace cyxwiz::loader_view

@@ -12,13 +12,12 @@
 #include "media_row_filter.h"
 #include "node_value_reader.h"
 #include "normalize_from_training.h"
-#include "paired_speech_text.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
+#include "recordings_batcher.h"
 #include "run_pins.h"
 #include "sequence_arrow_batcher.h"
 #include "sparse_feature_dataset.h"
-#include "speech_batcher.h"
 #include "training_batcher_setup.h"
 #include "training_checkpoint.h"
 
@@ -144,9 +143,9 @@ private:
         folder_ = sounds.folder_path;
         files_ = sounds.files;
         if (sounds.paired) {
-            auto speech = MakeSpeechTrainingBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config));
-            ApplyAudioInputShape(speech->FeatureShape(), config);
-            batcher_ = std::move(speech);
+            auto recordings = MakeRecordingsBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config));
+            ApplyAudioInputShape(recordings->FeatureShape(), config);
+            batcher_ = std::move(recordings);
         } else {
             std::shared_ptr<const LabelPolicy> labels;
             auto clips = MakeAudioTrainingBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config), &labels);
@@ -179,7 +178,7 @@ private:
         const std::string& name = config.dataset_name;
         const std::string& label = config.dataset_roles.train.label_column;
         const auto memory = registry.GetArrowDataset(name);
-        if (!config.loader_pins.Empty()) return OpenPins(memory, label, stopped, why);
+        if (config.loader_pins.OfTable()) return OpenPins(memory, label, stopped, why);
         if (memory) {
             set_ = BuildArrowTrainingBatchers(config, memory, label, config.batch_size);
             // A run converts the whole table once and keeps it, on the device when
@@ -339,9 +338,10 @@ private:
         }
         // The pin's type says how a cell is shown; a recording's features and a
         // picture's pixels are shown as the file they come from.
-        const bool from_file = !label && (image_paths_ || (manifest_ && (!manifest_->paired || name == kSpeechAudioField)));
-        const bool words = !label && manifest_ && manifest_->paired && name == kSpeechTextField;
-        const bool speaker = !label && manifest_ && manifest_->paired && name == kSpeechSpeakerField;
+        const DataPin* pin = manifest_ && manifest_->paired ? PinNamed(name) : nullptr;
+        const auto holds = [&](const char* type) { return !label && pin && pin->type == type; };
+        const bool from_file = !label && (image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
+        const bool words = holds(kTextType), speaker = holds(kCategoryType);
         const std::vector<std::string> texts = label ? std::vector<std::string>() : TextsOf(name, out.row_ids);
         part.preview = from_file ? (image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
         // Read from the device only when a cell shows its numbers.

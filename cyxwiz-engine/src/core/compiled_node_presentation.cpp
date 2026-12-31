@@ -451,13 +451,13 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             const std::string over =
                 !target->lengths_padded || !LossReadsTargetLengths(node->type)
                     ? std::string(" over every row")
-                : !target->type.empty()
+                : config->loader_pins.OfTable()
                     ? std::string(" over the real steps of each row")
-                    : std::string(" over real ") + PaddedPartStepsWord(target->name) + " (the " +
-                          (target->name == "audio" ? "audio" : "text") + " lengths)";
+                    : std::string(" over real ") + PaddedPartStepsWord(target == config->SoundField() ? "audio" : "text") +
+                          " (the " + (target == config->SoundField() ? "audio" : "text") + " lengths)";
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) + over);
             const gui::MLNode* source =
-                NodeById(nodes, target->type.empty() ? config->data_source_node_id : config->field_node_id);
+                NodeById(nodes, config->loader_pins.OfTable() ? config->field_node_id : config->data_source_node_id);
             card.details.emplace_back(LossComparesPairs(node->type) ? "Same item" : "Target",
                                       "'" + target->name + "' of '" +
                                           (source ? source->name : std::string("the Data Input")) + "'" +

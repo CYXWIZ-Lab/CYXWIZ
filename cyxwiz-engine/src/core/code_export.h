@@ -36,7 +36,8 @@ enum class CodeFramework {
 // batch too ("pitch", "voiced"): the forward takes what the Engine measured.
 struct ExportNamedInput {
     std::string name;
-    int pin_id = -1;  // the Data Loader's output pin, or a Pitch node's
+    std::string type{};  // of data (data_types.h); empty: a part no pin of a Data Loader gives
+    int pin_id = -1;     // the Data Loader's output pin, or a Pitch node's
     std::optional<int64_t> pad_id;
     std::vector<int> packed_layer_nodes{};
     std::vector<int> slot_reader_nodes{};

@@ -65,13 +65,12 @@ void DataLoaderDialog::Follow() {
         facts_.Refresh(*node_, {node_editor_->GetNodes(), node_editor_->LinksOn(node_->id, links), live ? live->CleanConfig() : nullptr, live ? live->Config() : nullptr,
                                 [this](int id) { return node_editor_->LastRunResult(id).value_or(std::string()); }});
     }
-    view::NodePins pins = view::PinsOf(*node_, facts_.Facts(), facts_.Recordings());
+    view::NodePins pins = view::PinsOf(*node_, facts_.Facts());
     // The node got another list elsewhere (Undo, Properties): it wins over the
-    // edits, whose positions are the old list's; so do the four parts of a
-    // recorded set, or Data and Labels after them. A node without a list only
-    // has what its data says, which changes nothing the user did.
+    // edits, whose positions are the old list's. A node without a list only has
+    // what its data says, which changes nothing the user did.
     const bool other = pins.pins != node_pins_.pins || pins.saved != node_pins_.saved;
-    if (first || pins.fixed != node_pins_.fixed || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
+    if (first || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
         pins_ = view::PinsDraft(pins.pins);
         match_.reset();
     }

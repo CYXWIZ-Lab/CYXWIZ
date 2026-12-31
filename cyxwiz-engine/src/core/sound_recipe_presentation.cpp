@@ -3,6 +3,7 @@
 #include "audio_features.h"
 #include "audio_input_presentation.h"
 #include "count_text.h"
+#include "data_types.h"
 #include "graph_compiler.h"
 #include "graph_node_factory.h"
 #include "sound_index.h"
@@ -138,10 +139,10 @@ SoundSteps::SoundSteps(const Input& in) {
     } else {
         for (const auto& node : nodes)
             if (node.type == NodeType::DataLoader && HasReader(node, links) && !source) source = &node;
-        // Paired speech: its text leaves by the first pin.
-        if (source && gui::IsPairedSpeechDataLoader(*source))
+        // With their text beside them they can leave by another pin than the first.
+        if (source)
             for (const auto& pin : source->outputs)
-                if (pin.name == "audio") source_pin_ = pin.id;
+                if (source_pin_ < 0 && gui::SavedPinType(*source, pin.id) == kSoundType) source_pin_ = pin.id;
     }
     source_ = source ? source->id : -1;
 

@@ -131,7 +131,7 @@ void Run(const Request& request) {
     if (!built.ok()) throw std::runtime_error(built.error_message);
     if (!checkpoint->LoadModel(*built.model, error)) throw std::runtime_error(error);
     const auto batcher =
-        cyxwiz::MakeSpeechTrainingBatcher(*entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
+        cyxwiz::MakeRecordingsBatcher(*entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
     (void)batcher->PrepareFittedSteps(kept.fitted_steps, false);
     auto mels = held_out::MelsOf(*built.model, config, *batcher, request.part, mel, request.rows);
     if (mels.empty()) throw std::runtime_error("that part has no recordings");

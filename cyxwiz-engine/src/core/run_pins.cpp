@@ -159,7 +159,6 @@ SetColumns RunSetColumns(const TrainingConfiguration& config, const arrow::Schem
     settings.types = config.loader_pins.column_types;
     settings.kept_out = config.excluded_feature_columns;
     settings.kept_out.push_back(kSplitPartitionColumn);
-    if (!config.loader.weight_column.empty()) settings.kept_out.push_back(config.loader.weight_column);
     settings.label = label;
     if (const LabelReading reading = ReadsLabel(config); reading.as) {
         settings.more_targets = TrainingTargetColumns(*reading.as, label);
@@ -261,7 +260,8 @@ std::vector<int8_t> RunRowParts(const TrainingConfiguration& config, const std::
 
 PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<arrow::Table> table,
                           const std::string& label, std::vector<int8_t> parts, int batch_size,
-                          std::shared_ptr<const LabelPolicy>& labels, const std::shared_ptr<const LabelPolicy>* given_labels) {
+                          std::shared_ptr<const LabelPolicy>& labels, const std::shared_ptr<const LabelPolicy>* given_labels,
+                          const PartReaderMaker& make) {
     const auto& pins = config.loader_pins.pins;
     if (const std::string problem = PinsProblem(pins); !problem.empty()) throw std::runtime_error(problem);
     const std::vector<bool> wired = WiredPins(config);
@@ -293,7 +293,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         if (is_label && reading.as) part.classes = labels;
         if (pins[i].name == source.normalized)
             for (const int at : part.columns) source.column_names.push_back(table->schema()->field(at)->name());
-        source.readers.push_back(MakePartReader(part));
+        source.readers.push_back(make(part));
         if (GivesOneId(*source.readers.back()) && (!classes || is_label)) classes = source.readers.back().get();
     }
     if (source.order.ReadsClasses()) {
@@ -347,7 +347,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
                                                const std::shared_ptr<arrow::Table>& table, const std::string& label) {
     const auto& policy = config.dataset_roles.policy;
     std::string key = std::to_string(reinterpret_cast<uintptr_t>(table.get())) + "\n" + PinsText(config.loader_pins.pins) + "\n" +
-                      ColumnTypesText(config.loader_pins.column_types) + "\n" + label + "\n" + config.loader.weight_column + "\n" +
+                      ColumnTypesText(config.loader_pins.column_types) + "\n" + label + "\n" +
                       std::to_string(TypesOfData::Instance().Generation()) + "\n" + std::to_string(config.train_ratio) + " " +
                       std::to_string(config.val_ratio) + " " + std::to_string(config.test_ratio) + " " + std::to_string(config.split_seed) +
                       (config.stratified ? " by label" : "") + (policy.shuffle ? " mixed" : "") + (policy.whole_classes ? " apart" : "") +

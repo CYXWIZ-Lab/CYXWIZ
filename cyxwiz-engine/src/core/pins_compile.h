@@ -65,6 +65,15 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
                         const gui::MLNode& loader, const gui::MLNode* first_loss, const gui::MLNode* makes_data,
                         const std::shared_ptr<arrow::Schema>& schema, bool files, TrainingConfiguration& config);
 
+// The pins of recordings with their texts (`loader` saves a list of them),
+// each a part of the batch.
+SavedPins ReadRecordingPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader,
+                            TrainingConfiguration& config);
+// Those pins against the loaded set's `columns`, beside the ones already
+// refused: a wired one reads a column that is there and holds what it reads.
+void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const std::vector<bool>& refused,
+                        const RecordingColumns& columns, TrainingConfiguration& config);
+
 // Named pins: the parts of the batch, their losses, and what one row of each
 // is, by output pin, for the shapes of the layers.
 std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,

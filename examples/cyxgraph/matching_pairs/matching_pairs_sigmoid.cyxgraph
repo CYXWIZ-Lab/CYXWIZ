@@ -49,7 +49,7 @@
    "pos_x": 560,
    "pos_y": 240,
    "parameters": {
-    "batch_parts": "paired_speech",
+    "pins": "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32",
     "batch_size": "32",
     "epochs": "60",
     "shuffle": "true",

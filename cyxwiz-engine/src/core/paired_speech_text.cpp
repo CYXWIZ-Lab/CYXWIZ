@@ -160,14 +160,6 @@ std::string SpeechLowercaseChange(const CharacterVocabulary& vocabulary, bool lo
                  "turn Lower case off, or train again";
 }
 
-SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown) {
-    std::vector<std::string> texts;
-    texts.reserve(rows.size());
-    for (const size_t row : rows) texts.push_back(manifest.rows.at(row).text);
-    return EncodeSpeechText(texts, vocabulary, unknown);
-}
-
 std::function<void(std::string_view, std::vector<int32_t>&)> CharacterEncoder(const CharacterVocabulary& vocabulary,
                                                                               SpeechUnknownCharacters* unknown) {
     auto tokenizer = std::make_shared<const Tokenizer>(CharacterTokenizer(vocabulary));
@@ -209,25 +201,14 @@ std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnk
     return text + (most.size() > 5 ? ", ...)" : ")") + ", read as unknown";
 }
 
-FittedStep FitSpeakerMap(const AudioManifest& manifest, const std::vector<size_t>& train_rows, const std::string& node) {
+std::vector<std::string> SpeakerNames(const AudioManifest& manifest, const std::vector<size_t>& rows) {
     std::vector<std::string> speakers;
-    for (const size_t row : train_rows)
+    for (const size_t row : rows)
         if (!manifest.rows.at(row).speaker.empty()) speakers.push_back(manifest.rows[row].speaker);
     std::sort(speakers.begin(), speakers.end());
     speakers.erase(std::unique(speakers.begin(), speakers.end()), speakers.end());
-    SortClassNames(speakers);  // by name, not by row: the same map whatever the file's order
-    FittedStep step;
-    step.kind = kSpeakerMap;
-    step.node = node;
-    step.fitted_on = train_rows.size();
-    step.state = {{"version", {kStepVersion}}};
-    step.text = {{"speakers", std::move(speakers)}};
-    return step;
-}
-
-std::vector<std::string> SpeakerMapOf(const FittedStep& step) {
-    CheckStep(step, kSpeakerMap, "speaker map");
-    return TextList(step, "speakers", "speaker map");
+    SortClassNames(speakers);  // by name, not by row: the same ids whatever the file's order
+    return speakers;
 }
 
 std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
@@ -241,15 +222,6 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
         ids.push_back(found == id_of.end() ? -1 : found->second);
     }
     return ids;
-}
-
-std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                      const std::vector<std::string>& speakers) {
-    const std::vector<int32_t> ids = SpeakerIds(manifest, rows, speakers);
-    std::vector<size_t> unseen;
-    for (size_t i = 0; i < rows.size(); ++i)
-        if (ids[i] < 0) unseen.push_back(rows[i]);
-    return unseen;
 }
 
 std::string UnseenSpeakersRefusal(size_t validation, size_t test) {
@@ -306,18 +278,21 @@ PairedSpeechSetFacts WorkOutSetFacts(const AudioManifest& manifest, const Sample
     }
     const SampleSplitParts parts = SplitSamples(usable, manifest.Labels(), split, manifest.Groups());
     facts.rows = {parts.train.size(), parts.val.size(), parts.test.size()};
-    std::vector<std::string> speakers;
     try {
-        if (facts.has_speakers) speakers = SpeakerMapOf(FitSpeakerMap(manifest, parts.train, node));
         facts.vocabulary =
             CharacterVocabularyOf(FitCharacterVocabulary(manifest, parts.train, lowercase, node)).tokens.size();
     } catch (const std::exception& error) {
         spdlog::debug("paired speech: '{}' Train rows not fitted at compile: {}", node, error.what());
     }
-    facts.speakers = speakers.size();
     if (facts.has_speakers) {
-        facts.unseen_validation = UnseenSpeakerRows(manifest, parts.val, speakers).size();
-        facts.unseen_test = UnseenSpeakerRows(manifest, parts.test, speakers).size();
+        const std::vector<std::string> speakers = SpeakerNames(manifest, parts.train);
+        const auto unseen = [&](const std::vector<size_t>& rows) {
+            const std::vector<int32_t> ids = SpeakerIds(manifest, rows, speakers);
+            return static_cast<size_t>(std::count(ids.begin(), ids.end(), -1));
+        };
+        facts.speakers = speakers.size();
+        facts.unseen_validation = unseen(parts.val);
+        facts.unseen_test = unseen(parts.test);
     }
     return facts;
 }

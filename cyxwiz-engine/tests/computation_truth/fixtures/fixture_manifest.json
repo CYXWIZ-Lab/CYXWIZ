@@ -199,7 +199,7 @@
   "data_parity_speech.json": {
    "fixture_sha256": "64824f18e33f227a86955dfd40a042d0140e06286adb72d67e10ed7ad874cb2e",
    "generator": "reference/generate_speech_parity_fixtures.py",
-   "generator_sha256": "e54c3a94ded2252667941ee25d7770c451e3060084a33ca66e9def874ae463fa",
+   "generator_sha256": "a6a0e89ff7da5177a75a9c90b94a4f08f9db978aa4bcfe39d4ff3054a3d51da7",
    "note": "also writes the paired speech file and its WAVs under data_parity/speech/ (run with torchaudio); imports grouped_split from generate_grouped_split_fixtures.py, training_epoch_seed from generate_data_parity_fixtures.py and the epoch shuffle from portable_random.py; test_paired_speech_source (rows, text, Mel set, batches) and test_oracle_data (the speech replay)"
   },
   "data_parity_tabular_pytorch.json": {

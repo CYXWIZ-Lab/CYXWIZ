@@ -19,9 +19,6 @@
 
 namespace cyxwiz {
 
-// The part Same item takes: rows with the same one are the same item.
-inline constexpr const char* kSameItemPart = kSpeechTextField;
-
 // The layer's, in MatchingPairsForm's order. Compile gives the loss's compiled
 // parameters the form of the layer before it.
 inline constexpr const char* kPairFormParameter = "form";

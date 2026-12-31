@@ -33,31 +33,21 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 // outputs follow its saved pins (BuildDataLoaderOutputs).
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id);
 
-// A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b), on
-// these pins, in this order, whatever the Data Input's column settings: a
-// setting never removes a pin. A part the set lacks is refused by Compile
-// when wired.
-inline constexpr const char* kPairedSpeechFieldPins[] = {"text", "speaker", "audio", "durations"};
-// The saved parameter by which a dataset.v2 Data Loader remembers the parts
-// it gives: kPairedSpeechBatchParts for a paired speech set's four parts;
-// absent for Data and Labels. Its output pins are built from it on load,
-// before links resolve, so they outlive any link or source upstream.
-inline constexpr const char* kBatchPartsParameter = "batch_parts";
-inline constexpr const char* kPairedSpeechBatchParts = "paired_speech";
+// The Data Input holds recordings with their texts, one row of its file each.
 bool IsPairedSpeechDataInput(const MLNode& node);
 // A saved parameter the node's own pins are built from (the data nodes' pin
-// contract and migration mark, a Data Loader's pins and batch_parts): current
-// state, though no metadata declares it.
+// contract and migration mark, a Data Loader's pins): current state, though no
+// metadata declares it.
 bool IsPinContractParameter(const MLNode& node, const std::string& key);
 // A Data Loader of the dataset.v2 contract (its input is the Partitions
 // Dataset pin): its pins follow its data. A legacy one keeps its preserved pins.
 bool IsDatasetContractDataLoader(const MLNode& node);
 // A Data Loader whose pins are the list it saved (cyxwiz::kPinsParameter,
-// core/data_parts.h). The list wins over batch_parts, and no source changes it.
+// core/data_parts.h).
 bool HasSavedPins(const MLNode& node);
-// A Data Loader that gives a paired speech set's parts: its batch_parts, and no
-// saved pins.
-bool IsPairedSpeechDataLoader(const MLNode& node);
+// The type of data (data_types.h) its output pin of the id `pin` gives by them;
+// "" when it is none of them.
+std::string SavedPinType(const MLNode& node, int pin);
 // The Data Input upstream of `node`: the paired speech one when one is, else
 // the first in node order; null when none is.
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
@@ -70,15 +60,14 @@ const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>
 // in node order.
 std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::vector<MLNode>& nodes,
                                          const std::vector<NodeLink>& links);
-// Why a Data Loader's pins do not fit its source, in Compile's words, or ""
-// when they do: Data and Labels from paired speech, the four parts from a
-// Data Input that is not paired speech, or the parts wired with no Data
-// Input upstream. Compile refuses it on the Data Loader; its Properties say
-// the same. Saved pins are matched column by column instead (WiredPinProblems).
+// Why a Data Loader without saved pins does not fit its source, in Compile's
+// words: Data and Labels from recordings with their texts. "" when it does.
+// Compile refuses it on the Data Loader; its Properties say the same. Saved
+// pins are matched column by column instead (WiredPinProblems).
 std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
                                     const std::vector<NodeLink>& links);
-// A dataset.v2 Data Loader's outputs: its saved pins; else the four parts of its
-// batch_parts, or Data and Labels (also for a list that cannot be read).
+// A dataset.v2 Data Loader's outputs: its saved pins, else Data and Labels (also
+// for a list that cannot be read).
 // Outputs only, with new ids: its Partitions input and the link into it stay.
 void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id);
 
@@ -104,16 +93,16 @@ std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id);
 
 // Every parameter-driven pin set brought in line, every frame in the editor:
 // a SQL step's inputs with its parameters; a Data Loader's outputs with its
-// saved pins, by their names (a preset or a reset changed the parameter);
-// without saved pins, a dataset.v2 Data Loader's parts
-// with the Data Input upstream (paired speech: the four parts; another Data
-// Input: Data and Labels; none: unchanged), only while none of its outputs
-// is linked: a wired Data Loader keeps its pins and Compile names a mismatch.
-// `category_changed`: the Data Input whose category the dialog's Apply just
-// changed; every Data Loader it reaches takes its parts even when wired. A
-// link on a removed pin is removed and named, one line each:
-// "Removed the link 'Loader' text -> 'Embed' Input (link #12): 'Speech' no
-// longer gives paired speech". Running it again changes nothing.
+// saved pins, by their names (a preset or a reset changed the parameter). A
+// dataset.v2 Data Loader without saved pins that recordings with their texts
+// reach saves theirs (RecordingPins) while none of its outputs is linked: a
+// wired one keeps its pins and Compile names a mismatch; pins made before the
+// file's columns were known get them. `category_changed`: the Data Input whose
+// category the dialog's Apply just changed; every Data Loader it reaches starts
+// with the pins of its new data even when wired. A link on a removed pin is
+// removed and named, one line each: "Removed the link 'Loader' text -> 'Embed'
+// Input (link #12): 'Speech' no longer gives recordings with their texts".
+// Running it again changes nothing.
 struct PinSyncResult {
     bool pins_changed = false;
     std::vector<std::string> removed_links;

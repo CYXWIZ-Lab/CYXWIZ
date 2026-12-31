@@ -2,7 +2,6 @@
 
 #include "graph_compiler.h"
 #include "arrow_dataset.h"
-#include "graph_node_factory.h"
 #include "parquet_backed_dataset.h"
 #include "sparse_feature_dataset.h"
 
@@ -20,7 +19,7 @@ GraphCompilerDatasetHooks& Hooks() {
 // True of the category itself, so a host without loaders knows it too (a
 // speech model is read back from its checkpoint alone).
 bool IsPairedSpeechCategory(const std::string& file_category) {
-    return file_category == ::gui::kPairedSpeechBatchParts;
+    return file_category == "paired_speech";
 }
 }  // namespace
 

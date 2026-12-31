@@ -34,9 +34,8 @@ std::string ClipSecondsText(int64_t samples, int rate, bool up) {
 std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config) {
     std::vector<SequencePathWindow> windows;
     if (RunsOnSequencePaths(config)) {
-        int clips = SequencePath::kModelInput;
-        for (const CompiledFieldPin& field : config.fields)
-            if (field.name == kSpeechAudioField) clips = field.pin_id;
+        const CompiledFieldPin* const sound = config.SoundField();
+        const int clips = sound ? sound->pin_id : SequencePath::kModelInput;
         const SequencePaths paths = ResolveSequencePaths(config);
         int64_t needs = 1;
         for (const CompiledLayer& layer : config.layers) {

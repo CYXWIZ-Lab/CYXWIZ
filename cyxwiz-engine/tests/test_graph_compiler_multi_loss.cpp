@@ -193,6 +193,7 @@ void Install() {
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = "multi loss";
+    manifest->columns = {"file", "text", "speaker", "durations"};
     for (size_t i = 0; i < 16; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";

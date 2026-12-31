@@ -26,7 +26,9 @@ public:
     }
 
     std::vector<std::string> Reads() const override { return of_->Reads(); }
-    void CountMissing(std::vector<MissingColumn>& missing) const override { of_->CountMissing(missing); }
+    void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
+        of_->CountMissing(preparation, missing);
+    }
     bool Prepare(const PartPreparation& preparation) override {
         const bool whole = of_->Prepare(preparation);
         format_ = of_->Format();
@@ -85,6 +87,9 @@ PinsBatcher::PinsBatcher(PinsSource source)
       settings_(source.order),
       classes_(std::move(source.classes)),
       weights_(std::move(source.weights)),
+      row_classes_of_(std::move(source.row_classes)),
+      row_lengths_of_(std::move(source.row_lengths)),
+      prepare_data_(std::move(source.prepare)),
       check_(std::move(source.check)),
       classes_pin_(std::move(source.classes_pin)),
       normalized_(std::move(source.normalized)),
@@ -136,6 +141,7 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
     preparation.parts = parts_;
     preparation.stopped = stopped;
     preparation.fitted = &steps_;
+    preparation.given = &given;
     preparation.may_fit = may_fit;
     const auto whole = [](bool read) {
         if (!read) throw std::runtime_error("stopped before the data was read");
@@ -179,7 +185,10 @@ void PinsBatcher::ReadRowFacts() {
     PartScratch scratch;
     RowFacts facts;
     RowOrderSettings order = settings_;
-    if (settings_.ReadsClasses()) {
+    if (settings_.ReadsClasses() && row_classes_of_) {
+        row_classes_ = row_classes_of_();
+        facts.classes = row_classes_;
+    } else if (settings_.ReadsClasses()) {
         if (const PartReader* reader = classes_ ? classes_.get() : readers_.Find(classes_pin_)) {
             row_classes_.assign(parts_.size(), -1);
             std::vector<std::byte> values;
@@ -197,7 +206,10 @@ void PinsBatcher::ReadRowFacts() {
             facts.classes = row_classes_;
         }
     }
-    if (settings_.ReadsLengths()) {
+    if (settings_.ReadsLengths() && row_lengths_of_) {
+        row_lengths_ = row_lengths_of_();
+        facts.lengths = row_lengths_;
+    } else if (settings_.ReadsLengths()) {
         // A batch is as long as its longest part.
         const PartReader* longest = nullptr;
         for (const std::string& pin : pins_) {

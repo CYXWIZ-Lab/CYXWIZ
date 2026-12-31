@@ -96,11 +96,11 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
     if (layer.type == gui::NodeType::DurationAverage || layer.type == gui::NodeType::ApplyMask) {
         // One value a character: the text's own steps again. Or one a sample
         // (TOFIX251 251.21d): the sound's.
-        const char* const part = layer.type == gui::NodeType::ApplyMask ? kSoundPart : kSpeechTextField;
+        const CompiledFieldPin* const part =
+            layer.type == gui::NodeType::ApplyMask ? config.FieldNamed(kSoundPart) : config.FieldOfType(kTextType);
         out.steps = true;
         out.origin = node.output_pin_ids.empty() ? node.node_id : node.output_pin_ids.front();
-        for (const CompiledFieldPin& field : config.fields)
-            if (field.name == part && field.pin_id >= 0) out.origin = field.pin_id;
+        if (part && part->pin_id >= 0) out.origin = part->pin_id;
         if (!layer.output_shape.empty()) out.longest = layer.output_shape.front();
         return out;
     }
@@ -197,7 +197,7 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
     for (const CompiledFieldPin& field : config.fields) {
         if (field.role != FieldRole::Input || field.pin_id < 0) continue;
         SequencePath& part = parts[field.pin_id];
-        part.steps = (field.name == kSpeechAudioField && InputIsSequenceSteps(config)) || field.name == kSoundPart ||
+        part.steps = (&field == config.SoundField() && InputIsSequenceSteps(config)) || field.name == kSoundPart ||
                      (!field.type.empty() && field.lengths_padded && field.sample_shape.size() == 2);
         part.origin = field.pin_id;
     }

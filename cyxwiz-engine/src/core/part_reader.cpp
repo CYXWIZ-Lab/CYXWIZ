@@ -9,6 +9,7 @@
 #include "path_text.h"
 
 #include <arrow/api.h>
+#include <arrow/compute/api.h>
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
 
@@ -27,7 +28,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kLoader = "DataLoader";
-// A few widths for texts and lists, as the speech batcher gives its texts.
+// A few widths for texts and lists.
 constexpr size_t kStepMultiple = 16, kStepAbove = 64;
 constexpr int64_t kRowsBetweenStops = 4096;
 
@@ -186,6 +187,23 @@ struct RowsOfSteps {
     const Value* Row(size_t row) const { return values.data() + starts[row]; }
 };
 
+// `column` without the rows that are in no part of the split.
+std::shared_ptr<arrow::ChunkedArray> RowsTheRunReads(const std::shared_ptr<arrow::ChunkedArray>& column, const PartPreparation& preparation) {
+    const auto& parts = preparation.parts;
+    if (std::all_of(parts.begin(), parts.end(), [](int8_t part) { return part >= 0 && part <= 2; })) return column;
+    arrow::BooleanBuilder mask;
+    std::shared_ptr<arrow::Array> read;
+    auto status = mask.Reserve(static_cast<int64_t>(parts.size()));
+    if (status.ok()) {
+        for (size_t row = 0; row < parts.size(); ++row) mask.UnsafeAppend(preparation.Uses(row));
+        status = mask.Finish(&read);
+    }
+    if (!status.ok()) throw std::runtime_error(status.ToString());
+    auto rows = arrow::compute::Filter(arrow::Datum(column), arrow::Datum(read));
+    if (!rows.ok()) throw std::runtime_error(rows.status().ToString());
+    return rows->chunked_array();
+}
+
 class TableReader : public PartReader {
 public:
     explicit TableReader(const PartSource& source) : PartReader(source), label_(source.pin.from == DataPin::From::Label) {
@@ -198,8 +216,9 @@ public:
         }
     }
 
-    void CountMissing(std::vector<MissingColumn>& missing) const override {
-        for (size_t i = 0; i < columns_.size(); ++i) missing.push_back(CountMissingColumn(names_[i], *columns_[i], label_));
+    void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
+        for (size_t i = 0; i < columns_.size(); ++i)
+            missing.push_back(CountMissingColumn(names_[i], *RowsTheRunReads(columns_[i], preparation), label_));
     }
 
 protected:
@@ -351,10 +370,7 @@ private:
         auto policy = std::make_shared<LabelPolicy>();
         policy->mode = LabelMode::ClassIndex;
         policy->column = names_.front();
-        const FittedStep* given = nullptr;
-        if (preparation.fitted)
-            for (const FittedStep& step : *preparation.fitted)
-                if (step.kind == kCategoryValues && step.node == pin_.name) given = &step;
+        const FittedStep* given = preparation.fitted ? FindFittedStep(*preparation.fitted, kCategoryValues, pin_.name) : nullptr;
         if (!given && !preparation.may_fit)
             throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which values its categories have. Train it again.");
         FittedStep fitted;
@@ -488,13 +504,11 @@ private:
     // The Train rows' characters, from the fitted step or fitted now; nothing
     // when the run was stopped.
     std::optional<CharacterVocabulary> Characters(const PartPreparation& preparation) const {
-        if (preparation.fitted)
-            for (const FittedStep& step : *preparation.fitted) {
-                if (step.kind != kTextCharacters || step.node != pin_.name) continue;
-                CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
-                if (const std::string change = SpeechLowercaseChange(vocabulary, lowercase_); !change.empty()) throw std::runtime_error(change);
-                return vocabulary;
-            }
+        if (const FittedStep* given = preparation.fitted ? FindFittedStep(*preparation.fitted, kTextCharacters, pin_.name) : nullptr) {
+            CharacterVocabulary vocabulary = CharacterVocabularyOf(*given);
+            if (const std::string change = SpeechLowercaseChange(vocabulary, lowercase_); !change.empty()) throw std::runtime_error(change);
+            return vocabulary;
+        }
         if (!preparation.may_fit) throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which characters its texts have. Train it again.");
         std::vector<std::string> texts;
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
@@ -528,10 +542,10 @@ public:
     }
 
     // An empty or NaN number inside a list is missing too.
-    void CountMissing(std::vector<MissingColumn>& missing) const override {
-        TableReader::CountMissing(missing);
+    void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
+        TableReader::CountMissing(preparation, missing);
         if (IsText(Column())) return;
-        for (const auto& chunk : Column().chunks()) {
+        for (const auto& chunk : RowsTheRunReads(columns_.front(), preparation)->chunks()) {
             for (int64_t i = 0; i < chunk->length(); ++i) {
                 if (chunk->IsNull(i)) continue;
                 const List list = ListAt(*chunk, i);
@@ -727,7 +741,7 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     if (!preparation.parts.empty() && preparation.parts.size() != rows_)
         throw std::logic_error("the split names " + std::to_string(preparation.parts.size()) + " rows, and the set has " + std::to_string(rows_));
     std::vector<MissingColumn> missing, all;
-    for (const auto& reader : readers_) reader->CountMissing(all);
+    for (const auto& reader : readers_) reader->CountMissing(preparation, all);
     for (MissingColumn& column : all)  // a column two pins read is named once
         if (column.rows > 0 && std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
     ThrowIfMissingValues(kLoader, missing, static_cast<int64_t>(rows_));

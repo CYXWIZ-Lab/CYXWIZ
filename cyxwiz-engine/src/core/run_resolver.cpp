@@ -200,7 +200,7 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     // speech (TOFIX251 251.13) or of a noise removal's sounds (251.21d); no
     // table is read in its place. (The Server Node refuses such a set when it
     // plans the job.)
-    if (config.HasFields() && config.loader_pins.Empty())
+    if (config.HasFields() && !config.loader_pins.OfTable())
         return NotLoaded(UsesSoundTargets(config) ? "the audio set" : "the paired speech set", name);
 
     const auto sparse = Find(data.sparse, name);

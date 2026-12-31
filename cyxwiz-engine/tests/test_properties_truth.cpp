@@ -788,7 +788,7 @@ int main() {
         dataset.name = "Dataset";
         align_input.outputs.push_back(dataset);
         auto loader = MakeNode(3, gui::NodeType::DataLoader, "Loader");
-        loader.parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+        loader.parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
         gui::NodePin partitions;
         partitions.id = 30;
         partitions.name = "Partitions";
@@ -856,14 +856,14 @@ int main() {
         Check(FindProperty(unreached, "audio_durations") &&
                   !HasStatus(*FindProperty(unreached, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
               "the durations pin of a Data Loader the Data Input does not reach: not Unsupported");
-        // The Data Loader's batch_parts is current, not stale.
+        // The Data Loader's list of pins is current, not stale.
         const auto loader_truth = gui::properties_truth::ResolveNodeTruth(
             loader, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
         const auto parts = std::find_if(loader_truth.raw_parameters.begin(), loader_truth.raw_parameters.end(),
-                                        [](const auto& raw) { return raw.key == gui::kBatchPartsParameter; });
+                                        [](const auto& raw) { return raw.key == cyxwiz::kPinsParameter; });
         Check(parts != loader_truth.raw_parameters.end() &&
                   !HasStatus(*parts, gui::properties_truth::TruthStatus::Stale),
-              "a Data Loader's batch_parts is not stale");
+              "a Data Loader's list of pins is not stale");
         // The pin contract the data nodes' pins are built from is current on
         // each of them, not stale.
         for (const auto type : {gui::NodeType::DataInput, gui::NodeType::DataSplit, gui::NodeType::DataLoader}) {
@@ -2390,6 +2390,7 @@ int main() {
         // Durations into the prior Length Regulator of the same Means, whose
         // MSE Loss reads the audio pin. Then the same graph broken.
         auto loader = MakeNode(1, gui::NodeType::DataLoader, "Loader");
+        loader.parameters[cyxwiz::kPinsParameter] = "text: text(text); durations: number_list(durations); audio: sound(file)";
         AddOutput(loader, 11, "text");
         AddOutput(loader, 12, "durations");
         AddOutput(loader, 13, "audio");

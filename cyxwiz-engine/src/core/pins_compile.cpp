@@ -218,12 +218,14 @@ void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector
         if (!loss || !target || ComparesRows(*loss, nodes, links)) continue;
         const auto reduction = loss->parameters.find("reduction");
         if (!LossReadsTargetLengths(loss->type)) {
-            const std::string after = !target->type.empty() ? "own steps" : target->name == "audio" ? "frames" : "text";
+            const std::string after = target == config.SoundField()      ? "frames"
+                                      : config.loader_pins.OfTable()     ? "own steps"
+                                                                         : "text";
             Report(config, *loss,
                    "'" + loss->name + "' reads every position of its targets, and the " + target->name +
                        " target is padded after each row's " + after +
                        ". Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
-        } else if (target->type.empty() ? target->name == "text" : target->type == kTextType) {
+        } else if (target->type == kTextType) {
             Report(config, *loss,
                    "The " + target->name + " target holds token ids, which are classes, and '" + loss->name +
                        "' would learn them as numbers: a class loss that reads each row's length is not in this "
@@ -233,6 +235,70 @@ void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector
                    errors::Compiler::InvalidParameter);
         }
     }
+}
+
+namespace {
+
+// The ids and the wires of the list's pins. False: the list cannot be used, and
+// `problem` says why.
+bool BindPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader, SavedPins& saved, std::string& problem) {
+    std::vector<DataPin>& pins = saved.loader.pins;
+    for (size_t i = 0; i < pins.size(); ++i) {
+        saved.ids.push_back(i < loader.outputs.size() ? loader.outputs[i].id : -1);
+        saved.wired.push_back(std::any_of(links.begin(), links.end(),
+                                          [id = saved.ids[i]](const gui::NodeLink& l) { return id >= 0 && l.from_pin == id; }));
+        // Nothing reads an unwired pin: one whose plugin is not there only keeps its place.
+        if (saved.wired[i] || TypesOfData::Instance().Find(pins[i].type)) continue;
+        DataPin place;
+        place.name = pins[i].name;
+        place.type = kNumbersType;
+        place.columns = pins[i].columns;
+        pins[i] = std::move(place);
+    }
+    problem = PinsProblem(pins);
+    return problem.empty();
+}
+
+}  // namespace
+
+SavedPins ReadRecordingPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader,
+                            TrainingConfiguration& config) {
+    SavedPins saved;
+    saved.named = true;
+    saved.answers_are_labels = false;
+    saved.loader.recordings = true;
+    std::string problem;
+    if (!ParsePins(Parameter(loader, kPinsParameter), saved.loader.pins, problem)) {
+        problem = "The pins of " + Quoted(loader.name) + " cannot be read: " + problem;
+    } else if (BindPins(links, loader, saved, problem)) {
+        return saved;
+    }
+    Report(config, loader, std::move(problem), errors::Compiler::InvalidParameter);
+    saved.loader.pins.clear();
+    return saved;
+}
+
+void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const std::vector<bool>& refused,
+                        const RecordingColumns& columns, TrainingConfiguration& config) {
+    const std::map<std::string, std::string> types = RecordingColumnTypes(columns);
+    SetColumns set;
+    for (const auto& [name, type] : types) set.push_back({name, type, SetColumn::Known::Stored});
+    std::vector<bool> check = saved.wired;
+    for (size_t i = 0; i < check.size(); ++i) check[i] = check[i] && !refused[i];
+    std::vector<std::string> problems = WiredPinProblems(saved.loader.pins, set, check);
+    for (size_t i = 0; problems.empty() && i < check.size(); ++i) {
+        const DataPin& pin = saved.loader.pins[i];
+        if (!check[i] || pin.columns.empty()) continue;
+        // Texts and names are both text, and either type reads them.
+        const auto words = [](const std::string& type) { return type == kCategoryType ? std::string(kTextType) : type; };
+        const std::string& held = types.at(pin.columns.front());
+        if (pin.columns.size() == 1 && words(held) == words(pin.type)) continue;
+        problems.push_back("The pin " + Quoted(pin.name) + " reads one column of type " + TypesOfData::Instance().Find(pin.type)->word + ", and " +
+                           (pin.columns.size() > 1 ? "it names " + std::to_string(pin.columns.size())
+                                                   : Quoted(pin.columns.front()) + " holds " + TypesOfData::Instance().Find(held)->word) +
+                           ": choose another column, or another type for the pin.");
+    }
+    for (std::string& problem : problems) Report(config, loader, std::move(problem), errors::Data::ColumnTypeMismatch);
 }
 
 SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
@@ -260,7 +326,6 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
     settings.types = list.column_types;
     settings.kept_out = config.excluded_feature_columns;
     settings.kept_out.push_back(kSplitPartitionColumn);
-    if (const std::string weight = Parameter(loader, loader_keys::kWeightColumn); !weight.empty()) settings.kept_out.push_back(weight);
     settings.label = label;
     if (first_loss && IsTimeToEventLossType(first_loss->type) && !config.target.event_column.empty())
         settings.more_targets.push_back(config.target.event_column);
@@ -274,19 +339,7 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
     } else if (!ParsePins(text, list.pins, error)) {
         return refuse("The pins of " + Quoted(loader.name) + " cannot be read: " + error, errors::Compiler::InvalidParameter);
     }
-    for (size_t i = 0; i < list.pins.size(); ++i) {
-        saved.ids.push_back(i < loader.outputs.size() ? loader.outputs[i].id : -1);
-        saved.wired.push_back(std::any_of(links.begin(), links.end(),
-                                          [id = saved.ids[i]](const gui::NodeLink& l) { return id >= 0 && l.from_pin == id; }));
-        // Nothing reads an unwired pin: one whose plugin is not there only keeps its place.
-        if (saved.wired[i] || TypesOfData::Instance().Find(list.pins[i].type)) continue;
-        DataPin place;
-        place.name = list.pins[i].name;
-        place.type = kNumbersType;
-        place.columns = list.pins[i].columns;
-        list.pins[i] = std::move(place);
-    }
-    if (std::string problem = PinsProblem(list.pins); !problem.empty())
+    if (std::string problem; !BindPins(links, loader, saved, problem))
         return refuse(std::move(problem), errors::Compiler::InvalidParameter);
 
     const auto& pins = list.pins;

@@ -51,7 +51,7 @@
       "parameters": {
         "batch_size": "16",
         "epochs": "30",
-        "batch_parts": "paired_speech",
+        "pins": "text: text(text); speaker: category(); audio: sound(file); durations: number_list() as=int32",
         "early_stopping_patience": "0",
         "log_interval": "20",
         "model_seed": "7"

@@ -11,6 +11,7 @@
 #include "../src/core/fitted_step.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/part_reader.h"
 #include "../src/core/pitch_statistics.h"
 #include "../src/core/training_checkpoint.h"
 
@@ -34,7 +35,7 @@ inline const std::vector<std::string> kTokens = {"[PAD]", "[UNK]", "[BOS]", "[EO
 inline const PitchStatistics kPitchScale = {{5.1, 0.35, 900}, {{5.3, 0.125, 400}, {4.8, 0.2, 500}, {0.0, 1.0, 0}}};
 
 // A checkpoint of `g` as a run would keep it: the graph, the Mel's record, the
-// vocabulary and the speaker map, with a Pitch node its record and scale, and
+// vocabulary and the speakers, with a Pitch node its record and scale, and
 // the model's first weights.
 struct Made {
     paired_graph::Graph g;
@@ -58,9 +59,12 @@ struct Made {
         state.preparation.audio = audio;
         state.preparation.role_transform = RoleTransform{};
         state.preparation.fitted_steps = {
-            {kTextCharacters, "Speech", 8, {{"version", {1.0}}, {"lowercase", {1.0}}}, {{"tokens", tokens}}},
-            {kSpeakerMap, "Speech", 8, {{"version", {1.0}}}, {{"speakers", kSpeakers}}}};
-        if (audio.pitch) state.preparation.fitted_steps.push_back(PitchStatisticsStep(kPitchScale, "", 8));
+            {kTextCharacters, "text", 8, {{"version", {1.0}}, {"lowercase", {1.0}}}, {{"tokens", tokens}}},
+            {kCategoryValues, "speaker", 8, {}, {{"values", kSpeakers}}}};
+        if (audio.pitch) {
+            state.preparation.fitted_steps.push_back({kCategoryValues, "pitch", 8, {}, {{"values", kSpeakers}}});
+            state.preparation.fitted_steps.push_back(PitchStatisticsStep(kPitchScale, "pitch", 8));
+        }
     }
     // Every value of a node's parameter.
     void Fill(const std::string& parameter, float value) {

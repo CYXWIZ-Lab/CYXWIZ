@@ -12,7 +12,7 @@
 #include "path_text.h"
 #include "prefetch_batcher.h"
 #include "prepared_image_set.h"
-#include "speech_batcher.h"
+#include "recordings_batcher.h"
 #include "sample_trace_partition.h"
 #include <type_traits>
 #include "training_batcher_setup.h"
@@ -57,7 +57,7 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
         std::vector<int8_t> parts(n, -1);
         std::vector<int64_t> counts;
         std::vector<std::vector<int64_t>> classes;
-        if constexpr (!std::is_same_v<Reader, SpeechBatcher>) {
+        if constexpr (!std::is_same_v<Reader, RecordingsBatcher>) {
             const size_t width = source->ClassNames().size();
             if (width && width <= 128 && n <= 250000)
                 classes.assign(3, std::vector<int64_t>(width));
@@ -75,7 +75,7 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
                         groups.Add(id, static_cast<int>(role));
                 }
             }
-            if constexpr (!std::is_same_v<Reader, SpeechBatcher>) {
+            if constexpr (!std::is_same_v<Reader, RecordingsBatcher>) {
                 if (classes.empty() && !(split.whole_classes && n <= 250000)) continue;
                 const auto labels = source->ClassesOf(phase);
                 if (labels.size() != rows.size()) { classes.clear(); continue; }
@@ -200,10 +200,10 @@ void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfigurati
                                  "); load them as they were, or train again");
 }
 
-// A paired speech set (TOFIX251 251.13): a graph on its Data Input's named
-// pins reads the speech batcher's parts, Train, Validation and Test from the
-// Data Split's ratios (a wired Validation or Test set is refused at Compile).
-// The character vocabulary and the speaker map are fitted on the Train rows
+// Recordings with their texts (TOFIX251 251.13): the wired pins of the Data
+// Loader, Train, Validation and Test from the Data Split's ratios (a wired
+// Validation or Test set is refused at Compile). The texts' characters and the
+// speakers are fitted on the Train rows
 // when training starts and kept with the model, as Normalize's statistics are
 // (the executor's PrepareFittedSteps, TrainingConfiguration::fitted_steps and
 // every checkpoint's preparation); Run Test and a resume read the model's.
@@ -220,9 +220,9 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
             error = clips_refusal(config);
             if (!error.empty()) return nullptr;
             RecordEntryGroups(config, speech_entry);
-            std::shared_ptr<SpeechBatcher> batcher;
+            std::shared_ptr<RecordingsBatcher> batcher;
             try {
-                batcher = MakeSpeechTrainingBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
+                batcher = MakeRecordingsBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
             } catch (const std::exception& e) {
                 error = e.what();
                 return nullptr;
@@ -234,8 +234,8 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
             ApplyAudioInputShape(batcher->FeatureShape(), config);
             spdlog::info("TrainingManager: paired speech {} train / {} validation / {} test recordings, features [up to "
                          "{} frames x {} bins], split seed={}",
-                         batcher->SamplesIn(BatcherPhase::Train), batcher->SamplesIn(BatcherPhase::Val),
-                         batcher->SamplesIn(BatcherPhase::Test), batcher->FeatureShape().frames,
+                         batcher->Part(BatcherPhase::Train).size(), batcher->Part(BatcherPhase::Val).size(),
+                         batcher->Part(BatcherPhase::Test).size(), batcher->FeatureShape().frames,
                          batcher->FeatureShape().bins, config.split_seed);
 
             // One batcher, three parts by phase.
@@ -245,8 +245,8 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
             };
             batchers.train = RoleReader(batcher, config, "speech");
             batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), speech_entry.manifest);
-            if (batcher->SamplesIn(BatcherPhase::Val) > 0) batchers.dev = batchers.train;
-            if (batcher->SamplesIn(BatcherPhase::Test) > 0) batchers.test = batchers.train;
+            if (batcher->HasPhase(BatcherPhase::Val)) batchers.dev = batchers.train;
+            if (batcher->HasPhase(BatcherPhase::Test)) batchers.test = batchers.train;
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
         },
         // Run Test: the split's test recordings, read with the trained steps
@@ -255,8 +255,8 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
                                       const std::function<bool()>& stopped) {
             if (std::string refusal = clips_refusal(config); !refusal.empty()) throw std::runtime_error(refusal);
             CheckTestGroups(config, trained, speech_entry);
-            auto batcher = MakeSpeechTrainingBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
-            if (batcher->SamplesIn(BatcherPhase::Test) == 0)
+            auto batcher = MakeRecordingsBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
+            if (!batcher->HasPhase(BatcherPhase::Test))
                 throw std::runtime_error("no test recordings: the Data Split's Test ratio is 0");
             ApplyAudioInputShape(batcher->FeatureShape(), config);
             batcher->PrepareData(stopped);

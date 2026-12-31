@@ -336,7 +336,6 @@ void Properties::BuildView(MLNode& node, std::optional<cyxwiz::NodeMetadata>& me
 
     if (node.type == NodeType::DataLoader && loader_facts_ && loader_facts_node_ == node.id) {
         in.loader_data = &loader_facts_->Facts();
-        in.recordings = &loader_facts_->Recordings();
     }
 
     cyxwiz::CompiledNodeInputs compiled;
@@ -781,17 +780,15 @@ void Properties::RenderInsideLayer() {
 
 // "What it does" (mockup M1): what an audio feature node or Normalize
 // computes, gives, where and in which runs, and what it is checked against;
-// a paired speech Data Loader's named pins, one row each (mockup M2).
+// a Data Loader's pins, one row each (mockup M2).
 void Properties::RenderWhatItDoes(MLNode& node) {
     std::vector<cyxwiz::ui::KeyValue> facts;
-    if (view_.loader_pins && !view_.loader_pins->node.fixed) {
+    for (const auto& row : cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
+                                                                node_editor_ ? &node_editor_->GetNodes() : nullptr,
+                                                                node_editor_ ? &node_editor_->GetLinks() : nullptr))
+        facts.push_back({row.label, row.value});
+    if (facts.empty() && view_.loader_pins)
         for (auto& [name, what] : cyxwiz::loader_view::PinFacts(view_.loader_pins->view)) facts.push_back({std::move(name), std::move(what)});
-    } else {
-        for (const auto& row : cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
-                                                                    node_editor_ ? &node_editor_->GetNodes() : nullptr,
-                                                                    node_editor_ ? &node_editor_->GetLinks() : nullptr))
-            facts.push_back({row.label, row.value});
-    }
     if (facts.empty()) return;
     if (!Section("What it does", section_what_open_)) return;
     cyxwiz::ui::FactsTable("##what_it_does", facts);

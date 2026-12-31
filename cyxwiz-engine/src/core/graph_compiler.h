@@ -678,8 +678,12 @@ struct CompiledLoss {
 struct LoaderPins {
     std::vector<DataPin> pins;
     std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    // The rows are a loaded set of recordings with their texts, whose sound its
+    // own reader prepares (recordings_batcher.h).
+    bool recordings = false;
 
     bool Empty() const { return pins.empty(); }
+    bool OfTable() const { return !pins.empty() && !recordings; }
 };
 
 /**
@@ -1032,6 +1036,29 @@ struct TrainingConfiguration {
             if (field.name == name) return &field;
         return nullptr;
     }
+    // The part that holds `type` (data_types.h), whatever its pin is called: a
+    // wired one before one that is not; null when none does.
+    const CompiledFieldPin* FieldOfType(std::string_view type) const {
+        const CompiledFieldPin* found = nullptr;
+        for (const auto& field : fields)
+            if (field.type == type && (!found || (found->role == FieldRole::Unwired && field.role != FieldRole::Unwired)))
+                found = &field;
+        return found;
+    }
+    // The sound of a batch with several parts: a Sound pin's, or the one the
+    // Engine takes apart itself (noise_removal.h).
+    const CompiledFieldPin* SoundField() const {
+        const CompiledFieldPin* found = FieldOfType(kSoundType);
+        if (!found) found = FieldNamed("audio");
+        return found && (found->type.empty() || found->type == kSoundType) ? found : nullptr;
+    }
+    // `loss` learns how many steps each step of a text lasts: a Number list's,
+    // or those a Monotonic Alignment finds.
+    bool LearnsDurations(const CompiledLoss& loss) const {
+        if (loss.target_made_by) return loss.target_made_by.part == "durations";
+        const CompiledFieldPin* field = FieldNamed(loss.target_part);
+        return field && field->type == kNumberListType;
+    }
     // The model is a GraphExecutableModel, not a layer stack: graph
     // operations, layers with several inputs, a source with named parts, or
     // several losses (a prediction per loss).
@@ -1330,8 +1357,9 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
 // The Data Split's settings for the training dataset's audio rows: what the
-// audio and speech batchers split by (AudioEpochOrder), and what Compile
-// splits a paired speech set by to check its Train rows (TOFIX251 251.13).
+// audio batchers (AudioEpochOrder) and the recordings' table split by, and what
+// Compile splits a paired speech set by to check its Train rows (TOFIX251
+// 251.13).
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,

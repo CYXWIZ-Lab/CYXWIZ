@@ -27,7 +27,7 @@
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/properties_presentation.h"
-#include "../src/core/speech_batcher.h"
+#include "../src/core/recordings_batcher.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <cyxwiz/audio_dsp.h>
@@ -547,7 +547,7 @@ void TestPaired(const Entry& entry) {
     Check(!config.HasErrors() && config.audio_preprocessing.voice_activity && config.audio_preprocessing.pitch,
           "the aligner and pitch graph with the silence out: " + paired::ErrorsOf(config));
     if (!config.HasErrors()) {
-        auto batcher = cyxwiz::MakeSpeechTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+        auto batcher = cyxwiz::MakeRecordingsBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
         batcher->PrepareData();
         batcher->PrepareFittedSteps({}, true);
         const auto* set = batcher->PreparedSet();
@@ -591,7 +591,7 @@ void TestPaired(const Entry& entry) {
     counted.durations_mode = cyxwiz::AudioDurationsMode::Column;
     std::string refusal;
     try {
-        cyxwiz::SpeechBatcher batcher(counted, config.audio_preprocessing, 4);
+        (void)cyxwiz::MakeRecordingsBatcher(counted, config, 4, cyxwiz::AudioTrainingSplit(config));
     } catch (const std::exception& e) {
         refusal = e.what();
     }

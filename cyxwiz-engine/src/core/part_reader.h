@@ -110,6 +110,10 @@ struct PartPreparation {
     // `may_fit` is false (a trained model's run): then it throws. Null: fit.
     std::vector<FittedStep>* fitted = nullptr;
     bool may_fit = true;
+    // All the steps the run was given, also those of no pin: a node that scales
+    // a pin keeps what it learned under its own name. A reader that uses one
+    // adds it to `fitted`. Null: none.
+    const std::vector<FittedStep>* given = nullptr;
     // The readers that were prepared before, by pin name.
     const std::map<std::string, const PartReader*>* prepared = nullptr;
 
@@ -135,8 +139,9 @@ public:
 
     // The pins whose readers must be prepared before this one.
     virtual std::vector<std::string> Reads() const { return {}; }
-    // The columns with missing cells, for the one refusal of the whole loader.
-    virtual void CountMissing(std::vector<MissingColumn>& /*missing*/) const {}
+    // The columns with missing cells in the rows the run reads, for the one
+    // refusal of the whole loader.
+    virtual void CountMissing(const PartPreparation& /*preparation*/, std::vector<MissingColumn>& /*missing*/) const {}
     // Everything that is done once for the run. False: it was stopped. Throws,
     // naming the pin, the column and the row, for data that cannot be read.
     virtual bool Prepare(const PartPreparation& preparation) = 0;

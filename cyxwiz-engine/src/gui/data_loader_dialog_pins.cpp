@@ -59,13 +59,12 @@ void DataLoaderDialog::RenderPinRow(const view::PinRow& row) {
 
     ImGui::TableNextColumn();
     bool used = true;
-    const char* kept = data_loader_ui::WhyPinStays(node_pins_, pins.size());
+    const char* kept = data_loader_ui::WhyPinStays(pins.size());
     ImGui::BeginDisabled(kept != nullptr);
     if (ImGui::Checkbox("##use", &used)) change_ = cyxwiz::RemovePin(pins, row.at);
     ImGui::EndDisabled();
     ui::Tooltip(kept ? kept : row.wired ? "Remove this pin; Apply then takes its wires away too" : "Remove this pin. Its column is then not used.");
 
-    ImGui::BeginDisabled(node_pins_.fixed);
     ImGui::TableNextColumn();
     std::string name = pin.name;
     if (ui::TextField("##name", &name)) {
@@ -174,7 +173,6 @@ void DataLoaderDialog::RenderPinRow(const view::PinRow& row) {
             ImGui::EndCombo();
         }
     }
-    ImGui::EndDisabled();
 
     ImGui::TableNextColumn();
     ImGui::AlignTextToFramePadding();
@@ -182,11 +180,10 @@ void DataLoaderDialog::RenderPinRow(const view::PinRow& row) {
     if (!row.wires.empty()) ui::Tooltip(row.wires.c_str());
 
     ImGui::TableNextColumn();
-    const char* fixed = node_pins_.fixed ? view::kFixedPinsNote : nullptr;
-    if (ui::GhostButton(ICON_FA_CARET_UP "##up", !fixed && row.at > 0, fixed ? fixed : "It is the first"))
+    if (ui::GhostButton(ICON_FA_CARET_UP "##up", row.at > 0, "It is the first"))
         change_ = cyxwiz::MovePin(pins, row.at, row.at - 1);
     ImGui::SameLine(0.0f, 2.0f);
-    if (ui::GhostButton(ICON_FA_CARET_DOWN "##down", !fixed && row.at + 1 < pins.size(), fixed ? fixed : "It is the last"))
+    if (ui::GhostButton(ICON_FA_CARET_DOWN "##down", row.at + 1 < pins.size(), "It is the last"))
         change_ = cyxwiz::MovePin(pins, row.at, row.at + 1);
     ImGui::PopID();
 }
@@ -200,7 +197,7 @@ void DataLoaderDialog::RenderUnusedColumns() {
     while (clipper.Step()) {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
             const view::UnusedColumn& column = unused[static_cast<size_t>(i)];
-            const char* why = node_pins_.fixed ? view::kFixedPinsNote : column.note.empty() ? nullptr : column.note.c_str();
+            const char* why = column.note.empty() ? nullptr : column.note.c_str();
             ImGui::PushID(1000000 + i);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -258,7 +255,6 @@ void DataLoaderDialog::RenderPins() {
     const auto& t = ui::CurrentTokens();
     Wrapped(t.text_dim, "One pin for each column you use. The type comes from the data; change it here if it was read wrong. "
                         "Pins are saved with the graph, so a wire never moves.");
-    if (node_pins_.fixed) Wrapped(t.text_dim, view::kFixedPinsNote);
     if (!node_pins_.problem.empty() && !pins_.Changed()) Wrapped(t.warning, node_pins_.problem);
     if (!pins_view_.note.empty()) Wrapped(t.warning, pins_view_.note);
 
@@ -291,15 +287,14 @@ void DataLoaderDialog::RenderPins() {
         if (!row.problem.empty()) Wrapped(t.warning, row.problem);
     if (Facts().looking) ImGui::TextColored(t.running, "Finding the types of the columns...");
 
-    if (ui::SecondaryButton("Add a pin", !node_pins_.fixed, view::kFixedPinsNote)) {
+    if (ui::SecondaryButton("Add a pin")) {
         cyxwiz::DataPin pin;
         pin.name = "pin";
         pin.type = cyxwiz::kNumbersType;
         change_ = cyxwiz::AddPin(pins_.Pins(), std::move(pin));
     }
     ImGui::SameLine();
-    const char* why = node_pins_.fixed ? view::kFixedPinsNote
-                      : !Facts().loaded ? "The data is not loaded: load it on the Data Input first"
+    const char* why = !Facts().loaded ? "The data is not loaded: load it on the Data Input first"
                       : Facts().looking ? "The types of the columns are being found"
                                         : nullptr;
     if (ui::SecondaryButton("Match to the data again", why == nullptr, why)) {

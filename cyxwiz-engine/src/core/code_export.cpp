@@ -1129,6 +1129,11 @@ private:
             if (input.name == name) return &input;
         return nullptr;
     }
+    const ExportNamedInput* NamedInputOf(const char* type) const {
+        for (const auto& input : named_inputs_)
+            if (input.type == type) return &input;
+        return nullptr;
+    }
     // The padded parts losses read by each row's length (TOFIX251 251.14,
     // 251.15; CodeExportOptions::padded_targets); empty for none.
     std::vector<std::string> padded_targets_;
@@ -1344,10 +1349,8 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     left_out_node_id_ = options_.output_activation_left_out_node_id ? *options_.output_activation_left_out_node_id
                                                                      : compiled().output_activation_left_out_node_id;
     sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
-    // A paired speech set gives its parts on its Data Loader's named pins
-    // (TOFIX251 251.13, 251.13b; the first such Data Loader in run order):
-    // PyTorch takes each part the model reads as an argument, from the
-    // caller's compile or from one here.
+    // A Data Loader with pins of its own (TOFIX222): PyTorch takes each part
+    // the model reads as an argument, from the caller's compile or from one here.
     named_source_ = nullptr;
     clean_loss_ = nullptr;
     sample_rate_ = 0;
@@ -1358,9 +1361,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         const MLNode* node = FindNodeById(id);
         if (!node || node->type != NodeType::DataLoader) continue;
         // Saved pins may also be a table's Data and Labels: the compile knows.
-        if (::gui::IsPairedSpeechDataLoader(*node) ||
-            (node->parameters.count(kPinsParameter) > 0 && !compiled().loader_pins.Empty() &&
-             compiled().field_node_id == id)) {
+        if (node->parameters.count(kPinsParameter) > 0 && !compiled().loader_pins.Empty() && compiled().field_node_id == id) {
             named_source_ = node;
             break;
         }
@@ -3159,24 +3160,23 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 const auto input_at = [&](size_t i) {
                     return i < sources.size() && sources[i].node ? read(sources[i]) : std::string("None");
                 };
-                const auto part_lengths = [&](const char* part) {
-                    const ExportNamedInput* input = NamedInputCalled(part);
+                const auto part_lengths = [&](const ExportNamedInput* input) {
                     return input && lengths_read(*input) ? input->name + "_lengths" : std::string("None");
                 };
                 const std::string layer = "self.layer" + std::to_string(layer_idx++);
                 if (node->type == NodeType::MonotonicAlignment) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
-                            part_lengths(kSpeechTextField) + ", " + part_lengths(kSpeechAudioField) +
+                            part_lengths(NamedInputOf(kTextType)) + ", " + part_lengths(NamedInputOf(kSoundType)) +
                             ")  # each character's frames, found with no gradient\n";
                 } else if (node->type == NodeType::ApplyMask) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
-                            part_lengths(kSoundPart) + ")  # the mask on the noisy sound's spectrum, back to sound\n";
+                            part_lengths(NamedInputCalled(kSoundPart)) + ")  # the mask on the noisy sound's spectrum, back to sound\n";
                 } else if (node->type == NodeType::PairedEmbeddings) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) +
                             ")  # both encoders' rows, for the loss\n";
                 } else if (node->type == NodeType::DurationAverage) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " + input_at(2) + ", " +
-                            input_at(3) + ", " + part_lengths(kSpeechTextField) +
+                            input_at(3) + ", " + part_lengths(NamedInputOf(kTextType)) +
                             ")  # each character's mean over its frames, no gradient\n";
                 } else {
                     const ExportMadeLengths* made = MadeLengthsOf(node->id);
@@ -3189,7 +3189,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                                                    : std::string();
                     code += "        x, " + (made_read ? made_name + "_lengths" : std::string("_")) + " = " + layer +
                             "(" + input_at(0) + ", " + input_at(1) + ", " + input_at(2) + ", " +
-                            part_lengths(kSpeechTextField) + frames +
+                            part_lengths(NamedInputOf(kTextType)) + frames +
                             ")  # each character's vector repeated by its durations\n";
                     if (made_read && reads_with_attention(made->reader_nodes))
                         code += "        " + made_name + "_key_padding = torch.arange(x.size(1), device=x.device)[None, :] >= " +
@@ -3763,7 +3763,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     code += "    #         optimizer.zero_grad()\n";
     code += "    #         " + outputs + " = model(" + batch + ")\n";
     // A made target's lengths: the text's, counted as the forward counts them.
-    const ExportNamedInput* text = NamedInputCalled(kSpeechTextField);
+    const ExportNamedInput* text = NamedInputOf(kTextType);
     for (const MLNode* maker : made) {
         const std::string name = MadeTargetName(*maker);
         code += "    #         " + name + "_lengths = " +

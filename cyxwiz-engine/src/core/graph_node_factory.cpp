@@ -4,7 +4,9 @@
 
 #include "graph_node_factory.h"
 
+#include "audio_manifest.h"
 #include "data_parts.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
 #include "node_metadata_registry.h"
 #include "sql_step_contract.h"
@@ -1603,31 +1605,6 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 
 namespace {
 
-// A paired speech set's parts' pins on its Data Loader. Each hover states
-// the part's contract, as the dialog's Output pins card does; where the
-// durations come from depends on the Data Input's Durations setting, so the
-// canvas hover adds it (audio_input_view::CanvasPinLabels).
-void AddPairedSpeechFieldPins(std::vector<NodePin>& outputs) {
-    static constexpr const char* kDescriptions[] = {
-        "The transcript's character ids, Int64 [batch, tokens], 0 after each row's text, with each row's length",
-        "The speaker's number in the Train rows' map, Int64 [batch]",
-        "The recording's features from the feature node, Float32 [batch, frames, bins], 0 after each row's "
-        "frames, with each row's frames",
-        "Mel frames per character, Int32 [batch, tokens], from the durations column; nothing in Align mode, where "
-        "a Monotonic Alignment node finds them",
-    };
-    static_assert(std::size(kDescriptions) == std::size(kPairedSpeechFieldPins));
-    for (size_t i = 0; i < std::size(kPairedSpeechFieldPins); ++i) {
-        NodePin pin;
-        pin.type = PinType::Tensor;
-        pin.name = kPairedSpeechFieldPins[i];
-        pin.is_input = false;
-        pin.is_required = false;
-        pin.description = kDescriptions[i];
-        outputs.push_back(std::move(pin));
-    }
-}
-
 // What a saved pin gives, for its hover.
 std::string PinDescription(const cyxwiz::DataPin& pin) {
     const auto type = cyxwiz::TypesOfData::Instance().Find(pin.type);
@@ -1672,10 +1649,6 @@ std::vector<NodePin> OutputsOf(const std::vector<cyxwiz::DataPin>& pins) {
 std::vector<NodePin> DataLoaderOutputs(const MLNode& node) {
     std::vector<NodePin> outputs = OutputsOf(SavedPins(node));
     if (!outputs.empty()) return outputs;
-    if (IsPairedSpeechDataLoader(node)) {
-        AddPairedSpeechFieldPins(outputs);
-        return outputs;
-    }
     for (const auto& [type, name, required, description] :
          {std::tuple{PinType::Tensor, cyxwiz::kDataPin, true, "Batched feature tensor for the model."},
           std::tuple{PinType::Labels, cyxwiz::kLabelsPin, false, "Batched labels for supervised loss targets."}}) {
@@ -1783,6 +1756,42 @@ const MLNode* DataInputAmong(const std::unordered_set<int>& ancestors, const std
     return first;
 }
 
+// The columns of a set of recordings: the loaded file's, else those chosen on
+// its Data Input.
+cyxwiz::RecordingColumns RecordingColumnsFor(const MLNode& data_input) {
+    const auto parameter = [&](const char* key) {
+        const auto found = data_input.parameters.find(key);
+        return found == data_input.parameters.end() ? std::string() : found->second;
+    };
+    const auto clips = cyxwiz::GraphAudioClipsOf(parameter("dataset_name"));
+    if (clips && clips->manifest && clips->manifest->paired) return clips->manifest->columns;
+    return {parameter("audio_filename_col"), parameter("audio_text_col"), parameter("audio_speaker_col"), parameter("audio_durations_col")};
+}
+
+// The pins a Data Loader starts with on recordings, whatever columns they read.
+bool AreRecordingPins(const std::vector<cyxwiz::DataPin>& pins) {
+    const std::vector<cyxwiz::DataPin> of = cyxwiz::RecordingPins({});
+    return std::equal(pins.begin(), pins.end(), of.begin(), of.end(),
+                      [](const cyxwiz::DataPin& a, const cyxwiz::DataPin& b) { return a.name == b.name && a.type == b.type; });
+}
+
+// The pins of `loader` that were made before the file's columns were known get
+// them. True: one did.
+bool NameRecordingColumns(MLNode& loader, const MLNode& source) {
+    std::vector<cyxwiz::DataPin> pins = SavedPins(loader);
+    const auto waits = [](const cyxwiz::DataPin& pin) { return pin.from == cyxwiz::DataPin::From::Columns && pin.columns.empty(); };
+    if (!AreRecordingPins(pins) || std::none_of(pins.begin(), pins.end(), waits)) return false;
+    const std::vector<cyxwiz::DataPin> named = cyxwiz::RecordingPins(RecordingColumnsFor(source));
+    bool changed = false;
+    for (size_t i = 0; i < pins.size(); ++i) {
+        if (!waits(pins[i]) || waits(named[i])) continue;
+        pins[i].columns = named[i].columns;
+        changed = true;
+    }
+    if (changed) loader.parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(pins);
+    return changed;
+}
+
 }  // namespace
 
 bool IsDatasetContractDataLoader(const MLNode& node) {
@@ -1799,7 +1808,7 @@ bool IsPinContractParameter(const MLNode& node, const std::string& key) {
     const bool data_node =
         node.type == NodeType::DataInput || node.type == NodeType::DataSplit || node.type == NodeType::DataLoader;
     if (data_node && (key == "data_boundary_pin_contract" || key == "data_boundary_migration_required")) return true;
-    return node.type == NodeType::DataLoader && (key == cyxwiz::kPinsParameter || key == kBatchPartsParameter);
+    return node.type == NodeType::DataLoader && key == cyxwiz::kPinsParameter;
 }
 
 bool HasSavedPins(const MLNode& node) {
@@ -1808,10 +1817,11 @@ bool HasSavedPins(const MLNode& node) {
     return pins != node.parameters.end() && !pins->second.empty();
 }
 
-bool IsPairedSpeechDataLoader(const MLNode& node) {
-    if (node.type != NodeType::DataLoader || HasSavedPins(node)) return false;
-    const auto parts = node.parameters.find(kBatchPartsParameter);
-    return parts != node.parameters.end() && parts->second == kPairedSpeechBatchParts;
+std::string SavedPinType(const MLNode& node, int pin) {
+    const std::vector<cyxwiz::DataPin> pins = SavedPins(node);
+    for (size_t i = 0; i < pins.size() && i < node.outputs.size(); ++i)
+        if (node.outputs[i].id == pin) return pins[i].type;
+    return {};
 }
 
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
@@ -1838,26 +1848,11 @@ std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::ve
 std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
                                     const std::vector<NodeLink>& links) {
     if (loader.type != NodeType::DataLoader || HasSavedPins(loader)) return {};
-    const auto quoted = [](const MLNode& node) { return "'" + node.name + "'"; };
-    const MLNode* source = DataInputUpstreamOf(loader, nodes, links);
-    if (!IsPairedSpeechDataLoader(loader)) {
-        if (!source || !IsPairedSpeechDataInput(*source)) return {};
-        return quoted(loader) + " gives Data and Labels, and " + quoted(*source) +
-               " is paired speech: its parts leave the Data Loader by the text, speaker, audio and durations pins. "
-               "Unwire Data and Labels, and the Data Loader gives the four pins";
-    }
-    if (source && !IsPairedSpeechDataInput(*source))
-        return quoted(loader) + " gives the paired speech parts (text, speaker, audio and durations), and " +
-               quoted(*source) + " is not paired speech. Unwire the four pins, and the Data Loader gives Data and "
-               "Labels again";
-    if (source) return {};
-    const bool wired = std::any_of(links.begin(), links.end(), [&](const NodeLink& link) {
-        return std::any_of(loader.outputs.begin(), loader.outputs.end(),
-                           [&](const NodePin& pin) { return pin.id == link.from_pin; });
-    });
-    if (!wired) return {};
-    return quoted(loader) + " gives the paired speech parts, and no Data Input reaches it: link a paired speech Data "
-                            "Input to it, through a Data Split or straight";
+    const MLNode* source = PairedSpeechSourceOf(loader, nodes, links);
+    if (!source) return {};
+    return "'" + loader.name + "' gives Data and Labels, and '" + source->name +
+           "' holds recordings with their texts, which leave the Data Loader by a pin each: choose Match to the data again "
+           "in its Properties, then wire the pins";
 }
 
 void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id) {
@@ -1884,7 +1879,6 @@ std::vector<std::string> ApplyPinsChange(MLNode& loader, const cyxwiz::PinsChang
         if (after >= 0 && static_cast<size_t>(after) < origin.size()) origin[static_cast<size_t>(after)] = static_cast<int>(before);
     }
     loader.parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(change.pins);
-    loader.parameters.erase(kBatchPartsParameter);
     std::vector<GonePin> gone;
     TakeOutputs(loader, OutputsOf(change.pins), origin, next_pin_id, gone);
     return RemoveLinksOn(gone, nodes, links);
@@ -2025,13 +2019,13 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
         // The saved pins are the node's own; so are Data and Labels once they
         // took the place of a list that was removed.
         if (SyncSavedPins(node, next_pin_id, gone)) result.pins_changed = true;
-        if (!HasSavedPins(node)) loaders.push_back(&node);
+        if (!HasSavedPins(node) || AreRecordingPins(SavedPins(node))) loaders.push_back(&node);
     }
-    // A Data Loader's parts follow the Data Input upstream (TOFIX251 251.13b,
-    // design 2.2). Every frame: with no dataset.v2 Data Loader, nothing more
-    // than the pass above; with K of them, the links read twice (the
-    // incoming map and the linked output pins, O(L)) and one ancestor walk
-    // and one pass over the nodes per Data Loader: O(N + L + K (N + L)).
+    // A Data Loader starts with the pins its data has: a pin each for the
+    // columns of recordings with their texts, else Data and Labels. Every
+    // frame: the links read twice (the incoming map and the linked output pins,
+    // O(L)) and one ancestor walk and one pass over the nodes per Data Loader
+    // that still has such pins: O(N + L + K (N + L)).
     if (!loaders.empty()) {
         const cyxwiz::IncomingNodeMap incoming = cyxwiz::BuildIncomingNodeMap(links);
         std::unordered_set<int> linked_outputs;
@@ -2040,20 +2034,25 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
         for (MLNode* loader : loaders) {
             const auto ancestors = cyxwiz::CollectAncestorNodeIds(loader->id, incoming);
             const MLNode* source = DataInputAmong(ancestors, nodes);
-            if (!source) continue;  // no Data Input reaches it: its parts stay
-            const bool paired = IsPairedSpeechDataInput(*source);
-            if (paired == IsPairedSpeechDataLoader(*loader)) continue;
+            if (!source) continue;  // no Data Input reaches it: its pins stay
+            const bool recordings = IsPairedSpeechDataInput(*source);
+            if (recordings == HasSavedPins(*loader)) {
+                if (recordings && NameRecordingColumns(*loader, *source)) {
+                    SyncSavedPins(*loader, next_pin_id, gone);
+                    result.pins_changed = true;
+                }
+                continue;
+            }
             const bool forced = category_changed >= 0 && ancestors.count(category_changed) > 0;
+            if (!recordings && !forced) continue;  // a table's list is its node's own, however its pins are called
             const bool wired = std::any_of(loader->outputs.begin(), loader->outputs.end(),
                                            [&](const NodePin& pin) { return linked_outputs.count(pin.id) > 0; });
-            if (wired && !forced) continue;  // kept, wires and all; Compile names the mismatch
-            const std::string reason =
-                paired ? "'" + source->name + "' now gives paired speech, whose parts leave by text, speaker, audio "
-                                              "and durations"
-                       : "'" + source->name + "' no longer gives paired speech";
+            if (wired && !forced) continue;  // kept, wires and all; Compile names what does not fit
+            const std::string reason = "'" + source->name + (recordings ? "' now gives recordings with their texts, which have pins of their own"
+                                                                        : "' no longer gives recordings with their texts");
             for (const auto& pin : loader->outputs) gone.push_back({loader->id, {pin.id, pin.name, false}, reason});
-            if (paired) loader->parameters[kBatchPartsParameter] = kPairedSpeechBatchParts;
-            else loader->parameters.erase(kBatchPartsParameter);
+            if (recordings) loader->parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(cyxwiz::RecordingPins(RecordingColumnsFor(*source)));
+            else loader->parameters.erase(cyxwiz::kPinsParameter);
             BuildDataLoaderOutputs(*loader, next_pin_id);
             result.pins_changed = true;
         }

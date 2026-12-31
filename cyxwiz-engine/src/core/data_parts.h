@@ -176,15 +176,20 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
 std::vector<std::string> WiredPinProblems(const std::vector<DataPin>& pins, const SetColumns& set,
                                           const std::vector<bool>& wired);
 
-// --- Graphs saved with four fixed pins ------------------------------------
+// --- Recordings with their texts -------------------------------------------
 
-// The columns of a table of recordings with their texts; empty: it has none.
+// The columns of such a table; empty: it has none.
 struct RecordingColumns {
     std::string audio, text, speaker, durations;
     bool operator==(const RecordingColumns&) const = default;
 };
-// Its pins as the saved wires know them: text 0, speaker 1, audio 2,
-// durations 3. For the one conversion of those graphs.
+// The pins its Data Loader starts with, in this order, and their names.
+inline constexpr const char* kSpeechTextField = "text";
+inline constexpr const char* kSpeechSpeakerField = "speaker";
+inline constexpr const char* kSpeechAudioField = "audio";
+inline constexpr const char* kSpeechDurationsField = "durations";
 std::vector<DataPin> RecordingPins(const RecordingColumns& columns);
+// Each column's type of data.
+std::map<std::string, std::string> RecordingColumnTypes(const RecordingColumns& columns);
 
 }  // namespace cyxwiz

@@ -22,6 +22,7 @@
 //   test_oracle_data                      compare with the committed fixture
 //   test_oracle_data --write-exports DIR  write the model's export and spec
 #include "training_oracle_test.h"
+#include "../recordings_run_test_util.h"
 #include "../role_transform_test_util.h"
 #include "train_oracle_support.h"
 #include "../../src/core/audio_manifest.h"
@@ -35,7 +36,6 @@
 #include "../../src/core/parquet_backed_dataset.h"
 #include "../../src/core/prepared_image_set.h"
 #include "../../src/core/sequence_arrow_batcher.h"
-#include "../../src/core/speech_batcher.h"
 #include "../../src/core/sample_split.h"
 #include "../../src/core/data_registry.h"
 #include "../../src/core/debug_run_paths.h"
@@ -1693,7 +1693,7 @@ void RunAudio() {
 
 // Paired speech (TOFIX251 251.12): the speech fixture's pipe file
 // (data_parity_speech.json, generate_speech_parity_fixtures.py) through
-// SpeechBatcher with durations from its column and Normalize per bin, its
+// RecordingsBatcher with durations from its column and Normalize per bin, its
 // batches field by field (text, speaker, durations, audio). Its batches
 // against Python are test_paired_speech_source's; here the replay.
 void RunSpeechReplays() {
@@ -1720,17 +1720,16 @@ void RunSpeechReplays() {
     mel.spec.power = 2.0f;
     mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
     mel.spec.top_db = f.at("top_db").get<float>();
+    // Every recording a Train row: the fixture's split leaves Validation a
+    // speaker of its own, and then the speaker pin cannot be wired.
     const json& s = f.at("split");
-    cyxwiz::SampleSplitSettings split{s.at("train").get<float>(), s.at("val").get<float>(), s.at("test").get<float>(),
-                                      false, s.at("seed").get<uint32_t>()};
+    cyxwiz::SampleSplitSettings split{1.0f, 0.0f, 0.0f, false, s.at("seed").get<uint32_t>()};
     split.shuffle = s.at("shuffle").get<bool>();
     const int batch_size = f.at("batching").at("batch_size").get<int>();
     CheckReplay<cyxwiz::IBatcher>("paired speech, text, speaker, durations and audio fields", [&]() {
-        auto speech = std::make_shared<cyxwiz::SpeechBatcher>(entry, mel, batch_size, split, true, kLoaderSeed);
-        cyxwiz::RoleTransform per_bin;
-        per_bin.normalize = true;
-        per_bin.statistics = "per_bin";
-        speech->SetRoleTransform(per_bin);
+        cyxwiz::test::RecordingsRun run{mel, batch_size, split, true, kLoaderSeed};
+        run.normalize = "per_bin";
+        const auto speech = cyxwiz::test::RecordingsOf(entry, run);
         (void)speech->PrepareFittedSteps({}, true);
         speech->SetPhase(cyxwiz::BatcherPhase::Train);
         return std::shared_ptr<cyxwiz::IBatcher>(speech);

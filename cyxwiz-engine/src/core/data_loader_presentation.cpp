@@ -313,7 +313,7 @@ std::string DescriptionText(const Settings& settings) {
 
 // --- Pins -----------------------------------------------------------------
 
-NodePins PinsOf(const gui::MLNode& loader, const Facts& facts, const RecordingColumns& recordings) {
+NodePins PinsOf(const gui::MLNode& loader, const Facts& facts) {
     NodePins node;
     if (gui::HasSavedPins(loader)) {
         node.saved = true;
@@ -323,10 +323,6 @@ NodePins PinsOf(const gui::MLNode& loader, const Facts& facts, const RecordingCo
         if (ParsePins(list, node.pins, error)) node.problem = PinsProblem(node.pins);
         else node.problem = error + " Match them to the data again.";
         if (!node.pins.empty()) return node;
-    } else if (gui::IsPairedSpeechDataLoader(loader)) {
-        node.fixed = true;
-        node.pins = RecordingPins(recordings);
-        return node;
     }
     node.pins = DataAndLabels(facts.set);
     return node;

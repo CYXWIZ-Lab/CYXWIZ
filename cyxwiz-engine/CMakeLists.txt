@@ -271,7 +271,7 @@ set(ENGINE_SOURCES
     src/core/data_loader_facts.cpp
     src/core/batch_view_presentation.cpp
     src/core/batch_preview_source.cpp
-    src/core/speech_batcher.cpp
+    src/core/recordings_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
@@ -6738,13 +6738,13 @@ target_link_libraries(test_table_loader PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_table_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_table_loader)
 
-# ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
-add_executable(test_speech_batcher
-    tests/test_speech_batcher.cpp
+# ===== Test: the batches of recordings with their texts: a table of Sound, Text, Category and Number list pins, order, resume, refusals (TOFIX251 251.12, TOFIX222) =====
+add_executable(test_recordings_batcher
+    tests/test_recordings_batcher.cpp
 )
-target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
-target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
-configure_training_executor_harness(test_speech_batcher)
+target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_recordings_batcher)
 
 # ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
 add_executable(test_speech_training
@@ -11348,7 +11348,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_row_order
     test_media_loader
     test_table_loader
-    test_speech_batcher
+    test_recordings_batcher
     test_speech_training
     test_matching_pairs_training
     test_matching_pairs_model

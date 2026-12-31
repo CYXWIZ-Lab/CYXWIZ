@@ -393,9 +393,9 @@ void TestPictures() {
     Check(Has(three.MoveRefusal(3, 1), "Contrast"), "a real move is still refused: " + three.MoveRefusal(3, 1));
 }
 
-// The recordings of paired speech leave its Data Loader by a pin of their own,
-// after the text's: a step goes on that one, added or moved.
-void TestPairedSpeech() {
+// Recordings with their text leave the Data Loader by a pin of their own, after
+// the text's: a step goes on that one, added or moved.
+void TestRecordingsWithText() {
     std::cout << "recordings with their text\n";
     paired::InstallPairedSpeechSet("recipe", 8, true);
     const auto page_of = [](const paired::Graph& g, const cyxwiz::TrainingConfiguration& config) {
@@ -422,7 +422,7 @@ void TestPairedSpeech() {
         paired::Graph on_text = g;
         put(on_text, on_text.Add(type, "Step"), on_text.loader, -1);
         const std::string said = paired::ErrorsOf(paired::Compile(on_text));
-        Check(Has(said, "'Step' reads 'text'") && Has(said, "the Data Loader's audio pin"), "on the text it is refused: " + said);
+        Check(Has(said, "'Step' reads the pin 'text'") && Has(said, "a pin of type Sound"), "on the text it is refused: " + said);
         put(g, g.Add(type, type == T::EvenLevel ? "Level" : "Silence"), offer->after, steps->OutputOf(offer->after));
         const auto config = paired::Compile(g);
         Check(!config.HasErrors() && (type == T::EvenLevel ? config.audio_preprocessing.level.has_value() : config.audio_preprocessing.voice_activity.has_value()),
@@ -474,7 +474,7 @@ int main() {
         TestProposals();
         TestSavedGraph();
         TestPictures();
-        TestPairedSpeech();  // the last: its set answers for every name
+        TestRecordingsWithText();  // the last: its set answers for every name
         registry.UnregisterAudioDataset(kDataset);
         registry.UnregisterTabularDataset(cyxwiz::DataRegistry::ImageIndexName(kDataset));
     } catch (const std::exception& e) {

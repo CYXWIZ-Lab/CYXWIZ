@@ -4,10 +4,12 @@
 #include "audio_clip_policy.h"
 #include "audio_normalize.h"
 #include "audio_preparation.h"
+#include "data_types.h"
 #include "dataset_batcher.h"
 #include "graph_executable_model.h"
 #include "model_builder.h"
 #include "normalize_divisor.h"
+#include "part_reader.h"
 #include "path_text.h"
 #include "pitch_statistics.h"
 #include "sequence_length_readers.h"
@@ -178,16 +180,17 @@ void SpeakModel::ReadPreparation(const CheckpointView& checkpoint) {
     }
 
     // The text's characters and the speakers, fitted on the Train rows.
-    const FittedStep* characters = FindFittedStep(preparation.fitted_steps, kTextCharacters);
+    const FittedStep* characters = FindFittedStep(preparation.fitted_steps, kTextCharacters, config_.FieldOfType(kTextType)->name);
     if (!characters) CannotSpeak("the model's character vocabulary was not kept with it: train again");
     vocabulary_ = CharacterVocabularyOf(*characters);
     facts_.lowercase = vocabulary_.lowercase;
     // [PAD] [UNK] [BOS] [EOS] come first.
     facts_.characters.assign(vocabulary_.tokens.begin() + 4, vocabulary_.tokens.end());
     if (speak_.reads_speaker) {
-        const FittedStep* speakers = FindFittedStep(preparation.fitted_steps, kSpeakerMap);
-        if (!speakers) CannotSpeak("the model's speaker map was not kept with it: train again");
-        facts_.speakers = SpeakerMapOf(*speakers);
+        const FittedStep* speakers = FindFittedStep(preparation.fitted_steps, kCategoryValues, config_.FieldOfType(kCategoryType)->name);
+        if (!speakers || !speakers->text.contains("values"))
+            CannotSpeak("the names of the model's speakers were not kept with it: train again");
+        facts_.speakers = speakers->text.at("values");
     }
     // The unit of the pitch it predicts, for a shift in semitones.
     facts_.predicts_pitch = !speak_.averages.empty();
@@ -210,7 +213,7 @@ void SpeakModel::FindLimits() {
     characters_limit_ = frames_limit_ + ", at least one frame each";
 
     const auto domains = DomainsReachingLayers(config_);
-    const auto text = FieldIndex(config_, kSpeechTextField);
+    const auto text = FieldIndex(config_, config_.FieldOfType(kTextType));
     for (size_t i = 0; i < config_.layers.size(); ++i) {
         const CompiledLayer& layer = config_.layers[i];
         const auto& run = speak_.plan.nodes;
@@ -285,10 +288,10 @@ af::array SpeakModel::MakeMel(const std::vector<int32_t>& ids, int64_t speaker, 
     const auto length = static_cast<int32_t>(text.size());
     Batch batch;
     batch.size = 1;
-    batch.fields.push_back({kSpeechTextField, Tensor({1, text.size()}, text.data(), DataType::Int64),
+    batch.fields.push_back({config_.FieldOfType(kTextType)->name, Tensor({1, text.size()}, text.data(), DataType::Int64),
                             Tensor({1}, &length, DataType::Int32)});
     if (speak_.reads_speaker)
-        batch.fields.push_back({kSpeechSpeakerField, Tensor({1}, &speaker, DataType::Int64), Tensor()});
+        batch.fields.push_back({config_.FieldOfType(kCategoryType)->name, Tensor({1}, &speaker, DataType::Int64), Tensor()});
     TrainingStepInput step;
     step.batch = &batch;
     step.size = 1;

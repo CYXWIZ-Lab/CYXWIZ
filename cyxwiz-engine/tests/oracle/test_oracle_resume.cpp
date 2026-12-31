@@ -53,7 +53,7 @@
 #include "../../src/core/sample_split.h"
 #include "../../src/core/sequence_arrow_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
-#include "../../src/core/speech_batcher.h"
+#include "../../src/core/recordings_batcher.h"
 #include "../../src/core/training_batcher_setup.h"
 #include "../../src/core/training_checkpoint.h"
 #include "../../src/core/training_executor.h"
@@ -793,7 +793,7 @@ void RunAudioClips() {
 }
 
 // Paired speech (TOFIX251 251.13): the six fixture recordings with their
-// texts and speakers (hum, tone) in a pipe file, through the speech batcher
+// texts and speakers (hum, tone) in a pipe file, through the recordings batcher
 // on a paired Data Loader's named pins: the acceptance graph (text ->
 // Embedding -> pool, audio -> Mel -> pool, Concatenate -> Dense -> Cross
 // Entropy on the speaker pin), shuffled batches of one. The resume reads the
@@ -883,14 +883,14 @@ void RunSpeech() {
     const auto speech_runs = [](const cyxwiz::DataRegistry::AudioDatasetEntry& set) {
         return [set](const cyxwiz::TrainingConfiguration& c) {
             std::shared_ptr<cyxwiz::IBatcher> shared =
-                cyxwiz::MakeSpeechTrainingBatcher(set, c, c.batch_size, cyxwiz::AudioTrainingSplit(c));
+                cyxwiz::MakeRecordingsBatcher(set, c, c.batch_size, cyxwiz::AudioTrainingSplit(c));
             return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
         };
     };
     Check(!config.HasErrors() && config.HasFields(), "speech: the graph compiles: " + paired::ErrorsOf(config));
     if (!config.HasErrors()) {
         cyxwiz::ApplyAudioInputShape(
-            cyxwiz::MakeSpeechTrainingBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config))
+            cyxwiz::MakeRecordingsBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config))
                 ->FeatureShape(),
             config);
         CheckKindResumes("speech", config, speech_runs(entry));
@@ -898,7 +898,7 @@ void RunSpeech() {
     Check(!timed_config.HasErrors() && !timed_config.losses.empty() && timed_config.losses.front().target_part == "durations",
           "speech, durations: the graph compiles: " + paired::ErrorsOf(timed_config));
     if (!timed_config.HasErrors()) {
-        cyxwiz::ApplyAudioInputShape(cyxwiz::MakeSpeechTrainingBatcher(timed_entry, timed_config, timed_config.batch_size,
+        cyxwiz::ApplyAudioInputShape(cyxwiz::MakeRecordingsBatcher(timed_entry, timed_config, timed_config.batch_size,
                                                                        cyxwiz::AudioTrainingSplit(timed_config))
                                          ->FeatureShape(),
                                      timed_config);

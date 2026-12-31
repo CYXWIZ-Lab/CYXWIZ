@@ -3,6 +3,7 @@
 // The clips of an audio Data Input: class folders, a flat folder with a labels
 // CSV, or a flat folder without labels; or the recordings an entry names. Lists files only; no audio is read.
 
+#include "data_parts.h"
 #include "data_registry.h"
 
 #include <cstdint>
@@ -34,6 +35,7 @@ struct AudioClipList {
     std::vector<std::string> class_names;  // UTF-8, SortClassNames order
     std::string group_column;              // the labels CSV's group column; empty: none
     bool paired = false;                   // a paired speech file (text, speaker, durations)
+    RecordingColumns columns;              // paired: the file's columns that were read, by what they hold
     // The file, as `name` is written, of a clip that is unusable for another
     // reason (no label, listed again): its name can lack the folder and the extension.
     std::map<size_t, std::string> file_of;

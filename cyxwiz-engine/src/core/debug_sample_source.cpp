@@ -13,8 +13,8 @@
 #include "debug_executor.h"
 #include "loss_node_types.h"
 #include "media_row_filter.h"
+#include "recordings_batcher.h"
 #include "run_pins.h"
-#include "speech_batcher.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
 #include "sparse_feature_dataset.h"
@@ -339,7 +339,7 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
     try {
-        if (!config.loader_pins.Empty()) return PinsSample(config, request);
+        if (config.loader_pins.OfTable()) return PinsSample(config, request);
         auto& registry = DataRegistry::Instance();
         const auto recordings = [&]() -> std::optional<DataRegistry::AudioDatasetEntry> {
             auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
@@ -352,7 +352,7 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             return sample;
         }
         if (const auto& entry = named; entry && entry->paired) {
-            auto source = MakeSpeechTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config));
+            auto source = MakeRecordingsBatcher(*entry, config, 1, AudioTrainingSplit(config));
             ApplyAudioInputShape(source->FeatureShape(), config);
             source->PrepareData(request.stop);
             config.fitted_steps = source->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);

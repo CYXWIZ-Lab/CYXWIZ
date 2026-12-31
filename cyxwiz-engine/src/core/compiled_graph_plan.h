@@ -46,10 +46,9 @@ struct CompiledGraphEdge {
     std::vector<size_t> rows_as_steps{};
 };
 
-// What Compile bound a named part of the batch to (TOFIX251 251.13): a
-// paired speech Data Input gives each part on its own pin (text, speaker,
-// audio, durations; gui::kPairedSpeechFieldPins), and each pin feeds the
-// model (Input), the loss's targets through data steps only (Target), or
+// What Compile bound a part of the batch to (TOFIX251 251.13, TOFIX222): a Data
+// Loader with a saved list gives each part on its own pin, and each pin feeds
+// the model (Input), the loss's targets through data steps only (Target), or
 // nothing that trains (Unwired).
 enum class FieldRole { Unwired, Input, Target };
 

@@ -139,9 +139,11 @@ void TestLoad() {
     Check(!synced.pins_changed && synced.removed_links.empty(), "the sync of every frame changes nothing");
     Check(gui::IsPinContractParameter(loaded.Loader(), cyxwiz::kPinsParameter), "the list is current state, not an unknown setting");
 
-    Loaded both = Load(Graph({{"pins", kPins}, {gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}}, true));
-    Check(both.Names() == "text, speaker, audio, Labels" && !gui::IsPairedSpeechDataLoader(both.Loader()),
-          "beside batch_parts the list wins");
+    cyxwiz::GraphDocument older;
+    std::string refusal;
+    Check(!cyxwiz::ParseGraphDocument(Graph({{"batch_parts", "paired_speech"}}, true).dump(), older, refusal) &&
+              refusal.find("put \"pins\" in the place of \"batch_parts\"") != std::string::npos,
+          "the four pins of an earlier Engine are refused, with what to write: " + refusal);
     // A list a newer version saved, one with a mistake typed in it, one cut short.
     for (const char* list : {"text: text(text) pad=\"3;5\"; speaker: category(speaker); audio: sound(file); Labels: category(*label)",
                              "text: text(text); speaker: category(speaker, *); audio: sound(file); Labels: category(*label)",
@@ -244,15 +246,15 @@ void TestParameterChangedAnotherWay() {
 void TestOldGraph() {
     std::cout << "A graph saved without a list is what it was\n";
     for (const bool parts : {false, true}) {
-        const json before = Graph(parts ? json{{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}} : json::object(), parts);
+        const json before = Graph(parts ? json{{cyxwiz::kPinsParameter, cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}))}} : json::object(), parts);
         Loaded g = Load(before);
         const auto outputs = g.Loader().outputs;
         if (parts) g.Node(1).parameters["file_category"] = "paired_speech";
         const json loaded = g.Save();
         const auto synced = gui::SyncParameterDrivenPins(g.graph.nodes, g.graph.links, g.graph.next_pin_id);
         Check(!synced.pins_changed && Same(outputs, g.Loader().outputs) && g.Save().dump() == loaded.dump(),
-              std::string(parts ? "with the four recorded parts" : "with Data and Labels") + ": nothing changes, byte for byte");
-        Check(g.Loader().parameters.count(cyxwiz::kPinsParameter) == 0, "no list is added to it");
+              std::string(parts ? "with the pins of recordings" : "with Data and Labels") + ": nothing changes, byte for byte");
+        Check(parts || g.Loader().parameters.count(cyxwiz::kPinsParameter) == 0, "no list is added to it");
         Check(!parts || g.Save()["links"] == before["links"], "its links keep their positions");
     }
 }

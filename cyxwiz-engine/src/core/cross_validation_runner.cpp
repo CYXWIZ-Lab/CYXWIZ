@@ -395,7 +395,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     };
     // A set with named parts (paired speech, TOFIX251 251.13; the noisy and the
     // clean sound of a noise removal graph, 251.21d) has no table to fold.
-    if (!config.loader_pins.Empty())
+    if (config.loader_pins.OfTable())
         return fail("the Data Loader gives '" + config.dataset_name + "' by pins of its own, and cross-validation folds a "
                     "table's Data and Labels: train it with Train and its Data Split");
     if (config.HasFields())

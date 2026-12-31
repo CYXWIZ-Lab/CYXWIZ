@@ -44,6 +44,7 @@ void Install(bool speakers = true) {
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = speakers ? "speech pitch, two speakers" : "speech pitch";
+    manifest->columns = {"file", "text", speakers ? "speaker" : "", "durations"};
     for (size_t i = 0; i < 8; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";

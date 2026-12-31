@@ -51,12 +51,18 @@ struct PinsSource {
     // classes, the weight column. Null: not needed, or a wired pin has it.
     std::unique_ptr<PartReader> classes, weights;
     std::string classes_pin;  // the wired pin the rows' classes are read from; empty: `classes`
+    // A set that knows its rows' classes and lengths by itself (a recording's
+    // seconds) says them here, by row, in place of its pins. May be empty.
+    std::function<std::vector<int>()> row_classes;
+    std::function<std::vector<float>()> row_lengths;
+    // What takes long and is not fitted, for PrepareData. May be empty.
+    std::function<void(const std::function<bool()>& stopped)> prepare;
     // Asked once, when the readers are prepared: throws for rows the model
     // cannot read. May be empty.
     std::function<void(const PartReaders&)> check;
 };
 
-class PinsBatcher final : public IBatcher {
+class PinsBatcher : public IBatcher {
 public:
     explicit PinsBatcher(PinsSource source);
     ~PinsBatcher() override;
@@ -85,6 +91,9 @@ public:
     // from their own pins.
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return transform_ ? &*transform_ : nullptr; }
+    void PrepareData(const std::function<bool()>& stopped = {}) override {
+        if (prepare_data_) prepare_data_(stopped);
+    }
     // The readers' preparation, once: what they fit on the Train rows is given
     // or fitted here, then the order of the rows is known.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
@@ -128,6 +137,9 @@ private:
     std::vector<std::string> column_names_, class_names_;
     RowOrderSettings settings_;
     std::unique_ptr<PartReader> classes_, weights_;
+    std::function<std::vector<int>()> row_classes_of_;
+    std::function<std::vector<float>()> row_lengths_of_;
+    std::function<void(const std::function<bool()>&)> prepare_data_;
     std::function<void(const PartReaders&)> check_;
     std::string classes_pin_, normalized_;
     SplitRowOrder order_;

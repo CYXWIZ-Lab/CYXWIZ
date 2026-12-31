@@ -256,7 +256,6 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/pins_batcher.cpp
     ${_cyxwiz_engine_src}/core/pins_compile.cpp
     ${_cyxwiz_engine_src}/core/run_pins.cpp
-    ${_cyxwiz_engine_src}/core/split_row_order.cpp
     ${_cyxwiz_engine_src}/core/paired_columns.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_presentation.cpp

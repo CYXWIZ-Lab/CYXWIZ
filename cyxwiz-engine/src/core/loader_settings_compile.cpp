@@ -40,7 +40,7 @@ bool DataStepsDraw(const TrainingConfiguration& config) {
 
 // Every row of the run is known to have one size.
 bool RowsOfOneSize(const TrainingConfiguration& config) {
-    if (!config.loader_pins.Empty())
+    if (config.loader_pins.OfTable())
         return std::none_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
             return field.role != FieldRole::Unwired && field.lengths_padded;
         });
@@ -54,7 +54,7 @@ bool RowsOfOneSize(const TrainingConfiguration& config) {
 
 std::string WhyNoClasses(const TrainingConfiguration& config) {
     if (UsesSoundTargets(config)) return "the model learns a sound";
-    if (!config.loader_pins.Empty()) {
+    if (config.loader_pins.OfTable()) {
         // A pin of one class number a row gives them, wired or not.
         const bool classes = std::any_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
             return !field.lengths_padded && field.sample_shape.empty() && field.dtype != DataType::Float32;

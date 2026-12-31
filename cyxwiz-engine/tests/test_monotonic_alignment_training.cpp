@@ -23,9 +23,9 @@
 // the duration loss's target is the aligner's output as the loss reads it:
 // log(1 + durations) in Float32, with the text's lengths. And A7's words
 // (SpeechAlignRefusal): a row with more characters than Mel frames is
-// refused by line and path; one with as many is read. The speech batcher's
+// refused by line and path; one with as many is read. The recordings batcher's
 // own A7 check (PrepareData, before the first step) is in
-// test_speech_batcher.
+// test_recordings_batcher.
 // Prints "test device:" (CYXWIZ_TEST_ARRAYFIRE_BACKEND) and its time.
 #include "../src/core/audio_manifest.h"
 #include "../src/core/dataset_batcher.h"
@@ -137,7 +137,7 @@ Corpus MakeCorpus(uint64_t seed) {
     return corpus;
 }
 
-// The parts a speech batcher gives in Align mode (no durations part): the
+// The parts a recordings batcher gives in Align mode (no durations part): the
 // text padded with [PAD] to the batch's longest, the audio's Mel frames (the
 // graph's Mel node hands them on as they are) padded with 0, each with its
 // rows' lengths.
@@ -210,6 +210,7 @@ void Install() {
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = "monotonic alignment training";
+    manifest->columns = {"file", "text", "", ""};
     const char* const texts[8] = {"the cat sat", "a dog ran", "we sing", "hello there",
                                   "red sky",     "blue sea",  "old tree", "my hat"};
     for (size_t i = 0; i < 8; ++i) {
