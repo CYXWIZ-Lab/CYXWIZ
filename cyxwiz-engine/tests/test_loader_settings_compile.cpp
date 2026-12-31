@@ -6,6 +6,7 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/training_input_graph.h"
 
 #include <arrow/api.h>
 
@@ -54,11 +55,14 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows() {
 
 void InstallTable() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string& name) { return name == "rows"; };
+    hooks.is_dataset_registered = [](const std::string& name) { return name == "rows" || name == "spaced"; };
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);
     cyxwiz::GraphDatasetCatalog catalog;
-    catalog.arrow_dataset = [table = Rows()](const std::string& name) {
-        return name == "rows" ? table : std::shared_ptr<cyxwiz::ArrowDataset>();
+    const auto rows = Rows();
+    const auto spaced = std::make_shared<cyxwiz::ArrowDataset>(
+        rows->GetArrowTable()->RenameColumns({"x0", " x1", " importance", " note", " label"}).ValueOrDie(), "spaced");
+    catalog.arrow_dataset = [rows, spaced](const std::string& name) {
+        return name == "rows" ? rows : name == "spaced" ? spaced : std::shared_ptr<cyxwiz::ArrowDataset>();
     };
     cyxwiz::SetGraphDatasetCatalog(catalog);
 }
@@ -245,11 +249,29 @@ void TestReadAfterAnotherIsWrong() {
     Check(said.errors && said.Mentions("Stop after steps must be"), "and refused when they are wrong themselves" + said.all);
 }
 
+// A CSV headed "x0, x1, label" gives columns whose names begin with a space.
+void TestNamesWithASpace() {
+    TableGraph t = OnTable({});
+    Params& input = t.g.nodes.front().parameters;
+    input["dataset_name"] = "spaced";
+    input["label_column"] = " label";
+    input["event_column"] = " x1";
+    cyxwiz::TrainingConfiguration config;
+    const Said said = Compile(t, &config);
+    Check(!said.errors && config.dataset_roles.train.label_column == " label",
+          "the label is the column as the data names it: '" + config.dataset_roles.train.label_column + "'" + said.all);
+    Check(cyxwiz::training_input::EventColumnOf(t.g.nodes.front(), nullptr) == " x1", "and so is the event");
+    input["label_column"] = " ";
+    (void)Compile(t, &config);
+    Check(config.dataset_roles.train.label_column.empty(), "a blank name is no label");
+}
+
 }  // namespace
 
 int main() {
     InstallTable();
     TestWithout();
+    TestNamesWithASpace();
     TestTry();
     TestWeightColumn();
     TestClasses();
