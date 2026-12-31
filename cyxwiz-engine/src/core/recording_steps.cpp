@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <type_traits>
 
 namespace cyxwiz {
 
@@ -22,7 +23,7 @@ std::string Number(double value) {
 template <typename T>
 std::vector<T> OnePerClip(const af::array& values, size_t clips, const char* why) {
     std::vector<T> host(clips);
-    MaterializeArrayFireToHost(values.as(af::dtype_traits<T>::af_type == s32 ? s32 : f32), host.data(),
+    MaterializeArrayFireToHost(values.as(std::is_same_v<T, int32_t> ? s32 : f32), host.data(),
                                ArrayFireHostSyncCategory::OutputMaterialization, "RunRecordingSteps",
                                "arrayfire_one_value_per_clip", "prepared_audio_set_write", why);
     return host;

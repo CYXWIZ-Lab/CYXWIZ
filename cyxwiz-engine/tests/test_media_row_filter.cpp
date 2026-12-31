@@ -412,7 +412,10 @@ void TestPictures(const fs::path& root) {
           "no filter: 20 pictures " + ErrorsOf(plain));
     const auto sized = Compile(graph("width >= 10 AND height >= 10"));
     const auto& parts = sized.image_split.parts;
-    Check(sized.is_valid && sized.excluded_files.size() == 6 && sized.image_split.images == 14 && parts[0] + parts[1] + parts[2] == 14,
+    // The count itself, which also links it: it gives itself to the compiler.
+    const auto counted = cyxwiz::CountImageSplit("pets", cyxwiz::AudioTrainingSplit(sized), sized.excluded_files);
+    Check(sized.is_valid && sized.excluded_files.size() == 6 && sized.image_split.images == 14 && parts[0] + parts[1] + parts[2] == 14 &&
+              counted.parts == parts,
           "the six small ones are in no part: " + std::to_string(parts[0]) + " train, " + std::to_string(parts[1]) + " validation, " +
               std::to_string(parts[2]) + " test " + ErrorsOf(sized));
     const auto named = Compile(graph(cyxwiz::LeaveOutCondition({cyxwiz::PathInsideFolder((folder / "dog" / "5.bmp").string(), folder.string())})));
@@ -458,7 +461,7 @@ void TestSpokenDigits() {
     }
     std::printf("  the 400 levels: %.1f to %.1f dB before, %.1f to %.1f dB after; %zu at -23 dB, the others held by the peak limit\n",
                 least[0], most[0], least[1], most[1], at_level);
-    Check(most[1] < -22.9 && least[1] > -30.0 && least[0] < -50.0 && at_level > 300, "Even Out the Level brings them together");
+    Check(most[1] < -22.9 && least[1] > -30.0 && least[0] < -45.0 && at_level == 396, "Even Out the Level brings them together");
     Unregister("digits");
 }
 

@@ -137,6 +137,11 @@ place for that step. Change the settings of the one in the graph.
 read what the Data Loader gives. Connect the Data Input, the Data Split and the
 Data Loader first.
 
+**"the set has no column 'speaker'"** on a filter: the columns of a labels file
+are there while it is the file that was loaded. If you changed it, open the Data
+Input and select **Apply**. Otherwise look for the name in the filter's list of
+columns.
+
 **The page says why it shows no steps**, for example that the set is not
 loaded: open the Data Input and select **Apply**.
 
