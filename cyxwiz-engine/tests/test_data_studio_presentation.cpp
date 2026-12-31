@@ -363,6 +363,16 @@ int main() {
                   heard.sources[1].source_note == "paired speech file" && heard.sources[1].file == speech.file_path,
               "Bring in: an audio folder and a paired speech file, by what their rows are: " + heard.sources[1].size);
 
+        // Recordings have an index table too.
+        audio.image_index_progress["digits"] = "120 of 400";
+        audio.datasets.push_back({"speech_index", "", 398, 15, true});
+        const View listed = Build(audio);
+        const auto& rows = listed.rail[0].items;
+        Check(rows.size() == 4 && rows[1].kind == RailItem::Kind::ImageIndex && rows[1].label == "digits_index" &&
+                  rows[1].meta == "indexing" && rows[1].tip.find("One row per recording") == 0 &&
+                  rows[3].dataset == "speech_index" && rows[3].meta == "398 \xC3\x97 15",
+              "rail: the index of recordings under their Data Input");
+
         // The index table: "indexing" while it builds, then a row under its Data Input.
         images.image_index_progress["cat_dog"] = "12,480 of 25,000";
         const View building = Build(images);

@@ -108,7 +108,7 @@ void SoundView::Waveform(const WaveformPeaks& peaks, double length, double posit
     }
 }
 
-void SoundView::MelImage(const MelPicture& mel, float height) {
+void SoundView::MelImage(const MelPicture& mel, float height, float from, float to) {
     const auto& t = ui::CurrentTokens();
     if (mel.width == 0 || mel.height == 0) return;
     // Made before it is drawn, so a texture given up is in no draw list.
@@ -124,7 +124,7 @@ void SoundView::MelImage(const MelPicture& mel, float height) {
     }
     if (mel_texture_)
         ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(mel_texture_)),
-                     ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), height));
+                     ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), height), ImVec2(from, 0.0f), ImVec2(to, 1.0f));
 }
 
 }  // namespace cyxwiz

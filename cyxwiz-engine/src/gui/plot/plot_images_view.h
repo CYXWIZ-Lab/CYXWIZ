@@ -3,7 +3,7 @@
 // A Plot node on images (TOFIX137, the mockup approved 2026-12-09): an image
 // step's samples before and after it, or an image-folder Data Input's images
 // a page at a time. The samples are rows of the Data Input's image index,
-// picked by image_gallery::Build (a class, file order or a seeded shuffle,
+// picked by samples::Build (a class, file order or a seeded shuffle,
 // pages). Each goes through the graph's own image steps cut at the node
 // (image_recipe::CutAt, then PreviewImagePipeline, the code Data Studio's
 // Prepare runs) on the task system; its pictures show as they finish, and a
@@ -45,7 +45,7 @@ public:
 
     // Opens a node's dialog (the Data Input: "Open Cats_Dogs Data").
     std::function<void(int node_id)> open_node;
-    // Data Studio on the images: Prepare (true) or Explore > Images.
+    // Data Studio on the images: Prepare (true) or Explore > Samples.
     std::function<void(const std::string& dataset, bool prepare)> open_data_studio;
     // Reads the node's data again (the lane: the list of images).
     std::function<void()> refresh_lane;
@@ -66,7 +66,7 @@ private:
     // One sample's pictures: the picture entering the node and what it makes
     // (one picture, a sheet's channels, or the draws of a per-batch step).
     struct Shown {
-        size_t row = 0;  // in rows_
+        size_t row = 0;  // in pictures_
         bool done = false;
         std::string error;
         PreviewPicture before;
@@ -95,8 +95,7 @@ private:
     void Update(const PlotSpec& spec);
     void ReadIndex();
     Steps CurrentSteps() const;
-    image_gallery::Input PickInput(const PlotSpec& spec) const;
-    const image_gallery::View& Picked(const PlotSpec& spec);
+    const samples::View& Picked(const PlotSpec& spec);
     void Start(const Steps& steps);
     void Collect();
     void ReleasePictures();
@@ -121,8 +120,8 @@ private:
 
     // The Data Input's images (its index) and the picked ones.
     const void* index_seen_ = nullptr;
-    image_gallery::Input rows_;  // rows and class names; the pick's settings are set per use
-    image_gallery::View picked_;
+    image_gallery::Pictures pictures_;
+    samples::View picked_;
     std::string picked_key_;
     uint64_t rows_generation_ = 0;
 
@@ -146,7 +145,7 @@ private:
     // Gallery.
     std::unique_ptr<::gui::ImageThumbnails> thumbs_;  // while the gallery shows
     std::unique_ptr<ImageViewerView> viewer_;  // while an image shows full size
-    long long open_row_ = -1;     // the image shown full size (in rows_)
+    long long open_row_ = -1;     // the image shown full size (in pictures_)
 
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

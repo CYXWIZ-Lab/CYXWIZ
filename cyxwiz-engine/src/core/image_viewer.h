@@ -1,6 +1,6 @@
 #pragma once
 
-// Explore > Images > Viewer: zoom, pan, rotation and flip of one image, and
+// Explore > Samples > Viewer: zoom, pan, rotation and flip of one image, and
 // which source pixel is under a point. Pure math, no ImGui; the renderer is
 // gui/data_studio/image_viewer_view.
 

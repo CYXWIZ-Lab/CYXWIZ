@@ -66,7 +66,7 @@ std::shared_ptr<arrow::Table> AddImageQualityColumns(const std::shared_ptr<arrow
                                                      const ImageQualityAnalysis& analysis,
                                                      const ImageQualityVerdict& verdict);
 
-// The index's rows as the image views read them (Explore > Images, a Plot
+// The index's rows as the image views read them (Explore > Samples, a Plot
 // node's images): file, class, size and, once measured, the quality
 // columns. Empty when a column the index always has is missing.
 std::vector<image_gallery::Row> ImageGalleryRows(const std::shared_ptr<arrow::Table>& index);

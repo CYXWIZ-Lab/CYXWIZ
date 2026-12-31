@@ -953,6 +953,9 @@ set(ENGINE_SOURCES
     src/gui/data_studio/profile_view.cpp
     src/gui/data_studio/image_profile_view.cpp
     src/gui/data_studio/image_gallery_view.cpp
+    src/gui/data_studio/samples_view.cpp
+    src/gui/data_studio/sound_gallery_view.cpp
+    src/gui/data_studio/sound_profile_view.cpp
     src/gui/data_studio/image_viewer_view.cpp
     src/gui/data_studio/image_recipe_view.cpp
     src/gui/image_thumbnails.cpp

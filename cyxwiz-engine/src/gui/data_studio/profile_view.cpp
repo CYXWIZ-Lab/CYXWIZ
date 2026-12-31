@@ -1,9 +1,11 @@
 #include "profile_view.h"
 
 #include "image_profile_view.h"
+#include "sound_profile_view.h"
 
 #include "../../core/async_task_manager.h"
 #include "../../core/column_role_store.h"
+#include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/graph_compiler_dataset_hooks.h"
 #include "../../core/session_query_service.h"
@@ -103,7 +105,7 @@ void ProfileView::SetActiveDataset(const std::string& dataset_name) {
     selected_ = -1;
     error_.clear();
     generation_ = 0;
-    images_ = false;
+    own_ = Own::None;
     Reprofile();
 }
 
@@ -119,16 +121,17 @@ void ProfileView::Reprofile() {
         error_ = "'" + dataset_ + "' is no longer loaded.";
         return;
     }
-    images_ = entry->modality == DatasetModality::Image && entry->storage != DatasetStorageKind::InMemoryArrow &&
-              entry->storage != DatasetStorageKind::DiskBackedParquet;
-    if (images_) {
+    const auto& registry = DataRegistry::Instance();
+    own_ = registry.IsImageDataset(dataset_) ? Own::Images : registry.IsAudioDataset(dataset_) ? Own::Recordings : Own::None;
+    if (own_ == Own::Images) {
         if (!image_) image_ = std::make_unique<ImageProfileView>();
         image_->SetDataset(dataset_);
-        error_.clear();
-        return;
+    } else if (own_ == Own::Recordings) {
+        if (!sound_) sound_ = std::make_unique<SoundProfileView>();
+        sound_->SetDataset(dataset_);
     }
-    if (entry->modality == DatasetModality::PairedSpeech) {
-        error_ = "This dataset is paired speech (recordings with their text): it has no columns to profile.";
+    if (own_ != Own::None) {
+        error_.clear();
         return;
     }
     if (entry->storage != DatasetStorageKind::InMemoryArrow && entry->storage != DatasetStorageKind::DiskBackedParquet) {
@@ -238,12 +241,16 @@ void ProfileView::Render() {
         ImGui::TextColored(t.text_dim, "Pick a dataset in the list on the left to profile it.");
         return;
     }
-    if (images_ && image_) {
-        image_->SetLiveCompile(live_compile_);
-        image_->SetNodeWriter(node_writer_);
-        image_->SetShowNode(show_node_);
-        image_->Render();
-        return;
+    const auto own = [this](auto& view) {
+        view.SetLiveCompile(live_compile_);
+        view.SetNodeWriter(node_writer_);
+        view.SetShowNode(show_node_);
+        view.Render();
+    };
+    if (own_ == Own::Images) return own(*image_);
+    if (own_ == Own::Recordings) {
+        sound_->SetShowCheck(on_samples);
+        return own(*sound_);
     }
     RenderOverview();
     if (!profile_) return;
