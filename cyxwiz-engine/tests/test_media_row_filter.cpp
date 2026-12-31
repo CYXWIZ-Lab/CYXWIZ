@@ -20,31 +20,41 @@
 #include "../src/core/batch_preview_source.h"
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/filter_condition_sql.h"
+#include "../src/core/graph_run_identity.h"
 #include "../src/core/heard_clip.h"
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/leave_out.h"
 #include "../src/core/media_row_filter.h"
 #include "../src/core/media_row_filter_index.h"
+#include "../src/core/media_training_recipe.h"
 #include "../src/core/node_metadata_registry.h"
+#include "../src/core/path_text.h"
 #include "../src/core/pipeline_data_steps.h"
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/recipe_presentation.h"
+#include "../src/core/prepared_image_set.h"
 #include "../src/core/sound_index.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <arrow/api.h>
+#include <cyxwiz/portable_random.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <numeric>
+#include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -421,8 +431,307 @@ void TestPictures(const fs::path& root) {
     const auto named = Compile(graph(cyxwiz::LeaveOutCondition({cyxwiz::PathInsideFolder((folder / "dog" / "5.bmp").string(), folder.string())})));
     Check(named.is_valid && named.excluded_files.size() == 1 && fs::path(named.excluded_files[0]) == folder / "dog" / "5.bmp",
           "by its name inside the folder: " + (named.excluded_files.empty() ? ErrorsOf(named) : named.excluded_files[0]));
+
+    // A picture that comes into the folder afterwards is in no index: no filter
+    // has said anything of it, so a run with one does not take it in.
+    const auto run = [&](cyxwiz::TrainingConfiguration config) {
+        config.epochs = 1;
+        config.checkpoint_dir = (root / "pictures_run").string();
+        std::string error;
+        cyxwiz::test::PinTrainingDevice();
+        const auto executor = cyxwiz::ImageTrainingRecipe(entry).make(config, config.batch_size, error);
+        if (!executor) return "not made: " + error;
+        executor->Train(config.epochs, config.batch_size);
+        const auto metrics = executor->GetMetrics();
+        return metrics.terminal_status + " " + metrics.terminal_reason;
+    };
+    const std::string before = run(sized);
+    WriteBmp(folder / "cat" / "late.bmp", 8, 99);
+    const std::string filtered = run(Compile(graph("width >= 10 AND height >= 10"))), whole = run(plain);
+    Check(before.starts_with("completed") && whole.starts_with("completed"), "the pictures train, also without a filter: " + before + " | " + whole);
+    Check(filtered.starts_with("failed") && Has(filtered, "late.bmp") && Has(filtered, "select Apply"),
+          "one that came later says what to do: " + filtered);
     registry.UnregisterImageDataset("pets");
     registry.UnregisterTabularDataset(cyxwiz::DataRegistry::ImageIndexName("pets"));
+}
+
+// A picture the labels file names twice is one file: what one of its rows does
+// with it, the run does with both, and the counts say so.
+void TestPictureListedTwice(const fs::path& root) {
+    std::cout << "a picture in two rows\n";
+    const fs::path folder = root / "twice";
+    std::ofstream list;
+    fs::create_directories(folder);
+    list.open(folder / "labels.csv", std::ios::binary);
+    list << "file,label\n";
+    for (int i = 0; i < 12; ++i) {
+        const std::string name = "p" + std::string(i < 10 ? "0" : "") + std::to_string(i) + ".bmp";
+        WriteBmp(folder / name, 16, static_cast<uint8_t>(20 + 9 * i));
+        list << name << "," << (i % 2 ? "cat" : "dog") << "\n";
+    }
+    list << "p01.bmp,dog\n";  // a cat above
+    list.close();
+    cyxwiz::DataRegistry::ImageDatasetEntry entry;
+    entry.folder_path = folder.string();
+    entry.labels_csv = (folder / "labels.csv").string();
+    entry.layout = 1;
+    entry.num_images = 13;
+    entry.num_classes = 2;
+    entry.class_names = {"cat", "dog"};
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterImageDataset("twice", entry);
+    const auto listing = cyxwiz::ListImageSet(entry);
+    registry.RegisterArrowTable(cyxwiz::BuildImageIndex(listing, {}), cyxwiz::DataRegistry::ImageIndexName("twice"));
+    const auto answer = cyxwiz::FilterMediaRows("twice", {"label_name = 'dog'"});
+    cyxwiz::TrainingConfiguration config;
+    config.excluded_files = answer.left_out;
+    const auto counted = cyxwiz::CountImageSplit("twice", cyxwiz::AudioTrainingSplit(config), config.excluded_files);
+    const size_t trained = counted.parts[0] + counted.parts[1] + counted.parts[2];
+    Check(answer.steps.size() == 1 && answer.steps[0].read == 13 && answer.steps[0].read - answer.steps[0].left_out == trained &&
+              answer.left_out.size() == answer.steps[0].left_out,
+          "the filter leaves " + std::to_string(answer.steps.empty() ? 0 : answer.steps[0].read - answer.steps[0].left_out) + " rows, the split has " +
+              std::to_string(trained));
+    registry.UnregisterImageDataset("twice");
+}
+
+// ---- Any condition over any index, against a slow and simple reference ----
+
+// A cell of the reference: missing, a number, a text, or true / false.
+struct Cell {
+    enum class Kind { Missing, Number, Text, Truth } kind = Kind::Missing;
+    double number = 0.0;
+    std::string text;
+    bool truth = false;
+};
+struct Column {
+    std::string name;
+    Cell::Kind kind;
+    std::vector<Cell> cells;
+};
+
+// Whether a row is kept, asked of one row at a time.
+using Keeps = std::function<bool(size_t row)>;
+struct Asked {
+    std::string text;
+    Keeps keeps;
+};
+
+std::string Quoted(const std::string& text, char quote) {
+    std::string out(1, quote);
+    for (const char c : text) out += c == quote ? std::string(2, c) : std::string(1, c);
+    return out + quote;
+}
+
+class Conditions {
+public:
+    Conditions(const std::vector<Column>& columns, std::mt19937& random) : columns_(columns), random_(random) {}
+
+    Asked Any(int depth) {
+        if (depth == 0 || Draw(3) == 0) return Compared();
+        Asked left = Any(depth - 1), right = Any(depth - 1);
+        const bool both = Draw(2) == 0;
+        // In brackets, so the text means what the reference does.
+        return {"(" + left.text + (both ? " AND " : Draw(2) ? " OR " : " or ") + right.text + ")",
+                [both, left = left.keeps, right = right.keeps](size_t row) { return both ? left(row) && right(row) : left(row) || right(row); }};
+    }
+
+private:
+    size_t Draw(size_t below) { return static_cast<size_t>(cyxwiz::portable::Below(random_, below)); }
+
+    std::string Name(const std::string& name) {
+        const bool plain = name != "and" && name != "not" &&
+                           std::all_of(name.begin(), name.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+        return plain && Draw(2) ? name : Quoted(name, '"');
+    }
+
+    // One of the column's own values, or one it may not have.
+    Cell ValueFor(const Column& column) {
+        for (int tries = 0; tries < 8; ++tries)
+            if (const Cell& cell = column.cells[Draw(column.cells.size())]; cell.kind != Cell::Kind::Missing && Draw(4)) return cell;
+        Cell other{column.kind};
+        other.number = static_cast<double>(Draw(9)) - 4.5;
+        other.text = Draw(2) ? "no such text" : "%";
+        return other;
+    }
+    static std::string Literal(const Cell& cell) {
+        if (cell.kind == Cell::Kind::Text) return Quoted(cell.text, '\'');
+        if (cell.kind == Cell::Kind::Truth) return cell.truth ? "true" : "FALSE";
+        char text[40];
+        std::snprintf(text, sizeof(text), "%.17g", cell.number);
+        return text;
+    }
+
+    Asked Compared() {
+        const Column& column = columns_[Draw(columns_.size())];
+        const std::string name = Name(column.name);
+        const auto& cells = column.cells;
+        const bool text = column.kind == Cell::Kind::Text, truth = column.kind == Cell::Kind::Truth;
+        const size_t what = Draw(6);
+        if (what == 0) {
+            const bool empty = Draw(2) == 0;
+            return {name + (empty ? " IS EMPTY" : " is not empty"), [&cells, empty](size_t row) {
+                        const Cell& cell = cells[row];
+                        return (cell.kind == Cell::Kind::Missing || (cell.kind == Cell::Kind::Text && cell.text.empty())) == empty;
+                    }};
+        }
+        if (what == 1 && !truth) {
+            const bool in = Draw(2) == 0;
+            std::vector<Cell> listed(1 + Draw(4));
+            std::string words;
+            for (Cell& cell : listed) {
+                cell = ValueFor(column);
+                if (!std::isfinite(cell.number)) cell.number = 0.0;
+                words += (words.empty() ? "(" : ", ") + Literal(cell);
+            }
+            return {name + (in ? " IN " : " NOT IN ") + words + ")", [&cells, in, listed](size_t row) {
+                        const Cell& cell = cells[row];
+                        if (cell.kind == Cell::Kind::Missing) return false;
+                        return std::any_of(listed.begin(), listed.end(), [&](const Cell& one) {
+                                   return cell.kind == Cell::Kind::Text ? one.text == cell.text : one.number == cell.number;
+                               }) == in;
+                    }};
+        }
+        Cell value = ValueFor(column);
+        if (!std::isfinite(value.number)) value.number = 1.0;
+        static constexpr const char* kOps[] = {"=", "!=", "<>", "==", "<", "<=", ">", ">="};
+        const size_t op = Draw(text || truth ? 4 : 8);
+        return {name + (Draw(2) ? " " : "") + kOps[op] + (Draw(2) ? " " : "") + Literal(value), [&cells, op, value](size_t row) {
+                    const Cell& cell = cells[row];
+                    if (cell.kind == Cell::Kind::Missing) return false;
+                    const double order = cell.kind == Cell::Kind::Text    ? cell.text.compare(value.text)
+                                         : cell.kind == Cell::Kind::Truth ? cell.truth - value.truth
+                                         : cell.number < value.number     ? -1.0
+                                                                          : cell.number > value.number;
+                    switch (op) {
+                        case 0: case 3: return order == 0.0;
+                        case 1: case 2: return order != 0.0;
+                        case 4: return order < 0.0;
+                        case 5: return order <= 0.0;
+                        case 6: return order > 0.0;
+                        default: return order >= 0.0;
+                    }
+                }};
+    }
+
+    const std::vector<Column>& columns_;
+    std::mt19937& random_;
+};
+
+template <typename Builder, typename Add>
+std::shared_ptr<arrow::Array> Built(const Column& column, Add&& add) {
+    Builder builder;
+    for (const Cell& cell : column.cells) {
+        const arrow::Status status = cell.kind == Cell::Kind::Missing ? builder.AppendNull() : add(builder, cell);
+        if (!status.ok()) throw std::runtime_error(status.ToString());
+    }
+    return builder.Finish().ValueOrDie();
+}
+
+// Every rule of the condition's language, on tables a labels file can give.
+void TestAgainstReference() {
+    std::cout << "any condition, against each row asked alone\n";
+    std::mt19937 random(20261231);
+    const auto draw = [&](size_t below) { return static_cast<size_t>(cyxwiz::portable::Below(random, below)); };
+    const std::vector<std::string> texts = {"",      "ann",   "Ann",    "it's",         "a, b",     "100 %", "%",       "_",
+                                            "a\nb",  "a\r\n", "\xE7\x8A\xAC", "\xE3\x81\x82\xE3\x81\x84", "\"quoted\"", "12",    "012",     " ann ",
+                                            "NULL",  "nan",   "--",     "'",            "/* x */",  "a;b",   "\\",      "true"};
+    const std::vector<std::string> names = {"who",       "in",     "and",      "Spoken by", "say \"it\"", "\xE5\x90\x8D\xE5\x89\x8D", "a.b",
+                                            "it's",      "select", "100 %",    "not"};
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const std::string folder = "D:\\some, folder's\\of 100 %";
+    size_t asked = 0, wrong = 0, everything = 0, nothing = 0;
+    for (int table = 0; table < 40; ++table) {
+        const size_t rows = 1 + draw(60);
+        Entry entry;
+        entry.folder_path = cyxwiz::PathFromText(folder);
+        auto manifest = std::make_shared<cyxwiz::AudioManifest>();
+        manifest->rows.resize(rows);
+        std::vector<Column> columns;
+        columns.push_back({"path", Cell::Kind::Text, {}});
+        for (size_t row = 0; row < rows; ++row) {
+            Cell path{Cell::Kind::Text};
+            path.text = texts[1 + draw(texts.size() - 1)] + "/" + std::to_string(row) + ".wav";
+            std::replace(path.text.begin(), path.text.end(), '\\', '_');
+            manifest->rows[row].path = path.text;
+            if (draw(8) == 0) manifest->rows[row].unusable = "it cannot be read";
+            columns[0].cells.push_back(std::move(path));
+        }
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        {
+            Column listed = columns[0];
+            for (Cell& cell : listed.cells) cell.text = folder + "/" + cell.text;
+            fields.push_back(arrow::field("path", arrow::utf8()));
+            arrays.push_back(Built<arrow::StringBuilder>(listed, [](auto& b, const Cell& c) { return b.Append(c.text); }));
+        }
+        const size_t first_name = draw(names.size());
+        for (size_t c = 0; c < 6; ++c) {
+            Column column{names[(first_name + c) % names.size()], c < 2 ? Cell::Kind::Text : c < 5 ? Cell::Kind::Number : Cell::Kind::Truth, {}};
+            for (size_t row = 0; row < rows; ++row) {
+                Cell cell{column.kind};
+                if (draw(6) == 0) cell.kind = Cell::Kind::Missing;
+                cell.text = texts[draw(texts.size())];
+                cell.number = c == 2 ? static_cast<double>(draw(7)) - 3.0 : static_cast<double>(draw(9)) * 0.25 - 1.0;
+                if (c == 4 && draw(5) == 0) cell.number = draw(2) ? INFINITY : -INFINITY;
+                if (c >= 3 && draw(6) == 0) cell.number = std::nan("");
+                cell.truth = draw(2) == 0;
+                column.cells.push_back(cell);
+            }
+            fields.push_back(arrow::field(column.name, c < 2 ? arrow::utf8() : c == 2 ? arrow::int64() : c == 3 ? arrow::float32()
+                                                                              : c == 4 ? arrow::float64() : arrow::boolean()));
+            arrays.push_back(c < 2    ? Built<arrow::StringBuilder>(column, [](auto& b, const Cell& v) { return b.Append(v.text); })
+                             : c == 2 ? Built<arrow::Int64Builder>(column, [](auto& b, const Cell& v) { return b.Append(static_cast<int64_t>(v.number)); })
+                             : c == 3 ? Built<arrow::FloatBuilder>(column, [](auto& b, const Cell& v) { return b.Append(static_cast<float>(v.number)); })
+                             : c == 4 ? Built<arrow::DoubleBuilder>(column, [](auto& b, const Cell& v) { return b.Append(v.number); })
+                                      : Built<arrow::BooleanBuilder>(column, [](auto& b, const Cell& v) { return b.Append(v.truth); }));
+            for (Cell& cell : column.cells)
+                if (cell.kind == Cell::Kind::Number && std::isnan(cell.number)) cell.kind = Cell::Kind::Missing;  // as training counts it
+            columns.push_back(std::move(column));
+        }
+        entry.manifest = manifest;
+        registry.RegisterAudioDataset("any", entry);
+        registry.RegisterArrowTable(arrow::Table::Make(arrow::schema(fields), arrays), cyxwiz::DataRegistry::ImageIndexName("any"));
+
+        Conditions conditions(columns, random);
+        for (int graph = 0; graph < 25; ++graph) {
+            std::vector<Asked> filters(1 + draw(3));
+            std::vector<std::string> words;
+            for (Asked& filter : filters) {
+                filter = conditions.Any(static_cast<int>(draw(4)));
+                words.push_back(filter.text);
+            }
+            // The reference: row by row, filter by filter.
+            std::vector<size_t> read(filters.size(), 0), out(filters.size(), 0);
+            std::vector<std::string> left;
+            for (size_t row = 0; row < rows; ++row) {
+                if (!manifest->rows[row].Usable()) continue;
+                for (size_t f = 0; f < filters.size(); ++f) {
+                    ++read[f];
+                    if (filters[f].keeps(row)) continue;
+                    ++out[f];
+                    left.push_back(columns[0].cells[row].text);
+                    break;
+                }
+            }
+            const auto answer = cyxwiz::FilterMediaRows("any", words);
+            bool same = answer.no_index.empty() && answer.steps.size() == filters.size() && answer.left_out == left;
+            for (size_t f = 0; same && f < filters.size(); ++f)
+                same = answer.steps[f].error.empty() && answer.steps[f].read == read[f] && answer.steps[f].left_out == out[f];
+            ++asked;
+            everything += left.empty() ? 1 : 0;
+            nothing += out.back() == read.back() ? 1 : 0;
+            if (!same && ++wrong <= 3) {
+                std::string all = answer.no_index;
+                for (size_t f = 0; f < words.size(); ++f) all += "\n      " + words[f] + (f < answer.steps.size() ? "  " + answer.steps[f].error : "");
+                Check(false, "table " + std::to_string(table) + ": " + std::to_string(answer.left_out.size()) + " left out, " +
+                                 std::to_string(left.size()) + " by the reference" + all);
+            }
+        }
+    }
+    Unregister("any");
+    Check(wrong == 0 && everything > 20 && nothing > 20,
+          std::to_string(asked) + " graphs of one to three filters: " + std::to_string(everything) + " keep everything, " +
+              std::to_string(nothing) + " nothing, " + std::to_string(wrong) + " differ");
 }
 
 void TestSpokenDigits() {
@@ -484,6 +793,8 @@ int main() {
         TestChangedSet(root);
         TestChangedLabels(root);
         TestPictures(root);
+        TestPictureListedTwice(root);
+        TestAgainstReference();
         TestSpokenDigits();
         Unregister(kDataset);
     } catch (const std::exception& e) {
