@@ -1,4 +1,5 @@
 #include "node_config_dialog.h"
+#include "data_loader_dialog.h"
 #include "quality_analyzer_dialog.h"
 #include "word_embeddings_dialog.h"
 #include "embedding_dialog.h"

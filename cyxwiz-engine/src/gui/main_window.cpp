@@ -175,6 +175,7 @@
 #include "../core/metric_learning_inference_outputs.h"
 #include "../core/model_builder.h"
 #include "../core/training_checkpoint.h"
+#include "../core/batch_size_try.h"
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
 #include "../core/active_model_use.h"
@@ -197,11 +198,13 @@
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <ctime>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 #include <sstream>
 #include <thread>
@@ -1045,6 +1048,14 @@ MainWindow::MainWindow()
         table_viewer_->SetVisible(true);
         ::gui::BringToFront(table_viewer_->GetName());
     });
+    ::gui::DataLoaderRunHooks loader_hooks;
+    loader_hooks.player = audio_player_.get();
+    loader_hooks.find_largest_batch = [this](int, int first) { return LargestBatchSearchFromGraph(first); };
+    loader_hooks.waited_for_data = [](int) {
+        const float share = cyxwiz::TrainingManager::Instance().GetCurrentMetrics().data_wait_share;
+        return share < 0.0f ? std::string() : fmt::format("{:.1f} % of the time", 100.0f * share);
+    };
+    properties_->SetDataLoaderRunHooks(std::move(loader_hooks));
 
     live_compile_ = std::make_unique<cyxwiz::LiveGraphCompile>();
     // A dataset added, replaced or removed changes what the graph compiles to
@@ -4656,6 +4667,67 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
                                   },
                                   not_started, runner != SearchRunner::Architecture};
     StartTrainingFromGraph(nodes, links);
+}
+
+::gui::DataLoaderRunHooks::BatchSizeSearch MainWindow::LargestBatchSearchFromGraph(int first) {
+    ::gui::DataLoaderRunHooks::BatchSizeSearch search;
+    if (const std::string why = LaunchBlocker(); !why.empty()) {
+        search.unavailable = why + ".";
+        return search;
+    }
+    // Written by the launch, read by the search once `ended`: the launch holds
+    // the device until then.
+    struct Launch {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::optional<cyxwiz::TrialSetup> setup;
+        std::string refused;
+        bool ended = false;
+    };
+    const auto launch = std::make_shared<Launch>();
+    const auto end = [launch](const std::string& why) {
+        {
+            const std::lock_guard lock(launch->mutex);
+            if (launch->refused.empty()) launch->refused = why;
+            launch->ended = true;
+        }
+        launch->changed.notify_all();
+    };
+    const auto take = [launch](cyxwiz::TrialSetup setup) {
+        const std::lock_guard lock(launch->mutex);
+        launch->setup = std::move(setup);
+    };
+    MarkedLaunch marked{"Largest batch search",
+                        [this, take, end](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+                            return MakeTrialsDispatch(nodes, links, take, end);
+                        },
+                        end};
+    marked.launch_ended = [end](bool started, const std::string& why) {
+        end(started        ? std::string()
+            : why.empty() ? "The data has missing values, which training refuses. Press Train to see them and the fix."
+                          : why);
+    };
+    marked_launch_ = std::move(marked);
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    search.run = [launch, first](const std::function<bool()>& stopped, const std::function<void(int)>& trying) {
+        ::gui::DataLoaderRunHooks::BatchSizeSearch::Found found;
+        std::optional<cyxwiz::TrialSetup> setup;
+        {
+            std::unique_lock lock(launch->mutex);
+            while (!launch->ended && !stopped()) launch->changed.wait_for(lock, std::chrono::milliseconds(100));
+            setup = std::exchange(launch->setup, std::nullopt);
+            found.words = !launch->ended ? "Stopped before a size was tried." : launch->refused;
+            if (!launch->ended || !setup) return found;
+        }
+        cyxwiz::LargestBatchHooks hooks;
+        hooks.cancelled = stopped;
+        hooks.on_try = [&trying](int batch_size, int) { trying(batch_size); };
+        const auto outcome = cyxwiz::FindLargestBatch(setup->recipe, std::move(setup->launched), first, hooks);
+        found.batch_size = outcome.batch_size;
+        found.words = cyxwiz::LargestBatchWords(outcome);
+        return found;
+    };
+    return search;
 }
 
 // The last step of a search's launch: what Train would train (the launched

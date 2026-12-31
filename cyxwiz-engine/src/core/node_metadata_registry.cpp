@@ -289,6 +289,7 @@ const char* ColumnParameterEmptyChoice(NodeType type, const std::string& paramet
         if (type == NodeType::CoxLoss) return "(none)";
         if (type == NodeType::CrossValidationNode) return "(the Cox Loss's strata column)";
     }
+    if (type == NodeType::DataLoader) return "None";  // the Weight column
     return "(the Data Input's label)";
 }
 
@@ -1377,37 +1378,39 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
     ParameterDefinition similar_lengths{loader_keys::kSimilarLengths, "bool", "true",
         "Rows of about the same length share a batch, so less of it is filler. For sounds, texts and number lists; "
         "nothing changes for rows of one size. The batches are still drawn in a new order every epoch",
-        {}, "", LoaderSettingName(loader_keys::kSimilarLengths), "Batches", false, true};
+        {}, "", LoaderSettingName(loader_keys::kSimilarLengths), "Training", false, true};
     similar_lengths.absent_value = "false";  // graphs saved before the setting
     ParameterDefinition batch_by{loader_keys::kBatchBy, "enum", "rows",
         "What fills a batch. Rows: batch_size of them. Length: rows until their padded length (rows x the longest one) "
         "would pass batch_length, and never more than batch_size rows",
-        {"rows", "length"}, "", LoaderSettingName(loader_keys::kBatchBy), "Batches", false, true};
+        {"rows", "length"}, "", LoaderSettingName(loader_keys::kBatchBy), "Training", false, true};
     batch_by.enum_labels = {"Rows", "Length"};
+    ParameterDefinition prefetch{"prefetch_factor", "int", "2",
+        "Batches prepared ahead while the model trains, for every kind of data. More of them even out slow files, and take "
+        "memory. 0: each batch is made when the model asks for it",
+        {}, "0-64", "Prefetch", "Runtime", false, true};
+    prefetch.absent_value = "0";  // a graph that lacks it queues none
     RegisterNode({NodeType::DataLoader, NodeCategory::DataPipeline, "Data Loader", ICON_FA_DATABASE,
-        {"batch", "loader", "dataloader", "shuffle", "epoch", "training"}, 0, false,
-        "Creates runtime batchers from resolved dataset partitions",
-        "Gives Data and Labels. Under a paired speech Data Input it gives the set's parts instead, on four "
-        "pins each labelled inside the node: text (Int64 [batch, tokens] + lengths), speaker (Int64 [batch]), "
-        "audio (Float32 [batch, frames, bins] + lengths, from the Mel node after it) and durations (Int32 "
-        "[batch, tokens]). The text, audio and durations carry each row's length, read only by the layers "
-        "their own pin feeds; a layer two padded pins reach is refused (a layer masks by one). While none of "
-        "its pins is wired the node follows the Data Input upstream; the pins stay when a link upstream is "
-        "removed, and Compile names a Data Loader whose pins do not fit its source (Properties says the same). "
-        "Properties has a row per part pin: its type and shape, what it is wired to, and the layers that read "
-        "its lengths.",
+        {"batch", "loader", "dataloader", "shuffle", "epoch", "training", "pins", "columns", "filler"}, 0, false,
+        "Gives the model its batches: a pin for each column it uses",
+        "Gives one pin for each column a model uses, so a wire says what a column is for: an input of the model, "
+        "or an answer for the loss. The data says the type of a pin: numbers (every number column in one pin), a "
+        "category, a text, a list of numbers, a picture or a sound. Rows of their own length are filled up to the "
+        "longest of the batch, and carry their lengths to the layers their pin feeds. The pins are a list saved with "
+        "the graph: a new one goes to the end, and a wire stays on its pin when the list changes. Properties shows "
+        "each pin with its type and what it is wired to; the dialog's Pins tab adds, removes, renames and orders them, "
+        "sets how shorter rows are filled and where longer ones are cut, and Match to the data again fits them to "
+        "changed data, after saying what it would do. A node without a saved list gives Data and Labels. See a batch "
+        "shows the rows a run would read, and how much of a batch is filler.",
         "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
-        {{"Data", PinType::Tensor, true, "Batched training features (not for paired speech: its parts have their own pins)"},
+        {{"Data", PinType::Tensor, true, "The columns the model learns from, a batch at a time"},
          {"Labels", PinType::Labels, false,
-          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model; "
-          "not for paired speech)"}},
+          "The label column, a batch at a time, for a loss's targets or a metric (Compile refuses them wired into the model)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
          {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
          {"drop_last", "bool", "false", "Drop incomplete final batch", {}, "", "", "Training", false, false},
-         {"num_workers", "int", "0", "Worker count for batch preparation", {}, "0-128", "", "Runtime", false, true},
-         {"prefetch_factor", "int", "2", "Prefetch factor when workers are active", {}, "0-64", "", "Runtime", false, true},
          {"log_interval", "int", "10", "Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch)", {}, "0-100000", "", "Training", false, true},
          {"validation_freq", "int", "1", "Validation frequency in epochs", {}, "1-10000", "", "Training", false, true},
          {"seed", "int", "42", "DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split)", {}, "0-2147483647", "", "Training", false, true},
@@ -1422,32 +1425,34 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
           "Training",
           false,
           true},
+         {loader_keys::kBatchesPerEpoch, "int", "0", "Batches in an epoch; each epoch draws its own rows. 0: every row once", {}, "0-2147483647", LoaderSettingName(loader_keys::kBatchesPerEpoch), "Training", false, true},
+         {loader_keys::kStopAfterSteps, "int", "0", "End the run after this many optimizer steps of the whole run, those before a resume too, with its last validation and checkpoint. The optimizer's schedule ends with them. 0: no limit", {}, "0-2147483647", LoaderSettingName(loader_keys::kStopAfterSteps), "Training", false, true},
+         {loader_keys::kStopAfterMinutes, "int", "0", "End the run after this many minutes of training, with its last validation and checkpoint. Pauses, breakpoints, preparing the data and waiting for the GPU do not count; a resumed run goes on counting. 0: no limit", {}, "0-525600", LoaderSettingName(loader_keys::kStopAfterMinutes), "Training", false, true},
+         rows_to_use,
+         {loader_keys::kRowsShare, "float", "0.1", "With Rows to use: A share, how much of the Train rows (0.1 is one in ten)", {}, "0-1", LoaderSettingName(loader_keys::kRowsShare), "Training", false, true},
+         {loader_keys::kViewsPerRow, "int", "1", "Each row this many times in a batch, changed differently by the graph's random steps, for learning without labels. batch_size counts the rows", {}, "1-64", LoaderSettingName(loader_keys::kViewsPerRow), "Training", false, true},
+         similar_lengths,
+         batch_by,
+         {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", LoaderSettingName(loader_keys::kBatchLength), "Training", false, true},
+         {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", LoaderSettingName(loader_keys::kRowsPerClass), "Training", false, true},
+         {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", LoaderSettingName(loader_keys::kValidationBatchSize), "Training", false, true},
+         {"num_workers", "int", "0", "Worker count for batch preparation", {}, "0-128", "", "Runtime", false, true},
+         prefetch,
          {"generation_preview_enabled", "bool", "false", "Generate samples while training. Prompts, chat template, stop texts and decoding are on the Data Loader's Generation tab.", {}, "", "", "Generation previews", false, false},
          {"generation_preview_mode", "enum", "continuation", "continuation for a base model; chat for an instruction-tuned one (uses the chat template)", {"continuation", "chat"}, "", "", "Generation previews", false, false},
          {"generation_preview_max_new_tokens", "int", "64", "Maximum generated tokens per prompt", {}, "1-1024", "", "Generation previews", false, false},
          {"generation_preview_every", "int", "1", "Generate every N epochs or optimizer steps", {}, "1-1000000", "", "Generation previews", false, false},
          {"generation_preview_every_unit", "enum", "epochs", "What Every counts", {"epochs", "steps"}, "", "", "Generation previews", false, false},
-         rows_to_use,
-         {loader_keys::kRowsShare, "float", "0.1", "With Rows to use: A share, how much of the Train rows (0.1 is one in ten)", {}, "0-1", LoaderSettingName(loader_keys::kRowsShare), "Training", false, true},
-         {loader_keys::kStopAfterSteps, "int", "0", "End the run after this many optimizer steps of the whole run, those before a resume too, with its last validation and checkpoint. The optimizer's schedule ends with them. 0: no limit", {}, "0-2147483647", LoaderSettingName(loader_keys::kStopAfterSteps), "Training", false, true},
-         {loader_keys::kStopAfterMinutes, "int", "0", "End the run after this many minutes of training, with its last validation and checkpoint. Pauses, breakpoints, preparing the data and waiting for the GPU do not count; a resumed run goes on counting. 0: no limit", {}, "0-525600", LoaderSettingName(loader_keys::kStopAfterMinutes), "Training", false, true},
-         {loader_keys::kBatchesPerEpoch, "int", "0", "Batches in an epoch; each epoch draws its own rows. 0: every row once", {}, "0-2147483647", LoaderSettingName(loader_keys::kBatchesPerEpoch), "Training", false, true},
-         {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", LoaderSettingName(loader_keys::kValidationBatchSize), "Training", false, true},
-         similar_lengths,
-         batch_by,
-         {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", LoaderSettingName(loader_keys::kBatchLength), "Batches", false, true},
-         {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", LoaderSettingName(loader_keys::kRowsPerClass), "Batches", false, true},
-         {loader_keys::kViewsPerRow, "int", "1", "Each row this many times in a batch, changed differently by the graph's random steps, for learning without labels. batch_size counts the rows", {}, "1-64", LoaderSettingName(loader_keys::kViewsPerRow), "Batches", false, true},
          {"balance_classes", "bool", "false", "Apply training-only class balancing", {}, "", "", "Balancing", false, true},
-         {loader_keys::kWeightColumn, "column", "", "A number column that says how often a row is drawn, against the others: 2 twice as often as 1, 0 never. The epoch keeps its length. Empty: none", {}, "", LoaderSettingName(loader_keys::kWeightColumn), "Balancing", false, true},
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},
+         {loader_keys::kWeightColumn, "column", "", "A number column that says how often a row is drawn, against the others: 2 twice as often as 1, 0 never. The epoch keeps its length. Empty: none", {}, "", LoaderSettingName(loader_keys::kWeightColumn), "Balancing", false, true},
          {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss, or a better value of the measure the run is judged by (the C-index, the mean recall), saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
          {"early_stopping_patience", "int", "5", "Early stopping patience in validation checks", {}, "0-10000", "", "Checkpoint", false, true},
-         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
          {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops, and a long epoch keeps one inside it (Checkpoint every). Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
          {"resume_checkpoint_every_minutes", "int", "15", "With resume checkpoints kept, also write one inside an epoch once this many minutes have passed since the last one, at the next finished optimizer step: a crash or a power cut in a long epoch then costs minutes, not the epoch. The next checkpoint replaces it, so it takes no place among the epoch ends Keep resume checkpoints counts. 0 = only at epoch ends", {}, "0-1440", "Checkpoint every (minutes)", "Checkpoint", false, true},
+         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
          {"initialize_from_checkpoint", "directory", "",
           "A checkpoint folder from an earlier run (for example checkpoints/train-<id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
           {}, "", "Start from", "Checkpoint", false, true},

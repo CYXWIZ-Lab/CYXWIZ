@@ -108,8 +108,8 @@ void TestDeclared() {
     Check(settings.similar_lengths, "a new node keeps similar lengths together");
     settings.similar_lengths = false;
     Check(settings == LoaderSettings{}, "and has every other setting off");
-    Check(absent == std::map<std::string, std::string>{{"similar_lengths", "false"}},
-          "Properties shows it off for a graph saved without it");
+    Check(absent == std::map<std::string, std::string>{{"prefetch_factor", "0"}, {"similar_lengths", "false"}},
+          "Properties shows what a graph saved without a setting does: no batches ahead, lengths as they come");
 }
 
 }  // namespace

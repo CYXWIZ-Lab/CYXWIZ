@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-31
 related:
   - node-dialogs.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -44,16 +44,102 @@ its checkpoints, so a test reads the part it never saw; see
 
 ## Data Loader
 
-The Data Loader is the one place batching is set. Six tabs:
+The Data Loader is the one place batching is set. Eight tabs:
 
 | Tab | What it sets |
 | --- | --- |
-| **Training** | Epochs, validate every, batch size (with about how many batches an epoch has), seed, model seed, shuffle, drop the last short batch |
-| **Batches** | Gradient accumulation, prefetch |
-| **Balance** | Class balancing for training batches: mode, target per class, seed |
+| **Pins** | The columns the model uses, a pin each: name, type, column, how shorter rows are filled, where longer ones are cut, order; see [Pins](#pins) |
+| **See a batch** | Nothing: it shows the rows of a batch as a run reads them; see [See a batch](#see-a-batch) |
+| **Training** | Epochs, stop after a number of steps or minutes, validate every, batch size (with about how many batches an epoch has), rows to use, batches an epoch, batch size to validate, seed, model seed, shuffle, drop the last short batch |
+| **Batches** | Gradient accumulation, prefetch, count by rows or by length, similar lengths together, rows per class, views of a row |
+| **Balance** | Class balancing for training batches: mode, target per class, seed; or a weight column that says how often each row is drawn |
 | **Checkpoints** | Best validation checkpoint, early stop patience, checkpoint folder, keep resume checkpoints, start from an earlier checkpoint; see [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md) |
 | **Generation** | Samples a language model writes during training: prompts, chat template, stop texts, decoding, when; see [Generation previews](../user-guide/training/generation-previews.md) |
-| **Advanced** | Worker threads, pin memory, report interval |
+| **Advanced** | Worker threads, pin memory, report interval, and how long the last run waited for data |
+
+A setting that does nothing for the data at hand is dimmed, and the line under
+it says why: *Similar lengths together* when every row has one size, *Rows per
+class* when the rows have no classes, *Views of a row* when no step of the
+graph changes a row at random.
+
+Nothing changes in the graph until **Apply** or **OK**. A setting you did not
+touch is not written, so an old graph stays as it was saved. **Cancel** drops
+what was not applied.
+
+### Pins
+
+A Data Loader gives one pin for each column a model uses. The data says the
+type of the pin; the wire says what it is for: an input of the model, or an
+answer for the loss.
+
+| Type | What a row holds |
+| --- | --- |
+| **Numbers** | One number a column. All number columns share a pin |
+| **Category** | One of a few values |
+| **Text** | A text, turned into tokens |
+| **Number list** | Several numbers in one cell |
+| **Picture** | A picture file |
+| **Sound** | A recording |
+
+A plugin can add a type.
+
+The type of the label's pin comes from the loss: *Category* when it learns
+classes, *Numbers* when it learns values. The Weight column and the further
+targets of a loss are never inputs, so **Data** leaves them out.
+
+| Column of the table | What it shows or sets |
+| --- | --- |
+| **use** | On: the pin is there. Taking it off removes the pin and its wires. A tick on a column that is not used yet gives it a pin |
+| **pin** | The name on the canvas |
+| **type** | How the column is read. A type that cannot read the cells is off in the list, with the reason |
+| **column** | The column the pin reads, or the label column chosen on the Data Input. When the loss reads more columns with the label (several targets, or a time and its event), the label's pin names them all |
+| **stored as** | The number type of the values in a batch |
+| **in a batch** | The shape, with the batch size set now |
+| **shorter rows** | How a row with fewer steps than its batch's longest is filled up |
+| **cut after** | The steps kept of a longer row; *never* keeps all |
+| **wired to** | The nodes it goes to, or *nothing yet*; the hover names their pins |
+| the arrows | The order of the pins on the canvas |
+
+The list is saved with the graph. A wire belongs to its pin, not to a place:
+it stays when the list is ordered again, when a pin is added and when a pin
+gets another name. Undo puts a removed pin and its wires back.
+
+**Match to the data again** fits the list to data that has changed. It first
+lists what it would do, and does it when you choose **Match them**. A pin
+that is wired is never removed this way: when its column is gone, the row and
+Compile say so.
+
+A graph saved before pins could be chosen has **Data** and **Labels**, or the
+four parts of recordings with their text, and trains as before. Properties
+shows the same list, without the columns that need a wide window.
+
+### See a batch
+
+The rows come from the code a run reads them with, in the order of its first
+epoch, and with the settings on the screen, also before **Apply**. The graph
+has to compile and its data has to be loaded; the tab says which of the two is
+missing. The first look can take as long as preparing the data for a run.
+
+- The first 8 rows of the batch are shown, a column for each pin, with the
+  pin's shape. A text is shown as text, a picture as a picture, and a sound can
+  be played.
+- **Previous** and **Next** go through the batches of the epoch.
+- Rows with a length of their own are filled up to the longest one of their
+  batch. The striped part of a sound is that filler. *Filler in this batch* and
+  *Filler over the whole set* say how much of the work goes into it.
+- **Lengths as they come** and **Similar lengths together** compare the two
+  orders here. The setting itself is on the Batches tab.
+
+### Stop after, and Find the largest that fits
+
+**Stop after** ends a run after a number of optimizer steps or minutes of
+training, when that comes before the last epoch.
+
+**Find the largest that fits** tries batch sizes on the training device and
+puts the largest one that fits into **Batch size**. It is off, with the reason,
+when it cannot be tried.
+
+### Gradient accumulation and reports
 
 With gradient accumulation set to N, the optimizer takes a step after every
 N batches, and once more at the end of each epoch for the batches left over,

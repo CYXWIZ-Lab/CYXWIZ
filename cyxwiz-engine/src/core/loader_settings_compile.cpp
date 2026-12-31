@@ -2,11 +2,12 @@
 // of the graph, at Compile (TOFIX222). Each value on its own and two that
 // cannot both hold are refused where the settings are read (loader_settings.h).
 
-#include "graph_compiler.h"
+#include "loader_settings_compile.h"
 
 #include "arrow_dataset.h"
 #include "audio_manifest.h"
 #include "error_codes.h"
+#include "graph_compiler.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
 #include "model_cut_contract.h"
@@ -28,8 +29,25 @@ std::shared_ptr<arrow::Schema> TableSchema(const std::string& dataset) {
     return nullptr;
 }
 
-// Why no row of the run has a class; "" when it has one, or that is only known
-// when the run reads the data.
+bool DataStepsDraw(const TrainingConfiguration& config) {
+    const auto& pictures = config.image_augmentation;
+    const auto& sound = config.audio_preprocessing;
+    return pictures.mix != image::BatchMix::None ||
+           std::any_of(pictures.ops.begin(), pictures.ops.end(),
+                       [](const image::ImageOp& op) { return image::IsRandomImageOp(op.kind); }) ||
+           (sound.has_augmentation && (sound.augmentation.OnWaveforms() || sound.augmentation.OnFeatures()));
+}
+
+// Every row of the run is known to have one size.
+bool RowsOfOneSize(const TrainingConfiguration& config) {
+    if (config.HasFields() || config.token_padding || config.sequence_batch.enabled) return false;
+    if (config.preprocessing_domain != PreprocessingDomain::Audio) return true;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    return clips && clips->clip_mode != AudioClipMode::Whole;
+}
+
+}  // namespace
+
 std::string WhyNoClasses(const TrainingConfiguration& config) {
     if (UsesSoundTargets(config)) return "the model learns a sound";
     if (UsesPairTargets(config)) return "the model learns which rows belong together";
@@ -51,24 +69,16 @@ std::string WhyNoClasses(const TrainingConfiguration& config) {
     return config.sequence_batch.enabled ? "each token has a label of its own" : "";
 }
 
-bool DataStepsDraw(const TrainingConfiguration& config) {
-    const auto& pictures = config.image_augmentation;
-    const auto& sound = config.audio_preprocessing;
-    return pictures.mix != image::BatchMix::None ||
-           std::any_of(pictures.ops.begin(), pictures.ops.end(),
-                       [](const image::ImageOp& op) { return image::IsRandomImageOp(op.kind); }) ||
-           (sound.has_augmentation && (sound.augmentation.OnWaveforms() || sound.augmentation.OnFeatures()));
+std::optional<bool> RowsChangeAtRandom(const TrainingConfiguration& config) {
+    if (DataStepsDraw(config)) return true;
+    bool known = true;
+    for (const CompiledLayer& layer : config.layers) {
+        const std::optional<bool> draws = DrawsRandom(layer);
+        if (draws.value_or(false)) return true;
+        known = known && draws.has_value();
+    }
+    return known ? std::optional<bool>(false) : std::nullopt;
 }
-
-// Every row of the run is known to have one size.
-bool RowsOfOneSize(const TrainingConfiguration& config) {
-    if (config.HasFields() || config.token_padding || config.sequence_batch.enabled) return false;
-    if (config.preprocessing_domain != PreprocessingDomain::Audio) return true;
-    const auto clips = GraphAudioClipsOf(config.dataset_name);
-    return clips && clips->clip_mode != AudioClipMode::Whole;
-}
-
-}  // namespace
 
 void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const {
     if (!config.has_data_loader) return;
@@ -121,8 +131,7 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
     if (settings.views_per_row > 1 && !refused && !DataStepsDraw(config)) {
         const std::string views = std::to_string(settings.views_per_row);
         // An extension that does not say may draw.
-        if (std::none_of(config.layers.begin(), config.layers.end(),
-                         [](const CompiledLayer& layer) { return DrawsRandom(layer).value_or(true); }))
+        if (!RowsChangeAtRandom(config).value_or(true))
             report(IssueLevel::Error, "Views of a row is " + views + ", and nothing in the graph changes a row at random: "
                                       "the " + views + " copies would be equal. Add a random step (an augmentation, or a "
                                       "Dropout in the model), or set it to 1");

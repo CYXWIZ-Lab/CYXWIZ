@@ -2157,20 +2157,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
     // ===== Data Pipeline Nodes =====
     docs_[NodeType::DataLoader] = {
         "Data Loader",
-        "Creates runtime batchers from the resolved Dataset partitions. "
-        "Train updates weights; Validation/Test batchers are owned by runtime evaluation.",
-        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels; under a paired "
-        "speech Data Input, the set's text, speaker, audio and durations pins instead.",
+        "Gives the model its batches: a pin for each column it uses, with the type of data the column holds. "
+        "Train updates weights; Validation and Test are read by the run's own checks.",
+        "Takes the Partitions of a Data Split and gives a pin for each column in use. What a pin is for is said by "
+        "its wire: into the model, or to the loss's Targets.",
         {
+            {"pins", "The columns the model reads, each with its name, its type, how shorter rows are filled and where "
+                     "longer ones are cut. Saved as a list: a wire stays on its pin when the list changes"},
             {"batch_size", "Samples per batch"},
             {"shuffle", "Randomize training order each epoch (a table on disk mixes several row groups)"},
-            {"drop_last", "Drop incomplete final training batch"}
+            {"drop_last", "Drop incomplete final training batch"},
+            {"similar_lengths", "Rows of about one length share a batch, so less of it is filler"},
+            {"rows_to_use", "All Train rows, a share for a quick try, or one batch to see that the model can learn at all"},
+            {"stop_after_steps", "End the run after so many steps, or minutes (stop_after_minutes)"}
         },
         {
-            "Training shuffle/balancing applies to Train only",
-            "Validation and Test are resolved from the partition manifest, not separate canvas branches",
-            "The pins follow the Data Input upstream while none is wired; Compile names a Data Loader whose pins "
-            "do not fit its source"
+            "See a batch, in its dialog, shows the rows a run would read, with their texts, pictures and sounds",
+            "Match to the data again says what it would change before it does it, and never removes a wired pin",
+            "Shuffle and balancing apply to Train only",
+            "Validation and Test come from the Data Split, not from branches of their own on the canvas"
         },
         "Data Pipeline"
     };

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <numeric>
 #include <sstream>
 
 namespace cyxwiz::properties_view {
@@ -378,6 +379,51 @@ std::string ShortLabel(const std::string& label, const std::string& group) {
     return out;
 }
 
+namespace {
+
+// A Data Loader: its pins, what each setting comes to for the data that
+// reaches it, and the parts of its long list of advanced settings.
+void AddLoader(const Inputs& in, const gui::MLNode& node, View& view) {
+    static const loader_view::Facts nothing;
+    const loader_view::Facts& data = in.loader_data ? *in.loader_data : nothing;
+    const loader_view::Settings settings(node.parameters);
+    for (SettingGroup& group : view.groups) {
+        // How a run ends is one choice over two settings: one row, by the first.
+        std::erase_if(group.rows, [](const Setting& row) { return row.key == loader_keys::kStopAfterMinutes; });
+        for (Setting& row : group.rows) {
+            loader_view::Meaning meaning = loader_view::MeaningOf(row.key, settings, data);
+            row.meaningless = std::move(meaning.reason);
+            row.locked = meaning.locked;
+            if (group.advanced) row.part = row.param->group;
+            if (row.key == loader_keys::kWeightColumn) row.columns = data.number_columns;
+            if (row.key == loader_keys::kStopAfterSteps) {
+                row.label = row.full_label = "Stop after";
+                row.differs_from_default = false;  // All epochs, in the same row, is the way back
+            }
+        }
+    }
+    if (!in.nodes || !in.links) return;
+
+    // Pins that do not fit the source: Compile's words for it (TOFIX251 251.13b).
+    if (std::string problem = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !problem.empty()) {
+        view.settings_note = std::move(problem);
+        view.settings_note_warns = true;
+    } else if (problem = loader_view::Conflict(settings); !problem.empty()) {
+        view.settings_note = std::move(problem);
+        view.settings_note_warns = true;
+    } else if (gui::IsDatasetContractDataLoader(node)) {
+        view.settings_note = gui::IsPairedSpeechDataLoader(node) ? kPairedSpeechLoaderNote : loader_view::kPinsNote;
+    }
+    if (!gui::IsDatasetContractDataLoader(node)) return;
+    LoaderPins& pins = view.loader_pins.emplace();
+    pins.node = loader_view::PinsOf(node, data, in.recordings ? *in.recordings : RecordingColumns{});
+    std::vector<int> outputs(pins.node.pins.size());
+    std::iota(outputs.begin(), outputs.end(), 0);
+    pins.view = loader_view::BuildPins(pins.node.pins, outputs, node, *in.nodes, *in.links, data, settings.Int("batch_size"));
+}
+
+}  // namespace
+
 RawRow MakeRawRow(std::string key, const std::string& value) {
     constexpr size_t kShownChars = 80;
     RawRow row;
@@ -566,17 +612,7 @@ View Build(const Inputs& in) {
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
     }
-    // Why a Data Loader has the pins it has (TOFIX251 251.13b); pins that do
-    // not fit the source: Compile's words for it.
-    if (node.type == gui::NodeType::DataLoader && in.nodes && in.links) {
-        if (std::string mismatch = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !mismatch.empty()) {
-            v.settings_note = std::move(mismatch);
-            v.settings_note_warns = true;
-        } else if (gui::IsDatasetContractDataLoader(node)) {
-            v.settings_note = !gui::DataInputUpstreamOf(node, *in.nodes, *in.links) ? kUnlinkedLoaderNote :
-                              gui::IsPairedSpeechDataLoader(node) ? kPairedSpeechLoaderNote : kLoaderNote;
-        }
-    }
+    if (node.type == gui::NodeType::DataLoader) AddLoader(in, node, v);
 
     // Cards
     if (in.compiled && in.nodes && in.links) {

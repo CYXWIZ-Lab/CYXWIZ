@@ -11,7 +11,6 @@
 #undef CreateDialogW
 #endif
 
-#include "../core/weight_report_presentation.h"
 #include "../core/cloud_source_presentation.h"
 #include "../core/plain_text_source.h"
 #include "../core/audio_input_presentation.h"
@@ -27,7 +26,6 @@
 #include <optional>
 #include <imgui.h>
 #include "node_editor.h"
-#include "data_loader_generation_tab.h"
 #include "data_input_capabilities.h"
 #include "data_preview_page_cache.h"
 #include "data_preview_table_renderer.h"
@@ -40,7 +38,6 @@
 #include "../core/data_preview_service.h"
 #include "../core/filter_condition.h"
 #include "../core/dataset_partitions.h"
-#include "../core/training_parameter_contract.h"
 
 namespace cyxwiz {
 class ProfileView;
@@ -774,67 +771,6 @@ private:
     std::string status_message_ = "Not run";
     bool status_is_error_ = false;
     std::vector<std::string> log_lines_;
-};
-
-/**
- * DataLoaderDialog - Configures batch iteration: batch size, shuffle, drop_last, num_workers
- * Single source of truth for batching behavior. Optimizer nodes should NOT carry batch_size.
- */
-class DataLoaderDialog : public NodeConfigDialog {
-public:
-    DataLoaderDialog(MLNode* node);
-    void Apply() override;
-    void Reset() override;
-    ImVec2 GetDefaultSize() const override { return ImVec2(1080, 780); }
-
-protected:
-    void RenderContent() override;
-
-private:
-    int epochs_ = 10;
-    int batch_size_ = 32;
-    bool shuffle_ = true;
-    bool drop_last_ = false;
-    int num_workers_ = 0;
-    int prefetch_factor_ = 2;
-    int log_interval_ = 10;
-    int validation_freq_ = 1;
-    int seed_ = 42;
-    int model_seed_ = -1;
-    int grad_accum_steps_ =
-        cyxwiz::training_contract::kGradientAccumulationStepsDefault;
-    bool balance_classes_ = false;
-    int balance_mode_index_ = 0;
-    char balance_target_[32] = "max";
-    int balance_seed_ = 42;
-    bool pin_memory_requested_ = false;  // Read-only legacy compatibility state.
-    bool save_best_checkpoint_ = true;
-    int keep_resume_checkpoints_ = 1;
-    int resume_checkpoint_every_minutes_ = 15;
-    int early_stopping_patience_ = 5;
-    char checkpoint_dir_[512] = "";
-    char initialize_from_checkpoint_[512] = "";
-    // Start from: 0 random weights, 1 a checkpoint of an earlier run, 2 a weights file.
-    int start_from_ = 0;
-    char initialize_from_weights_file_[512] = "";
-    // The weights file read and matched to the compiled graph off the UI
-    // thread; the state is shared with the worker, so closing the dialog
-    // mid-read is safe.
-    struct WeightsProbe;
-    std::shared_ptr<WeightsProbe> weights_probe_;
-    std::string weights_probe_key_;      // the file and compile the shown result is of
-    bool weights_view_ready_ = false;
-    cyxwiz::WeightReportView weights_view_;
-    std::string weights_error_;
-    bool weights_report_open_ = false;
-    int weights_report_filter_ = 0;
-    void LoadStartFrom(const std::map<std::string, std::string>& parameters);
-    void RenderStartFrom();
-    void RenderWeightsCard(bool path_committed);
-    void RenderWeightsReport();
-    DataLoaderGenerationTab generation_tab_;
-    GenerationTabDataset generation_dataset_;
-    bool generation_dataset_resolved_ = false;
 };
 
 /**
