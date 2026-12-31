@@ -15,6 +15,7 @@ namespace {
 
 constexpr const char* kEvery = "*";
 constexpr const char* kLabelColumn = "*label";
+constexpr int64_t kMostCutAfter = std::numeric_limits<int32_t>::max();
 
 bool IsSpace(char c) { return static_cast<unsigned char>(c) <= 0x20; }
 
@@ -141,7 +142,7 @@ private:
             if (pin.cut_after != 0) return twice();
             const auto [stop, failed] = std::from_chars(value.data(), value.data() + value.size(), pin.cut_after);
             if (failed != std::errc() || stop != value.data() + value.size() || pin.cut_after < 1 ||
-                pin.cut_after > std::numeric_limits<int32_t>::max())
+                pin.cut_after > kMostCutAfter)
                 return Refuse("'cut' of " + which + " must be a whole number, 1 or more, not '" + value + "'");
         } else if (key == "as") {
             if (pin.stored_as) return twice();
@@ -423,6 +424,8 @@ std::string PinsProblem(const std::vector<DataPin>& pins) {
         if (!pin.shorter_rows.empty() && !type->FindShorterRows(pin.shorter_rows))
             return is + ", which cannot fill up shorter rows with " + Quoted(pin.shorter_rows) + ". Choose another way.";
         if (pin.cut_after > 0 && type->cut_unit.empty()) return is + ", whose rows are not cut. Set Cut after to never.";
+        if (pin.cut_after < 0 || pin.cut_after > kMostCutAfter)
+            return is + " and cannot be cut after " + std::to_string(pin.cut_after) + ". Set Cut after to never or to 1 to " + std::to_string(kMostCutAfter) + ".";
         if (pin.stored_as && std::find(type->stored_as.begin(), type->stored_as.end(), *pin.stored_as) == type->stored_as.end())
             return is + ", which is not stored as " + StoredTypeId(*pin.stored_as) + ". Choose another Stored as.";
     }

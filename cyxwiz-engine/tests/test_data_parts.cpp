@@ -109,6 +109,11 @@ void TestProblems() {
     Check(Has(why("a: text(x, y)"), "reads one column"), "two texts in one pin: " + why("a: text(x, y)"));
     Check(Has(why("a: text(x) shorter=mirror"), "cannot fill up"), "a filling it does not have: " + why("a: text(x) shorter=mirror"));
     Check(Has(why("a: category(x) cut=5"), "not cut"), "a cut of single values: " + why("a: category(x) cut=5"));
+    for (const int64_t cut : {int64_t{-5}, int64_t{3000000000}}) {
+        auto pins = Parsed("a: text(x)");
+        pins[0].cut_after = cut;
+        Check(Has(PinsProblem(pins), "cannot be cut after"), "a cut that would not be read back: " + PinsProblem(pins));
+    }
     Check(Has(why("a: numbers(x) as=int32"), "not stored as int32"), "a stored type it does not have: " + why("a: numbers(x) as=int32"));
 }
 
