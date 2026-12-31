@@ -22,7 +22,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
     const auto transforms = SplitFixedImageTransforms(run.image_augmentation, run.image_cv_steps);
     size_t reported = 0;
     const auto prepared = PrepareImageSet(
-        entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed, 0,
+        entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed, run.num_workers,
         [&](size_t done, size_t total) {
             if (done * 10 / total != reported * 10 / total || done == total) {
                 reported = done;
@@ -37,7 +37,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 
     auto batcher = std::make_unique<ImageDatasetBatcher>(prepared.set, batch_size, split, run.shuffle,
                                                          static_cast<uint32_t>(run.dataloader_seed));
-    batcher->SetDropLast(run.drop_last);
+    batcher->SetLoader(LoaderRowOrder(run, batch_size));
     batcher->SetImageTransforms(transforms.per_batch);
     batcher->ExcludeFiles(LeftOutImages(run));
     // The run's label policy (the Train part's classes) and role transform:

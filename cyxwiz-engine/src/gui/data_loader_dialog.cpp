@@ -375,7 +375,7 @@ void DataLoaderDialog::RenderAdvanced() {
           files         ? "threads that read the files when they are prepared; 0 = every CPU core"
           : workers > 1 ? "CPU column conversion"
                         : "Inline conversion (0 or 1); more = converted on several CPU threads");
-    ui::Tooltip(files ? "Pictures and sounds are read once and kept. From 1 worker thread on, Prefetch makes the next batches ahead."
+    ui::Tooltip(files ? "Pictures and sounds are read once and kept. Prefetch makes their batches ahead with any number of worker threads."
                       : "Arrow and Parquet split numeric feature columns across CPU threads.\n"
                         "0 or 1 converts inline. Prefetch can still run in the background.");
     const bool asked = settings_.On("pin_memory");

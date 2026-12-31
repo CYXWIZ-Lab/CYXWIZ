@@ -214,9 +214,6 @@ Meaning MeaningOf(const std::string& key, const Settings& settings, const Facts&
         if (!facts.table) return nothing("Only a table has a column that says how often a row is drawn.");
         if (facts.number_columns.empty()) return nothing("The data has no number column.");
     }
-    // Files are made ahead on a worker thread, a table on a thread of its own.
-    if (key == "prefetch_factor" && facts.loaded && !facts.table && settings.Int("prefetch_factor") > 0 && settings.Int("num_workers") <= 0)
-        return {"Pictures and sounds are made ahead from 1 worker thread on.", false};
     return {};
 }
 

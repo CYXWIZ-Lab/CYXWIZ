@@ -949,7 +949,7 @@ void TestRowWithoutSteps() {
     cyxwiz::AudioManifest manifest;
     manifest.rows.resize(3);
     manifest.rows[2].path = "speaker_b/b.wav";
-    const size_t rows[] = {0, 2};
+    const uint32_t rows[] = {0, 2};
     const std::string said = ThrownBy([&] {
         cyxwiz::RefuseSpeechRowsWithoutSteps(manifest, rows, std::vector<int32_t>{4, 0}, "audio frames");
     });

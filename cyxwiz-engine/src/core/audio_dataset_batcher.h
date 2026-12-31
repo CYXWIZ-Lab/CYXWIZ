@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,10 +87,11 @@ public:
     }
     // A run resumed inside an epoch: the cursor moves past the batches and no
     // clip is read. What a batch draws (a Random window, the Audio
-    // Augmentation's numbers) is keyed by the epoch's round and the row alone
-    // (audio_clip_policy.h, audio_augmentation.h), never by the batches
-    // before it, so the rest of the epoch draws as the straight run did.
-    void SkipBatches(size_t batches) override { order_.Skip(batches); }
+    // Augmentation's numbers) is keyed by the epoch's round and the row, or
+    // its place where a row can come twice (RowOrder::DrawKey), never by the
+    // batches read before it, so the rest of the epoch draws as the straight
+    // run did.
+    void SkipBatches(size_t batches) override { order_.Rows().Skip(batches); }
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override;
@@ -97,7 +99,7 @@ public:
     // Augmentation applies to Validation too (TOFIX178 6.0b, Local Debug's
     // picked sample).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
-    std::optional<std::vector<size_t>> PhaseItems() const override { return Part(order_.Phase()); }
+    std::optional<std::vector<size_t>> PhaseItems() const override { return Part(order_.Rows().Phase()); }
     size_t SourceSampleCount() const override;
     // The part (of the three this batcher holds) the clip falls in.
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
@@ -120,7 +122,10 @@ public:
     // The per-bin statistics it scales by (unset: none, or not prepared).
     const std::optional<AudioBinStatistics>& BinStatistics() const { return reader_.BinStatistics(); }
     void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
-    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
+    void SetDropLast(bool drop_last) override { order_.Rows().SetDropLast(drop_last); }
+    // The run's Data Loader (AudioEpochOrder::SetLoader).
+    void SetLoader(const RowOrderSettings& settings) { order_.SetLoader(settings); }
+    void SetWorkers(int workers) { reader_.SetWorkers(workers); }
     void SetPhase(BatcherPhase phase) override;
     // The prepared audio set, made (each recording decoded once, progress in
     // the log every tenth) or opened from cache/audio; a stop ends it with an
@@ -168,7 +173,7 @@ private:
     // These clips as one batch: the features, Normalize and the label form, or
     // the named parts. `train`: a training pass's Train clips, drawn from the
     // epoch; else as Validation and Test read them.
-    Batch AssembleBatch(const size_t* indices, size_t n, bool train);
+    Batch AssembleBatch(std::span<const uint32_t> indices, bool train);
 
     std::shared_ptr<const AudioManifest> manifest_;
     // The set and its features; the parts and the order a pass reads (made

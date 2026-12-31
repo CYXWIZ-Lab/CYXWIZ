@@ -256,6 +256,7 @@ set(ENGINE_SOURCES
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
+    src/core/split_row_order.cpp
     src/core/prepared_audio_set.cpp
     src/core/data_types.cpp
     src/core/data_parts.cpp
@@ -6672,6 +6673,20 @@ target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_loader_dialog)
 
+# ===== Test: which rows make which batch: class balancing as a table's, every other loader setting, resume (TOFIX222) =====
+add_executable(test_row_order
+    tests/test_row_order.cpp
+)
+target_link_libraries(test_row_order PRIVATE cyxwiz-training-core)
+
+# ===== Test: the Data Loader's settings on pictures, sounds and speech: rows and draws as recorded, batches made ahead (TOFIX222) =====
+add_executable(test_media_loader
+    tests/test_media_loader.cpp
+)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_media_loader)
+
 # ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
 add_executable(test_speech_batcher
     tests/test_speech_batcher.cpp
@@ -11237,6 +11252,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_data_loader_presentation
     test_batch_preview
     test_data_loader_dialog
+    test_row_order
+    test_media_loader
     test_speech_batcher
     test_speech_training
     test_matching_pairs_training

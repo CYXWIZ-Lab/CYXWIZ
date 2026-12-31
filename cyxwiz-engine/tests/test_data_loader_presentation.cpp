@@ -9,6 +9,8 @@
 #include "core/data_loader_presentation.h"
 #include "core/graph_node_factory.h"
 
+#include <iostream>
+
 using namespace cyxwiz;
 using namespace cyxwiz::loader_view;
 using namespace data_columns_test;
@@ -197,10 +199,7 @@ void TestWhatASettingMeansHere() {
     Check(MeaningOf(keys::kWeightColumn, plain, folder).locked, "a folder has no column to weigh by");
     Settings ahead;
     ahead.Set("prefetch_factor", 2);
-    Check(!MeaningOf("prefetch_factor", ahead, folder).reason.empty() && !MeaningOf("prefetch_factor", ahead, folder).locked,
-          "files are not made ahead without a worker thread, and it can be changed");
-    ahead.Set("num_workers", 1);
-    Check(MeaningOf("prefetch_factor", ahead, folder).reason.empty(), "with one they are");
+    Check(MeaningOf("prefetch_factor", ahead, folder).reason.empty(), "files are made ahead without a worker thread too");
     Facts texts = numbers;
     texts.number_columns.clear();
     Check(MeaningOf(keys::kWeightColumn, plain, texts).locked, "nor has a table without numbers");

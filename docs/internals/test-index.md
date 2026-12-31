@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 598 | 456 |
+| Engine tests | 600 | 458 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -516,6 +516,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_label_column_resolver` | Checks `core/label_column_resolver.h` *(no description in the source yet)* | no |
 | `test_loaded_data_report` | What loaded data holds. | yes |
 | `test_materialization_cache` | Checks `core/materialization_cache.h` *(no description in the source yet)* | no |
+| `test_media_loader` | The Data Loader's settings on pictures, sounds and speech (split_row_order.h in their batchers). | yes |
 | `test_opencv_integration` | Tests all 4 phases of OpenCV integration. | no |
 | `test_paired_columns` | Scatter and correlation pairs come from the same row. | yes |
 | `test_pipeline_operator_metadata` | Checks `core/node_executors/pipeline_operator_factory.h` *(no description in the source yet)* | no |
@@ -712,6 +713,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
+| `test_row_order` | Which rows make which batch (core/row_order.h). | yes |
 | `test_run_ends` | Where a training run ends before its epochs do, and one try of a batch size. | yes |
 | `test_run_limit` | Where a run ends before its epochs do (core/run_limit.h) and what a run says about itself (core/run_notes.h). | yes |
 | `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |

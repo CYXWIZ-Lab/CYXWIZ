@@ -157,6 +157,17 @@ before it; with **Report every** set to 1 it names the batch. The run's trace
 a report batch; every other batch adds only its stage times to the totals.
 The **Health** gradient sizes are taken at the same points.
 
+**Prefetch** (Batches) is how many batches are made ahead of the one being
+trained on, on a thread of their own, for every type of data; 0 makes each batch
+when the model asks for it. **Worker threads** (Advanced) depends on the data:
+
+| Data | Worker threads |
+| --- | --- |
+| Tables | How many threads convert the rows of a batch |
+| Images, audio, recordings with their text | How many threads decode the files when they are prepared, once; 0 takes every CPU core |
+
+Neither changes which rows a batch holds, nor their order.
+
 ### What Compile checks
 
 Compile holds the Data Loader's settings against the data and the graph, and
@@ -168,7 +179,7 @@ says on the node what to change:
 | **Rows per class** | The rows have no classes (a regression, a series, sounds as targets) | |
 | **Balance training classes** | | The rows have no classes: it does nothing |
 | **Views of a row** above 1 | Nothing in the graph changes a row at random, so the copies would be equal | Only a Dropout in the model makes them different |
-| **Similar lengths together**, **Count by: Length** | | Every row has the same size: they change nothing |
+| **Count by: Length** | | Every row has the same size: it changes nothing |
 | **Rows to use** | | The run is a try: [its scores are not the model's](training-dashboard.md#a-run-on-part-of-the-rows) |
 | **Stop after minutes** | | The optimizer has a learning rate schedule, which cannot end with the minutes |
 
