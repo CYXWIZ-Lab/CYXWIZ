@@ -78,15 +78,28 @@ void CopyNumbers(const From* from, size_t count, To* to) {
 }
 
 // Whether `value` is kept as it is by a whole number type (true for the others).
-bool Fits(double value, DataType dtype) {
-    if (dtype == DataType::Float32 || dtype == DataType::Float64) return true;
-    const double most = dtype == DataType::Int32 ? 2147483647.0 : 9007199254740992.0;  // 2^53: whole in a double
-    return std::trunc(value) == value && std::fabs(value) <= most;
+// From 2^53 on a double may stand for another whole number than its text.
+template <typename Whole, typename Number>
+bool FitsWhole(Number value) {
+    if constexpr (std::is_integral_v<Number>) {
+        return std::in_range<Whole>(value);
+    } else {
+        return std::trunc(value) == value && std::fabs(value) < 9007199254740992.0 && std::in_range<Whole>(static_cast<int64_t>(value));
+    }
+}
+template <typename Number>
+bool Fits(Number value, DataType dtype) {
+    switch (dtype) {
+        case DataType::Int32: return FitsWhole<int32_t>(value);
+        case DataType::Int64: return FitsWhole<int64_t>(value);
+        case DataType::UInt8: return FitsWhole<uint8_t>(value);
+        default: return true;
+    }
 }
 
 [[noreturn]] void RefuseNumber(const std::string& where, int64_t row, double value, DataType dtype) {
     throw std::runtime_error(where + "row " + std::to_string(row) + " holds " + fmt::format("{}", value) + ", which " + StoredTypeId(dtype) +
-                             " cannot keep. Set the pin's Stored as to float32.");
+                             " cannot keep as it is. Set the pin's Stored as to float32.");
 }
 
 // A column of names as texts; any other one as it is.
@@ -442,9 +455,8 @@ public:
                 format_.longest = std::max(format_.longest, static_cast<size_t>(list.length));
                 if (format_.dtype == DataType::Float32) continue;
                 WithNumbers(*list.values, [&](const auto* numbers) {
-                    if (std::is_integral_v<std::remove_cvref_t<decltype(*numbers)>> && format_.dtype == DataType::Int64) return;
                     for (int64_t k = list.from; k < list.from + list.length; ++k)
-                        if (!Fits(static_cast<double>(numbers[k]), format_.dtype)) RefuseNumber(Here(), row, static_cast<double>(numbers[k]), format_.dtype);
+                        if (!Fits(numbers[k], format_.dtype)) RefuseNumber(Here(), row, static_cast<double>(numbers[k]), format_.dtype);
                 });
             }
         }

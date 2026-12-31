@@ -188,6 +188,13 @@ void TestNumberLists() {
     Check(Has(part, "row 1 holds 1.5") && Has(part, "float32"), "a fraction is not rounded: " + part);
     Check(Has(Refusal([] { Loader(TableOf({{"d", Lists<arrow::DoubleBuilder, double>({std::vector<double>{3e10}})}}), "d: number_list(d) as=int32"); }), "row 0 holds"),
           "a number too large for Int32 is refused");
+    const Column unsigned_whole = Lists<arrow::UInt64Builder, uint64_t>({std::vector<uint64_t>{9223372036854775807ull}, std::vector<uint64_t>{18446744073709551615ull}});
+    Check(Has(Refusal([&] { Loader(TableOf({{"d", unsigned_whole}}), "d: number_list(d) as=int64"); }), "row 1 holds"), "and an unsigned one too large for Int64, which would be -1");
+    Check(Has(Refusal([] { Loader(TableOf({{"d", Texts({"9007199254740993"})}}), "d: number_list(d) as=int64"); }), "row 0 holds"), "and a text whose last digit a double loses");
+    Loader edges(TableOf({{"d", Texts({"-2147483648 2147483647"})}, {"i", Lists<arrow::Int64Builder, int64_t>({std::vector<int64_t>{-9007199254740993, 9007199254740993}})}}),
+                 "d: number_list(d) as=int32; i: number_list(i) as=int64");
+    const auto kept = edges.Read({0});
+    Check(ValuesOf(kept[0].values) == std::vector<double>{-2147483648.0, 2147483647.0} && kept[1].values.Data<int64_t>()[1] == 9007199254740993, "the least and the largest that fit are kept to the last digit");
     const std::string word = Refusal([] { Loader(TableOf({{"d", Texts({"1 2", "1 two"})}}), "d: number_list(d)"); });
     Check(Has(word, "'1 two'") && Has(word, "Pin 'd', column 'd': row 1"), "a word in a list is refused: " + word);
     Loader empty(TableOf({{"d", Texts({"[]", "1 2"})}}), "d: number_list(d) shorter=last");
