@@ -200,7 +200,9 @@ or use **Unload from memory** first.
 The **Columns** tab has a row for each column of the data. It works before
 **Apply**, from the start of the file, and again from the whole table once
 it is loaded. Nothing you change here reaches the graph before **Apply**;
-one Undo on the canvas takes an Apply back.
+one Undo on the canvas takes an Apply back. When that Apply had read the
+data in another way, such as without a column, the node is *Not loaded*
+after the Undo, and Apply or Train reads it again.
 
 | Part of a row | What it says |
 | --- | --- |
