@@ -194,6 +194,7 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::WaveletTransform:
         case NodeType::SpectrogramPlot: return NodeType::SineWave;
         case NodeType::Pitch:
+        case NodeType::EvenLevel:
         case NodeType::VoiceActivity: return NodeType::SineWave;
         case NodeType::KaldiFilterbank: return NodeType::MelSpectrogram;
         case NodeType::Chroma: return NodeType::Spectrogram;

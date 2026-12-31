@@ -1713,10 +1713,16 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
 // =============================================================================
 void NodeMetadataRegistry::InitializeDataTransformNodes() {
     RegisterNode({NodeType::FilterRows, NodeCategory::DataTransform, "Row Filter", ICON_FA_FILTER,
-        {"filter", "where", "condition"}, 0, false, "Filter rows by condition", "", "",
+        {"filter", "where", "condition"}, 0, false, "Keeps the rows a condition is true for",
+        "Of a table, the rows. Between a Data Input of recordings or pictures and the Data Split, the files, by the columns of "
+        "their index (length, level, speaker, width ...): the others stay on disk and are in no part, and Compile says how "
+        "many there are.", "",
         {{"Table", PinType::Dataset, true, "Input"}},
         {{"Filtered", PinType::Dataset, true, "Filtered"}},
-        {{"condition", "string", "", "Comparison expression, for example: amount >= 100", {}, "", "Condition", "Filter", true}},
+        {{"condition", "string", "", "The rows to keep: amount >= 100, or city in ('Paris', 'Rome') and age is not empty. Over "
+          "recordings or pictures it is about their index, a row for each file, and the files it does not keep are in no "
+          "part of the split: level_db > -35, speaker != 'theo'. \"path\" is the file's path inside the set's folder", {},
+          "", "Condition", "Filter", true}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SelectColumns, NodeCategory::DataTransform, "Column Filter", ICON_FA_TABLE_COLUMNS,
@@ -5970,6 +5976,18 @@ std::vector<ParameterDefinition> VoiceActivityParameters() {
          "Range (dB)", silence}};
 }
 
+// ReadEvenLevelNode's.
+std::vector<ParameterDefinition> EvenLevelParameters() {
+    const char* level = "Level";
+    return {
+        {"level_db", "float", "-23", "The level every recording is brought to: the root mean square of its samples, in dB of "
+         "full scale", {}, "-60-0", "Level (dB)", level},
+        {"peak_db", "float", "-1", "No sample goes above this. A recording with loud peaks stays below the level for it, so "
+         "nothing is clipped", {}, "-60-0", "Peak limit (dB)", level},
+        {"most_gain_db", "float", "40", "No recording is raised by more than this, so one with nothing in it does not become "
+         "a loud hiss", {}, "0-120", "Most gain (dB)", level}};
+}
+
 }  // namespace
 
 void NodeMetadataRegistry::InitializeAudioNodes() {
@@ -6161,6 +6179,24 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings."}},
         {{"Waveform", PinType::Tensor, true, "The recordings without their silence."}},
         VoiceActivityParameters(),
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::EvenLevel, NodeCategory::Audio, "Even Out the Level", ICON_FA_WAVE_SQUARE,
+        {"level", "loudness", "volume", "gain", "normalize", "quiet", "rms", "peak", "recording", "audio"}, 0, false,
+        "Brings every recording to one level",
+        "Makes each recording louder or softer, by one gain of its own, until its level is the one set here: speakers "
+        "recorded at different distances or with other microphones then reach the model alike. The gain is the smallest of "
+        "three: what the level asks for, what keeps the loudest sample under the peak limit, and the most gain. So the "
+        "sound keeps its shape and nothing is clipped; digital silence stays as it is. The level is measured over the "
+        "whole recording, or, after a Voice Activity, over what that leaves of it: a recording that is half silence is "
+        "then not raised for its silence. Done once for every recording, Train, Validation and Test alike, on the training "
+        "device, into the project's prepared audio set, before a clip is cut from it. Put it straight after the Data "
+        "Loader or the Voice Activity, before an Audio Augmentation and the feature node. A gain of the Audio Augmentation "
+        "is then drawn around one level.",
+        "Data Loader -> Voice Activity -> Even Out the Level -> Mel Spectrogram -> Normalize (Per bin) -> LSTM",
+        {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings, or a Voice Activity's."}},
+        {{"Waveform", PinType::Tensor, true, "The recordings at one level."}},
+        EvenLevelParameters(),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,

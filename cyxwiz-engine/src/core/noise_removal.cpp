@@ -34,6 +34,7 @@ const ::gui::NodeLink* ClipsWireInto(const ::gui::MLNode& node, const ::gui::Nod
         case ::gui::NodeType::DataSplit:
         case ::gui::NodeType::DataLoader:
         case ::gui::NodeType::VoiceActivity:
+        case ::gui::NodeType::EvenLevel:
         case ::gui::NodeType::AudioAugmentation: break;
         default: return nullptr;
     }

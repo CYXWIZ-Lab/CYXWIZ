@@ -3,9 +3,11 @@
 #include "image_cv_steps.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 namespace cyxwiz::image_recipe {
 
@@ -263,11 +265,137 @@ std::string MoveRefusal(const View& view, size_t from, long long after) {
     return {};
 }
 
-bool MoveChangesNothing(const View& view, size_t from, long long after) {
-    const long long at = static_cast<long long>(from);
-    if (after == at || after + 1 == at) return true;
-    // First of the steps: where a step right after the Resize already is.
-    return after < 0 && from > 0 && from < view.rows.size() && view.rows[from - 1].group == Group::Resize;
+namespace {
+
+using gui::NodeType;
+
+// The image steps Prepare adds: done once, on the device and by OpenCV, and the
+// random ones drawn per batch.
+constexpr std::array kOnceSteps{NodeType::CenterCrop,   NodeType::Grayscale,     NodeType::ImageGaussianBlur,
+                                NodeType::MorphologyTransform, NodeType::ImageContrast, NodeType::ImageDenoise,
+                                NodeType::ImageSharpen, NodeType::ImageEdges,    NodeType::ImageSmooth,
+                                NodeType::ImageWarp,    NodeType::ImagePyramid,  NodeType::ImageFilter,
+                                NodeType::ImageGabor};
+constexpr std::array kDeviceOnceSteps{NodeType::CenterCrop, NodeType::Grayscale, NodeType::ImageGaussianBlur,
+                                      NodeType::MorphologyTransform};
+constexpr std::array kPerBatchSteps{NodeType::RandomCrop,        NodeType::RandomResizedCrop, NodeType::HorizontalFlip,
+                                    NodeType::VerticalFlip,      NodeType::ImageRotate,       NodeType::RandomAffine,
+                                    NodeType::RandomPerspective, NodeType::ColorJitter,       NodeType::RandomGrayscale,
+                                    NodeType::GaussianNoise,     NodeType::AdvancedAugment,   NodeType::AugmentationPreset};
+
+class PictureSteps : public recipe::Steps {
+public:
+    PictureSteps(View view, int resize_node_id) : view_(std::move(view)), resize_(resize_node_id) {
+        rows_.reserve(view_.rows.size());
+        for (const Row& row : view_.rows) {
+            recipe::Row shown;
+            shown.node_id = row.node_id;
+            shown.name = row.name;
+            shown.what = row.what;
+            shown.output = row.output_text;
+            shown.group = row.group == Group::Resize     ? recipe::Group::First
+                          : row.group == Group::Once     ? recipe::Group::Once
+                          : row.group == Group::PerBatch ? recipe::Group::PerBatch
+                                                         : recipe::Group::Last;
+            shown.can_move = CanMove(row);
+            shown.can_remove = row.group == Group::Once || row.group == Group::PerBatch;
+            shown.drop = row.group == Group::Resize               ? recipe::Drop::After
+                         : row.group == Group::Normalize || row.mix ? recipe::Drop::Before
+                                                                    : recipe::Drop::Both;
+            rows_.push_back(std::move(shown));
+        }
+    }
+
+    const char* Many() const override { return "images"; }
+    const std::string& Reason() const override { return view_.reason; }
+    const std::vector<recipe::Row>& Rows() const override { return rows_; }
+    const std::string& Subtitle() const override { return view_.subtitle; }
+    Words GroupWords(recipe::Group group) const override {
+        switch (group) {
+            case recipe::Group::First: return {"First", "", ""};
+            case recipe::Group::Once:
+                return {"Once, before training",
+                        "done when the images are prepared (kept in cache/images) \xC2\xB7 every image of every part",
+                        "None: the images go to the model as resized."};
+            case recipe::Group::PerBatch:
+                return {"Per batch, training images only",
+                        "drawn again for every batch, on the GPU \xC2\xB7 validation and test images skip them",
+                        "None in this graph: every epoch sees the same images."};
+            case recipe::Group::Last: return {"Last", "on the GPU with each batch", ""};
+        }
+        return {};
+    }
+    std::string MoveRefusal(size_t from, long long after) const override { return image_recipe::MoveRefusal(view_, from, after); }
+    int NodeBefore(long long after) const override {
+        return after < 0 ? resize_ : rows_[static_cast<size_t>(after)].node_id;
+    }
+
+    std::vector<recipe::Addition> Additions(recipe::Group group) const override {
+        std::vector<recipe::Addition> out;
+        if (group != recipe::Group::Once && group != recipe::Group::PerBatch) return out;
+        // After the group's last row; an empty group: after the one before it.
+        int after = LastOf(group == recipe::Group::Once ? Group::Once : Group::PerBatch);
+        if (after < 0 && group == recipe::Group::PerBatch) after = LastOf(Group::Once);
+        if (after < 0) after = resize_;
+        if (after < 0) return out;
+        const auto offer = [&](NodeType type, const char* heading) {
+            recipe::Addition step;
+            step.type = type;
+            step.after = after;
+            step.heading = heading;
+            out.push_back(std::move(step));
+        };
+        if (group == recipe::Group::Once) {
+            for (const NodeType type : kOnceSteps) offer(type, "");
+        } else {
+            for (const NodeType type : kPerBatchSteps) offer(type, "");
+            // A step done the same way every time also runs per batch here; an
+            // OpenCV step cannot follow a random one, so it is not offered.
+            for (const NodeType type : kDeviceOnceSteps) offer(type, "The same for every image");
+        }
+        return out;
+    }
+
+    std::vector<recipe::Addition> Filters() const override {
+        const auto filter = [](std::string label, std::string tip, std::string condition, bool dialog = false) {
+            recipe::Addition step;
+            step.label = std::move(label);
+            step.tip = std::move(tip);
+            step.name = "Filter";
+            step.parameters = {{"condition", std::move(condition)}};
+            step.opens_dialog = dialog;
+            return step;
+        };
+        std::vector<recipe::Addition> out;
+        if (!view_.rows.empty() && view_.rows.front().group == Group::Resize) {
+            const image::ImageShape& size = view_.rows.front().output;
+            const std::string width = std::to_string(size.width), height = std::to_string(size.height);
+            out.push_back(filter("Leave out images smaller than " + width + kTimes + height,
+                                 "Resize would have to make them larger: they hold less than the model is given",
+                                 "\"width\" >= " + width + " AND \"height\" >= " + height));
+        }
+        out.push_back(filter("A condition of your own...", "By any column of the images' index: a label, a size, a check",
+                             "\"bytes\" > 0", true));
+        return out;
+    }
+
+private:
+    int LastOf(Group group) const {
+        int id = -1;
+        for (const Row& row : view_.rows)
+            if (row.group == group && !row.mix) id = row.node_id;
+        return id;
+    }
+
+    View view_;
+    int resize_;
+    std::vector<recipe::Row> rows_;
+};
+
+}  // namespace
+
+std::shared_ptr<const recipe::Steps> StepsOf(View view, int resize_node_id) {
+    return std::make_shared<PictureSteps>(std::move(view), resize_node_id);
 }
 
 }  // namespace cyxwiz::image_recipe

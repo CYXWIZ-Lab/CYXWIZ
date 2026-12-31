@@ -33,8 +33,9 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 // The graph's Data Split settings for the training images, the same as for its
 // recordings (a wired role's share is already 0: the compiler gave it to train).
 inline SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) { return AudioTrainingSplit(run); }
-// The files left out before the split, as the compile counted: a Quality
-// node's rejects and the images the index found unreadable.
+// The files left out before the split, as the compile counted: what a Quality
+// Analyzer and the Row Filters leave out, and the images the index found
+// unreadable.
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run);
 
 // The image recipe's test role (Run Test): the Data Split's test part of the

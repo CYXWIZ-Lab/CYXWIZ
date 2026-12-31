@@ -4,6 +4,7 @@
 #include "sample_split.h"
 
 #include <cstdio>
+#include <functional>
 
 namespace cyxwiz {
 
@@ -29,6 +30,13 @@ std::string PartsKey(const TrainingConfiguration& config, const std::string& dat
     std::snprintf(text, sizeof(text), "%g %g %g %d %u %d %d", split.train, split.val, split.test, split.stratified ? 1 : 0,
                   split.seed, split.shuffle ? 1 : 0, split.whole_classes ? 1 : 0);
     return text;
+}
+
+std::string LeftOutKey(const TrainingConfiguration& config) {
+    if (config.excluded_files.empty()) return {};
+    uint64_t key = 0xCBF29CE484222325ull;
+    for (const std::string& file : config.excluded_files) key = (key ^ std::hash<std::string>{}(file)) * 0x100000001B3ull;
+    return std::to_string(config.excluded_files.size()) + " left out, " + std::to_string(key);
 }
 
 std::optional<samples::Category> PartsOfSamples(const TrainingConfiguration& config, const std::string& dataset,

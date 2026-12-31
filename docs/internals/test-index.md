@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 600 | 458 |
+| Engine tests | 604 | 462 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -93,6 +93,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_oracle_audio_activity` | Voice activity and silence trimming (cyxwiz/audio_dsp.h: VoiceActivity, TrimSilence) against the rule written out frame by frame in float64. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_audio_kaldi` | Kaldi's filterbank features and pre-emphasis (cyxwiz/audio_dsp.h: KaldiFbank, KaldiFrameCount, Preemphasis) against torchaudio 2.10's compliance.kaldi.fbank and functional.preemphasis. | yes |
+| `test_oracle_audio_level` | Recordings brought to one level (cyxwiz/audio_dsp.h: EvenLevel, ValidateLevel) against torch's root mean square and peak in float64 and torchaudio's gain. | yes |
 | `test_oracle_audio_measures` | PCEN, chroma and the values per frame (cyxwiz/audio_dsp.h: Pcen, ChromaFilterbank, ChromaSpectrogram, RmsEnergy, ZeroCrossingRate, SpectralCentroid, SpectralBandwidth, SpectralRolloff) against ... | yes |
 | `test_oracle_audio_pitch` | The pitch of speech (audio::MeasurePitch, cyxwiz/audio_dsp.h) on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND selects. | yes |
 | `test_oracle_audio_pitch_digits` | audio::MeasurePitch (cyxwiz/audio_dsp.h) on real speech. | yes |
@@ -517,6 +518,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_loaded_data_report` | What loaded data holds. | yes |
 | `test_materialization_cache` | Checks `core/materialization_cache.h` *(no description in the source yet)* | no |
 | `test_media_loader` | The Data Loader's settings on pictures, sounds and speech (split_row_order.h in their batchers). | yes |
+| `test_media_row_filter` | A Row Filter over recordings or pictures: which files are in no part of the split, by the set's index. | yes |
 | `test_opencv_integration` | Tests all 4 phases of OpenCV integration. | no |
 | `test_paired_columns` | Scatter and correlation pairs come from the same row. | yes |
 | `test_pipeline_operator_metadata` | Checks `core/node_executors/pipeline_operator_factory.h` *(no description in the source yet)* | no |
@@ -627,6 +629,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_optimization_presentation` | Tools &gt; Optimization and Calculus: the window's model. | yes |
 | `test_properties_presentation` | The Properties panel's view model on the nodes of the A7 test graph. | yes |
 | `test_quality_analyzer_presentation` | Quality Analyzer dialog view model. | yes |
+| `test_recipe_presentation` | Data Studio &gt; Prepare &gt; Recipe for any type of data: the steps are the graph's nodes. | yes |
 | `test_reservation_presentation` | Reservation card presentation. | no |
 | `test_resume_run_presentation` | Train &gt; Resume a run. | yes |
 | `test_runtime_log_presentation` | Checks `core/runtime_log_presentation.h` *(no description in the source yet)* | yes |
@@ -702,6 +705,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_decision_boundary_source` | The decision boundary of the Engine's fitted classic models. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
+| `test_even_level` | Even Out the Level: each recording brought to one level when the set is prepared, before a clip is cut from it. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
 | `test_matching_pairs_example` | The matching pairs examples do what their README says. | yes |

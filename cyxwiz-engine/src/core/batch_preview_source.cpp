@@ -9,6 +9,7 @@
 #include "debug_sample_source.h"
 #include "graph_topology_utils.h"
 #include "image_batchers.h"
+#include "media_row_filter.h"
 #include "node_value_reader.h"
 #include "normalize_from_training.h"
 #include "paired_speech_text.h"
@@ -71,8 +72,8 @@ public:
             batcher_ = MakeImageBatcher(*images, config, batch_size, ImageSplitOf(config), stopped, &labels);
             class_names_ = images->ShownClassNames();
             ReadImageFiles();
-        } else if (const auto sounds = registry.CopyAudioDatasetEntry(config.dataset_name)) {
-            if (!OpenSounds(*sounds, stopped, why)) return false;
+        } else if (auto sounds = registry.CopyAudioDatasetEntry(config.dataset_name)) {
+            if (!OpenSounds(WithoutExcludedFiles(std::move(*sounds), config.dataset_name, config), stopped, why)) return false;
         } else if (config.sequence_batch.enabled) {
             if (!OpenSequences(stopped, why)) return false;
         } else if (!OpenTable(stopped, why)) {

@@ -10,7 +10,7 @@ owner: data-studio
 last_reviewed: 2026-12-31
 related:
   - profile.md
-  - bring-in-data.md
+  - sound-recipe.md
   - split-images-and-audio.md
   - ../training/audio.md
   - ../training/speech-data.md
@@ -107,13 +107,22 @@ in Query. To hear recordings beside charts of the set, connect a
 [Dashboard](../../reference/nodes/visualization/dashboard.md) node to its Data
 Input: it has a Samples widget.
 
-**Leave it out** is not available for recordings. To leave one out of
-training, take its row out of the labels file, or its file out of the folder,
-and select **Apply** on the Data Input.
+## Leave recordings out of training
+
+**Leave it out** takes the picked recording out of Train, Validation and Test.
+To take several, hold Ctrl and click each one, or show those of one check and
+select **Pick all N shown by the filter**; the button then says **Leave these N
+out**. The file stays where it is: the graph on the canvas gets a
+[Row Filter](sound-recipe.md#leave-one-recording-out-by-its-name) that names it,
+and Ctrl+Z on the canvas undoes that. **Use it again** takes it back.
+
+The button needs a graph on the canvas that reads this set. **Show in Prepare**
+opens the recipe with the filter.
 
 ## Related
 
 - [The profile of a set of recordings](profile.md#an-audio-datasets-profile)
+- [Prepare recordings with a recipe](sound-recipe.md)
 - [Look at an image dataset](explore-images.md)
 - [Train on audio](../training/audio.md)
 - [Load recordings with their text](../training/speech-data.md)

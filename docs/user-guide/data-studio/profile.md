@@ -191,7 +191,7 @@ it. The Data Input dialog's Profile tab shows the same.
 | Tiles | Recordings and classes, total length (with the shortest, longest and mean), size on disk, format (and the rate they are read at when it is another), files that cannot be read, and how many recordings a check found |
 | **Length**, **Level**, **Silence at the ends** | Histograms over the recordings, with the limit of the check marked |
 | **By** *column* | For each class, speaker or value of another column that groups the recordings: how many, their mean level and mean length, and whether the numbers are balanced |
-| **What was found** | A sentence for each [check](explore-recordings.md#what-is-checked) that found something, and whether most of them belong to one speaker or class. **Listen** opens those recordings in Samples. |
+| **What was found** | A sentence for each [check](explore-recordings.md#what-is-checked) that found something, and whether most of them belong to one speaker or class. **Listen** opens those recordings in Samples, and **Fix in Prepare** opens the [recipe](sound-recipe.md#from-a-finding-to-a-step) with the steps that help. |
 | **Band statistics** | The mean and spread of each Mel band (see the next section) |
 | **Prepared sets** | The features kept on disk in `cache/audio` for a set of this many recordings: their settings, size and the device that computed them, with the one this graph trains from marked *used by this graph* |
 
@@ -209,10 +209,8 @@ MFCC, ...) reads this set.
    number is copied: each run measures the same statistics on its training
    recordings when it starts.
 
-The figures clear when the graph's features or its Data Split change. **Fix in
-Prepare** is not available for recordings: on the canvas, a **Voice Activity**
-node takes the silence out, and Normalize's **Per clip** evens out how loud
-the recordings are.
+The figures clear when the graph's features, a step before them or its Data
+Split change: a level evened out or a silence taken out gives other bands.
 
 Changed in 1.0.8: the profile of images and of recordings, channel and band
 statistics, and quality measurement.

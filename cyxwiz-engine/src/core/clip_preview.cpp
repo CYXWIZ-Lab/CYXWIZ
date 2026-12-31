@@ -55,21 +55,9 @@ Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int samp
             if (!resampled.valid) throw std::runtime_error(resampled.error_message);
             samples = &resampled.samples;
         }
-        const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
-        if (const std::string wrong = audio::ValidateSpec(spec); !wrong.empty()) throw std::runtime_error(wrong);
-        const auto length = static_cast<int32_t>(samples->size());
-        // As training does with a clip too short for one frame.
-        std::vector<float> padded = *samples;
-        padded.resize(std::max<size_t>(padded.size(), static_cast<size_t>(MinimumClipSamples(spec))), 0.0f);
-        std::vector<int32_t> own;
-        const af::array values = ComputeAudioFeatures(Tensor({1, padded.size()}, padded.data()), {length}, sample_rate,
-                                                      config, own);
-        const auto bins = static_cast<size_t>(values.dims(0)), frames = static_cast<size_t>(values.dims(1));
-        std::vector<float> host(bins * frames);  // bins first in memory: row by row of [frames, bins]
-        MaterializeArrayFireToHost(values, host.data(), ArrayFireHostSyncCategory::OutputMaterialization,
-                                   "clip preview Mel", "arrayfire_clip_preview");
-        mel.picture = MelPictureOf(host, frames, bins);
-        mel.caption += kDot + Counted(static_cast<int64_t>(frames), "frame") + suffix;
+        const af::array values = FeaturesOf(*samples, sample_rate, config);
+        mel.picture = FeaturePictureOf(values);
+        mel.caption += kDot + Counted(values.dims(1), "frame") + suffix;
     } catch (const std::exception& e) {
         mel.error = std::string("No Mel: ") + e.what();
     }
@@ -77,6 +65,30 @@ Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int samp
 }
 
 }  // namespace
+
+af::array FeaturesOf(const std::vector<float>& samples, int sample_rate, const AudioPreprocessingConfig& config) {
+    // As training does with a clip too short for one frame.
+    std::vector<float> padded = samples;
+    padded.resize(std::max<size_t>(padded.size(), static_cast<size_t>(std::max<int64_t>(1, AudioFeatureLeastSamples(config, sample_rate)))), 0.0f);
+    if (const AudioFeatureShape shape = AudioFeatureShapeOf(config, sample_rate, static_cast<int64_t>(padded.size())); !shape.error.empty())
+        throw std::runtime_error(shape.error);
+    std::vector<int32_t> own;
+    af::array values = ComputeAudioFeatures(Tensor({1, padded.size()}, padded.data()), {static_cast<int32_t>(samples.size())},
+                                            sample_rate, config, own);
+    // The clip's own frames: what a batch fills up after them is no sound.
+    if (!own.empty() && own.front() > 0 && own.front() < values.dims(1)) {
+        values = values(af::span, af::seq(static_cast<double>(own.front()))).copy();
+    }
+    return values;
+}
+
+MelPicture FeaturePictureOf(const af::array& values) {
+    const auto bins = static_cast<size_t>(values.dims(0)), frames = static_cast<size_t>(values.dims(1));
+    std::vector<float> host(bins * frames);  // bins first in memory: row by row of [frames, bins]
+    MaterializeArrayFireToHost(values.as(f32), host.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                               "clip preview Mel", "arrayfire_clip_preview");
+    return MelPictureOf(host, frames, bins);
+}
 
 Recording ReadRecording(const std::filesystem::path& file) {
     Recording recording;

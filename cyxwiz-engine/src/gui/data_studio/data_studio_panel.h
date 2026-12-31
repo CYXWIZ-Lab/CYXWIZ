@@ -13,6 +13,7 @@
 #include "../../core/data_studio_presentation.h"
 #include "query_editor.h"
 #include "profile_view.h"
+#include "leave_out_action.h"
 #include "samples_view.h"
 #include "../clip_view.h"
 #include "missing_view.h"
@@ -70,7 +71,10 @@ public:
     bool* GetVisiblePtr() { return &visible_; }
 
     // The graph the jobs read (MainWindow's Node Editor).
-    void SetNodeEditor(::gui::NodeEditor* editor) { node_editor_ = editor; }
+    void SetNodeEditor(::gui::NodeEditor* editor) {
+        node_editor_ = editor;
+        leave_out_.SetEditor(editor);
+    }
 
     // Show graph / Show on canvas raise CyxWiz Studio through this.
     void SetOpenNodeEditorCallback(std::function<void()> cb) { open_node_editor_callback_ = std::move(cb); }
@@ -83,8 +87,11 @@ public:
     // Explore > Samples plays recordings with this, one sound at a time with
     // the Engine's other windows, and shows the open graph's Mel of them.
     void SetSounds(AudioPlayer* player, ClipView::GraphMelSource graph_mel);
-    // The project closes: what Samples plays stops.
-    void StopSounds() { samples_->Leave(); }
+    // The project closes: what Samples and Prepare play stops.
+    void StopSounds() {
+        samples_->Leave();
+        prepare_->Leave();
+    }
 
     // Opens Explore > Profile on a dataset (a dashboard's "Edit roles").
     void ShowProfile(const std::string& dataset_name);
@@ -148,10 +155,12 @@ public:
 private:
     std::unique_ptr<QueryEditor> query_editor_;
     std::unique_ptr<ProfileView> profile_;
+    LeaveOutAction leave_out_;  // of samples_
     std::unique_ptr<SamplesView> samples_;
     ImageGalleryView* images_ = nullptr;     // samples_'s two kinds
     SoundGalleryView* recordings_ = nullptr;
     bool samples_shown_ = false;             // drawn in this frame
+    bool prepare_shown_ = false;
     std::unique_ptr<MissingView> missing_;
     std::unique_ptr<OutliersView> outliers_;
     std::unique_ptr<CorrelationView> correlation_;

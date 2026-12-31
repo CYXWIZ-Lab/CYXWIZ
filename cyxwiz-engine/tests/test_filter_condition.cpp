@@ -107,6 +107,36 @@ void CheckEmptyTests() {
           "the empty tests suit text and take no value");
 }
 
+void CheckLists() {
+    FilterRow one_of;
+    one_of.column = "speaker";
+    one_of.op = FilterOp::OneOf;
+    one_of.kind = FilterValueKind::Text;
+    one_of.values = {"ann", "o'neil"};
+    FilterRow none_of;
+    none_of.column = "seconds";
+    none_of.op = FilterOp::NoneOf;
+    none_of.kind = FilterValueKind::Number;
+    none_of.values = {"1", "2.5"};
+    const std::string condition = BuildFilterCondition({one_of, none_of});
+    Check(condition == "\"speaker\" IN ('ann', 'o''neil') AND \"seconds\" NOT IN (1, 2.5)", "lists: " + condition);
+    const auto back = ParseFilterCondition(condition);
+    Check(back && back->size() == 2 && (*back)[0].op == FilterOp::OneOf && (*back)[0].values == one_of.values &&
+              (*back)[1].op == FilterOp::NoneOf && (*back)[1].kind == FilterValueKind::Number && (*back)[1].values == none_of.values,
+          "a list reads back");
+    Check(!FilterRowProblem([&] { FilterRow row = one_of; row.values.clear(); return row; }()).empty(), "a list needs a value");
+    Check(!FilterRowProblem([&] { FilterRow row = none_of; row.values.push_back("ten"); return row; }()).empty(),
+          "each value of a number column is a number");
+    Check(FilterOpTakesList(FilterOp::OneOf) && !FilterOpTakesList(FilterOp::Is) && !FilterOpAllowed(FilterOp::OneOf, FilterValueKind::TrueFalse),
+          "lists suit texts and numbers");
+    // A column may be called in: conditions written before the word existed run on.
+    const auto named_in = ParseFilterCondition("in = 3 AND in IN (3, 4)");
+    Check(named_in && named_in->size() == 2 && (*named_in)[0].column == "in" && (*named_in)[1].op == FilterOp::OneOf,
+          "a column called in");
+    Check(!ParseFilterCondition("a IN ()") && !ParseFilterCondition("a IN (1, 'b')") && !ParseFilterCondition("a IN 1"),
+          "an empty list, a mixed one and one without brackets do not parse");
+}
+
 void CheckProblems() {
     Check(FilterRowProblem(Row("", FilterOp::Is, FilterValueKind::Text, "x")) == "Pick a column", "a column is needed");
     Check(!FilterRowProblem(Row("label", FilterOp::MoreThan, FilterValueKind::Text, "x")).empty(),
@@ -137,6 +167,7 @@ int main() {
     CheckRoundTrip();
     CheckHandWritten();
     CheckEmptyTests();
+    CheckLists();
     CheckProblems();
     std::cout << "test_filter_condition: all checks passed\n";
     return 0;

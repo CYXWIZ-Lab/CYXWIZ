@@ -16,6 +16,10 @@
 #include <string>
 #include <vector>
 
+namespace af {
+class array;
+}
+
 namespace cyxwiz::clip {
 
 // A recording a window was given (Clean a Recording), by its header alone: no
@@ -75,5 +79,12 @@ audio::AudioFeatureSpec FinerSpec(int sample_rate);
 // On the calling thread's device. Never throws.
 Mel FinerMel(const Sound& sound);
 Mel MelOfGraph(const Sound& sound, const GraphMel& graph);
+
+// What a graph's feature node gives of `samples` at the set's rate, before any
+// Normalize: (bins, frames) on the calling thread's device, as a batch of this
+// one clip. Throws, saying which setting is wrong.
+af::array FeaturesOf(const std::vector<float>& samples, int sample_rate, const AudioPreprocessingConfig& config);
+// Of (bins, frames), or of several side by side in one scale.
+MelPicture FeaturePictureOf(const af::array& values);
 
 }  // namespace cyxwiz::clip

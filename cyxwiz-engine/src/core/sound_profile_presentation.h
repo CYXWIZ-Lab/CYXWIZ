@@ -73,6 +73,8 @@ struct GroupRow {
 struct Finding {
     std::string text;            // "100 are very quiet, ..."
     std::string check;           // the check of Explore > Samples that lists them; "": nothing to list
+    size_t count = 0;            // of recordings
+    bool fix = false;            // a step of Prepare can help with them
 };
 
 struct SetRow {

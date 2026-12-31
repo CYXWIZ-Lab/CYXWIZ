@@ -71,7 +71,8 @@ flowchart LR
 - [Plot a dataset](visualize.md)
 - [Run a plugin's analytics](plugin-analyses.md)
 - [Prepare data with a recipe](prepare.md)
-- [Prepare images with the image recipe](image-recipe.md)
+- [Prepare images with the recipe](image-recipe.md)
+- [Prepare recordings with a recipe](sound-recipe.md)
 - [SQL Workbench](sql-workbench.md): SQL and guided steps in a dialog.
 - [Quality Analyzer](quality-analyzer.md): find blurry, dark and duplicate
   images.

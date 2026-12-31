@@ -19,6 +19,7 @@
 #include "loss_node_types.h"
 #include "loss_ignore_index.h"
 #include "matching_pairs.h"
+#include "media_row_filter.h"
 #include "model_builder.h"
 #include "node_metadata_registry.h"
 #include "noise_removal.h"
@@ -427,7 +428,7 @@ bool IsMergeNode(NodeType type) {
 // features, the Data Input's normalisation, its augmentation): a part read
 // through it is still that part (TOFIX251 251.16).
 bool IsAudioDataStep(NodeType type) {
-    return IsAudioFeatureNode(type) || type == NodeType::VoiceActivity || type == NodeType::Normalize ||
+    return IsAudioFeatureNode(type) || IsRecordingStepNode(type) || type == NodeType::Normalize ||
            type == NodeType::AudioAugmentation;
 }
 
@@ -579,20 +580,27 @@ std::string OnOneLine(std::string text) {
 // graph without audio.
 std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
     const auto place = [](NodeType type) {  // the order a run keeps, whatever the canvas shows
-        return type == NodeType::VoiceActivity ? 0 : type == NodeType::AudioAugmentation ? 1 : type == NodeType::Normalize ? 3 : 2;
+        return type == NodeType::FilterRows ? -1 : IsRecordingStepNode(type) ? 0 : type == NodeType::AudioAugmentation ? 1 : type == NodeType::Normalize ? 3 : 2;
     };
     std::vector<const MLNode*> steps;
     bool audio = false;
     for (const auto& node : nodes) {
         audio = audio || (node.type == NodeType::DataInput && GetParamOrDefault(node, "file_category", "") == "audio");
-        if (!IsAudioDataStep(node.type)) continue;
-        audio = audio || node.type != NodeType::Normalize;
+        if (!IsAudioDataStep(node.type) && !(node.type == NodeType::FilterRows && ReadsMediaFiles(node, nodes, links))) continue;
+        audio = audio || (node.type != NodeType::Normalize && node.type != NodeType::FilterRows);
         if (std::any_of(links.begin(), links.end(), [&](const NodeLink& link) { return link.from_node == node.id; }))
             steps.push_back(&node);
     }
     if (!audio || steps.empty()) return {};
     std::stable_sort(steps.begin(), steps.end(),
                      [&](const MLNode* a, const MLNode* b) { return place(a->type) < place(b->type); });
+    // The two steps on whole recordings run in the graph's own order.
+    const auto whole = std::find_if(steps.begin(), steps.end(), [](const MLNode* step) { return IsRecordingStepNode(step->type); });
+    if (steps.end() - whole > 1 && IsRecordingStepNode(whole[1]->type) &&
+        std::any_of(links.begin(), links.end(), [&](const NodeLink& link) {
+            return link.from_node == whole[1]->id && link.to_node == whole[0]->id;
+        }))
+        std::swap(whole[0], whole[1]);
     std::string note =
         "# The model below reads what these steps make of the recordings. The code does not do them; a setting that is not\n"
         "# named has its default.\n";
@@ -656,7 +664,7 @@ bool KeepsLayout(NodeType type) {
     return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
            type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
-           type == NodeType::Normalize || type == NodeType::AudioAugmentation || type == NodeType::VoiceActivity ||
+           type == NodeType::Normalize || type == NodeType::AudioAugmentation || IsRecordingStepNode(type) ||
            type == NodeType::SqueezeExcitation || type == NodeType::DataLoader || type == NodeType::DataSplit;
 }
 
@@ -1868,6 +1876,15 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
             case NodeType::QualityAnalyzer:
                 return EffectiveNodeName(*node) +
                        ": code export does not include the Quality Analyzer's filter yet; train it in Studio";
+            case NodeType::FilterRows:
+                // Of recordings: the code holds the model alone, and its note names the filter.
+                if (ReadsMediaFiles(*node, nodes_, links_) &&
+                    std::none_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) {
+                        return n.type == NodeType::DataInput && GetParamOrDefault(n, "file_category", "") == "audio";
+                    }))
+                    return EffectiveNodeName(*node) +
+                           ": code export does not include a Row Filter over pictures yet; train it in Studio";
+                break;
             default:
                 break;
         }
@@ -4945,6 +4962,7 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             case NodeType::Normalize:          // scales each value: the width it is given
             case NodeType::AudioAugmentation:  // gain, echo, noise and masks keep the shape
             case NodeType::VoiceActivity:      // shorter recordings, the same values
+            case NodeType::EvenLevel:          // louder or softer
             case NodeType::LengthRegulator:    // its Encodings' vectors, repeated
             case NodeType::MaxPool1D:          // fewer steps of the same channels
             case NodeType::AvgPool1D:
