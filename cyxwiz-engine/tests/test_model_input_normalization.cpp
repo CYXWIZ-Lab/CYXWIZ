@@ -14,6 +14,7 @@
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/training_batcher_setup.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -23,6 +24,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -207,6 +211,73 @@ void CheckRules() {
           "a flat input takes the one pair");
 }
 
+void CheckChannelGroups() {
+    GraphPreprocessingConfig image;
+    image.has_normalization = true;
+    image.norm_mean = 8.f;
+    image.norm_std = 4.f;
+    image.norm_channel_mean = {1.f, -2.f, 500.f};
+    image.norm_channel_std = {2.f, 0.f};  // no complete pair for blue, so use the global pair
+    for (const size_t width : {6u, 5u}) {
+        std::vector<float> pixels(2 * width);
+        for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = static_cast<float>(i + 10);
+        const Tensor raw({2, width}, pixels.data());
+        const Tensor result = NormalizeModelInput(raw, image, {1, 2, 3});
+        Check(result.Shape() == raw.Shape(), "channel grouping keeps the original row shape");
+        const float* got = result.ReadData<float>();
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            const size_t channel = (i % width) % 3;
+            const float expected = channel == 0 ? (pixels[i] - 1.f) / 2.f
+                                 : channel == 1 ? pixels[i] + 2.f
+                                                : (pixels[i] - 8.f) / 4.f;
+            Check(got[i] == expected, "per-channel values restart on every row, including a partial final group");
+        }
+    }
+    if constexpr (sizeof(size_t) > sizeof(unsigned)) {
+        // A null data pointer constructs only the shape. Reject before touching the device.
+        const size_t oversized = static_cast<size_t>((std::numeric_limits<unsigned>::max)()) + 1;
+        for (const auto& shape : std::vector<std::vector<size_t>>{{oversized, 3}, {1, 3 * oversized}}) {
+            const Tensor raw(shape, nullptr, DataType::Float32);
+            bool refused = false;
+            try {
+                (void)NormalizeModelInput(raw, image, {1, 1, 3});
+            } catch (const std::overflow_error&) {
+                refused = true;
+            }
+            Check(refused, "row and channel repeats cannot narrow to the ArrayFire tile count");
+        }
+    }
+}
+
+void CheckColumnOrder() {
+    GraphPreprocessingConfig table;
+    table.has_normalization = table.norm_per_column = true;
+    table.norm_channel_mean = {1.f, 2.f};
+    table.norm_channel_std = {2.f, 4.f};
+    table.norm_channel_names = {"x1", "x2"};
+    const std::vector<float> input{3.f, 10.f, 7.f, 18.f};
+    const Tensor rows({2, 2}, input.data());
+    const auto check_values = [&](const std::vector<std::string>& names) {
+        const Tensor scaled = NormalizeModelInput(rows, table, {2}, names);
+        const float* values = scaled.ReadData<float>();
+        for (size_t i = 0; i < input.size(); ++i)
+            Check(values[i] == static_cast<float>(i + 1), "column statistics follow the feature order");
+    };
+    check_values(table.norm_channel_names);
+    check_values({});  // rows built directly in the model's own order
+    for (const auto& names : std::vector<std::vector<std::string>>{{"x2"}, {"x2", "x1"}}) {
+        bool refused = false;
+        try {
+            (void)NormalizeModelInput(rows, table, {2}, names);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, "partial and reordered column names cannot bypass the trained order");
+    }
+    table.norm_channel_names.clear();
+    check_values({"x1", "x2"});  // a saved model without names
+}
+
 // The model's inputs by name, in training order: the columns the Arrow and
 // Parquet batchers read (label, text, "__" and role-excluded columns out).
 void CheckFeatureNames() {
@@ -260,9 +331,15 @@ void CheckFeatureNames() {
 
 int main() {
     try {
+        std::optional<cyxwiz::test::RequestedTestDevice> request;
+        if (!cyxwiz::test::ReadRequestedTestDevice(request)) return 1;
+        const cyxwiz::test::RequestedTestDevice cpu{cyxwiz::DeviceType::CPU, 0, "cpu"};
+        if (!cyxwiz::test::ActivateTestDevice(request.value_or(cpu))) return 1;
         CheckTyped();
         CheckMeasuredAndKept();
         CheckRules();
+        CheckChannelGroups();
+        CheckColumnOrder();
         CheckStdZero();
         CheckFeatureNames();
     } catch (const std::exception& e) {

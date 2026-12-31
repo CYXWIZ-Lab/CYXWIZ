@@ -13,6 +13,8 @@
 #include "core/arrow_dataset.h"
 #include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
+#include "core/feature_column_gather.h"
+#include "core/file_order_split.h"
 #include "core/label_policy.h"
 #include "core/missing_values.h"
 #include "core/parquet_arrow_batcher.h"
@@ -20,7 +22,11 @@
 #include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
+#include <parquet/properties.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -83,6 +89,15 @@ std::string FirstBatchError(cyxwiz::ArrowDatasetBatcher& batcher, size_t& batch_
 }  // namespace
 
 int main() {
+    {
+        using Ends = std::pair<int64_t, int64_t>;
+        constexpr auto max_rows = (std::numeric_limits<int64_t>::max)();
+        Check(cyxwiz::FileOrderSplitEnds(10, 0.7f, 0.f) == Ends{7, 10} &&
+                  cyxwiz::FileOrderSplitEnds(16'777'219, 1.f, 0.f) == Ends{16'777'219, 16'777'219} &&
+                  cyxwiz::FileOrderSplitEnds(16'777'219, 0.5f, 0.5f) == Ends{8'388'609, 16'777'218} &&
+                  cyxwiz::FileOrderSplitEnds(max_rows, 1.f, 1.f) == Ends{max_rows, max_rows},
+              "file-order split endpoints preserve large counts and cannot wrap");
+    }
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) {
         std::cerr << "the requested device could not be activated\n";
         return 1;
@@ -271,6 +286,48 @@ int main() {
         std::filesystem::remove(path, ec);
     }
 
+    // Without Parquet statistics, a missing value must still be refused
+    // before a raw gather, including sample previews and resumed epochs.
+    for (const bool label_null : {false, true}) {
+        const auto path = std::filesystem::temp_directory_path() /
+            ("cyxwiz_nulls_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".parquet");
+        const auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("label", arrow::float64())});
+        const auto clean = Doubles({0, 1, 1, 0}, false), missing = Doubles({0, nan, 1, 0}, true);
+        const auto table = arrow::Table::Make(schema, {label_null ? clean : missing, label_null ? missing : clean});
+        auto file = arrow::io::FileOutputStream::Open(path.string());
+        parquet::WriterProperties::Builder properties;
+        properties.disable_statistics();
+        if (!file.ok() || !parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *file, 2,
+                                                       properties.build()).ok() || !(*file)->Close().ok()) {
+            Check(false, "write the no-statistics Parquet fixture");
+            continue;
+        }
+        const std::string column = label_null ? "label" : "x";
+        auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "no_statistics_" + column);
+        Check(dataset && dataset->NullCount(column) < 0, "fixture omits null statistics for " + column);
+        if (dataset) {
+            cyxwiz::ParquetArrowBatcher batcher(dataset, "label", 4, false, 1.0f, true);
+            batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+            for (int operation = 0; operation < 3; ++operation) {
+                bool refused = false;
+                try {
+                    batcher.Reset();
+                    if (operation == 0) (void)batcher.GetSourceSamples({1});
+                    else if (operation == 1) (void)batcher.GetNextBatch();
+                    else batcher.SkipBatches(1);
+                } catch (const cyxwiz::MissingValuesError& e) {
+                    const auto& columns = e.Columns();
+                    refused = columns.size() == 1 && columns[0].name == column && columns[0].label == label_null &&
+                              columns[0].rows == 1 && columns[0].at_least;
+                }
+                Check(refused, "missing " + column + " without statistics, operation " + std::to_string(operation));
+            }
+        }
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
     // From a Parquet file, the rest of TOFIX223 0.3b (TAB-18): a uint64 feature
     // column is read (it was all zeros), and a text label the run's label
     // policy does not hold is refused, naming it (it was trained as class 0).
@@ -291,6 +348,124 @@ int main() {
         batcher->SetRoleTransform(transform);
         return batcher;
     };
+    // Numeric class IDs are validated before narrowing. The same four rows
+    // exercise Arrow gathers, resident features, and the Parquet reader.
+    const auto check_labels = [&](const std::string& name, const std::shared_ptr<arrow::ChunkedArray>& labels,
+                                  const cyxwiz::RoleTransform& transform, const std::vector<int32_t>& expected,
+                                  const std::string& refusal) {
+        const auto schema = arrow::schema({arrow::field("x", arrow::int64()), arrow::field("label", labels->type())});
+        const auto table = arrow::Table::Make(schema, {Ints({10, 20, 30, 40}), labels});
+        const auto verify = [&](cyxwiz::IBatcher& batcher, const std::string& route) {
+            const std::string what = name + " " + route;
+            std::string error;
+            try {
+                batcher.SetRoleTransform(transform);
+                batcher.Reset();
+                const auto batch = batcher.GetNextBatch();
+                if (refusal.empty()) {
+                    Check(batch.size == 4 && batch.labels.Shape() == std::vector<size_t>{4} &&
+                              batch.labels.GetDataType() == cyxwiz::DataType::Int32,
+                          what + " returns one Int32 ID per row");
+                    if (batch.labels.NumElements() == 4 && batch.labels.GetDataType() == cyxwiz::DataType::Int32) {
+                        const auto* values = batch.labels.ReadData<int32_t>();
+                        Check(std::vector<int32_t>(values, values + 4) == expected, what + " preserves exact IDs");
+                    }
+                    const auto selected = batcher.GetSourceSamples({2, 0, 2, 1});
+                    Check(selected && selected->labels.NumElements() == 4, what + " returns selected rows");
+                    if (selected && selected->labels.NumElements() == 4) {
+                        const auto* values = selected->labels.ReadData<int32_t>();
+                        Check(std::vector<int32_t>(values, values + 4) ==
+                                  std::vector<int32_t>{expected[2], expected[0], expected[2], expected[1]},
+                              what + " keeps repeated and reordered IDs");
+                    }
+                }
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            Check(refusal.empty() ? error.empty() : error.find(refusal) != std::string::npos,
+                  what + " expected '" + refusal + "', got '" + error + "'");
+        };
+        auto source = std::make_shared<cyxwiz::ArrowDataset>(table, name);
+        for (const bool resident : {false, true}) {
+            cyxwiz::ArrowDatasetBatcher batcher(source, "label", 4, false, 1.0f, true, "", 0, 0,
+                                                cyxwiz::BatcherPhase::Train, 0.f, 42, false, "none", "max", 42,
+                                                transform.labels);
+            batcher.SetDeviceResidentFeatures(resident);
+            verify(batcher, resident ? "Arrow resident" : "Arrow gathered");
+        }
+        std::shared_ptr<cyxwiz::ParquetBackedDataset> dataset;
+        const auto file = "cyxwiz_refusals_" + name + "_" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".parquet";
+        auto disk = parquet_batcher_of(table, file, transform.labels, dataset);
+        if (disk) verify(*disk, "Parquet");
+        disk.reset();
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::temp_directory_path() / file, ec);
+    };
+    {
+        constexpr int32_t upper = (std::numeric_limits<int32_t>::max)();
+        constexpr int32_t lower = (std::numeric_limits<int32_t>::min)();
+        const auto raw = cyxwiz::test::ClassIndexTargets();
+        const auto chunked = std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{
+            Ints({16777217, -100})->chunk(0), Ints({})->chunk(0), Ints({upper, lower})->chunk(0)});
+        check_labels("exact_signed", chunked, raw, {16777217, -100, upper, lower}, "");
+        check_labels("exact_double", Doubles({0, 16777217, -100, upper}, false), raw,
+                     {0, 16777217, -100, upper}, "");
+        check_labels("fraction", Doubles({0, 1.00000001, 1, 0}, false), raw, {}, "whole number");
+        check_labels("onehot_fraction", Doubles({0, 1.00000001, 1, 0}, false),
+                     cyxwiz::test::OneHotTargets(2), {}, "whole number");
+        check_labels("signed_overflow", Ints({0, 1, int64_t{upper} + 1, 0}), raw, {}, "Int32 range");
+        check_labels("signed_underflow", Ints({0, 1, int64_t{lower} - 1, 0}), raw, {}, "Int32 range");
+        check_labels("class_nan", Doubles({0, nan, 1, 0}, false), raw, {}, "missing values");
+        check_labels("onehot_size", Ints({0, 1, 1, 0}),
+                     cyxwiz::test::OneHotTargets((std::numeric_limits<size_t>::max)() / 4 + 1),
+                     {}, "one-hot targets exceed");
+        arrow::UInt64Builder wide;
+        (void)wide.AppendValues({0, 1, (std::numeric_limits<uint64_t>::max)(), 0});
+        std::shared_ptr<arrow::Array> array;
+        (void)wide.Finish(&array);
+        check_labels("unsigned_overflow", std::make_shared<arrow::ChunkedArray>(array), raw, {}, "Int32 range");
+        // Policy labels use a double vocabulary. Preserve exact large IDs
+        // and reject collisions in both signed and unsigned sources.
+        const auto refuses_collision = [](const arrow::ChunkedArray& column) {
+            cyxwiz::LabelPass vocabulary(cyxwiz::LabelMode::ClassIndex, "label", 2);
+            try {
+                vocabulary.Add(column);
+            } catch (const std::runtime_error& e) {
+                return std::string(e.what()).find("represented exactly") != std::string::npos;
+            }
+            return false;
+        };
+        constexpr int64_t large = int64_t{1} << 53;
+        Check(refuses_collision(*Ints({large, large + 1})) && refuses_collision(*Ints({-large - 1})) &&
+                  refuses_collision(arrow::ChunkedArray(array)), "mapped 64-bit labels cannot silently merge");
+        cyxwiz::LabelPass precise(cyxwiz::LabelMode::ClassIndex, "label", 2);
+        precise.Add(*Ints({large, large + 2}));
+        const auto two_ids = precise.Finish();
+        Check(two_ids->ClassOf(static_cast<double>(large)) == 0 &&
+                  two_ids->ClassOf(static_cast<double>(large + 2)) == 1, "exact large class IDs stay distinct");
+        arrow::BooleanBuilder flags;
+        for (bool value : {true, false, false, true}) (void)flags.Append(value);
+        (void)flags.Finish(&array);
+        check_labels("bool_class", std::make_shared<arrow::ChunkedArray>(array), raw, {1, 0, 0, 1}, "");
+        // The constructors already reject raw text. Exercise the gather's
+        // own refusal if an unsupported type reaches it independently.
+        const int64_t row = 0;
+        int32_t id = 17;
+        bool refused = false;
+        try {
+            (void)cyxwiz::GatherClassColumn("test", "label", *Strings({"dog"}), &row, 1, 1, &id);
+        } catch (const std::runtime_error& e) {
+            refused = std::string(e.what()).find("cannot read as a number") != std::string::npos;
+        }
+        Check(refused && id == 17, "unsupported class types must not silently leave an output untouched");
+        auto mapped = raw;
+        cyxwiz::LabelPass pass(cyxwiz::LabelMode::ClassIndex, "label", 2);
+        pass.Add(*Strings({"cat", "dog"}));
+        mapped.labels = pass.Finish();
+        check_labels("policy", Strings({"dog", "cat", "cat", "dog"}), mapped, {1, 0, 0, 1}, "");
+    }
     {
         arrow::UInt64Builder wide;
         (void)wide.AppendValues({3, 5, 7, 9});

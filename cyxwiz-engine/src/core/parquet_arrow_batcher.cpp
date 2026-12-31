@@ -6,6 +6,7 @@
 #include "label_column_resolver.h"
 #include "label_vocabulary.h"
 #include "class_label_range.h"
+#include "file_order_split.h"
 #include "missing_values.h"
 #include "time_to_event_target.h"
 #include "feature_column_gather.h"
@@ -601,27 +602,26 @@ void ParquetArrowBatcher::AssignRowGroups() {
     }
     split_phase_ = effective_phase;
 
-    const float safe_train_split = std::clamp(train_split_, 0.0f, 1.0f);
-    const float safe_val_split = std::clamp(val_split_, 0.0f, 1.0f);
-    int train_cutoff = static_cast<int>(total_groups * safe_train_split);
-    int val_cutoff = total_groups;
+    // Marked groups use their partition column, irrespective of ratios.
+    if (!partition_column_.empty()) {
+        assigned_row_groups_.reserve(total_groups);
+        for (int i = 0; i < total_groups; ++i) assigned_row_groups_.push_back(i);
+        return;
+    }
+    const auto [train_end, val_end] = FileOrderSplitEnds(total_groups, train_split_, val_split_);
+    int train_cutoff = static_cast<int>(train_end);
+    const int val_cutoff = static_cast<int>(val_end);
 
-    if (safe_val_split > 0.0f) {
-        val_cutoff = train_cutoff + static_cast<int>(total_groups * safe_val_split);
-        train_cutoff = std::clamp(train_cutoff, 0, total_groups);
-        val_cutoff = std::clamp(val_cutoff, train_cutoff, total_groups);
-    } else if (safe_train_split >= 1.0f) {
-        train_cutoff = total_groups;
-    } else if (total_groups >= 2) {
-        train_cutoff = std::max(1, std::min(train_cutoff, total_groups - 1));
-    } else {
-        train_cutoff = total_groups;
+    // The two-way split reserves at least one group per side when possible.
+    if (val_split_ <= 0.f && train_split_ < 1.f) {
+        if (total_groups >= 2)
+            train_cutoff = std::clamp(train_cutoff, 1, total_groups - 1);
+        else
+            train_cutoff = total_groups;
     }
 
     assigned_row_groups_.reserve(total_groups);
-    if (!partition_column_.empty()) {
-        for (int i = 0; i < total_groups; ++i) assigned_row_groups_.push_back(i);
-    } else if (effective_phase == BatcherPhase::Train) {
+    if (effective_phase == BatcherPhase::Train) {
         for (int i = 0; i < train_cutoff; ++i) assigned_row_groups_.push_back(i);
     } else if (effective_phase == BatcherPhase::Val) {
         for (int i = train_cutoff; i < val_cutoff; ++i) assigned_row_groups_.push_back(i);
@@ -834,8 +834,8 @@ std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
 // -----------------------------------------------------------------------------
 
 // Empty feature or label cells refuse the run, as on the in-memory path. The
-// counts come from the file's row-group statistics, so no data is read; NaN
-// in a float column is not in them and shows as a non-finite loss instead.
+// counts come from the file's row-group statistics, so no data is read.
+// FillRows checks missing statistics and NaNs before publishing a batch.
 void ParquetArrowBatcher::RefuseMissingValues() const {
     if (missing_values_checked_ || !dataset_) return;
     const auto schema = dataset_->GetSchema();
@@ -846,8 +846,7 @@ void ParquetArrowBatcher::RefuseMissingValues() const {
         const std::string& name = schema->field(col)->name();
         const int64_t nulls = dataset_->NullCount(name);
         if (nulls < 0) {
-            spdlog::warn("ParquetArrowBatcher: the file has no null count for column '{}'; its empty cells "
-                         "are not checked before training", name);
+            spdlog::debug("ParquetArrowBatcher: no null count for column '{}'; checking loaded row groups", name);
             return;
         }
         MissingColumn c;
@@ -1010,6 +1009,21 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     const int num_cols_in_table = table.num_columns();
     const int64_t num_rows = table.num_rows();
+    // Some Parquet files omit null statistics. Check the loaded columns
+    // before any worker can read the unspecified storage of a null cell.
+    std::vector<MissingColumn> nan_columns;
+    const auto check_nulls = [&](int index, bool target) {
+        if (index < 0 || index >= num_cols_in_table) return;
+        const auto& column = *table.columns()[static_cast<size_t>(index)];
+        if (column.null_count() == 0) return;
+        auto missing = CountMissingColumn(table.schema()->field(index)->name(), column, target);
+        missing.at_least = true;
+        nan_columns.push_back(std::move(missing));
+    };
+    for (int index : feature_cols_) check_nulls(index, false);
+    for (int index : label_col_indices_) check_nulls(index, true);
+    if (!nan_columns.empty())
+        ThrowIfMissingValues("ParquetArrowBatcher", nan_columns, dataset_ ? dataset_->GetNumRows() : -1);
     // Every column goes through the one typed reader, for any chunking (TOFIX223
     // 0.3b, TAB-18: a chunked column, a uint64 column or an unread type was
     // left 0). Types are checked here, before the workers: a throw inside one
@@ -1057,7 +1071,6 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
     // NaN in a float column is a missing value, as on the in-memory path. The
     // file's statistics count no NaN, so the rows are checked as they are
     // read, here on the calling thread after the workers.
-    std::vector<MissingColumn> nan_columns;
     const auto count_nan = [&](int col, const float* first, size_t stride, bool label) {
         if (col < 0 || col >= num_cols_in_table) return;
         const auto id = table.schema()->field(col)->type()->id();
@@ -1089,34 +1102,31 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
         // Each label cell's class through the run's label policy (a text, or
         // a number it renumbers). Empty cells, NaN and empty texts are
         // missing labels, refused below.
-        std::vector<int32_t> classes(n, 0);
-        const int64_t missing_labels = ClassesOfRows(*label_policy_, label, rows, n, classes.data(),
+        std::vector<int32_t> classes(float_targets ? n : 0);
+        const int64_t missing_labels = ClassesOfRows(*label_policy_, label, rows, n,
+                                                     float_targets ? classes.data() : batch_labels.data() + dst,
                                                      BatcherPhaseName(split_phase_));
-        for (size_t b = 0; b < n; ++b) {
-            // The class number in every label form: a scalar target (BCE)
-            // reads it as a float.
-            if (float_targets) {
+        if (float_targets) {
+            // A scalar target (BCE) reads the policy's class as a float.
+            for (size_t b = 0; b < n; ++b)
                 batch_labels_float[(dst + b) * regression_target_width] = static_cast<float>(classes[b]);
-            } else {
-                batch_labels[dst + b] = classes[b];
-            }
         }
         if (missing_labels > 0)
             nan_columns.push_back({table.schema()->field(label_col_idx_)->name(), missing_labels, true, true, 0,
                                    IsTextLabelType(*label.type())});
     } else {
         RequireNumberColumns("ParquetArrowBatcher", table, {label_col_idx_}, "label", /*allow_bool=*/true);
-        std::vector<float> values(n, 0.0f);
-        GatherNumberColumn(label, rows, n, num_rows, values.data(), 1);
-        count_nan(label_col_idx_, values.data(), 1, true);
-        refuse_nan();
-        for (size_t b = 0; b < n; ++b) {
-            if (float_targets) {
-                batch_labels_float[(dst + b) * regression_target_width] = values[b];
-            } else {
-                batch_labels[dst + b] = WholeClassLabel("ParquetArrowBatcher", label_column_, values[b]);
-            }
+        if (float_targets) {
+            float* const first = batch_labels_float.data() + dst * regression_target_width;
+            GatherNumberColumn(label, rows, n, num_rows, first, regression_target_width);
+            count_nan(label_col_idx_, first, regression_target_width, true);
+        } else {
+            const auto nans = GatherClassColumn("ParquetArrowBatcher", label_column_, label, rows, n,
+                                                num_rows, batch_labels.data() + dst);
+            if (nans > 0)
+                nan_columns.push_back({label_column_, nans, true, true, nans, false});
         }
+        refuse_nan();
     }
 
     if (float_targets && label_col_indices_.size() > 1) {
@@ -1166,7 +1176,7 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
         std::vector<size_t> label_shape = {rows_filled};
         batch.labels = HostBatchTensor(kUploader, "labels", label_shape, batch_labels.data(), DataType::Int32);
     } else if (target_form_ == TargetForm::OneHot && label_col_idx_ >= 0) {
-        std::vector<float> onehot(rows_filled * num_classes_, 0.0f);
+        std::vector<float> onehot(OneHotElements("ParquetArrowBatcher", rows_filled, num_classes_), 0.0f);
         for (size_t i = 0; i < rows_filled; ++i) {
             const int lbl = batch_labels[i];
             CheckClassLabelInWidth("ParquetArrowBatcher", lbl, num_classes_);
@@ -1332,6 +1342,7 @@ bool ParquetArrowBatcher::VisitPartColumns(const std::vector<std::string>& colum
 
 std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
     if (!dataset_ || indices.empty()) return std::nullopt;
+    RefuseMissingValues();
     const size_t total = static_cast<size_t>(dataset_->GetNumRows());
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     std::vector<float> batch_data(indices.size() * num_features_, 0.0f);
