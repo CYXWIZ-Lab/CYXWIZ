@@ -133,7 +133,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     else if (source_count == 1) policy.label_column = SourceColumn(policy.label_column, feeder, nodes, links);
     if (time_to_event) {
         policy.continuous_target = false;
-        policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : EventColumnOf(*split, nullptr);
+        policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : DeclaredColumn(*split, "event_column");
     } else if (const auto model = FittedModelStepOf(nodes, links);
                model && model->kind == CrossValidationTarget::TimeToEvent) {
         // A graph that trains nothing, its time-to-event model fitted by the
@@ -147,7 +147,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         const std::string split_label = param(*split, "label_column");
         const bool own_label =
             !split_label.empty() && split_label != model->time_column && split_label != model->event_column;
-        if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
+        if (const std::string split_event = DeclaredColumn(*split, "event_column"); !split_event.empty())
             policy.stratify_column = split_event;
         else if (!own_label) {
             policy.stratify_column = model->event_column;

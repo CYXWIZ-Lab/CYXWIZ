@@ -97,12 +97,13 @@ in order, and the load says so.
 Training, validation and test roles come from the graph's Data Split, not
 from this node.
 
-For a table file, **Skip first rows** leaves out rows above the header (or
-above the first row, when the file has no header), and **Limit rows** loads
-at most that many: only those are split and trained on. To keep only some
-rows by value, filter them in Data Studio's Prepare job or with a [Row
-Filter](row-filter-dialog.md) or SQL Query node. The line **Columns** names
-the label and opens the **Columns** tab.
+For a CSV or TSV file, **Skip first rows** leaves out rows above the header
+(or above the first row, when the file has no header), and **Limit rows**
+loads at most that many: only those are split and trained on. Any other
+file, and a file used as **Text**, is read whole, so both are dimmed. To
+keep only some rows by value, filter them in Data Studio's Prepare job or
+with a [Row Filter](row-filter-dialog.md) or SQL Query node. The line
+**Columns** names the label and opens the **Columns** tab.
 
 ### Sequence columns for token tagging
 
@@ -200,7 +201,9 @@ or use **Unload from memory** first.
 The **Columns** tab has a row for each column of the data. It works before
 **Apply**, from the start of the file, and again from the whole table once
 it is loaded. Nothing you change here reaches the graph before **Apply**;
-one Undo on the canvas takes an Apply back.
+one Undo on the canvas takes an Apply back. When that Apply had read the
+data in another way, such as without a column, the node is *Not loaded*
+after the Undo, and Apply or Train reads it again.
 
 | Part of a row | What it says |
 | --- | --- |
@@ -248,6 +251,11 @@ These are the same settings as the roles in Data Studio's
 [Profile](../user-guide/data-studio/profile.md): a role set there shows
 here, and the other way round. A Data Split that names its own label column
 goes first, and the page says so.
+
+A column can have no name: pandas writes the index of a table so. It can be
+an input, be turned off or take a role; to use it as the label or the event,
+give it a name in the file first. A column whose cells no type can read
+stays off, and says why.
 
 **Read it from the file**, off, leaves the column in the file: it takes no
 memory, and no step of the graph can read it. Its row stays, so that you can

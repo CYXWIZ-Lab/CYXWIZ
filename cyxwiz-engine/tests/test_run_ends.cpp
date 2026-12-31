@@ -272,17 +272,19 @@ void TestAccumulation(const fs::path& work) {
           "no gradient is lost or used twice: resumed, it ends on the uncut run's weights" + Ended(gone_on));
 }
 
+// 60 batches at most: on OpenCL a run of more than 64 multiplies with BLAS, which
+// rounds otherwise (ScopedLinearExecution::ShortRun).
 void TestSchedule() {
     for (const std::string& schedule : {"warmup_cosine", "one_cycle", "warmup_linear"}) {
         auto short_run = Config();
         short_run.epochs = 1;
         short_run.lr_schedule = schedule;
         auto config = short_run;
-        config.epochs = 40;
+        config.epochs = 10;
         config.loader.stop_after_steps = 6;
         const Run cut = Train(config), whole = Train(short_run);
         Check(cut.batches == 6 && !cut.weights.empty() && cut.weights == whole.weights,
-              schedule + ": 40 epochs stopped after 6 steps are scheduled as a run of 6 steps, bit for bit" + Ended(cut));
+              schedule + ": 10 epochs stopped after 6 steps are scheduled as a run of 6 steps, bit for bit" + Ended(cut));
     }
 }
 

@@ -605,15 +605,15 @@ void TrainingExecutor::GiveDeviceBack() {
     batchers_ = {};
     // After an out-of-memory error the device may refuse the wait too; what is
     // free goes back all the same.
-    try {
-        af::sync();
-    } catch (const af::exception&) {
-    }
-    try {
-        af::deviceGC();
-    } catch (const af::exception& e) {
-        spdlog::warn("TrainingExecutor: the device did not take its memory back: {}", e.what());
-    }
+    const auto free = [](const auto& step) {
+        try {
+            step();
+        } catch (const af::exception& e) {
+            spdlog::warn("TrainingExecutor: the device did not take its memory back: {}", e.what());
+        }
+    };
+    free([] { af::sync(); });
+    free([] { af::deviceGC(); });
 }
 
 TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& round, int batch_size) {

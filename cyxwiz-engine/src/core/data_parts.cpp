@@ -7,6 +7,8 @@
 #include <charconv>
 #include <limits>
 #include <memory>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -207,13 +209,35 @@ int LabelColumn(const SetColumns& set) {
 // first, which may be the label.
 bool IsNamedInput(const SetColumns& set, size_t at) { return IsInput(set[at]) && FindColumn(set, set[at].name) == static_cast<int>(at); }
 
+// Each name's first column, for a look at many of them.
+std::unordered_map<std::string_view, size_t> FirstOfName(const SetColumns& set) {
+    std::unordered_map<std::string_view, size_t> first;
+    first.reserve(set.size());
+    for (size_t i = 0; i < set.size(); ++i) first.emplace(set[i].name, i);
+    return first;
+}
+
 // The columns pins read by name, by position in the set.
 std::vector<bool> NamedColumns(const std::vector<DataPin>& pins, const SetColumns& set) {
     std::vector<bool> named(set.size(), false);
+    const auto first = FirstOfName(set);
     for (const DataPin& pin : pins)
         for (const std::string& name : pin.columns)
-            if (const int at = FindColumn(set, name); at >= 0) named[static_cast<size_t>(at)] = true;
+            if (const auto at = first.find(name); at != first.end()) named[at->second] = true;
     return named;
+}
+
+using PinNames = std::unordered_set<std::string>;
+PinNames NamesOf(const std::vector<DataPin>& pins) {
+    PinNames names;
+    for (const DataPin& pin : pins) names.insert(pin.name);
+    return names;
+}
+
+std::string FreeName(const std::string& name, const PinNames& taken) {
+    std::string free = name;
+    for (int number = 2; taken.count(free); ++number) free = name + " " + std::to_string(number);
+    return free;
 }
 
 DataPin LabelPin(const std::string& name, const SetColumns& set) {
@@ -233,6 +257,8 @@ std::string PinNameOf(const SetColumn& column, size_t at) {
 // A pin for every input that no pin of `pins` reads, at the end of it.
 void AddUnread(std::vector<DataPin>& pins, const SetColumns& set) {
     const std::vector<bool> named = NamedColumns(pins, set);
+    const auto first = FirstOfName(set);
+    PinNames taken = NamesOf(pins);
     for (size_t i = 0; i < set.size(); ++i) {
         const SetColumn& column = set[i];
         if (named[i] || !IsInput(column)) continue;
@@ -249,17 +275,18 @@ void AddUnread(std::vector<DataPin>& pins, const SetColumns& set) {
             pin.name = columns == 1 ? PinNameOf(column, i) : word;
             pin.from = DataPin::From::Together;
         } else {
-            if (!IsNamedInput(set, i)) continue;
+            if (first.at(column.name) != i) continue;  // as IsNamedInput
             pin.name = PinNameOf(column, i);
             pin.columns = {column.name};
         }
-        pin.name = FreePinName(pin.name, pins);
+        pin.name = FreeName(pin.name, taken);
+        taken.insert(pin.name);
         pins.push_back(std::move(pin));
     }
     const int label = LabelColumn(set);
     const bool has_label = std::any_of(pins.begin(), pins.end(), [](const DataPin& p) { return p.from == DataPin::From::Label; });
     if (label >= 0 && !has_label && !named[static_cast<size_t>(label)])
-        pins.push_back(LabelPin(FreePinName(PinNameOf(set[static_cast<size_t>(label)], static_cast<size_t>(label)), pins), set));
+        pins.push_back(LabelPin(FreeName(PinNameOf(set[static_cast<size_t>(label)], static_cast<size_t>(label)), taken), set));
 }
 
 bool IsDataAndLabels(const std::vector<DataPin>& pins) {
@@ -432,11 +459,11 @@ std::vector<DataPin> ReadablePins(const std::string& text) { return PinsReader(t
 
 std::string PinsProblem(const std::vector<DataPin>& pins) {
     if (pins.empty()) return "The Data Loader has no pins. Add one, or match them to the data again.";
+    std::unordered_set<std::string_view> names;
     for (size_t i = 0; i < pins.size(); ++i) {
         const DataPin& pin = pins[i];
         if (Trimmed(pin.name).empty()) return "Pin " + std::to_string(i + 1) + " of the Data Loader has no name. Give it one.";
-        for (size_t k = 0; k < i; ++k)
-            if (pins[k].name == pin.name) return "Two pins of the Data Loader are named " + Quoted(pin.name) + ". Rename one of them.";
+        if (!names.insert(pin.name).second) return "Two pins of the Data Loader are named " + Quoted(pin.name) + ". Rename one of them.";
         const auto type = TypesOfData::Instance().Find(pin.type);
         const std::string which = "Pin " + Quoted(pin.name);
         if (!type)
@@ -484,12 +511,7 @@ std::vector<DataPin> PinsForSet(const SetColumns& set) {
 }
 
 std::string FreePinName(const std::string& name, const std::vector<DataPin>& pins) {
-    const auto taken = [&](const std::string& n) {
-        return std::any_of(pins.begin(), pins.end(), [&](const DataPin& pin) { return pin.name == n; });
-    };
-    std::string free = name;
-    for (int number = 2; taken(free); ++number) free = name + " " + std::to_string(number);
-    return free;
+    return FreeName(name, NamesOf(pins));
 }
 
 std::vector<int> ColumnsOfPin(const std::vector<DataPin>& pins, size_t pin, const SetColumns& set) {

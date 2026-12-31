@@ -44,7 +44,10 @@ TableHead ReadCsvHead(const TableHeadSource& source) {
     auto read = arrow::csv::ReadOptions::Defaults();
     read.skip_rows = source.skip_rows;
     read.use_threads = false;
-    read.block_size = static_cast<int32_t>(std::clamp<int64_t>(bytes, 1, kCsvBytes));
+    // The types are those of the reader's first block: the load of some rows
+    // keeps the block the reader has.
+    const int64_t block = std::min<int64_t>(std::max<int64_t>(1, bytes), source.max_rows > 0 ? read.block_size : kCsvBytes);
+    read.block_size = static_cast<int32_t>(block);
     read.autogenerate_column_names = !source.has_header;
     auto parse = arrow::csv::ParseOptions::Defaults();
     parse.newlines_in_values = true;
@@ -62,7 +65,11 @@ TableHead ReadCsvHead(const TableHeadSource& source) {
     if (!table.ok()) return Refused("The rows of the file cannot be read: " + table.status().message());
     TableHead head;
     head.table = *table;
-    if (bytes <= kCsvBytes) head.rows_in_all = head.table->num_rows();
+    if (bytes <= block) head.rows_in_all = head.table->num_rows();
+    if (source.max_rows > 0 && head.table->num_rows() >= source.max_rows) {
+        head.table = head.table->Slice(0, source.max_rows);
+        head.rows_in_all = source.max_rows;
+    }
     return head;
 }
 
@@ -158,7 +165,11 @@ TableHead ReadArrowHead(const std::string& path, int64_t max_rows) {
         if (const auto status = (*stream)->ReadNext(&first); !status.ok()) return Refused("Could not read Arrow stream rows: " + status.message());
     }
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches;
-    if (first) batches.push_back(first->Slice(0, max_rows));
+    if (first) {
+        batches.push_back(first->Slice(0, max_rows));
+        // The reader takes the places of the cells as the file gives them.
+        if (const auto status = batches.back()->ValidateFull(); !status.ok()) return Refused("The rows of the file are damaged: " + status.message());
+    }
     const auto table = arrow::Table::FromRecordBatches(schema, batches);
     if (!table.ok()) return Refused("Not a readable Arrow / Feather file: " + table.status().message());
     head.table = *table;
@@ -166,25 +177,11 @@ TableHead ReadArrowHead(const std::string& path, int64_t max_rows) {
 }
 
 TableHead ReadTableHead(const TableHeadSource& source) {
-    TableHead head;
-    if (source.format == "csv" || source.format == "tsv") {
-        head = ReadCsvHead(source);
-    } else if (source.format == "json") {
-        head = ReadJsonHead(source);
-    } else if (source.format == "parquet") {
-        head = ReadParquetHead(source.path, 0, 4);
-    } else if (source.format == "feather" || source.format == "arrow") {
-        head = ReadArrowHead(source.path, kMostRows);
-    } else {
-        return Refused("A file of this type is read when it is applied.");
-    }
-    if (head.table && source.max_rows > 0 && head.table->num_rows() >= source.max_rows) {
-        head.table = head.table->Slice(0, source.max_rows);
-        head.rows_in_all = source.max_rows;
-    } else if (source.max_rows > 0) {
-        head.rows_in_all = std::min(head.rows_in_all, source.max_rows);
-    }
-    return head;
+    if (source.format == "csv" || source.format == "tsv") return ReadCsvHead(source);
+    if (source.format == "json") return ReadJsonHead(source);
+    if (source.format == "parquet") return ReadParquetHead(source.path, 0, 4);
+    if (source.format == "feather" || source.format == "arrow") return ReadArrowHead(source.path, kMostRows);
+    return Refused("A file of this type is read when it is applied.");
 }
 
 }  // namespace cyxwiz

@@ -139,9 +139,7 @@ void DataInputDialog::FollowColumns() {
         } else if (words) {
             source.fixed.emplace();
             reads(text_column_, cyxwiz::kTextType);
-            // As the run finds it (DataInputLabelColumn).
-            const std::string& label = columns_page_->Saved().label;
-            reads(label.empty() ? std::string(text_label_column_) : label, cyxwiz::kCategoryType, true);
+            reads(text_label_column_, cyxwiz::kCategoryType, true);
         }
         if (source.fixed) source.fixed_note = kChosenOnSource;
         if (IsHdf5Source()) source.label_note = "The label is chosen in the HDF5 hierarchy on the Source tab.";

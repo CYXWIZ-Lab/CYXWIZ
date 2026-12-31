@@ -22,6 +22,7 @@ using Types = std::vector<std::shared_ptr<const TypeOfData>>;
 using FirstOfName = std::unordered_map<std::string_view, size_t>;
 
 const char* const kDrawnBy = "the Data Loader draws the rows by it: change its Weight column there";
+const char* const kNoName = "the column has no name to choose it by: give it one in the file first";
 const char* const kStoredAsText = "numbers stored as text are not an input until you turn them on";
 
 std::string CountOfRows(size_t count, size_t rows) {
@@ -213,6 +214,21 @@ void WriteSavedColumns(const SavedColumns& before, const SavedColumns& now, std:
     if (now.roles != before.roles) write(kRolesParameter, now.roles.empty() ? std::string() : json(now.roles));
 }
 
+SavedColumns EditsOn(const SavedColumns& before, const SavedColumns& edited, SavedColumns now) {
+    if (edited.label != before.label) now.label = edited.label;
+    if (edited.event != before.event) now.event = edited.event;
+    if (edited.loaded != before.loaded) now.loaded = edited.loaded;
+    const auto each = [](const auto& was, const auto& is, auto& of) {
+        for (const auto& [column, value] : was)
+            if (!is.count(column)) of.erase(column);
+        for (const auto& [column, value] : is)
+            if (const auto old = was.find(column); old == was.end() || old->second != value) of[column] = value;
+    };
+    each(before.types, edited.types, now.types);
+    each(before.roles, edited.roles, now.roles);
+    return now;
+}
+
 bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there, const std::vector<std::string>& needed) {
     const std::unordered_set<std::string_view> names(there.begin(), there.end());
     if (!names.count(saved.label)) saved.label.clear();
@@ -222,13 +238,17 @@ bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there
     always.insert(saved.label);
     always.insert(saved.event);
     std::vector<std::string> now;
-    bool any = false;
+    std::unordered_set<std::string_view> taken;  // a list of names reads the first of two equal ones
+    bool any = false, same = loaded.size() == saved.loaded.size();
     for (const std::string& name : there) {
         const bool chosen = loaded.count(name) > 0;
         any = any || chosen;
-        if (chosen || (!name.empty() && always.count(name))) now.push_back(name);
+        if ((!chosen && (name.empty() || !always.count(name))) || !taken.insert(name).second) continue;
+        now.push_back(name);
+        same = same && chosen;
     }
-    if (any) saved.loaded = std::move(now);
+    // The load takes them in the list's order, so one that fits stays as it is.
+    if (any && !(same && now.size() == loaded.size())) saved.loaded = std::move(now);
     return any;
 }
 
@@ -282,6 +302,7 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     }
 
     size_t in_use = 0;
+    const std::unordered_set<std::string_view> loaded(facts.saved.loaded.begin(), facts.saved.loaded.end());
     view.rows.reserve(set.size());
     for (size_t i = 0; i < set.size(); ++i) {
         const ColumnLook& look = facts.looks[i];
@@ -323,10 +344,11 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
             row.can_turn = false;
             row.use_note = "the loss reads it with the label";
         } else if (column.type.empty()) {
+            row.can_turn = false;
             row.type.reason = row.use_note = look.no_type;
-        } else if (!facts.saved.Loads(column.name) && column.name != facts.time_column) {
+        } else if (!loaded.empty() && !loaded.count(column.name) && column.name != facts.time_column) {
             row.use_note = "not read from the file: turn it on to read it";
-        } else if (column.name == facts.weight_column) {
+        } else if (!facts.weight_column.empty() && column.name == facts.weight_column) {
             row.can_turn = false;
             row.use_note = kDrawnBy;
         } else if (UseOfRole(role) != ColumnUse::Input) {
@@ -400,7 +422,9 @@ std::vector<TypeChoiceRow> TypeChoicesOf(const ColumnsFacts& facts, const Column
 std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& row) {
     const std::string no_type = row.type.id.empty() ? facts.looks[row.look].no_type : std::string();
     const bool drawn_by = !facts.weight_column.empty() && row.name == facts.weight_column;
-    const std::string label_first = facts.saved.label.empty() ? "Choose the label first: the loss reads the event with it." :
+    const std::string no_name = row.name.empty() ? kNoName : "";
+    const std::string label_first = !no_name.empty() ? no_name :
+                                    facts.saved.label.empty() ? "Choose the label first: the loss reads the event with it." :
                                     row.use == ColumnUse::Label ? "This column is the label. Choose another label first." : "";
     std::vector<UseChoice> choices = {
         {ColumnUse::Input, UseWord(ColumnUse::Input), "The model reads it.", drawn_by ? kDrawnBy : no_type},
@@ -412,7 +436,7 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
          "the value and its rows.\n"
          "A loss for numbers reads the values as they are, one a row: its last layer has one output.\n"
          "Of a table in memory with no step before the Data Split, compiling the graph already checks every row.",
-         no_type},
+         no_name.empty() ? no_type : no_name},
         {ColumnUse::Event, UseWord(ColumnUse::Event),
          "Read with the label by a loss that takes both (Cox Loss): 1 = the event happened, 0 = it had not when the row was followed for "
          "the last time. The label is then the time, a number above 0. Every row needs both. With another loss it is an input.\n"
@@ -435,13 +459,18 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
 void SetLoaded(ColumnsFacts& facts, const ColumnRow& row, bool loaded) {
     SavedColumns& saved = facts.saved;
     if (saved.Loads(row.name) == loaded) return;
-    // In the order of the file, as the load takes them.
-    std::unordered_set<std::string_view> names(saved.loaded.begin(), saved.loaded.end());
+    // In the order of the file, each name once.
+    const std::unordered_set<std::string_view> names(saved.loaded.begin(), saved.loaded.end());
+    std::unordered_set<std::string_view> taken;
     std::vector<std::string> now;
-    for (const ColumnLook& look : facts.looks)
-        if (look.name == row.name ? loaded : names.empty() || names.count(look.name)) now.push_back(look.name);
+    bool all = facts.looks_whole;
+    for (const ColumnLook& look : facts.looks) {
+        const bool read = look.name == row.name ? loaded : names.empty() || names.count(look.name);
+        all = all && read;
+        if (read && taken.insert(look.name).second) now.push_back(look.name);
+    }
     if (now.empty()) return;  // an empty list means all of them
-    saved.loaded = now.size() == facts.looks.size() ? std::vector<std::string>() : std::move(now);
+    saved.loaded = all ? std::vector<std::string>() : std::move(now);
 }
 
 std::string WhyLoaded(const ColumnsFacts& facts, const ColumnRow& row) {
@@ -450,9 +479,9 @@ std::string WhyLoaded(const ColumnsFacts& facts, const ColumnRow& row) {
     if (facts.fixed && row.in_use) return "Its use on the Source tab reads it.";
     if (!facts.time_column.empty() && row.name == facts.time_column) return "The rows are put in its order: change the time column on the Source tab.";
     if (!facts.weight_column.empty() && row.name == facts.weight_column) return "The Data Loader draws the rows by it: change its Weight column there.";
-    const auto others = std::count_if(facts.looks.begin(), facts.looks.end(),
-                                      [&](const ColumnLook& look) { return look.name != row.name && facts.saved.Loads(look.name); });
-    return others == 0 ? "It is the only column that is read." : "";
+    const bool alone = std::none_of(facts.looks.begin(), facts.looks.end(),
+                                    [&](const ColumnLook& look) { return look.name != row.name && facts.saved.Loads(look.name); });
+    return alone ? "It is the only column that is read." : "";
 }
 
 void SetUse(ColumnsFacts& facts, const ColumnRow& row, ColumnUse use) {
@@ -469,7 +498,9 @@ void SetUse(ColumnsFacts& facts, const ColumnRow& row, ColumnUse use) {
     if (saved.label.empty()) saved.event.clear();
     if (use == ColumnUse::Off) return;
     SetLoaded(facts, row, true);
-    if (use == ColumnUse::Input && !row.type.id.empty() && !ColumnOf(facts, row).in_use) saved.types[row.name] = row.type.id;
+    // The label's type is not the one it has as an input.
+    if (use != ColumnUse::Input) return;
+    if (const SetColumn input = ColumnOf(facts, row); !input.in_use && !input.type.empty()) saved.types[row.name] = input.type;
 }
 
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type) {

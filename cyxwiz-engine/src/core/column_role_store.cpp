@@ -76,7 +76,8 @@ bool ColumnRoleStore::Save(std::string* error) const {
             if (error) *error = "could not write " + tmp;
             return false;
         }
-        out << j.dump(2) << '\n';
+        // The name of a column may hold other bytes than UTF-8.
+        out << j.dump(2, ' ', false, json::error_handler_t::replace) << '\n';
     }
     fs::rename(tmp, file_, ec);
     if (ec) {
@@ -117,6 +118,16 @@ void ColumnRoleStore::SetMissingText(const std::string& source_key, const std::s
 
 void ColumnRoleStore::SetSchema(const std::string& source_key, const std::string& fingerprint) {
     datasets_[source_key].schema_fingerprint = fingerprint;
+}
+
+std::optional<std::map<std::string, ColumnRole>> RolesFromText(const std::string& column_roles) {
+    std::map<std::string, ColumnRole> roles;
+    if (column_roles.empty()) return roles;
+    const json saved = json::parse(column_roles, nullptr, false);
+    if (!saved.is_object()) return std::nullopt;
+    for (const auto& [column, id] : saved.items())
+        if (const auto role = id.is_string() ? RoleFromId(id.get<std::string>()) : std::nullopt) roles[column] = *role;
+    return roles;
 }
 
 std::map<std::string, ColumnRole> ColumnRoleStore::RolesFor(const std::string& source_key) const {

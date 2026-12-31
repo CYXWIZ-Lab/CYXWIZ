@@ -3,6 +3,7 @@
 
 #include "node_config_dialog.h"
 #include "data_input_columns_page.h"
+#include "data_input_preview.h"
 #include "../core/file_dialogs.h"
 #include "node_editor.h"
 #include "ui_buttons.h"
@@ -480,6 +481,11 @@ void DataInputDialog::RenderColumnsLine() {
 
 void DataInputDialog::RenderRowLimits() {
     const auto& t = cyxwiz::ui::CurrentTokens();
+    const char* whole = file_category_ == FileCategory::Text ? "A file used as Text is read whole."
+                        : !data_input::IsDelimitedPreviewSource(file_path_, detected_type_)
+                            ? "This file is read whole: only a CSV or TSV file can be read in part."
+                            : nullptr;
+    ImGui::BeginDisabled(whole != nullptr);
     FieldLabel("Skip first rows");
     if (cyxwiz::ui::NumberField("##skip", &skip_rows_, 0, INT_MAX, 0, 90.0f, "Rows of the source left out before it is read")) {
         RefreshColumnList();
@@ -501,11 +507,11 @@ void DataInputDialog::RenderRowLimits() {
         has_changes_ = true;
     }
     ImGui::SameLine();
-    ImGui::TextColored(t.text_dim, "%s", limited ? "only these rows are loaded, to split and to train on" : "every row is loaded");
+    ImGui::TextColored(t.text_dim, "%s", limited && !whole ? "only these rows are loaded, to split and to train on" : "every row is loaded");
     cyxwiz::ui::Tooltip("A limit of the load, not of the preview (Preview > Rows/page). To keep only some rows, filter them in Data "
                         "Studio's Prepare step or with a Filter or SQL node.");
-    if (limited && file_category_ == FileCategory::Text && !IsTextFileSource())
-        ImGui::TextColored(t.warning, "A file used as Text is read whole: the limit does not reduce its rows.");
+    ImGui::EndDisabled();
+    if (whole) ImGui::TextColored(limited || skip_rows_ > 0 ? t.warning : t.text_dim, "%s", whole);
 }
 
 void DataInputDialog::RenderTextColumns() {

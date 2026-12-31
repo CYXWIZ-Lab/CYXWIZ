@@ -244,6 +244,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/speak_model.cpp
     ${_cyxwiz_engine_src}/core/pitch_statistics.cpp
     ${_cyxwiz_engine_src}/core/sound_pieces.cpp
+    ${_cyxwiz_engine_src}/core/recording_steps.cpp  # done once to every whole recording: its silence out, its level evened
     ${_cyxwiz_engine_src}/core/clean_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp

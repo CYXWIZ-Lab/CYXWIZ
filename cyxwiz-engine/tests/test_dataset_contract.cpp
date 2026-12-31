@@ -141,6 +141,21 @@ int main() {
               "the roles a graph has take the place of the saved ones, and nothing else changes");
         Check(!store.TakeRoles("other", {}) && !store.Find("other"), "no roles for a dataset without any: nothing is made");
     }
+    {
+        // The header of a Latin-1 file.
+        ColumnRoleStore store(file);
+        store.SetRole("D:/data/menu.csv", "caf\xE9", ColumnRole::Id);
+        store.SetRole("D:/data/menu.csv", "price", ColumnRole::Weight);
+        std::string error;
+        Check(store.Save(&error), "a name that is not UTF-8 does not stop the save: " + error);
+        ColumnRoleStore again(file);
+        Check(again.Load(&error) && again.RolesFor("D:/data/menu.csv").at("price") == ColumnRole::Weight, "and the other roles are there again: " + error);
+    }
+    {
+        const auto roles = RolesFromText(R"({"a":"id","b":"nonsense","c":3})");
+        Check(roles && *roles == std::map<std::string, ColumnRole>({{"a", ColumnRole::Id}}), "the roles a node holds, those this Engine knows");
+        Check(RolesFromText("") && RolesFromText("")->empty() && !RolesFromText("[1]") && !RolesFromText("{ not json"), "none, and a text that cannot be read");
+    }
     std::ofstream(file, std::ios::trunc) << "{ not json";
     {
         ColumnRoleStore store(file);
