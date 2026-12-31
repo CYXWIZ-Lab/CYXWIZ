@@ -168,7 +168,7 @@ bool ReadsTogether(const std::string& type) {
 
 // A column that can be an input: the run's own "__" columns never are.
 bool IsInput(const SetColumn& column) {
-    return column.in_use && !column.label && !column.type.empty() && column.name.rfind("__", 0) != 0;
+    return column.in_use && !column.label && column.target == 0 && !column.type.empty() && column.name.rfind("__", 0) != 0;
 }
 
 bool GoesTogether(const SetColumn& column) {
@@ -346,9 +346,12 @@ SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& setti
         SetColumn& column = set[i];
         const auto& field = schema.field(static_cast<int>(i));
         column.name = field->name();
-        // Of two columns of one name the first is the label.
-        column.label = !settings.label.empty() && column.name == settings.label && FindColumn(set, column.name) == static_cast<int>(i);
-        column.in_use = column.label || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
+        // Of two columns of one name the first is the label, or the target.
+        const bool first = FindColumn(set, column.name) == static_cast<int>(i);
+        column.label = first && !settings.label.empty() && column.name == settings.label;
+        const auto target = std::find(settings.more_targets.begin(), settings.more_targets.end(), column.name);
+        if (first && !column.label && target != settings.more_targets.end()) column.target = static_cast<size_t>(target - settings.more_targets.begin()) + 1;
+        column.in_use = column.label || column.target > 0 || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
         if (const auto chosen = settings.types.find(column.name); chosen != settings.types.end()) {
             column.type = chosen->second;
             column.known = SetColumn::Known::Chosen;
@@ -461,7 +464,12 @@ std::vector<int> ColumnsOfPin(const std::vector<DataPin>& pins, size_t pin, cons
     if (pin >= pins.size()) return columns;
     const DataPin& reading = pins[pin];
     if (reading.from == DataPin::From::Label) {
-        if (const int label = LabelColumn(set); label >= 0) columns.push_back(label);
+        const int label = LabelColumn(set);
+        if (label < 0) return columns;
+        for (size_t i = 0; i < set.size(); ++i)
+            if (set[i].target > 0) columns.push_back(static_cast<int>(i));
+        std::sort(columns.begin(), columns.end(), [&](int a, int b) { return set[static_cast<size_t>(a)].target < set[static_cast<size_t>(b)].target; });
+        columns.insert(columns.begin(), label);
     } else if (reading.from == DataPin::From::Columns) {
         for (const std::string& name : reading.columns)
             if (const int at = FindColumn(set, name); at >= 0) columns.push_back(at);

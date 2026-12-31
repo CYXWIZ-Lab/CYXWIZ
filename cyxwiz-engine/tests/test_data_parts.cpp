@@ -147,6 +147,22 @@ void TestDataAndLabels() {
     }
 }
 
+void TestMoreTargets() {
+    // What a loss reads after the label is no input: Data gives the model no
+    // answer, and Labels gives them all, in the loss's order.
+    const auto schema = arrow::schema({arrow::field("y_2", arrow::float64()), arrow::field("a", arrow::float64()), arrow::field("y", arrow::float64()),
+                                       arrow::field("y_1", arrow::float64()), arrow::field("y_3", arrow::float64())});
+    ColumnSettings settings;
+    settings.label = "y";
+    settings.more_targets = {"y_1", "y_2"};
+    const SetColumns set = TableColumns(*schema, settings);
+    const auto pins = DataAndLabels(set);
+    Check(ColumnsOfPin(pins, 0, set) == NumericBatchFeatureColumns(schema, {2, 3, 0}, {}, {}) && ColumnsOfPin(pins, 0, set) == std::vector<int>{1, 4},
+          "a continuous target of three columns is not among the inputs, as today; a fourth column is");
+    Check(ColumnsOfPin(pins, 1, set) == std::vector<int>{2, 3, 0}, "Labels reads the three in the target's order, not the table's");
+    Check(PinsForSet(set) == pins && MatchPins(pins, set, {true, true}).pins == pins, "and none of them gets a pin of its own");
+}
+
 void TestPinsOfColumns() {
     const SetColumns set = {Col("file", "sound"), Col("text", "text"), Col("speaker", "category"), Col("h", "numbers", Known::Stored),
                             Col("w", "numbers", Known::Stored), {"skip", "text", Known::Guessed, false, false}, Col("", "text"), Label("mood", "category")};
@@ -290,6 +306,7 @@ int main() {
         TestBrokenList();
         TestProblems();
         TestDataAndLabels();
+        TestMoreTargets();
         TestPinsOfColumns();
         TestEdits();
         TestMatch();
