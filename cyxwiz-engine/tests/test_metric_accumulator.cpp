@@ -148,6 +148,24 @@ int main() {
         }
         Check(refused, "a negative loss weight is refused");
     }
+    // A zero-mass microbatch must not poison a valid accumulation window.
+    {
+        const auto zero = Scalar(0.f);
+        const auto two = Scalar(2.f);
+        const auto nan = Scalar(std::numeric_limits<float>::quiet_NaN());
+        cyxwiz::MetricAccumulator sums;
+        sums.AddLoss(nan, &zero, 0.f);
+        sums.AddLoss(Scalar(1.5f), &two, 0.f);
+        sums.AddLoss(nan, &zero, 0.f);
+        const auto kept = sums.Read("test", "test");
+        Check(kept.finite && kept.weight_sum == 2.0 && kept.loss_sum == 3.0,
+              "undefined means for ignored rows have no mass");
+        sums.AddLoss(nan, &two, 0.f);
+        Check(!sums.Read("test", "test").finite, "a NaN with positive mass must still fail");
+        cyxwiz::MetricAccumulator infinite;
+        infinite.AddLoss(Scalar(std::numeric_limits<float>::infinity()), &zero, 0.f);
+        Check(!infinite.Read("test", "test").finite, "an infinite value is not an empty mean");
+    }
     // A NaN or infinite loss shows in the sums
     {
         cyxwiz::MetricAccumulator sums;
@@ -190,7 +208,10 @@ int main() {
             const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
             const size_t device_counts = labels.HasCurrentHostData() ? 1 : 2;
             cyxwiz::MetricAccumulator sums;
-            sums.AddClassification(scores, labels, 4, 2, cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
+            const auto known = sums.AddClassification(scores, labels, 4, 2,
+                                                       cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
+            Check(known.has_value() == (device_counts == 1) && (!known || *known == total),
+                  "only current host IDs supply the reusable row count");
             const auto decision = cyxwiz::BuildClassificationDecisionScalar(
                 scores, labels, 4, 2, cyxwiz::ClassificationDecisionMode::MulticlassScores, ignore);
             Check(g_host_reads == 0, "classification must not download device labels or scores");

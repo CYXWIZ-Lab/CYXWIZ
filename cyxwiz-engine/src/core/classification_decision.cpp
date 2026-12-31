@@ -251,23 +251,28 @@ ClassificationDecisionScalar BuildClassificationDecisionScalar(
     }
 }
 
-void MetricAccumulator::AddClassification(const Tensor& predictions, const Tensor& targets,
-                                          size_t batch_size, size_t output_width, ClassificationDecisionMode mode,
-                                          std::optional<int> ignore_index, float pair_threshold) {
-    if (batch_size == 0 || output_width == 0) return;
+std::optional<size_t> MetricAccumulator::AddClassification(
+    const Tensor& predictions, const Tensor& targets, size_t batch_size, size_t output_width,
+    ClassificationDecisionMode mode, std::optional<int> ignore_index, float pair_threshold) {
+    if (batch_size == 0 || output_width == 0) return std::nullopt;
     if (mode != ClassificationDecisionMode::MulticlassScores && mode != ClassificationDecisionMode::BinaryLogit &&
         mode != ClassificationDecisionMode::BinaryProbability) {
         AddCounts(BuildClassificationDecisionScalar(predictions, targets, batch_size, output_width, mode,
                                                     ignore_index, pair_threshold).counts.GetSemanticArray());
-        return;
+        return std::nullopt;
     }
     try {
         const auto row = CountRows(predictions, targets, batch_size, output_width, mode, ignore_index);
         if (!row.device_total) {
             AccumulateCounts(row.correct, row.host_total);
+            if (mode == ClassificationDecisionMode::MulticlassScores && ignore_index &&
+                (targets.GetDataType() == DataType::Int32 || targets.GetDataType() == DataType::Int64) &&
+                targets.NumElements() == batch_size)
+                return row.host_total;
         } else {
             AddCounts(af::join(0, row.correct, *row.device_total));
         }
+        return std::nullopt;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("ClassificationDecisionCount", e));
     }

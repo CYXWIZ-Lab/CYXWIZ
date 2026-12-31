@@ -64,7 +64,12 @@ void MetricAccumulator::AddLoss(const Tensor& loss, const Tensor* device_weight,
         }
         const af::array weight = device_weight ? Scalar(*device_weight, "loss weight")
                                                : af::constant(0.0, 1, value.type());
-        const af::array weighted = device_weight ? value * weight : value * static_cast<double>(host_weight);
+        // A mean over entirely ignored targets is 0/0. Its denominator
+        // says it contributes nothing to the pass, but NaN * 0 is NaN.
+        // Preserve infinities and all invalid losses with positive mass.
+        const af::array weighted = device_weight
+            ? af::select((weight == 0.0) && af::isNaN(value), 0.0, value * weight)
+            : value * static_cast<double>(host_weight);
         if (has_sums_ && sums_.elements() == 4) {
             const af::array zero = af::constant(0.0, 1, value.type());
             AddSums(af::join(0, weighted, weight, zero, zero));

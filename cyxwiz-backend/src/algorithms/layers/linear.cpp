@@ -184,11 +184,22 @@ Tensor LinearLayer::Forward(const Tensor& input) {
 
         af::array weight_gpu =
             weight_.GetArrayRowMajor2D().as(af::dtype::f32);
-        // [batch, 1, inputs] * [1, outputs, inputs] -> sum inputs.
-        af::array output_gpu = UseSmallProduct(batch_size, in_features_, out_features_)
-            ? af::sum(BroadcastProduct(af::moddims(input_gpu, batch_size, 1, in_features_),
-                                       af::moddims(weight_gpu, 1, out_features_, in_features_)), 2)
-            : cyxwiz::DeviceMatMul(input_gpu, weight_gpu, AF_MAT_NONE, AF_MAT_TRANS);
+        af::array output_gpu;
+        if (UseSmallProduct(batch_size, in_features_, out_features_)) {
+            // [batch, outputs, inputs] has two contiguous leading axes.
+            // Fold them into rows so the input sum can reuse backward's
+            // axis-1 reduction kernel without transposing any products.
+            const af::array products = BroadcastProduct(
+                af::moddims(input_gpu, batch_size, 1, in_features_),
+                af::moddims(weight_gpu, 1, out_features_, in_features_));
+            // Materialize before changing shape. Reshaping a lazy broadcast
+            // can otherwise generate a separate OpenCL indexing kernel.
+            products.eval();
+            const af::array rows = af::moddims(products, batch_size * out_features_, in_features_);
+            output_gpu = af::moddims(af::sum(rows, 1), batch_size, out_features_);
+        } else {
+            output_gpu = cyxwiz::DeviceMatMul(input_gpu, weight_gpu, AF_MAT_NONE, AF_MAT_TRANS);
+        }
         output_gpu.eval();
 
         if (use_bias_) {

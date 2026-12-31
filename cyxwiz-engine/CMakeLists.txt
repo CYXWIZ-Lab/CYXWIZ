@@ -2356,6 +2356,20 @@ target_compile_definitions(test_metric_accumulator PRIVATE NOMINMAX _CRT_SECURE_
 set_target_properties(test_metric_accumulator PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME metric_accumulator COMMAND test_metric_accumulator)
 
+# Window boundaries, extreme gradients and full parameter parity against PyTorch.
+add_executable(test_gradient_window
+    tests/test_gradient_window.cpp
+    tests/oracle/gradient_window_oracle.cpp
+)
+target_link_libraries(test_gradient_window PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    nlohmann_json::nlohmann_json)
+target_compile_features(test_gradient_window PRIVATE cxx_std_20)
+target_include_directories(test_gradient_window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_gradient_window PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS
+    CYXWIZ_GRADIENT_WINDOW_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures")
+set_target_properties(test_gradient_window PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME gradient_window COMMAND test_gradient_window)
+
 # ===== Test: a padded target trains as the masked mean (TOFIX251 251.14), training-core only =====
 add_executable(test_masked_regression_training tests/test_masked_regression_training.cpp)
 target_link_libraries(test_masked_regression_training PRIVATE cyxwiz-training-core cyxwiz-backend)
@@ -10971,6 +10985,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job
+    test_gradient_window
     test_masked_regression_training
     test_monotonic_alignment_training
     test_run_resolver
