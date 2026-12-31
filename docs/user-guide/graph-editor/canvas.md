@@ -143,6 +143,7 @@ name: it tells you which node the menu acts on, and is not a command.
 | **Duplicate** (Ctrl+D) | Copies this node only |
 | **Delete** | Removes the node and its links |
 | **Configure...** | Selects the node and opens its dialog (a Plot or Dashboard node: its window), or shows it in **Properties** |
+| **Add input** | Only for a node that takes more inputs, such as an SQL step: one more input with its own pin. Greyed at the node's limit; hover it for the reason. See [Add another input](../data-studio/sql-workbench.md#add-another-input) |
 | **Add a guided step after** | SQL Query nodes only; see [Guided steps](../data-studio/guided-steps.md) |
 | **Explain in Studio Debugger** | Opens the Studio Debugger on this node; see [Studio Debugger](../training/studio-debugger.md) |
 | **Remove from Group** | Only for a node in a group: takes it out of the group |

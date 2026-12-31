@@ -149,8 +149,8 @@ its own pin and its own name inside the query.
 1. On the canvas, drag a link from a step's output onto the **free pin** of
    the SQL step: the dashed circle under its last input. The step gets one
    more input with that link on it, named `input2`, `input3` and so on. You
-   can also select **Add input** under **Inputs** in Properties, then drag a
-   link onto the new pin.
+   can also right-click the step and select **Add input**, or select **Add
+   input** under **Inputs** in Properties, then drag a link onto the new pin.
 2. In Properties, under **Inputs**, type the table's name in the row's field
    and press **Enter**. A name starts with a letter or an underscore, holds
    only letters, digits and underscores, and is not used by another input
