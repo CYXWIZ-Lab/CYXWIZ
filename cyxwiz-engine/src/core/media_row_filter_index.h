@@ -12,8 +12,8 @@ namespace cyxwiz {
 GraphRowFilterResult FilterMediaRows(const std::string& dataset, const std::vector<std::string>& conditions);
 
 // What a condition calls a file: its path inside the set's folder, with "/",
-// so a graph finds it on another computer too. A recording's path is that
-// already. A file outside the folder keeps its whole path.
+// so a graph finds it on another computer too. A file outside the folder keeps
+// its whole path.
 std::string PathInsideFolder(const std::string& path, const std::string& folder);
 
 }  // namespace cyxwiz

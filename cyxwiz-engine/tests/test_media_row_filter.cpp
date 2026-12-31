@@ -291,7 +291,7 @@ void TestRefusals(const Entry& entry) {
     const auto errors = [](const std::string& condition) { return ErrorsOf(Compile(Filtered({{"Keep", condition}}))); };
     Check(Has(errors(""), "[Keep]"), "no condition: " + errors(""));
     Check(Has(errors("level_db >="), "[Keep]"), "half a condition: " + errors("level_db >="));
-    Check(Has(errors("loudness > 3"), "'loudness' not found"), "a column the index does not have: " + errors("loudness > 3"));
+    Check(Has(errors("loudness > 3"), "no column 'loudness'"), "a column the index does not have: " + errors("loudness > 3"));
     Check(Has(errors("seconds > 100"), "[Keep]"), "nothing left: " + errors("seconds > 100"));
     const auto emptied = Compile(Filtered({{"Keep", "label_name != 'c'"}}));
     bool named = false;
@@ -313,6 +313,7 @@ void TestChangedSet(const fs::path& root) {
     list << "file,label,speaker\ntakes/a_new.wav,a,ann\n";
     for (size_t i = 0; i < kRecordings; ++i)
         list << "takes/c" << (i < 10 ? "0" : "") << i << ".wav," << static_cast<char>('a' + i % kClasses) << "," << (i % 2 ? "bob" : "ann") << "\n";
+    list << "takes/none.wav,b,bob\n";  // a file that is not there
     list.close();
     Entry entry;
     entry.folder_path = root / "grown";
@@ -329,7 +330,30 @@ void TestChangedSet(const fs::path& root) {
     Check(config.is_valid && config.excluded_files.size() == 1 && row == 4 && CountIn(parts, {4}) == 0 && CountIn(parts, {3}) == 1 &&
               parts.All() == kRecordings,
           "the named file is out wherever its row is, and a name without a file does nothing: " + ErrorsOf(config));
+    const auto all = Compile(Filtered({{"Keep", "seconds > 0"}}, "grown"));
+    Check(config.row_filters.size() == 1 && config.row_filters[0].read == kRecordings + 1 && all.row_filters.size() == 1 &&
+              all.row_filters[0].left_out == 0 && all.excluded_files.empty(),
+          "a recording that cannot be used is no filter's doing, and not in its counts");
     Unregister("grown");
+}
+
+// The index gives a labels file's columns only while it is the file that was loaded.
+void TestChangedLabels(const fs::path& root) {
+    std::cout << "a labels file that was changed after it was loaded\n";
+    const Entry entry = WriteVoices(root / "changed");
+    std::ofstream list(root / "changed/list.csv", std::ios::binary);
+    list << "file,label,speaker\n";
+    for (size_t i = kRecordings; i-- > 0;)
+        list << "takes/c" << (i < 10 ? "0" : "") << i << ".wav," << static_cast<char>('a' + i % kClasses) << ",ann\n";
+    list.close();
+    Register("changed", entry);
+    const auto speaker = Compile(Filtered({{"Ann alone", "speaker = 'ann'"}}, "changed"));
+    Check(!speaker.is_valid && speaker.excluded_files.empty() && Has(ErrorsOf(speaker), "[Ann alone]") && Has(ErrorsOf(speaker), "no column 'speaker'") &&
+              Has(ErrorsOf(speaker), "select Apply"),
+          "a filter on one of its columns says what to do: " + ErrorsOf(speaker));
+    const auto loud = Compile(Filtered({{"Loud enough", "level_db >= -35"}}, "changed"));
+    Check(loud.is_valid && loud.excluded_files.size() == 3, "one on what was measured works: " + ErrorsOf(loud));
+    Unregister("changed");
 }
 
 void WriteBmp(const fs::path& path, int side, uint8_t shade) {
@@ -455,6 +479,7 @@ int main() {
         TestRecordings(entry);
         TestRefusals(entry);
         TestChangedSet(root);
+        TestChangedLabels(root);
         TestPictures(root);
         TestSpokenDigits();
         Unregister(kDataset);

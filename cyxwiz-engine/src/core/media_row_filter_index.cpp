@@ -6,11 +6,13 @@
 #include "media_row_filter_index.h"
 
 #include "arrow_dataset.h"
+#include "audio_manifest.h"
 #include "count_text.h"
 #include "data_registry.h"
 #include "filter_condition_sql.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "image_index_service.h"
+#include "path_text.h"
 #include "sound_index_service.h"
 #include "sql_identifier.h"
 #include "sql_transform.h"
@@ -18,6 +20,7 @@
 #include <arrow/api.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
 #include <iterator>
 #include <mutex>
@@ -60,13 +63,28 @@ std::string WithoutPrefix(const std::string& message) {
     return message.starts_with(kNode) ? message.substr(std::string(kNode).size()) : message;
 }
 
+// The first column the condition names that the index does not have.
+std::string MissingColumn(const arrow::Schema& schema, const std::string& condition) {
+    std::vector<FilterConditionToken> tokens;
+    std::string error;
+    if (TokenizeFilterCondition(condition, tokens, error))
+        for (const FilterConditionToken& token : tokens)
+            if (token.kind == FilterConditionTokenKind::Identifier && schema.GetFieldIndex(token.value) < 0) return token.value;
+    return {};
+}
+
+// `sounds`: the set, when it is one of recordings.
 GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const std::string& folder,
-                              const std::vector<std::string>& conditions) {
+                              const DataRegistry::AudioDatasetEntry* sounds, const std::vector<std::string>& conditions) {
     GraphRowFilterResult result;
     result.steps.resize(conditions.size());
     const auto listed = index->GetColumnByName(kPath);
     if (!listed) throw std::runtime_error("the index has no column 'path'");
     std::vector<std::string> paths = Texts(*listed);
+    // A run knows a recording by its path inside the folder, a picture by the
+    // one that is listed.
+    if (sounds)
+        for (std::string& path : paths) path = PathInsideFolder(path, folder);
 
     // The columns the conditions name, and the row's number.
     std::set<std::string> named;
@@ -76,6 +94,12 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
         std::string expression, error;
         std::vector<FilterConditionToken> tokens;
         if (conditions[i].empty()) error = "it has no condition: say which rows to keep";
+        else if (const std::string missing = MissingColumn(*index->schema(), conditions[i]); !missing.empty())
+            error = "the set has no column '" + missing + "'" +
+                    (sounds && !sounds->csv_path.empty()
+                         ? ". Its labels file gives its columns while it is the file that was loaded: if you changed it, "
+                           "select Apply on the Data Input"
+                         : std::string());
         else if (!FilterConditionSql(*index->schema(), conditions[i], expression, error, &tokens)) error = WithoutPrefix(error);
         result.steps[i].error = error;
         wrong = wrong || !error.empty();
@@ -94,7 +118,7 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
         if (name == kPath) {
             arrow::StringBuilder inside;
             for (const std::string& path : paths)
-                if (const auto status = inside.Append(PathInsideFolder(path, folder)); !status.ok())
+                if (const auto status = inside.Append(sounds ? path : PathInsideFolder(path, folder)); !status.ok())
                     throw std::runtime_error(status.ToString());
             columns.push_back(std::make_shared<arrow::ChunkedArray>(Value(inside.Finish())));
         } else {
@@ -114,7 +138,11 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
     if (!answer.ok || !answer.table) throw std::runtime_error(answer.error.empty() ? "the query failed" : answer.error);
 
     // The filter that leaves each row out: the first one that does not keep it.
+    constexpr uint32_t kUnusable = UINT32_MAX;           // no filter's doing: it cannot be read, or has no label
     std::vector<uint32_t> left_out_by(paths.size(), 0);  // 0: kept
+    if (sounds)
+        for (size_t row = 0; row < paths.size(); ++row)
+            if (!sounds->manifest->rows[row].Usable()) left_out_by[row] = kUnusable;
     arrow::TableBatchReader batches(*answer.table);
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
@@ -124,24 +152,26 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
         for (size_t f = conditions.size(); f-- > 0;) {
             const auto& kept = dynamic_cast<const arrow::BooleanArray&>(*batch->column(static_cast<int>(f) + 1));
             for (int64_t i = 0; i < batch->num_rows(); ++i)
-                if (!kept.Value(i)) left_out_by.at(static_cast<size_t>(row.Value(i))) = static_cast<uint32_t>(f + 1);
+                if (uint32_t& by = left_out_by.at(static_cast<size_t>(row.Value(i))); !kept.Value(i) && by != kUnusable)
+                    by = static_cast<uint32_t>(f + 1);
         }
     }
-    size_t reaching = paths.size();
+    const size_t usable = paths.size() - static_cast<size_t>(std::count(left_out_by.begin(), left_out_by.end(), kUnusable));
+    size_t reaching = usable;
     for (size_t f = 0; f < conditions.size(); ++f) {
         result.steps[f].read = reaching;
         result.steps[f].left_out =
             static_cast<size_t>(std::count(left_out_by.begin(), left_out_by.end(), static_cast<uint32_t>(f + 1)));
         reaching -= result.steps[f].left_out;
     }
-    if (reaching == paths.size()) return result;
+    if (reaching == usable) return result;
 
     std::unordered_set<std::string> classes, with_rows;
     std::vector<std::string> in_order;
     if (const auto names = index->GetColumnByName("label_name")) {
         const std::vector<std::string> of_row = Texts(*names);
         for (size_t row = 0; row < of_row.size(); ++row) {
-            if (of_row[row].empty()) continue;
+            if (of_row[row].empty() || left_out_by[row] == kUnusable) continue;
             if (classes.insert(of_row[row]).second) in_order.push_back(of_row[row]);
             if (left_out_by[row] == 0) with_rows.insert(of_row[row]);
         }
@@ -149,9 +179,9 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
     for (std::string& name : in_order)
         if (!with_rows.contains(name)) result.emptied_classes.push_back(std::move(name));
     std::sort(result.emptied_classes.begin(), result.emptied_classes.end());
-    result.left_out.reserve(paths.size() - reaching);
+    result.left_out.reserve(usable - reaching);
     for (size_t row = 0; row < paths.size(); ++row)
-        if (left_out_by[row] != 0) result.left_out.push_back(std::move(paths[row]));
+        if (left_out_by[row] != 0 && left_out_by[row] != kUnusable) result.left_out.push_back(std::move(paths[row]));
     return result;
 }
 
@@ -187,14 +217,18 @@ GraphRowFilterResult FilterMediaRows(const std::string& dataset, const std::vect
     auto& registry = DataRegistry::Instance();
     const auto pictures = registry.CopyImageDatasetEntry(dataset);
     const auto held = registry.GetArrowDataset(DataRegistry::ImageIndexName(dataset));
-    const auto index = held ? held->GetArrowTable() : nullptr;
+    auto index = held ? held->GetArrowTable() : nullptr;
+    const auto sounds = pictures ? std::nullopt : registry.CopyAudioDatasetEntry(dataset);
+    // One of the recordings that were loaded before is not of these.
+    if (!pictures && (!sounds || !sounds->manifest || (index && index->num_rows() != static_cast<int64_t>(sounds->manifest->rows.size()))))
+        index = nullptr;
     GraphRowFilterResult result;
     if (!index) {
         result.no_index = pictures ? WhyNoIndex(GetImageIndexStatus(dataset), "pictures")
                                    : WhyNoIndex(GetSoundIndexStatus(dataset), "recordings");
         return result;
     }
-    const std::string folder = pictures ? pictures->folder_path : std::string();
+    const std::string folder = pictures ? pictures->folder_path : PathText(sounds->folder_path);
 
     static std::mutex mutex;
     static std::deque<Kept> kept;
@@ -204,7 +238,7 @@ GraphRowFilterResult FilterMediaRows(const std::string& dataset, const std::vect
             if (k.index.lock() == index && k.folder == folder && k.conditions == conditions) return k.result;
     }
     try {
-        result = FilterBy(index, folder, conditions);
+        result = FilterBy(index, folder, sounds ? &*sounds : nullptr, conditions);
     } catch (const std::exception& e) {
         result = {};
         result.steps.resize(conditions.size());
