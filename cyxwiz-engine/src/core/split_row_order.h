@@ -63,6 +63,8 @@ public:
     void SetEpochSeed(uint64_t seed) { epoch_seed_ = seed; }
 
     size_t Batches() const { return Reading().Batches(); }
+    // Of the last pass over Train, or over Validation or Test.
+    size_t Batches(BatcherPhase phase) const { return (phase == BatcherPhase::Train ? train_ : held_out_).Batches(); }
     bool Complete() const { return next_ >= Batches(); }
     // The next batch's rows, a view until the next call (none at the end);
     // Advance moves on to the batch after it.

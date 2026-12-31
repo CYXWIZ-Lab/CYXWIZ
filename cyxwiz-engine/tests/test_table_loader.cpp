@@ -604,6 +604,7 @@ void TestLengths(const std::vector<Source>& tables) {
     (void)sequences->BeginEpoch(1);
     const Batch pair = sequences->GetNextBatch();
     sequences->SetPhase(kVal);
+    sequences->Reset();
     Check(pair.size == 10 && pair.row_ids[0] == pair.row_ids[1] && sequences->GetNextBatch().size == 9,
           "token sequences: 2 views of a row, and Validation in batches of its own size");
     RowOrderSettings classes;

@@ -133,6 +133,7 @@ public:
             for (size_t i = 0; i < row_steps_.size(); ++i) lengths_[i] = static_cast<float>(Padded(row_steps_[i]));
         }
         order_.SetLoader(settings, {{}, lengths_, weights_});
+        begun_ = true;
     }
 
     Batch GetNextBatch() override {
@@ -236,14 +237,17 @@ public:
 
     bool BeginEpoch(uint64_t seed) override {
         order_.SetEpochSeed(seed);
-        order_.Reset();
+        Reset();
         return true;
     }
 
-    void Reset() override { order_.Reset(); }
+    void Reset() override {
+        order_.Reset();
+        begun_ = true;
+    }
 
-    bool IsEpochComplete() const override { return !sequence_length_ || order_.Complete(); }
-    size_t GetNumBatches() const override { return sequence_length_ ? order_.Batches() : 0; }
+    bool IsEpochComplete() const override { return !sequence_length_ || !begun_ || order_.Complete(); }
+    size_t GetNumBatches() const override { return sequence_length_ ? order_.Batches(order_.Phase()) : 0; }
     size_t GetNumSamples() const override { return order_.Part(order_.Phase()).size(); }
 
     // The length every batch is padded to: the batcher's (the context).
@@ -269,11 +273,13 @@ public:
     void SetRoleTransform(const RoleTransform& /*transform*/) override {}
     void SetFlatten(bool /*flatten*/) override {}
 
-    // Validation and Test start at their first batch; Train goes on once its
-    // caller begins an epoch, so its shuffle is drawn once.
+    // The rows and the batches counted are another phase's at once; its pass
+    // begins with Reset or BeginEpoch, and until then there is nothing to read.
     void SetPhase(BatcherPhase phase) override {
+        if (phase == order_.Phase()) return;
         order_.SetPhase(phase);
-        if (phase != BatcherPhase::Train) order_.Reset();
+        if (phase != BatcherPhase::Train) order_.Reset();  // counts them; Train's would draw a shuffle
+        begun_ = false;
     }
 
     bool HasPhase(BatcherPhase phase) const override {
@@ -394,6 +400,7 @@ private:
     bool split_mode_ = false;
     std::vector<float> lengths_, weights_;  // by sample, when the order reads them
     SplitRowOrder order_;
+    bool begun_ = true;  // a pass over the phase
 };
 
 } // namespace cyxwiz
