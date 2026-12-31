@@ -917,14 +917,15 @@ void TestTrainingRunComparisonRecord() {
     ended.device_backend = "arrayfire_cuda";
     ended.device_name = "GeForce GTX 1050 Ti";
     ended.device_fallback = true;
+    ended.try_note = "A try on one batch.";
     const std::string ended_csv = cyxwiz::TrainingRunComparisonTableSummary({ended});
-    const std::string ended_tail = ",11:06,4,arrayfire_cuda,GeForce GTX 1050 Ti,true,,";
+    const std::string ended_tail = ",11:06,4,arrayfire_cuda,GeForce GTX 1050 Ti,true,,,A try on one batch.";
     Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback,"
-                         "val_measure,test_measure\n") !=
+                         "val_measure,test_measure,note\n") !=
                   std::string::npos &&
               ended_csv.size() > ended_tail.size() &&
               ended_csv.compare(ended_csv.size() - ended_tail.size(), ended_tail.size(), ended_tail) == 0,
-          "run comparison CSV ends with the finish time, epochs run, device and no measure of its own");
+          "run comparison CSV ends with the finish time, epochs run, device, no measure of its own and the note of a try");
 
     // A run judged by its measure, whose Validation and Test classes are not in
     // Train: no loss and no accuracy, the measure instead.
