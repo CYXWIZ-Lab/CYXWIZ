@@ -175,6 +175,9 @@ private:
         const std::string& label = config.dataset_roles.train.label_column;
         if (const auto memory = registry.GetArrowDataset(name)) {
             set_ = BuildArrowTrainingBatchers(config, memory, label, config.batch_size);
+            // A run converts the whole table once and keeps it, on the device when
+            // it fits. For a few rows on a screen each batch is made alone.
+            if (set_.arrow_train) set_.arrow_train->SetDeviceResidentFeatures(false);
         } else if (const auto disk = registry.GetParquetBackedDataset(name)) {
             set_ = BuildParquetTrainingBatchers(config, disk, label, config.batch_size);
         } else if (const auto sparse = registry.GetSparseFeatureDataset(name)) {

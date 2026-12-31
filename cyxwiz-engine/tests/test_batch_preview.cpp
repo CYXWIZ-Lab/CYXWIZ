@@ -15,8 +15,24 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <thread>
+
+namespace {
+std::atomic<std::size_t> largest_block{0};
+}
+
+void* operator new(std::size_t bytes) {
+    std::size_t largest = largest_block.load();
+    while (bytes > largest && !largest_block.compare_exchange_weak(largest, bytes)) {
+    }
+    if (void* memory = std::malloc(bytes ? bytes : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -218,6 +234,31 @@ void TestATable() {
     Check(!none->Open(kNever, why) && !why.empty(), "data that is not there says what to do: " + why);
 }
 
+// 4,000 rows of 200 numbers: a run converts the 2.4 MB of its Train rows at once.
+void TestAWideTable() {
+    std::cout << "A few rows of a large table\n";
+    const std::string name = "batch_preview_wide";
+    const cyxwiz::TrainingConfiguration like = TableConfig(name);
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> columns;
+    arrow::DoubleBuilder numbers;
+    arrow::StringBuilder kinds;
+    for (int i = 0; i < 4000; ++i)
+        if (!numbers.Append(i).ok() || !kinds.Append(i % 2 ? "odd" : "even").ok()) throw std::runtime_error("the table");
+    const auto values = *numbers.Finish();
+    for (int c = 0; c < 200; ++c) fields.push_back(arrow::field("x" + std::to_string(c), arrow::float64())), columns.push_back(values);
+    fields.push_back(arrow::field("kind", arrow::utf8())), columns.push_back(*kinds.Finish());
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(arrow::Table::Make(arrow::schema(fields), columns), name);
+    const auto source = cyxwiz::MakeBatchPreviewSource({like, {}, {}, {}, {}, {}});
+    std::string why;
+    PreviewBatch batch;
+    largest_block = 0;
+    const bool read = source->Open(kNever, why) && source->Read(0, true, batch, kNever, why);
+    const std::size_t largest = largest_block.load();
+    Check(read && batch.parts.at(0).shape == "Float32 [6, 200]" && largest < 1000000,
+          "are read without converting all of it: at most " + std::to_string(largest) + " bytes at once " + why);
+}
+
 void TestRecordings(const runs::Entry& entry) {
     std::cout << "Recordings with their texts\n";
     const auto graph = runs::PairsGraph("softmax", 1, 8);
@@ -264,6 +305,7 @@ int main() {
         TestFiller();
         TestReadingBesideTheScreen();
         TestATable();
+        TestAWideTable();
         const runs::Entry entry = runs::WritePairs(root / "pairs");
         const runs::Registered registered("speech", entry);
         TestRecordings(entry);
