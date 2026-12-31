@@ -292,7 +292,7 @@ std::string PinsShown(Screen& s) {
     return cyxwiz::PinsText(cyxwiz::loader_view::PinsOf(*s.Node(), facts.Facts()).pins);
 }
 
-// Two answers for a loss on numbers, and a column of weights.
+// A time with its event, a loss on numbers, and a column of weights.
 void TestTargetsAndWeights() {
     std::cout << "Two targets and a weight column\n";
     constexpr const char* kNumbers = "data_loader_dialog_numbers";
@@ -304,34 +304,49 @@ void TestTargetsAndWeights() {
     for (const char* name : {"a", "b", "w", "y", "y_1"}) fields.push_back(arrow::field(name, arrow::int64()));
     cyxwiz::DataRegistry::Instance().RegisterArrowTable(
         arrow::Table::Make(arrow::schema(fields), {*a.Finish(), *b.Finish(), *w.Finish(), *y.Finish(), *y_1.Finish()}), kNumbers);
-    Graph g = TableGraph();
-    for (auto& node : g.nodes) {
-        if (node.type == T::DataInput) node.parameters["dataset_name"] = kNumbers, node.parameters["label_column"] = "y";
-        if (node.type == T::DataLoader) node.parameters["weight_column"] = "w";
-    }
-    const int loss = g.Add(T::MSELoss, "Numbers loss"), adam = g.Add(T::Adam, "Adam 2");
-    for (auto& link : g.links) {
-        for (size_t i = 0; i < 2; ++i)
-            if (link.to_node == g.loss && link.to_pin == g.Node(g.loss).inputs.at(i).id) {
-                link.to_node = loss;
-                link.to_pin = g.Node(loss).inputs.at(i).id;
-                break;
+    for (const bool time : {true, false}) {
+        Graph g = TableGraph();
+        for (auto& node : g.nodes) {
+            if (node.type == T::DataInput) {
+                node.parameters["dataset_name"] = kNumbers;
+                node.parameters["label_column"] = "y";
+                if (time) node.parameters["event_column"] = "y_1";
             }
-        if (link.from_node == g.loss) {
-            link.from_node = loss;
-            link.from_pin = g.Node(loss).outputs.at(0).id;
-            link.to_node = adam;
-            link.to_pin = g.Node(adam).inputs.at(0).id;
+            if (node.type == T::DataLoader) node.parameters["weight_column"] = "w";
+            if (node.type == T::Dense) node.parameters["units"] = "1";
         }
+        const int loss = g.Add(time ? T::CoxLoss : T::MSELoss, "Numbers loss"), adam = g.Add(T::Adam, "Adam 2");
+        for (auto& link : g.links) {
+            for (size_t i = 0; i < 2; ++i)
+                if (link.to_node == g.loss && link.to_pin == g.Node(g.loss).inputs.at(i).id) {
+                    link.to_node = loss;
+                    link.to_pin = g.Node(loss).inputs.at(i).id;
+                    break;
+                }
+            if (link.from_node == g.loss) {
+                link.from_node = loss;
+                link.from_pin = g.Node(loss).outputs.at(0).id;
+                link.to_node = adam;
+                link.to_pin = g.Node(adam).inputs.at(0).id;
+            }
+        }
+        std::erase_if(g.nodes, [&](const gui::MLNode& node) { return node.id == g.loss || node.name == "Adam"; });
+        Screen s(g, g.loader);
+        s.Frame();
+        s.Tab("Pins");
+        const auto* live = s.editor.GetLiveCompile();
+        // As training_batcher_setup.cpp reads the table: one number a row for a
+        // loss on numbers, and the event beside the time.
+        const bool read = s.Until([&] {
+            return live->UpToDate() && !Has(s.text, "Finding the types") &&
+                   Has(s.text, time ? "{ the label column 'y', with 'y_1' }" : "{ the label column 'y' }") &&
+                   Has(s.text, time ? "{ 2 columns }" : "{ 3 columns }");
+        });
+        Check(read, std::string(time ? "a time's event is the label's, not the data's" : "a second number is one of the data's") +
+                        (read ? "" : ", but not here: " + OnOneLine(s.text)));
+        const std::string pins = PinsShown(s);
+        Check(pins == "Data: numbers(*); Labels: numbers(*label)", "a whole number a loss reads as a number is one: " + pins);
     }
-    std::erase_if(g.nodes, [&](const gui::MLNode& node) { return node.id == g.loss || node.name == "Adam"; });
-    Screen s(g, g.loader);
-    s.Frame();
-    s.Tab("Pins");
-    const bool both = s.Until([&] { return !Has(s.text, "Finding the types") && Has(s.text, "the label column 'y', with 'y_1'"); });
-    Check(both, both ? "the label's pin names both" : "it does not: " + OnOneLine(s.text));
-    std::string pins = PinsShown(s);
-    Check(pins == "Data: numbers(*); Labels: numbers(*label)", "a whole number a loss reads as a number is one: " + pins);
 
     // The same whole numbers as classes, in a graph that still lacks its optimizer.
     Graph unfinished = TableGraph();
@@ -343,7 +358,7 @@ void TestTargetsAndWeights() {
     u.Frame();
     const auto* live = u.editor.GetLiveCompile();
     Check(u.Until([&] { return live->UpToDate(); }) && !live->CleanConfig(), "a graph without an optimizer does not compile");
-    pins = PinsShown(u);
+    const std::string pins = PinsShown(u);
     Check(pins == "Data: numbers(*); Labels: category(*label)", "its loss says all the same that the label is a class: " + pins);
 }
 
