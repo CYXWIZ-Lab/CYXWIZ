@@ -6391,6 +6391,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          dataset_node->id, dataset_node->name, errors::Compiler::InvalidParameter);
             }
         }
+        // The Data Loader draws the rows by its Weight column: how much a row
+        // counts, not something to learn from.
+        if (const gui::MLNode* loader = FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader)) {
+            auto& kept_out = config.excluded_feature_columns;
+            const auto drawn = loader->parameters.find(loader_keys::kWeightColumn);
+            if (drawn != loader->parameters.end() && !drawn->second.empty() && drawn->second != resolved_label_col &&
+                std::find(kept_out.begin(), kept_out.end(), drawn->second) == kept_out.end())
+                kept_out.push_back(drawn->second);
+        }
 
         if (!config.target.IsGeneratedByGraph()) {
             if (!resolved_label_col.empty()) {
