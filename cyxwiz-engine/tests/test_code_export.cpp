@@ -1226,6 +1226,13 @@ void CheckAudioSteps() {
     Check(!Contains(PyTorchOf(Mlp()), "recordings"), "a graph without audio says nothing of it");
 
     // The filter that chooses the recordings, then the steps on whole ones in the graph's order.
+    const auto before = cyxwiz::GetGraphCompilerDatasetHooks();
+    auto hooks = before;
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "audio") return cyxwiz::PreprocessingDomain::Audio;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
     for (const bool level_first : {false, true}) {
         Graph g;
         const int level = g.Add(gui::NodeType::EvenLevel, "Level", {{"level_db", "-20"}});
@@ -1254,6 +1261,7 @@ void CheckAudioSteps() {
                   (level_first ? "before" : "after") + " the Voice Activity as the graph has them: " +
                   code.substr(0, code.find("import")));
     }
+    cyxwiz::SetGraphCompilerDatasetHooks(before);
 }
 
 // Branches and image layers (ORA-20, ORA-26): a residual block, a pool.

@@ -420,21 +420,21 @@ void TestStatistics(const Entry& entry) {
         if (!config.is_valid) throw std::runtime_error(ErrorsOf(config));
         const Trained run = Train(entry, [&] { auto c = config; c.epochs = 1; return c; }(), fs::temp_directory_path() / "cyxwiz_even_level_fit");
         if (!run.error.empty() || !run.run) throw std::runtime_error("no run: " + run.error);
-        return run.run->config.preprocessing;
+        const auto* step = cyxwiz::FindFittedStep(run.run->config.fitted_steps, cyxwiz::kAudioBinStatistics);
+        return step ? cyxwiz::AudioBinStatisticsOf(*step).mean : std::vector<double>{};
     };
     const auto a = fitted({{"level_db", "-23"}}), b = fitted({{"level_db", "-33"}});
-    const auto& means = a.norm_channel_mean;
-    bool moved = !means.empty() && means.size() == b.norm_channel_mean.size();
+    const bool moved = !a.empty() && a.size() == b.size();
     double least = INFINITY, most = 0.0;
-    for (size_t i = 0; moved && i < means.size(); ++i) {
-        const double shift = means[i] - b.norm_channel_mean[i];
+    for (size_t i = 0; moved && i < a.size(); ++i) {
+        const double shift = a[i] - b[i];
         least = std::min(least, shift);
         most = std::max(most, shift);
     }
     // The mel bands are in dB: 10 dB softer recordings, 10 dB lower means.
     Check(moved && least > 9.0 && most < 11.0,
           "10 dB softer recordings: every band's mean is 10 dB lower (" + std::to_string(least) + " to " + std::to_string(most) + ", " +
-              std::to_string(means.size()) + " bands)");
+              std::to_string(a.size()) + " bands)");
 }
 
 void TestRecord() {

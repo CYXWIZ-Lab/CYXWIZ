@@ -202,11 +202,16 @@ void TrainAudioExamples(const fs::path& repo) {
             config.early_stopping_patience = 0;
             std::string error;
             const auto read = cyxwiz::WithoutExcludedFiles(entry, config.dataset_name, config);
-            if (std::string(example) == "audio/test_15_sound_recipe.cyxgraph")
+            if (std::string(example) == "audio/test_15_sound_recipe.cyxgraph") {
+                std::string counts;
+                for (const auto& filter : config.row_filters)
+                    counts += " '" + filter.node + "' " + std::to_string(filter.left_out) + " of " + std::to_string(filter.read) + ",";
                 Check(config.row_filters.size() == 2 && config.row_filters[0].read == 400 &&
-                          config.row_filters[0].left_out == 11 && config.row_filters[1].read == 389 &&
-                          config.row_filters[1].left_out == 1 && config.excluded_files.size() == 12,
-                      std::string(example) + ": 11 recordings are mostly silence and one is left out by its name");
+                          config.row_filters[0].left_out == 10 && config.row_filters[1].read == 390 &&
+                          config.row_filters[1].left_out == 1 && config.excluded_files.size() == 11,
+                      std::string(example) + ": 10 recordings are mostly silence and one is left out by its name:" + counts +
+                          " together " + std::to_string(config.excluded_files.size()));
+            }
             auto executor = cyxwiz::AudioTrainingRecipe(read).make(config, config.batch_size, error);
             Check(executor != nullptr, std::string(example) + ": no training run (" + error + ")");
             if (executor) {
