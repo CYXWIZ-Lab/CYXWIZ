@@ -91,7 +91,9 @@ void TestConflicts() {
 // The node declares each setting once, and its default for a new node reads
 // back as the setting off, but for similar lengths (off in a saved graph).
 void TestDeclared() {
-    const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(::gui::NodeType::DataLoader);
+    auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
+    if (!registry.IsInitialized()) registry.Initialize();
+    const auto* metadata = registry.GetMetadata(::gui::NodeType::DataLoader);
     Check(metadata != nullptr, "the Data Loader is declared");
     if (!metadata) return;
     std::map<std::string, std::string> defaults;
