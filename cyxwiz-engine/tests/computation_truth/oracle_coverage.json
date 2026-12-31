@@ -160,6 +160,10 @@
    ],
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
   },
+  "PinsBatcher": {
+   "evidence": [],
+   "gap": "the pins of a table give what its rows hold, in the order ArrowDatasetBatcher gives, Engine vs Engine (test_pins_batcher, test_pins_training); no reference comparison"
+  },
   "ArrowDatasetBatcher": {
    "checks": "class balancing: 4096 weighted draws, class probabilities vs torch.utils.data.WeightedRandomSampler (inverse frequency, within 0.03); level 3: a CSV through Data Input, the split, a fitted scaler and these batchers vs the Python port of the split rule and the epoch shuffle and a torch DataLoader (order, values, labels, 2 epochs of training); level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (text, series); Normalize from the training rows, Each column: each feature column's mean and std from the Train rows of a table in different units with a constant column (std 1), every Train / Validation / Test row scaled, One value's pooled pair and its spread note, vs per-feature standardisation in torch (float64, scikit-learn's zero-variance rule), statistics relative 1e-6, rows 1e-5 absolute + 1e-5 relative",
    "evidence": [

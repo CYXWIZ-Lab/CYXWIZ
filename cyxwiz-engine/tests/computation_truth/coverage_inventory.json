@@ -3,7 +3,7 @@
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
   "covered": 111,
-  "gap": 31,
+  "gap": 32,
   "partial": 72
  },
  "components": [
@@ -2776,6 +2776,15 @@
    "checks": "",
    "evidence": [],
    "gap": "no oracle test drives this module; the tensor ops it calls have PyTorch fixtures (training_core tensor_* cases) read only by non-oracle tests"
+  },
+  {
+   "component": "PinsBatcher",
+   "kind": "batcher",
+   "header": "cyxwiz-engine/src/core/pins_batcher.h",
+   "status": "gap",
+   "checks": "",
+   "evidence": [],
+   "gap": "the pins of a table give what its rows hold, in the order ArrowDatasetBatcher gives, Engine vs Engine (test_pins_batcher, test_pins_training); no reference comparison"
   },
   {
    "component": "PixelShuffleLayer",
