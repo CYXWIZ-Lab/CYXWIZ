@@ -40,10 +40,10 @@ public:
     // null) is the loss's mean denominator on the device; otherwise
     // `host_weight` weighs it.
     void AddLoss(const Tensor& loss, const Tensor* device_weight, float host_weight);
-    // Use a known target count directly without building a device scalar for it.
-    void AddClassification(const Tensor& predictions, const Tensor& targets, size_t batch_size,
-                           size_t output_width, ClassificationDecisionMode mode,
-                           std::optional<int> ignore_index = std::nullopt, float pair_threshold = 0.0f);
+    // Return the valid class-index row count when already available on the host.
+    std::optional<size_t> AddClassification(const Tensor& predictions, const Tensor& targets, size_t batch_size,
+                                            size_t output_width, ClassificationDecisionMode mode,
+                                            std::optional<int> ignore_index = std::nullopt, float pair_threshold = 0.0f);
     // A device array of 2 or 4 counts: [correct, total] or [correct, total,
     // targets outside the classes, non-finite logits]; any integer or float type.
     void AddCounts(const af::array& counts);

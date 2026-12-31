@@ -2,12 +2,50 @@
 
 #include "algorithms/arrayfire_eval.h"
 #include <cyxwiz/tensor.h>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 
 namespace cyxwiz::training_detail {
 
+inline af::array FiniteGradientMean(const af::array& old, const af::array& value, const af::array& mean) {
+    // Rounded shares of two finite values near Float32's limit can
+    // overflow by one ulp. A true convex combination stays in range.
+    // Preserve nonfinite inputs and NaN instead of concealing them.
+    constexpr float limit = (std::numeric_limits<float>::max)();
+    return af::select(af::isInf(mean) && !af::isInf(old) && !af::isInf(value),
+                      af::clamp(mean, -limit, limit), mean);
+}
+
+struct HostGradientWeights {
+    float current;
+    float previous;
+    double total;
+
+    af::array Combine(const af::array& old, const af::array& value) const {
+        return old * previous + value * current;
+    }
+};
+
+inline HostGradientWeights NextHostGradientWeights(float weight, double previous) {
+    const double total = previous + static_cast<double>(weight);
+    if (!(weight >= 0.f && previous >= 0.0 && std::isfinite(total))) {
+        throw std::invalid_argument("Gradient accumulation requires finite non-negative counts");
+    }
+    if (total == 0.0) return {0.f, 0.f, 0.0};
+    // Divide the smaller count directly to keep tiny shares. Derive
+    // the larger share from it instead of rounding two ratios up.
+    if (weight <= previous) {
+        const float smaller_share = static_cast<float>(weight / total);
+        return {smaller_share, 1.f - smaller_share, total};
+    }
+    const float smaller_share = static_cast<float>(previous / total);
+    return {1.f - smaller_share, smaller_share, total};
+}
+
 struct DeviceGradientWeights {
     af::array current;
-    af::array previous;  // empty for an ordinary running sum
+    af::array previous;  // empty on the first batch
     Tensor total;        // count, or [peak, sum / peak] for weighted CE
     af::array current_scale;
     af::array previous_scale;
@@ -17,27 +55,46 @@ struct DeviceGradientWeights {
     }
 
     af::array ScalePrevious(const af::array& value) const {
-        return previous.isempty() ? value : (value * previous_scale) * previous;
+        if (previous.isempty()) return value;
+        return previous_scale.isempty() ? value * previous : (value * previous_scale) * previous;
+    }
+
+    af::array Combine(const af::array& old, const af::array& value) const {
+        const af::array mean = ScalePrevious(old) + ScaleCurrent(value);
+        // Only weighted CE uses independently rounded, split shares.
+        return current_scale.isempty() ? mean : FiniteGradientMean(old, value, mean);
     }
 };
 
-// Counts fit Float32, but even two finite class-weight denominators can
-// overflow their sum. For weighted CE keep the running mean directly. Divide
-// both masses by their largest observed batch weight before adding them.
+// Keep a running mean. A finite gradient can overflow if multiplied by
+// even a small row count before normalizing. For weighted CE even two
+// finite batch masses can overflow their sum. Divide both masses by
+// their largest observed batch weight before adding them.
 // Only their ratio matters, and the scaled total is bounded by the number
 // of microbatches. No weight or gradient leaves the device.
 inline DeviceGradientWeights NextGradientWeights(const Tensor& weight, const Tensor* previous, bool weighted_ce) {
     const af::array current = af::flat(weight.GetSemanticArray());
-    if (!weighted_ce) {
-        af::array total = previous ? previous->GetSemanticArray() + current : current;
-        total.eval();
-        return {current, {}, Tensor::FromSemanticArray(total, {1}), {}, {}};
-    }
     if (!previous) {
         const af::array counted = (current > 0.f).as(f32);
+        if (!weighted_ce) {
+            EvalArrays(current, counted);
+            return {counted, {}, Tensor::FromSemanticArray(current, {1}), {}, {}};
+        }
         return {counted, {}, Tensor::FromSemanticArray(af::join(0, current, counted), {2}), {}, {}};
     }
     const af::array state = previous->GetSemanticArray();
+    if (!weighted_ce) {
+        const af::array total = state + current;
+        const af::array divisor = af::select(total == 0.f, 1.0, total);
+        // Compute complementary shares once for the whole batch, not
+        // an overflow check on every element of every gradient.
+        const af::array smaller_share = (af::min)(current, state) / divisor;
+        const af::array larger_share = (total > 0.f).as(f32) - smaller_share;
+        const af::array now = af::select(current <= state, smaller_share, larger_share);
+        const af::array before = af::select(current <= state, larger_share, smaller_share);
+        EvalArrays(total, now, before);
+        return {now, before, Tensor::FromSemanticArray(total, {1}), {}, {}};
+    }
     const af::array old_peak = state(0);
     const af::array old_total = state(1);
     const af::array peak = (af::max)(old_peak, current);

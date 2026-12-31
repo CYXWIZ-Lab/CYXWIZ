@@ -117,7 +117,8 @@ TEST_CASE("LinearLayer checks Dense products across the small OpenCL size limit"
     const cyxwiz::ScopedLinearExecution short_run(true);
     struct Shape { size_t rows, inputs, outputs; };
     for (const auto& [rows, inputs, outputs] : std::vector<Shape>{
-             {1, 1, 1}, {1, 3, 5}, {5, 1, 3}, {3, 5, 1}, {8, 12, 16}, {16, 16, 16},
+             {1, 1, 1}, {1, 3, 5}, {5, 1, 3}, {3, 5, 1}, {1, 16, 1},
+             {3, 5, 7}, {8, 12, 16}, {8, 16, 4}, {16, 16, 16},
              {17, 3, 2}, {3, 17, 2}, {3, 2, 17}}) {
         CAPTURE(rows, inputs, outputs);
         // Exactly representable, asymmetric values make the contracted axes observable.
