@@ -311,6 +311,10 @@ void RowOrder::DrawRound(std::mt19937& rng, std::mt19937& balance_rng) {
     const bool similar = loader.similar_lengths && lengths_vary_;
     if (similar) SortBySimilarLength();
     if (CountsLength()) {
+        // Begun anywhere in the sorted rows, or the short batch at the end
+        // would hold the longest of them, or the shortest, in every epoch.
+        if (similar && settings_.shuffle)
+            std::rotate(order_.begin(), order_.begin() + portable::Below(rng, order_.size()), order_.end());
         CutByLength();
         round_total_ = batch_start_.size() - 1;
     } else {

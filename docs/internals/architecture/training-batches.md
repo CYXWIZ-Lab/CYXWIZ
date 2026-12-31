@@ -153,7 +153,9 @@ off unless its setting is on:
 4. rows of about one length together: pools of 50 batches (two pools in a set
    of fewer than 100) sorted by length, then the batches shuffled;
 5. in place of steps 2 to 4, so many rows of each class in every batch;
-6. the batches: so many rows each, or as many as fit a length;
+6. the batches: so many rows each, or as many as fit a length. Sorted rows are
+   cut by length from another place each epoch, or the short batch at the end,
+   which **Drop last** leaves out, would always hold the longest or the shortest;
 7. so many batches an epoch, going round the rows again in a new order when
    they run out;
 8. each row's views, one beside the other.

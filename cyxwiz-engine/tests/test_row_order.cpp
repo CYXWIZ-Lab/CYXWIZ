@@ -633,6 +633,26 @@ void TestByLength() {
     Check(Text(Epoch(settings, FirstRows(7), {{}, tenths, {}}, 1)) == "0 1 2|3 4 5", "Drop last leaves the batch with room out");
     Check(Text(Epoch(settings, FirstRows(6), {{}, tenths, {}}, 1)) == "0 1 2|3 4 5", "and keeps a last batch that is full");
     Check(Refusal(settings, FirstRows(7), {}).find("set Count by to Rows") != std::string::npos, "rows of no length are refused");
+
+    // 50 rows of 1 to 50 seconds, all in one pool: sorted, the short batch at
+    // the end would be the same rows in every epoch.
+    std::vector<float> lengths(50);
+    std::iota(lengths.begin(), lengths.end(), 1.0f);
+    const auto fifty = FirstRows(50);
+    settings = Settings(50);
+    settings.loader.batch_by = LoaderSettings::CountBy::Length;
+    settings.loader.batch_length = 160.0;
+    settings.loader.similar_lengths = settings.drop_last = true;
+    RowOrder order(settings);
+    order.SetRows(fifty, {{}, lengths, {}});
+    std::vector<int> read(50, 0);
+    for (uint64_t epoch = 0; epoch < 400; ++epoch) {
+        order.BeginEpoch(epoch);
+        for (const uint32_t row : Flat(Read(order))) ++read[row];
+    }
+    const auto [least, most] = std::minmax_element(read.begin(), read.end());
+    Check(*least >= 280, "Drop last with similar lengths leaves out other rows each epoch: every row is in " +
+                             std::to_string(*least) + " to " + std::to_string(*most) + " of 400");
 }
 
 void TestBatchesPerEpoch() {
