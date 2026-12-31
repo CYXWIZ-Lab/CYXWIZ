@@ -11,5 +11,6 @@ page: main-window/data-split-and-loader-dialogs.md
 - **Rows to use**, **Batches an epoch**, **Rows per class**, **Views of a row** and **Batch size to validate** apply to images and audio. The views of a row each get random changes of their own.
 - A setting the data cannot follow stops the run with the reason: a **Weight column** on images, **Rows per class** on data without classes. **Count by**: **Length** changes nothing where every row has one size, as images do and sounds cut to one length.
 - The Compile report's memory estimate and **Find the largest that fits** count the batches **Prefetch** makes ahead, which wait in the device's memory.
+- With **Count by**: **Length** the epochs can differ in their number of batches. The optimizer's learning rate schedule is laid by the first one; a run that takes more steps goes on at its last rate.
 
 A graph with images or audio and **Balance training classes** on now trains on other batches than before. With the settings off, every batch is the one it was, bit for bit.

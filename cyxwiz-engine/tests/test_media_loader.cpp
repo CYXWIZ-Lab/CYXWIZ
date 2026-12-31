@@ -8,12 +8,14 @@
 #include "media_set_test_util.h"
 #include "oracle/training_oracle_test.h"
 
+#include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/speech_batcher.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 
 #include <spdlog/sinks/callback_sink.h>
@@ -548,6 +550,80 @@ void TestRuns(const Sets& sets, const fs::path& root) {
     spdlog::default_logger()->sinks().pop_back();
 }
 
+// Batches cut by length: epochs differ in how many they have, and the
+// optimizer's schedule was laid by the first one's. The run goes to its end,
+// the rate staying the last one if it takes more steps, and a run resumed at
+// an epoch of another number of batches goes on with the same schedule.
+void TestScheduleByLength(const Sets& sets, const fs::path& root) {
+    auto config = RunOf("whole sounds", {static_cast<size_t>(cyxwiz::AudioSetClipSamples(sets.whole)), 1}, root);
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    config.audio_preprocessing.clip_samples = cyxwiz::AudioSetClipSamples(sets.whole);
+    config.layers[0].type = gui::NodeType::GlobalAvgPool;
+    config.layers[0].input_shape = config.input_shape;
+    config.layers[0].output_shape = config.layers[1].input_shape = {1};
+    config.layers[1].output_shape = {3};
+    config.batch_size = 100;
+    config.loader.batch_by = LoaderSettings::CountBy::Length;
+    config.loader.batch_length = 0.4;
+    config.epochs = 12;
+    config.warmup_ratio = 0.25f;
+    const auto recipe = cyxwiz::AudioTrainingRecipe(sets.whole);
+    struct Ran {
+        std::vector<int> batches;   // by epoch
+        std::vector<float> losses;  // by epoch
+        cyxwiz::TrainingMetrics metrics;
+    };
+    const auto train = [&](const std::string& schedule, const std::string& folder, const fs::path& resume) {
+        auto run = config;
+        run.lr_schedule = schedule;
+        std::string error;
+        Ran ran;
+        const auto executor = recipe.make(std::move(run), 100, error);
+        Check(executor != nullptr, "the run is made " + error);
+        if (!executor) return ran;
+        cyxwiz::RunIdentity identity;
+        identity.run_id = "by-length";
+        executor->SetRunFolder(root / folder);
+        executor->EnableResumeCheckpoints(identity, 100);
+        if (!resume.empty()) executor->SetResumeFrom(resume);
+        executor->Train(
+            12, 100,
+            [&](int epoch, int, int total, float, float) {
+                ran.batches.resize(12);
+                ran.batches[static_cast<size_t>(epoch - 1)] = total;
+            },
+            [&](int, float loss, float, float, float, float) { ran.losses.push_back(loss); }, nullptr);
+        ran.metrics = executor->GetMetrics();
+        return ran;
+    };
+    for (const std::string schedule : {"one_cycle", "warmup_cosine"}) {
+        const Ran straight = train(schedule, "by_length_" + schedule, {});
+        int steps = 0, other = 0;  // `other`: the last epoch of another number of batches than the first
+        std::string counts;
+        for (size_t e = 0; e < straight.batches.size(); ++e) {
+            steps += straight.batches[e];
+            counts += " " + std::to_string(straight.batches[e]);
+            if (straight.batches[e] != straight.batches[0]) other = static_cast<int>(e) + 1;
+        }
+        const int laid = straight.batches.empty() ? 0 : 12 * straight.batches[0];
+        Check(other > 1 && steps > laid, schedule + ": the epochs have" + counts + " batches, more than 12 times the first's");
+        Check(straight.metrics.terminal_status == "completed" && straight.metrics.optimizer_step_count == steps &&
+                  straight.metrics.scheduler_step_count == laid,
+              schedule + ": the run goes past the schedule's end to its own (" + std::to_string(straight.metrics.optimizer_step_count) +
+                  " steps, a schedule of " + std::to_string(straight.metrics.scheduler_step_count) + ") " +
+                  straight.metrics.terminal_reason);
+        const fs::path from = root / ("by_length_" + schedule) / cyxwiz::TrainingResumeCheckpointName(other, 0);
+        const Ran resumed = train(schedule, "by_length_resumed_" + schedule, from);
+        const std::vector<float> rest(straight.losses.begin() + std::min<std::ptrdiff_t>(other - 1, std::ssize(straight.losses)),
+                                      straight.losses.end());
+        Check(resumed.metrics.terminal_status == "completed" && !rest.empty() && resumed.losses == rest &&
+                  resumed.metrics.learning_rate == straight.metrics.learning_rate,
+              schedule + ": resumed at epoch " + std::to_string(other) + " it goes on as the straight run did " +
+                  resumed.metrics.terminal_reason);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -569,6 +645,7 @@ int main() {
         TestLengths(all, root);
         TestMadeAhead(all);
         TestRuns(sets, root);
+        TestScheduleByLength(sets, root);
     } catch (const std::exception& e) {
         Check(false, std::string("no exception: ") + e.what());
     }

@@ -133,6 +133,8 @@ Test). The rules for a pass:
   fewer. Validation and Test keep every row.
 - **`GetNumBatches()`** is known once the pass has begun and holds until it
   ends. When batches are counted by length it can differ from epoch to epoch.
+  The optimizer's learning rate schedule is laid by the run's first epoch; a
+  run that takes more steps keeps its last rate.
 - **`SkipBatches(n)`** passes over the next `n` batches when a run resumes
   inside an epoch. The default reads and discards them, so their draws are
   used up exactly as in the uninterrupted epoch. A batcher whose draws are
@@ -147,13 +149,16 @@ Its owner gives it the rows of a part and, by row number, what the settings
 need: classes, lengths, weights (`RowFacts`). It works in this order, each step
 off unless its setting is on:
 
-1. the rows used (a share, or one batch), fixed by the loader's seed;
+1. the rows used (a share, or one batch, which takes no row of weight 0), fixed
+   by the loader's seed;
 2. how often each comes: class balancing, or the weight column;
 3. the shuffle;
 4. rows of about one length together: pools of 50 batches (two pools in a set
    of fewer than 100) sorted by length, then the batches shuffled;
 5. in place of steps 2 to 4, so many rows of each class in every batch;
-6. the batches: so many rows each, or as many as fit a length;
+6. the batches: so many rows each, or as many as fit a length. Sorted rows are
+   cut by length from another place each epoch, or the short batch at the end,
+   which **Drop last** leaves out, would always hold the longest or the shortest;
 7. so many batches an epoch, going round the rows again in a new order when
    they run out;
 8. each row's views, one beside the other.

@@ -697,6 +697,7 @@ private:
     // Graph lr_schedule (optimizer node): attached when the first epoch knows
     // its batch count, because the schedule is defined over optimizer updates.
     bool graph_schedule_pending_ = false;
+    int graph_schedule_steps_ = 0;  // the updates it was laid over; 0: not attached
     // Resume checkpoints (TOFIX118 P4e) and the run folder (2.6d).
     bool resume_enabled_ = false;
     std::filesystem::path run_folder_override_;

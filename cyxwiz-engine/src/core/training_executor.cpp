@@ -494,6 +494,7 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     scheduler_controller_.reset();
     ConfigureWeightDecayExclusions();
     graph_schedule_pending_ = false;
+    graph_schedule_steps_ = 0;
     range_test_.reset();
     range_test_done_ = false;
     health_.reset();
@@ -3420,7 +3421,11 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
         ++m.optimizer_step_count;
     });
     ++round_steps_;
-    if (scheduler_controller_) {
+    // Batches cut by length: later epochs can have more of them than the first,
+    // which the schedule was laid by. Past its end its last rate stays.
+    const bool schedule_over = graph_schedule_steps_ > 0 && scheduler_controller_ &&
+                               scheduler_controller_->GetCompletedOptimizerSteps() >= graph_schedule_steps_;
+    if (scheduler_controller_ && !schedule_over) {
         ApplySchedulerAdvance(
             scheduler_controller_->OnOptimizerStep());
     }
@@ -3893,7 +3898,14 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     if (config_.loader.stop_after_steps > 0 && !round_run_) total = std::min<long long>(total, config_.loader.stop_after_steps);
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
+    // Cut by length, this epoch can have another number of batches than the
+    // run's first: a resumed run keeps the schedule its checkpoint was laid by.
+    if (resume_state && config_.loader.batch_by == LoaderSettings::CountBy::Length) {
+        const auto& saved = resume_state->scheduler_state.hyperparameters;
+        if (const auto steps = saved.find("total_steps"); steps != saved.end()) total = static_cast<long long>(steps->second);
+    }
     const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
+    graph_schedule_steps_ = static_cast<int>(total);
     scheduler_controller_ = std::make_unique<TrainingSchedulerController>(spec);
     if (!scheduler_controller_->Attach(*optimizer_, resume_state, error)) {
         scheduler_controller_.reset();
