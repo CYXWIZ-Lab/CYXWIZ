@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/attention.h"
+#include "restore_initialization.h"
 #include <algorithm>
 #include "../arrayfire_backend_utils.h"
 #include "layer_arrayfire_utils.h"
@@ -61,11 +62,11 @@ void MultiHeadAttentionLayer::InitializeWeights() {
         // Xavier initialization for projection weights
         const float limit = std::sqrt(3.0f / static_cast<float>(embed_dim_));
 
-        af::array w_q = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
+        af::array w_q = InitialUniform(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
         const float kv_limit = std::sqrt(6.0f / (static_cast<float>(embed_dim_) + static_cast<float>(kv_dim)));
-        af::array w_k = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
-        af::array w_v = af::randu(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
-        af::array w_o = af::randu(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
+        af::array w_k = InitialUniform(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
+        af::array w_v = InitialUniform(af::dim4(kv_dim, embed_dim_)) * 2.0f * kv_limit - kv_limit;
+        af::array w_o = InitialUniform(af::dim4(embed_dim_, embed_dim_)) * 2.0f * limit - limit;
         w_q.eval();
         w_k.eval();
         w_v.eval();

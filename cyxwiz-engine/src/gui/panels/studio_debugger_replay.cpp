@@ -762,6 +762,11 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         RenderSampleTrace(inspector);
         return;
     }
+    if (training && curves && cursor.check_pair && !cursor.samples && inspector &&
+        active_section_ == StudioDebuggerSection::Replay) {
+        RenderPairedInputs(true);
+        return;
+    }
     if (training && curves && cursor.check_gradient && !cursor.samples && inspector &&
         active_section_ == StudioDebuggerSection::Replay) {
         RenderGradientCheck(true);
@@ -785,21 +790,27 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                       !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive();
     if (!inspector) {
         if (training && curves) {
-            const char* const views[] = {"Node replay", "Sample trace", "Controlled replay", "Gradient check"};
-            int view = cursor.samples ? 1 : cursor.check_gradient ? 3 : cursor.experiment ? 2 : 0;
-            SubViewSelector("##replayLens", views, 4, &view);
+            const char* const views[] = {"Node replay", "Sample trace", "Controlled replay", "Gradient check", "Paired inputs"};
+            int view = cursor.samples ? 1 : cursor.check_pair ? 4 : cursor.check_gradient ? 3 : cursor.experiment ? 2 : 0;
+            SubViewSelector("##replayLens", views, IM_ARRAYSIZE(views), &view);
             if (cursor.samples != (view == 1) || cursor.experiment != (view == 2) ||
-                cursor.check_gradient != (view == 3)) {
+                cursor.check_gradient != (view == 3) || cursor.check_pair != (view == 4)) {
                 cursor.samples = view == 1;
                 cursor.experiment = view == 2;
                 cursor.check_gradient = view == 3;
+                cursor.check_pair = view == 4;
+                if (!cursor.check_pair) cursor.paired.reset();
                 if (!cursor.check_gradient) cursor.gradient.reset();
                 if (!cursor.experiment) cursor.controlled.reset();
                 cursor.playing = false;
                 inspector_pending_ = view == 0 || inspector_beside_workspace_;
                 if (view != 0) cursor.scope = 0;
             }
-            Tip("Inspect calls, trace samples, try one change or compare backward with a measured slope.");
+            Tip("Inspect calls, trace samples, check a derivative or compare two inputs under the same weights.");
+            if (cursor.check_pair) {
+                RenderPairedInputs(false);
+                return;
+            }
             if (cursor.check_gradient) {
                 RenderGradientCheck(false);
                 return;

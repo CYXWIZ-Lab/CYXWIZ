@@ -19,6 +19,9 @@ Recipe Describe(StudioRecording graph, const std::vector<gui::MLNode>& nodes) {
     for (const auto& node : nodes)
         if (IsBuiltInLossNodeType(node.type))
             recipe.losses.emplace(node.id, node.parameters);
+        else if (node.type == gui::NodeType::MultiHeadAttention || node.type == gui::NodeType::LSTM ||
+                 node.type == gui::NodeType::TransformerDecoder || node.type == gui::NodeType::CyxTransformerDecoder)
+            recipe.sequences.emplace(node.id, node.parameters);
     return recipe;
 }
 

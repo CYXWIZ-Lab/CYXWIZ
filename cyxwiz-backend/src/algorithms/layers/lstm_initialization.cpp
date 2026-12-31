@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/recurrent.h"
+#include "restore_initialization.h"
 #include "layer_recurrent_utils.h"
 
 #include <cmath>
@@ -52,10 +53,10 @@ void LSTMLayer::InitializeWeights() {
             const float limit_ih = std::sqrt(6.0f / static_cast<float>(in + hidden));
             const float limit_hh = std::sqrt(6.0f / static_cast<float>(2 * hidden));
             const af::array w_ih =
-                af::randu(af::dim4(static_cast<dim_t>(gates), static_cast<dim_t>(in)), f32) *
+                InitialUniform(af::dim4(static_cast<dim_t>(gates), static_cast<dim_t>(in)), f32) *
                     (2.0f * limit_ih) - limit_ih;
             const af::array w_hh =
-                af::randu(af::dim4(static_cast<dim_t>(gates), static_cast<dim_t>(hidden)), f32) *
+                InitialUniform(af::dim4(static_cast<dim_t>(gates), static_cast<dim_t>(hidden)), f32) *
                     (2.0f * limit_hh) - limit_hh;
             af::array b_ih = af::constant(0.0f, af::dim4(static_cast<dim_t>(gates)));
             b_ih(af::seq(hidden_size_, 2 * hidden_size_ - 1)) = 1.0f;

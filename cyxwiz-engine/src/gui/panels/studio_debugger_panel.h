@@ -218,6 +218,8 @@ private:
     void RenderReplay(bool inspector);
     struct ControlledView;
     void RenderControlledReplay(bool inspector);
+    struct PairedView;
+    void RenderPairedInputs(bool inspector);
     struct GradientView;
     void RenderGradientCheck(bool inspector);
     bool ViewingCaptureHistory() const;
@@ -241,6 +243,8 @@ private:
         bool experiment = false;
         std::shared_ptr<GradientView> gradient;
         bool check_gradient = false;
+        std::shared_ptr<PairedView> paired;
+        bool check_pair = false;
         std::shared_ptr<SampleTraceView> trace;
         bool samples = false;
         int trace_tab = 0;

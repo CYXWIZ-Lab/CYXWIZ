@@ -14,6 +14,7 @@ namespace controlled {
 struct Recipe {
     StudioRecording graph;
     std::map<int, std::map<std::string, std::string>> losses;
+    std::map<int, std::map<std::string, std::string>> sequences;
 };
 Recipe Describe(StudioRecording graph, const std::vector<gui::MLNode>& nodes);
 enum class Mode { Verify, Mask, Weight, Replace };

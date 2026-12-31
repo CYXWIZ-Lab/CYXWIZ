@@ -1,4 +1,5 @@
 #include "cyxwiz/sequence_lengths.h"
+#include "cyxwiz/sequence_replay.h"
 #include "cyxwiz/window_geometry.h"
 
 #include <arrayfire.h>
@@ -123,8 +124,28 @@ std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_p
     }
 }
 
+namespace {
+thread_local LengthObservation* observer = nullptr;
+thread_local unsigned restore_depth = 0;
+}
+ParameterRestoreScope::ParameterRestoreScope() { ++restore_depth; }
+ParameterRestoreScope::~ParameterRestoreScope() { --restore_depth; }
+bool ParameterRestoreScope::Active() { return restore_depth != 0; }
+
+LengthObservation::LengthObservation() : prior_(std::exchange(observer, this)) {}
+LengthObservation::~LengthObservation() { observer = prior_; }
+const Tensor* LengthObservation::For(const WindowedSequenceLengthReader* reader) {
+    return observer && reader && observer->reader_ == reader && observer->lengths_
+               ? &observer->lengths_->Lengths() : nullptr;
+}
+
 std::shared_ptr<const SequenceLengths> WindowedSequenceLengthReader::TakeSequenceLengths() {
-    return SequenceLengthsAfterWindows(std::exchange(lengths_, nullptr), windows_);
+    auto effective = SequenceLengthsAfterWindows(std::exchange(lengths_, nullptr), windows_);
+    if (observer) {
+        observer->reader_ = this;
+        observer->lengths_ = effective;
+    }
+    return effective;
 }
 
 }  // namespace cyxwiz

@@ -1,6 +1,9 @@
 // Verify saved Dense and ReLU paths, isolated branch masks, loss weights and reference substitutions.
 #include "core/studio_controlled_replay.h"
 #include "core/studio_gradient_check.h"
+#include "core/studio_paired_inputs.h"
+#include "core/transformer_module_options.h"
+#include <cyxwiz/sequence_replay.h>
 #include "core/graph_model.h"
 #include "core/layer_capture_store.h"
 #include "core/debug_run_paths.h"
@@ -271,7 +274,159 @@ template <class Run> void GradientBench(const char* tag, Run run) {
               << " measured=" << r.probes[2].slope << std::endl;
 }
 
+paired::Result PairRows(Fixture &f, paired::Settings s = {}, bool cancelled = false) {
+    LayerCapture snapshot(f.options, f.layers, 0, 0);
+    return paired::Evaluate(f.recipe, {f.run, snapshot}, s, std::atomic_bool{cancelled});
+}
+void PairedTests() {
+    using ModeP = paired::Mode;
+    Fixture f;
+    auto good = PairRows(f);
+    Check(good.complete && good.calls.size() == 6 && good.BRow(0) == 1 && good.BRow(1) == 0 &&
+              good.Compare({}).checked == 24 && !good.Compare({}).first,
+          "aligned heads " + good.error);
+    paired::Settings s;
+    s.freeze_labels = true;
+    auto control = PairRows(f, s);
+    auto report = control.Compare({});
+    Check(control.complete && report.first && report.first->call == 4 && report.first->offset == 0 &&
+              report.different == 4 && report.path[3].different == 0,
+          "label control " + control.error);
+    auto &call = good.calls.front();
+    call.b[2] = 2.125f;
+    Check(!good.Compare({.125, 0}).first && good.Compare({.124, 0}).first &&
+              !good.Compare({0, .0625}).first && good.Compare({0, .0624}).first,
+          "inclusive tolerance");
+    call.b[2] = std::numeric_limits<float>::quiet_NaN();
+    Check(good.Compare({1, 1}).first.has_value() && !paired::Tolerance{-1, 0}.Valid(), "invalid values");
+    Check(!PairRows(f, {}, true).complete, "pair cancellation");
+    s.position = 2;
+    Check(!PairRows(f, s).complete, "invalid rotation");
+    f.layers.pop_back();
+    Check(PairRows(f).error.find("4 of 4") != std::string::npos &&
+              PairRows(f).error.find("#5 IN 50") != std::string::npos,
+          "missing call identity");
+    f = Fixture{};
+    f.recipe.graph.project = "other";
+    Check(!PairRows(f).complete, "different project");
+    f = Fixture{};
+    f.layers.back().tensors.erase(f.layers.back().tensors.begin());
+    Check(PairRows(f).error.find("#5 IN 50") != std::string::npos, "missing input identity");
+    for (auto type : {Type::Dropout, Type::CoxLoss}) {
+        f = Fixture{};
+        f.recipe.graph.nodes[type == Type::Dropout ? 1 : 5].type = int(type);
+        f.run.studio_graph = f.recipe.graph.Encode();
+        Check(!PairRows(f).complete, "unsupported row contract");
+    }
+    f = Fixture{};
+    f.layers.front().tensors[1].tensor = Tensor({2, 2}, DataType::Float32);
+    Check(!PairRows(f).complete, "drifted baseline");
+
+    for (auto type :
+         {Type::TransformerDecoder, Type::CyxTransformerDecoder, Type::MultiHeadAttention, Type::LSTM}) {
+        const bool mha = type == Type::MultiHeadAttention, lstm = type == Type::LSTM;
+        Fixture seq;
+        auto &graph = seq.recipe.graph;
+        graph.nodes.resize(2);
+        graph.nodes.back().type = int(type);
+        graph.edges = {{1, 11, 2, 20, 0}};
+        seq.run.studio_graph = graph.Encode();
+        seq.run.module_nodes = {2};
+        auto &params = seq.recipe.sequences[2];
+        params = {{"num_heads", "2"}, {"dropout", "0"}, {"dim_feedforward", "8"}, {"ffn_dropout", "0"}};
+        std::unique_ptr<Module> module;
+        if (lstm) {
+            params = {{"hidden_size", "4"}, {"return_sequences", "true"}};
+            module = std::make_unique<LSTMModule>(4, 4, 1, false, true, 0.f);
+        } else {
+            params[mha ? "embed_dim" : "d_model"] = "4";
+            if (mha)
+                params["causal"] = "false";
+            if (type == Type::CyxTransformerDecoder)
+                params["repeat"] = "2";
+            TransformerConfiguration cfg;
+            Check(!ResolveTransformerConfiguration(type, params, cfg), "fixture config");
+            if (mha)
+                module = std::make_unique<MultiHeadAttentionModule>(4, 2, cfg.dropout, cfg.use_bias,
+                                                                    ToMultiHeadAttentionOptions(cfg));
+            else
+                module = std::make_unique<TransformerDecoderModule>(4, 2, cfg.feedforward_width, cfg.dropout,
+                                                                    cfg.norm_first, cfg.ffn_dropout,
+                                                                    ToTransformerBlockOptions(cfg));
+        }
+        module->SetTraining(false);
+        std::vector<float> values(32);
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = float(i % 7) * .125f;
+        Tensor input({2, 4, 4}, values.data());
+        const int32_t lengths[] = {2, 4};
+        Tensor len({2}, lengths, DataType::Int32);
+        auto *reader = dynamic_cast<WindowedSequenceLengthReader *>(module.get());
+        if (reader)
+            reader->SetSequenceLengths(std::make_shared<SequenceLengths>(len, 4));
+        LengthObservation observe;
+        auto output = module->Forward(input);
+        const auto *effective = LengthObservation::For(reader);
+        Check(bool(effective) == bool(reader), "observe consumed lengths");
+        seq.layers.resize(1);
+        auto &l = seq.layers.front();
+        l.tensors = {{Role::Input, "input", input}, {Role::Output, "output", output}};
+        for (const auto &[key, t] : module->GetParameters())
+            l.tensors.push_back({Role::Parameter, key, t});
+        if (effective)
+            l.tensors.push_back({Role::State, "effective_lengths", *effective});
+        paired::Settings settings{lstm ? ModeP::Reset : mha ? ModeP::Padding : ModeP::Future, 2};
+        SeedCurrentArrayFireRandomEngine(43);
+        const af::array expected = af::randu(8);
+        expected.eval();
+        SeedCurrentArrayFireRandomEngine(43);
+        auto pair = PairRows(seq, settings);
+        Check(pair.complete && !pair.Compare({}).first && pair.Compare({}).checked == (reader ? 8 : 12),
+              "sequence pair " + std::to_string(int(type)) + " " + pair.error);
+        Check(af::allTrue<bool>(expected == af::randu(8)), "sequence replay changed random stream");
+        if (lstm) {
+            for (auto prior : {paired::Prior::Opposite, paired::Prior::Shifted}) {
+                settings.prior = prior;
+                auto next = PairRows(seq, settings);
+                Check(next.complete && !next.Compare({}).first, "independent prior window");
+            }
+            l.tensors.push_back({Role::State, "initial_hidden", input});
+            Check(!PairRows(seq, settings).complete, "explicit recurrent state");
+        }
+        if (!lstm)
+            Check(pair.Difference(pair.calls[0], pair.settings.position * 4) > 0 ||
+                      pair.calls[0].a != pair.calls[0].b || mha,
+                  "edit must reach decoder");
+        if (mha) {
+            settings.mode = ModeP::Future;
+            Check(!PairRows(seq, settings).complete, "bidirectional guard");
+            settings.mode = ModeP::Padding;
+            l.tensors.pop_back();
+            Check(!PairRows(seq, settings).complete, "unknown padding");
+        }
+    }
+}
+template <class Run> void PairBench(const char *tag, Run run) {
+    std::vector<double> times;
+    size_t pool = 0, buffers = 0, locked = 0, active = 0;
+    paired::Result pair;
+    for (int i = 0; i <= 20; ++i) {
+        const auto begin = std::chrono::steady_clock::now();
+        pair = run();
+        Check(pair.complete && !pair.Compare({}).first, "benchmark pair " + pair.error);
+        if (i)
+            times.push_back(
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+        af::deviceMemInfo(&pool, &buffers, &locked, &active);
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << "Paired " << tag << " " << pair.device << " median_ms=" << (times[9] + times[10]) / 2
+              << " p95_ms=" << times[18] << " values=" << pair.ValueBytes() << " read=" << pair.read_bytes
+              << " af_locked=" << locked << " af_pool=" << pool << std::endl;
+}
+
 void Tests() {
+    PairedTests();
     Fixture f;
     Edit mask{Mode::Mask, 4, 40}, replace{Mode::Replace, 3, 31};
     SeedCurrentArrayFireRandomEngine(42);
@@ -403,6 +558,7 @@ void Wide() {
                       << " read=" << last.read_bytes << " af_locked=" << locked << " af_pool=" << alloc
                       << std::endl;
         }
+        PairBench("wide", [&] { return PairRows(f); });
         GradientBench("wide", [&] { return Probe(f); });
     }
 }
@@ -423,6 +579,7 @@ void Bench(const char* root, const char* id, const char* ref) {
     const std::atomic_bool stop{false};
     gradient::Settings settings;
     settings.offset = 1;
+    PairBench("saved", [&] { return paired::Read(req, {}, stop); });
     GradientBench("saved", [&] { return gradient::Read(req, settings, stop); });
     for (auto edit : {Edit{}, Edit{Mode::Mask, 6, 13}, Edit{Mode::Mask, 10, 22}, Edit{Mode::Weight, 11, -1, 0},
                       Edit{Mode::Replace, 5, 12}}) {

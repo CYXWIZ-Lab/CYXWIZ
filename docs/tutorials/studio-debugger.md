@@ -507,6 +507,72 @@ The Cox check keeps every fixed row from one split, includes tied times
 and averages over observed events. It needs at least one event with
 another row at risk. The result describes the fixed batch only.
 
+### Compare paired inputs
+
+Use **Studio Debugger > Replay > Paired inputs** to ask whether changing
+one part of a saved input affects a value that should stay the same.
+A is the original evaluation. B uses the same weights on a private copy.
+Neither pass trains the model or edits your recording.
+
+1. Use the [two-head classifier](studio-debugger-backward.md#1-record-a-training-batch).
+   Save activations and parameters for every layer at a training epoch.
+   Include at least two items with different classes. Open the saved
+   training run after training finishes.
+2. Choose **Row alignment**, set **Rotate left by** to `1` and select
+   **Compare inputs**. In a batch of eight, A row 0 now appears at B row 7.
+   The labels move with the inputs. The grid compares corresponding items
+   at each Dense and ReLU output, including both branches. It then checks
+   each head's cross-entropy per item, before weighting or averaging.
+3. Select **Leave labels in place** and compare again. This negative
+   control deliberately breaks the pairing on the copy. Model outputs
+   should still agree. A loss can change where the target changed.
+   Identical labels or tied logits can leave a loss unchanged.
+   Select **Use aligned labels** to restore the original test.
+4. Choose **Inspect first** to jump to the earliest difference by call,
+   row and channel. Select any cell or enter a zero-based **Element**
+   offset to inspect A, B, the absolute difference and its allowance.
+   A dash means the value was excluded. In a narrow dock use **Setup**,
+   **Result**, **Path** and **Tensor** to move between views.
+5. Try zero for both tolerances to see even small rounding differences.
+   **Reset tolerances** restores an allowance of
+   `0.00001 + 0.0001 × |A|`. Equality at the limit passes. Changing
+   tolerances rescans the existing values and keeps your selection.
+
+For a sequence, select the recorded call and a zero-based batch row.
+The check covers the chosen module's output for that item. It cannot
+locate the first internal operation within a compressed node.
+
+| Check | Change in B | Values expected to agree |
+| --- | --- | --- |
+| **Future token** | Add 2 to feature 0 of one real key in causal self-attention or a decoder. Position 0 selects the last real key automatically. | All earlier queries. The changed position and later queries are excluded. |
+| **Padding mask** | Change feature 0 at a padded key of self-attention. Position 0 selects the first pad automatically. | All real queries on the chosen row. **Inspect attention mask** shows declared key access. |
+| **LSTM reset** | Run a reversed, sign-flipped or shifted (+0.75) window between two evaluations of the same input. Try the LSTM in the [digits example](../../examples/cyxgraph/digits_sequence/README.md). | The final output or the real sequence steps, depending on the module setting. |
+
+For example, take a four-token sentence padded to 24 positions, with
+16 output channels. In **Padding mask**, enter `0` for **Key position**
+and choose **Compare inputs**. The debugger changes key 4, the first
+pad. It checks 64 values across queries 0–3 and excludes 320 values
+across queries 4–23. Select a dash to see why that value was excluded.
+Selecting key 3 instead should give **No comparison** because it is a
+real token.
+
+If the Training Dashboard says the LSTM used ArrayFire for per-row
+lengths, check the device in **Run details**. ArrayFire can run on CUDA.
+The specialized NVIDIA recurrent provider handles whole sequences only.
+See [expected compute paths](../concepts/expected-compute-path.md#what-each-policy-does-about-it)
+for how this affects **Strict + path**.
+
+Keep the original graph open. Before checking B, the debugger must reproduce
+the saved baseline within `0.00001`, regardless of your display tolerances.
+**Evidence** reports the device, time, saved bytes, numeric values retained
+and device reads. **No comparison** means the check could not establish
+its prerequisites. Restore missing calls or repeat the recording with
+complete tensors. Padding requires recorded effective lengths from a
+padded batch. A zero value alone cannot establish padding. Bidirectional
+attention has no future-key restriction. Explicit recurrent state,
+unreproducible dropout and a shared Cox risk set need different checks.
+Agreement describes this input pair only.
+
 ## Clean up and continue
 
 To check a second recording, [find the first numerical difference between

@@ -1,4 +1,5 @@
 #include "cyxwiz/layers/dense.h"
+#include <cyxwiz/sequence_replay.h>
 #include "../arrayfire_backend_utils.h"
 #include "layer_arrayfire_utils.h"
 
@@ -28,7 +29,8 @@ DenseLayer::DenseLayer(int in_features, int out_features, bool use_bias)
 
     // Initialize weights using Xavier initialization
     af::dim4 weight_dims(out_features, in_features);
-    af::array w = XavierUniform(in_features, out_features, weight_dims);
+    af::array w = ParameterRestoreScope::Active() ? af::constant(0.0f, weight_dims)
+                                                   : XavierUniform(in_features, out_features, weight_dims);
     // An explicit shape: guessing it from the array would drop a trailing 1
     // (one input feature: [out, 1] became [out], and an optimizer step then
     // refused the [out, 1] gradient).

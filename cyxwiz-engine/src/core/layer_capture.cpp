@@ -6,6 +6,7 @@
 #include "training_pass.h"
 
 #include <cyxwiz/loss.h>
+#include <cyxwiz/sequence_replay.h>
 
 #include <algorithm>
 #include <utility>
@@ -136,6 +137,13 @@ Tensor LayerCapture::Forward(IExecutableModel& model, const Tensor& input) {
 
 Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function<Tensor()>& forward) {
     if (!options_.activations) return forward();
+    LengthObservation lengths;
+    auto record_lengths = [&](CapturedLayer& call) {
+        if (!call.HasModule()) return;
+        auto* reader = dynamic_cast<WindowedSequenceLengthReader*>(model.LayerModule(call.module_index));
+        if (const auto* value = LengthObservation::For(reader))
+            Hold(call, CapturedTensorRole::State, "effective_lengths", *value);
+    };
     if (auto* graph = dynamic_cast<GraphExecutableModel*>(&model)) {
         GraphExecutableModel::CaptureObserver observer =
             [&](const CompiledGraphNode& node, std::optional<size_t> module,
@@ -153,6 +161,7 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
                     const int pin = output_pin < 0 && i < node.output_pin_ids.size() ? node.output_pin_ids[i] : output_pin;
                     RecordPort(call, true, pin, i, &outputs[i]);
                 }
+                record_lengths(call);
             };
         struct Restore {
             GraphExecutableModel& graph;
@@ -169,6 +178,7 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
     model.SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
         if (restore.prior) restore.prior(i, in, out, ms);
         RecordForward(i, in, out);
+        record_lengths(layers_.back());
     });
     return forward();
 }

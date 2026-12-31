@@ -3,7 +3,7 @@
 #include "studio_controlled_replay.h"
 #include <arrayfire.h>
 
-// Private, verified execution plan shared by the two fixed-evaluation readers.
+// Private, verified execution plan shared by the fixed-evaluation readers.
 namespace cyxwiz::controlled::detail {
 struct Loaded {
     TrainingRunRecord run;
@@ -16,5 +16,8 @@ void Require(bool ok, const std::string& message);
 void Check(const std::atomic_bool& cancel);
 const Tensor& Get(const CapturedLayer&, CapturedTensorRole, const std::string&);
 void Plan(Result&, const Recipe&, Source, bool gradient = false);
+std::vector<float> ReadMatrix(Result&, const af::array&);
+af::array Forward(const CapturedLayer&, const af::array&, bool relu);
+Scores Score(Result&, const af::array&, float weight);
 Values Baseline(Result&, Source, const std::atomic_bool&);
 } // namespace cyxwiz::controlled::detail

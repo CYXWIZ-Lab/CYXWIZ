@@ -126,7 +126,9 @@ void StudioDebuggerPanel::SelectSection(StudioDebuggerSection section) {
     replay_.controlled.reset();
     replay_.experiment = false;
     replay_.gradient.reset();
+    replay_.paired.reset();
     replay_.check_gradient = false;
+    replay_.check_pair = false;
     active_section_ = section;
     switch (section) {
         case StudioDebuggerSection::Overview:
@@ -1457,6 +1459,7 @@ void StudioDebuggerPanel::Render() {
         if (live_ && live_->Armed()) live_->Release(false);
         replay_.controlled.reset();
         replay_.gradient.reset();
+        replay_.paired.reset();
         replay_.playing = false;
         SetFullSize(false);
         return;
@@ -1489,6 +1492,7 @@ void StudioDebuggerPanel::Render() {
     if (!visible_) {
         replay_.controlled.reset();
         replay_.gradient.reset();
+        replay_.paired.reset();
     }
     if (!shown || !visible_) { replay_.playing = false; SetFullSize(false); }
     ImGui::PopStyleVar();
