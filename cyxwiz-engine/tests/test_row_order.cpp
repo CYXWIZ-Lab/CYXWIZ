@@ -574,6 +574,16 @@ void TestRowsPerClass() {
     settings.batch_size = 64;
     const Batches all = Epoch(settings, rows, facts, 1);
     Check(all.size() == 6 && all[0].size() == 12, "room for more classes than there are: every class in every batch");
+    // Three rows of a class for five places: 2 2 1, however the last batch left them.
+    settings.loader.rows_per_class = 5;
+    std::vector<int> small(1000, 1);
+    small[0] = small[1] = small[2] = 0;
+    bool even = true;
+    for (const auto& batch : Epoch(settings, FirstRows(1000), {small, {}, {}}, 1)) {
+        const auto of = [&](uint32_t row) { return std::count(batch.begin(), batch.end(), row); };
+        even = even && std::max({of(0), of(1), of(2)}) == 2 && std::min({of(0), of(1), of(2)}) == 1;
+    }
+    Check(even, "a class of fewer rows than its places gives none a third time before the others a second");
     const std::vector<int> one(72, 5);
     Check(Refusal(settings, rows, {one, {}, {}}).find("have one") != std::string::npos, "one class is refused");
     Check(Refusal(settings, rows, {}).find("this data has none") != std::string::npos, "and data without classes");

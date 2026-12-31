@@ -437,15 +437,15 @@ void RowOrder::DealClasses(std::mt19937& rng) {
 }
 
 // The next rows of class `c`; its rows are shuffled again when all were dealt,
-// those already in this batch behind the others. A class of fewer rows gives
-// some twice.
+// those this batch has once more than the others behind them. A class of fewer
+// rows gives each as often as another, or once more.
 void RowOrder::DealRowsOf(uint32_t c, std::mt19937& rng) {
     const auto wanted = static_cast<size_t>(settings_.loader.rows_per_class);
     const auto deck = deck_.begin() + class_start_[c];
     const size_t own = class_start_[c + 1] - class_start_[c];
     for (size_t taken = 0; taken < wanted; ++taken) {
         if (dealt_[c] == own) {
-            const size_t others = taken < own ? own - taken : own;
+            const size_t others = own - taken % own;
             portable::Shuffle(deck, deck + static_cast<std::ptrdiff_t>(others), rng);
             if (others < own)
                 portable::Shuffle(deck + static_cast<std::ptrdiff_t>(std::min(wanted - taken, others)),
