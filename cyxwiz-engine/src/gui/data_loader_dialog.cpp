@@ -67,10 +67,11 @@ void DataLoaderDialog::Follow() {
     }
     view::NodePins pins = view::PinsOf(*node_, facts_.Facts(), facts_.Recordings());
     // The node got another list elsewhere (Undo, Properties): it wins over the
-    // edits, whose positions are the old list's. A node without a list only has
-    // what its data says, which changes nothing the user did.
+    // edits, whose positions are the old list's; so do the four parts of a
+    // recorded set, or Data and Labels after them. A node without a list only
+    // has what its data says, which changes nothing the user did.
     const bool other = pins.pins != node_pins_.pins || pins.saved != node_pins_.saved;
-    if (first || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
+    if (first || pins.fixed != node_pins_.fixed || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
         pins_ = view::PinsDraft(pins.pins);
         match_.reset();
     }

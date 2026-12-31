@@ -282,6 +282,27 @@ void TestPins(const Graph& graph) {
     Check(s.Node()->parameters == before, "and leaves the pins when told to");
 }
 
+// The Data Input becomes one of recordings while a pin was being added.
+void TestPinsBecomeFixed(const Graph& graph) {
+    std::cout << "The node takes other pins while the dialog is open\n";
+    Screen s(graph, graph.loader);
+    s.Frame();
+    const ImGuiID tab = s.Tab("Pins");
+    s.Until([&] { return !Has(s.text, "Finding the types"); });
+    s.Press(Id(Id(Id(tab, "##pins"), 1000000), "##use"));
+    const gui::MLNode* input = nullptr;
+    for (const auto& node : s.editor.GetNodes())
+        if (node.type == T::DataInput) input = &node;
+    s.editor.GetNodeForConfiguration(input->id)->parameters["file_category"] = "paired_speech";
+    s.editor.SyncParameterDrivenPins(input->id);
+    const auto outputs = s.Node()->outputs;
+    Check(outputs.size() == 4 && s.Until([&] { return Has(s.text, "These four pins are the parts of the recordings"); }), "the four parts are shown");
+    s.dialog->Apply();
+    s.Frame();
+    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == outputs[2].name && s.Node()->parameters.count("pins") == 0,
+          "and Apply does not put the older edit over them");
+}
+
 // The Data Loader alone in an expanded subgraph: its wires are on the subgraph's pins.
 void TestPinsInASubgraph(const Graph& table) {
     std::cout << "A Data Loader inside an expanded subgraph\n";
@@ -498,6 +519,7 @@ int main() {
         TestTabs(graph);
         TestApply(graph);
         TestPins(graph);
+        TestPinsBecomeFixed(graph);
         TestPinsInASubgraph(graph);
         TestTargetsAndWeights();
         TestBatch(graph);
