@@ -81,8 +81,7 @@ struct RoleTransform {
     // Each column: the feature columns the pairs were measured on, in order
     // (empty when not known); a table batcher refuses other names.
     std::vector<std::string> norm_columns;
-    // Columns the Data Input's roles keep out of the features (ID, Group,
-    // Weight, Ignore ...).
+    // Columns kept out of the features (KeptOutColumns).
     std::vector<std::string> excluded_columns;
     // The Text Tokenizer's pad id when the features are its token columns:
     // the batcher counts each row's real tokens (Batch::lengths, TOFIX242
@@ -99,6 +98,14 @@ struct RoleTransform {
 
 // The target form of a run's loss (above).
 TargetForm RunTargetForm(const TrainingConfiguration& config);
+
+// The columns that are no input of the model: those the Data Input's roles keep
+// out (ID, Group, Weight, Ignore ...), and the Data Loader's Weight column.
+std::vector<std::string> KeptOutColumns(const TrainingConfiguration& config);
+
+// Takes the Data Loader's settings off a run that reads its rows as they are (a
+// table tested whole, a check); its Weight column stays out of the inputs.
+void DropLoaderSettings(TrainingConfiguration& config);
 
 // The run's role transform: the target form of its loss, the Normalize node,
 // the excluded columns, and `labels` (the run's label policy, null when it

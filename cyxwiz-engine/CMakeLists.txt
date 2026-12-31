@@ -256,7 +256,6 @@ set(ENGINE_SOURCES
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
-    src/core/split_row_order.cpp
     src/core/prepared_audio_set.cpp
     src/core/data_types.cpp
     src/core/data_parts.cpp

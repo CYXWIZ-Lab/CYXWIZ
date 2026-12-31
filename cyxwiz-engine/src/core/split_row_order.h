@@ -24,6 +24,9 @@ struct TrainingConfiguration;
 // The run's Data Loader as the order of its rows: a continuous target has no
 // classes to balance, as for a table.
 RowOrderSettings LoaderRowOrder(const TrainingConfiguration& config, int batch_size);
+// The order of a Validation or Test part beside a Train part read by `train`:
+// every row once, in file order, in batches of their own size.
+RowOrderSettings HeldOutOrder(const RowOrderSettings& train);
 
 class SplitRowOrder {
 public:

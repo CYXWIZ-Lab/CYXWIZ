@@ -165,6 +165,7 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
 // batchers training builds (split, label encoding, Normalize, label form).
 DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
+    DropLoaderSettings(config);  // the rows are taken by number
     auto& registry = DataRegistry::Instance();
     const auto source_name = config.dataset_name;
     const auto source_table = request.preparation ? registry.GetArrowDataset(source_name) : nullptr;

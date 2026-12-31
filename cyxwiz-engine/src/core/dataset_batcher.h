@@ -6,6 +6,7 @@
 #include "fitted_step.h"
 #include "normalize_divisor.h"
 #include "role_transform.h"
+#include "row_order.h"
 #include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
 #include <cyxwiz/tensor.h>
@@ -496,6 +497,15 @@ public:
         // needs one). Null: a number label read as a whole class number.
         std::shared_ptr<const LabelPolicy> label_policy = nullptr
     );
+    // The order reads the part's rows in place.
+    ArrowDatasetBatcher(const ArrowDatasetBatcher&) = delete;
+    ArrowDatasetBatcher& operator=(const ArrowDatasetBatcher&) = delete;
+
+    // Everything the Data Loader says of this part (LoaderRowOrder, HeldOutOrder),
+    // in place of what the constructor was given: the batch size, the shuffle,
+    // the balancing and their seeds. After SetRoleTransform, which says whether
+    // the label is a class. The draws start again. Throws as RowOrder::SetRows.
+    void SetLoader(const RowOrderSettings& settings);
 
     // The feature columns read, in order: the trained model's inputs by name
     // (their count is the input width).
@@ -503,17 +513,21 @@ public:
 
     // IBatcher interface
     Batch GetNextBatch() override;
-    void Reset() override;
+    void Reset() override {
+        order_.BeginEpoch();
+        next_batch_ = 0;
+    }
     bool BeginEpoch(uint64_t seed) override {
-        pending_epoch_seed_ = seed;
-        Reset();
+        order_.BeginEpoch(seed);
+        next_batch_ = 0;
         return true;
     }
-    bool IsEpochComplete() const override;
-    size_t GetNumBatches() const override;
-    size_t GetNumSamples() const override { return indices_.size(); }
-    // The cursor moves: the epoch's order and balancing are made at its start
-    // and a batch draws nothing.
+    bool IsEpochComplete() const override { return next_batch_ >= order_.Batches(); }
+    size_t GetNumBatches() const override { return order_.Batches(); }
+    // The rows an epoch reads, each as often as balancing or a weight gives it.
+    size_t GetNumSamples() const override { return order_.Rows(); }
+    // The cursor moves: the order knows any batch by its number, and a batch
+    // draws nothing.
     void SkipBatches(size_t batches) override;
     // Rows of the table by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
@@ -541,11 +555,11 @@ public:
     // numbers carries (a Text Tokenizer's); none for a continuous target.
     std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
     // Original split membership, before class balancing repeats or drops rows.
-    size_t PartitionRowCount() const { return base_indices_.size(); }
+    size_t PartitionRowCount() const { return part_rows_.size(); }
     bool SharesSource(const ArrowDatasetBatcher& other) const { return dataset_ == other.dataset_; }
     void DescribePartition(sample_trace::Facts& facts, bool whole_classes = false,
                            const std::vector<double>& requested = {}) const;
@@ -566,7 +580,9 @@ private:
     // `event_column`: none is a feature. Throws when one is missing.
     void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
-    Batch AssembleBatch(const int64_t* rows, size_t n);
+    Batch AssembleBatch(std::vector<int64_t> rows);
+    // The label's cells are classes (a class's number or text, not a value).
+    bool LabelIsClass() const;
     // Throws when a feature or label column holds missing values (null, or
     // NaN in a float column): training refuses them unless a step resolved
     // them first (TOFIX223 0.3, owner decision D4). Checked once per batcher.
@@ -577,25 +593,17 @@ private:
     std::string label_column_;
     std::shared_ptr<const LabelPolicy> label_policy_;
     std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
-    size_t batch_size_;
-    bool shuffle_;
-    bool is_training_;
-    bool drop_last_ = false;
     int num_workers_ = 0;
     std::string partition_column_;   // Phase 4: time-series partition col name, "" = legacy slicing
     int partition_value_ = 0;        // which partition this batcher iterates (0=train, 1=val, 2=test)
     BatcherPhase split_phase_ = BatcherPhase::Train;
-    float val_split_ = 0.0f;
 
-    std::vector<int64_t> indices_;   // Row indices for this split
-    std::vector<int64_t> base_indices_;  // Original split before balancing/shuffle
-    size_t current_index_ = 0;
-    std::mt19937 rng_;
-    std::mt19937 balance_rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    bool balance_classes_ = false;
-    std::string balance_mode_ = "none";
-    std::string balance_target_ = "max";
+    std::vector<size_t> part_rows_;  // this part's rows of the table, in file order
+    // What the loader's settings read of them, by the table's row (RowFacts).
+    std::vector<int> row_classes_;
+    std::vector<float> row_weights_;
+    RowOrder order_;
+    size_t next_batch_ = 0;
 
     // Feature and label column indices
     std::vector<int> feature_cols_;
@@ -627,12 +635,10 @@ private:
     // The run's token padding on a Text Tokenizer's table (TOFIX242 2.5d).
     TokenRowLengths token_lengths_;
 
-    void ShuffleIndices();
     void InitializeColumns();
     // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
     // labels, the partition column and the excluded columns out.
     void SelectFeatureColumns();
-    void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
                         float* out, LoaderSample& sample) const;
     void NormalizeInPlace(std::vector<float>& values) const;

@@ -116,6 +116,10 @@ struct ResolvedTabularDatasets {
     std::shared_ptr<const SparseFeatureDataset> test_sparse;
 };
 
+// The Data Loader's order of a table's Train rows (LoaderRowOrder): targets read
+// as values have no classes to balance.
+RowOrderSettings TableRowOrder(const TrainingConfiguration& config, int batch_size);
+
 // The shared split rule's options for an unmarked table of `config`, as the
 // Arrow training batchers mark it: the graph's shares, shuffle and seed,
 // stratified by the label (a continuous one by its quantile bins) or by a

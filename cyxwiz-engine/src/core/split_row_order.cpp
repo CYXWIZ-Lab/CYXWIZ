@@ -23,10 +23,8 @@ RowOrderSettings LoaderRowOrder(const TrainingConfiguration& config, int batch_s
     return settings;
 }
 
-namespace {
-
-// Validation and Test: every row once, in file order. A length a Train batch
-// may not pass holds for them too, unless they have a batch size of their own.
+// A length a Train batch may not pass holds for them too, unless they have a
+// batch size of their own.
 RowOrderSettings HeldOutOrder(const RowOrderSettings& train) {
     RowOrderSettings settings;
     settings.batch_size = train.loader.ValidationBatchSize(train.batch_size);
@@ -37,6 +35,8 @@ RowOrderSettings HeldOutOrder(const RowOrderSettings& train) {
     }
     return settings;
 }
+
+namespace {
 
 RowOrderSettings PlainOrder(int batch_size, bool shuffle, uint32_t seed) {
     RowOrderSettings settings;
