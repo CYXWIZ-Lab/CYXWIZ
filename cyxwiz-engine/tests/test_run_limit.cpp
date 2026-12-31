@@ -83,17 +83,41 @@ void TestTryNote() {
 
 void TestDataWait() {
     using cyxwiz::DataWaitWords;
-    Check(DataWaitWords(-1.0, 0, 0, 8).empty() && DataWaitWords(std::nan(""), 0, 0, 8).empty(),
+    // A batch of a table with 20 number columns, converted by `workers`; from a queue or not.
+    const auto table = [](int workers, bool queued) {
+        cyxwiz::LoaderSample made;
+        made.allowed = workers;
+        made.columns = 20;
+        if (queued) made.wait_ms = 3.0f;
+        return made;
+    };
+    Check(DataWaitWords(-1.0, table(0, false), true, 8).empty() && DataWaitWords(std::nan(""), table(0, false), true, 8).empty(),
           "nothing is said before it was measured");
-    Check(DataWaitWords(0.04, 0, 0, 8) == "The model waited for its batches 4% of the training time.",
+    Check(DataWaitWords(0.04, table(0, false), true, 8) == "The model waited for its batches 4% of the training time.",
           "a short wait is told without advice");
-    Check(Has(DataWaitWords(0.5, 0, 0, 8), "50%") && Has(DataWaitWords(0.5, 0, 0, 8), "Batches ahead to 2"),
-          "a long wait with nothing read ahead: read ahead");
-    Check(Has(DataWaitWords(0.5, 2, 2, 8), "raise Worker threads"), "with batches ahead: more workers");
-    const std::string full = DataWaitWords(0.5, 8, 2, 8);
-    Check(!Has(full, "raise Worker threads") && Has(full, "Do less work on each row"),
-          "with every worker in use: the steps themselves");
-    Check(Has(DataWaitWords(1.7, 8, 2, 8), "100%"), "never more than all of the time");
+    const std::string first = DataWaitWords(0.5, table(0, false), true, 8);
+    Check(Has(first, "50%") && Has(first, "set Prefetch to 2"), "a long wait with nothing made ahead: " + first);
+    const std::string more = DataWaitWords(0.5, table(2, true), true, 8);
+    Check(Has(more, "raise Worker threads"), "with batches ahead, more workers for a table: " + more);
+    const std::string full = DataWaitWords(0.5, table(8, true), true, 8);
+    Check(!Has(full, "raise Worker threads") && Has(full, "at its most") && Has(full, "Do less work on each row"),
+          "with every worker in use: " + full);
+    Check(Has(DataWaitWords(1.7, table(8, true), true, 8), "100%"), "never more than all of the time");
+
+    // Files are read once, before the first batch: their batches are one thread's.
+    cyxwiz::LoaderSample files;
+    files.wait_ms = 3.0f;
+    const std::string pictures = DataWaitWords(0.5, files, true, 8);
+    Check(!Has(pictures, "Worker threads") && Has(pictures, "Do less work on each row"), "files, with batches ahead: " + pictures);
+    Check(Has(DataWaitWords(0.5, cyxwiz::LoaderSample{}, true, 8), "set Prefetch to 2"), "files, with none ahead: make them ahead");
+    // A table whose rows wait on the device, and one with a single column: nothing for more threads to do.
+    cyxwiz::LoaderSample held = table(2, true), narrow = table(0, true);
+    held.resident = true;
+    narrow.columns = 1;
+    Check(!Has(DataWaitWords(0.5, held, true, 8), "Worker threads") && !Has(DataWaitWords(0.5, narrow, true, 8), "Worker threads"),
+          "nor is a thread asked for that would have nothing to do");
+    const std::string tokens = DataWaitWords(0.5, cyxwiz::LoaderSample{}, false, 8);
+    Check(!Has(tokens, "Prefetch") && !Has(tokens, "Worker threads"), "data that is not made ahead is not told to: " + tokens);
 }
 
 void TestSettingsAreKept() {

@@ -319,6 +319,27 @@ struct TurnedClock {
     }
 };
 
+// Stop pressed while the epoch that ended the run is being closed.
+void TestStopAsItEnds() {
+    for (const bool plateau : {false, true}) {
+        auto config = Config();
+        if (plateau) {
+            config.learning_rate = 0.0f;
+            config.early_stopping_patience = 1;
+        } else {
+            config.loader.stop_after_steps = 8;
+        }
+        TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(Rows(), "label"));
+        executor.Train(config.epochs, config.batch_size, {}, [&](int epoch, float, float, float, float, float) {
+            if (epoch == 2) executor.Stop();
+        });
+        const auto metrics = executor.GetMetrics();
+        Check(metrics.current_epoch == 2 && metrics.terminal_status == "cancelled" && metrics.terminal_reason == "user_cancelled",
+              std::string(plateau ? "a plateau" : "the last step") + " and a Stop at once are a stopped run (" + metrics.terminal_status +
+                  " " + metrics.terminal_reason + ")");
+    }
+}
+
 void TestStopAfterMinutes(const fs::path& work) {
     auto config = Config();
     const Run straight = Train(config);
@@ -484,6 +505,21 @@ void TestSearch(const fs::path& work) {
               HeldBytes() == before,
           "after an out-of-memory error it goes on with fewer rows: " + LargestBatchWords(found));
 
+    // Files with Rows per class: a batch never has more rows than its classes give (RowOrder).
+    cyxwiz::TrainingRecipe classes = recipe;
+    bool drawn = false;
+    classes.make = [&](cyxwiz::TrainingConfiguration run, int batch_size, std::string& error) {
+        drawn |= run.balance_classes || !run.loader.weight_column.empty();
+        if (run.loader.rows_per_class > 0) batch_size = std::min(batch_size, run.loader.rows_per_class * 2);
+        return recipe.make(std::move(run), batch_size, error);
+    };
+    auto dealt = config;
+    dealt.loader.rows_per_class = 4;
+    dealt.loader.weight_column = "weight";
+    dealt.balance_classes = true;
+    found = cyxwiz::FindLargestBatch(classes, dealt, 8, {});
+    Check(found.batch_size == 36 && !drawn, "a setting that deals or draws the rows does not hide how many fit: " + LargestBatchWords(found));
+
     std::atomic<int> tries{0};
     cyxwiz::LargestBatchHooks stopped;
     stopped.on_try = [&tries](int, int) { ++tries; };
@@ -514,6 +550,7 @@ int main() {
         TestAccumulation(work);
         TestSchedule();
         TestEarlyStopping();
+        TestStopAsItEnds();
         TestStopAfterMinutes(work);
         TestLongestRows();
         TestOneTry();

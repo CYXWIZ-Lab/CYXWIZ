@@ -61,15 +61,17 @@ void DataLoaderDialog::Follow() {
     facts_time_ = now;
     if (node_editor_) {
         const cyxwiz::LiveGraphCompile* live = node_editor_->GetLiveCompile();
-        facts_.Refresh(*node_, {node_editor_->GetNodes(), node_editor_->GetLinks(), live ? live->CleanConfig() : nullptr, live ? live->Config() : nullptr,
+        std::vector<NodeLink> links;
+        facts_.Refresh(*node_, {node_editor_->GetNodes(), node_editor_->LinksOn(node_->id, links), live ? live->CleanConfig() : nullptr, live ? live->Config() : nullptr,
                                 [this](int id) { return node_editor_->LastRunResult(id).value_or(std::string()); }});
     }
     view::NodePins pins = view::PinsOf(*node_, facts_.Facts(), facts_.Recordings());
     // The node got another list elsewhere (Undo, Properties): it wins over the
-    // edits, whose positions are the old list's. A node without a list only has
-    // what its data says, which changes nothing the user did.
+    // edits, whose positions are the old list's; so do the four parts of a
+    // recorded set, or Data and Labels after them. A node without a list only
+    // has what its data says, which changes nothing the user did.
     const bool other = pins.pins != node_pins_.pins || pins.saved != node_pins_.saved;
-    if (first || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
+    if (first || pins.fixed != node_pins_.fixed || (other && (pins.saved || node_pins_.saved || !pins_.Changed()))) {
         pins_ = view::PinsDraft(pins.pins);
         match_.reset();
     }
@@ -286,7 +288,7 @@ void DataLoaderDialog::RenderBatches() {
     Whole("Prefetch", "prefetch_factor", 0, 64,
           settings_.Int("prefetch_factor") > 0 ? "batches queued ahead" : "0 = no queue ahead");
     {
-        const Row row(*this, "Count by", keys::kBatchBy, "or total length: a batch holds so many seconds or characters");
+        const Row row(*this, "Count by", keys::kBatchBy, "or total length: a batch holds so many seconds or tokens");
         const char* const words[] = {"Rows", "Length"};
         int choice = settings_.Text(keys::kBatchBy) == "length" ? 1 : 0;
         ImGui::SetNextItemWidth(130.0f);
@@ -300,7 +302,7 @@ void DataLoaderDialog::RenderBatches() {
         options.max = 1e9;
         options.format = "%.6g";
         options.width = 100.0f;
-        options.hint = "Seconds of sound, or characters of text";
+        options.hint = "Seconds of sound, or tokens of text";
         if (ui::NumberField("##length", &length, options)) settings_.Set(keys::kBatchLength, length);
     }
     const std::string similar = view::SimilarLengthsText(filler_[0], filler_[1]);
@@ -387,7 +389,7 @@ void DataLoaderDialog::RenderAdvanced() {
     Field("Waited for data");
     ImGui::TextUnformatted(waited_for_data_.empty() ? "-" : waited_for_data_.c_str());
     ImGui::SameLine();
-    ImGui::TextDisabled("the share of the time the model waited in the last run; if high, raise Prefetch or Worker threads");
+    ImGui::TextDisabled("the share of the time the model waited in the last run; from 10 % on, the Training Dashboard says what helps");
 }
 
 // --- The window -----------------------------------------------------------

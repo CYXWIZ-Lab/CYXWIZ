@@ -98,6 +98,11 @@ void TestBrokenList() {
         if (!ParsePins(whole.substr(0, length), pins, error) && error.empty()) Check(false, "a refusal has a sentence");
     }
     Check(Parsed(whole).size() == 2, "a list cut short is refused in words");
+    // As far as it can be read: each pin at its place.
+    const auto names = [](const std::string& text) { return NamesOf(ReadablePins(text)); };
+    Check(ReadablePins(whole) == Parsed(whole), "a whole list is read as it is");
+    Check(names("a: text(x) pad=\"1;2\"; : text(y); c: text(\"p;q\", *); d: text(z)") == Names{"a", "", "c", "d"}, "a pin that cannot be read keeps its place");
+    Check(names("a: text(x);") == Names{"a"} && names("(((").empty() && names("").empty(), "nothing at the end is no pin");
 }
 
 void TestProblems() {

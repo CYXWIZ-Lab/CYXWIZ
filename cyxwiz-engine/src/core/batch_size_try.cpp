@@ -47,6 +47,11 @@ TrainingConfiguration TryConfiguration(TrainingConfiguration config, const std::
     config.loader.batches_per_epoch = 0;
     config.loader.stop_after_steps = 0;
     config.loader.stop_after_minutes = 0;
+    // Every row once, and as many in a batch as were asked for: Rows per class
+    // holds a batch to the classes there are, and drawn rows may miss the longest.
+    config.loader.rows_per_class = 0;
+    config.loader.weight_column.clear();
+    config.balance_classes = false;
     config.drop_last = false;
     // Gradients added up beside a batch's own: the second batch has both.
     config.grad_accum_steps = std::min(config.grad_accum_steps, 2);
