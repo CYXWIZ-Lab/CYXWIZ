@@ -351,10 +351,10 @@ SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& setti
         const auto& field = schema.field(static_cast<int>(i));
         column.name = field->name();
         // Of two columns of one name the first is the label, or the target.
-        const bool first = FindColumn(set, column.name) == static_cast<int>(i);
-        column.label = first && !settings.label.empty() && column.name == settings.label;
+        const auto first = [&] { return FindColumn(set, column.name) == static_cast<int>(i); };
+        column.label = !settings.label.empty() && column.name == settings.label && first();
         const auto target = std::find(settings.more_targets.begin(), settings.more_targets.end(), column.name);
-        if (first && !column.label && target != settings.more_targets.end()) column.target = static_cast<size_t>(target - settings.more_targets.begin()) + 1;
+        if (target != settings.more_targets.end() && !column.label && first()) column.target = static_cast<size_t>(target - settings.more_targets.begin()) + 1;
         column.in_use = column.label || column.target > 0 || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
         if (const auto chosen = settings.types.find(column.name); chosen != settings.types.end()) {
             column.type = chosen->second;
