@@ -32,6 +32,7 @@ namespace gui {
 struct SavedGraphTestAccess {
     static bool CanUndo(const NodeEditor& editor) { return editor.CanUndo(); }
     static void Undo(NodeEditor& editor) { editor.Undo(); }
+    static const std::vector<SubgraphData>& Subgraphs(const NodeEditor& editor) { return editor.subgraphs_; }
 };
 }  // namespace gui
 
@@ -65,9 +66,10 @@ ImGuiID Id(ImGuiID seed, int n) { return ImHashData(&n, sizeof(n), seed); }
 // The dialog over an editor, a frame at a time; what a frame wrote is in `text`.
 class Screen {
 public:
-    Screen(const Graph& graph, int loader, gui::DataLoaderRunHooks hooks = {}) : loader_(loader) {
+    Screen(const Graph& graph, int loader, gui::DataLoaderRunHooks hooks = {}, const std::vector<gui::SubgraphData>& subgraphs = {})
+        : loader_(loader) {
         auto document = gui::detail::CreateSerializedGraphDocument("2.1");
-        gui::detail::WriteEditorGraphContent(document, graph.nodes, graph.links, {}, {});
+        gui::detail::WriteEditorGraphContent(document, graph.nodes, graph.links, subgraphs, {});
         if (!editor.LoadGraphFromString(document.dump())) throw std::runtime_error("the graph does not open");
         live_.debounce = std::chrono::milliseconds(0);
         editor.SetLiveCompile(&live_);
@@ -280,6 +282,49 @@ void TestPins(const Graph& graph) {
     Check(s.Node()->parameters == before, "and leaves the pins when told to");
 }
 
+// The Data Loader alone in an expanded subgraph: its wires are on the subgraph's pins.
+void TestPinsInASubgraph(const Graph& table) {
+    std::cout << "A Data Loader inside an expanded subgraph\n";
+    Graph graph = table;
+    const int group = graph.Add(T::Subgraph, "Group");
+    gui::SubgraphData data;
+    data.subgraph_node_id = group;
+    data.expanded = true;
+    data.internal_nodes = {graph.Node(graph.loader)};
+    const gui::MLNode loader = graph.Node(graph.loader);
+    gui::MLNode& wrapper = graph.Node(group);
+    wrapper.inputs = {loader.inputs.at(0)};
+    wrapper.outputs = loader.outputs;
+    wrapper.inputs[0].id = 9001;
+    for (size_t i = 0; i < wrapper.outputs.size(); ++i) wrapper.outputs[i].id = 9010 + static_cast<int>(i);
+    data.input_pin_mappings = {loader.inputs.at(0).id};
+    for (const auto& pin : loader.outputs) data.output_pin_mappings.push_back(pin.id);
+    for (auto& link : graph.links) {
+        if (link.to_node == loader.id) link.to_node = group, link.to_pin = 9001;
+        for (size_t i = 0; i < loader.outputs.size(); ++i)
+            if (link.from_pin == loader.outputs[i].id) link.from_node = group, link.from_pin = wrapper.outputs[i].id;
+    }
+    Screen s(graph, graph.loader, {}, {data});
+    s.Frame();
+    const ImGuiID tab = s.Tab("Pins");
+    const bool wired = s.Until([&] { return !Has(s.text, "Finding the types") && Has(s.text, "note"); }) && Has(s.text, "Scores") &&
+                       Has(s.text, "Loss") && !Has(s.text, "nothing yet");
+    Check(wired, wired ? "its pins name the nodes outside they are wired to" : "they do not: " + OnOneLine(s.text));
+    s.Press(Id(Id(Id(tab, "##pins"), 1), "##use"));
+    s.dialog->Apply();
+    s.Frame();
+    std::string again;
+    try {
+        auto document = gui::detail::CreateSerializedGraphDocument("2.1");
+        gui::detail::WriteEditorGraphContent(document, s.editor.GetNodes(), s.editor.GetLinks(), gui::SavedGraphTestAccess::Subgraphs(s.editor), {});
+    } catch (const std::exception& error) {
+        again = error.what();
+    }
+    Check(s.Node()->outputs.size() == 1 && again.empty(), "without its Labels pin the graph can still be saved" + (again.empty() ? "" : ": " + again));
+    s.Undo();
+    Check(s.Node()->outputs.size() == 2 && s.editor.GetLinks().size() == graph.links.size(), "and Undo brings the pin and its wire back");
+}
+
 // The pins a node without a list has, from what is known of its data.
 std::string PinsShown(Screen& s) {
     cyxwiz::DataLoaderFacts facts;
@@ -453,6 +498,7 @@ int main() {
         TestTabs(graph);
         TestApply(graph);
         TestPins(graph);
+        TestPinsInASubgraph(graph);
         TestTargetsAndWeights();
         TestBatch(graph);
         TestNotReady();

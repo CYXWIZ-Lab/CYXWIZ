@@ -37,9 +37,10 @@ void Cell(const std::string& text) {
 }  // namespace
 
 void DataLoaderDialog::BuildPinsView() {
+    std::vector<NodeLink> links;
     if (node_editor_)
-        pins_view_ = view::BuildPins(pins_.Pins(), pins_.Before(), *node_, node_editor_->GetNodes(), node_editor_->GetLinks(), Facts(),
-                                     settings_.Int("batch_size"));
+        pins_view_ = view::BuildPins(pins_.Pins(), pins_.Before(), *node_, node_editor_->GetNodes(), node_editor_->LinksOn(node_->id, links),
+                                     Facts(), settings_.Int("batch_size"));
 }
 
 void DataLoaderDialog::RenderPinRow(const view::PinRow& row) {

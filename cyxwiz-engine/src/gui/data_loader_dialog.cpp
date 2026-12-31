@@ -61,7 +61,8 @@ void DataLoaderDialog::Follow() {
     facts_time_ = now;
     if (node_editor_) {
         const cyxwiz::LiveGraphCompile* live = node_editor_->GetLiveCompile();
-        facts_.Refresh(*node_, {node_editor_->GetNodes(), node_editor_->GetLinks(), live ? live->CleanConfig() : nullptr, live ? live->Config() : nullptr,
+        std::vector<NodeLink> links;
+        facts_.Refresh(*node_, {node_editor_->GetNodes(), node_editor_->LinksOn(node_->id, links), live ? live->CleanConfig() : nullptr, live ? live->Config() : nullptr,
                                 [this](int id) { return node_editor_->LastRunResult(id).value_or(std::string()); }});
     }
     view::NodePins pins = view::PinsOf(*node_, facts_.Facts(), facts_.Recordings());
