@@ -14,6 +14,8 @@ namespace {
 
 af::dtype ComputeType() { return DeviceHasDouble() ? f64 : f32; }
 
+constexpr uint64_t kExactFloatCount = uint64_t{1} << std::numeric_limits<float>::digits;
+
 uint64_t CheckedCount(uint64_t current, uint64_t added) {
     if (added > (std::numeric_limits<uint64_t>::max)() - current) {
         throw std::overflow_error("MetricAccumulator: decision count exceeds the pass limit");
@@ -21,12 +23,23 @@ uint64_t CheckedCount(uint64_t current, uint64_t added) {
     return current + added;
 }
 
-af::array Scalar(const Tensor& value, const char* what) {
+af::array Scalar(const Tensor& value, const char* what, af::dtype type) {
     if (value.NumElements() != 1) {
         throw std::invalid_argument(std::string("MetricAccumulator: the ") + what + " is not one value (" +
                                     std::to_string(value.NumElements()) + ")");
     }
-    return af::flat(value.GetSemanticArray()).as(ComputeType());
+    return value.GetSemanticArray().as(type);
+}
+
+// Sums and decision counts both store a prefix of one, two or four
+// values. A scalar must never broadcast into a later slot.
+af::array AddPrefixes(const af::array& prior, const af::array& values) {
+    if (prior.elements() == values.elements()) return prior + values;
+    const bool growing = values.elements() > prior.elements();
+    const af::array& prefix = growing ? prior : values;
+    const af::array& full = growing ? values : prior;
+    const af::array padded = af::join(0, prefix, af::constant(0, full.elements() - prefix.elements(), full.type()));
+    return growing ? padded + values : prior + padded;
 }
 
 }  // namespace
@@ -43,14 +56,7 @@ double MetricTotals::Rmse() const {
 }
 
 void MetricAccumulator::AddSums(const af::array& values) {
-    af::array next = values;
-    if (has_sums_) {
-        // The first regression batch can follow a loss or restored pass
-        // with no error totals yet. Extend the running sum only once.
-        const af::array prior = sums_.elements() == values.elements()
-            ? sums_ : af::join(0, sums_, af::constant(0.0, 2, values.type()));
-        next = prior + values;
-    }
+    af::array next = has_sums_ ? AddPrefixes(sums_, values) : values;
     next.eval();
     sums_ = next;
     has_sums_ = true;
@@ -58,25 +64,26 @@ void MetricAccumulator::AddSums(const af::array& values) {
 
 void MetricAccumulator::AddLoss(const Tensor& loss, const Tensor* device_weight, float host_weight) {
     try {
-        const af::array value = Scalar(loss, "loss");
-        if (!device_weight && (!std::isfinite(host_weight) || host_weight < 0.0f)) {
-            throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
-        }
-        const af::array weight = device_weight ? Scalar(*device_weight, "loss weight")
-                                               : af::constant(0.0, 1, value.type());
-        // A mean over entirely ignored targets is 0/0. Its denominator
-        // says it contributes nothing to the pass, but NaN * 0 is NaN.
-        // Preserve infinities and all invalid losses with positive mass.
-        const af::array weighted = device_weight
-            ? af::select((weight == 0.0) && af::isNaN(value), 0.0, value * weight)
-            : value * static_cast<double>(host_weight);
-        if (has_sums_ && sums_.elements() == 4) {
-            const af::array zero = af::constant(0.0, 1, value.type());
-            AddSums(af::join(0, weighted, weight, zero, zero));
+        const af::dtype type = ComputeType();
+        const af::array value = Scalar(loss, "loss", type);
+        if (!device_weight) {
+            if (!std::isfinite(host_weight) || host_weight < 0.0f) {
+                throw std::invalid_argument("MetricAccumulator: a loss weight must be finite and not negative");
+            }
+            // Only the numerator lives on the device. Sum needs no scaling.
+            AddSums(host_weight == 1.f ? value : value * static_cast<double>(host_weight));
+            host_weight_sum_ += host_weight;
         } else {
-            AddSums(af::join(0, weighted, weight));
+            const af::array weight = Scalar(*device_weight, "loss weight", type);
+            // Ignore 0/0 from an empty mean. Infinities and invalid losses
+            // with positive mass must still reach the pass's finite check.
+            const af::array weighted = af::select((weight == 0.0) && af::isNaN(value), 0.0, value * weight);
+            if (has_sums_ && sums_.elements() == 4) {
+                AddSums(af::join(0, weighted, weight, af::constant(0.0, 2, type)));
+            } else {
+                AddSums(af::join(0, weighted, weight));
+            }
         }
-        if (!device_weight) host_weight_sum_ += host_weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::AddLoss", e));
     }
@@ -94,20 +101,14 @@ void MetricAccumulator::AddCounts(const af::array& counts) {
 void MetricAccumulator::AccumulateCounts(const af::array& counts, uint64_t known_total) {
     const uint64_t total = CheckedCount(host_total_, known_total);
     try {
-        const af::array values = af::flat(counts).as(s64);
-        // A known total needs only the correct count. Pad the shorter
-        // operand on mixed batches so a scalar cannot broadcast into other slots.
-        af::array next = values;
-        if (has_counts_) {
-            if (counts_.elements() == values.elements()) {
-                next = counts_ + values;
-            } else {
-                const bool growing = values.elements() > counts_.elements();
-                const af::array& prefix = growing ? counts_ : values;
-                const af::array& full = growing ? values : counts_;
-                next = full + af::join(0, prefix, af::constant(0, full.elements() - prefix.elements(), s64));
-            }
-        }
+        // CountRows already reduced a bounded number of 0/1 decisions.
+        // Their sum stays exact through 2^24. Avoid compiling a scalar
+        // cast on first use. Promote BEFORE a larger or mixed addition.
+        const bool exact = counts.elements() == 1 && counts.type() == f32 && total <= kExactFloatCount &&
+                           (!has_counts_ || counts_.type() == f32);
+        const auto type = exact ? f32 : s64;
+        const af::array values = af::flat(counts).as(type);
+        af::array next = has_counts_ ? AddPrefixes(counts_.as(type), values) : values;
         next.eval();
         counts_ = next;
         has_counts_ = true;
@@ -268,8 +269,18 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
             int64_t counts[4] = {0, 0, 0, 0};
             af::array data = counts_;
             data.eval();
-            MaterializeArrayFireToHost(data, counts, ArrayFireHostSyncCategory::MetricScalarReadback,
-                                       std::string(counts_operation), "arrayfire_column_major");
+            if (data.type() == f32) {
+                float correct = 0.f;
+                MaterializeArrayFireToHost(data, &correct, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                           std::string(counts_operation), "arrayfire_column_major");
+                if (!(correct >= 0.f && correct <= kExactFloatCount) || std::trunc(correct) != correct) {
+                    throw std::overflow_error("MetricAccumulator: invalid Float32 decision count");
+                }
+                counts[0] = static_cast<int64_t>(correct);
+            } else {
+                MaterializeArrayFireToHost(data, counts, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                           std::string(counts_operation), "arrayfire_column_major");
+            }
             if (counts[2] != 0) throw std::runtime_error("a target is outside the classes the model predicts");
             if (counts[3] != 0) throw std::runtime_error("the model's outputs hold NaN or infinite values");
             if (counts[0] < 0 || counts[1] < 0) {

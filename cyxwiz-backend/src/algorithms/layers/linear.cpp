@@ -109,15 +109,19 @@ LinearLayer::LinearLayer(size_t in_features, size_t out_features, bool use_bias)
     : in_features_(in_features)
     , out_features_(out_features)
     , use_bias_(use_bias)
-    , weight_({out_features, in_features}, DataType::Float32)
-    , weight_grad_({out_features, in_features}, DataType::Float32)
 {
-    if (use_bias_) {
-        bias_ = Tensor({out_features}, DataType::Float32);
-        bias_grad_ = Tensor({out_features}, DataType::Float32);
+    // InitializeWeights creates the parameters directly on the selected
+    // device. Check the shape and byte count before narrowing to dim_t,
+    // without allocating host copies of parameters or unused gradients.
+    if (in_features == 0 || out_features == 0) {
+        throw std::invalid_argument("LinearLayer: input and output feature counts must be positive");
     }
-
-    // Initialize weights
+    constexpr size_t max_elements = (std::min)(
+        static_cast<size_t>((std::numeric_limits<dim_t>::max)()),
+        (std::numeric_limits<size_t>::max)() / sizeof(float));
+    if (in_features > max_elements / out_features) {
+        throw std::overflow_error("LinearLayer: Float32 weight shape exceeds the supported size");
+    }
     InitializeWeights();
 }
 
@@ -539,10 +543,14 @@ void LinearLayer::SetParameters(const std::map<std::string, Tensor>& params) {
 }
 
 std::map<std::string, Tensor> LinearLayer::GetGradients() {
+    // Before the first backward the public gradients are zeros. Create
+    // those only on request. All backward routes replace the full tensors.
     std::map<std::string, Tensor> grads;
-    grads["weight"] = weight_grad_;
+    grads["weight"] = weight_grad_.Shape().empty()
+        ? Tensor({out_features_, in_features_}, DataType::Float32) : weight_grad_;
     if (use_bias_) {
-        grads["bias"] = bias_grad_;
+        grads["bias"] = bias_grad_.Shape().empty()
+            ? Tensor({out_features_}, DataType::Float32) : bias_grad_;
     }
     return grads;
 }
