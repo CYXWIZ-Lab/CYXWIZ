@@ -86,14 +86,14 @@ PinsBatcher::PinsBatcher(PinsSource source)
       class_names_(std::move(source.class_names)),
       settings_(source.order),
       classes_(std::move(source.classes)),
-      weights_(std::move(source.weights)),
       row_classes_of_(std::move(source.row_classes)),
       row_lengths_of_(std::move(source.row_lengths)),
       prepare_data_(std::move(source.prepare)),
       check_(std::move(source.check)),
       classes_pin_(std::move(source.classes_pin)),
       normalized_(std::move(source.normalized)),
-      order_(kName, settings_.batch_size, settings_.shuffle, settings_.seed) {
+      order_(kName, settings_.batch_size, settings_.shuffle, settings_.seed),
+      row_weights_(std::move(source.weights)) {
     order_.SetParts(PartsOf(parts_));
     order_.SetDropLast(settings_.drop_last);
     std::string names;
@@ -119,7 +119,7 @@ void PinsBatcher::Reset() {
     passed_ = 0;
 }
 
-bool PinsBatcher::AsksThePins() const { return settings_.ReadsClasses() || settings_.ReadsLengths() || weights_; }
+bool PinsBatcher::AsksThePins() const { return settings_.ReadsClasses() || settings_.ReadsLengths(); }
 
 void PinsBatcher::SetRoleTransform(const RoleTransform& transform) {
     transform_ = transform;
@@ -150,10 +150,16 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
     if (check_) check_(readers_);
     RefuseRowsWithoutSteps();
     // What only the order of the Train rows reads is no part of the model: a
-    // run that goes on from another's checkpoint may number it itself.
-    preparation.may_fit = true;
-    for (PartReader* reader : {classes_.get(), weights_.get()})
-        if (reader) whole(reader->Prepare(preparation));
+    // run that goes on from another's checkpoint may number it itself, and a
+    // value no Train row has is of no account.
+    if (classes_) {
+        std::vector<int8_t> train = parts_;
+        for (int8_t& part : train)
+            if (part != 0) part = -1;
+        preparation.parts = train;
+        preparation.may_fit = true;
+        whole(classes_->Prepare(preparation));
+    }
     if (AsksThePins()) {
         const size_t passed = passed_;
         ReadRowFacts();
@@ -197,7 +203,7 @@ void PinsBatcher::ReadRowFacts() {
                 reader->Write(rows, {}, 0, values.data(), scratch);
                 const auto read = [&](const auto* ids) {
                     for (size_t i = 0; i < rows.rows.size(); ++i)
-                        if (parts_[first + i] >= 0) row_classes_[first + i] = static_cast<int>(ids[i]);
+                        if (parts_[first + i] == 0) row_classes_[first + i] = static_cast<int>(ids[i]);
                 };
                 if (reader->Format().dtype == DataType::Int64) read(reinterpret_cast<const int64_t*>(values.data()));
                 else if (reader->Format().dtype == DataType::Int32) read(reinterpret_cast<const int32_t*>(values.data()));
@@ -230,13 +236,7 @@ void PinsBatcher::ReadRowFacts() {
             order.loader.batch_by = LoaderSettings::CountBy::Rows;
         }
     }
-    if (weights_) {
-        row_weights_.resize(parts_.size());
-        ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
-            weights_->Write(rows, {}, 0, reinterpret_cast<std::byte*>(row_weights_.data() + first), scratch);
-        });
-        facts.weights = row_weights_;
-    }
+    facts.weights = row_weights_;
     // It begins the pass anew: an epoch begun with a seed keeps it.
     order_.SetLoader(order, facts);
     if (begun_with_) {

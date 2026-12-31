@@ -10,6 +10,7 @@
 
 #include "core/missing_values.h"
 #include "core/pins_batcher.h"
+#include "core/table_row_facts.h"
 
 #include <chrono>
 #include <map>
@@ -28,6 +29,7 @@ struct Given {
     std::vector<int8_t> parts;  // empty: every row is a Train row
     RowOrderSettings order;
     std::string classes_pin, weights;
+    std::string classes_column;  // the classes of a pin nothing is wired to
 };
 
 std::shared_ptr<PinsBatcher> Batches(const std::shared_ptr<arrow::Table>& table, const std::string& list, Given given = {}) {
@@ -50,12 +52,16 @@ std::shared_ptr<PinsBatcher> Batches(const std::shared_ptr<arrow::Table>& table,
         return MakePartReader(part);
     };
     for (size_t i = 0; i < pins.size(); ++i) source.readers.push_back(reader(pins[i], ColumnsOfPin(pins, i, set)));
-    if (!given.weights.empty()) {
+    if (!given.classes_column.empty()) {
         DataPin pin;
-        pin.name = "Weight column";
-        pin.type = kNumbersType;
-        pin.columns = {given.weights};
-        source.weights = reader(pin, {table->schema()->GetFieldIndex(given.weights)});
+        pin.name = pin.type = kCategoryType;
+        pin.columns = {given.classes_column};
+        source.classes = reader(pin, {table->schema()->GetFieldIndex(given.classes_column)});
+    }
+    if (!given.weights.empty()) {
+        std::vector<size_t> rows(source.parts.size());
+        std::iota(rows.begin(), rows.end(), size_t{0});
+        source.weights = TableRowWeights(*table, given.weights, rows);
         source.order.loader.weight_column = given.weights;
     }
     return std::make_shared<PinsBatcher>(std::move(source));
@@ -207,6 +213,11 @@ void TestLoaderSettings() {
     missing->PrepareFittedSteps({}, true);
     missing->BeginEpoch(5);
     Check(Together(Pass(*missing)).size() == 9, "a class without a row changes nothing");
+    // A pin nothing is wired to gives the order its classes, and the model nothing.
+    auto unwired = Batches(table, "x: numbers(x)", {"", {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2}, balance, "", "", "who"});
+    unwired->PrepareFittedSteps({}, true);
+    unwired->BeginEpoch(5);
+    Check(Together(Pass(*unwired)).size() == 9, "and a value that only Validation and Test have is not refused where the model does not read it");
 
     auto weighed = Batches(table, "x: numbers(x)", {"", {}, Order(4, true), "", "w"});
     weighed->PrepareFittedSteps({}, true);

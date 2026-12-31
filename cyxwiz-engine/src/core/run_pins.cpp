@@ -10,6 +10,7 @@
 #include "sequence_paths.h"
 #include "sequence_pool_layers.h"
 #include "split_partitioning.h"
+#include "table_row_facts.h"
 #include "training_batcher_setup.h"
 #include "weight_match.h"
 
@@ -300,18 +301,6 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         if (classes) source.classes_pin = classes->Pin().name;
         else source.classes = UnwiredClasses(config, table, set, wired);
     }
-    if (const std::string& column = config.loader.weight_column; !column.empty()) {
-        const int at = table->schema()->GetFieldIndex(column);
-        if (at < 0)
-            throw std::runtime_error("The Weight column '" + column + "' is not in the data: choose one of its number columns, or leave it empty.");
-        PartSource part;
-        part.pin.name = "Weight column";
-        part.pin.type = kNumbersType;
-        part.pin.columns = {column};
-        part.table = table;
-        part.columns = {at};
-        source.weights = MakePartReader(part);
-    }
     source.table = std::move(table);
     source.check = [compiled = config, parts](const PartReaders& readers) {
         std::vector<const PartReader*> by_pin(compiled.loader_pins.pins.size(), nullptr);
@@ -338,6 +327,12 @@ std::shared_ptr<PinsBatcher> MakePinsBatcher(const TrainingConfiguration& config
                                       : RunRowParts(config, table, label);
     PinsSource source = MakePinsSource(config, std::move(table), label, std::move(parts), batch_size, labels, given_labels);
     if (whole) source.parts.assign(source.parts.size(), 2);
+    if (const std::string& column = config.loader.weight_column; !column.empty()) {
+        std::vector<size_t> train;
+        for (size_t row = 0; row < source.parts.size(); ++row)
+            if (source.parts[row] == 0) train.push_back(row);
+        source.weights = TableRowWeights(*source.table, column, train);
+    }
     auto batcher = std::make_shared<PinsBatcher>(std::move(source));
     batcher->SetRoleTransform(BuildRoleTransform(config, labels));
     return batcher;

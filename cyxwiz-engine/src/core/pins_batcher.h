@@ -47,10 +47,11 @@ struct PinsSource {
     std::vector<std::string> column_names;  // that pin's columns, in order
     std::vector<std::string> class_names;   // of the label
     RowOrderSettings order;
-    // What the order reads of the rows and no wired pin gives: a pin of
-    // classes, the weight column. Null: not needed, or a wired pin has it.
-    std::unique_ptr<PartReader> classes, weights;
+    // The classes the order reads when no wired pin gives them. Null: not
+    // needed, or a wired pin has them.
+    std::unique_ptr<PartReader> classes;
     std::string classes_pin;  // the wired pin the rows' classes are read from; empty: `classes`
+    std::vector<float> weights;  // the Weight column's, by row; empty: none
     // A set that knows its rows' classes and lengths by itself (a recording's
     // seconds) says them here, by row, in place of its pins. May be empty.
     std::function<std::vector<int>()> row_classes;
@@ -136,7 +137,7 @@ private:
     PartReaders readers_;
     std::vector<std::string> column_names_, class_names_;
     RowOrderSettings settings_;
-    std::unique_ptr<PartReader> classes_, weights_;
+    std::unique_ptr<PartReader> classes_;
     std::function<std::vector<int>()> row_classes_of_;
     std::function<std::vector<float>()> row_lengths_of_;
     std::function<void(const std::function<bool()>&)> prepare_data_;

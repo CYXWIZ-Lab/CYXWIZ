@@ -521,6 +521,30 @@ void TestRunTest() {
     Model other = TwoCategories();
     other.g.Node(other.g.loader).parameters[cyxwiz::kPinsParameter] = "a: numbers(a, y); city: category(city); colour: category(colour); Labels: category(*label)";
     Check(!test(Compiled(other)).first.empty(), "a graph whose pins read other columns than the model learned is refused: " + test(Compiled(other)).first);
+
+    // Another table, read whole: it need not have what only the Train rows are drawn by.
+    Model weighed = TwoCategories();
+    weighed.g.Node(weighed.g.loader).parameters["weight_column"] = "often";
+    const auto drawn = Compiled(weighed);
+    const Run taught = Train(drawn, 2);
+    const auto table = Set()->GetArrowTable();
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterArrowTable(table->RemoveColumn(table->schema()->GetFieldIndex("often")).ValueOrDie(), "without_weights");
+    cyxwiz::TrainedRun trained;
+    if (taught.executor) {
+        trained.config = taught.executor->GetConfig();
+        trained.labels = taught.executor->GetLabelPolicy();
+    }
+    std::string stopped = taught.error;
+    size_t rows = 0;
+    try {
+        auto now = drawn;
+        const auto role = cyxwiz::ArrowTestRole(registry.GetArrowDataset("without_weights"), "label", cyxwiz::TestDatasetScope::EntireProvidedDataset)(now, 9, &trained, {});
+        while (role.rows && !role.rows->IsEpochComplete()) rows += role.rows->GetNextBatch().size;
+    } catch (const std::exception& e) {
+        stopped += e.what();
+    }
+    Check(stopped.empty() && rows == static_cast<size_t>(kRows), "a table without the Weight column is tested whole, every row once: " + std::to_string(rows) + " " + stopped);
 }
 
 void TestShown() {
