@@ -12,8 +12,10 @@
 #include <parquet/arrow/writer.h>
 
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 using namespace cyxwiz;
 using namespace data_columns_test;
@@ -80,6 +82,21 @@ void TestCsv() {
     Check(!head.table && Has(head.problem, "3"), "rows of another width are refused: " + head.problem);
 }
 
+// A load that stops after some rows finds its types in its first block, so the
+// look does as well: a text further on is not in the data.
+void TestCsvStoppedEarly() {
+    std::string text = "x,note\n";
+    for (int i = 0; i < 60000; ++i) text += (i == 40000 ? "none" : std::to_string(i)) + ",a note of some forty characters or so\n";
+    TableHeadSource source = Csv(Write("late.csv", text));
+    source.max_rows = 100;
+    const auto loaded = DataRegistry::Instance().LoadCSVToArrow(source.path, "table_head_test", true, ',', 0, 100, {}, {}, '.', false, {}, '"');
+    const std::string type = loaded ? loaded->GetSchema()->field(0)->type()->ToString() : "nothing";
+    const TableHead head = ReadTableHead(source);
+    Check(head.table && head.Whole() && head.table->num_rows() == 100 && (head.table->schema()->field(0)->type()->ToString() == "string") == (type == "string"),
+          "100 rows of a CSV have the types the load of 100 rows gives: " + Fields(head) + ", loaded " + type);
+    DataRegistry::Instance().UnloadDataset("table_head_test");
+}
+
 void TestLongCsv() {
     {
         std::ofstream out(folder / "long.csv", std::ios::binary);
@@ -141,6 +158,34 @@ void TestParquetAndArrow() {
     Check(head.table && head.rows_in_all == -1 && !head.Whole(), "a stream does not say how many rows it has");
 }
 
+// The file says where each text begins: one of the places is changed.
+void TestDamagedArrow() {
+    TableHeadSource source;
+    source.path = (folder / "damaged.arrow").string();
+    source.format = "arrow";
+    {
+        const auto table = TableOf({{"text", Texts({"aa", "bb", "cc"})}});
+        const auto out = arrow::io::FileOutputStream::Open(source.path).ValueOrDie();
+        const auto writer = arrow::ipc::MakeFileWriter(out, table->schema()).ValueOrDie();
+        Must(writer->WriteTable(*table));
+        Must(writer->Close());
+        Must(out->Close());
+    }
+    std::string bytes;
+    {
+        std::ifstream in(source.path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const int32_t places[] = {0, 2, 4, 6}, far = 1 << 30;
+    const size_t at = bytes.find(std::string(reinterpret_cast<const char*>(places), sizeof(places)));
+    Check(at != std::string::npos && ReadTableHead(source).table, "a whole file is read");
+    if (at == std::string::npos) return;
+    std::memcpy(bytes.data() + at + sizeof(far), &far, sizeof(far));
+    source.path = Write("damaged_2.arrow", bytes);
+    const TableHead head = ReadTableHead(source);
+    Check(!head.table && Has(head.problem, "damaged"), "a damaged one is refused, and says so: " + head.problem);
+}
+
 void TestJson() {
     TableHeadSource source;
     source.path = Write("a.jsonl", "{\"a\": 1, \"b\": [1, 2]}\n{\"a\": 2, \"b\": []}\n");
@@ -166,8 +211,10 @@ int main() {
     fs::create_directories(folder);
     try {
         TestCsv();
+        TestCsvStoppedEarly();
         TestLongCsv();
         TestParquetAndArrow();
+        TestDamagedArrow();
         TestJson();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());
