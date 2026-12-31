@@ -1536,13 +1536,14 @@ void CheckDataInputDialogReferenceContract(
     Check(meta->inputs.empty(), "DataInput should not expose static inputs");
     Check(HasOutputType(meta, "Dataset", gui::PinType::Dataset),
           "DataInput should expose one Dataset artifact");
-    // 3 bootstrap fields + archive_member (ZIP text-source selection added
-    // with the archive text source work in this working tree).
-    Check(meta->parameters.size() == 4,
+    // 3 bootstrap fields, archive_member (ZIP text-source selection) and
+    // column_types (the types chosen on the dialog's Columns tab).
+    Check(meta->parameters.size() == 5,
           "DataInput metadata should contain only its static dialog bootstrap fields");
     Check(ParameterMatches(meta, "file_path", "file", "") &&
               ParameterMatches(meta, "file_type", "enum", "auto") &&
               ParameterMatches(meta, "archive_member", "string", "") &&
+              ParameterMatches(meta, "column_types", "string", "") &&
               ParameterMatches(meta, "configured", "bool", "false"),
           "DataInput metadata should own its dialog bootstrap defaults");
     Check(!HasParameter(meta, "chunk_size") &&

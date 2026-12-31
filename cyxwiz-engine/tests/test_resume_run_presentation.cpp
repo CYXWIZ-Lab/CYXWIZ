@@ -353,6 +353,11 @@ int main() {
         differs("another sequence length is another graph",
                 [](auto& g) { g[3].parameters["max_sequence_length"] = "2048"; });
         differs("a label column is another graph", [](auto& g) { g[0].parameters["label_column"] = "split"; });
+        differs("a type chosen for a column is another graph",
+                [](auto& g) { g[0].parameters["column_types"] = "{\"split\":\"category\"}"; });
+        auto no_types = JsonLinesGraph();
+        no_types[0].parameters["column_types"] = "";
+        Check(cyxwiz::TrainingGraphFingerprint(no_types, sft_links) == sft, "no type chosen is the graph of before");
         differs("rows skipped in a CSV file are another graph", [](auto& g) {
             g[0].parameters["file_type"] = "csv";
             g[0].parameters["file_path"] = "/data/sft/mix_v2.csv";
