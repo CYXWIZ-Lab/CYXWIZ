@@ -270,7 +270,7 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
         ColumnTypesText(trained.loader_pins.column_types) != ColumnTypesText(now.loader_pins.column_types))
         return "the pins of the Data Loader, or the types of their columns, changed";
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
-        return "the columns kept out of the features (the Data Input's roles) changed";
+        return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
     if (was_audio && is_audio) return AudioPreparationChange(*was_audio, *is_audio);
     if (was_audio || is_audio)

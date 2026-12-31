@@ -91,7 +91,7 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
         return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
                trained.statistics;
     if (trained.excluded_columns != now.excluded_columns)
-        return "the columns kept out of the features (the Data Input's roles) changed";
+        return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const bool trained_pad = trained.token_padding.has_value(), now_pad = now.token_padding.has_value();
     if (trained_pad != now_pad || (trained_pad && trained.token_padding->pad_id != now.token_padding->pad_id))
         return "the Text Tokenizer's pad id changed";

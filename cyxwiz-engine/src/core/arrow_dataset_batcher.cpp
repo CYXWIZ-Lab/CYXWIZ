@@ -1,5 +1,4 @@
 #include "dataset_batcher.h"
-#include "batch_cursor.h"
 #include "token_origin_buffer.h"
 #include "sample_transform_history.h"
 #include "sample_trace_presentation.h"
@@ -11,13 +10,13 @@
 #include "label_column_resolver.h"
 #include "feature_column_gather.h"
 #include "split_partitioning.h"
+#include "split_row_order.h"
+#include "table_row_facts.h"
 #include "class_label_range.h"
 #include "missing_values.h"
 #include "time_to_event_target.h"
-#include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
-#include "cyxwiz/portable_random.h"
 #include "node_executors/text_column_utils.h"
 
 #include <arrayfire.h>
@@ -29,9 +28,8 @@
 #include <charconv>
 #include <limits>
 #include <optional>
-#include <map>
 #include <memory>
-#include <sstream>
+#include <numeric>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -188,19 +186,10 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
     : dataset_(dataset)
     , label_column_(label_column)
     , label_policy_(std::move(label_policy))
-    , batch_size_(batch_size)
-    , shuffle_(shuffle)
-    , is_training_(is_training)
     , num_workers_(std::max(0, num_workers))
     , partition_column_(partition_column)
     , partition_value_(partition_value)
     , split_phase_(split_phase)
-    , val_split_(val_split)
-    , rng_(seed)
-    , balance_rng_(balance_seed)
-    , balance_classes_(balance_classes)
-    , balance_mode_(balance_mode)
-    , balance_target_(balance_target)
 {
     if (!dataset_) {
         spdlog::error("ArrowDatasetBatcher: Invalid dataset");
@@ -247,14 +236,14 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
                         const int8_t* data = arr->raw_values();
                         for (int64_t i = 0; i < chunk_len; ++i) {
                             if (static_cast<int>(data[i]) == partition_value_) {
-                                indices_.push_back(offset + i);
+                                part_rows_.push_back(static_cast<size_t>(offset + i));
                             }
                         }
                         offset += chunk_len;
                     }
                     partition_filtered = true;
                     spdlog::info("ArrowDatasetBatcher: partition '{}'={} selected {} / {} rows",
-                                 partition_column_, partition_value_, indices_.size(), num_rows);
+                                 partition_column_, partition_value_, part_rows_.size(), num_rows);
                 }
             }
         }
@@ -269,43 +258,58 @@ ArrowDatasetBatcher::ArrowDatasetBatcher(
             : (num_rows - train_count);
         const int64_t val_end = std::min(num_rows, train_count + std::max<int64_t>(0, val_count));
 
-        BatcherPhase effective_phase = split_phase_;
-        if (val_split_ <= 0.0f && split_phase_ == BatcherPhase::Train && !is_training_) {
-            effective_phase = BatcherPhase::Val;
-        }
-        split_phase_ = effective_phase;
-
-        if (effective_phase == BatcherPhase::Train) {
-            indices_.reserve(static_cast<size_t>(train_count));
-            for (int64_t i = 0; i < train_count && i < num_rows; ++i) {
-                indices_.push_back(i);
-            }
-        } else if (effective_phase == BatcherPhase::Val) {
-            indices_.reserve(static_cast<size_t>(std::max<int64_t>(0, val_end - train_count)));
-            for (int64_t i = train_count; i < val_end; ++i) {
-                indices_.push_back(i);
-            }
-        } else {
-            indices_.reserve(static_cast<size_t>(std::max<int64_t>(0, num_rows - val_end)));
-            for (int64_t i = val_end; i < num_rows; ++i) {
-                indices_.push_back(i);
-            }
-        }
+        if (val_split <= 0.0f && split_phase_ == BatcherPhase::Train && !is_training) split_phase_ = BatcherPhase::Val;
+        const int64_t first = split_phase_ == BatcherPhase::Train ? 0 : split_phase_ == BatcherPhase::Val ? train_count : val_end;
+        const int64_t end = split_phase_ == BatcherPhase::Train ? train_count : split_phase_ == BatcherPhase::Val ? val_end : num_rows;
+        part_rows_.resize(static_cast<size_t>(std::max<int64_t>(0, end - first)));
+        std::iota(part_rows_.begin(), part_rows_.end(), static_cast<size_t>(first));
     }
 
     // Initialize feature/label column indices
     InitializeColumns();
-    base_indices_ = indices_;
-    RebuildBalancedIndices();
+    RowOrderSettings order;
+    order.batch_size = OrderBatchSize(batch_size);
+    order.shuffle = shuffle;
+    order.seed = seed;
+    if (balance_classes && is_training && split_phase_ == BatcherPhase::Train && label_col_idx_ >= 0) {
+        order.balance_mode = balance_mode;
+        order.balance_target = balance_target;
+        order.balance_seed = balance_seed;
+    }
+    SetLoader(order);
 
     const char* phase_name = split_phase_ == BatcherPhase::Train ? "train" :
         (split_phase_ == BatcherPhase::Val ? "val" : "test");
     spdlog::info("ArrowDatasetBatcher: {} split, {} samples, {} features, batch_size={}, shuffle={}, num_workers={}",
-                 phase_name, indices_.size(), num_features_, batch_size_, shuffle_, num_workers_);
+                 phase_name, GetNumSamples(), num_features_, batch_size, shuffle, num_workers_);
+}
 
-    if (shuffle_) {
-        ShuffleIndices();
+bool ArrowDatasetBatcher::LabelIsClass() const {
+    return label_col_idx_ >= 0 &&
+           !(role_transform_ && role_transform_->form == TargetForm::Float && role_transform_->target_width > 0);
+}
+
+void ArrowDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
+    order_ = RowOrder(settings);
+    next_batch_ = 0;
+    DropResidentFeatures();  // of the rows read before
+    row_classes_ = {};
+    row_weights_ = {};
+    const auto table = dataset_ && !part_rows_.empty() ? dataset_->GetArrowTable() : nullptr;
+    if (table && settings.ReadsClasses() && LabelIsClass()) {
+        auto classes = TableRowClasses(table, label_col_idx_, label_policy_.get(), part_rows_, BatcherPhaseName(split_phase_));
+        if (classes.ok()) row_classes_ = classes.MoveValueUnsafe();
+        else spdlog::warn("ArrowDatasetBatcher: the classes of the rows could not be read ({})", classes.status().ToString());
     }
+    if (table && !settings.loader.weight_column.empty())
+        row_weights_ = TableRowWeights(*table, settings.loader.weight_column, part_rows_);
+    order_.SetRows(part_rows_, {row_classes_, {}, row_weights_});
+    if (!order_.Note().empty()) spdlog::warn("ArrowDatasetBatcher: {}", order_.Note());
+    order_.BeginEpoch();
+    if (settings.Balances() || settings.loader.ChangesBatches())
+        spdlog::info("ArrowDatasetBatcher: the Data Loader reads {} of {} {} rows as {} rows in {} batches an epoch",
+                     order_.UsedRows().empty() ? part_rows_.size() : order_.UsedRows().size(), part_rows_.size(),
+                     BatcherPhaseName(split_phase_), order_.Rows(), order_.Batches());
 }
 
 void ArrowDatasetBatcher::InitializeColumns() {
@@ -549,7 +553,7 @@ std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {
 // building a batch throws, so the run fails with the reason instead of ending
 // the epoch early (TOFIX223 0.2).
 Batch ArrowDatasetBatcher::GetNextBatch() {
-    if (!dataset_ || indices_.empty()) {
+    if (part_rows_.empty()) {
         spdlog::warn("ArrowDatasetBatcher::GetNextBatch: No dataset or empty indices");
         return Batch();
     }
@@ -557,11 +561,10 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
         return Batch();
     }
 
-    const size_t batch_start = current_index_;
-    const size_t batch_end = current_index_ + std::min(batch_size_, indices_.size() - current_index_);
-    Batch batch = AssembleBatch(indices_.data() + batch_start, batch_end - batch_start);
-    if (batch.trace) batch.trace->origin={backward_history::ReaderKind::Table,batch_start,batch.trace->origin.stages};
-    current_index_ = batch_end;
+    const auto rows = order_.Batch(next_batch_);
+    Batch batch = AssembleBatch({rows.begin(), rows.end()});
+    if (batch.trace) batch.trace->origin={backward_history::ReaderKind::Table,order_.Place(),batch.trace->origin.stages};
+    ++next_batch_;
     batch.last = IsEpochComplete();
     if (batch.last) token_lengths_.EndPass();
     return batch;
@@ -569,7 +572,7 @@ Batch ArrowDatasetBatcher::GetNextBatch() {
 
 void ArrowDatasetBatcher::SkipBatches(size_t batches) {
     if (IsEpochComplete()) return;
-    current_index_ = AdvanceBatchCursor(current_index_, indices_.size(), batch_size_, batches);
+    next_batch_ += std::min(batches, order_.Batches() - next_batch_);
     if (IsEpochComplete()) token_lengths_.EndPass();
 }
 
@@ -630,13 +633,7 @@ bool ArrowDatasetBatcher::VisitPartColumns(const std::vector<std::string>& colum
         }
     }
     // The table is in memory: the whole part in one piece, in row order.
-    std::vector<int64_t> rows = base_indices_;
-    std::sort(rows.begin(), rows.end());
-    if (!rows.empty() && (rows.front() < 0 || rows.back() >= table->num_rows())) {
-        error = "row " + std::to_string(rows.front() < 0 ? rows.front() : rows.back()) + " is outside the table";
-        return false;
-    }
-    return visit(read, rows, error);
+    return visit(read, std::vector<int64_t>(part_rows_.begin(), part_rows_.end()), error);
 }
 
 std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
@@ -649,19 +646,18 @@ std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<siz
                                     std::to_string(dataset_->GetNumRows()) + " rows");
         rows.push_back(static_cast<int64_t>(index));
     }
-    return AssembleBatch(rows.data(), rows.size());
+    return AssembleBatch(std::move(rows));
 }
 
 std::optional<BatcherPhase> ArrowDatasetBatcher::SourceSamplePart(size_t index) const {
     // This batcher holds one part of the split.
-    return std::find(base_indices_.begin(), base_indices_.end(), static_cast<int64_t>(index)) != base_indices_.end()
-               ? std::optional<BatcherPhase>(split_phase_)
-               : std::nullopt;
+    return std::binary_search(part_rows_.begin(), part_rows_.end(), index) ? std::optional<BatcherPhase>(split_phase_)
+                                                                           : std::nullopt;
 }
 
 std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainSourceItems() const {
     if (split_phase_ != BatcherPhase::Train || !dataset_) return std::nullopt;
-    return std::vector<size_t>(base_indices_.begin(), base_indices_.end());
+    return part_rows_;
 }
 
 void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table>& table) const {
@@ -684,15 +680,17 @@ void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table
 // These rows as one batch: features (device-resident when they fit),
 // Normalize, the label form and the inspection. Throws when the rows cannot
 // be read as a batch.
-Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actual_batch_size) {
+Batch ArrowDatasetBatcher::AssembleBatch(std::vector<int64_t> rows) {
     Batch batch;
+    const size_t actual_batch_size = rows.size();
     {
         if (num_features_ == 0) {
             throw std::runtime_error("ArrowDatasetBatcher: the table has no numeric feature columns");
         }
 
         batch.size = actual_batch_size;
-        batch.row_ids.assign(batch_rows, batch_rows + actual_batch_size);
+        batch.row_ids = std::move(rows);
+        const int64_t* const batch_rows = batch.row_ids.data();
 
         // Get Arrow table
         auto table = dataset_->GetArrowTable();
@@ -710,7 +708,7 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                 table,
                 feature_cols_,
                 label_col_indices_,
-                std::vector<int64_t>(batch_rows, batch_rows + actual_batch_size),
+                batch.row_ids,
                 0,
                 actual_batch_size);
         }
@@ -921,34 +919,6 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
     }
 }
 
-void ArrowDatasetBatcher::Reset() {
-    current_index_ = 0;
-    if (pending_epoch_seed_) {
-        // base_indices_ is the canonical order; only the generators carry history.
-        rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-        balance_rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull));
-        pending_epoch_seed_.reset();
-    }
-    indices_.clear();
-    RebuildBalancedIndices();
-    if (indices_.empty()) indices_ = base_indices_;
-    if (shuffle_) {
-        ShuffleIndices();
-    }
-}
-
-bool ArrowDatasetBatcher::IsEpochComplete() const {
-    if (!batch_size_ || current_index_ >= indices_.size()) {
-        return true;
-    }
-    return drop_last_ &&
-        indices_.size() - current_index_ < batch_size_;
-}
-
-size_t ArrowDatasetBatcher::GetNumBatches() const {
-    return CountBatches(indices_.size(), batch_size_, drop_last_);
-}
-
 // Converts the feature columns of `rows` to float into `out` ([count, num_features_],
 // row-major): the batcher's one conversion, per batch or once for the resident copy.
 void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows,
@@ -1014,8 +984,12 @@ void ArrowDatasetBatcher::DropResidentFeatures() {
 bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample) {
     if (resident_tried_) return !resident_position_.empty();
     resident_tried_ = true;
-    if (!device_resident_features_ || base_indices_.empty() || num_features_ == 0) return false;
-    const size_t rows = base_indices_.size();
+    if (!device_resident_features_ || part_rows_.empty() || num_features_ == 0) return false;
+    // Of a share or one batch, only those rows: the others are never read.
+    const auto used = order_.UsedRows();
+    const std::vector<int64_t> resident = used.empty() ? std::vector<int64_t>(part_rows_.begin(), part_rows_.end())
+                                                       : std::vector<int64_t>(used.begin(), used.end());
+    const size_t rows = resident.size();
     const uint64_t bytes = static_cast<uint64_t>(rows) * num_features_ * sizeof(float);
     const uint64_t budget = ResidentDataBudgetBytes();
     // Too large for the device: the converted rows can still stay in memory
@@ -1032,14 +1006,14 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
     }
     try {
         std::vector<float> values(rows * num_features_, 0.0f);
-        GatherFeatures(table, base_indices_.data(), rows, values.data(), sample);
+        GatherFeatures(table, resident.data(), rows, values.data(), sample);
         sample.prepared = true;
         if (token_lengths_.Active())
-            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data(), false);
+            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, resident.data(), false);
         NormalizeInPlace(values);
         std::vector<int32_t> position(static_cast<size_t>(table->num_rows()), -1);
         for (size_t i = 0; i < rows; ++i) {
-            const int64_t row = base_indices_[i];
+            const int64_t row = resident[i];
             if (row >= 0 && row < table->num_rows()) position[static_cast<size_t>(row)] = static_cast<int32_t>(i);
         }
         if (on_host || af::getActiveBackend() == AF_BACKEND_CPU) {
@@ -1076,133 +1050,6 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
         resident_tried_ = true;
         return false;
     }
-}
-
-void ArrowDatasetBatcher::ShuffleIndices() {
-    cyxwiz::portable::Shuffle(indices_.begin(), indices_.end(), rng_);
-}
-
-void ArrowDatasetBatcher::RebuildBalancedIndices() {
-    if (!balance_classes_ ||
-        balance_mode_ == "none" ||
-        split_phase_ != BatcherPhase::Train ||
-        !is_training_ ||
-        label_col_idx_ < 0 ||
-        !dataset_ ||
-        base_indices_.empty()) {
-        return;
-    }
-
-    struct Bucket {
-        std::vector<int64_t> rows;
-        size_t served = 0;
-    };
-    std::map<int64_t, Bucket> by_label;
-    if (label_policy_) {
-        // The rows' classes through the run's label policy (a text label
-        // too); a missing label is refused at the first batch.
-        const auto column = dataset_->GetArrowTable()->column(label_col_idx_);
-        std::vector<int32_t> classes(base_indices_.size(), -1);
-        ClassesOfRows(*label_policy_, *column, base_indices_.data(), base_indices_.size(), classes.data(),
-                      BatcherPhaseName(split_phase_));
-        for (size_t i = 0; i < base_indices_.size(); ++i)
-            if (classes[i] >= 0) by_label[classes[i]].rows.push_back(base_indices_[i]);
-    } else {
-        auto labels_result = ReadNumericLabelColumn(
-            dataset_->GetArrowTable(), label_column_);
-        if (!labels_result.ok()) {
-            spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
-                         "labels could not be read ({}); using unbalanced train split",
-                         labels_result.status().ToString());
-            return;
-        }
-        const auto& labels = labels_result.ValueOrDie();
-        for (int64_t row : base_indices_) {
-            if (row >= 0 && static_cast<size_t>(row) < labels.size()) {
-                by_label[labels[static_cast<size_t>(row)]].rows.push_back(row);
-            }
-        }
-    }
-
-    if (by_label.size() < 2) {
-        spdlog::warn("ArrowDatasetBatcher: class balancing requested but "
-                     "the train split has fewer than two labels");
-        return;
-    }
-
-    std::vector<size_t> class_counts;
-    class_counts.reserve(by_label.size());
-    for (const auto& entry : by_label) {
-        class_counts.push_back(entry.second.rows.size());
-    }
-
-    const size_t target_count = BalanceTargetCount(std::move(class_counts), balance_target_);
-    if (target_count == 0) {
-        return;
-    }
-
-    // balance_rng_ is the epoch's (BeginEpoch seeds it) or, between epochs, the
-    // constructor's draw continued: never a count of rebuilds, which a resumed
-    // run could not replay (TAB-20)
-
-    std::ostringstream original_dist;
-    bool first = true;
-    for (const auto& entry : by_label) {
-        if (!first) original_dist << ", ";
-        original_dist << entry.first << ":" << entry.second.rows.size();
-        first = false;
-    }
-
-    // Reuse the previous epoch's index allocation. The buckets are local
-    // to this rebuild, so they can be shuffled in place. Count draws as
-    // they happen instead of building a second row-to-label table for logs.
-    indices_.clear();
-    if (balance_mode_ == "undersample") {
-        for (auto& [label, bucket] : by_label) {
-            auto& rows = bucket.rows;
-            cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
-            bucket.served = std::min(target_count, rows.size());
-            indices_.insert(indices_.end(), rows.begin(), rows.begin() + bucket.served);
-        }
-    } else if (balance_mode_ == "weighted_sampler") {
-        // Keep the sorted label order and both random draws per row.
-        // Sampling with replacement preserves the original epoch length.
-        std::vector<Bucket*> choices;
-        choices.reserve(by_label.size());
-        for (auto& entry : by_label) choices.push_back(&entry.second);
-        indices_.reserve(base_indices_.size());
-        for (size_t i = 0; i < base_indices_.size(); ++i) {
-            auto& bucket = *choices[cyxwiz::portable::Below(balance_rng_, choices.size())];
-            indices_.push_back(bucket.rows[cyxwiz::portable::Below(balance_rng_, bucket.rows.size())]);
-            ++bucket.served;
-        }
-    } else {
-        if (balance_mode_ != "oversample") {
-            spdlog::warn("ArrowDatasetBatcher: unsupported balance_mode='{}'; "
-                         "using oversample", balance_mode_);
-        }
-        indices_.reserve(OversampledRowCount(by_label.size(), target_count, indices_.max_size()));
-        for (auto& [label, bucket] : by_label) {
-            auto& rows = bucket.rows;
-            cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
-            for (size_t i = 0; i < target_count; ++i) indices_.push_back(rows[i % rows.size()]);
-            bucket.served = target_count;
-        }
-    }
-
-    std::ostringstream effective_dist;
-    first = true;
-    for (const auto& [label, bucket] : by_label) {
-        if (!bucket.served) continue;
-        if (!first) effective_dist << ", ";
-        effective_dist << label << ":" << bucket.served;
-        first = false;
-    }
-
-    spdlog::info("ArrowDatasetBatcher: balanced train split mode='{}', "
-                 "target='{}', original=[{}], effective=[{}], samples={}",
-                 balance_mode_, balance_target_, original_dist.str(),
-                 effective_dist.str(), indices_.size());
 }
 
 } // namespace cyxwiz

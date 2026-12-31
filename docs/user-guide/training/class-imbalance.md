@@ -88,6 +88,12 @@ that comes twice in an epoch gets random changes of its own each time (an image
 flip, a **Random** window, noise). Balancing does not apply to token sequences,
 nor to a regression.
 
+Two other settings of the Data Loader choose rows by class or by row, in place of
+balancing: **Rows per class** (Batches) puts so many rows of each of several
+classes into every batch, and a **Weight column** (Balance) says how often each
+row is drawn. See
+[Which rows make a batch](../../main-window/data-split-and-loader-dialogs.md#which-rows-make-a-batch).
+
 When the data has no classes to balance, Compile says on the Data Loader that
 **Balance training classes** does nothing. Rows with fewer than two classes are
 read as they come, and the Console says so.

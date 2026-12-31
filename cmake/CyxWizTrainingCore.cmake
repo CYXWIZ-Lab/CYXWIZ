@@ -149,11 +149,12 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sparse_training_batcher_setup.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher_balancing.cpp
     ${_cyxwiz_engine_src}/core/classification_decision.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
     ${_cyxwiz_engine_src}/core/row_order.cpp
+    ${_cyxwiz_engine_src}/core/split_row_order.cpp
+    ${_cyxwiz_engine_src}/core/table_row_facts.cpp
     ${_cyxwiz_engine_src}/core/batch_uploads.cpp
     ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp

@@ -75,6 +75,10 @@ public:
 
     // Known when the epoch begins, and fixed until the next one.
     size_t Batches() const { return batches_; }
+    // The rows of one round, each as often as it comes, its views not counted;
+    // and the rows kept by Rows to use, in file order (empty: all of them).
+    size_t Rows() const { return order_.size(); }
+    std::span<const uint32_t> UsedRows() const { return used_; }
     // The rows of batch `b`, a view that holds until the next call; none past
     // the end. Batches are asked for in rising order (some may be passed over).
     std::span<const uint32_t> Batch(size_t b);

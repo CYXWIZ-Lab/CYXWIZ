@@ -9,11 +9,13 @@
 // of all its units mixed; the batches come from a SequenceBatcher over the
 // loaded window, so padding, targets and masks are the in-memory path's.
 // Without shuffle (and for Validation / Test) a window is one unit, in order.
+// What the Data Loader's settings do here: SetLoader.
 
 #include "data_budget.h"
 #include "parquet_backed_dataset.h"
 #include "sequence_batcher.h"
 #include "sequence_token_window_input.h"
+#include "table_row_facts.h"
 #include "cyxwiz/portable_random.h"
 
 #include <arrow/api.h>
@@ -23,9 +25,11 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -70,9 +74,37 @@ public:
         Reset();
     }
 
+    // Everything the Data Loader says, as SequenceBatcher::SetLoader takes it.
+    // Rows to use keeps the rows of the same windows in memory, Similar lengths
+    // sorts within the units held, Views and Batches an epoch are as there.
+    // What needs every window before an epoch begins is refused.
+    void SetLoader(const RowOrderSettings& settings) {
+        const LoaderSettings& loader = settings.loader;
+        const auto refuse = [](const std::string& setting, const std::string& instead) {
+            throw std::invalid_argument(setting + ", and these token windows are read from disk a part at a time: raise the "
+                                        "data budget so that they are kept in memory, or " + instead);
+        };
+        if (loader.rows_per_class > 0)
+            throw std::invalid_argument("Rows per class needs the class of every row, and a token window has none: set Rows "
+                                        "per class to 0.");
+        if (!loader.weight_column.empty())
+            refuse("the Weight column reads the weight of every row before an epoch begins", "clear the Weight column.");
+        if (loader.batch_by == LoaderSettings::CountBy::Length)
+            refuse("Count by Length reads the length of every row before an epoch begins", "set Count by to Rows.");
+        if (settings.Balances())
+            spdlog::warn("ParquetSequenceBatcher: Balance training classes changes nothing: a token window has no class.");
+        loader_ = loader;
+        config_.batch_size = static_cast<size_t>(std::max(1, settings.batch_size));
+        config_.shuffle = settings.shuffle;
+        config_.drop_last = settings.drop_last && loader.rows != LoaderSettings::Rows::OneBatch;
+        rng_.seed(settings.seed);
+        ChooseRows(settings);
+        Reset();
+    }
+
     Batch GetNextBatch() override {
         if (IsEpochComplete()) return {};
-        if (!inner_ || inner_->IsEpochComplete()) LoadWindow();
+        while (!inner_ || inner_->IsEpochComplete()) LoadWindow();
         Batch batch = inner_->GetNextBatch();
         batch.last = --batches_left_ == 0;
         return batch;
@@ -91,6 +123,7 @@ public:
 
     size_t GetNumSamples() const override {
         const auto& source = Source();
+        if (Chosen()) return used_count_;
         if (source.file) return static_cast<size_t>(source.file->GetNumRows());
         return source.table ? static_cast<size_t>(source.table->num_rows()) : 0;
     }
@@ -111,31 +144,77 @@ public:
 
 private:
     bool DropLast() const { return phase_ == BatcherPhase::Train && config_.drop_last; }
+    bool Chosen() const { return phase_ == BatcherPhase::Train && !used_.empty(); }
+    size_t BatchSize() const {
+        return phase_ == BatcherPhase::Train
+            ? config_.batch_size
+            : static_cast<size_t>(loader_.ValidationBatchSize(OrderBatchSize(config_.batch_size)));
+    }
+
+    // Rows to use: one bit a row of the Train windows.
+    void ChooseRows(const RowOrderSettings& settings) {
+        used_ = {};
+        used_in_unit_.clear();
+        kept_.clear();
+        const auto& train = phases_[0];
+        int64_t rows = 0;
+        for (int unit = 0; unit < train.Units(); ++unit) rows += train.UnitRows(unit);
+        if (settings.loader.rows == LoaderSettings::Rows::All || rows == 0) return;
+        const auto count = static_cast<size_t>(rows);
+        CheckChoiceMemory(count, count * (sizeof(size_t) + sizeof(uint32_t)));
+        std::vector<size_t> every(count);
+        std::iota(every.begin(), every.end(), size_t{0});
+        const std::vector<uint32_t> used = ChooseUsedRows(settings, every, {});
+        used_.assign(count, false);
+        for (const uint32_t row : used) used_[row] = true;
+        used_count_ = used.size();
+        std::vector<SequenceSample>().swap(first_train_);
+        for (int unit = 0; unit < train.Units(); ++unit) {
+            const auto first = static_cast<size_t>(train.UnitFirstRow(unit)), end = first + static_cast<size_t>(train.UnitRows(unit));
+            used_in_unit_.push_back(static_cast<size_t>(std::lower_bound(used.begin(), used.end(), end) -
+                                                        std::lower_bound(used.begin(), used.end(), first)));
+        }
+        // The windows used are read once when all of them fit where a window of
+        // units does.
+        const double part = static_cast<double>(used_count_) / static_cast<double>(count);
+        keeps_ = part * static_cast<double>(UnitBytes(train)) * train.Units() <= static_cast<double>(DataBudgetBytes() / 4);
+    }
 
     void PrepareOrder(bool restart) {
-        const auto& source = Source();
-        order_.resize(static_cast<size_t>(source.Units()));
-        for (size_t i = 0; i < order_.size(); ++i) order_[i] = static_cast<int>(i);
-        const bool shuffled = phase_ == BatcherPhase::Train && config_.shuffle;
-        if (shuffled && restart) cyxwiz::portable::Shuffle(order_.begin(), order_.end(), rng_);
-        window_units_ = shuffled ? ShuffleWindowParts(DataBudgetBytes(), UnitBytes(), order_.size()) : 1;
-        next_unit_ = 0;
         inner_.reset();
         carry_.clear();
-        batches_ = CountBatches();
+        OrderUnits(restart);
+        const size_t round = CountBatches();
+        batches_ = round && loader_.batches_per_epoch > 0 && phase_ == BatcherPhase::Train
+            ? static_cast<size_t>(loader_.batches_per_epoch)
+            : round;
         batches_left_ = batches_;
         if (!batches_ && phase_ == BatcherPhase::Train) std::vector<SequenceSample>().swap(first_train_);
     }
 
-    size_t CountBatches() const {
-        if (DropLast()) return GetNumSamples() / config_.batch_size;
+    void OrderUnits(bool restart) {
         const auto& source = Source();
+        order_.clear();
+        for (int unit = 0; unit < source.Units(); ++unit)
+            if (UnitRows(unit) > 0) order_.push_back(unit);
+        const bool shuffled = phase_ == BatcherPhase::Train && config_.shuffle;
+        if (shuffled && restart) cyxwiz::portable::Shuffle(order_.begin(), order_.end(), rng_);
+        window_units_ = shuffled ? ShuffleWindowParts(DataBudgetBytes(), UnitBytes(source), order_.size()) : 1;
+        next_unit_ = 0;
+    }
+
+    size_t UnitRows(int unit) const {
+        return Chosen() ? used_in_unit_[static_cast<size_t>(unit)] : static_cast<size_t>(Source().UnitRows(unit));
+    }
+
+    size_t CountBatches() const {
+        if (DropLast()) return GetNumSamples() / BatchSize();
         size_t batches = 0;
         for (size_t first = 0; first < order_.size(); first += window_units_) {
             size_t rows = 0;
             for (size_t i = first; i < std::min(order_.size(), first + window_units_); ++i)
-                rows += static_cast<size_t>(source.UnitRows(order_[i]));
-            if (rows) batches += 1 + (rows - 1) / config_.batch_size;
+                rows += UnitRows(order_[i]);
+            if (rows) batches += 1 + (rows - 1) / BatchSize();
         }
         return batches;
     }
@@ -146,8 +225,7 @@ private:
     const SequenceWindowSource& Source() const { return phases_[Index(phase_)]; }
 
     // One unit's size in memory (0: unknown)
-    uint64_t UnitBytes() const {
-        const auto& source = Source();
+    static uint64_t UnitBytes(const SequenceWindowSource& source) {
         const int units = source.Units();
         if (units <= 0) return 0;
         const uint64_t bytes = source.file    ? source.file->GetInMemoryBytesEstimate()
@@ -170,10 +248,15 @@ private:
         }
         auto samples = std::move(carry_);
         carry_.clear();
+        if (next_unit_ >= order_.size()) OrderUnits(true);  // the epoch goes round the windows again
         do {
             const size_t end = std::min(order_.size(), next_unit_ + window_units_);
             for (; next_unit_ < end; ++next_unit_) {
                 const int unit = order_[next_unit_];
+                if (Chosen()) {
+                    AppendUsed(unit, samples);
+                    continue;
+                }
                 if (phase_ == BatcherPhase::Train && unit == 0 && !first_train_.empty()) {
                     if (samples.empty()) samples.swap(first_train_);
                     else {
@@ -183,15 +266,7 @@ private:
                     }
                     continue;
                 }
-                const auto table = Source().ReadUnit(unit);
-                if (!table) throw std::runtime_error("Token windows: could not read row group " + std::to_string(unit));
-                const int column = table->schema()->GetFieldIndex(token_column_);
-                std::string error;
-                if (column < 0 ||
-                    !AppendTokenWindowRows(table, column, context_, vocabulary_size_, config_.word_pad_id,
-                                           samples, error, Source().UnitFirstRow(unit)))
-                    throw std::runtime_error(error.empty() ? "Token windows: no token column '" + token_column_ + "'"
-                                                           : error);
+                ReadUnit(unit, samples);
             }
         } while (DropLast() && samples.size() < config_.batch_size && next_unit_ < order_.size());
 
@@ -202,19 +277,56 @@ private:
         unit_config.drop_last = false;
         unit_config.shuffle = phase_ == BatcherPhase::Train && config_.shuffle;
         unit_config.seed = static_cast<uint32_t>(rng_());
+        RowOrderSettings order;
+        order.batch_size = OrderBatchSize(BatchSize());
+        order.seed = unit_config.seed;
+        if (phase_ == BatcherPhase::Train) {
+            order.loader.similar_lengths = loader_.similar_lengths;
+            order.loader.views_per_row = loader_.views_per_row;
+        }
         if (DropLast() && samples.size() % config_.batch_size != 0) {
             // Choose the tail after mixing so the same last rows are not always discarded.
             if (unit_config.shuffle) {
                 std::mt19937 mix(unit_config.seed);
                 cyxwiz::portable::Shuffle(samples.begin(), samples.end(), mix);
-                unit_config.shuffle = false;
+                // Rows of one length together: the batches are shuffled after.
+                unit_config.shuffle = order.loader.similar_lengths;
             }
             const size_t full = samples.size() - samples.size() % config_.batch_size;
             if (next_unit_ < order_.size() && batches_left_ > full / config_.batch_size)
                 carry_.assign(std::make_move_iterator(samples.begin() + full), std::make_move_iterator(samples.end()));
             samples.resize(full);
         }
+        order.shuffle = unit_config.shuffle;
         inner_ = std::make_unique<SequenceBatcher>(std::move(samples), unit_config);
+        if (order.loader != LoaderSettings{} || order.batch_size != OrderBatchSize(config_.batch_size)) inner_->SetLoader(order);
+    }
+
+    void ReadUnit(int unit, std::vector<SequenceSample>& samples) const {
+        const auto table = Source().ReadUnit(unit);
+        if (!table) throw std::runtime_error("Token windows: could not read row group " + std::to_string(unit));
+        const int column = table->schema()->GetFieldIndex(token_column_);
+        std::string error;
+        if (column < 0 || !AppendTokenWindowRows(table, column, context_, vocabulary_size_, config_.word_pad_id, samples,
+                                                 error, Source().UnitFirstRow(unit)))
+            throw std::runtime_error(error.empty() ? "Token windows: no token column '" + token_column_ + "'" : error);
+    }
+
+    // The windows of `unit` that Rows to use keeps, read once when keeps_.
+    void AppendUsed(int unit, std::vector<SequenceSample>& samples) {
+        auto kept = kept_.find(unit);
+        if (kept == kept_.end()) {
+            std::vector<SequenceSample> read;
+            ReadUnit(unit, read);
+            std::erase_if(read, [&](const SequenceSample& sample) { return !used_[static_cast<size_t>(sample.row)]; });
+            if (!keeps_) {
+                samples.insert(samples.end(), std::make_move_iterator(read.begin()), std::make_move_iterator(read.end()));
+                return;
+            }
+            read.shrink_to_fit();
+            kept = kept_.emplace(unit, std::move(read)).first;
+        }
+        samples.insert(samples.end(), kept->second.begin(), kept->second.end());
     }
 
     std::array<SequenceWindowSource, 3> phases_;
@@ -225,6 +337,13 @@ private:
     std::mt19937 rng_;
     std::vector<SequenceSample> first_train_;
     std::vector<SequenceSample> carry_;
+    LoaderSettings loader_;
+    // Rows to use: by the row's number, how many, and how many of each unit; empty: all.
+    std::vector<bool> used_;
+    size_t used_count_ = 0;
+    std::vector<size_t> used_in_unit_;
+    bool keeps_ = false;
+    std::unordered_map<int, std::vector<SequenceSample>> kept_;
     size_t batches_ = 0;
     size_t batches_left_ = 0;
     BatcherPhase phase_ = BatcherPhase::Train;
