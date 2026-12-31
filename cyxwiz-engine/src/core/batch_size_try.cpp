@@ -142,6 +142,19 @@ Batch TakeLargestBatch(IBatcher& source, TriedRows& rows, const std::function<bo
     return largest;
 }
 
+RepeatedBatch::RepeatedBatch(const IBatcher& source, Batch batch, size_t times, size_t ahead)
+    : source_(source), batch_(std::move(batch)), times_(times) {
+    const auto hold = [this](const Tensor& tensor) {
+        if (TensorHasValues(tensor)) ahead_.emplace_back(static_cast<dim_t>(tensor.NumBytes()), u8);
+    };
+    for (; ahead > 0; --ahead) {
+        hold(batch_.data);
+        hold(batch_.labels);
+        hold(batch_.paired_data);
+        for (const BatchField& field : batch_.fields) hold(field.values);
+    }
+}
+
 LargestBatchOutcome FindLargestBatch(const TrainingRecipe& recipe, TrainingConfiguration config, int first,
                                      const LargestBatchHooks& hooks) {
     LargestBatchOutcome refused;

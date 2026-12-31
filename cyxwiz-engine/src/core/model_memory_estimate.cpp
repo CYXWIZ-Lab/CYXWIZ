@@ -389,7 +389,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.parameter_bytes = out.trained_elements * kFloat;
     out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
     out.state_bytes = out.state_elements * kFloat;
-    out.activation_bytes = out.activation_elements_per_sample * batch * kFloat;
+    // Token sequences are cut as they are read, never ahead.
+    out.batches_ahead = config.sequence_batch.enabled ? 0 : (std::max)(0, config.prefetch_factor);
+    out.activation_bytes = (out.activation_elements_per_sample +
+                            static_cast<uint64_t>(out.batches_ahead) * (outputs.input + outputs.parts)) * batch * kFloat;
 
     // A tensor's new gradient is made beside its last one, a recurrent level's
     // from sums over its steps. A projection that shares an Embedding's table

@@ -6,6 +6,8 @@
 #include "dataset_batcher.h"
 #include "largest_batch.h"
 
+#include <arrayfire.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -35,11 +37,11 @@ struct TriedRows {
 // then the largest so far. Throws when the pass has no batch.
 Batch TakeLargestBatch(IBatcher& source, TriedRows& rows, const std::function<bool()>& enough);
 
-// A pass of one batch of `source`, given `times` times.
+// A pass of one batch of `source`, given `times` times. The room of `ahead` more
+// is held on the device meanwhile, as a run holds the batches it makes ahead.
 class RepeatedBatch final : public IBatcher {
 public:
-    RepeatedBatch(const IBatcher& source, Batch batch, size_t times)
-        : source_(source), batch_(std::move(batch)), times_(times) {}
+    RepeatedBatch(const IBatcher& source, Batch batch, size_t times, size_t ahead);
 
     Batch GetNextBatch() override {
         if (given_ == times_) return {};
@@ -72,6 +74,7 @@ private:
     Batch batch_;
     size_t times_;
     size_t given_ = 0;
+    std::vector<af::array> ahead_;
 };
 
 struct LargestBatchHooks {
