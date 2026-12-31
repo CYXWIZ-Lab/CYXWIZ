@@ -49,7 +49,8 @@ struct ModelMemoryEstimate {
     bool available = false;
     std::string unavailable_reason;
     std::vector<std::string> not_counted;  // plain words, each a thing of unknown size
-    int batch_size = 0;  // rows in a training batch, each view of a row one
+    int batch_size = 0;     // rows in a training batch, each view of a row one
+    int batches_ahead = 0;  // made ahead (Prefetch), waiting on the device beside the one trained on
 
     uint64_t trained_elements = 0;       // learnable parameters
     uint64_t state_elements = 0;         // kept, not trained (BatchNorm running statistics, frozen layers)
@@ -69,7 +70,7 @@ struct ModelMemoryEstimate {
     uint64_t gradient_bytes = 0;
     uint64_t optimizer_bytes = 0;
     uint64_t state_bytes = 0;
-    uint64_t activation_bytes = 0;       // for the batch
+    uint64_t activation_bytes = 0;       // for the batch, with the inputs of those made ahead
     // Held for a moment on top of them, never both at once
     uint64_t backward_bytes = 0;
     uint64_t optimizer_step_bytes = 0;
