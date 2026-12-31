@@ -5,14 +5,15 @@
 // A graph compiled as the Engine compiles it (Dense 32->64, ReLU, Dense
 // 64->64, ReLU, Dense 64->10, Cross Entropy, Adam) trains 20 steps on fixed
 // rows, unsplit with the trainer's own building blocks (ForwardRows,
-// StepLossForward, BackwardStep, ApplyOptimizerStep), then cut at several
+// StepLossForward, RunObjective, ApplyOptimizerStep), then cut at several
 // places (each place between two layers, into three stages and into one a
 // layer), each stage starting from the whole model's initial
 // weights through the whole model's parameter names: per-step losses, final
 // weights and Adam's moments match; the stages' states one after the other
 // have the whole model's layout and hash, and written into a whole model
 // they are the unsplit run's. A small image graph (Conv2D, ReLU, Flatten,
-// Dense) is cut inside its spatial head the same way. Then each refusal:
+// Dense) is cut inside its spatial head the same way, and a loss node of
+// weight 0.5 trains the stages with that weight. Then each refusal:
 // a branched graph, a cut between a tied output projection and its
 // Embedding, layers that read padded rows' lengths, cuts outside the
 // layers, global-norm clipping, gradient accumulation and weight decay
@@ -153,16 +154,18 @@ cyxwiz::TrainingConfiguration Compile(const Graph& g, const std::string& what) {
     return config;
 }
 
-cyxwiz::TrainingConfiguration MlpConfig() {
+cyxwiz::TrainingConfiguration MlpConfig(gui::NodeType optimizer = gui::NodeType::Adam, const char* loss_weight = "1") {
     using gui::NodeType;
-    return Compile(Stack("[32]",
-                         {Node(2, NodeType::Dense, "Dense A", 1, 1, {{"units", "64"}}),
-                          Node(3, NodeType::ReLU, "ReLU A", 1, 1),
-                          Node(4, NodeType::Dense, "Dense B", 1, 1, {{"units", "64"}}),
-                          Node(5, NodeType::ReLU, "ReLU B", 1, 1),
-                          Node(6, NodeType::Dense, "Head", 1, 1, {{"units", "10"}})},
-                         NodeType::CrossEntropyLoss, NodeType::Adam),
-                   "the Dense stack");
+    Graph g = Stack("[32]",
+                    {Node(2, NodeType::Dense, "Dense A", 1, 1, {{"units", "64"}}),
+                     Node(3, NodeType::ReLU, "ReLU A", 1, 1),
+                     Node(4, NodeType::Dense, "Dense B", 1, 1, {{"units", "64"}}),
+                     Node(5, NodeType::ReLU, "ReLU B", 1, 1),
+                     Node(6, NodeType::Dense, "Head", 1, 1, {{"units", "10"}})},
+                    NodeType::CrossEntropyLoss, optimizer);
+    for (gui::MLNode& node : g.nodes)
+        if (node.type == NodeType::CrossEntropyLoss) node.parameters["loss_weight"] = loss_weight;
+    return Compile(g, "the Dense stack");
 }
 
 // Rows of 32 read as [4, 4, 2] images (the Reshape is the data's shape)
@@ -275,11 +278,13 @@ RunResult TrainUnsplit(const cyxwiz::TrainingConfiguration& config, const Rows& 
     model.SetTraining(true);
     initial = Snapshot(model);
     cyxwiz::AdamRoute route;
+    const cyxwiz::RunObjective objective(config, *built.loss, nullptr);
+    const float loss_weight = objective.At(0).weight;
     for (const cyxwiz::Batch& batch : rows.batches) {
         const cyxwiz::TrainingStepInput step = StepOf(batch);
         const cyxwiz::Tensor predictions = cyxwiz::ForwardRows(model, config, batch);
-        result.losses.push_back(Scalar(cyxwiz::StepLossForward(*built.loss, predictions, step)));
-        cyxwiz::BackwardStep(model, *built.loss, predictions, step);
+        result.losses.push_back(Scalar(cyxwiz::StepLossForward(*built.loss, predictions, step)) * loss_weight);
+        objective.Backward(model, {predictions}, step);
         auto gradients = model.GetGradients();
         cyxwiz::OptimizerStepSettings settings = cyxwiz::OptimizerStepSettingsFor(config);
         if (config.optimizer_type == gui::NodeType::Adam) settings.joint_adam = &route;
@@ -646,6 +651,10 @@ int main() {
         CheckSplitEqualsUnsplit(mlp, "Dense stack", {{1}, {2}, {3}, {4}, {2, 4}, {1, 2, 3, 4}});
         // Layers: 0 Conv, 1 ReLU, 2 Flatten, 3 Head (the second stage takes [4, 4, 3] images)
         CheckSplitEqualsUnsplit(ImageConfig(), "image graph", {{1}, {2}, {3}, {1, 2, 3}});
+        // SGD: Adam's step hardly changes with the size of the gradients
+        const cyxwiz::TrainingConfiguration weighted = MlpConfig(gui::NodeType::SGD, "0.5");
+        Check(cyxwiz::RunLosses(weighted).front().weight == 0.5f, "the loss node's weight is compiled");
+        CheckSplitEqualsUnsplit(weighted, "a loss of weight 0.5", {{2}});
         CheckTiedStages();
         if (mlp.is_valid) CheckRefusals(mlp);
     } catch (const std::exception& e) {

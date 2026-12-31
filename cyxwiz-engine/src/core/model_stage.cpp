@@ -68,7 +68,7 @@ std::string ModelStage::StageProblem(const TrainingConfiguration& config, const 
 }
 
 ModelStage::ModelStage(const TrainingConfiguration& config, const ModelStageRange& range)
-    : config_(config), range_(range) {}
+    : config_(config), range_(range), loss_weight_(RunLosses(config).front().weight) {}
 
 std::unique_ptr<ModelStage> ModelStage::Build(const TrainingConfiguration& config, const ModelStageRange& range,
                                               std::string& error, const LabelPolicy* labels) {
@@ -112,7 +112,8 @@ ModelStage::LossBackward ModelStage::LossAndBackward(const Tensor& predictions, 
     if (!IsLast()) throw std::runtime_error("only the last stage owns the loss");
     LossBackward out;
     out.loss = StepLossForward(*loss_, predictions, step);
-    out.input_gradient = model_->Backward(StepLossGradient(*loss_, predictions, step, 1.0f));
+    if (loss_weight_ != 1.0f) out.loss = out.loss * loss_weight_;
+    out.input_gradient = model_->Backward(StepLossGradient(*loss_, predictions, step, loss_weight_));
     return out;
 }
 

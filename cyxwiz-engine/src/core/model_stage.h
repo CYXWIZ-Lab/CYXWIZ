@@ -86,8 +86,9 @@ public:
 
     // The last stage's loss on `predictions` (its last forward's output) and
     // `step`'s targets, and its backward, as the trainer takes them
-    // (StepLossForward, StepLossGradient): the batch's loss on the device and
-    // the gradient of the stage's input, to send to the stage before.
+    // (StepLossForward, StepLossGradient), both times the loss node's weight:
+    // the batch's loss on the device and the gradient of the stage's input, to
+    // send to the stage before.
     struct LossBackward {
         Tensor loss;
         Tensor input_gradient;
@@ -109,6 +110,7 @@ private:
     ModelStageRange range_;
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Loss> loss_;  // the last stage's only
+    float loss_weight_ = 1.0f;
     std::unique_ptr<Optimizer> optimizer_;
     std::vector<BuiltModuleProvenance> provenance_;
     AdamRoute joint_adam_;
