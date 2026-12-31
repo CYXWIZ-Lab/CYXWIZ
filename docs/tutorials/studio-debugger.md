@@ -458,6 +458,62 @@ and output values in total. A shared output counts again at each
 consumer input. Use **Node replay** or **Sample trace** to inspect calls
 outside these limits.
 
+### Turn an experiment into a regression test
+
+Use this check when a future engine change could break a relationship you
+verified in **Controlled replay**. For example, masking one input after
+a split should leave the other branch's output unchanged.
+
+1. Follow the [branch experiment](#try-one-change-in-controlled-replay)
+   through **Run experiment**. In **Results**, select **Create regression
+   test**. The baseline and the experiment must both succeed. Changing
+   the experiment clears the earlier result.
+2. Choose the relationship to check. For a branch mask, select an
+   unaffected sibling output or check that a masked Dense layer keeps
+   its bias. For a loss changed from a positive weight to zero, check
+   that its contribution vanishes and all class probabilities stay fixed.
+   Activation replacement and nonzero weight changes have no test recipe yet.
+3. Choose **Synthetic** for a small reproducible case. The generator
+   preserves the selected Dense and ReLU connections and pin identities.
+   It uses two generated items, three features and fixed parameters.
+   Choose **Local recording** to check the original items and weights.
+   Keep the recording, matching project and saved epoch available.
+4. Review the diagram, **Graph details and state** and required device.
+   Set **Absolute tolerance** between zero and 0.01. This applies to the
+   assertion. The baseline still requires agreement within 0.00001.
+5. Choose **Run both versions** for synthetic data. **Fault simulation**
+   deliberately supplies a wrong result to show where the check fails.
+   Select **Current engine** to see the actual calculation. For a local
+   test choose **Run test**. A blocked check needs its dependencies.
+   A skipped check needs the recorded device.
+6. Open **Preview definition**. Check the exact JSON, select **I reviewed
+   this definition** and choose **Save test locally**. This replaces the
+   previous test in this profile. Both formats retain the graph section,
+   rule, device and tolerance. Local tests add a recording fingerprint,
+   epoch and loss coefficients. Neither file contains sample values,
+   learned weights, run names, credentials or private paths.
+7. After restarting, return to **Replay > Controlled replay**, choose
+   **Open saved test** and run it again. For a local check open the
+   original training run first. The debugger recomputes the result.
+
+The engine also runs the same check without opening a window. From the
+engine runtime folder use the command that matches your test.
+
+```powershell
+.\cyxwiz-engine.exe --studio-regression last
+.\cyxwiz-engine.exe --studio-regression last --negative-control
+.\cyxwiz-engine.exe --studio-regression last --run <original-run-id>
+```
+
+Use the first command for a generated test and the second to check that
+the simulated fault fails. In the third, replace `<original-run-id>` with
+the full training run ID for a local recording. You can replace `last`
+with the path to a reviewed definition. The default file is
+`regression/last.json` under the debug run folder. The command reports
+the result as JSON. Exit codes are 0 for passed, 1 for failed, 2 for
+blocked and 77 for a skipped device. Treat a missing result as an
+infrastructure error.
+
 ### Check a derivative on the same recording
 
 1. Keep the [two-head classifier](studio-debugger-backward.md#1-record-a-training-batch)
@@ -633,6 +689,7 @@ Use the same project, graph, device and seeds for both runs.
 
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
 Open [Visuals](studio-debugger-sample-trace.md#explore-a-recording-visually) to compare fixed predictions, check which gradients were retained and follow the recorded backward path.
+For a graph with several losses, [compare prediction heads](studio-debugger-sample-trace.md#compare-prediction-heads) on the same item and trace the selected output.
 Use [Trace this result](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs) to follow one saved value through a branch or inspect the class score behind a prediction.
 
 Use [Explain one optimizer update](studio-debugger-sample-detail.md#explain-one-optimizer-update) to see how the recorded gradients, penalties and optimizer state changed a weight.

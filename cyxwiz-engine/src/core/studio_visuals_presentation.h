@@ -16,13 +16,27 @@ struct Change {
 };
 struct Comparison {
     std::vector<Change> items;
-    size_t classes = 0, represented = 0, flips = 0;
+    size_t classes = 0, represented = 0, flips = 0, paired = 0;
     std::string reason;
 };
 Comparison Compare(const Output& a, const Output& b, const std::vector<float>& labels,
                    const std::string& rule, size_t source_count);
 std::string Probability(double p);
 std::string Points(double delta);
+
+struct Evaluation {
+    std::string project, rule;
+    uint64_t revision = 0;
+    int source = -1;
+    std::vector<int64_t> rows;
+    std::vector<int> parts;
+    std::vector<float> labels;
+    std::vector<size_t> shape;
+};
+void Verify(Frame&, const Evaluation&, const Head*);
+Comparison CompareFrames(const Frame&, const Frame&, const Evaluation&);
+std::optional<size_t> SameItem(const Frame& from, size_t row, const Frame& to);
+std::vector<size_t> Filter(const Comparison&, int filter);
 
 struct Coverage {
     size_t width = 0, saved = 0;

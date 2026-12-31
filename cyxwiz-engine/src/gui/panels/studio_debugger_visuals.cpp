@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 
 namespace cyxwiz::studio_visuals {
 namespace {
@@ -62,35 +63,152 @@ int Peer(int& choice, const std::vector<int>& options, int current) {
     return choice;
 }
 
-void LoadPair(State& s, const TrainingRunRecord& run, int a, int b) {
-    if (s.predictions && s.predictions->first == a && s.predictions->last == b) return;
-    s.predictions = std::make_shared<PairRead>();
-    s.predictions->first = a;
-    s.predictions->last = b;
-    auto result = std::make_shared<Comparison>();
+void LoadPair(std::shared_ptr<PairRead>& slot, const TrainingRunRecord& run,
+              const StudioRecording& graph, const Head* head, int a, int b) {
+    const int loss = head ? head->loss : -1;
+    if (slot && slot->run == run.run_id && slot->loss == loss && slot->first == a && slot->last == b) return;
+    slot = std::make_shared<PairRead>();
+    slot->first = a;
+    slot->last = b;
+    slot->loss = loss;
+    slot->run = run.run_id;
+    const auto& t = run.trace;
+    Evaluation fixed{graph.project, run.output_rule, graph.revision, t.evaluation_source,
+                     t.evaluation_rows, t.evaluation_parts, run.label_values, run.label_shape};
+    auto result = std::make_shared<PairRead>(*slot);
     AsyncTaskManager::Instance().RunAsync("Studio Debugger: compare fixed outputs",
-        [result, id=run.run_id, a, b, labels=run.label_values, rule=run.output_rule,
-         n=run.trace.evaluation_rows.size()](LambdaTask&) {
-            const auto x = ReadOutput(id, a), y = ReadOutput(id, b);
-            if (x && y) *result = Compare(*x, *y, labels, rule, n);
-            else result->reason = "Both epochs need one retained final output with class scores.";
-        }, nullptr, [result, weak=std::weak_ptr<PairRead>(s.predictions)](bool ok, const std::string&) {
+        [result, route=head ? std::optional<Head>(*head) : std::nullopt, fixed=std::move(fixed)](LambdaTask&) {
+            const auto read = [&](int epoch) {
+                const auto* selected = route ? &*route : nullptr;
+                auto f = ReadFrame(result->run, epoch, selected);
+                Verify(f, fixed, selected);
+                return f;
+            };
+            result->early = read(result->first);
+            if (result->last != result->first) {
+                result->late = read(result->last);
+                result->result = CompareFrames(result->early, result->late, fixed);
+            }
+        }, nullptr, [result, weak=std::weak_ptr<PairRead>(slot)](bool ok, const std::string&) {
             if (auto target = weak.lock()) {
+                *target = std::move(*result);
                 target->ready = true;
-                target->result = std::move(*result);
-                if (!ok) target->result.reason = "The saved class scores could not be read.";
+                if (!ok) target->early.reason = target->late.reason = target->result.reason =
+                    "The saved class scores could not be read.";
             }
         });
 }
 
-void Strips(State& s, const PairRead& pair) {
+std::string Route(const Head& h) {
+    return h.node < 0 ? "No unique prediction edge" :
+        "#"+to_string(h.node)+" OUT "+to_string(h.pin)+" to #"+to_string(h.loss)+" IN "+to_string(h.input);
+}
+
+void SelectHead(State& s, size_t index, int epoch) {
+    if (s.selected == index) return;
+    if (s.heads.size() == 2) {
+        std::swap(s.predictions, s.sibling);
+        if (s.predictions && s.sibling && s.predictions->ready && s.sibling->ready &&
+            (s.predictions->first==epoch || s.predictions->last==epoch) &&
+            (s.sibling->first==epoch || s.sibling->last==epoch)) {
+            const auto& from = s.sibling->At(epoch);
+            const auto& to = s.predictions->At(epoch);
+            s.item = SameItem(from, s.item, to).value_or(0);
+        } else s.item = 0;
+    } else {
+        // A verified fixed evaluation has the run's canonical row order.
+        // Unverified rows are local to the individual tensor.
+        if (!s.predictions || !s.predictions->ready || !s.predictions->At(epoch).aligned) s.item=0;
+        s.predictions.reset();
+    }
+    s.selected = index;
+}
+
+void HeadPicker(State& s, int epoch, bool summary) {
+    if (!s.Selected()) return;
+    if (s.heads.size() > 2 || !summary) {
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##lossHead", s.Selected()->name.c_str())) {
+            for (size_t i=0; i<s.heads.size(); ++i) {
+                ImGui::PushID(s.heads[i].loss);
+                if (ImGui::Selectable(s.heads[i].name.c_str(), i==s.selected)) SelectHead(s,i,epoch);
+                ImGui::SetItemTooltip("%s", Route(s.heads[i]).c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Choose which loss's prediction to inspect. Each has its own output and target.");
+        Text(Route(*s.Selected()));
+        return;
+    }
+    const int cols = ImGui::GetContentRegionAvail().x > 35*ImGui::GetFontSize() ? 2 : 1;
+    if (!ImGui::BeginTable("##headCards",cols,ImGuiTableFlags_SizingStretchSame)) return;
+    for (size_t i=0; i<s.heads.size(); ++i) {
+        ImGui::TableNextColumn();
+        const auto& h = s.heads[i];
+        ImGui::PushID(h.loss);
+        const bool active = i==s.selected;
+        ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,DebuggerU32(active?DebuggerAccent():DebuggerMuted(),.14f));
+        const auto start=ImGui::GetCursorPos();
+        if (ImGui::Selectable("##chooseHead",false,0,{0,3*ImGui::GetTextLineHeightWithSpacing()}))
+            SelectHead(s,i,epoch);
+        ImGui::SetItemTooltip("%s\n%s\nCompare this output without combining losses.",h.name.c_str(),Route(h).c_str());
+        ImGui::SetCursorPos(start);
+        Text(h.name,active?DebuggerBright():DebuggerText());
+        const auto& p = i==s.selected ? s.predictions : s.sibling;
+        if (p && p->ready && p->result.paired)
+            Text(to_string(p->result.flips)+" of "+to_string(p->result.paired)+" changed",DebuggerBright());
+        else Text(p && p->ready ? "No comparison" : "Reading...");
+        Text(Route(h));
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+void Evidence(const PairRead& pair, const Head* head) {
+    if (!ImGui::TreeNode("Evidence & mapping")) return;
+    if (head) {
+        Fact("Graph route",Route(*head));
+        if (head->source>=0)
+            Fact("Label route","#"+to_string(head->source)+" OUT "+to_string(head->labels)+" to IN "+to_string(head->target));
+    }
+    for (int epoch : {pair.first,pair.last}) {
+        const auto& f=pair.At(epoch);
+        const auto& o=f.output;
+        Text(Epoch(epoch),DebuggerBright());
+        if (!f.reason.empty()) Text(f.reason,DebuggerWarning());
+        if (o.node>=0) Fact("Captured node","#"+to_string(o.node));
+        if (f.pin>=0) Fact("Captured pin","OUT "+to_string(f.pin));
+        if (!o.port.empty()) {
+            Fact("Call",to_string(o.call+1)+"   "+o.port);
+            if (o.module!=SIZE_MAX) Fact("Module",to_string(o.module));
+        }
+        if (o.revision) Fact("Graph revision",to_string(o.revision));
+        if (!f.rule.empty()) Fact("Output rule",f.rule);
+    }
+    Text("The comparison uses unrounded scores from the same recorded output call.");
+    ImGui::TreePop();
+}
+
+void Navigate(size_t& item, const std::vector<size_t>& indices) {
+    auto it=std::find(indices.begin(),indices.end(),item);
+    if (it==indices.end()) return;
+    if (ui::SecondaryButton("Previous",it!=indices.begin(),"First matching item.")) item=*std::prev(it);
+    ImGui::SetItemTooltip("Select the previous matching item.");
+    SameLineIfFits(85);
+    if (ui::SecondaryButton("Next",std::next(it)!=indices.end(),"Last matching item.")) item=*std::next(it);
+    ImGui::SetItemTooltip("Select the next matching item.");
+}
+
+void Strips(State& s, const PairRead& pair, const std::vector<size_t>& indices) {
     const auto& data = pair.result;
     const float em = ImGui::GetFontSize();
     const float row = 2.f * em;
     const float w = ImGui::GetContentRegionAvail().x;
     const float label = ImGui::CalcTextSize("Item 256").x + 12;
     const bool end = w > label + 11*em;
-    const float left = label + 6, right = w - (end ? 5.3f*em : 10.f);
+    const bool wide = w > label + 24*em;
+    const float left = label + (wide ? 7*em : 6), right = w - (end ? 6.4f*em : 10.f);
     auto* d = ImGui::GetWindowDrawList();
     const auto center = [&](float x, float y, const char* name) {
         d->AddText({x - ImGui::CalcTextSize(name).x*.5f,y}, DebuggerU32(DebuggerMuted()), name);
@@ -102,7 +220,7 @@ void Strips(State& s, const PairRead& pair) {
         center(p.x + right - (end ? 0 : em),p.y,"100%");
         ImGui::Dummy({w,em});
     }
-    for (size_t i=0; i<data.items.size(); ++i) {
+    for (size_t i : indices) {
         const auto& item = data.items[i];
         const auto p = ImGui::GetCursorScreenPos();
         ImGui::PushID(static_cast<int>(i));
@@ -119,6 +237,10 @@ void Strips(State& s, const PairRead& pair) {
             if (right>left) d->AddText({p.x+left,y-em/2},DebuggerU32(DebuggerMuted()),"N/A");
             continue;
         }
+        if (item.before!=item.after)
+            d->AddRectFilled({p.x,p.y+4},{p.x+3,p.y+row-4},DebuggerU32(DebuggerAccent()));
+        if (wide) d->AddText({p.x+label,y-em/2},DebuggerU32(DebuggerText()),
+            (to_string(item.before)+" to "+to_string(item.after)).c_str());
         if (hover) ImGui::SetTooltip("Item %zu   %s to %s\n%s",i+1,Probability(item.from).c_str(),
             Probability(item.to).c_str(), Points(item.Points()).c_str());
         if (right<=left+em) continue;
@@ -136,18 +258,40 @@ void Strips(State& s, const PairRead& pair) {
         d->AddCircleFilled({b,y},3.8f,DebuggerU32(ink));
         if (end) {
             char score[32];
-            std::snprintf(score,sizeof score,"%.1f%%",100*item.to);
-            const char* brief = item.to>.9995 && item.to<1 ? ">99.9%" :
-                                item.to>0 && item.to<.0005 ? "<0.1%" : score;
+            std::snprintf(score,sizeof score,"%+.2f pp",item.Points());
+            const char* brief = score;
             d->AddText({p.x+w-ImGui::CalcTextSize(brief).x-5,y-em/2},DebuggerU32(ink),brief);
         }
     }
 }
 
-Jump Prediction(State& s, const TrainingRunRecord& run, int epoch,
+void Raw(State& s, const Frame& frame, int epoch) {
+    if (!frame.reason.empty()) Text(frame.reason,DebuggerWarning());
+    const auto& out = frame.output;
+    if (out.scores.empty()) return;
+    CardHeading((Epoch(epoch)+"  Saved output").c_str());
+    if (s.item>=out.rows) s.item=0;
+    std::vector<size_t> rows(out.rows);
+    std::iota(rows.begin(),rows.end(),0);
+    Navigate(s.item,rows);
+    Fact("Tensor row",to_string(s.item));
+    if (s.item<frame.rows.size()) Fact("Source index",to_string(frame.rows[s.item]));
+    if (frame.pin>=0) Fact("Captured pin","OUT "+to_string(frame.pin));
+    if (ImGui::BeginChild("##raw",{0,ImGui::GetFontSize()*9})) {
+        ImGuiListClipper clip;
+        clip.Begin(static_cast<int>(out.classes));
+        while (clip.Step()) for (int j=clip.DisplayStart; j<clip.DisplayEnd; ++j) {
+            char value[64];
+            std::snprintf(value,sizeof value,"%.9g",out.scores[s.item*out.classes+j]);
+            ImGui::Text("[%zu, %d]   %s",s.item,j,value);
+        }
+    }
+    ImGui::EndChild();
+}
+
+Jump Prediction(State& s, const TrainingRunRecord& run, const StudioRecording& graph, int epoch,
                 const std::vector<LayerCaptureInfo>& captures, bool inspector) {
     if (!inspector) {
-        CardHeading("Which predictions changed?");
         std::vector<int> other;
         bool saved=false;
         for (const auto& c:captures) {
@@ -156,60 +300,134 @@ Jump Prediction(State& s, const TrainingRunRecord& run, int epoch,
         }
         if (!saved || other.empty()) {
             s.predictions.reset();
+            s.sibling.reset();
             Text("Choose a saved epoch in a run with at least two fixed evaluations.");
             return Jump::None;
         }
         std::sort(other.begin(),other.end());
         const int peer=Peer(s.prediction_peer,other,epoch);
-        LoadPair(s,run,std::min(epoch,peer),std::max(epoch,peer));
+        const int a=std::min(epoch,peer), b=std::max(epoch,peer);
+        LoadPair(s.predictions,run,graph,s.Selected(),a,b);
+        if (s.heads.size()==2) LoadPair(s.sibling,run,graph,&s.heads[1-s.selected],a,b);
+        HeadPicker(s,epoch,true);
     }
-    if (!s.predictions || (s.predictions->first!=epoch && s.predictions->last!=epoch))
-        return Jump::None;
+    if (!s.predictions || (s.predictions->first!=epoch && s.predictions->last!=epoch) ||
+        s.predictions->first==s.predictions->last) return Jump::None;
     const auto& pair=*s.predictions;
     if (!pair.ready) { Text("Reading fixed outputs..."); return Jump::None; }
     const auto& data=pair.result;
-    if (!data.reason.empty()) { Text(data.reason,DebuggerWarning()); return Jump::None; }
-    if (s.item>=data.items.size()) s.item=0;
+    const auto& active=pair.At(epoch);
+    if (!data.reason.empty()) {
+        if (!inspector) {
+            Text(data.reason,DebuggerWarning());
+            for (int e : {pair.first,pair.last}) {
+                const auto& f=pair.At(e);
+                Fact(Epoch(e).c_str(),f.output.scores.empty() ? "Not retained" :
+                    to_string(f.output.rows)+" x "+to_string(f.output.classes)+" saved");
+                if (e!=epoch && !f.output.scores.empty() && ui::SecondaryButton(("Open epoch "+to_string(e)).c_str())) {
+                    s.seek=e;
+                    return Jump::Epoch;
+                }
+            }
+        } else {
+            Raw(s,active,epoch);
+            Evidence(pair,s.Selected());
+        }
+        return Jump::None;
+    }
     if (!inspector) {
-        Text(data.classes==2 ? "Select an item to compare its target probability. The dashed line marks 50%."
-            : "Select a fixed item to compare its target probability. The highest score determines the prediction.");
+        Text(Epoch(pair.first)+" to "+Epoch(pair.last),DebuggerBright());
+        ImGui::TextWrapped("%zu of %zu fixed items paired    %zu of %zu target classes",
+            data.paired,data.items.size(),data.represented,data.classes);
+        if (s.heads.size()!=2) ImGui::TextWrapped("%zu of %zu predictions changed",data.flips,data.paired);
+        const char* filters[]={"All items","Class changed","Target fell"};
+        SubViewSelector("##filter",filters,3,&s.filter);
+    }
+    const auto indices=Filter(data,s.filter);
+    if (indices.empty()) {
+        if (!inspector) Text("No matching items. Choose All items to see the full comparison.");
+        return Jump::None;
+    }
+    if (std::find(indices.begin(),indices.end(),s.item)==indices.end()) s.item=indices.front();
+    if (!inspector) {
+        Text(data.classes==2 ? "Target probability. The dashed line marks 50%." : "Target probability");
         Marker(Epoch(pair.first),DebuggerInfo(),true);
         SameLineIfFits(205);
         Marker(Epoch(pair.last)+" higher or equal",DebuggerSuccess());
         SameLineIfFits(148);
         Marker(Epoch(pair.last)+" lower",DebuggerWarning());
-        ImGui::TextWrapped("%zu predictions changed    %zu of %zu target classes shown",
-            data.flips,data.represented,data.classes);
-        if (data.items.size()>10) {
-            if (ImGui::BeginChild("##scores",{0,ImGui::GetFontSize()*20})) Strips(s,pair);
+        if (indices.size()>10) {
+            if (ImGui::BeginChild("##scores",{0,ImGui::GetFontSize()*20})) Strips(s,pair,indices);
             ImGui::EndChild();
-        } else Strips(s,pair);
+        } else Strips(s,pair,indices);
         return Jump::None;
     }
+    Navigate(s.item,indices);
     const auto& item=data.items[s.item];
     CardHeading(("Item "+to_string(s.item+1)).c_str());
-    if (item.target>=0) {
-        Text(Points(item.Points()),item.to>=item.from?DebuggerSuccess():DebuggerWarning());
-        Text("Change in target probability in percentage points");
-        Fact("Target",Label(run,item.target));
-        Fact(Epoch(pair.first).c_str(),Probability(item.from));
-        Fact(Epoch(pair.last).c_str(),Probability(item.to));
-        Fact((Epoch(pair.first)+" prediction").c_str(),Label(run,item.before));
-        Fact((Epoch(pair.last)+" prediction").c_str(),Label(run,item.after));
-    } else Text("Target or score unavailable for this item.");
+    if (s.Selected()) Text(s.Selected()->name,DebuggerBright());
+    if (active.source>=0) Fact("Source node","#"+to_string(active.source));
     const auto& trace=run.trace;
     if (s.item<trace.evaluation_rows.size()) Fact("Source index",to_string(trace.evaluation_rows[s.item]));
     const int role=s.item<trace.evaluation_parts.size()?trace.evaluation_parts[s.item]:-1;
     Fact("Split",role==0?"Training":role==1?"Validation":role==2?"Test":"Unknown");
+    if (item.target>=0) {
+        Fact("Target",Label(run,item.target));
+        Fact((Epoch(pair.first)+" prediction").c_str(),Label(run,item.before));
+        Fact((Epoch(pair.last)+" prediction").c_str(),Label(run,item.after));
+        if (item.before!=item.after) Text(item.after==item.target?"Corrected":item.before==item.target?
+            "Became incorrect":"Class changed",item.after==item.target?DebuggerSuccess():DebuggerWarning());
+        Text(Points(item.Points()),item.to>=item.from?DebuggerSuccess():DebuggerWarning());
+        Text("Change in target probability in percentage points");
+        Fact(Epoch(pair.first).c_str(),Probability(item.from));
+        Fact(Epoch(pair.last).c_str(),Probability(item.to));
+    } else Text("Target or score unavailable for this item.");
     if (data.represented<data.classes)
         Text("Some classes have no paired targets here. Check the full validation split before judging performance.",DebuggerWarning());
-    if (ui::SecondaryButton("Inspect fixed item")) return Jump::Fixed;
-    ImGui::SetItemTooltip("Open this item at the active replay epoch, including its scores and saved output.");
-    if (ImGui::TreeNode("Evidence")) {
-        Text("Fixed items keep their order across epochs. Changes use unrounded scores from the same saved output call.");
-        Fact("Output rule",run.output_rule);
+    if (ui::PrimaryButton("Inspect fixed item")) return Jump::Fixed;
+    ImGui::SetItemTooltip("Open this output and item at the active replay epoch.");
+    if (item.target>=0 && ImGui::TreeNodeEx("Class probabilities",data.classes<=8?ImGuiTreeNodeFlags_DefaultOpen:0)) {
+        const auto predict=[&](const Frame& f) {
+            const auto first=f.output.scores.begin()+s.item*data.classes;
+            return sample_trace::Predict({first,first+data.classes},f.rule,item.target);
+        };
+        const auto a=predict(pair.early), b=predict(pair.late);
+        if (ImGui::BeginTable("##classes",3,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_ScrollY,
+            {0,ImGui::GetTextLineHeightWithSpacing()*float(std::min<size_t>(data.classes+2,10))})) {
+            ImGui::TableSetupColumn("Class");
+            const auto first=Epoch(pair.first), last=Epoch(pair.last);
+            ImGui::TableSetupColumn(first.c_str());
+            ImGui::TableSetupColumn(last.c_str());
+            ImGui::TableHeadersRow();
+            ImGuiListClipper clip;
+            clip.Begin(static_cast<int>(data.classes));
+            while (clip.Step()) for (int j=clip.DisplayStart; j<clip.DisplayEnd; ++j) {
+                ImGui::TableNextColumn();
+                if (j==item.target) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,DebuggerU32(DebuggerAccent(),.2f));
+                ImGui::Text("%d",j);
+                ImGui::SetItemTooltip("%s",Label(run,j).c_str());
+                ImGui::TableNextColumn(); ImGui::Text("%.2f%%",100.*a.probabilities[j]);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f%%",100.*b.probabilities[j]);
+            }
+            ImGui::EndTable();
+        }
         ImGui::TreePop();
     }
+    if (s.sibling && s.sibling->ready) {
+        const auto matched=SameItem(active,s.item,s.sibling->At(epoch));
+        if (matched && *matched<s.sibling->result.items.size()) {
+            const auto& other=s.sibling->result.items[*matched];
+            Text(s.heads[1-s.selected].name);
+            if (other.target>=0 && ui::LinkButton(("Same item   "+to_string(other.before)+" to "+
+                    to_string(other.after)).c_str())) {
+                SelectHead(s,1-s.selected,epoch);
+                s.filter=0;
+                return Jump::None;
+            }
+            if (other.target>=0) ImGui::SetItemTooltip("Switch to %s for this source row.",s.heads[1-s.selected].name.c_str());
+        }
+    }
+    Evidence(pair,s.Selected());
     return Jump::None;
 }
 
@@ -628,6 +846,27 @@ Jump Backward(State& s,const StudioRecording& graph,const bh::Pass& pass,bool in
 }
 } // namespace
 
+void Bind(State& s, const TrainingRunRecord& run, const StudioRecording& graph) {
+    if (s.bound_run == run.run_id) return;
+    s.bound_run = run.run_id;
+    s.heads = Heads(graph);
+    s.selected = s.item = 0;
+    s.filter = 0;
+    s.predictions.reset();
+    s.sibling.reset();
+}
+
+const Frame* FixedFrame(State& s, const TrainingRunRecord& run, const StudioRecording& graph,
+                        int epoch, bool select) {
+    Bind(s,run,graph);
+    if (!s.Selected()) return nullptr;
+    if (select) HeadPicker(s,epoch,false);
+    auto& p=s.predictions;
+    if (!p || (p->first!=epoch && p->last!=epoch) || p->loss!=s.Selected()->loss)
+        LoadPair(p,run,graph,s.Selected(),epoch,epoch);
+    return p->ready ? &p->At(epoch) : nullptr;
+}
+
 Jump Draw(State& state,const TrainingRunRecord& run,int epoch,
           const std::vector<LayerCaptureInfo>& captures,const StudioRecording& graph,
           const backward_history::Pass* pass,bool loading,bool inspector,bool beside) {
@@ -638,7 +877,10 @@ Jump Draw(State& state,const TrainingRunRecord& run,int epoch,
     ImGui::PushID("##traceVisual");
     ImGui::PushID(state.mode);
     const auto section=[&](bool detail) {
-        if (state.mode==0) return Prediction(state,run,epoch,captures,detail);
+        if (state.mode==0) {
+            Bind(state,run,graph);
+            return Prediction(state,run,graph,epoch,captures,detail);
+        }
         if (!pass || pass->events.empty()) {
             if (!detail) Text(loading?"Reading training history...":
                 "No backward events for this epoch. Choose a retained epoch or enable Record backward history before training.");
@@ -648,7 +890,7 @@ Jump Draw(State& state,const TrainingRunRecord& run,int epoch,
         return state.mode==1 ? Gradient(state,run,*pass,detail) : Backward(state,graph,*pass,detail);
     };
     auto jump=section(inspector);
-    if (!inspector && !beside && ImGui::CollapsingHeader("Visual inspector",ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (jump==Jump::None && !inspector && !beside && ImGui::CollapsingHeader("Visual inspector",ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushID("##details");
         jump=section(true);
         ImGui::PopID();

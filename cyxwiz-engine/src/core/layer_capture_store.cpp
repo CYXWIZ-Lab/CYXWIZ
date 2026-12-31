@@ -1,5 +1,7 @@
 #include "layer_capture_store.h"
 #include "studio_visual_store.h"
+#include "graph_compiler.h"
+#include "studio_recording.h"
 #include "training_run_scores_json.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
@@ -204,8 +206,87 @@ void ProtectOpenCapture(const std::string& run, const std::shared_ptr<const Laye
     leases.emplace_back(run, capture);
 }
 
-bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, const std::string& label,
-                      std::string* error) {
+namespace studio_visuals {
+namespace {
+using Type = gui::NodeType;
+using Kind = gui::PinType;
+
+bool HasPin(const RecordedNode& n, int direction, int pin, Kind type) {
+    return pin >= 0 && std::count(n.pins.begin(), n.pins.end(),
+        std::array<int,3>{direction, pin, static_cast<int>(type)}) == 1;
+}
+
+// The graph owns the route. Only the compiled objective can assign its meaning.
+nlohmann::json Bindings(const TrainingRunRecord& run, const TrainingConfiguration& config) {
+    const auto graph = StudioRecording::Decode(run.studio_graph);
+    const auto& plan = config.graph_plan;
+    auto entries = nlohmann::json::array();
+    for (const auto& h : Heads(graph)) {
+        const auto loss = std::find_if(config.losses.begin(), config.losses.end(),
+            [&](const auto& l) { return l.node_id == h.loss && l.prediction_pin_id == h.input; });
+        if (loss == config.losses.end()) continue;
+        const auto& l = *loss;
+        const auto* source = graph.Find(h.source);
+        const auto* producer = graph.Find(h.node);
+        const auto direct = [&](int node, int pin, int input) {
+            return std::count_if(plan.edges.begin(), plan.edges.end(), [&](const auto& e) {
+                return e.from_node_id == node && e.from_pin_id == pin &&
+                       e.to_node_id == h.loss && e.to_pin_id == input;
+            }) == 1;
+        };
+        const bool exact = plan.available && std::count_if(plan.heads.begin(), plan.heads.end(),
+            [&](const auto& p) { return p.loss_node_id == h.loss && p.prediction_pin_id == h.input &&
+                                        p.label_target_pin_id == h.target; }) == 1;
+        bool shared = source && (Type(source->type) == Type::DataLoader || Type(source->type) == Type::DataInput ||
+                                 Type(source->type) == Type::DataSplit) &&
+                      !l.target_padded && !l.target_made_by && l.target_part.empty() &&
+                      direct(h.source, h.labels, h.target);
+        std::string rule;
+        if (exact && producer && direct(h.node, h.pin, h.input) && l.extension_type_id.empty()) {
+            if (l.continuous) rule = "value";
+            else if (Type(producer->type) == Type::Softmax) rule = "probabilities";
+            else if (l.type == Type::CrossEntropyLoss || l.type == Type::FocalLoss) rule = "softmax";
+        }
+        entries.push_back({{"loss",h.loss},{"input",h.input},{"node",h.node},{"pin",h.pin},
+                           {"source",h.source},{"labels",h.labels},{"target",h.target},
+                           {"fixed_labels",shared},{"classes",l.output_size},{"rule",rule}});
+    }
+    return {{"heads",std::move(entries)},{"source",run.trace.evaluation_source},
+            {"rows",run.trace.evaluation_rows},{"parts",run.trace.evaluation_parts}};
+}
+} // namespace
+
+std::vector<Head> Heads(const StudioRecording& graph) {
+    std::vector<Head> heads;
+    for (const auto& n : graph.nodes) {
+        if (!IsBuiltInLossNodeType(Type(n.type))) continue;
+        Head h;
+        h.name = n.name;
+        h.loss = n.id;
+        int predictions = 0, targets = 0;
+        for (const auto& e : graph.edges) {
+            if (e[2] != n.id) continue;
+            const auto* src = graph.Find(e[0]);
+            if (!src) continue;
+            if (HasPin(n, 0, e[3], Kind::Tensor) && HasPin(*src, 1, e[1], Kind::Tensor)) {
+                ++predictions;
+                h.node = e[0]; h.pin = e[1]; h.input = e[3];
+            }
+            if (HasPin(n, 0, e[3], Kind::Labels) && HasPin(*src, 1, e[1], Kind::Labels)) {
+                ++targets;
+                h.source = e[0]; h.labels = e[1]; h.target = e[3];
+            }
+        }
+        if (predictions != 1) h.node = h.pin = h.input = -1;
+        if (targets != 1) h.source = h.labels = h.target = -1;
+        heads.push_back(std::move(h));
+    }
+    return heads;
+}
+} // namespace studio_visuals
+
+static bool WriteCapture(const LayerCapture& capture, const std::string& run_id, const std::string& label,
+                         const nlohmann::json* bindings, std::string* error) {
     if (!SafeFolderName(run_id) || !SafeFolderName(label))
         return Fail(error, "the run id or capture label is not a folder name", false);
     try {
@@ -241,7 +322,7 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
                               {"tensors", std::move(tensors)}});
         }
         const auto& options = capture.Options();
-        const nlohmann::json index = {
+        nlohmann::json index = {
             {"schema", kSchema},
             {"run", run_id},
             {"label", label},
@@ -267,6 +348,7 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
             {"skipped_tensors", capture.SkippedTensors()},
             {"skipped_bytes", capture.SkippedBytes()},
             {"layers", std::move(layers)}};
+        if (bindings) index["predictions"] = *bindings;
         std::ofstream file(dir / kIndexFile, std::ios::trunc);
         file << index.dump(1) << '\n';
         file.close();
@@ -275,6 +357,20 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
     } catch (const std::exception& e) {
         return Fail(error, std::string("saving the layer capture failed: ") + e.what(), false);
     }
+}
+
+bool SaveLayerCapture(const LayerCapture& capture, const std::string& run, const std::string& label,
+                      std::string* error) {
+    return WriteCapture(capture, run, label, nullptr, error);
+}
+
+bool studio_visuals::SaveFixedCapture(const LayerCapture& capture, const TrainingRunRecord& record,
+                                     const TrainingConfiguration& config, const std::string& run,
+                                     const std::string& label, std::string* error) {
+    if (config.losses.size() < 2 || record.studio_graph.empty())
+        return SaveLayerCapture(capture, run, label, error);
+    const auto bindings = Bindings(record, config);
+    return WriteCapture(capture, run, label, &bindings, error);
 }
 
 std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const std::string& label,
@@ -354,39 +450,120 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
     }
 }
 
-std::optional<studio_visuals::Output> studio_visuals::ReadOutput(const std::string& run, int epoch) {
-    if (!SafeFolderName(run) || epoch < 1) return {};
+studio_visuals::Frame studio_visuals::ReadFrame(const std::string& run, int epoch, const Head* head) try {
+    Frame frame;
+    auto& result = frame.output;
+    const auto stop = [&](const std::string& why) {
+        frame.reason = why;
+        return std::move(frame);
+    };
+    if (!SafeFolderName(run) || epoch < 1) return stop("Unknown recording.");
     const auto label = EpochCaptureLabel(epoch);
     std::shared_lock guard(capture_io);
     const auto dir = LayerCaptureDir(run, label);
     std::ifstream file(dir / kIndexFile);
-    if (!file) return {};
+    if (!file) return stop("No saved capture at this epoch.");
     nlohmann::json index;
     file >> index;
     if (index.at("schema") != kSchema || index.at("run") != run || index.at("label") != label ||
-        index.at("layers").empty()) return {};
-    const auto& last = index.at("layers").back();
-    const nlohmann::json* output = nullptr;
-    for (const auto& t : last.at("tensors")) {
-        if (RoleFromName(t.at("role").get<std::string>()) != CapturedTensorRole::Output) continue;
-        if (output) return {}; // Do not pair ambiguous output ports by position.
-        output = &t;
-    }
-    if (!output) return {};
-    const auto name = output->at("file").get<std::string>();
-    if (!SafeFolderName(name) || fs::file_size(dir / name) > 65536 * sizeof(double) + 24) return {};
-    const auto tensor = ReadTensorFile(dir / name);
-    if (!tensor || tensor->Shape().size() != 2 || tensor->NumElements() > 65536 ||
-        tensor->Shape()[0] > 256 || tensor->Shape()[1] < 2 || tensor->Shape()[1] > 4096) return {};
-    Output result;
+        index.at("layers").empty()) return stop("No matching saved evaluation.");
     result.project = index.value("project", std::string{});
     result.revision = index.value("revision", uint64_t{0});
-    result.node = last.value("node_id", -1);
-    result.module = last.at("module_index").get<size_t>();
-    result.call = last.value("invocation", size_t{0});
+    const auto& layers = index.at("layers");
+    const auto* layer = &layers.back();
+    size_t width = 0;
+    if (head) {
+        if (head->node < 0 || head->pin < 0) return stop("No unique prediction edge for this loss.");
+        layer = nullptr;
+        for (const auto& l : layers) {
+            if (l.value("node_id", -1) != head->node) continue;
+            if (layer) return stop("Several calls produced this node. The loss call is ambiguous.");
+            layer = &l;
+        }
+        if (!layer) return stop("The prediction node was not captured.");
+        result.node = head->node;
+        result.module = layer->at("module_index").get<size_t>();
+        result.call = layer->at("invocation").get<size_t>();
+        const nlohmann::json* match = nullptr;
+        const nlohmann::json* sole = nullptr;
+        size_t count = 0;
+        for (const auto& p : layer->at("ports")) {
+            if (!p.at("output").get<bool>()) continue;
+            ++count;
+            sole = &p;
+            if (p.at("pin") != head->pin) continue;
+            if (match) return stop("Duplicate output pins in this capture.");
+            match = &p;
+        }
+        if (!match && count == 1) match = sole; // Show a mismatched pin as raw evidence only.
+        if (!match) return stop("The selected output pin was not saved.");
+        frame.pin = match->at("pin").get<int>();
+        result.port = match->at("tensor").get<std::string>();
+        if (result.port.empty() || !match->value("unavailable",std::string{}).empty())
+            return stop(match->value("unavailable",std::string{}).empty() ?
+                "No tensor for this output pin." : match->at("unavailable").get<std::string>());
+        if (frame.pin != head->pin) frame.reason = "The captured output pin differs from the graph.";
+        else if (!index.contains("predictions")) {
+            frame.legacy = true;
+            frame.reason = "This recording has no rule for each loss. Inspect raw scores or record a new run.";
+        } else {
+            const auto& evidence = index.at("predictions");
+            frame.source = evidence.at("source").get<int>();
+            if (evidence.at("rows").size() > 256 || evidence.at("parts").size() > 256)
+                return stop("Fixed item identity exceeds the inspection limit.");
+            evidence.at("rows").get_to(frame.rows);
+            evidence.at("parts").get_to(frame.parts);
+            const nlohmann::json* binding = nullptr;
+            for (const auto& h : evidence.at("heads")) {
+                if (h.at("loss") != head->loss) continue;
+                if (binding) return stop("Duplicate loss bindings.");
+                binding = &h;
+            }
+            if (!binding || binding->at("input") != head->input || binding->at("node") != head->node ||
+                binding->at("pin") != head->pin) frame.reason = "No matching prediction binding.";
+            else {
+                const auto& h = *binding;
+                width = h.at("classes").get<size_t>();
+                frame.rule = h.at("rule").get<std::string>();
+                if (frame.rule == "value") frame.reason = "Continuous output. Class changes do not apply.";
+                else if (frame.rule != "softmax" && frame.rule != "probabilities")
+                    frame.reason = "No supported class rule for this loss.";
+                else if (!h.at("fixed_labels").get<bool>() || head->source < 0 ||
+                    h.at("source") != head->source || h.at("labels") != head->labels ||
+                    h.at("target") != head->target)
+                    frame.reason = "The target for this loss is not bound to the fixed labels.";
+            }
+        }
+    } else {
+        if (index.contains("predictions")) return stop("Select a recorded prediction head.");
+        result.node = layer->value("node_id", -1);
+        result.module = layer->at("module_index").get<size_t>();
+        result.call = layer->value("invocation",size_t{0});
+    }
+    const nlohmann::json* output = nullptr;
+    for (const auto& t : layer->at("tensors")) {
+        if (RoleFromName(t.at("role").get<std::string>()) != CapturedTensorRole::Output ||
+            (head && t.at("name") != result.port)) continue;
+        if (output) return stop("Several tensors match this output.");
+        output = &t;
+    }
+    if (!output) return stop("Output tensor not retained at this epoch.");
     result.port = output->at("name").get<std::string>();
+    const auto name = output->at("file").get<std::string>();
+    std::error_code ec;
+    if (!SafeFolderName(name) || !fs::is_regular_file(dir / name, ec))
+        return stop("The saved output file is missing.");
+    if (fs::file_size(dir / name) > 65536 * sizeof(double) + 24)
+        return stop("Output exceeds the 65,536 value limit.");
+    const auto tensor = ReadTensorFile(dir / name);
+    if (!tensor || tensor->Shape().size() != 2 || tensor->NumElements() > 65536 ||
+        !tensor->Shape()[0] || tensor->Shape()[0] > 256 || !tensor->Shape()[1] || tensor->Shape()[1] > 4096)
+        return stop("Expected up to 256 fixed items and 4,096 columns within 65,536 values.");
     result.rows = tensor->Shape()[0];
     result.classes = tensor->Shape()[1];
+    if (frame.reason.empty() && ((width && result.classes != width) ||
+        index.value("samples",result.rows) != result.rows))
+        frame.reason = "The saved dimensions differ from this evaluation.";
     // The file already holds row-major host data. Avoid a device round trip during replay.
     const auto copy = [&](const auto* data) {
         result.scores.reserve(tensor->NumElements());
@@ -396,9 +573,13 @@ std::optional<studio_visuals::Output> studio_visuals::ReadOutput(const std::stri
     switch (tensor->GetDataType()) {
         case DataType::Float32: copy(static_cast<const float*>(tensor->ReadData())); break;
         case DataType::Float64: copy(static_cast<const double*>(tensor->ReadData())); break;
-        default: return {};
+        default: return stop("Expected a floating point output.");
     }
-    return result;
+    return frame;
+} catch (const std::exception&) {
+    Frame bad;
+    bad.reason = "The output or its capture metadata could not be read.";
+    return bad;
 }
 
 std::vector<std::string> ListLayerCaptures(const std::string& run_id) {

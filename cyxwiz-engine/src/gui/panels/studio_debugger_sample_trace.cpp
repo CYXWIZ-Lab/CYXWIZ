@@ -58,6 +58,10 @@ struct StudioDebuggerPanel::SampleTraceView {
     int section = 0;
     int audit_source = -1;
     uint64_t capture = 0;
+    int fixed_loss = -1, fixed_pin = -1;
+    std::vector<size_t> filtered;
+    size_t fixed_layer = result_trace::none;
+    std::string fixed_rule;
     std::vector<st::Prediction> items;
     std::vector<float> output;
     size_t columns = 0;
@@ -860,7 +864,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         const auto& t=state->trace;
         result_trace::Context context{r,view.epoch,Recording(),t.backward?&*view.batch:nullptr,
             t.backward?nullptr:layer_capture_.get(),!t.backward && t.slot<view.items.size()?&view.items[t.slot]:nullptr,
-            current_graph,focus_node_callback_};
+            current_graph,focus_node_callback_,view.fixed_rule};
         if (result_trace::Draw(*state,context,inspector,inspector_beside_workspace_)) {
             tab=view.last_pass;
             state.reset();
@@ -893,7 +897,11 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
                     view.batch && view.batch->run==view.run && view.batch->epoch==view.epoch &&
                     view.slot<view.batch->rows.size() && event<view.batch->events.size() :
                     layer_capture_ && !layer_capture_loading_ && view.capture==layer_capture_id_ &&
-                    layer_capture_label_==EpochCaptureLabel(view.epoch) && cursor.trace_item<view.items.size();
+                    layer_capture_label_==EpochCaptureLabel(view.epoch) && cursor.trace_item<view.items.size() &&
+                    view.items[cursor.trace_item].best>=0 &&
+                    (!view.visuals || !view.visuals->Selected() ||
+                     (view.fixed_loss==view.visuals->Selected()->loss && view.fixed_pin>=0 &&
+                      view.fixed_layer!=result_trace::none));
                 if (ui::PrimaryButton("Trace this result",enabled,batch?"Select a retained training event and slot.":
                                       "Select a recorded fixed prediction.")) {
                     auto state=std::make_unique<result_trace::State>();
@@ -904,7 +912,8 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
                         const auto& pred=view.items[cursor.trace_item];
                         state->capture=layer_capture_id_;
                         state->trace=result_trace::Fixed(Recording(),*layer_capture_,view.items.size(),
-                            cursor.trace_item,size_t(std::max(0,pred.target>=0?pred.target:pred.best)));
+                            cursor.trace_item,size_t(std::max(0,pred.target>=0?pred.target:pred.best)),
+                            view.fixed_layer,view.fixed_pin);
                     }
                     state->selected=state->trace.start;
                     view.result=std::move(state);
@@ -943,8 +952,17 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         auto& state=*view.visuals;
         const auto jump=studio_visuals::Draw(state,r,view.epoch,shown_training_captures_,Recording(),
             view.batch ? &*view.batch : nullptr,view.loading,inspector,inspector_beside_workspace_);
+        if (jump==studio_visuals::Jump::Epoch) {
+            cursor.playing=false;
+            SeekReplayEpoch(state.seek);
+            return;
+        }
         if (jump==studio_visuals::Jump::Fixed) {
+            cursor.playing=false;
+            ImGui::SetScrollY(0);
             cursor.trace_item=state.item;
+            view.filtered=state.filter ? studio_visuals::Filter(state.predictions->result,state.filter)
+                                      : std::vector<size_t>{};
             tab=view.last_pass=1;
         } else if (jump!=studio_visuals::Jump::None && view.batch) {
             const bool cell=jump==studio_visuals::Jump::Gradient;
@@ -1259,27 +1277,60 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             return;
         }
         const auto& layers=capture->Layers();
-        if (view.capture!=layer_capture_id_) {
+        if (!view.visuals) view.visuals=std::make_shared<studio_visuals::State>();
+        auto& visual=*view.visuals;
+        const auto previous=visual.selected;
+        const auto* frame=studio_visuals::FixedFrame(visual,r,Recording(),view.epoch,!inspector);
+        if (visual.selected!=previous || tab!=1) view.filtered.clear();
+        const int loss=visual.Selected()?visual.Selected()->loss:-1;
+        if (visual.Selected() && (!frame || !frame->reason.empty())) {
+            view.items.clear();
+            view.capture=0;
+            Note(frame?frame->reason:"Reading fixed output...");
+            return;
+        }
+        if (view.capture!=layer_capture_id_ || view.fixed_loss!=loss) {
+            view.fixed_loss=loss;
+            view.fixed_layer=result_trace::none;
+            view.fixed_pin=-1;
+            view.fixed_rule=frame?frame->rule:r.output_rule;
             view.capture=layer_capture_id_;
             view.items.clear();
             view.output.clear();
-            const auto* final=layers.back().Find(CapturedTensorRole::Output);
+            const CapturedTensor* final=nullptr;
+            if (frame) {
+                const auto& out=frame->output;
+                const auto& origin=capture->Options().selection;
+                if (origin.project==out.project && origin.revision==out.revision)
+                    for (size_t i=0; i<layers.size(); ++i) {
+                        const auto& layer=layers[i];
+                        if (layer.node_id!=out.node || layer.module_index!=out.module || layer.invocation!=out.call)
+                            continue;
+                        for (const auto& p:layer.ports) {
+                            if (!p.output || p.pin_id!=frame->pin || p.tensor_name!=out.port ||
+                                !p.unavailable.empty()) continue;
+                            view.fixed_pin=p.pin_id;
+                            view.fixed_layer=i;
+                            final=layer.Find(CapturedTensorRole::Output,p.tensor_name);
+                        }
+                    }
+            } else final=layers.back().Find(CapturedTensorRole::Output);
             if (final && final->tensor.Shape().size()==2 && final->tensor.NumElements()<=65536) {
                 const auto dims=final->tensor.Shape();
                 if (dims[0] && dims[0]<=256 && dims[1]>=2 && dims[1]<=4096) {
                     try {
-                        view.output=layer_view::ReadValues(final->tensor);
+                        view.output=frame?frame->output.scores:layer_view::ReadValues(final->tensor);
                         view.columns=dims[1];
                         if (view.output.size()==dims[0]*view.columns) for (size_t i=0; i<dims[0]; ++i) {
                             const auto begin=view.output.begin()+i*view.columns;
-                            view.items.push_back(st::Predict({begin,begin+view.columns}, r.output_rule,
+                            view.items.push_back(st::Predict({begin,begin+view.columns}, view.fixed_rule,
                                 st::Target(r.label_values,dims[0],i,view.columns)));
                         }
                     } catch (const std::exception&) { view.items.clear(); }
                 }
             }
         }
-        if (view.items.empty() || view.items.front().best<0) {
+        if (view.items.empty() || std::none_of(view.items.begin(),view.items.end(),[](const auto& v){return v.best>=0;})) {
             Note("Class probabilities unavailable for this output. Use Node replay to inspect the saved tensors.");
             return;
         }
@@ -1288,8 +1339,16 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             Note("The saved output count differs from the fixed item count."); return;
         }
         if (item>=n) item=0;
+        auto& matching=view.filtered;
+        auto at=std::find(matching.begin(),matching.end(),item);
+        if (at==matching.end() || matching.back()>=n) matching.clear();
         if (inspector) {
-            if (tab!=3 || facts.evaluation_rows.empty()) Pager(item,n);
+            if (visual.Selected()) Note(visual.Selected()->name,DebuggerBright());
+            if (!matching.empty()) {
+                size_t pos=static_cast<size_t>(at-matching.begin());
+                Pager(pos,matching.size());
+                item=matching[pos];
+            } else if (tab!=3 || facts.evaluation_rows.empty()) Pager(item,n);
             ImGui::TextWrapped("Item %zu of %zu",item+1,n);
             Result(r,view.items[item],true);
             if (tab!=3 && item<facts.evaluation_rows.size()) {
@@ -1304,16 +1363,28 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             }
         } else {
             CardHeading("Fixed evaluation");
+            if (!matching.empty()) {
+                Note(visual.filter==1?"Class changed":"Target fell");
+                if (ui::LinkButton("Show all items")) {
+                    matching.clear();
+                    visual.filter=0;
+                }
+            }
             Note("Post-epoch capture. Follow the same item across epochs, independently of training and validation.");
             size_t wrong=0, known=0;
-            for (const auto& pred:view.items) if (pred.best>=0 && pred.target>=0) {
+            const size_t visible=matching.empty()?n:matching.size();
+            const auto row=[&](size_t k) {return matching.empty()?k:matching[k];};
+            for (size_t k=0;k<visible;++k) {
+                const auto& pred=view.items[row(k)];
+                if (pred.best<0 || pred.target<0) continue;
                 ++known;
                 if (pred.best!=pred.target) ++wrong;
             }
             ImGui::TextWrapped("%zu mismatches among %zu labeled items",wrong,known);
             if (ui::SecondaryButton("Next mismatch",wrong>0)) {
-                for (size_t k=1; k<=n; ++k) {
-                    const size_t i=(item+k)%n;
+                const size_t current=matching.empty()?item:static_cast<size_t>(at-matching.begin());
+                for (size_t k=1; k<=visible; ++k) {
+                    const size_t i=row((current+k)%visible);
                     const auto& pred=view.items[i];
                     if (pred.best>=0 && pred.target>=0 && pred.target!=pred.best) {item=i; break;}
                 }
@@ -1321,7 +1392,8 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             Tip("Move to the next incorrect prediction in this fixed capture.");
             const int cols=std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x/78.f),1,8);
             if (ImGui::BeginTable("##fixedItems",cols,ImGuiTableFlags_SizingStretchSame)) {
-                for (size_t i=0; i<n; ++i) {
+                for (size_t k=0; k<visible; ++k) {
+                    const size_t i=row(k);
                     ImGui::TableNextColumn();
                     const auto& pred=view.items[i];
                     const bool unknown=pred.target<0 || pred.best<0;
@@ -1340,6 +1412,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             }
         }
         selected_layer_sample_=item;
+        if (tab==1) visual.item=item;
     };
     auto path=[&]() {
         if (tab==3) {

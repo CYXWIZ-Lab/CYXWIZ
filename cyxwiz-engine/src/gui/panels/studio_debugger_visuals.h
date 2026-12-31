@@ -7,8 +7,12 @@
 namespace cyxwiz::studio_visuals {
 struct PairRead {
     int first = 0, last = 0;
+    int loss = -1;
+    std::string run;
     bool ready = false;
     Comparison result;
+    Frame early, late;
+    const Frame& At(int epoch) const { return epoch == first ? early : late; }
 };
 struct HistoryRead {
     int epoch = 0;
@@ -26,7 +30,12 @@ struct State {
     size_t item = 0, slot = 0, element = 0;
     Selection gradient, event;
     int prediction_peer = 0;
-    std::shared_ptr<PairRead> predictions;
+    std::vector<Head> heads;
+    size_t selected = 0;
+    int filter = 0, seek = 0;
+    std::string bound_run;
+    std::shared_ptr<PairRead> predictions, sibling;
+    const Head* Selected() const { return heads.size() > 1 ? &heads[selected] : nullptr; }
     std::shared_ptr<HistoryRead> history;
     int path_epoch = 0;
     Path path;
@@ -34,7 +43,9 @@ struct State {
     bool fit = false;
     float viewport_width = 0;
 };
-enum class Jump { None, Fixed, Gradient, Event };
+enum class Jump { None, Fixed, Gradient, Event, Epoch };
+void Bind(State&, const TrainingRunRecord&, const StudioRecording&);
+const Frame* FixedFrame(State&, const TrainingRunRecord&, const StudioRecording&, int epoch, bool select);
 Jump Draw(State& state, const TrainingRunRecord& run, int epoch,
           const std::vector<LayerCaptureInfo>& captures, const StudioRecording& graph,
           const backward_history::Pass* pass, bool loading, bool inspector, bool beside);

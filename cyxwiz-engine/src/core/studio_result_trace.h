@@ -46,7 +46,8 @@ struct Trace {
     bool backward = false;
 };
 Trace Training(const StudioRecording&, const backward_history::Pass&, size_t slot, size_t event, size_t element);
-Trace Fixed(const StudioRecording&, const LayerCapture&, size_t rows, size_t item, size_t element);
+Trace Fixed(const StudioRecording&, const LayerCapture&, size_t rows, size_t item, size_t element,
+            size_t layer = none, int pin = -1);
 std::vector<Step> Steps(const Trace&, const backward_history::Pass*, Point);
 std::vector<bool> Path(const Trace&, const backward_history::Pass*, Point);
 struct Observation {

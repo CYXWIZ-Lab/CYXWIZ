@@ -388,7 +388,7 @@ void VerifyReference(Result& r, const Recipe& recipe, Source src, Source ref, co
 }
 
 void Experiment(Result& r, Source source, Values outputs, Edit edit, std::optional<Source> ref,
-                const std::atomic_bool& cancel) {
+                const std::atomic_bool& cancel, int observed) {
     bool found = false;
     for (size_t i = 0; i < r.path.size(); ++i) {
         Check(cancel);
@@ -397,9 +397,15 @@ void Experiment(Result& r, Source source, Values outputs, Edit edit, std::option
         const bool replace = edit.mode == Mode::Replace && c.node == edit.node && c.out == edit.pin && c.relu;
         found |= mask || replace;
         const bool upstream = c.parent >= 0 && r.path[c.parent].changed;
-        if (!(c.changed = mask || replace || upstream))
+        c.changed = mask || replace || upstream;
+        if (!c.changed && c.node != observed)
             continue;
-        if (replace) {
+        if (!c.changed) {
+            const auto& layer = source.capture.Layers()[i];
+            const auto input = c.parent < 0 ? Get(layer, Role::Input, "input").GetArrayRowMajor2D()
+                                            : outputs[c.parent];
+            outputs[i] = Forward(layer, input, c.relu);
+        } else if (replace) {
             outputs[i] = Get(ref->capture.Layers()[i], Role::Output, "output").GetArrayRowMajor2D();
             c.trial_in = c.input;
         } else {
@@ -412,7 +418,8 @@ void Experiment(Result& r, Source source, Values outputs, Edit edit, std::option
                 c.name + " produced a non-finite result.");
     }
     for (auto& h : r.heads) {
-        h.trial = r.path[h.source].changed ? Score(r, outputs[h.source], h.base.weight) : h.base;
+        const auto& call = r.path[h.source];
+        h.trial = call.changed || call.node == observed ? Score(r, outputs[h.source], h.base.weight) : h.base;
         if (edit.mode == Mode::Weight && h.node == edit.node) {
             Require(std::isfinite(edit.weight) && edit.weight >= 0 &&
                         std::isfinite(edit.weight * float(h.base.mean)),
@@ -448,6 +455,11 @@ using namespace detail;
 
 Result Evaluate(const Recipe& recipe, Source fixed, Edit edit, std::optional<Source> reference,
                 const std::atomic_bool& cancel) {
+    return detail::EvaluateObserved(recipe, fixed, edit, reference, cancel, -1);
+}
+
+Result detail::EvaluateObserved(const Recipe& recipe, Source fixed, Edit edit, std::optional<Source> reference,
+                                const std::atomic_bool& cancel, int observed) {
     Result r;
     try {
         Check(cancel);
@@ -466,7 +478,7 @@ Result Evaluate(const Recipe& recipe, Source fixed, Edit edit, std::optional<Sou
             VerifyReference(r, recipe, fixed, *reference, cancel);
         }
         if (edit.mode != Mode::Verify)
-            Experiment(r, fixed, std::move(outputs), edit, reference, cancel);
+            Experiment(r, fixed, std::move(outputs), edit, reference, cancel, observed);
     } catch (const af::exception&) {
         r.error = "The selected device could not evaluate this snapshot.";
     } catch (const std::exception& e) {

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-29
+last_reviewed: 2026-12-31
 related:
   - studio-debugger.md
   - studio-debugger-backward.md
@@ -53,9 +53,8 @@ epoch. It cannot tell you which row caused a change in loss.
    dashed 50% guide appears for two classes. Check how many target classes
    appear before drawing conclusions about the whole dataset.
 3. Choose **Inspect fixed item** to open the item in the active replay
-   epoch. The comparison needs matching final class scores and known
-   targets at two epochs. If a multi-head recording lacks that pairing,
-   open **Node replay** to examine the individual outputs.
+   epoch. For a graph with several losses,
+   [compare the prediction heads](#compare-prediction-heads) separately.
 4. Return to **Visuals** and select **Gradient coverage**. Choose a pin
    and select a cell. Rows start at slot 1 and columns at index 0.
    A striped `x` means the value is missing. A recorded zero shows `0`.
@@ -73,6 +72,38 @@ epoch. It cannot tell you which row caused a change in loss.
    To see several connections light up together, repeat with the
    [branching example](studio-debugger-backward.md) and select the
    shared output. Only nodes with recorded returns appear on the map.
+
+## Compare prediction heads
+
+A prediction head is the output feeding a loss. Two heads can disagree
+on one item even when they share an optimizer and a target.
+
+1. Open `examples/cyxgraph/branching/blobs_auxiliary_loss_classifier.cyxgraph`.
+   Check that the data source points to `examples/datasets/metric_blobs.csv`.
+   In **Layer capture**, keep **Training**, **Batch of 8**, **Activations**
+   and **Every N epochs** set to `1`. You can leave **Record backward
+   history** off for this comparison.
+2. Press **F5**. After training, select the new run beside **Saved runs**.
+   Open **Replay > Sample trace > Visuals > Prediction changes**.
+3. Select a later replay epoch and choose **Compare with Epoch 1**.
+   Read the counts for **Main loss** and **Auxiliary loss**. Each counts
+   changes in predicted class among fixed items with usable targets and
+   scores at both epochs. The loss weights affect training. They do not
+   combine these predictions.
+4. Choose **Class changed** and select an item. **Corrected** means the
+   later prediction matches the target. Choose **Same item** to see the
+   other head on that source row. Try **Target fell** to find cases where
+   the target probability dropped even if the predicted class stayed the same.
+5. Expand **Evidence & mapping** to check the output pin and call.
+   Choose **Inspect fixed item**, then **Trace this result** to start at
+   that output in the active replay epoch. Use **Show all items** to leave
+   a filtered selection.
+
+If a comparison is unavailable, check the reason for that head. An older
+multi-loss recording can show raw scores without a rule for interpreting
+them. A missing output, changed call, unverified row order or separate
+target also prevents pairing. Choose the other saved epoch to inspect
+what remains. Record a new run to capture missing evidence.
 
 ## Inspect a training row
 

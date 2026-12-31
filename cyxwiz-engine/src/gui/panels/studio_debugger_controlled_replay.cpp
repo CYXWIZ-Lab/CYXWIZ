@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_regression.h"
 #include "studio_debugger_widgets.h"
 #include "studio_tensor_page.h"
 #include "../ui_widgets.h"
@@ -66,6 +67,7 @@ double Total(const cr::Result& r, bool trial) {
 
 struct StudioDebuggerPanel::ControlledView {
     cr::Result result;
+    std::shared_ptr<regression::View> tests = std::make_shared<regression::View>();
     int page = 0, mode = 0, selected = 0, call = 0, port = 1, offset = 0, item = 1, head = 0;
     int class_start = 0;
     bool inspect = false;
@@ -83,6 +85,8 @@ struct StudioDebuggerPanel::ControlledView {
     }
     void Clear() {
         Cancel();
+        tests->Close();
+        tests->choices = {};
         result.applied = false;
         result.error.clear();
         for (auto& c : result.path) {
@@ -569,7 +573,9 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
     }
     if (inspector) {
         CardHeading("Controlled replay");
-        if (state)
+        if (state && state->tests->test)
+            Note("The regression test and its reviewed contents are in the replay panel.");
+        else if (state)
             state->Inspector();
         else
             Note("Choose a saved epoch and verify its baseline.");
@@ -584,8 +590,14 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
     }
     auto& v = *state;
     auto& r = v.result;
+    if (v.tests->test) {
+        if (v.tests->Draw(shown_training_run_, controlled_recipe)) v.tests->Close();
+        return;
+    }
     auto dispatch = [&](cr::Edit edit) {
         v.Cancel();
+        v.tests->Close();
+        v.tests->choices = {};
         auto stop = v.stop = std::make_shared<std::atomic_bool>(false);
         auto req = std::make_shared<cr::Request>();
         req->recipe = controlled_recipe();
@@ -603,11 +615,21 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
             r.error.clear();
         }
         auto result = std::make_shared<cr::Result>();
+        auto candidates = std::make_shared<regression::Choices>();
         std::weak_ptr<ControlledView> weak = state;
         AsyncTaskManager::Instance().RunAsync(
             "Studio Debugger: controlled replay",
-            [stop, req, result](LambdaTask&) { *result = cr::Read(*req, *stop); }, nullptr,
-            [weak, stop, result, edit](bool ok, const std::string&) {
+            [stop, req, result, candidates, epoch = replay_.epoch](LambdaTask&) {
+                *result = cr::Read(*req, *stop);
+                if (!*stop && result->applied) {
+                    try {
+                        *candidates = regression::Describe(*req, *result, epoch);
+                    } catch (...) {
+                        candidates->reason = "The experiment completed but its calls could not be bound to a test.";
+                    }
+                }
+            }, nullptr,
+            [weak, stop, result, edit, candidates](bool ok, const std::string&) {
                 auto view = weak.lock();
                 if (!view || *stop || view->stop != stop)
                     return;
@@ -618,6 +640,7 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
                     return;
                 }
                 out = std::move(*result);
+                view->tests->choices = std::move(*candidates);
                 view->call = view->head = view->offset = view->class_start = 0;
                 view->inspect = false;
                 view->page = out.applied ? 2 : 0;
@@ -659,7 +682,7 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
             for (const auto& e : shown_training_captures_)
                 if (e.epoch > 0 &&
                     ImGui::Selectable(("Epoch " + to_string(e.epoch)).c_str(), replay_.epoch == e.epoch)) {
-                    v.Cancel();
+                    v.Clear();
                     r = {};
                     SeekReplayEpoch(e.epoch);
                 }
@@ -696,6 +719,11 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
                                        ui::ButtonSize::Regular, -1))
             dispatch({});
         Hint("Recompute every recorded input and output with the original weights before testing a change.");
+        if (!v.stop && ui::SecondaryButton("Open saved test", true, nullptr, ui::ButtonSize::Regular, -1))
+            v.tests->Open(true);
+        Hint("Reopen the last reviewed regression test. Local tests need the original run.");
+        if (!v.tests->message.empty() && !v.tests->test)
+            Note(v.tests->message, DebuggerWarning());
         EndCard();
         if (r.verified) {
             BeginCard("##change");
@@ -734,6 +762,14 @@ void StudioDebuggerPanel::RenderControlledReplay(bool inspector) {
     if (r.verified && (wide || v.page != 1)) {
         BeginCard("##summary");
         v.Summary();
+        if (r.applied && !v.stop && ready) {
+            const auto& choices = v.tests->choices;
+            if (ui::SecondaryButton("Create regression test", !choices.tests.empty(), choices.reason.c_str(),
+                                    ui::ButtonSize::Regular, -1))
+                v.tests->Open(false);
+            if (!choices.reason.empty()) Note(choices.reason, DebuggerMuted());
+            Hint("Keep this exact experiment as a repeatable check. Review its contents before saving.");
+        }
         EndCard();
     }
     if (wide || v.page == 1) {

@@ -27,6 +27,7 @@ struct Context {
     const sample_trace::Prediction* prediction;
     const std::function<StudioRecording()>& current;
     const std::function<void(int)>& focus;
+    std::string output_rule{};
 };
 // Return true only when the user explicitly returns to the original sample.
 bool Draw(State&, const Context&, bool inspector, bool beside);

@@ -367,6 +367,8 @@ set(ENGINE_SOURCES
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
     src/core/studio_controlled_replay.cpp
+    src/core/studio_regression.cpp
+    src/core/studio_regression_runner.cpp
     src/core/studio_device_export.cpp
     src/core/studio_device_presentation.cpp
     src/core/studio_paired_inputs.cpp
@@ -840,6 +842,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_health.cpp
     src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_controlled_replay.cpp
+    src/gui/panels/studio_debugger_regression.cpp
     src/gui/panels/studio_debugger_gradient.cpp
     src/gui/panels/studio_debugger_paired.cpp
     src/gui/panels/studio_debugger_sample_trace.cpp
@@ -6259,6 +6262,9 @@ add_executable(test_studio_controlled_replay tests/test_studio_controlled_replay
 configure_training_executor_harness(test_studio_controlled_replay)
 target_link_libraries(test_studio_controlled_replay PRIVATE cyxwiz-studio-onnx)
 add_test(NAME studio_controlled_replay COMMAND test_studio_controlled_replay)
+add_executable(test_studio_regression tests/test_studio_regression.cpp)
+target_link_libraries(test_studio_regression PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_studio_regression)
 add_executable(test_update_history tests/test_update_history.cpp)
 configure_training_executor_harness(test_update_history)
 add_test(NAME studio_update_history COMMAND test_update_history)
@@ -10835,6 +10841,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_studio_update_capture
     test_studio_rolling_capture
     test_studio_controlled_replay
+    test_studio_regression
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job

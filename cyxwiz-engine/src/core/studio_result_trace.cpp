@@ -153,12 +153,15 @@ Trace Training(const StudioRecording& graph, const bh::Pass& pass, size_t slot, 
     return t;
 }
 
-Trace Fixed(const StudioRecording& graph, const LayerCapture& capture, size_t rows, size_t item, size_t element) {
+Trace Fixed(const StudioRecording& graph, const LayerCapture& capture, size_t rows, size_t item, size_t element,
+            size_t layer, int pin) {
     Trace t;
     t.slot=item;
     const auto& layers=capture.Layers();
     if (item>=rows || layers.empty()) { t.reason="No matching fixed item."; return t; }
-    const auto* final=layers.back().Find(CapturedTensorRole::Output);
+    if (layer==none) layer=layers.size()-1;
+    if (layer>=layers.size()) { t.reason="The selected output is missing."; return t; }
+    const auto* final=layers[layer].Find(CapturedTensorRole::Output);
     for (size_t i=0;i<layers.size();++i) {
         const auto& l=layers[i];
         const auto* node=graph.Find(l.node_id);
@@ -177,11 +180,12 @@ Trace Fixed(const StudioRecording& graph, const LayerCapture& capture, size_t ro
             const size_t batch=p.shape.size()==4?p.shape.back():p.shape.size()>1?p.shape.front():0;
             if (batch==rows) p.saved=p.width=value->tensor.NumElements()/rows;
             else p.reason="Unknown sample layout";
-            if (i+1==layers.size() && value==final) t.start={t.ports.size()-1,element,p.node};
+            if (i==layer && port.output && (pin>=0 ? port.pin_id==pin : value==final))
+                t.start={t.ports.size()-1,element,p.node};
         }
     }
     if (t.start.port==none) {
-        t.start.node=layers.back().node_id;
+        t.start.node=layers[layer].node_id;
         t.reason="Trace stops at the scores. This recording has no directed output for the result.";
     }
     const auto& selection=capture.Options().selection;

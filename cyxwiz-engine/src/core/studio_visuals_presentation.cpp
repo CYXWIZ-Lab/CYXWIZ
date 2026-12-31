@@ -36,12 +36,85 @@ Comparison Compare(const Output& a, const Output& b, const std::vector<float>& l
             if (x.best < 0 || y.best < 0) continue;
             row = {target, x.best, y.best, x.probabilities[target], y.probabilities[target]};
             seen.insert(target);
+            ++result.paired;
             if (x.best != y.best) ++result.flips;
         }
         result.represented = seen.size();
         if (seen.empty()) result.reason = "No paired class scores with known targets. Inspect the saved outputs in Node replay.";
     }
     return result;
+}
+
+void Verify(Frame& f, const Evaluation& fixed, const Head* head) {
+    const auto& out = f.output;
+    if (out.scores.empty()) return;
+    if (!head || f.legacy) {
+        f.rows = fixed.rows;
+        f.parts = fixed.parts;
+        f.source = fixed.source;
+        if (!head) f.rule = fixed.rule;
+    }
+    if (head && (fixed.project.empty() || !fixed.revision || out.project != fixed.project ||
+                 out.revision != fixed.revision || out.node != head->node || f.pin != head->pin)) {
+        f.reason = "The recorded graph, revision or output pin differs. Inspect this tensor separately.";
+        return;
+    }
+    f.aligned = f.rows == fixed.rows && f.parts == fixed.parts && f.source == fixed.source &&
+        f.source >= 0 && f.rows.size() == out.rows && f.parts.size() == out.rows;
+    std::set<std::pair<int,int64_t>> seen;
+    for (size_t i = 0; f.aligned && i < out.rows; ++i)
+        f.aligned = f.rows[i] >= 0 && f.parts[i] >= 0 && f.parts[i] <= 2 &&
+                    seen.emplace(f.parts[i], f.rows[i]).second;
+    if (!f.reason.empty()) return;
+    if (head && !f.aligned)
+        f.reason = "The source, split or fixed row order cannot be verified. Inspect each epoch separately.";
+    else if (f.rule != "softmax" && f.rule != "probabilities")
+        f.reason = "No supported class rule was saved. Inspect the recorded output.";
+    else if (head && !(((fixed.shape == std::vector<size_t>{out.rows} ||
+                        fixed.shape == std::vector<size_t>{out.rows, 1}) && fixed.labels.size()==out.rows) ||
+                       (fixed.shape == std::vector<size_t>{out.rows, out.classes} &&
+                        fixed.labels.size()==out.rows*out.classes)))
+        f.reason = "The fixed targets do not match this head.";
+}
+
+Comparison CompareFrames(const Frame& a, const Frame& b, const Evaluation& fixed) {
+    Comparison result;
+    if (!a.reason.empty()) result.reason = a.reason;
+    else if (!b.reason.empty()) result.reason = b.reason;
+    else if (a.pin != b.pin || a.rule != b.rule)
+        result.reason = "The output pin or class rule changed between epochs.";
+    else if (a.output.call != b.output.call || a.output.module != b.output.module)
+        result.reason = "The two captures refer to different module calls.";
+    else return Compare(a.output, b.output, fixed.labels, a.rule, fixed.rows.size());
+    return result;
+}
+
+std::optional<size_t> SameItem(const Frame& from, size_t row, const Frame& to) {
+    if (from.output.project != to.output.project || from.output.revision != to.output.revision ||
+        from.source < 0 || from.source != to.source || row >= from.rows.size() ||
+        row >= from.parts.size() || from.rows[row] < 0 || from.parts[row] < 0 || from.parts[row] > 2)
+        return {};
+    auto find = [&](const Frame& f) -> std::optional<size_t> {
+        if (f.rows.size() != f.output.rows || f.parts.size() != f.rows.size()) return {};
+        std::optional<size_t> match;
+        for (size_t i = 0; i < f.rows.size(); ++i) {
+            if (f.rows[i] != from.rows[row] || f.parts[i] != from.parts[row]) continue;
+            if (match) return {};
+            match = i;
+        }
+        return match;
+    };
+    return find(from) == row ? find(to) : std::nullopt;
+}
+
+std::vector<size_t> Filter(const Comparison& data, int filter) {
+    std::vector<size_t> indices;
+    for (size_t i = 0; i < data.items.size(); ++i) {
+        const auto& row = data.items[i];
+        if (!filter || (row.target >= 0 && (filter == 1 ? row.before != row.after : row.to < row.from)))
+            indices.push_back(i);
+    }
+    return indices;
 }
 
 std::string Probability(double p) {

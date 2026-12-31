@@ -115,6 +115,8 @@ int main(int argc, char** argv) {
     LayerCapture capture(options,layers,0,0);
     const auto fixed=rt::Fixed(g,capture,2,1,1);
     check(fixed.start==rt::Point{2,1,4} && fixed.ports[2].width==2,"fixed selection");
+    check(rt::Fixed(g,capture,2,1,1,0,30).start==rt::Point{0,1,3},"explicit non-final head");
+    check(rt::Fixed(g,capture,2,1,1,0,42).start.port==rt::none,"never substitute the final head");
     check(rt::Steps(fixed,nullptr,fixed.start).front().reason=="Select the local pin","no Dense shortcut");
     check(rt::Steps(fixed,nullptr,{1,1,4}).front().target==rt::Point{0,1,3},"fixed source pin");
     ++g.revision;

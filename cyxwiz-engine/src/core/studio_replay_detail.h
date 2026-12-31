@@ -20,4 +20,7 @@ std::vector<float> ReadMatrix(Result&, const af::array&);
 af::array Forward(const CapturedLayer&, const af::array&, bool relu);
 Scores Score(Result&, const af::array&, float weight);
 Values Baseline(Result&, Source, const std::atomic_bool&);
+// Regression assertions need an independent observation even when the normal
+// replay would reuse this call's baseline output.
+Result EvaluateObserved(const Recipe&, Source, Edit, std::optional<Source>, const std::atomic_bool&, int node);
 } // namespace cyxwiz::controlled::detail

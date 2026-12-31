@@ -1,6 +1,9 @@
 // Checks fixed prediction comparisons, per-pin gradient coverage, backward graph
 // connections, keyboard stepping and fitted event labels in a 320 px dock.
 #include "core/studio_visuals_presentation.h"
+#include "core/debug_run_paths.h"
+#include "core/graph_compiler.h"
+#include <chrono>
 #include "core/backward_history.h"
 #include "gui/panels/studio_debugger_visuals.h"
 #include <imgui_internal.h>
@@ -30,6 +33,97 @@ int main() {
     check(!sv::Compare(a, b, {0, 0}, "softmax", 3).reason.empty(), "source mismatch");
     b.scores[0] = std::numeric_limits<float>::quiet_NaN();
     check(sv::Compare(a, b, {1,0,1,0}, "softmax", 2).items[0].target < 0, "invalid score");
+    namespace fs = std::filesystem;
+    using T = gui::NodeType;
+    const auto root=fs::temp_directory_path()/("cyxwiz-heads-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    {
+        ScopedDebugRunRootOverrideForTesting temp(root);
+        StudioRecording g;
+        g.project="fixture"; g.revision=91;
+        g.nodes={{1,int(T::DataLoader),"Source",{{1,9,1}}},
+                 {2,int(T::Dense),"Branch",{{1,20,0},{1,21,0}}},
+                 {3,int(T::CrossEntropyLoss),"First",{{0,30,0},{0,31,1}}},
+                 {4,int(T::CrossEntropyLoss),"Other",{{0,40,0},{0,41,1}}}};
+        g.edges={{2,20,3,30,0},{2,21,4,40,0},{1,9,3,31,1},{1,9,4,41,1}};
+        TrainingRunRecord run;
+        run.run_id="heads"; run.studio_graph=g.Encode();
+        run.trace.evaluation_source=1;
+        run.trace.evaluation_rows={12,4};
+        run.trace.evaluation_parts={1,1};
+        TrainingConfiguration config;
+        auto& plan=config.graph_plan;
+        plan.available=true;
+        for (int loss:{3,4}) {
+            auto& l=config.losses.emplace_back();
+            l.node_id=loss; l.prediction_pin_id=loss*10; l.output_size=2;
+            plan.heads.push_back({loss,loss*10,loss*10+1,-1});
+        }
+        for (const auto& edge:g.edges) {
+            auto& e=plan.edges.emplace_back();
+            e.from_node_id=edge[0]; e.from_pin_id=edge[1]; e.to_node_id=edge[2]; e.to_pin_id=edge[3];
+        }
+        LayerCaptureOptions opts;
+        opts.samples=2; opts.selection.project=g.project; opts.selection.revision=g.revision;
+        CapturedLayer layer;
+        layer.node_id=2; layer.module_index=7;
+        layer.ports={{true,20,"output",{}},{true,21,"output 2",{}}};
+        float raw[]={0,3,2,1}, later[]={1,0,0,1};
+        layer.tensors={{CapturedTensorRole::Output,"output",Tensor({2,2},raw,DataType::Float32)},
+                       {CapturedTensorRole::Output,"output 2",Tensor({2,2},later,DataType::Float32)}};
+        const auto heads=sv::Heads(g);
+        if (heads.size()!=2) return 1;
+        sv::Evaluation fixed{g.project,"",g.revision,1,{12,4},{1,1},{1,0},{2}};
+        auto save=[&](int epoch) {
+            LayerCapture capture(opts,{layer},0,0);
+            check(sv::SaveFixedCapture(capture,run,config,run.run_id,EpochCaptureLabel(epoch),nullptr),"save scores");
+        };
+        auto read=[&](int epoch, size_t i) {
+            auto f=sv::ReadFrame(run.run_id,epoch,&heads[i]);
+            sv::Verify(f,fixed,&heads[i]);
+            return f;
+        };
+        save(1);
+        layer.tensors[1].tensor=layer.tensors[0].tensor;
+        save(2);
+        auto main=read(1,0), aux=read(1,1), end=read(2,1);
+        auto diff=sv::CompareFrames(aux,end,fixed);
+        check(diff.paired==2 && diff.flips==2 && sv::CompareFrames(main,read(2,0),fixed).flips==0,
+              "two outputs of one layer use different pins");
+        check(sv::Filter(diff,1).size()==2 && sv::Filter(diff,2).empty(),"filtered navigation");
+        check(!sv::CompareFrames(main,aux,fixed).reason.empty(),"different pins cannot pair");
+        auto reordered=end;
+        std::swap(reordered.rows[0],reordered.rows[1]);
+        sv::Verify(reordered,fixed,&heads[1]);
+        check(!reordered.reason.empty() && sv::SameItem(reordered,0,main)==1,"match by source, never by slot");
+        reordered.rows[0]=reordered.rows[1];
+        check(!sv::SameItem(reordered,0,main),"ambiguous identity");
+        auto partial=fixed;
+        partial.labels={1,-1};
+        check(sv::CompareFrames(aux,end,partial).paired==1,"missing target excluded");
+        config.losses[1].target_part="other";
+        save(3);
+        check(!read(3,1).reason.empty() && read(3,0).reason.empty(),"unrelated target isolated");
+        config.losses[1].continuous=true;
+        save(4);
+        check(read(4,1).rule=="value" && !read(4,1).reason.empty(),"continuous head");
+        layer.invocation=1;
+        save(5);
+        check(!sv::CompareFrames(main,read(5,0),fixed).reason.empty(),"mismatched invocation");
+        opts.selection.revision++;
+        save(6);
+        check(!read(6,0).reason.empty(),"mismatched recording");
+        --opts.selection.revision;
+        layer.ports[1].unavailable="Capture budget reached";
+        save(7);
+        check(read(7,1).output.scores.empty() && !read(7,0).output.scores.empty(),"partial capture");
+        check(read(8,1).output.scores.empty(),"missing epoch");
+        LayerCapture legacy(opts,{layer},0,0);
+        check(SaveLayerCapture(legacy,run.run_id,EpochCaptureLabel(9)),"save legacy");
+        auto old=read(9,0);
+        check(old.legacy && !old.reason.empty() && !old.output.scores.empty(),"legacy raw only");
+    }
+    fs::remove_all(root);
     backward_history::Pass p;
     p.run = "run"; p.epoch = 1; p.rows.resize(16); p.rows[12] = 391;
     auto& e = p.events.emplace_back();
@@ -132,6 +226,45 @@ int main() {
     state.event = {};
     draw(320);
     check(draw(320) >= 11*4, "fitted 320 px overview draws event numbers 1 through 10");
+    sv::State visual;
+    TrainingRunRecord record;
+    record.run_id=visual.bound_run="paired";
+    visual.heads={{13,2,7,1,3,1,4,"Main loss"},{14,5,8,6,7,1,4,"Auxiliary loss"}};
+    for (size_t i=0; i<2; ++i) {
+        auto ptr=std::make_shared<sv::PairRead>();
+        ptr->first=1; ptr->last=2; ptr->ready=true;
+        ptr->loss=visual.heads[i].loss;
+        ptr->run=record.run_id;
+        ptr->early.output=ptr->late.output=a;
+        ptr->early.rule=ptr->late.rule="softmax";
+        ptr->late.output.scores={17.7f,0.f,-5.f,0.f};
+        ptr->result=sv::Compare(a,ptr->late.output,{0,0},"softmax",2);
+        (i==0?visual.predictions:visual.sibling)=std::move(ptr);
+    }
+    float previous_width=0;
+    const auto show=[&](float dock) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0,0});
+        ImGui::SetNextWindowSize({dock,965});
+        ImGui::Begin("Changes");
+        sv::Draw(visual,record,2,{{"one",1,1},{"two",2,1}},graph,nullptr,false,false,false);
+        ImGui::End();
+        ImGui::Render();
+        const auto* window=ImGui::FindWindowByName("Changes");
+        // ImGui computes ScrollMax at Begin using the previous frame's content.
+        // Check today's actual extent even on the first frame of a resize.
+        check(window->DC.CursorMaxPos.x<=window->WorkRect.Max.x+1,"live prediction content width");
+        if (previous_width==dock) check(window->ScrollMax.x==0,"settled prediction dock width");
+        previous_width=dock;
+    };
+    visual.filter=1;
+    show(320); show(320);
+    check(visual.item==1,"only changed item in narrow inspector");
+    show(1060); show(1060);
+    show(320); show(320);
+    visual.predictions->late.output={};
+    visual.predictions->result.reason=visual.predictions->late.reason="Not retained";
+    show(320); show(320);
     ImGui::DestroyContext();
     std::cout << failures << " visual study failures\n";
     return failures ? 1 : 0;

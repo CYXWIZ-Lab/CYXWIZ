@@ -22,6 +22,7 @@
 #include "sha256_digest.h"
 #include "weight_start.h"
 #include "layer_capture_store.h"
+#include "studio_visual_store.h"
 #include "dense_chain_runner.h"
 #include "sequence_arrow_batcher.h"
 #include "crash_run_recorder.h"
@@ -1343,6 +1344,15 @@ void TrainingExecutor::Train(
     const bool trace_enabled = studio_live_ && studio_live_->record_history &&
                                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
     const bool capture_input = trace_enabled || (layer_snapshot_schedule_ && layer_snapshot_schedule_->save);
+    // Fixed multi-loss comparisons also need sample keys without backward history.
+    if (trace_enabled || (capture_input && config_.losses.size()>1)) {
+        const auto& roles_config = config_.dataset_roles;
+        const int train_source = roles_config.train.source_node_id;
+        const auto source_id = [&](const DatasetSourceRef& part) {
+            return part.IsSupplied() && !part.joined_to_training ? part.source_node_id : train_source;
+        };
+        trace_facts.source_nodes = {train_source, source_id(roles_config.dev), source_id(roles_config.test)};
+    }
     if (capture_input && studio_live_ && studio_live_->on_prepared) {
         try {
             auto observe = std::move(studio_live_->on_prepared);
@@ -1362,11 +1372,7 @@ void TrainingExecutor::Train(
         try {
             if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
             const auto& bindings = config_.dataset_roles;
-            const auto& train = bindings.train;
-            const auto source_id = [&](const DatasetSourceRef& part) {
-                return part.IsSupplied() && !part.joined_to_training ? part.source_node_id : train.source_node_id;
-            };
-            trace_facts.source_nodes = {train.source_node_id, source_id(bindings.dev), source_id(bindings.test)};
+
             const auto* first = sample_trace::Prepared(active_train_ibatcher);
             const auto shares = [first](const IBatcher* source) {
                 return !source || sample_trace::Shares(first, sample_trace::Prepared(source));
@@ -1421,7 +1427,8 @@ void TrainingExecutor::Train(
                 if (std::all_of(names.begin(), names.end(), [](const std::string& n) { return n.empty(); }))
                     names.clear();
                 snapshot_run_record_.class_names = source->ClassNames();
-                if (trace_enabled && taken <= 64) {
+                if ((trace_enabled && taken <= 64) || (schedule.save && config_.losses.size() > 1 && taken <= 256)) {
+
                     for (size_t r = 0; r < trace_facts.source_nodes.size(); ++r)
                         if (trace_sources[r] == source) {
                             trace_facts.evaluation_source = trace_facts.source_nodes[r];
@@ -3315,7 +3322,8 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         if (schedule.save) {
             const std::string label = EpochCaptureLabel(epoch);
             std::string error;
-            if (SaveLayerCapture(*snapshot.capture, run_id, label, &error)) {
+            if (studio_visuals::SaveFixedCapture(*snapshot.capture, snapshot_run_record_, config_,
+                                                 run_id, label, &error)) {
                 snapshot.run_id = run_id;
                 snapshot.label = label;
                 // It is on disk now: holding every epoch's tensors on the device

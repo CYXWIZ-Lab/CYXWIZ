@@ -383,7 +383,7 @@ void Inspector(State& s,const Context& ctx,bool embedded) {
             }
         }
         const bool final=!t.backward && at.port==t.start.port;
-        const char* role=t.backward?"Pin gradient":!final?"Activation":ctx.run.output_rule=="softmax"?"Logit":"Class score";
+        const char* role=t.backward?"Pin gradient":!final?"Activation":ctx.output_rule=="softmax"?"Logit":"Class score";
         if (s.value) Fact(role,Value(*s.value));
         if (final && ctx.prediction && at.element<ctx.prediction->probabilities.size())
             Fact("Probability",studio_visuals::Probability(ctx.prediction->probabilities[at.element]));

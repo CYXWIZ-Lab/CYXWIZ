@@ -8,6 +8,7 @@
 #include "plugin/plugin_session.h"
 #include "plugin/engine_plugin_context.h"
 #include "core/engine_config.h"
+#include "core/studio_regression.h"
 #include "core/project_manager.h"
 #include "gui/plugin_ui_kit.h"
 #include <cyxwiz/cyxwiz.h>
@@ -371,6 +372,11 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (argc >= 2 && std::string(argv[1]) == "--studio-regression") {
+        const int result = cyxwiz::regression::Command(argc, argv, launch_cwd);
+        cyxwiz::Shutdown();
+        return result;
+    }
     if (IsPackageSmokeRequested(argc, argv)) {
         const int result = RunPackageSmoke();
         cyxwiz::Shutdown();
