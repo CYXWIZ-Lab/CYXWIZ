@@ -5874,7 +5874,10 @@ TrainingConfiguration GraphCompiler::Compile(
     if (recordings_wired) CompileAugmentationRecordings(nodes, links, allow_unloaded_data, config);
     // What a noise removal run hears is known only now. A model read back for
     // use hears what it is given: its noises need not be there.
-    if (purpose == Purpose::Training) CheckNoiseRemoval(nodes, config);
+    if (purpose == Purpose::Training) {
+        CheckNoiseRemoval(nodes, config);
+        CheckLoaderSettings(nodes, config);
+    }
     if (config.issues.size() == found) return config;
     config.is_valid = !config.HasErrors();
     config.error_message = JoinErrorMessages(config.issues);
@@ -6607,12 +6610,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 (config.balance_mode.empty() || config.balance_mode == "none")) {
                 config.balance_mode = "oversample";
             }
-            std::string refusal;
-            config.loader = ReadLoaderSettings(loader_node->parameters, refusal);
-            if (refusal.empty())
-                refusal = LoaderSettingsConflict(config.loader, config.balance_classes, config.batch_size);
-            if (!refusal.empty())
-                AddIssue(config, IssueLevel::Error, refusal, loader_node->id, loader_node->name);
             config.pin_memory_transfer.node_id = loader_node->id;
             config.pin_memory_transfer.node_name = loader_node->name;
             config.pin_memory_transfer.batch_size = config.batch_size;
@@ -6639,6 +6636,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
         } catch (const std::exception& e) {
             spdlog::warn("GraphCompiler: DataLoader param parse error ({}) - using defaults", e.what());
         }
+        // After the ones above, which skip the rest at the first that is no number.
+        std::string refusal;
+        config.loader = ReadLoaderSettings(loader_node->parameters, refusal);
+        if (refusal.empty())
+            refusal = LoaderSettingsConflict(config.loader, config.balance_classes, config.batch_size);
+        if (!refusal.empty())
+            AddIssue(config, IssueLevel::Error, refusal, loader_node->id, loader_node->name);
     }
     if (config.has_data_loader) {
         CYXWIZ_BUILDER_INFO("GraphCompiler: DataLoader node found - batch_size={}, epochs={}, shuffle={}, drop_last={}, num_workers={}, prefetch_factor={}, log_interval={}, validation_freq={}, seed={}, grad_accum_steps={}, balance_classes={}, balance_mode='{}', balance_target='{}', balance_seed={}, save_best_checkpoint={}, early_stopping_patience={}, checkpoint_dir='{}'",

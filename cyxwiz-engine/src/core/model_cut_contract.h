@@ -31,6 +31,7 @@
 
 namespace cyxwiz {
 
+struct CompiledLayer;
 struct TrainingConfiguration;
 
 // A reader refuses another major version. A minor version adds optional fields
@@ -158,6 +159,11 @@ struct ModelCutContract {
 
     bool operator==(const ModelCutContract&) const = default;
 };
+
+// Whether a layer draws random numbers in a training forward pass; empty for an
+// extension, whose code decides. Throws when its settings cannot be read, which
+// Compile refuses.
+std::optional<bool> DrawsRandom(const CompiledLayer& layer);
 
 // False with the reason: a reinforcement learning graph, a configuration with
 // compile errors, or one whose parts cannot be told apart.

@@ -2,6 +2,7 @@
 
 #include "compiled_node_presentation.h"
 #include "normalize_statistics.h"
+#include "run_notes.h"
 
 #include <cyxwiz/error_codes.h>
 
@@ -159,6 +160,23 @@ std::string Title(Mode mode, const std::string& graph) {
     return "Compile" + suffix;
 }
 
+// A row for each setting of loader_settings.h that is on.
+void AddLoaderRows(const LoaderSettings& s, ConfigGroup& group) {
+    const auto add = [&group](const char* what, std::string value) { group.rows.emplace_back(what, std::move(value)); };
+    const auto count = [](int n, const char* one, const char* many) { return Count(static_cast<size_t>(n), one, many); };
+    if (std::string note = TryRunNote(s); !note.empty()) add("Rows used", std::move(note));
+    if (s.batches_per_epoch > 0) add("Batches an epoch", std::to_string(s.batches_per_epoch));
+    if (s.batch_by == LoaderSettings::CountBy::Length)
+        add("A batch holds", "a length of " + Short(s.batch_length) + ", filler included, and never more rows than the batch size");
+    if (s.similar_lengths) add("Similar lengths", "rows of about the same length share a batch");
+    if (s.rows_per_class > 0) add("Rows per class", std::to_string(s.rows_per_class) + " in every batch");
+    if (s.views_per_row > 1) add("Views of a row", std::to_string(s.views_per_row) + " in the same batch, each changed by the random steps");
+    if (!s.weight_column.empty()) add("Weight column", s.weight_column + " (how often a row is drawn)");
+    if (s.validation_batch_size > 0) add("Batches to validate", "batch size " + std::to_string(s.validation_batch_size));
+    if (s.stop_after_steps > 0) add("Stop after steps", count(s.stop_after_steps, "optimizer step", "optimizer steps"));
+    if (s.stop_after_minutes > 0) add("Stop after minutes", count(s.stop_after_minutes, "minute", "minutes") + " of training");
+}
+
 std::string BackingText(const ConfigFacts& c) {
     switch (c.backing) {
         case Backing::InMemoryArrow:
@@ -224,6 +242,7 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     loop.rows.emplace_back("Gradient accumulation", std::to_string(c.grad_accum_steps) +
                                                         (c.grad_accum_steps == 1 ? " (an optimizer step every backward pass)"
                                                                                  : " backward passes per optimizer step"));
+    AddLoaderRows(c.loader, loop);
     r.config.push_back(std::move(loop));
 
     ConfigGroup learning{"Learning", {}};

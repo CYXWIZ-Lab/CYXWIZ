@@ -329,7 +329,8 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
     return state;
 }
 
-// In a training forward pass; empty for an extension, whose code decides.
+}  // namespace
+
 std::optional<bool> DrawsRandom(const CompiledLayer& layer) {
     switch (layer.type) {
         case T::PluginCustom: return std::nullopt;
@@ -348,6 +349,8 @@ std::optional<bool> DrawsRandom(const CompiledLayer& layer) {
         default: return false;
     }
 }
+
+namespace {
 
 std::optional<bool> UpdatesStatistics(const CompiledLayer& layer) {
     if (layer.type == T::PluginCustom) return std::nullopt;

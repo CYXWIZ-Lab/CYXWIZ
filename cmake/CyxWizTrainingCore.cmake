@@ -211,6 +211,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler.cpp
     ${_cyxwiz_engine_src}/core/loader_settings.cpp
+    ${_cyxwiz_engine_src}/core/loader_settings_compile.cpp
     ${_cyxwiz_engine_src}/core/run_limit.cpp
     ${_cyxwiz_engine_src}/core/largest_batch.cpp
     ${_cyxwiz_engine_src}/core/batch_size_try.cpp

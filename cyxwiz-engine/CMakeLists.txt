@@ -10728,6 +10728,15 @@ if(MSVC)
 endif()
 add_test(NAME graph_compiler_matching_pairs COMMAND test_graph_compiler_matching_pairs)
 
+# ===== Test: the Data Loader's settings held against the data at Compile: each error, warning and note by its words (TOFIX222) =====
+add_executable(test_loader_settings_compile tests/test_loader_settings_compile.cpp)
+target_link_libraries(test_loader_settings_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_loader_settings_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME loader_settings_compile COMMAND test_loader_settings_compile)
+
 # ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
 add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
 target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)

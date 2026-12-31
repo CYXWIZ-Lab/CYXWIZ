@@ -307,7 +307,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         return out;
     }
     const ModelCutContract& contract = *layers.contract;
-    out.batch_size = (std::max)(1, config.batch_size);
+    out.batch_size = (std::max)(1, config.batch_size) * config.loader.views_per_row;
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order

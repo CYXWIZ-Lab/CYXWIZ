@@ -208,6 +208,27 @@ void CheckReady() {
     Check(r.config[0].rows[1].second == "text, loaded lazily, 52,681 samples", "backing: " + r.config[0].rows[1].second);
     in.issues.push_back({IssueLevel::Warning, -1, "", "No Local Debug (F6) run on this graph yet.", "CW-U-0201"});
     Check(BuildReport(in).verdict == "Ready to train, with 1 warning", "ready with a warning");
+
+    // A row for each of the Data Loader's own settings that is on, none otherwise.
+    const auto value = [](const Report& report, const std::string& what) {
+        for (const auto& group : report.config)
+            for (const auto& [name, text] : group.rows)
+                if (name == what) return text;
+        return std::string();
+    };
+    for (const char* what : {"Rows used", "Batches an epoch", "Views of a row", "Weight column", "Stop after steps"})
+        Check(value(r, what).empty(), std::string("no row for a setting that is off: ") + what);
+    in.config.loader.rows = cyxwiz::LoaderSettings::Rows::OneBatch;
+    in.config.loader.stop_after_steps = 1;
+    in.config.loader.stop_after_minutes = 30;
+    in.config.loader.validation_batch_size = 256;
+    const Report limited = BuildReport(in);
+    Check(!value(limited, "Rows used").empty(), "a run on one batch says so");
+    Check(value(limited, "Stop after steps") == "1 optimizer step" &&
+              value(limited, "Stop after minutes") == "30 minutes of training" &&
+              value(limited, "Batches to validate") == "batch size 256",
+          "its limits and validation batches: " + value(limited, "Stop after steps") + " / " +
+              value(limited, "Stop after minutes"));
 }
 
 // The training-step memory (TOFIX178 6.0d): a tile and a breakdown group,
