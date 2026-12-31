@@ -5,6 +5,7 @@
 #include "noise_removal_graph_test_util.h"
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/normalize_from_training.h"
 
 #include <arrow/api.h>
 
@@ -158,6 +159,21 @@ void TestWeightColumn() {
     };
     said = with_role({{"weight_column", "importance"}});
     Check(!said.errors && !said.Mentions("'importance' is"), "with the role Weight nothing is left to say" + said.all);
+    // The same columns are the same list, so a trained model still fits its data.
+    const auto kept_out = [](const char* roles) {
+        TableGraph t = OnTable({{"weight_column", "importance"}});
+        t.g.nodes.front().parameters["column_roles"] = roles;
+        cyxwiz::TrainingConfiguration config;
+        (void)Compile(t, &config);
+        return config.excluded_feature_columns;
+    };
+    Check(kept_out(R"({"x1":"id"})") == kept_out(R"({"importance":"weight","x1":"id"})"), "the role Weight on the column the rows are drawn by changes nothing");
+    // Nor is it one of the inputs a new Normalize is judged by.
+    {
+        const TableGraph t = OnTable({{"weight_column", "importance"}});
+        const auto sample = cyxwiz::TableColumnSampleOf(t.g.nodes, t.g.links, t.g.nodes.front(), false);
+        Check(sample && sample->names == std::vector<std::string>{"x0", "x1"}, "the inputs looked at are those of the model");
+    }
     said = with_role({});
     Check(!said.errors && said.Mentions("'importance' is not used in training yet"),
           "the role without the setting still says the column is not used" + said.all);

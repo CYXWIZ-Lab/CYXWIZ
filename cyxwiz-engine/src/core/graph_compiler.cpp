@@ -3681,6 +3681,16 @@ std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vecto
                                          FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
 }
 
+// Adds the column the Data Loader draws the rows by, in the order of the roles'
+// own: how much a row counts, not something to learn from.
+void KeepOutWeightColumn(const gui::MLNode* loader, const std::string& label, std::vector<std::string>& kept_out) {
+    if (!loader) return;
+    const auto drawn = loader->parameters.find(loader_keys::kWeightColumn);
+    if (drawn == loader->parameters.end() || drawn->second.empty() || drawn->second == label) return;
+    const auto at = std::lower_bound(kept_out.begin(), kept_out.end(), drawn->second);
+    if (at == kept_out.end() || *at != drawn->second) kept_out.insert(at, drawn->second);
+}
+
 const gui::MLNode* FindFirstOptimizerNodeInSet(
     const std::vector<gui::MLNode>& nodes,
     const std::unordered_set<int>& node_ids) {
@@ -6401,15 +6411,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          dataset_node->id, dataset_node->name, errors::Compiler::InvalidParameter);
             }
         }
-        // The Data Loader draws the rows by its Weight column: how much a row
-        // counts, not something to learn from.
-        if (const gui::MLNode* loader = FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader)) {
-            auto& kept_out = config.excluded_feature_columns;
-            const auto drawn = loader->parameters.find(loader_keys::kWeightColumn);
-            if (drawn != loader->parameters.end() && !drawn->second.empty() && drawn->second != resolved_label_col &&
-                std::find(kept_out.begin(), kept_out.end(), drawn->second) == kept_out.end())
-                kept_out.push_back(drawn->second);
-        }
+        KeepOutWeightColumn(FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader), resolved_label_col,
+                            config.excluded_feature_columns);
 
         if (!config.target.IsGeneratedByGraph()) {
             if (!resolved_label_col.empty()) {
@@ -9102,6 +9105,7 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
     for (const auto& kept_out :
          RoleKeptOutColumns(data_input, label_index >= 0 ? schema->field(label_index)->name() : std::string(), nullptr))
         excluded.push_back(kept_out.first);
+    KeepOutWeightColumn(FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataLoader), label, excluded);
     const auto features = NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded);
     return table ? SampleTableColumns(name, table, features)
                  : SampleParquetColumns(name, file, features, read_files);
