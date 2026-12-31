@@ -7,9 +7,11 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
+#include "../src/core/audio_player.h"
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_parts.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/path_text.h"
 #include "../src/gui/data_loader_dialog.h"
 #include "../src/gui/node_editor.h"
 #include "../src/gui/node_import_guardrails.h"
@@ -515,10 +517,13 @@ void TestLargestBatch(const Graph& graph) {
     Check(Has(s.text, "3.1 % of the time"), "the last run's wait for data is shown");
 }
 
-void TestRecordings() {
+void TestRecordings(const fs::path& folder) {
     std::cout << "Recordings with their texts\n";
     const auto graph = runs::PairsGraph("softmax", 1, 8);
-    Screen s(graph.g, graph.g.loader);
+    cyxwiz::AudioPlayer player(cyxwiz::AudioPlayer::Output::Silent);
+    gui::DataLoaderRunHooks hooks;
+    hooks.player = &player;
+    Screen s(graph.g, graph.g.loader, hooks);
     s.Frame();
     const Params before = s.Node()->parameters;
     s.Tab("Pins");
@@ -529,8 +534,19 @@ void TestRecordings() {
     Check(Has(s.text, "striped = filler") && Has(s.text, ".wav"), "each recording by its file, the filler marked");
     const std::regex seconds("[0-9]\\.[0-9][0-9] s");
     Check(s.Until([&] { return std::regex_search(s.text, seconds); }), "with its seconds once it is read");
+    std::smatch file;
+    Check(std::regex_search(s.text, file, std::regex("r[0-9]+\\.wav")), "the first recording has a name");
+    const auto play = [&] {
+        const std::string id = cyxwiz::PathText(folder / ("wavs/" + file.str()));
+        return player.Play(std::make_shared<const std::vector<float>>(80000, 0.1f), 8000, id) && player.Playing(id);
+    };
+    Check(play(), "it plays");
+    s.Frame();
+    Check(player.Playing(), "while its batch is on the screen");
     s.dialog->Apply();
     Check(s.Node()->parameters == before, "the graph is as it was");
+    s.dialog.reset();
+    Check(!player.Playing(), "and stops when the window with its Stop button closes");
 }
 
 }  // namespace
@@ -563,7 +579,7 @@ int main() {
         TestLargestBatch(graph);
         const runs::Entry entry = runs::WritePairs(root / "pairs");
         const runs::Registered registered("speech", entry);
-        TestRecordings();
+        TestRecordings(root / "pairs");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
