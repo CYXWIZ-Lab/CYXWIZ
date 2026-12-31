@@ -257,7 +257,8 @@ private:
 
 class CategoryReader final : public TableReader {
 public:
-    explicit CategoryReader(const PartSource& source) : TableReader(source), classes_(source.classes) {
+    explicit CategoryReader(const PartSource& source, std::vector<size_t> row = {}) : TableReader(source), classes_(source.classes) {
+        format_.row = std::move(row);
         if (!IsText(Column()) && !IsNumericBatchFeatureType(Column().type()) && Column().type()->id() != arrow::Type::BOOL)
             RefuseStored(0, "Category reads whole numbers and texts");
     }
@@ -695,7 +696,10 @@ const PartReader* PartReaders::Find(const std::string& pin) const {
     return found == readers_.end() ? nullptr : found->get();
 }
 
-std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) { return std::make_unique<NumbersReader>(source); }
+std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) {
+    if (source.classes) return std::make_unique<CategoryReader>(source, std::vector<size_t>{1});
+    return std::make_unique<NumbersReader>(source);
+}
 std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source) { return std::make_unique<CategoryReader>(source); }
 std::unique_ptr<PartReader> MakeTextReader(const PartSource& source) { return std::make_unique<TextReader>(source); }
 std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source) { return std::make_unique<NumberListReader>(source); }

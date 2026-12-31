@@ -154,6 +154,19 @@ void TestCategory() {
         Check(Is(labels.Read({3, 2, 1, 0})[0], DataType::Int64, {4}, std::vector<double>(classes.begin(), classes.end())) && labels.fitted.empty(),
               std::string("the label '") + label + "' has the run's classes, and none are fitted");
     }
+    // A binary loss reads them as numbers, [rows, 1].
+    const auto two = TableOf({{"y", Whole({1, 2, 2, 1})}, {"name", Texts({"no", "yes", "yes", "no"})}});
+    for (const char* label : {"y", "name"}) {
+        LabelPass pass(LabelMode::Binary, label, 2);
+        pass.Add(*two->GetColumnByName(label));
+        const std::shared_ptr<const LabelPolicy> policy = pass.Finish();
+        const std::string refused = Refusal([&] {
+            Loader labels(two, "Labels: numbers(*label)", label, {}, [&](PartSource& source) { source.classes = policy; });
+            const auto fields = labels.Read({0, 1, 2, 3});
+            Check(Is(fields[0], DataType::Float32, {4, 1}, {0, 1, 1, 0}), std::string("the two classes of the label '") + label + "' are 0 and 1 for a binary loss");
+        });
+        Check(refused.empty(), std::string("the label '") + label + "' read as Numbers has the run's classes: " + refused);
+    }
 }
 
 void TestText() {
