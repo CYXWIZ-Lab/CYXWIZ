@@ -229,6 +229,22 @@ std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingC
     return read.error;
 }
 
+std::string ReadEvenLevelNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
+    AudioLevel level;
+    NodeReader read{node.parameters};
+    const auto within = [&read](const char* name, float& out, float low, float high, const char* wanted) {
+        read.Real(name, out);
+        if (!(out >= low && out <= high)) read.Refuse(name, read.Text(name), wanted);
+    };
+    within("level_db", level.spec.target_db, -60.0f, 0.0f, "from -60 to 0");
+    within("peak_db", level.spec.peak_db, -60.0f, 0.0f, "from -60 to 0");
+    within("most_gain_db", level.spec.most_gain_db, 0.0f, 120.0f, "from 0 to 120");
+    if (level.spec.peak_db < level.spec.target_db)
+        read.Refuse("peak_db", read.Find("peak_db") ? read.Text("peak_db") : "-1", "the level or more: no sound has a peak softer than its level");
+    config.level = level;
+    return read.error;
+}
+
 audio::AudioFeatureSpec AudioActivityFrames(int sample_rate) {
     audio::AudioFeatureSpec frames;
     frames.sample_rate = sample_rate;

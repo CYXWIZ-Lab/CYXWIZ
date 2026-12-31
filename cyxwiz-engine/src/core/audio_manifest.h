@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,10 @@ struct AudioManifest {
     // time; with a group column, also its name and every row's group; paired,
     // every row's text, speaker and durations.
     std::string fingerprint;
+    // Of a manifest with rows a graph leaves out (media_row_filter.h): the
+    // recordings as they were loaded. The prepared set holds those, so what a
+    // graph leaves out does not prepare the set again.
+    std::shared_ptr<const AudioManifest> whole;
 
     // Read by the graph compiler, so here and not in audio_manifest.cpp (the
     // Engine's: it decodes; the compiler's library links no decoder).

@@ -3647,7 +3647,7 @@ CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config) {
     split.stratified = config.stratified && split.group_column.empty() && !split.whole_classes;
     split.seed = config.split_seed;
     split.shuffle = config.dataset_roles.policy.shuffle;
-    split.excluded_files = config.image_excluded_files;
+    split.excluded_files = config.excluded_files;
     return split;
 }
 

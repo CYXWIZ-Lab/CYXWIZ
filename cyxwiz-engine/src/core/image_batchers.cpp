@@ -53,7 +53,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 }
 
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run) {
-    std::vector<std::string> left_out = run.image_excluded_files;
+    std::vector<std::string> left_out = run.excluded_files;
     left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());
     return left_out;
 }

@@ -50,6 +50,8 @@ const char* OpSymbol(FilterOp op) {
         case FilterOp::AtMost: return "<=";
         case FilterOp::IsEmpty: return "IS EMPTY";
         case FilterOp::IsNotEmpty: return "IS NOT EMPTY";
+        case FilterOp::OneOf: return "IN";
+        case FilterOp::NoneOf: return "NOT IN";
     }
     return "=";
 }
@@ -62,6 +64,15 @@ std::optional<FilterOp> OpFromSymbol(const std::string& symbol) {
     if (symbol == ">=") return FilterOp::AtLeast;
     if (symbol == "<=") return FilterOp::AtMost;
     return std::nullopt;
+}
+
+std::string Literal(FilterValueKind kind, const std::string& value) {
+    switch (kind) {
+        case FilterValueKind::Number: return value;
+        case FilterValueKind::Text: return QuoteText(value);
+        case FilterValueKind::TrueFalse: return value == "true" ? "TRUE" : "FALSE";
+    }
+    return value;
 }
 
 }  // namespace
@@ -102,6 +113,10 @@ bool TokenizeFilterCondition(const std::string& condition,
                 tokens.push_back({FilterConditionTokenKind::BooleanLiteral, upper_value});
             } else if (upper_value == "OR") {
                 tokens.push_back({FilterConditionTokenKind::Or, value});
+            } else if (upper_value == "IN" && !tokens.empty() &&
+                       (tokens.back().kind == FilterConditionTokenKind::Identifier ||
+                        tokens.back().kind == FilterConditionTokenKind::Not)) {
+                tokens.push_back({FilterConditionTokenKind::In, upper_value});
             } else {
                 tokens.push_back({FilterConditionTokenKind::Identifier, value});
             }
@@ -198,6 +213,11 @@ bool TokenizeFilterCondition(const std::string& condition,
             ++index;
             continue;
         }
+        if (condition[index] == ',') {
+            tokens.push_back({FilterConditionTokenKind::Comma, ","});
+            ++index;
+            continue;
+        }
 
         std::string op;
         if (condition[index] == '=' || condition[index] == '!' ||
@@ -245,6 +265,8 @@ const char* FilterOpWords(FilterOp op) {
         case FilterOp::AtMost: return "is at most";
         case FilterOp::IsEmpty: return "is empty";
         case FilterOp::IsNotEmpty: return "is not empty";
+        case FilterOp::OneOf: return "is one of";
+        case FilterOp::NoneOf: return "is none of";
     }
     return "is";
 }
@@ -253,9 +275,11 @@ bool FilterOpTakesValue(FilterOp op) {
     return op != FilterOp::IsEmpty && op != FilterOp::IsNotEmpty;
 }
 
+bool FilterOpTakesList(FilterOp op) { return op == FilterOp::OneOf || op == FilterOp::NoneOf; }
+
 bool FilterOpAllowed(FilterOp op, FilterValueKind kind) {
     return kind == FilterValueKind::Number || !FilterOpTakesValue(op) || op == FilterOp::Is ||
-           op == FilterOp::IsNot;
+           op == FilterOp::IsNot || (kind == FilterValueKind::Text && FilterOpTakesList(op));
 }
 
 std::string FilterRowProblem(const FilterRow& row) {
@@ -263,8 +287,18 @@ std::string FilterRowProblem(const FilterRow& row) {
     if (!FilterOpAllowed(row.op, row.kind))
         return "\"" + row.column + "\" holds " +
                (row.kind == FilterValueKind::Text ? "text" : "true/false") +
-               ": it can only be compared with is, is not or the empty tests";
+               (row.kind == FilterValueKind::Text
+                    ? ": it can only be compared with is, is not, is one of, is none of or the empty tests"
+                    : ": it can only be compared with is, is not or the empty tests");
     if (!FilterOpTakesValue(row.op)) return {};
+    if (FilterOpTakesList(row.op)) {
+        if (row.values.empty()) return "\"" + row.column + "\": enter the values, one on each line";
+        if (row.kind == FilterValueKind::Number)
+            for (const std::string& value : row.values)
+                if (!IsValidNumericLiteral(value))
+                    return "\"" + row.column + "\" holds numbers, and '" + value + "' is none";
+        return {};
+    }
     if (row.kind == FilterValueKind::Number && !IsValidNumericLiteral(row.value))
         return "\"" + row.column + "\" holds numbers: enter a number";
     if (row.kind == FilterValueKind::TrueFalse && row.value != "true" && row.value != "false")
@@ -280,11 +314,12 @@ std::string BuildFilterCondition(const std::vector<FilterRow>& rows) {
         out += QuoteName(row.column) + " " + OpSymbol(row.op);
         if (!FilterOpTakesValue(row.op)) continue;
         out += " ";
-        switch (row.kind) {
-            case FilterValueKind::Number: out += row.value; break;
-            case FilterValueKind::Text: out += QuoteText(row.value); break;
-            case FilterValueKind::TrueFalse: out += row.value == "true" ? "TRUE" : "FALSE"; break;
+        if (!FilterOpTakesList(row.op)) {
+            out += Literal(row.kind, row.value);
+            continue;
         }
+        for (size_t v = 0; v < row.values.size(); ++v) out += (v ? ", " : "(") + Literal(row.kind, row.values[v]);
+        out += ")";
     }
     return out;
 }
@@ -312,6 +347,24 @@ std::optional<std::vector<FilterRow>> ParseFilterCondition(const std::string& co
             row.op = negated ? FilterOp::IsNotEmpty : FilterOp::IsEmpty;
             rows.push_back(std::move(row));
             i = empty + 1;
+            continue;
+        }
+        if (const bool none = tokens[i + 1].kind == FilterConditionTokenKind::Not;
+            tokens[i + (none ? 2 : 1)].kind == FilterConditionTokenKind::In) {
+            size_t at = i + (none ? 3 : 2);
+            if (tokens[at].kind != FilterConditionTokenKind::LeftParen) return std::nullopt;
+            row.op = none ? FilterOp::NoneOf : FilterOp::OneOf;
+            const auto kind = tokens[at + 1].kind;
+            if (kind != FilterConditionTokenKind::StringLiteral && kind != FilterConditionTokenKind::NumericLiteral)
+                return std::nullopt;
+            row.kind = kind == FilterConditionTokenKind::NumericLiteral ? FilterValueKind::Number : FilterValueKind::Text;
+            do {
+                if (tokens[++at].kind != kind) return std::nullopt;
+                row.values.push_back(std::move(tokens[at].value));
+            } while (tokens[++at].kind == FilterConditionTokenKind::Comma);
+            if (tokens[at].kind != FilterConditionTokenKind::RightParen) return std::nullopt;
+            rows.push_back(std::move(row));
+            i = at + 1;
             continue;
         }
         if (tokens[i + 1].kind != FilterConditionTokenKind::ComparisonOperator) return std::nullopt;

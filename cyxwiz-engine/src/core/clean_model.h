@@ -55,6 +55,9 @@ public:
         // The graph's Voice Activity took silence out of the clips. A
         // recording keeps its own: the cleaned one is as long.
         bool trained_without_silence = false;
+        // The graph brought its clips to this level. A recording is brought to
+        // it for the model, and its cleaned sound back to the recording's own.
+        std::optional<float> trained_level_db;
     };
 
     // Reads a checkpoint folder, or a run's best checkpoint, on the selected
@@ -84,6 +87,9 @@ private:
     void CompileGraph(const CheckpointView& checkpoint);
     void ReadNormalize(const CheckpointView& checkpoint);
     std::vector<float> CleanPieces(const std::vector<float>& pieces, size_t count, int64_t samples);
+    // `even`: the recording at the level the model's were brought to, and the
+    // factor it was multiplied by; 1, and `even` untouched, without such a step.
+    float LevelledForModel(const std::vector<float>& heard, std::vector<float>& even);
 
     Facts facts_;
     ModelDevice device_;

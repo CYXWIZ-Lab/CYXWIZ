@@ -47,6 +47,7 @@
 #include "audio_clip_policy.h"
 #include "audio_shortest_clip.h"
 #include "audio_manifest.h"
+#include "media_row_filter.h"
 #include "paired_speech_text.h"
 #include "sequence_length_parameter.h"
 #include "sequence_length_readers.h"
@@ -227,9 +228,9 @@ void CollectDatasetSourceOrigins(
         return;
     }
 
-    // The Quality Analyzer filters which files of the source train (the
-    // image batcher skips its rejects): the source stays the Data Input.
-    const bool training_filter = node->type == gui::NodeType::QualityAnalyzer;
+    // The Quality Analyzer, and a Row Filter over recordings or pictures, say
+    // which files of the source train: the source stays the Data Input.
+    const bool training_filter = node->type == gui::NodeType::QualityAnalyzer || ReadsMediaFiles(*node, nodes, links);
     const auto runtime_support = ResolvePipelineRuntimeSupport(node->type);
     const bool table_operator =
         runtime_support.mode == PipelineRuntimeSupportMode::OperatorBacked &&
@@ -238,7 +239,7 @@ void CollectDatasetSourceOrigins(
         runtime_support.materializer_arrow_table_supported;
     // SQL, Text Clean, Filter Rows ... run in the pipeline run only: training
     // trains on that run's result (TOFIX178 S0-e).
-    const bool run_step = IsPipelineRunTrainingStep(node->type);
+    const bool run_step = !training_filter && IsPipelineRunTrainingStep(node->type);
     if (!training_filter && !table_operator && !run_step) {
         invalid_path = true;
         return;
@@ -265,9 +266,12 @@ void CollectDatasetSourceOrigins(
 
 // A step that turns the Data Input's rows into the rows that train: a table
 // operator (the Text Tokenizer, scalers, encoders) or a pipeline-run step (SQL,
-// Row Filter). The Quality Analyzer only leaves files out.
-bool IsTableDataStep(gui::NodeType type) {
-    if (type == gui::NodeType::QualityAnalyzer) return false;
+// Row Filter). The Quality Analyzer, and a Row Filter over recordings or
+// pictures, only leave files out.
+bool IsTableDataStep(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                     const std::vector<gui::NodeLink>& links) {
+    const gui::NodeType type = node.type;
+    if (type == gui::NodeType::QualityAnalyzer || ReadsMediaFiles(node, nodes, links)) return false;
     const auto support = ResolvePipelineRuntimeSupport(type);
     const bool table_operator = support.mode == PipelineRuntimeSupportMode::OperatorBacked &&
                                 support.implementation_owner ==
@@ -295,11 +299,26 @@ bool DataStepReadsTheSource(const std::vector<gui::MLNode>& nodes, const std::ve
             if (!pin || pin->type != gui::PinType::Dataset) continue;
             const gui::MLNode* to = FindNodeById(nodes, link.to_node);
             if (!to) continue;
-            if (IsTableDataStep(to->type)) return true;
+            if (IsTableDataStep(*to, nodes, links)) return true;
             frontier.push_back(to->id);
         }
     }
     return false;
+}
+
+// The Row Filters between the Data Input's recordings or pictures and what
+// reads them for training: the Data Split, or the Data Loader without one.
+std::vector<const gui::MLNode*> FiltersOfTrainingFiles(const gui::MLNode* split, const std::vector<gui::MLNode>& nodes,
+                                                       const std::vector<gui::NodeLink>& links,
+                                                       const std::unordered_set<int>& data_path) {
+    const gui::MLNode* reader =
+        split ? split : FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader);
+    if (!reader) return {};
+    for (const gui::NodePin& pin : reader->inputs) {
+        if (pin.type != gui::PinType::Dataset || (split && pin.name != "Training Dataset")) continue;
+        if (auto filters = MediaRowFiltersInto(*reader, pin.id, nodes, links); !filters.empty()) return filters;
+    }
+    return {};
 }
 
 const gui::MLNode* FindDatasetSourceConnectedToSplitInput(
@@ -2386,7 +2405,7 @@ const ClassPartCounts& ClassPartsOf(TrainingConfiguration& config, const std::ve
     if (!config.class_parts) {
         // The files a Quality Analyzer leaves out are in no part.
         if (const auto verdict = ImageQualityVerdict(config, nodes); verdict && verdict->error.empty())
-            config.image_excluded_files = verdict->excluded;
+            AddExcludedFiles(config.excluded_files, verdict->excluded);
         config.class_parts = CountClassParts(
             config, config.training_data_needs_pipeline_run ||
                         (dataset_node && DataStepReadsTheSource(nodes, links, dataset_node->id)));
@@ -4145,9 +4164,9 @@ void ApplyAudioWaveformShape(const std::vector<gui::MLNode>& nodes, const std::u
 // The feature nodes linked straight from the
 // audio pin of a Data Loader that gives a paired speech set's parts, in link
 // order (TOFIX251 251.14, Q15 R1; 251.13b). One the model does not read gives
-// the frames a run counts the durations in; its output can stay unlinked. A
-// Voice Activity between them is passed over: it gives the same recordings
-// without their silence.
+// the frames a run counts the durations in; its output can stay unlinked. The
+// steps on whole recordings between them (a Voice Activity, an Even Out the
+// Level) are passed over: they give the same recordings.
 std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source, const std::vector<gui::MLNode>& nodes,
                                                        const std::vector<gui::NodeLink>& links) {
     std::vector<const gui::MLNode*> found;
@@ -4162,7 +4181,7 @@ std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source
                 if (!node) continue;
                 if (IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end())
                     found.push_back(node);
-                if (node->type == gui::NodeType::VoiceActivity && !node->outputs.empty() &&
+                if (IsRecordingStepNode(node->type) && !node->outputs.empty() &&
                     std::find(pins.begin(), pins.end(), node->outputs.front().id) == pins.end())
                     pins.push_back(node->outputs.front().id);
             }
@@ -4200,13 +4219,13 @@ const gui::NodeLink* LinkInto(const gui::MLNode& node, size_t input, const std::
     return nullptr;
 }
 
-// `link`, or when it comes from a Voice Activity the link into that: where the
-// recordings themselves come from.
-const gui::NodeLink* PastVoiceActivity(const gui::NodeLink* link, const std::vector<gui::MLNode>& nodes,
-                                       const std::vector<gui::NodeLink>& links) {
+// `link`, or when it comes from a step on whole recordings the link into that:
+// where the recordings themselves come from.
+const gui::NodeLink* PastRecordingSteps(const gui::NodeLink* link, const std::vector<gui::MLNode>& nodes,
+                                        const std::vector<gui::NodeLink>& links) {
     for (size_t i = 0; link && i < nodes.size(); ++i) {
         const gui::MLNode* from = FindNodeById(nodes, link->from_node);
-        if (!from || from->type != gui::NodeType::VoiceActivity) break;
+        if (!from || !IsRecordingStepNode(from->type)) break;
         link = LinkInto(*from, 0, links);
     }
     return link;
@@ -4224,45 +4243,85 @@ bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::M
            ComesFromPin(LinkInto(*aligner, 0, links), text ? text->pin_id : -1, links);
 }
 
-// A Voice Activity (TOFIX251 251.21b) is run when the recordings are prepared,
-// before anything else reads them, and there is one prepared set: so one such
-// node, on the recordings themselves, and nothing that reads them past it.
-// One the run does not use says nothing about it.
-void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
-                             const std::vector<gui::NodeLink>& links,
-                             const std::unordered_set<int>& training_path_ids) {
-    const gui::MLNode* first = nullptr;
+// config.audio_preprocessing.level->after_voice_activity, when `node` is the
+// Even Out the Level: whether it reads what a Voice Activity left.
+void NoteLevelPlace(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                    const std::vector<gui::NodeLink>& links, TrainingConfiguration& config) {
+    if (node.type != gui::NodeType::EvenLevel || !config.audio_preprocessing.level) return;
+    const gui::NodeLink* recordings = LinkInto(node, 0, links);
+    const gui::MLNode* from = recordings ? FindNodeById(nodes, recordings->from_node) : nullptr;
+    config.audio_preprocessing.level->after_voice_activity = from && from->type == gui::NodeType::VoiceActivity;
+}
+
+// The steps on whole recordings, a Voice Activity (TOFIX251 251.21b) and an Even
+// Out the Level, are run when the recordings are prepared, before anything else
+// reads them, and there is one prepared set: so one node of each, on the
+// recordings themselves or on what the other left, and nothing that reads them
+// past the last. One the run does not use says nothing about it.
+void CheckRecordingStepPlaces(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                              const std::vector<gui::NodeLink>& links,
+                              const std::unordered_set<int>& training_path_ids) {
+    struct Words {
+        const char* name;    // of the node type
+        const char* does;    // "a run ..."
+        const char* effect;  // "'...', which ... for the whole run"
+    };
+    const auto words = [](gui::NodeType type) {
+        return type == gui::NodeType::VoiceActivity
+                   ? Words{"Voice Activity", "takes the silence out", "takes the silence out of them"}
+                   : Words{"Even Out the Level", "evens the level out", "evens out their level"};
+    };
+    std::vector<const gui::MLNode*> steps;
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::VoiceActivity || !training_path_ids.count(node.id)) continue;
-        if (first) {
-            AddIssue(config, IssueLevel::Error,
-                     "'" + node.name + "': the graph has another Voice Activity node, '" + first->name +
-                         "', and a run takes the silence out once: keep one of them",
-                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        if (!IsRecordingStepNode(node.type) || !training_path_ids.count(node.id)) continue;
+        const auto same = std::find_if(steps.begin(), steps.end(),
+                                       [&node](const gui::MLNode* step) { return step->type == node.type; });
+        if (same == steps.end()) {
+            steps.push_back(&node);
+            NoteLevelPlace(node, nodes, links, config);
             continue;
         }
-        first = &node;
+        AddIssue(config, IssueLevel::Error,
+                 "'" + node.name + "': the graph has another " + words(node.type).name + " node, '" + (*same)->name +
+                     "', and a run " + words(node.type).does + " once: keep one of them",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+    }
+
+    const gui::MLNode* on_the_recordings = nullptr;
+    for (const gui::MLNode* step : steps) {
+        const gui::MLNode& node = *step;
         const gui::NodeLink* recordings = LinkInto(node, 0, links);
         const gui::MLNode* from = recordings ? FindNodeById(nodes, recordings->from_node) : nullptr;
         if (!from) continue;  // an unwired pin is the required-input check's
-        if (from->type == gui::NodeType::VoiceActivity) continue;  // the second one is refused above
-        if (from->type != gui::NodeType::DataLoader && from->type != gui::NodeType::DataSplit &&
+        const bool after_step = IsRecordingStepNode(from->type);
+        if (!after_step && from->type != gui::NodeType::DataLoader && from->type != gui::NodeType::DataSplit &&
             from->type != gui::NodeType::DataInput) {
             AddIssue(config, IssueLevel::Error,
-                     "'" + node.name + "' comes after '" + from->name + "', and a run takes the silence out of the "
-                         "recordings before anything else reads them: wire it from the Data Loader, and '" +
+                     "'" + node.name + "' comes after '" + from->name + "', and a run " + words(node.type).does +
+                         " of the recordings before anything else reads them: wire it from the Data Loader, and '" +
                          from->name + "' after it",
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
             continue;
         }
+        if (!after_step) {
+            if (on_the_recordings) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + on_the_recordings->name + "' and '" + node.name + "' both read the recordings as they are, "
+                             "and a run does one after the other: wire '" + node.name + "' from '" +
+                             on_the_recordings->name + "'",
+                         node.id, node.name, errors::Compiler::InvalidConnectivity);
+                continue;
+            }
+            on_the_recordings = step;
+        }
         for (const auto& link : links) {
             if (link.from_pin != recordings->from_pin || link.to_node == node.id) continue;
             const gui::MLNode* reader = FindNodeById(nodes, link.to_node);
-            // A loss's Targets are the prepared features, trimmed as they are.
-            if (!reader || reader->type == gui::NodeType::VoiceActivity || IsLossNode(*reader)) continue;
+            // A loss's Targets are the prepared features, made from what the steps leave.
+            if (!reader || IsRecordingStepNode(reader->type) || IsLossNode(*reader)) continue;
             AddIssue(config, IssueLevel::Error,
-                     "'" + reader->name + "' reads the recordings before '" + node.name + "', which takes the silence "
-                         "out of them for the whole run: wire it from '" + node.name + "'",
+                     "'" + reader->name + "' reads the recordings before '" + node.name + "', which " +
+                         words(node.type).effect + " for the whole run: wire it from '" + node.name + "'",
                      reader->id, reader->name, errors::Compiler::InvalidConnectivity);
         }
     }
@@ -4277,7 +4336,7 @@ void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gu
 void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
                          const std::vector<gui::NodeLink>& links, const std::unordered_set<int>& training_path_ids) {
     if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
-    CheckVoiceActivityPlace(config, nodes, links, training_path_ids);
+    CheckRecordingStepPlaces(config, nodes, links, training_path_ids);
     if (!config.audio_preprocessing.has_feature_node) return;
     const gui::MLNode* feature = FindNodeById(nodes, config.audio_preprocessing.feature_node_id);
     if (!feature) return;
@@ -6018,6 +6077,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
     }
 
     timing("structural_validation");
+    // The recordings without the ones the graph leaves out, for the rest of the
+    // compile (the longest one is the model's input length in Whole clip mode).
+    std::optional<ClipsOfFilteredDataset> filtered_clips;
     // Extract dataset configuration
     if (dataset_node) {
         // dataset_name is what DataInputDialog::Apply writes when a dataset
@@ -6029,6 +6091,11 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
         const gui::MLNode* role_split = FindFirstReachableNodeOfType(
             nodes, data_path, gui::NodeType::DataSplit);
+        if (const auto filters = FiltersOfTrainingFiles(role_split, nodes, links, data_path); !filters.empty()) {
+            CompileMediaRowFilters(filters, config);
+            if (auto clips = ClipsWithoutExcludedFiles(config))
+                filtered_clips.emplace(config.dataset_name, std::move(*clips));
+        }
         if (role_split) {
             bool train_has_connection = false;
             bool train_has_multiple_sources = false;
@@ -6070,7 +6137,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 // fitted on the Train rows (TOFIX178 S0-g4); steps of its
                 // own would not run. The Quality Analyzer (it filters image
                 // files) may stay.
-                bool own_steps = needs_run;
+                bool own_steps = needs_run, filters_files = false;
                 if (const auto* pin = FindInputPinByName(*role_split, pin_name)) {
                     int at = -1;
                     for (const auto& link : links)
@@ -6079,12 +6146,22 @@ TrainingConfiguration GraphCompiler::CompileRun(
                     while (at >= 0 && seen.insert(at).second) {
                         const gui::MLNode* node = FindNodeById(at, nodes);
                         if (!node || IsDatasetSourceType(node->type)) break;
-                        if (node->type != gui::NodeType::QualityAnalyzer) own_steps = true;
+                        if (ReadsMediaFiles(*node, nodes, links)) filters_files |= node->type == gui::NodeType::FilterRows;
+                        else if (node->type != gui::NodeType::QualityAnalyzer) own_steps = true;
                         int next = -1;
                         for (const auto& link : links)
                             if (link.to_node == at) next = link.from_node;
                         at = next;
                     }
+                }
+                if (filters_files && !own_steps) {
+                    AddIssue(config, IssueLevel::Error,
+                             std::string(role_name) +
+                                 " input is read whole, so a Row Filter before it leaves nothing out: connect its Data "
+                                 "Input to the Data Split directly, and take the files you do not want out of its folder",
+                             role_split->id, role_split->name,
+                             errors::Compiler::InvalidConnectivity);
+                    return;
                 }
                 if (own_steps) {
                     AddIssue(config, IssueLevel::Error,
@@ -6827,11 +6904,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          node->id, node->name, errors::Compiler::InvalidConnectivity);
         } else if (unread.size() == 1) {
             const gui::MLNode& feature = *unread.front();
-            // Its frames are the trimmed recordings' with a Voice Activity before it.
+            // Its frames are those of the recordings after the steps before it.
             const gui::NodeLink* recordings = LinkInto(feature, 0, links);
-            if (const gui::MLNode* before = recordings ? FindNodeById(recordings->from_node, nodes) : nullptr;
-                before && before->type == gui::NodeType::VoiceActivity)
+            for (size_t steps = 0; recordings && steps < nodes.size(); ++steps) {
+                const gui::MLNode* before = FindNodeById(recordings->from_node, nodes);
+                if (!before || !IsRecordingStepNode(before->type)) break;
                 ExtractPreprocessing(*before, config);
+                NoteLevelPlace(*before, nodes, links, config);
+                recordings = LinkInto(*before, 0, links);
+            }
             ExtractPreprocessing(feature, config);
             ApplyAudioFeatureShape(feature, purpose, config);
             AddIssue(config, IssueLevel::Info,
@@ -8221,7 +8302,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                     AddIssue(config, IssueLevel::Error, "Quality Analyzer: " + verdict->error,
                              config.image_quality_node_id, quality_name);
                 } else {
-                    config.image_excluded_files = verdict->excluded;
+                    AddExcludedFiles(config.excluded_files, verdict->excluded);
                     AddIssue(config, IssueLevel::Info,
                              "Quality Analyzer leaves out " + std::to_string(verdict->rejected) + " of " +
                                  std::to_string(verdict->total) + " images",
@@ -9363,7 +9444,7 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     const bool whole_classes = config.dataset_roles.policy.whole_classes;
     const SampleSplitSettings split{config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
                                     static_cast<uint32_t>(config.split_seed), shuffled, whole_classes};
-    const auto counts = GraphImageSplit(config.dataset_name, split, config.image_excluded_files);
+    const auto counts = GraphImageSplit(config.dataset_name, split, config.excluded_files);
     if (!counts || !counts->known) return;
     config.image_split = *counts;
     config.image_unreadable_files = counts->unreadable_files;
@@ -10197,8 +10278,8 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 // --- Audio extractors (Phase 2.1) ---
 //
 // The feature node's parameters (has_feature_node), the Voice Activity node's
-// (voice_activity) and the Audio Augmentation node's (has_augmentation,
-// augmentation) go into config.audio_preprocessing.
+// (voice_activity), the Even Out the Level node's (level) and the Audio
+// Augmentation node's (has_augmentation, augmentation) go into config.audio_preprocessing.
 // AudioDatasetBatcher makes the features from this alone; without a feature
 // node the compiler reports CW-C-0205 and the batcher refuses.
 
@@ -10210,6 +10291,12 @@ static void ExtractAudioFeature(const gui::MLNode& node, TrainingConfiguration& 
 
 static void ExtractVoiceActivity(const gui::MLNode& node, TrainingConfiguration& config) {
     if (const std::string error = ReadVoiceActivityNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+}
+
+static void ExtractEvenLevel(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (const std::string error = ReadEvenLevelNode(node, config.audio_preprocessing); !error.empty())
         AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
                  errors::Compiler::InvalidParameter);
 }
@@ -10312,6 +10399,7 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::KaldiFilterbank,    PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::Chroma,             PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::VoiceActivity,      PreprocessingDomain::Audio,       ExtractVoiceActivity},
+    {gui::NodeType::EvenLevel,          PreprocessingDomain::Audio,       ExtractEvenLevel},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
     {gui::NodeType::Pitch,              PreprocessingDomain::Audio,       nullptr},  // CompilePitch reads it
     // Text (Arrow materializer path; extract shape only)
@@ -11903,7 +11991,7 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
         first = &node;
 
         // An unwired pin is the required-input check's.
-        const gui::NodeLink* waveform = PastVoiceActivity(LinkInto(node, 0, links), nodes, links);
+        const gui::NodeLink* waveform = PastRecordingSteps(LinkInto(node, 0, links), nodes, links);
         const bool on_audio = waveform && audio && waveform->from_pin == audio->pin_id;
         if (waveform && !on_audio)
             issue(IssueLevel::Error, name + " measures the recordings: wire it from the Data Loader's audio pin.",

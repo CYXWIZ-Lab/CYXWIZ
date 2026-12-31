@@ -1224,6 +1224,36 @@ void CheckAudioSteps() {
     Check(Contains(plain, "nn.GRU(input_size=64") && noisy == expected,
           "the recordings of a Noise pin are no input of the model, and their name stays on its line");
     Check(!Contains(PyTorchOf(Mlp()), "recordings"), "a graph without audio says nothing of it");
+
+    // The filter that chooses the recordings, then the steps on whole ones in the graph's order.
+    for (const bool level_first : {false, true}) {
+        Graph g;
+        const int level = g.Add(gui::NodeType::EvenLevel, "Level", {{"level_db", "-20"}});
+        const int gru = g.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
+        const int trim = g.Add(gui::NodeType::VoiceActivity, "Trim");
+        const int keep = g.Add(gui::NodeType::FilterRows, "Loud", {{"condition", "level_db >= -35"}});
+        const int input = g.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int split = g.Add(gui::NodeType::DataSplit, "Split");
+        const int loader = g.Add(gui::NodeType::DataLoader, "Loader");
+        const int feature = g.Add(gui::NodeType::MelSpectrogram, "Mel", {{"n_mels", "64"}});
+        const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
+        g.Connect(input, keep);
+        g.Connect(keep, split);
+        g.Connect(split, loader);
+        g.Connect(loader, level_first ? level : trim);
+        g.Connect(level_first ? level : trim, level_first ? trim : level);
+        g.Connect(level_first ? trim : level, feature);
+        g.Connect(feature, gru);
+        g.Connect(gru, head);
+        const std::string code = PyTorchOf(g);
+        const std::string filter = "# - Row Filter 'Loud': condition = level_db >= -35\n";
+        const std::string even = "# - Even Out the Level 'Level': level_db = -20\n", silence = "# - Voice Activity 'Trim'\n";
+        Check(Contains(code, filter + (level_first ? even + silence : silence + even) + "# - Mel Spectrogram 'Mel': n_mels = 64\n") &&
+                  Contains(code, "nn.GRU(input_size=64"),
+              std::string("a Row Filter over the recordings and Even Out the Level are named, ") +
+                  (level_first ? "before" : "after") + " the Voice Activity as the graph has them: " +
+                  code.substr(0, code.find("import")));
+    }
 }
 
 // Branches and image layers (ORA-20, ORA-26): a residual block, a pool.

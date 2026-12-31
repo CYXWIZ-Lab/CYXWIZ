@@ -1,6 +1,7 @@
 #include "engine_graph_training_dispatch.h"
 
 #include "../core/data_registry.h"
+#include "../core/media_row_filter.h"
 #include "../core/media_training_recipe.h"
 #include "../core/run_resolver.h"
 #include "../core/studio_restart.h"
@@ -30,11 +31,12 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
                          image->num_images, image->num_classes);
             return cyxwiz::ImageTrainingRecipe(std::move(*image), bind_sources ? &run : nullptr);
         }
-        if (const auto audio = registry.CopyAudioDatasetEntry(name)) {
+        if (auto audio = registry.CopyAudioDatasetEntry(name)) {
+            *audio = cyxwiz::WithoutExcludedFiles(std::move(*audio), name, run);
             spdlog::info("GraphTrainingRecipe: audio training: dataset={}, {} samples, {} classes, feature_type={}",
                          name, audio->num_samples, audio->num_classes,
                          static_cast<int>(run.audio_preprocessing.feature_type));
-            return cyxwiz::AudioTrainingRecipe(*audio, bind_sources ? &run : nullptr);
+            return cyxwiz::AudioTrainingRecipe(std::move(*audio), bind_sources ? &run : nullptr);
         }
         // Raw text also keeps its table under the same name; it trains only
         // through a tokenized (or vectorized) table.

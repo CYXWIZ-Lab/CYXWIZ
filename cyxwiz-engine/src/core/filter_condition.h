@@ -6,11 +6,13 @@
 //   condition  := term (OR term)*
 //   term       := factor (AND factor)*
 //   factor     := '(' condition ')' | column op literal | column IS [NOT] EMPTY
+//                 | column [NOT] IN '(' literal (',' literal)* ')'
 //   column     := name | "quoted name"
 //   op         := = | == | != | <> | < | > | <= | >=
 //   literal    := 'text' | number | true | false
 //
-// EMPTY is a missing value; for text, also ''.
+// EMPTY is a missing value; for text, also ''. IN is a word only after a
+// column (a column may be called in), and its literals are texts or numbers.
 
 #include <optional>
 #include <string>
@@ -27,10 +29,12 @@ enum class FilterConditionTokenKind {
     Is,
     Not,
     Empty,
+    In,
     And,
     Or,
     LeftParen,
     RightParen,
+    Comma,
     End,
 };
 
@@ -47,7 +51,7 @@ bool TokenizeFilterCondition(const std::string& condition,
 
 // ---- The dialog's rows ----
 
-enum class FilterOp { Is, IsNot, MoreThan, LessThan, AtLeast, AtMost, IsEmpty, IsNotEmpty };
+enum class FilterOp { Is, IsNot, MoreThan, LessThan, AtLeast, AtMost, IsEmpty, IsNotEmpty, OneOf, NoneOf };
 enum class FilterValueKind { Number, Text, TrueFalse };
 
 struct FilterRow {
@@ -56,15 +60,18 @@ struct FilterRow {
     FilterOp op = FilterOp::Is;
     FilterValueKind kind = FilterValueKind::Text;
     std::string value;     // the number, the text, or "true" / "false"; unused for the empty tests
+    std::vector<std::string> values;  // is one of / is none of: the list, instead of `value`
 };
 
 // "is", "is not", "is more than", ...
 const char* FilterOpWords(FilterOp op);
-// Text and true/false values compare only with is / is not (and the empty
-// tests, which any column has).
+// Text compares only with is / is not and the lists, true/false with is / is
+// not (and the empty tests, which any column has).
 bool FilterOpAllowed(FilterOp op, FilterValueKind kind);
 // is empty / is not empty take no value.
 bool FilterOpTakesValue(FilterOp op);
+// is one of / is none of take a list of values.
+bool FilterOpTakesList(FilterOp op);
 
 // What is wrong with a row, or empty when it can run.
 std::string FilterRowProblem(const FilterRow& row);

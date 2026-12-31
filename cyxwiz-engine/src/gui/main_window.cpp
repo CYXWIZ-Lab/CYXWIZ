@@ -7111,7 +7111,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             trained.split_seed != config.split_seed ||
             trained.dataset_roles.policy.shuffle != config.dataset_roles.policy.shuffle ||
             trained.dataset_roles.policy.whole_classes != config.dataset_roles.policy.whole_classes ||
-            trained.image_excluded_files != config.image_excluded_files)
+            trained.excluded_files != config.excluded_files)
             spdlog::warn("Run Test: the Data Split changed since the model trained; testing the test part of the "
                          "split it trained with ({:.2f} / {:.2f} / {:.2f}, seed {})", trained.train_ratio, trained.val_ratio,
                          trained.test_ratio, trained.split_seed);
@@ -7122,7 +7122,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         config.split_seed = trained.split_seed;
         config.dataset_roles.policy.shuffle = trained.dataset_roles.policy.shuffle;
         config.dataset_roles.policy.whole_classes = trained.dataset_roles.policy.whole_classes;
-        config.image_excluded_files = trained.image_excluded_files;
+        config.excluded_files = trained.excluded_files;
     }
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision

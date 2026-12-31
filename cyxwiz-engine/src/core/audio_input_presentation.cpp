@@ -892,6 +892,20 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
         rows.push_back({"Matches", "The rule written out frame by frame in float64; no library computes it."});
         return rows;
     }
+    if (node.type == ::gui::NodeType::EvenLevel) {
+        AudioPreprocessingConfig read;
+        if (!ReadEvenLevelNode(node, read).empty()) return rows;  // the settings say what is wrong
+        const audio::LevelSpec& level = read.level->spec;
+        rows.push_back({"Computes",
+                        "One gain for each recording: what brings its root mean square to " + Plain(level.target_db) +
+                            " dB, but no sample above " + Plain(level.peak_db) + " dB and no more than " +
+                            Plain(level.most_gain_db) + " dB. The clip is cut from the result."});
+        rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), once for every recording, "
+                                   "into the prepared audio set."});
+        rows.push_back({"Runs in", "Train, Validation, Test, Run Test and Local Debug: every recording alike."});
+        rows.push_back({"Matches", "torch's root mean square and peak, and torchaudio.functional.gain."});
+        return rows;
+    }
     if (node.type == ::gui::NodeType::Pitch) {
         AudioPitchConfig pitch;
         if (!ReadPitchNode(node, pitch).empty()) return rows;  // the settings say what is wrong

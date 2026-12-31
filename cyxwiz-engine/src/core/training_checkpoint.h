@@ -247,7 +247,7 @@ struct CheckpointDataSplit {
     float train = 0.8f, val = 0.1f, test = 0.1f;
     bool stratified = false;
     int seed = 42;
-    std::vector<std::string> excluded_files;  // images a Quality node left out
+    std::vector<std::string> excluded_files;  // what a Quality Analyzer or a Row Filter left out
     // The Data Split's own Shuffle (on in checkpoints that did not record it).
     bool shuffle{true};
     // The column whose rows the split kept together (SplitPolicy::group_column);
