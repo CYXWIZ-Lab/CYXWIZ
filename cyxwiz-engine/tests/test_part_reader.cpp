@@ -229,6 +229,23 @@ void TestMissing() {
     Check(!Refusal([] { Loader(TableOf({{"t", Texts({std::nullopt, std::nullopt})}}), "t: category(t)"); }).empty(), "a column with only empty cells is refused");
 }
 
+void TestPreparedAgain() {
+    // One set, split twice, as folds are: nothing of the first split is left.
+    const auto table = TableOf({{"who", Texts({"b", "c", "a"})}, {"t", Texts({"aaaaaaaa", "a", "b"})}, {"l", Texts({"1 2 3 4", "1", "2"})}});
+    Loader loader(table, "who: category(who); t: text(t) shorter=set; l: number_list(l) shorter=set", "", {0, 3, 0});
+    std::vector<FittedStep> fitted;
+    const std::vector<int8_t> other = {3, 0, 0};
+    PartPreparation preparation;
+    preparation.parts = other;
+    preparation.fitted = &fitted;
+    const std::string refused = Refusal([&] { loader.readers->Prepare(preparation); });
+    Check(refused.empty(), "readers prepared for another split number its own Train rows: " + refused);
+    if (!refused.empty()) return;
+    const auto fields = loader.Read({1, 2});
+    Check(Is(fields[0], DataType::Int64, {2}, {1, 0}) && fitted.size() == 1 && fitted[0].text.at("values") == std::vector<std::string>{"a", "c"}, "with the values they hold");
+    Check(fields[1].values.Shape() == std::vector<size_t>{2, 1} && fields[2].values.Shape() == std::vector<size_t>{2, 1}, "and are as wide as its longest row, not the first split's");
+}
+
 void TestRefusals() {
     const auto table = TableOf({{"t", Texts({"1", "abc"})}, {"day", Cells<arrow::Date32Builder, int32_t>({1, 2})}, {"f", Texts({"a.wav", "b.wav"})}});
     const std::string word = Refusal([&] { Loader(table, "Data: numbers(t)"); });
@@ -367,6 +384,7 @@ int main() {
         TestText();
         TestNumberLists();
         TestMissing();
+        TestPreparedAgain();
         TestRefusals();
         TestReaderFromOutside();
         TestSpeed();

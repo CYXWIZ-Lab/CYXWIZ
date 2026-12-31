@@ -257,13 +257,14 @@ private:
 
 class CategoryReader final : public TableReader {
 public:
-    explicit CategoryReader(const PartSource& source) : TableReader(source), policy_(source.classes) {
+    explicit CategoryReader(const PartSource& source) : TableReader(source), classes_(source.classes) {
         if (!IsText(Column()) && !IsNumericBatchFeatureType(Column().type()) && Column().type()->id() != arrow::Type::BOOL)
             RefuseStored(0, "Category reads whole numbers and texts");
     }
 
     bool Prepare(const PartPreparation& preparation) override {
         // The label's numbers that are its classes are read where they lie.
+        policy_ = classes_;
         if (policy_ && policy_->classes.empty() && !IsText(Column())) return true;
         if (!policy_) {
             RefuseNumbersNotToldApart(preparation);
@@ -389,7 +390,8 @@ private:
         return true;
     }
 
-    std::shared_ptr<const LabelPolicy> policy_;
+    const std::shared_ptr<const LabelPolicy> classes_;  // the run's, for its label
+    std::shared_ptr<const LabelPolicy> policy_;         // those, else the values numbered here
     std::vector<int32_t> ids_;  // one a row; empty: the column's own numbers are the classes
 };
 
@@ -407,6 +409,7 @@ public:
     bool Prepare(const PartPreparation& preparation) override {
         ids_ = {};
         ids_.starts.reserve(rows_ + 1);
+        format_.longest = 1;
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
             if (!cell.empty() && preparation.Uses(static_cast<size_t>(row))) encode_(cell, ids_.values);
             ids_.EndRow(pin_.cut_after);
@@ -466,6 +469,7 @@ public:
     }
 
     bool Prepare(const PartPreparation& preparation) override {
+        format_.longest = 1;
         if (IsText(Column())) return Parse(preparation);
         int64_t row = 0;
         for (const auto& chunk : Column().chunks()) {
