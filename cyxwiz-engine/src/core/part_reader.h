@@ -1,0 +1,219 @@
+#pragma once
+
+// The rows of a batch for one pin of the Data Loader (TOFIX222). A type of data
+// (data_types.h) gives a reader; a reader says what its rows are (PartFormat)
+// and writes the ones asked for into memory the caller keeps from batch to
+// batch; ReadPart joins them: stacked, or filled up to the longest with their
+// lengths beside. Which rows make a batch is the row order's business, what a
+// pin is for is the wire's: a reader knows neither.
+//
+// How the other types fit, whose readers come from the image, audio and speech
+// batchers:
+// - Pictures: a row is {height, width, channels} of one size, made in Write by
+//   the reader's own WorkerPool (a call is one batch, so it splits the rows
+//   between its threads), or gathered from a set that lies on the device in
+//   WriteOnDevice. Random changes are drawn from the row, the round and the
+//   place in the epoch's order (BatchRows), only when `training`, so a resumed
+//   epoch and a row that comes twice in a batch get the draws they should.
+// - Sounds: rows have steps (frames) and {bands}. The features are the
+//   reader's: made once in Prepare and kept, or in WriteOnDevice for a clip
+//   whose window is drawn. Lengths gives each row's frames for the draw.
+// - A value that depends on another pin (durations fitted to a sound's frames,
+//   its pitch on the same frames): the reader names that pin in Reads(), is
+//   prepared after it, and asks it for the Lengths of the rows it fits. Two
+//   pins of the same lengths are given the same number of steps when their
+//   formats have the same `longest`, `multiple` and `above`.
+
+#include "batch_uploads.h"
+#include "data_parts.h"
+#include "data_types.h"
+#include "dataset_batcher.h"
+#include "fitted_step.h"
+#include "missing_columns.h"
+
+#include <arrow/type_fwd.h>
+#include <cyxwiz/tensor.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cyxwiz {
+
+struct LabelPolicy;
+struct TrainingConfiguration;
+
+// What one batch asks of every reader.
+struct BatchRows {
+    std::span<const uint32_t> rows;  // positions in the set, in the batch's order; a row may come more than once
+    bool training = false;           // random changes are made; never for Validation and Test
+    uint64_t round = 0;              // the epoch
+    uint64_t first = 0;              // the place of rows[0] in the epoch's order
+};
+
+// What a reader's rows are, known after Prepare.
+struct PartFormat {
+    DataType dtype = DataType::Float32;
+    std::vector<size_t> row;  // a row's axes after its steps: {} one value, {784} columns, {40} bands
+    // Rows have their own number of steps: a batch is [rows, steps, row...], and
+    // PaddedBatchSteps rounds the steps with `multiple` and `above`.
+    bool steps = false;
+    size_t longest = 1;  // the most steps of any row the run reads (after Cut after)
+    size_t multiple = 1, above = 0;
+    double filler = 0.0;  // what shorter rows are filled up with
+
+    size_t RowBytes() const;  // of one step, or of a row without steps
+};
+
+// A text as ids of a vocabulary: the ids of `text` appended to `ids`.
+using TextEncoder = std::function<void(std::string_view text, std::vector<int32_t>& ids)>;
+
+// What a type makes its reader from.
+struct PartSource {
+    DataPin pin;
+    std::shared_ptr<arrow::Table> table;  // the set's rows; null when they are files alone
+    std::vector<int> columns;             // the table's columns the pin reads, by position (ColumnsOfPin)
+    std::string folder;                   // where the files its cells name are
+    // The run's classes when the pin is the label (label_policy.h): the reader
+    // uses them and fits none. Null: a Category's values are numbered from the
+    // Train rows.
+    std::shared_ptr<const LabelPolicy> classes;
+    TextEncoder encode;    // a Text pin's vocabulary
+    int32_t pad_id = 0;    // and what fills its shorter rows
+    // The run (a picture's size, a sound's features and Normalize); null in tests.
+    const TrainingConfiguration* run = nullptr;
+};
+
+class PartReader;
+
+struct PartPreparation {
+    // Each row's part of the split: 0 Train, 1 Validation, 2 Test, any other
+    // number: a row the run does not read. Empty: every row is a Train row.
+    std::span<const int8_t> parts;
+    std::function<bool()> stopped;  // asked now and then; may be empty
+    // What was fitted on the Train rows (fitted_step.h), by pin (FittedStep::node):
+    // a step that is there is used, else the reader fits one and adds it, unless
+    // `may_fit` is false (a trained model's run): then it throws. Null: fit.
+    std::vector<FittedStep>* fitted = nullptr;
+    bool may_fit = true;
+    // The readers that were prepared before, by pin name.
+    const std::map<std::string, const PartReader*>* prepared = nullptr;
+
+    int PartOf(size_t row) const { return parts.empty() ? 0 : parts[row]; }
+    bool Uses(size_t row) const { return PartOf(row) >= 0 && PartOf(row) <= 2; }
+};
+
+// Reused by every Write of one caller.
+struct PartScratch {
+    std::vector<int64_t> rows;
+    std::vector<int32_t> ids;
+};
+
+// After Prepare a reader is only read: several callers may use one, each with
+// its own memory.
+class PartReader {
+public:
+    // Throws when the pin asks for what its type does not have.
+    explicit PartReader(const PartSource& source);
+    virtual ~PartReader() = default;
+    PartReader(const PartReader&) = delete;
+    PartReader& operator=(const PartReader&) = delete;
+
+    // The pins whose readers must be prepared before this one.
+    virtual std::vector<std::string> Reads() const { return {}; }
+    // The columns with missing cells, for the one refusal of the whole loader.
+    virtual void CountMissing(std::vector<MissingColumn>& /*missing*/) const {}
+    // Everything that is done once for the run. False: it was stopped. Throws,
+    // naming the pin, the column and the row, for data that cannot be read.
+    virtual bool Prepare(const PartPreparation& preparation) = 0;
+
+    // Each row's steps (Format().steps), one per row of the batch.
+    virtual void Lengths(const BatchRows& /*batch*/, int32_t* /*lengths*/) const {}
+    // The rows one after another at `out`, each Format().RowBytes() x max(steps, 1)
+    // bytes; with steps only a row's own `lengths` are written: the join fills
+    // the rest. `lengths` is empty without steps.
+    virtual void Write(const BatchRows& batch, std::span<const int32_t> lengths, size_t steps, std::byte* out,
+                       PartScratch& scratch) const = 0;
+    // A reader whose values are made on the device gives the whole batch here,
+    // filled up, and returns true; Write is then not called.
+    virtual bool WriteOnDevice(const BatchRows& /*batch*/, std::span<const int32_t> /*lengths*/, size_t /*steps*/,
+                               Tensor& /*values*/) const {
+        return false;
+    }
+
+    const PartFormat& Format() const { return format_; }
+    const DataPin& Pin() const { return pin_; }
+    const ShorterRows* Shorter() const { return shorter_ ? &*shorter_ : nullptr; }
+
+protected:
+    // "Pin 'speaker', column 'who': "
+    std::string Where(const std::string& column) const;
+
+    const DataPin pin_;
+    PartFormat format_;
+
+private:
+    std::optional<ShorterRows> shorter_;
+};
+
+// The reader of `source.pin`, from its type. Throws, saying what to do, when
+// the type is not registered or has no reader.
+std::unique_ptr<PartReader> MakePartReader(const PartSource& source);
+
+// One pin's part of a batch. `memory` is the caller's, kept from batch to
+// batch: its buffers grow to the largest batch and stay.
+struct PartMemory {
+    std::vector<std::byte> values;
+    std::vector<int32_t> lengths;
+    PartScratch scratch;
+};
+BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory& memory);
+
+// The readers of the pins a run uses, over one set of `rows` rows.
+class PartReaders {
+public:
+    PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows);
+
+    // Refuses missing values, all pins in one message (missing_values.h), then
+    // prepares the readers, a pin that another one reads first. False: stopped.
+    bool Prepare(PartPreparation preparation);
+    // A field a pin, in the pins' order. One caller at a time. No rows: no fields.
+    std::vector<BatchField> Read(const BatchRows& batch);
+
+    const PartReader* Find(const std::string& pin) const;
+
+private:
+    std::vector<std::unique_ptr<PartReader>> readers_;
+    std::vector<PartMemory> memory_;  // one a reader
+    size_t rows_;
+};
+
+// The built-in types' readers, over a table's columns. Columns stored as
+// numbers or as lists of numbers are read where they lie; texts are made into
+// numbers once. Missing cells (empty, NaN, an empty text) are refused.
+//
+// Numbers: [rows, columns], every column of the pin; true / false as 1 / 0.
+std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source);
+// Category: a class number a row. The values of the Train rows are numbered in
+// the order of class names (SortClassNames; numbers in number order), and a
+// value only Validation or Test rows hold is refused. With the run's classes
+// (PartSource::classes): theirs. A binary loss's targets that are kept as
+// probabilities are no classes: Numbers reads them.
+std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source);
+// Text: each row's token ids, made once by PartSource::encode.
+std::unique_ptr<PartReader> MakeTextReader(const PartSource& source);
+// Number list: each row's numbers. Stored as whole numbers it refuses a
+// fraction instead of rounding it.
+std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source);
+
+// The step a Category pin fits (fitted_step.h): its values by class number.
+inline constexpr const char* kCategoryValues = "category_values";
+
+}  // namespace cyxwiz
