@@ -328,6 +328,59 @@ void TestNamesWithoutExtension(const fs::path& project) {
     Check(index->files_read == 2, "and only those two again: " + std::to_string(index->files_read));
 }
 
+// The labels file was changed after the set was loaded.
+void TestLabelsFileChanged(const fs::path& project) {
+    std::printf("A labels file changed after Apply\n");
+    const fs::path set = project / "changed";
+    std::string rows[4];
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = "clip" + std::to_string(i);
+        WriteAudio(set / (i == 3 ? "in" : "") / (name + ".wav"), kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+        rows[i] = (i == 3 ? "in//" : "") + name + (i % 2 ? ".wav" : "") + (i < 2 ? ",x,near\n" : ",y,far\n");
+    }
+    const std::string header = "file,label,mic\n";
+    Write(set / "labels.csv", header + rows[0] + rows[1] + rows[2] + rows[3]);
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto names = [&] {
+        const auto index = BuildSoundIndex(entry);
+        std::string text;
+        for (const auto& category : index->categories) text += category.name + " ";
+        return text;
+    };
+    Check(names() == "class mic ", "its columns group the recordings: " + names());
+    Write(set / "labels.csv", header + rows[2] + rows[3] + rows[0] + rows[1]);
+    Check(names() == "class ", "in another order, its rows are other recordings: " + names());
+    Write(set / "labels.csv", header + "clip0,x,near\nclip1.wav,y,near\nclip2,y,far\nin/clip3.wav,x,far\n");
+    Check(names() == "class ", "with other labels, they are not those that were loaded: " + names());
+}
+
+// Saved by a program that writes Windows-1252.
+void TestNotUtf8(const fs::path& project) {
+    std::printf("A labels file that is not UTF-8\n");
+    const fs::path set = project / "latin";
+    std::string csv = "file,label,room,text\n";
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = "clip" + std::to_string(i) + ".wav";
+        WriteAudio(set / name, kWav, 8000, Tone(1600, 200.0 + 20.0 * i, 8000));
+        csv += name + (i < 2 ? ",gr\xFCn,K\xFC" "che" : ",blau,Bad") + ",Satz \xE4 " + std::to_string(i) + "\n";
+    }
+    Write(set / "labels.csv", csv);
+    Entry entry;
+    entry.folder_path = set;
+    entry.labeled_subdirs = false;
+    entry.csv_path = set / "labels.csv";
+    entry.target_sr = 8000;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto index = BuildSoundIndex(entry);
+    const auto valid = cyxwiz::SoundIndexTable(*index)->ValidateFull();
+    Check(valid.ok(), "the index is a table a query can read: " + valid.ToString());
+}
+
 // One decode for the check of a set and for its index.
 void TestHeardWhileChecked(const fs::path& project) {
     std::printf("Listened to while they are checked\n");
@@ -477,6 +530,8 @@ int main() {
         TestFullScale(project);
         TestOutOfReach(project);
         TestNamesWithoutExtension(project);
+        TestLabelsFileChanged(project);
+        TestNotUtf8(project);
         TestHeardWhileChecked(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {

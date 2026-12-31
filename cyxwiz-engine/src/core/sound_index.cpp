@@ -189,6 +189,24 @@ AudioFileFacts Hear(const fs::path& file, SoundFacts& facts) {
     return checked;
 }
 
+// Text as the Engine shows it and a table holds it: UTF-8. A labels file in
+// another encoding is read as Latin-1, a character a byte.
+std::string Utf8(std::string text) {
+    if (IsUtf8(text)) return text;
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char byte : text) {
+        const auto c = static_cast<unsigned char>(byte);
+        if (c < 0x80) {
+            out += byte;
+        } else {
+            out += static_cast<char>(0xC0 | c >> 6);
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
 // ---- What was kept ----
 
 struct KeptFacts {
@@ -344,10 +362,27 @@ samples::Category CategoryOf(std::string name, const std::vector<std::string_vie
     for (const std::string_view cell : cells)
         if (!cell.empty() && index.emplace(cell, 0).second) category.values.emplace_back(cell);
     SortClassNames(category.values);
-    for (size_t v = 0; v < category.values.size(); ++v) index[category.values[v]] = static_cast<int32_t>(v);
+    for (size_t v = 0; v < category.values.size(); ++v) index.at(category.values[v]) = static_cast<int32_t>(v);
     category.of_row.reserve(cells.size());
     for (const std::string_view cell : cells) category.of_row.push_back(cell.empty() ? -1 : index.at(cell));
+    for (std::string& value : category.values) value = Utf8(std::move(value));
     return category;
+}
+
+// Whether a labels file's cell can name the file at `path`: with or without its
+// extension, and with none, some or more of its folders.
+bool Names(std::string_view cell, std::string_view path) {
+    const auto take_last = [](std::string_view& text) {
+        const size_t slash = text.find_last_of("/\\");
+        const std::string_view part = text.substr(slash + 1);  // npos + 1: all of it
+        text = slash == std::string_view::npos ? std::string_view() : text.substr(0, slash);
+        return part;
+    };
+    const std::string_view wanted = take_last(cell), file = take_last(path);
+    if (!file.starts_with(wanted) || (file.size() > wanted.size() && file[wanted.size()] != '.')) return false;
+    while (!cell.empty() && !path.empty())
+        if (take_last(cell) != take_last(path)) return false;
+    return true;
 }
 
 bool SameName(std::string_view a, std::string_view b) { return a.size() == b.size() && samples::Contains(a, b); }
@@ -362,18 +397,19 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
     if (!manifest.paired && !entry.Unlabeled() && !manifest.class_names.empty()) {
         samples::Category& classes = out.emplace_back();
         classes.name = "class";
-        classes.values = manifest.class_names;
+        for (const std::string& name : manifest.class_names) classes.values.push_back(Utf8(name));
         for (const auto& row : manifest.rows) classes.of_row.push_back(row.label);
     }
     if (!manifest.group_column.empty()) {
         samples::Category& groups = out.emplace_back();
         groups.name = manifest.group_column;
-        groups.values = manifest.group_names;
+        for (const std::string& name : manifest.group_names) groups.values.push_back(Utf8(name));
         for (const auto& row : manifest.rows) groups.of_row.push_back(row.group);
     }
     if (entry.csv_path.empty()) return;
 
-    // The file as the listing read it: one row of cells per manifest row.
+    // The file as the listing read it: one row of cells per manifest row. One
+    // that was changed since says it of other recordings.
     const PairedSpeechHead table =
         ReadPairedSpeechHead(entry.csv_path, entry.delimiter, entry.has_header, entry.quote, count + 1);
     if (!table.error.empty() || table.rows.size() != count) {
@@ -384,6 +420,11 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
         return FindPairedSpeechColumn(table.columns, role, picked);
     };
     const int files = known(PairedSpeechRole::Audio, entry.filename_col);
+    for (size_t r = 0; r < count && files >= 0; ++r) {
+        if (static_cast<size_t>(files) >= table.rows[r].size() || manifest.rows[r].modified == 0) continue;
+        const std::string &cell = table.rows[r][static_cast<size_t>(files)], &path = manifest.rows[r].path;
+        if (!Names(cell, path) && !Names(GenericPathText(PathFromText(cell).lexically_normal()), path)) return;
+    }
     const int text = known(PairedSpeechRole::Text, entry.text_col);
     const int durations = known(PairedSpeechRole::Durations, entry.durations_col);
     // The label column is the one whose cells are the classes: named, or
@@ -395,13 +436,11 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
                 return false;
         return true;
     };
-    bool label_seen = false;
+    bool label_seen = manifest.paired;
+    const size_t of_manifest = out.size();
     for (size_t c = 0; c < table.columns.size(); ++c) {
         const auto column = static_cast<int>(c);
         if (column == files || column == durations) continue;
-        const bool taken = std::any_of(out.begin(), out.end(),
-                                       [&](const samples::Category& have) { return SameName(have.name, table.columns[c]); });
-        if (taken) continue;
         std::vector<std::string_view> cells(count);
         for (size_t r = 0; r < count; ++r)
             if (c < table.rows[r].size()) cells[r] = table.rows[r][c];
@@ -409,6 +448,9 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
             label_seen = true;
             continue;
         }
+        const bool taken = std::any_of(out.begin(), out.end(),
+                                       [&](const samples::Category& have) { return SameName(have.name, table.columns[c]); });
+        if (taken) continue;
         if (manifest.paired && column == text) continue;
         samples::Category category = CategoryOf(table.columns[c], cells);
         const size_t values = category.values.size();
@@ -417,8 +459,13 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
             out.push_back(std::move(category));
         } else if (column == text) {
             index.texts.reserve(count);
-            for (const std::string_view cell : cells) index.texts.emplace_back(cell);
+            for (const std::string_view cell : cells) index.texts.push_back(Utf8(std::string(cell)));
         }
+    }
+    // No column has the labels that were loaded: the file has others now.
+    if (!label_seen) {
+        out.resize(of_manifest);
+        index.texts.clear();
     }
 }
 
@@ -674,7 +721,7 @@ std::shared_ptr<arrow::Table> SoundIndexTable(const SoundIndex& index) {
         const std::string_view words = index.Text(r);
         any_text = any_text || !words.empty();
         (void)path.Append(PathText(index.Path(r)));
-        (void)file.Append(index.File(r));
+        (void)file.Append(Utf8(std::string(index.File(r))));
         Append(text, !words.empty(), words);
         Append(seconds, read, f.Seconds());
         Append(rate, read, f.sample_rate);
