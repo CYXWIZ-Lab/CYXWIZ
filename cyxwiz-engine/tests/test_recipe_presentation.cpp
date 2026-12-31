@@ -229,6 +229,14 @@ void TestAdditions() {
     Check(filters >= 5, "every filter it offers runs on the index");
 }
 
+void Apply(Graph& g, const cyxwiz::LeaveOutEdit& edit) {
+    using What = cyxwiz::LeaveOutEdit::What;
+    if (edit.what == What::Add) AddAfter(g, edit.node_id, T::FilterRows, cyxwiz::kLeaveOutName, edit.parameters);
+    if (edit.what == What::Set)
+        for (const auto& [name, value] : edit.parameters) g.Node(edit.node_id).parameters[name] = value;
+    if (edit.what == What::Remove) Remove(g, edit.node_id);
+}
+
 void TestFilters() {
     std::cout << "filters\n";
     Graph g = Voices();
@@ -241,17 +249,20 @@ void TestFilters() {
     Check(Has(page.Rows()[1].what, "a/c0.wav") && Has(page.Rows()[1].what, "1 of 21 recordings left out"), page.Rows()[1].what);
     Check(Drag(g, "Leave out", "").empty() && Named(g, "Leave out") == PageOf(g).Rows()[0].node_id, "they change places");
     Check(Has(Drag(g, "Loud enough", "Voice Activity"), "used at all"), Drag(g, "Loud enough", "Voice Activity"));
+
+    // A filter on another way out of the Data Input is not one of the run's.
+    Graph branched = g;
+    const int aside = branched.Add(T::FilterRows, "Aside", {{"condition", cyxwiz::LeaveOutCondition({"a/c3.wav"})}});
+    branched.Link(kInput, aside);
+    const size_t run = Compile(branched).excluded_files.size();
+    Check(PageOf(branched).Filters() == 2 && !RowOf(PageOf(branched), "Aside") && run == Compile(g).excluded_files.size(),
+          "a filter that no training reads is not on the page: " + Names(PageOf(branched)));
+    const auto more = cyxwiz::PlanLeaveOut({"b/c1.wav"}, true, kInput, branched.nodes, branched.links);
+    Apply(branched, more);
+    Check(Compile(branched).excluded_files.size() == run + 1, "and Leave out goes to the one the run reads");
     Check(Has(Drag(g, "Voice Activity", ""), "comes after the steps that leave recordings out"), Drag(g, "Voice Activity", ""));
     Check(Drag(g, "Voice Activity", "Loud enough") == "nothing" && Drag(g, "Even Out the Level", "Loud enough").empty(),
           "the other steps move among themselves behind them");
-}
-
-void Apply(Graph& g, const cyxwiz::LeaveOutEdit& edit) {
-    using What = cyxwiz::LeaveOutEdit::What;
-    if (edit.what == What::Add) AddAfter(g, edit.node_id, T::FilterRows, cyxwiz::kLeaveOutName, edit.parameters);
-    if (edit.what == What::Set)
-        for (const auto& [name, value] : edit.parameters) g.Node(edit.node_id).parameters[name] = value;
-    if (edit.what == What::Remove) Remove(g, edit.node_id);
 }
 
 void TestLeaveOut() {
@@ -351,6 +362,33 @@ void TestPictures() {
           "the filter stays before the Resize, and that before the steps");
     const auto offers = page.Additions(Group::First);
     Check(!offers.empty() && offers[0].type == T::FilterRows && offers[0].after == 9, "another filter goes after the first");
+
+    // Resize, an OpenCV step, a random one: dropped on itself, on either half,
+    // each says nothing and changes nothing.
+    cyxwiz::image_recipe::View view;
+    view.known = true;
+    const auto step = [&view](int id, const char* name, cyxwiz::image_recipe::Group group, bool opencv, bool random) {
+        cyxwiz::image_recipe::Row row;
+        row.node_id = id;
+        row.name = name;
+        row.group = group;
+        row.opencv = opencv;
+        row.random = random;
+        view.rows.push_back(row);
+    };
+    step(2, "Resize", cyxwiz::image_recipe::Group::Resize, false, false);
+    step(3, "Contrast", cyxwiz::image_recipe::Group::Once, true, false);
+    step(4, "Flip", cyxwiz::image_recipe::Group::PerBatch, false, true);
+    const recipe::Recipe three(1, {filter}, cyxwiz::image_recipe::StepsOf(view, 2));
+    std::string said;
+    bool still = three.Rows().size() == 4;
+    for (size_t row = 0; row < three.Rows().size(); ++row)
+        for (const long long after : {static_cast<long long>(row) - 1, static_cast<long long>(row)}) {
+            said += three.MoveRefusal(row, after);
+            still = still && three.MoveChangesNothing(row, after);
+        }
+    Check(still && said.empty(), "a step dropped on itself stays, without a reason: " + said);
+    Check(Has(three.MoveRefusal(3, 1), "Contrast"), "a real move is still refused: " + three.MoveRefusal(3, 1));
 }
 
 }  // namespace

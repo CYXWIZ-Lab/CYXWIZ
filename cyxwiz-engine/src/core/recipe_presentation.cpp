@@ -2,10 +2,12 @@
 
 #include "count_text.h"
 #include "graph_compiler.h"
+#include "graph_topology_utils.h"
 #include "leave_out.h"
 #include "media_row_filter.h"
 
 #include <algorithm>
+#include <unordered_set>
 #include <utility>
 
 namespace cyxwiz::recipe {
@@ -31,17 +33,26 @@ std::string FilterText(const Filter& filter, const char* many) {
     return text;
 }
 
+// Dropped on itself, or after the row before it.
+bool StaysThere(size_t from, long long after) {
+    const auto row = static_cast<long long>(from);
+    return after == row || after == row - 1;
+}
+
 }  // namespace
 
 std::vector<Filter> FiltersOf(int input_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                               const TrainingConfiguration* config) {
     std::vector<Filter> filters;
-    // Along the links from the Data Input while the steps leave files out.
+    // Along the links from the Data Input while the steps leave files out: the
+    // way what trains goes, or any in a graph that reads them nowhere yet.
+    const int feeder = TrainingInputFeeder(nodes, links);
+    const auto way = feeder < 0 ? std::unordered_set<int>{} : CollectAncestorNodeIds(feeder, links);
     int at = input_id;
     for (size_t steps = 0; steps < nodes.size(); ++steps) {
         const gui::MLNode* next = nullptr;
         for (const auto& link : links) {
-            if (link.from_node != at) continue;
+            if (link.from_node != at || (way.contains(input_id) && !way.contains(link.to_node))) continue;
             const auto to = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) { return n.id == link.to_node; });
             if (to != nodes.end() && ReadsMediaFiles(*to, nodes, links)) next = &*to;
         }
@@ -86,6 +97,7 @@ Recipe::Recipe(int input_id, const std::vector<Filter>& filters, std::shared_ptr
 
 std::string Recipe::MoveRefusal(size_t from, long long after) const {
     if (from >= rows_.size() || after >= static_cast<long long>(rows_.size())) return "There is no such step.";
+    if (StaysThere(from, after)) return {};
     const auto filters = static_cast<long long>(filters_);
     if (from < filters_)
         return after < filters ? std::string()
@@ -98,6 +110,7 @@ std::string Recipe::MoveRefusal(size_t from, long long after) const {
 
 bool Recipe::MoveChangesNothing(size_t from, long long after) const {
     if (from >= rows_.size() || after >= static_cast<long long>(rows_.size())) return true;
+    if (StaysThere(from, after)) return true;
     const int before = NodeBefore(from, after);
     return before == rows_[from].node_id || before == NodeBefore(from, static_cast<long long>(from) - 1);
 }
