@@ -16,6 +16,13 @@
 
 namespace cyxwiz {
 
+struct SoundFacts;
+
+// A recording's small wave (sound_index.h) at its true level, for a tile or a
+// row of many, or a warning sign when it cannot be read. `playing_at`: where it
+// plays, in seconds; below 0: it does not.
+void DrawSmallWave(const SoundFacts& facts, const ImVec2& at, const ImVec2& size, double playing_at = -1.0);
+
 class SoundView {
 public:
     SoundView() = default;

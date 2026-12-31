@@ -128,9 +128,9 @@ private:
     std::vector<float> loudness_;  // the mean square of each whole piece
 };
 
-// Reads a file. `known`: what the manifest found in it; without a valid one
-// the file is checked first. Never throws.
-SoundFacts ReadSoundFacts(const fs::path& file, const AudioFileFacts& known) {
+// `known`: what the manifest found in the file; without a valid one the file is
+// checked first. Never throws.
+SoundFacts ReadKnownFile(const fs::path& file, const AudioFileFacts& known) {
     SoundFacts facts;
     try {
         const AudioFileFacts checked = known.valid ? known : AudioProcessing::CheckAudio(file);
@@ -459,6 +459,8 @@ std::string_view SoundIndex::File(size_t row) const {
     return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
 
+SoundFacts ReadSoundFacts(const fs::path& file) { return ReadKnownFile(file, {}); }
+
 fs::path SoundIndex::Path(size_t row) const {
     return (folder / PathFromText(manifest->rows[row].path)).make_preferred();
 }
@@ -521,7 +523,7 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
         known.frames = row.frames;
         known.rms = row.rms;
         known.valid = row.Usable() && row.frames > 0;
-        index->facts[r] = ReadSoundFacts(index->Path(r), known);
+        index->facts[r] = ReadKnownFile(index->Path(r), known);
         read[r] = 1;
         const std::lock_guard<std::mutex> lock(progress_mutex);
         ++done;

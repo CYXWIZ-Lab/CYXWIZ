@@ -103,6 +103,10 @@ struct SoundIndex {
     std::string Problem(size_t row) const;
 };
 
+// Reads one file that is in no loaded set. A file that cannot be read says so in
+// `error`; never throws.
+SoundFacts ReadSoundFacts(const std::filesystem::path& file);
+
 // Files read of those to read; return false to stop.
 using SoundIndexProgress = std::function<bool(size_t done, size_t total)>;
 
