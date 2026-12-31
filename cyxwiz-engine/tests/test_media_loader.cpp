@@ -21,7 +21,10 @@
 #include <spdlog/sinks/callback_sink.h>
 #include <spdlog/spdlog.h>
 
+#include <arrayfire.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -30,6 +33,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -463,6 +467,71 @@ void TestMadeAhead(const std::vector<Media>& all) {
         }
 }
 
+size_t HeldBytes() {
+    size_t allocated = 0, buffers = 0, held = 0, held_buffers = 0;
+    af::sync();
+    af::deviceMemInfo(&allocated, &buffers, &held, &held_buffers);
+    return held;
+}
+
+// While batches are made ahead the model computes on the same device, and the
+// debugger asks the same source for rows of its own.
+void TestBesideTheModel(const std::vector<Media>& all) {
+    const af::Backend backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    for (const Media& media : all) {
+        const size_t before = HeldBytes();
+        {
+            const auto one_by_one = media.make(Loader(), false);
+            const auto expected = RunPasses(*one_by_one, media);
+            const std::vector<size_t> asked = {3, 0};
+            const auto rows = one_by_one->GetSourceSamples(asked);
+            const uint64_t shown = rows ? test::BatchHash(*rows) : 0;
+            std::atomic<int> wrong_steps{0}, wrong_rows{0}, steps{0};
+            const auto beside = [&](auto work, std::atomic<int>& wrong, const std::atomic<bool>& over) {
+                return std::thread([&, work] {
+                    try {
+                        af::setBackend(backend);
+                        af::setDevice(device);
+                        do {
+                            wrong += work() ? 0 : 1;
+                            ++steps;
+                        } while (!over);
+                    } catch (const std::exception& e) {
+                        std::printf("beside the batches: %s\n", e.what());
+                        ++wrong;
+                    }
+                });
+            };
+            const auto step = [] {
+                const af::array x = af::moddims(af::range(af::dim4(64 * 64)), 64, 64) / 4096.0f;
+                return af::sum<float>(af::matmul(x.T(), x)) + af::sum<float>(af::abs(af::fft(x)));
+            };
+            const float value = step();
+            int differ = 0;
+            for (int i = 0; i < 5; ++i) {
+                cyxwiz::PrefetchBatcher prefetch(media.make(Loader(), true), 3, media.name);
+                std::atomic<bool> over{false};
+                std::thread model = beside([&] { return step() == value; }, wrong_steps, over);
+                std::thread debugger = beside([&] {
+                    const auto again = prefetch.GetSourceSamples(asked);
+                    return again.has_value() == rows.has_value() && (!again || test::BatchHash(*again) == shown);
+                }, wrong_rows, over);
+                differ += RunPasses(prefetch, media) != expected;
+                over = true;
+                model.join();
+                debugger.join();
+            }
+            Check(differ == 0 && wrong_steps == 0 && wrong_rows == 0,
+                  media.name + ": made ahead beside a model at work and rows asked for, all three are right (" +
+                      std::to_string(differ) + ", " + std::to_string(wrong_steps) + " and " + std::to_string(wrong_rows) +
+                      " wrong of 5 rounds and " + std::to_string(steps) + " steps)");
+        }
+        Check(HeldBytes() == before, media.name + ": nothing stays on the device (" + std::to_string(HeldBytes()) + " bytes, " +
+                                         std::to_string(before) + " before)");
+    }
+}
+
 cyxwiz::TrainingConfiguration RunOf(const std::string& name, std::vector<size_t> input, const fs::path& root) {
     cyxwiz::TrainingConfiguration config;
     config.is_valid = true;
@@ -504,7 +573,8 @@ cyxwiz::TrainingConfiguration RunOf(const std::string& name, std::vector<size_t>
 // batch and Validation's, with batches made ahead and without, on every core and
 // on two Worker threads.
 void TestRuns(const Sets& sets, const fs::path& root) {
-    size_t queues = 0;  // batch queues started, as the log says
+    size_t queues = 0;   // batch queues started, as the log says
+    size_t stop_at = 0;  // stopped after so many losses; 0: not
     const auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>([&queues](const spdlog::details::log_msg& line) {
         queues += std::string_view(line.payload.data(), line.payload.size()).find("started async queue") != std::string_view::npos;
     });
@@ -519,7 +589,11 @@ void TestRuns(const Sets& sets, const fs::path& root) {
         Check(executor != nullptr, "the run is made " + error);
         if (!executor) return losses;
         executor->Train(
-            3, 4, [&](int, int, int, float loss, float) { losses.push_back(loss); },
+            3, 4,
+            [&](int, int, int, float loss, float) {
+                losses.push_back(loss);
+                if (losses.size() == stop_at) executor->Stop();
+            },
             [&](int, float loss, float, float val_loss, float, float) { losses.insert(losses.end(), {loss, val_loss}); }, nullptr);
         return losses;
     };
@@ -540,6 +614,14 @@ void TestRuns(const Sets& sets, const fs::path& root) {
         Check(plain.size() == 3 * (3 + 2) && ahead == plain, name + ": the same losses made ahead (" +
                                                                  std::to_string(plain.size()) + " of them)");
         Check(train(recipes[i], *configs[i], 2, 2) == plain, name + ": and with two Worker threads");
+        const size_t before = HeldBytes();
+        train(recipes[i], *configs[i], 2);
+        stop_at = 2;
+        const auto stopped = train(recipes[i], *configs[i], 2);
+        stop_at = 0;
+        Check(stopped.size() >= 2 && stopped.size() < plain.size() && HeldBytes() == before,
+              name + ": ended or stopped, it leaves nothing on the device (" + std::to_string(HeldBytes()) + " bytes, " +
+                  std::to_string(before) + " before)");
         auto balanced = *configs[i];
         balanced.balance_classes = true;
         balanced.balance_mode = "oversample";
@@ -644,6 +726,7 @@ int main() {
         TestValidationBatchSize(all);
         TestLengths(all, root);
         TestMadeAhead(all);
+        TestBesideTheModel(all);
         TestRuns(sets, root);
         TestScheduleByLength(sets, root);
     } catch (const std::exception& e) {
