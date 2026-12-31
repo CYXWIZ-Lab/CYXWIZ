@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-31
 related:
   - find-and-add-nodes.md
   - connect-nodes.md
@@ -158,6 +158,8 @@ Right-click empty canvas for the canvas menu (add nodes, **Actions**).
   of its own. **Ctrl+Z** goes back to the graph as it was before the last
   canvas change, so it also takes back every setting you changed since
   then. Check your settings after an undo.
+- Adding, renaming or removing an input of an SQL step in **Properties** is
+  an undo step, because it changes the node's pins and links.
 - You can also undo group edits and frame moves or resizes. See
   [Organise a graph](groups-frames-and-names.md).
 

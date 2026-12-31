@@ -1,0 +1,87 @@
+{
+ "version": "2.1",
+ "data_boundary_version": 2,
+ "data_validator_contract_version": 2,
+ "evaluation_table_contract_version": 2,
+ "classical_tree_table_contract_version": 2,
+ "framework": 0,
+ "execution_mode": 1,
+ "workflow_description": "An SQL step with two inputs: Join reads the tables orders and customers and gives the number and the total of each customer's orders. Regions is not connected yet: the README beside this graph adds it to Join as a third input, by a link dropped on the step's free pin.",
+ "groups": [],
+ "annotations": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": 157,
+   "name": "Orders",
+   "pos_x": 0,
+   "pos_y": 0,
+   "parameters": {
+    "dataset_name": "orders",
+    "source_type": "file",
+    "file_path": "orders.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true"
+   }
+  },
+  {
+   "id": 2,
+   "type": 157,
+   "name": "Customers",
+   "pos_x": 0,
+   "pos_y": 160,
+   "parameters": {
+    "dataset_name": "customers",
+    "source_type": "file",
+    "file_path": "customers.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true"
+   }
+  },
+  {
+   "id": 3,
+   "type": 157,
+   "name": "Regions",
+   "pos_x": 0,
+   "pos_y": 320,
+   "parameters": {
+    "dataset_name": "regions",
+    "source_type": "file",
+    "file_path": "regions.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true"
+   }
+  },
+  {
+   "id": 4,
+   "type": 162,
+   "name": "Join",
+   "pos_x": 300,
+   "pos_y": 80,
+   "parameters": {
+    "sql_contract_version": "1",
+    "input_aliases": "orders, customers",
+    "query": "SELECT c.name, COUNT(*) AS order_count, SUM(o.amount) AS total\nFROM orders o\nJOIN customers c ON o.customer_id = c.customer_id\nGROUP BY c.name\nORDER BY total DESC"
+   }
+  }
+ ],
+ "links": [
+  {
+   "id": 1,
+   "from_node": 1,
+   "to_node": 4,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 2,
+   "from_node": 2,
+   "to_node": 4,
+   "from_pin_index": 0,
+   "to_pin_index": 1
+  }
+ ]
+}

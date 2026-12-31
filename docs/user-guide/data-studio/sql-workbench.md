@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - guided-steps.md
   - prepare.md
@@ -129,14 +129,46 @@ Select an SQL step on the canvas. Properties shows:
   lists the operations, each with a switch to turn it on or off.
 - **Run step** runs the graph up to this step, the step, and the checks
   after it. **Preview output** runs the same and shows the first rows.
+- **Inputs**: one row per input table, with its name in the query, the step
+  it comes from, its rows, and **Open in Table Viewer**. You add, rename and
+  remove inputs here; see [Add another input](#add-another-input).
 - **What it does, part by part**: one line per `WITH` part (`meta`, `src`,
   `body`, ...), with the lines it covers and what it reads. Click a part to
   select its lines in the editor.
-- **Input**, **Output preview** and **Checks after this step**, each with
-  **Open in Table Viewer**.
+- **Output preview**, with **Open in Table Viewer**, and **Checks after this
+  step**.
 - **Details**: every fact (node ID, type, SQL contract, input names, output
   dataset, outcome, parameters), Truth Summary and the parameter editor.
   `sql_contract_version` is read-only: the Engine sets it.
+
+## Add another input
+
+A new SQL step has one input, named `input`. It can have up to 8, each with
+its own pin and its own name inside the query.
+
+1. On the canvas, drag a link from a step's output onto the **free pin** of
+   the SQL step: the dashed circle under its last input. The step gets one
+   more input with that link on it, named `input2`, `input3` and so on. You
+   can also select **Add input** under **Inputs** in Properties, then drag a
+   link onto the new pin.
+2. In Properties, under **Inputs**, type the table's name in the row's field
+   and press **Enter**. A name starts with a letter or an underscore, holds
+   only letters, digits and underscores, and is not used by another input
+   (upper and lower case count as the same). A name that cannot be used is
+   refused, and the row says why.
+3. Use the names in the query, for example
+   `SELECT * FROM orders JOIN customers USING (customer_id)`. Renaming an
+   input does not change the query, so change the name there too.
+
+**Remove** takes an input away with its pin and the link on it. The other
+inputs keep their links. The last input cannot be removed. Adding, renaming
+and removing an input are each one undo step (**Ctrl+Z**).
+
+At 8 inputs the free pin goes away and **Add input** is greyed. Join some of
+the tables in an SQL step before this one.
+
+The [SQL inputs example](../../../examples/cyxgraph/sql_inputs/README.md) is
+a small graph to try this on.
 
 ## Result types
 

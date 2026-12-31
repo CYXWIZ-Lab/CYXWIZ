@@ -11,6 +11,7 @@
 #include "separate_windows.h"
 #include "ui_tokens.h"
 #include "../core/fitted_state_link.h"
+#include "../core/named_inputs.h"
 #include "../core/rl_graph_task.h"
 #include <imgui.h>
 #include <imnodes.h>
@@ -247,6 +248,12 @@ void NodeEditor::TrackLinkDrag() {
     int hovered = -1;
     if (!ImNodes::IsPinHovered(&hovered) || hovered == link_drag_pin_) return;
     const NodePin* start = FindPinById(link_drag_pin_);
+    // Over a free pin: what the drop does. (A drag that began at one has a
+    // negative id, so it stopped above: it needs no words.)
+    if (start && !start->is_input && cyxwiz::NodeOfFreeInputPin(hovered) >= 0) {
+        ImGui::SetTooltip("%s", cyxwiz::kFreeInputPinHint);
+        return;
+    }
     const NodePin* over = FindPinById(hovered);
     if (!start || !over || start->is_input == over->is_input) return;
     const std::string words = start->is_input ? StateLinkRefusalFor(hovered, link_drag_pin_)

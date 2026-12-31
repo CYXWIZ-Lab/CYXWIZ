@@ -468,9 +468,9 @@ bool BuildGraphDocument(const nlohmann::json& document, const nlohmann::json& co
                 node.type == NodeType::DataLoader) {
                 RebuildDataBoundaryPins(node, preserve_legacy_data_boundary, next_pin_id);
             }
-            // Before links are restored by pin index: a multi-input SQL step
-            // needs its named input pins to exist.
-            (void)SyncSqlStepInputPins(node, next_pin_id);
+            // Before links are restored by pin index: a node with several named
+            // inputs (a SQL step) needs their pins to exist.
+            (void)SyncNamedInputPins(node, next_pin_id);
             // A node in Transform Only takes its State as input 1 (TOFIX253).
             (void)cyxwiz::SyncFittedStatePins(node, next_pin_id);
 

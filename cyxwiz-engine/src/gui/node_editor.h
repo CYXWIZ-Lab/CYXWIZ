@@ -331,8 +331,8 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
-    // Pins that follow parameters (a SQL step's table inputs, a Data Loader's
-    // paired speech parts) brought in line, every frame and when a dialog
+    // Pins that follow parameters (named inputs, a Data Loader's paired speech
+    // parts) brought in line, every frame and when a dialog
     // applies; a link on a removed pin is removed, and each one is named in
     // the log and returned ("Removed the link ..."). `category_changed`: the
     // Data Input whose category the Data Input dialog just changed; the Data
@@ -341,6 +341,13 @@ public:
     // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
     // the graph as it is, with that node's parameters as they were before.
     void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);
+    // The inputs of a node that lets its user add, name and remove them
+    // (core/named_inputs.h). Each is one Undo step and says why it was refused,
+    // with nothing changed, or "". Removing an input takes its pin and the link
+    // on it; the links of the other inputs stay on their names.
+    std::string AddNamedInput(int node_id);
+    std::string RenameNamedInput(int node_id, size_t index, const std::string& name);
+    std::string RemoveNamedInput(int node_id, size_t index);
     // Data Studio's image recipe edits a step's settings with Properties' editor.
     Properties* GetPropertiesPanel() const { return properties_panel_; }
     // The background compile of this graph (TOFIX123): link tooltips show
@@ -1160,6 +1167,15 @@ private:
     int link_drag_pin_ = -1;            // the pin a link drag started at
     std::string link_refusal_text_;
     double link_refusal_until_ = 0.0;   // ImGui time the notice goes away
+
+    // The free pin after the last named input, while the node can take one
+    // more: drawn, never stored (its id: cyxwiz::FreeInputPinId).
+    static bool ShowsFreeInputPin(const MLNode& node);
+    static void RenderFreeInputPin(int node_id, float row_height);
+    // A link dropped on it: one more input with this link on its pin, as one
+    // Undo step. Returns why it was refused, with nothing changed, or "".
+    std::string LinkToNewNamedInput(int from_node, int from_pin, int to_node);
+    void NamedInputsChanged();
 
     // Pin lookup optimization
     void RebuildPinLookup();
