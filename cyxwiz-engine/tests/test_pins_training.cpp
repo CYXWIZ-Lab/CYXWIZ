@@ -562,6 +562,7 @@ void TestShown() {
     Check(batch.parts[2].cells[0].text == std::vector<std::string>{"cat", "dog", "owl"}[row % 3], "and the label by its name: " + batch.parts[2].cells[0].text);
 
     auto sampled = config;
+    sampled.loader.rows_per_class = 4;  // how batches are drawn says nothing of one row
     cyxwiz::DebugSampleRequest request;
     request.index = 4;
     request.nodes = &m.g.nodes;
