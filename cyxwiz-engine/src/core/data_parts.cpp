@@ -293,8 +293,8 @@ bool IsWired(const std::vector<bool>& wired, size_t at) { return at < wired.size
 // For each pin whose columns the set does not have, the column it takes: the
 // one of its own name, else the first of its type, that nothing reads; -1 for
 // none. Names first for every pin, so no pin takes the column another one is
-// named after. The columns taken are added to `named`.
-std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns& set, std::vector<bool>& named) {
+// named after. `read`: the columns pins read now.
+std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns& set, std::vector<bool> read) {
     std::vector<int> taken(pins.size(), -1);
     for (const bool by_name : {true, false}) {
         for (size_t p = 0; p < pins.size(); ++p) {
@@ -304,9 +304,9 @@ std::vector<int> ColumnsTaken(const std::vector<DataPin>& pins, const SetColumns
                 const SetColumn& column = set[i];
                 const bool fits = by_name ? column.name == pin.name && (column.type == pin.type || column.known == SetColumn::Known::Guessed)
                                           : column.type == pin.type;
-                if (!fits || named[i] || !IsNamedInput(set, i)) continue;
+                if (!fits || read[i] || !IsNamedInput(set, i)) continue;
                 taken[p] = static_cast<int>(i);
-                named[i] = true;
+                read[i] = true;
                 break;
             }
         }
@@ -535,8 +535,10 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
         }
         change.pins = std::move(fresh);
     } else {
-        std::vector<bool> named = NamedColumns(pins, set);
-        const std::vector<int> taken = ColumnsTaken(pins, set, named);
+        std::vector<bool> read(set.size(), false);
+        for (size_t i = 0; i < pins.size(); ++i)
+            for (const int column : ColumnsOfPin(pins, i, set)) read[static_cast<size_t>(column)] = true;
+        const std::vector<int> taken = ColumnsTaken(pins, set, read);
         for (size_t i = 0; i < pins.size(); ++i) {
             DataPin pin = pins[i];
             const std::string which = "Pin " + Quoted(pin.name);

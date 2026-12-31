@@ -265,6 +265,10 @@ void TestMatchData() {
     const PinsChange kept = MatchPins(some, wide, both);
     Check(kept.pins[0] == some[0], "columns the user chose for Data are not made more");
     Check(kept.pins.size() == 3 && ColumnsOfPin(kept.pins, 2, wide) == std::vector<int>{1}, "the others get their own pin");
+    // A pin whose column is gone takes none that another pin reads by (*).
+    const auto with_age = Parsed("Data: numbers(*); age: numbers(age); Labels: category(*label)");
+    const PinsChange aged = MatchPins(with_age, wide, {true, true, true});
+    Check(aged.pins == with_age && ColumnsOfPin(aged.pins, 0, wide) == std::vector<int>{0, 1}, "a pin without its column does not take one from Data");
     auto cut = Parsed("Data: text(note) cut=99; Labels: category(*label)");
     Check(MatchPins(cut, {Col("line", "text"), Label("y", "category")}, both).pins[0].cut_after == 99, "Data's settings stay with its type");
 }
