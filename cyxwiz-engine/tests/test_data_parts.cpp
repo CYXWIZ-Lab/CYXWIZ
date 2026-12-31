@@ -246,6 +246,8 @@ void TestMatch() {
     cut[0].cut_after = 50;
     const PinsChange typed = MatchPins(cut, chosen, {true});
     Check(typed.pins[0].type == kCategoryType && typed.pins[0].cut_after == 0, "a type the user chose for the column is its pin's, without the settings it does not have");
+    const PinsChange fewer = MatchPins(Parsed("size: numbers(gone, code)"), {Col("code", "category", Known::Chosen)}, {true});
+    Check(PinsProblem(fewer.pins).empty() && fewer.pins[0].columns == Names{"code"}, "and it reads that column alone, when the type has a pin a column: " + PinsProblem(fewer.pins));
 }
 
 void TestMatchData() {

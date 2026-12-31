@@ -564,6 +564,7 @@ PinsChange MatchPins(const std::vector<DataPin>& pins, const SetColumns& set, co
                         pin.type = column.type;
                         KeepSettingsOfType(pin);
                         const auto type = TypesOfData::Instance().Find(pin.type);
+                        if (type && !type->columns_together) pin.columns = there;
                         change.reports.push_back(which + " is " + (type ? type->word : pin.type) + " now, as its column.");
                     }
                 }
