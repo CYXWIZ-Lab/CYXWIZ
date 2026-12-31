@@ -220,7 +220,7 @@ struct HeaderFacts {
     std::string preparation_error;
     double preparation_progress = 0.0;
     std::string terminal_status;  // "completed", "early_stopped", "cancelled", "stopped", "failed"
-    std::string terminal_reason;  // "completed_all_epochs", "validation_loss_plateau_patience_3", ...
+    std::string terminal_reason;  // "completed_all_epochs", "stop_after_steps_1000", "validation_loss_plateau_patience_3", ...
     // Borrowed for BuildHeader. The panel owns the columns under data_mutex_.
     std::span<const MissingColumn> missing_columns;
     std::optional<Route> route;
@@ -264,6 +264,8 @@ struct HeaderFacts {
     int resumed_after_epoch = 0;
     bool resume_exact = false;
     std::string resume_not_exact_reason;
+    std::string try_note;   // why the scores are not the model's (TryRunNote); empty for a whole run
+    std::string data_wait;  // the latest epoch's wait for its batches (DataWaitWords); empty before one ended
 };
 
 struct DetailRow {
@@ -288,7 +290,7 @@ struct Header {
     std::string data;           // "digits_8x8 · 1,433 training, 176 validation, 188 test rows · batches of 128"
     std::string now;            // while training: "Latest batches: loss 0.5287 · accuracy 90.70%"
     std::string now_detail;     // "(batch 10 of 12, 204 batches/s)"
-    std::string outcome;        // "Finished: every epoch ran."
+    std::string outcome;        // "Finished: every epoch ran.", with the try's note behind it
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
     // "(validation loss 0.2554, accuracy 92.61%)"; a run its own measure judges:

@@ -62,7 +62,8 @@ inline TrainingFailureKind ClassifyTrainingFailure(const std::string& reason) {
     // not the graph or the device. First: the refusal names its columns, and a
     // column called "is_cancelled" must not make it a cancellation.
     if (has("the data has missing values")) return TrainingFailureKind::DataError;
-    if (has("out of memory") || has("af_err_no_mem") || has("bad_alloc") || has("memory allocation failed") ||
+    if (has("out of memory") || has("af_err_no_mem") || has("bad_alloc") || has("bad allocation") ||
+        has("memory allocation failed") ||
         has("cl_mem_object_allocation_failure") || has("cuda_error_out_of_memory")) {
         return TrainingFailureKind::OutOfMemory;
     }

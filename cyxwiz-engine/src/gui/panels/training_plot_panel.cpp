@@ -1125,6 +1125,8 @@ void TrainingPlotPanel::ClearLocked() {
     resumed_after_epoch_ = 0;
     resume_exact_ = false;
     resume_not_exact_reason_.clear();
+    try_note_.clear();
+    data_wait_.clear();
     ClearMissingValues();
     checkpoint_used_.clear();
     checkpoint_epoch_ = 0;
@@ -1225,6 +1227,12 @@ void TrainingPlotPanel::SetResumedRun(int resumed_after_epoch, bool exact, const
     resume_not_exact_reason_ = not_exact_reason;
 }
 
+void TrainingPlotPanel::SetRunNotes(std::string try_note, std::string data_wait) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    try_note_ = std::move(try_note);
+    data_wait_ = std::move(data_wait);
+}
+
 void TrainingPlotPanel::SetTrainingComplete(
     float total_time_seconds,
     const TrainingMetrics& metrics) {
@@ -1242,6 +1250,7 @@ void TrainingPlotPanel::SetTrainingComplete(
     resumed_after_epoch_ = metrics.resumed_after_epoch;
     resume_exact_ = metrics.resume_exact;
     resume_not_exact_reason_ = metrics.resume_not_exact_reason;
+    try_note_ = metrics.try_note;
     ClearMissingValues();
     missing_columns_ = metrics.missing_columns;
     missing_values_total_rows_ = metrics.missing_values_total_rows;
@@ -2945,6 +2954,8 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.resumed_after_epoch = resumed_after_epoch_;
     h.resume_exact = resume_exact_;
     h.resume_not_exact_reason = resume_not_exact_reason_;
+    h.try_note = try_note_;
+    h.data_wait = data_wait_;
     return h;
 }
 

@@ -1,5 +1,6 @@
 #include "training_snapshots_presentation.h"
 
+#include "run_limit.h"
 #include "run_measure.h"
 
 #include <algorithm>
@@ -97,6 +98,7 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
     std::string detail = std::to_string(record->total_epochs) + " epochs";
     if (static_cast<int>(record->epochs.size()) < record->total_epochs)
         detail = std::to_string(record->epochs.back().epoch) + " of " + detail;
+    if (const std::string limit = RunLimitWords(record->ended); !limit.empty()) detail += kDot + limit;
     const TrainingEpochRecord* best = nullptr;
     const RunMeasure* measure = MeasureOfMetric(record->Metric());
     const auto better = [&](float a, float b) {
@@ -117,7 +119,7 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
                   MetricText(*best->val_metric, record->Metric()) + " (epoch " + std::to_string(best->epoch) + ")";
     else
         detail += kDot + std::string("final training loss ") + Fixed(record->epochs.back().train_loss, 3);
-    row.detail = detail + kDot + snapshots;
+    row.detail = detail + kDot + snapshots + (record->note.empty() ? "" : kDot + record->note);
     return row;
 }
 

@@ -229,6 +229,23 @@ int main() {
     Check(row(head, "Path") == h.checkpoint_path, "checkpoint path");
     Check(row(head, "Batches") == "128 samples each \xC2\xB7 metrics every 10 batches", "batches: " + row(head, "Batches"));
     Check(row(head, "Last batch loss").empty(), "no last batch loss after the run");
+    Check(row(head, "Waited for data").empty() && row(head, "Rows used").empty(),
+          "a run on every row that measured no wait says nothing of either");
+    {
+        // Ended by the Data Loader's Stop after: why, in words; a run on one
+        // batch is a try, and how long the model waited for its batches.
+        td::HeaderFacts limited = h;
+        limited.terminal_reason = "stop_after_steps_5000";
+        limited.try_note = "A try on one batch.";
+        limited.data_wait = "12% of the time";
+        const td::Header lh = td::BuildHeader(done, limited);
+        Check(lh.outcome.find("5000 optimizer steps") != std::string::npos &&
+                  lh.outcome.find("A try on one batch.") != std::string::npos && lh.outcome_tone == td::Tone::Good,
+              "a run ended by Stop after steps says so, and that it is a try: " + lh.outcome);
+        Check(row(lh, "Stop code") == "stop_after_steps_5000" && row(lh, "Waited for data") == "12% of the time" &&
+                  row(lh, "Rows used") == "A try on one batch.",
+              "its code, its wait and its rows under Run details");
+    }
 
     // Training: epoch 6, batch 10 of 12.
     td::HeaderFacts live = h;

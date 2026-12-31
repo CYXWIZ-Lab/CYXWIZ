@@ -4,6 +4,7 @@
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
 #include "language_model_checkpoints.h"
+#include "run_limit.h"
 #include "run_measure.h"
 #include "training_parameter_contract.h"
 #include "validated_epochs.h"
@@ -69,6 +70,9 @@ ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, c
         request.grad_accum_steps = training_contract::ClampGradientAccumulationSteps(
             IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps,
                          request.invalid_setting));
+        std::string refusal;
+        request.loader = ReadLoaderSettings(node.parameters, refusal);
+        if (request.invalid_setting.empty() && !refusal.empty()) request.invalid_setting = "Data Loader: " + refusal;
         break;
     }
     for (const auto& node : nodes)
@@ -117,6 +121,9 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
             plan.epochs = now.epochs;
             plan.batch_size = now.batch_size;
             plan.grad_accum_steps = now.grad_accum_steps;
+            plan.stop_after_steps = now.loader.stop_after_steps;
+            plan.stop_after_minutes = now.loader.stop_after_minutes;
+            plan.validation_batch_size = now.loader.validation_batch_size;
             plan.execution_device.clear();
             for (auto& loss : plan.losses) {
                 const auto weight = now.loss_weights.find(loss.node_id);
@@ -129,6 +136,10 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
             if (row.refusal.empty() && now.epochs <= row.completed_epoch)
                 row.refusal = "the Data Loader trains " + std::to_string(now.epochs) + " epochs and this run has " +
                               "completed " + std::to_string(row.completed_epoch) + ": raise Epochs to continue it";
+            const RunLimit limit = ReachedRunLimit(now.loader, summary.optimizer_step_count, summary.training_seconds);
+            if (row.refusal.empty() && limit != RunLimit::None)
+                row.refusal = "the run is complete (" + RunLimitWords(RunLimitCode(limit, now.loader)) +
+                              "): raise it to continue the run";
         }
         row.can_resume = row.refusal.empty();
         row.exact = row.can_resume && summary.not_exact.empty();

@@ -50,7 +50,7 @@ inline std::string TrainingRunComparisonCsvHeader() {
            "best_val_accuracy_epoch,final_train_loss,"
            "final_train_accuracy,final_test_loss,final_test_accuracy,"
            "elapsed_seconds,finished_at,epochs_run,device_backend,"
-           "device_name,device_fallback,val_measure,test_measure";
+           "device_name,device_fallback,val_measure,test_measure,note";
 }
 
 // Empty for a run that has no accuracy.
@@ -123,7 +123,8 @@ inline std::string TrainingRunComparisonToCsvRow(
         << EscapeTrainingRunComparisonCsvField(record.device_name) << ','
         << (record.device_fallback ? "true" : "false") << ','
         << EscapeTrainingRunComparisonCsvField(record.val_measure) << ','
-        << EscapeTrainingRunComparisonCsvField(record.test_measure);
+        << EscapeTrainingRunComparisonCsvField(record.test_measure) << ','
+        << EscapeTrainingRunComparisonCsvField(record.try_note);
     return out.str();
 }
 
@@ -280,6 +281,7 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
         : TrainingRunComparisonLayerTypeName(config.layers.front().type);
     record.epochs = config.epochs;
     record.epochs_run = metrics.last_executed_epoch;
+    record.try_note = metrics.try_note;
     record.batch_size = config.batch_size;
     record.learning_rate = config.learning_rate;
     record.train_ratio = config.train_ratio;
@@ -481,6 +483,7 @@ inline bool WriteTrainingRunComparisonCsv(
 
 // Best first. Runs with one measure stand together, the runs with an accuracy
 // or only a loss before the others: a recall says nothing about an accuracy.
+// Tries on a part of the rows come last: their scores are not the model's.
 inline std::vector<TrainingRunComparisonRecord>
 SortTrainingRunComparisonsByBestMetric(
     std::vector<TrainingRunComparisonRecord> records) {
@@ -490,6 +493,9 @@ SortTrainingRunComparisonsByBestMetric(
         records.end(),
         [](const TrainingRunComparisonRecord& lhs,
            const TrainingRunComparisonRecord& rhs) {
+            if (lhs.try_note.empty() != rhs.try_note.empty()) {
+                return lhs.try_note.empty();
+            }
             if (lhs.measure_key != rhs.measure_key) {
                 return lhs.measure_key < rhs.measure_key;
             }

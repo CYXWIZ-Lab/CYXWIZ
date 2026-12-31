@@ -359,8 +359,9 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         lock.lock();
         if (view_.paused && view_.sequence == page->sequence) pages_[page->output] = page;
     }
-    if (rolling) rolling->PausedFor(std::chrono::duration<double,std::milli>(
-        std::chrono::steady_clock::now()-paused_at).count());
+    const std::chrono::duration<double> held = std::chrono::steady_clock::now() - paused_at;
+    held_seconds_ += held.count();
+    if (rolling) rolling->PausedFor(held.count() * 1000.0);
 }
 
 void StudioLiveDebug::RequestPage(int sequence, bool output, size_t offset) {

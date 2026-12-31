@@ -36,6 +36,7 @@
 #include "training_trace_collector.h"
 #include "training_activity.h"
 #include "training_run_comparison.h"
+#include "worker_defaults.h"
 #include "validated_epochs.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
@@ -94,7 +95,9 @@ std::string BuildTrainingTaskTerminalMessage(
 
     message += " after " + std::to_string(metrics.last_executed_epoch) +
         "/" + std::to_string(metrics.total_epochs) + " executed epochs";
-    if (!metrics.terminal_reason.empty()) {
+    if (const std::string limit = RunLimitWords(metrics.terminal_reason); !limit.empty()) {
+        message += ": " + limit;
+    } else if (!metrics.terminal_reason.empty()) {
         message += ": " + metrics.terminal_reason;
     }
     if (metrics.restored_checkpoint_epoch > 0) {
@@ -1448,6 +1451,7 @@ void TrainingManager::TrainingThreadFunc(
             // The executor's rate over the training pass (TOFIX242 2.2e). The
             // cache's own was never set, so the Dashboard read 0 samples/s.
             cached_metrics_.samples_per_second = objective_metrics.samples_per_second;
+            cached_metrics_.data_wait_share = objective_metrics.data_wait_share;
             samples_per_sec = objective_metrics.samples_per_second;
         }
 
@@ -1532,6 +1536,10 @@ void TrainingManager::TrainingThreadFunc(
             }
             // Update training state with timing info
             panel->SetTrainingState(true, epoch, epochs, epoch_time, samples_per_sec);
+            const auto& run_config = exec->GetConfig();
+            panel->SetRunNotes(objective_metrics.try_note,
+                               DataWaitWords(objective_metrics.data_wait_share, run_config.num_workers,
+                                             run_config.prefetch_factor, GetDefaultNumWorkers()));
             if (sequence_mode) {
                 panel->AddCustomMetric("Train Token Accuracy", epoch,
                     static_cast<double>(seq_metrics.train_token_accuracy) * 100.0);
@@ -1682,6 +1690,7 @@ void TrainingManager::TrainingThreadFunc(
                         const TrainingRunLive split = exec->GetLiveMetrics();
                         panel->SetRunData(exec->GetConfig().dataset_name, split.train_sample_count,
                                           split.val_sample_count, split.test_sample_count);
+                        panel->SetRunNotes(split.try_note, {});
                         // The executor may have started a trace of its own.
                         trace_started_ns_ = TrainingTraceCollector::Instance().RunStartedNs();
                     }

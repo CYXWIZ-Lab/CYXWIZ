@@ -255,7 +255,6 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
-    src/core/loader_settings.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
@@ -6292,6 +6291,21 @@ add_custom_target(copy_test_training_checkpoint_fixture
 )
 add_dependencies(test_training_checkpoint copy_test_training_checkpoint_fixture)
 
+# ===== Test: how a run ends (Stop after steps and minutes, the epochs, early stopping), a resume past it, and the
+# largest batch that fits, on a real run (TOFIX222) =====
+add_executable(test_run_ends tests/test_run_ends.cpp)
+configure_training_executor_harness(test_run_ends)
+
+# ===== Test: the rules of a run's end, its clock, and what its record says of the wait and of a try (TOFIX222) =====
+add_executable(test_run_limit tests/test_run_limit.cpp)
+configure_training_executor_harness(test_run_limit)
+add_test(NAME run_limit COMMAND test_run_limit)
+
+# ===== Test: the search for the largest batch that fits, with a step made up by the test (TOFIX222) =====
+add_executable(test_largest_batch tests/test_largest_batch.cpp)
+configure_training_executor_harness(test_largest_batch)
+add_test(NAME largest_batch COMMAND test_largest_batch)
+
 # ===== Test: the tokenizer kept in every checkpoint (TOFIX159) =====
 add_executable(test_checkpoint_tokenizer
     tests/test_checkpoint_tokenizer.cpp)
@@ -11106,6 +11120,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_role_transform
     test_normalize_from_checkpoint
     test_run_test_trained_labels
+    test_run_ends
     test_sequence_ignore_index
     test_one_batch_type
     test_token_lengths

@@ -7,6 +7,7 @@
 // on the Training Dashboard. Pure: files and data, no ImGui.
 
 #include "graph_model.h"
+#include "loader_settings.h"
 #include "training_checkpoint.h"
 
 #include <filesystem>
@@ -24,6 +25,7 @@ struct ResumeRunRequest {
     int epochs = 0;
     int batch_size = 0;
     int grad_accum_steps = 1;
+    LoaderSettings loader;  // its Stop after and the validation's batch size are compared
     // Every built-in loss's weight by its node (TOFIX251 251.15), so a resume
     // of a run with several losses names a changed weight.
     std::map<int, float> loss_weights;

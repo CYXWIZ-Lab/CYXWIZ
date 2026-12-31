@@ -146,6 +146,7 @@ public:
     const LiveMarker& Marker() const { return marker_; }
 private:
     friend class TrainingExecutor;
+    double held_seconds_ = 0.0;  // at breakpoints since the executor took them; the training thread's
     // The worker alone builds the first complete window, then hands it to disk.
     std::shared_ptr<update_history::Step> pending_update_;
     std::shared_ptr<LiveCall> Copy(size_t index, const Tensor* in, const Tensor& out, int epoch, int batch);
