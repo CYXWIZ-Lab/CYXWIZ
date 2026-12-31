@@ -261,7 +261,6 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
-    src/core/recording_steps.cpp  # what is done once to every whole recording: its silence out, its level evened
     src/core/data_types.cpp
     src/core/data_parts.cpp
     src/core/part_reader.cpp
