@@ -507,6 +507,57 @@ The Cox check keeps every fixed row from one split, includes tied times
 and averages over observed events. It needs at least one event with
 another row at risk. The result describes the fixed batch only.
 
+### Check one saved output on another device
+
+1. In **Overview > Compare**, open the training recording and select
+   **Device & export**. Keep the matching project and graph open.
+2. Choose a saved epoch. On the digit graph, choose the final **Dense**
+   call under **Saved evaluation**. This checks the classifier from its
+   saved input. Attention and Flatten are outside that comparison.
+3. Set **A Reference** to the device that ran the evaluation. Set
+   **B Target** to another available device and verify the device index.
+   Choose **Compare**. The reader first checks that A recovers the
+   saved output within `1e-5`. Adjusting the display tolerances cannot
+   bypass this check.
+4. Choose **Exact** to see even small rounding differences. **Defaults**
+   restores the absolute allowance of `1e-6` and relative allowance of
+   `1e-5`. A value passes when its absolute difference is at most
+   `absolute + relative × |A|`.
+5. Choose **First difference** to visit the earliest mismatch in recorded
+   call order. If every value passes, choose **Largest difference**.
+   Select a cell to inspect both values at the same zero-based row and
+   channel. **Evidence & repeat checks** shows the actual routes and
+   timings. A route that fails or varies between repeats stops the check.
+
+On a graph made of Dense and ReLU calls, select **All Dense and ReLU
+calls**. Choose **ONNX mapped** as B when available. **Compare** builds
+a new ONNX graph in memory and evaluates it on the CPU using the saved
+weights. A separate process checks that graph. It cannot certify a file
+previously saved by the Export dialog.
+
+Open **Call mapping** to check the node, output pin, shape and ONNX
+operation. **Inspect output** returns to the selected element.
+**Replay this call** uses the original input for that operation. If
+the mismatch disappears, inspect its predecessor. Use **Follow** to
+track a coordinate through a directly connected ReLU.
+
+**ONNX fused** combines eligible Dense and ReLU pairs. **ONNX outputs
+only** exposes terminal outputs. **First visible difference** can only
+identify a measured boundary. Matching outputs leave hidden operations
+unverified. Choose **Use mapped export** and compare again to expose
+individual calls.
+
+Choose a complete Float32 recording with at most 128 calls and 64 MiB.
+Repeated invocations, ambiguous pins and missing parameters prevent a
+comparison. No training settings, model weights or saved files change.
+
+**Evidence & repeat checks** reports the saved payload, result values
+and temporary shared memory separately. The reader time includes
+loading the saved evaluation and starting the ONNX helper. The three
+trial times exclude setup. They give a useful check for repeatability,
+but they do not measure training throughput. The helper accepts up to
+256 MiB of shared data and stops after 60 seconds.
+
 ### Compare paired inputs
 
 Use **Studio Debugger > Replay > Paired inputs** to ask whether changing

@@ -367,6 +367,8 @@ set(ENGINE_SOURCES
     src/core/training_difference.cpp
     src/core/sample_trace_presentation.cpp
     src/core/studio_controlled_replay.cpp
+    src/core/studio_device_export.cpp
+    src/core/studio_device_presentation.cpp
     src/core/studio_paired_inputs.cpp
     src/core/studio_gradient_check.cpp
     src/core/studio_gradient_presentation.cpp
@@ -851,6 +853,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
+    src/gui/panels/studio_debugger_device_export.cpp
     src/gui/panels/studio_debugger_difference.cpp
     src/gui/panels/studio_debugger_top_images.cpp
     src/gui/panels/studio_debugger_contributions.cpp
@@ -1413,6 +1416,33 @@ if(CYXWIZ_HAS_ONNX_EXPORT)
     )
     message(STATUS "Engine: ONNX Export support enabled")
 endif()
+
+# The snapshot export uses only explicitly mapped Gemm / Relu operations.
+# Keep the optional runtime headers and definitions local to this translation unit.
+add_library(cyxwiz-studio-onnx STATIC src/core/studio_device_onnx.cpp)
+target_compile_features(cyxwiz-studio-onnx PRIVATE cxx_std_20)
+if(CYXWIZ_HAS_ONNX_EXPORT AND CYXWIZ_HAS_ONNX AND TARGET onnxruntime::onnxruntime)
+    target_compile_definitions(cyxwiz-studio-onnx PRIVATE CYXWIZ_STUDIO_ONNX ONNX_ML NOMINMAX)
+    # The exporter and ORT can register the same descriptors in a shared
+    # protobuf DLL. Never load the two ONNX implementations in one process.
+    target_link_libraries(cyxwiz-studio-onnx PRIVATE ONNX::onnx cyxwiz-plugin-host cyxwiz-training-core)
+    add_executable(cyxwiz-studio-ort src/core/studio_device_ort.cpp)
+    target_compile_features(cyxwiz-studio-ort PRIVATE cxx_std_20)
+    target_compile_definitions(cyxwiz-studio-ort PRIVATE NOMINMAX)
+    target_link_libraries(cyxwiz-studio-ort PRIVATE onnxruntime::onnxruntime)
+    set_target_properties(cyxwiz-studio-ort PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_dependencies(cyxwiz-studio-onnx cyxwiz-studio-ort)
+    if(WIN32)
+        add_custom_command(TARGET cyxwiz-studio-ort POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:onnxruntime::onnxruntime>" "$<TARGET_FILE_DIR:cyxwiz-studio-ort>"
+            VERBATIM)
+    elseif(UNIX AND NOT APPLE)
+        target_link_libraries(cyxwiz-studio-onnx PRIVATE rt)
+        target_link_libraries(cyxwiz-studio-ort PRIVATE rt)
+    endif()
+endif()
+target_link_libraries(cyxwiz-engine-objects INTERFACE cyxwiz-studio-onnx)
 
 # Platform-specific settings
 if(WIN32)
@@ -6222,10 +6252,12 @@ add_executable(test_studio_rolling_capture tests/test_studio_rolling_capture.cpp
 configure_training_executor_harness(test_studio_rolling_capture)
 add_test(NAME studio_rolling_capture COMMAND test_studio_rolling_capture)
 add_executable(test_studio_controlled_replay tests/test_studio_controlled_replay.cpp
+    src/core/studio_device_export.cpp src/core/studio_device_presentation.cpp
     src/core/studio_paired_inputs.cpp
     src/core/studio_gradient_check.cpp src/core/studio_gradient_presentation.cpp
     src/core/studio_controlled_replay.cpp src/core/sample_trace_presentation.cpp)
 configure_training_executor_harness(test_studio_controlled_replay)
+target_link_libraries(test_studio_controlled_replay PRIVATE cyxwiz-studio-onnx)
 add_test(NAME studio_controlled_replay COMMAND test_studio_controlled_replay)
 add_executable(test_update_history tests/test_update_history.cpp)
 configure_training_executor_harness(test_update_history)

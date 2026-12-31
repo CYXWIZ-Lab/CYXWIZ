@@ -1,5 +1,8 @@
 // Verify saved Dense and ReLU paths, isolated branch masks, loss weights and reference substitutions.
 #include "core/studio_controlled_replay.h"
+#include "core/studio_device_export.h"
+#include "core/studio_device_onnx.h"
+#include <limits>
 #include "core/studio_gradient_check.h"
 #include "core/studio_paired_inputs.h"
 #include "core/transformer_module_options.h"
@@ -505,6 +508,41 @@ void Tests() {
 
 // The large case includes the private tensor copy but excludes file IO. With
 // 192 rows the path exceeds the inspection budget before any model computation.
+template <class Evaluate> void DeviceBench(const char* example, Evaluate evaluate) {
+    namespace dc = device_compare;
+    dc::Settings config;
+    config.a.route = af::getActiveBackend() == AF_BACKEND_CUDA ? dc::Route::CUDA : dc::Route::CPU;
+    for (auto route :
+         {dc::Route::CPU, dc::Route::CUDA, dc::Route::Mapped, dc::Route::Fused, dc::Route::Outputs}) {
+        if (route == dc::Route::CUDA && config.a.route != dc::Route::CUDA)
+            continue;
+        config.b = {route};
+        if (config.b.Export() && !dc::HasOnnx())
+            continue;
+        std::vector<double> ms;
+        dc::Result r;
+        dc::Progress p;
+        size_t pool = 0, n = 0, locked = 0, m = 0;
+        for (int i = 0; i < 11; ++i) {
+            r = evaluate(config, p);
+            Check(r.error.empty() && !r.calls.empty(), "Device bench: " + r.error);
+            if (i)
+                ms.push_back(r.elapsed_ms);
+            af::deviceMemInfo(&pool, &n, &locked, &m);
+        }
+        const auto report = dc::Compare(r, {});
+        std::sort(ms.begin(), ms.end());
+        std::cout << "Device bench " << example << " " << r.reference.name << " vs " << r.target.name
+                  << " count=" << report.total << " default=" << report.different
+                  << " exact=" << dc::Compare(r, {0, 0}).different << " recover=" << r.baseline
+                  << " max_delta=" << report.peak << " median_ms=" << (ms[4] + ms[5]) / 2
+                  << " payload=" << r.snapshot_bytes << " retained=" << r.ValueBytes()
+                  << " exchange=" << r.target.exchange_bytes
+                  << " upload_a=" << r.reference.uploaded << " read_a=" << r.reference.read
+                  << " reads_a=" << r.reference.reads << " af_locked=" << locked << " af_pool=" << pool
+                  << std::endl;
+    }
+}
 void Wide() {
     for (size_t rows : {192, 128}) {
         Fixture f;
@@ -560,10 +598,84 @@ void Wide() {
         }
         PairBench("wide", [&] { return PairRows(f); });
         GradientBench("wide", [&] { return Probe(f); });
+        LayerCapture capture(f.options, f.layers, 0, 0);
+        DeviceBench("wide", [&](device_compare::Settings config, device_compare::Progress& p) {
+            return device_compare::Evaluate(f.recipe.graph, {f.run, capture}, config, p);
+        });
     }
 }
 
 // Optional local benchmark on an existing two-head recording. Does not write to the store.
+void DeviceTests() {
+    namespace dc = device_compare;
+    auto active = af::getActiveBackend();
+    dc::Settings config;
+    config.a.route = active == AF_BACKEND_CUDA     ? dc::Route::CUDA
+                     : active == AF_BACKEND_OPENCL ? dc::Route::OpenCL
+                                                   : dc::Route::CPU;
+    config.a.index = af::getDevice();
+    config.b = {dc::Route::CPU};
+    Fixture f;
+    auto evaluate = [&](bool cancel = false) {
+        LayerCapture snapshot(f.options, f.layers, 0, 0);
+        dc::Progress p;
+        p.cancel = cancel;
+        auto result = dc::Evaluate(f.recipe.graph, {f.run, snapshot}, config, p);
+        Check(af::getActiveBackend() == active && af::getDevice() == config.a.index, "reader route restored");
+        return result;
+    };
+    auto r = evaluate();
+    Check(r.error.empty() && r.calls.size() == 4, "Device comparison: " + r.error);
+    auto report = dc::Compare(r, {});
+    Check(report.total == 20 && !report.different && r.reference.read == 80 && r.reference.reads == 4,
+          "route accounting");
+    Check(r.Related(0, 1) && !r.Related(1, 2) && r.calls[2].pin == 41, "follow exact pin");
+    r.calls[0].b[3] += .01f;
+    r.calls[3].b[1] = std::numeric_limits<float>::quiet_NaN();
+    report = dc::Compare(r, {});
+    Check(report.different == 2 && report.jump == dc::Point{0, 3}, "first difference");
+    Check(dc::Next(r, report, {}, report.jump, true) == dc::Point{3, 1}, "reverse wrap");
+    Check(dc::Next(r, report, {}, dc::Point{3, 1}, false) == report.jump, "forward wrap");
+    Check(dc::Compare(r, {.5, 0}).different == 1, "nonfinite fails");
+    Check(!evaluate(true).error.empty(), "cancel");
+    config.b.index = 9999;
+    Check(evaluate().calls.empty(), "no backend substitution");
+    config.b.index = 0;
+    if (dc::HasOnnx()) {
+        for (auto route : {dc::Route::Mapped, dc::Route::Fused, dc::Route::Outputs}) {
+            config.b.route = route;
+            r = evaluate();
+            Check(r.error.empty(), "ONNX comparison: " + r.error);
+            report = dc::Compare(r, {});
+            Check(!report.different && report.total == (route == dc::Route::Mapped  ? 20u
+                                                        : route == dc::Route::Fused ? 16u
+                                                                                    : 12u),
+                  "ONNX coverage");
+            Check(r.target.exchange_bytes > 0 && !r.target.artifact.empty() &&
+                      report.Partial() == (route != dc::Route::Mapped),
+                  "ONNX evidence");
+            Check((route == dc::Route::Mapped) == !r.calls[1].isolated.empty(), "isolation boundary");
+            if (route == dc::Route::Fused)
+                Check(r.calls[1].group == 0 && !r.calls[0].Visible(), "verified fusion");
+        }
+    }
+    config.b = {dc::Route::CPU};
+    config.single_node = 4;
+    r = evaluate();
+    Check(r.calls.size() == 1 && r.single && r.calls.front().node == 4, "single scope: " + r.error);
+    f.layers[2].invocation = 1;
+    Check(evaluate().calls.empty(), "repeated call");
+    f.layers[2].invocation = 0;
+    config.single_node = -1;
+    f.layers[2].ports[1].pin_id = 999;
+    Check(evaluate().calls.empty(), "misbound pin");
+    f.layers[2].ports[1].pin_id = 41;
+    f.recipe.graph.edges.pop_back();
+    Check(evaluate().calls.empty(), "edited graph");
+    f.recipe.graph = StudioRecording::Decode(f.run.studio_graph);
+    f.layers[3].tensors[1].tensor.MutableData<float>()[1] += 1.f;
+    Check(evaluate().calls.empty(), "failed recovery");
+}
 void Bench(const char* root, const char* id, const char* ref) {
     ScopedDebugRunRootOverrideForTesting isolated(root);
     Request req;
@@ -579,6 +691,9 @@ void Bench(const char* root, const char* id, const char* ref) {
     const std::atomic_bool stop{false};
     gradient::Settings settings;
     settings.offset = 1;
+    DeviceBench("saved", [&](device_compare::Settings config, device_compare::Progress& p) {
+        return device_compare::Read(req, config, p);
+    });
     PairBench("saved", [&] { return paired::Read(req, {}, stop); });
     GradientBench("saved", [&] { return gradient::Read(req, settings, stop); });
     for (auto edit : {Edit{}, Edit{Mode::Mask, 6, 13}, Edit{Mode::Mask, 10, 22}, Edit{Mode::Weight, 11, -1, 0},
@@ -617,6 +732,7 @@ int main(int argc, char** argv) try {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_studio_controlled_replay"))
         return 1;
     Tests();
+    DeviceTests();
     if (argc >= 3) {
         Bench(argv[1], argv[2], argc > 3 ? argv[3] : "");
         Wide();

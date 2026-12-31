@@ -72,6 +72,7 @@ class PackageReleaseTests(unittest.TestCase):
         for name in (
             "cyxwiz-engine.exe",
             "cyxwiz-route-probe.exe",
+            "cyxwiz-studio-ort.exe",
             "cyxwiz-installer.exe",
             "cyxwiz-runtime-bootstrapper.exe",
             "cyxwiz-cli.exe",
@@ -637,6 +638,7 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertTrue(archive.with_suffix(".zip.signed.json").is_file())
         # The C++ plugin SDK and its check tool ship in the base (TOFIX125 P5).
         components = {item["path"]: item for item in manifest["signed"]["components"]}
+        self.assertTrue(components["cyxwiz-studio-ort.exe"]["executable"])
         self.assertIn("cyxwiz-plugin-check.exe", components)
         self.assertTrue(components["cyxwiz-plugin-check.exe"]["executable"])
         self.assertEqual("cyxwiz-plugin-sdk", components["sdk/include/plugin/plugin_types.h"]["source"])

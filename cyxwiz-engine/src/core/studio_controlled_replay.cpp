@@ -92,7 +92,7 @@ float Weight(const Recipe& recipe, const RecordedNode& node) {
 }
 
 // Prove the path from directed ports, never from layer names or visual order.
-void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
+void Plan(Result& r, const Recipe& recipe, Source source, bool gradient, bool outputs_only) {
     const auto& [run, capture] = source;
     const auto graph = StudioRecording::Decode(run.studio_graph);
     const auto& options = capture.Options();
@@ -108,7 +108,9 @@ void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
     const bool cox = gradient && std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const auto& node) {
         return Type(node.type) == Type::CoxLoss;
     });
-    Require((cox || !run.regression) && rows && rows <= 4096 && run.label_values.size() <= 4096 &&
+    Require(rows && rows <= 4096, "Choose a fixed evaluation of up to 4096 items.");
+    if (!outputs_only)
+        Require((cox || !run.regression) && run.label_values.size() <= 4096 &&
                 ((run.label_shape == Shape{rows} && run.label_values.size() == rows) ||
                  (run.label_shape.size() == 2 && run.label_shape[0] == rows && run.label_shape[1] <= 4096 &&
                   run.label_values.size() == rows * run.label_shape[1])),
@@ -135,7 +137,7 @@ void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
         c.relu = type == Type::ReLU;
         c.in = Port(l, false);
         c.out = Port(l, true);
-        if (gradient && l.ports.size() == 2 && c.in == -1 && c.out == -1 &&
+        if ((gradient || outputs_only) && l.ports.size() == 2 && c.in == -1 && c.out == -1 &&
             std::all_of(l.ports.begin(), l.ports.end(), [](const CapturedPort& p) {
                 return p.pin_id == -1 && p.unavailable.empty() && p.tensor_name == (p.output ? "output" : "input");
             }) && l.ports[0].output != l.ports[1].output) {
@@ -164,7 +166,7 @@ void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
                 const auto* from = graph.Find(e[0]);
                 Require(from && ++inputs == 1 && e[3] == c.in && Pin(*from, e[1], true, gui::PinType::Tensor),
                         c.name + " has an ambiguous input.");
-                if (gradient && seen.empty() && Type(from->type) == Type::Normalize) {
+                if ((gradient || outputs_only) && seen.empty() && Type(from->type) == Type::Normalize) {
                     // Probe only the already prepared input. Verify its unique loader.
                     const RecordedNode* origin = nullptr;
                     for (const auto& wire : graph.edges)
@@ -191,6 +193,9 @@ void Plan(Result& r, const Recipe& recipe, Source source, bool gradient) {
         seen.emplace(c.node, int(r.path.size()));
         r.path.push_back(std::move(c));
     }
+    // A forward comparison ends at the model outputs, before the loss and optimizer.
+    if (outputs_only)
+        return;
     size_t scores = 0;
     int labels = -1, optimizer = -1;
     std::vector<int> uses(layers.size());

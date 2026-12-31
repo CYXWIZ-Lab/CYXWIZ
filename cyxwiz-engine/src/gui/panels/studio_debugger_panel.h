@@ -320,6 +320,9 @@ private:
     // Overview > Compare for a shown training run: its snapshot table.
     void RenderSnapshotTable();
     void RenderNumericalDifferences();
+    struct DeviceExportView;
+    std::shared_ptr<DeviceExportView> device_export_;
+    void RenderDeviceExport(bool inspector);
     std::shared_ptr<StudioDifferenceView> differences_;
     int snapshot_view_ = 0;
     // Shows a training run's snapshots in place of the debug run's capture.

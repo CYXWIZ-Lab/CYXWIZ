@@ -837,6 +837,7 @@ void StudioDebuggerPanel::EnsureHistory() {
     const auto scope = RunScope();
     if (history_scope_ != scope) {
         differences_.reset();
+        device_export_.reset();
         selection_error_.clear();
     }
     if ((!history_loaded_ || history_scope_ != scope) && !RecordingBusy()) RequestRunHistoryRefresh();
@@ -846,6 +847,7 @@ void StudioDebuggerPanel::EnsureHistory() {
         ResetReplay();
         shown_training_run_.clear();
         differences_.reset();
+        device_export_.reset();
     }
     if (shown_training_run_.empty() && has_session_ && session_.run_id != current_run_id_ &&
         Recording().project != scope) {

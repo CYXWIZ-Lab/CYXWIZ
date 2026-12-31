@@ -627,6 +627,10 @@ def copy_build_payload(
 
     copy_file(engine, stage / engine.name)
     copy_file(route_probe, stage / route_probe.name)
+    # Only builds with both ONNX export and inference include this isolated helper.
+    studio_ort = paths.build / f"cyxwiz-studio-ort{exe_suffix}"
+    if studio_ort.is_file():
+        copy_file(studio_ort, stage / studio_ort.name)
     copy_file(installer, stage / installer.name)
     copy_file(plugin_check, stage / plugin_check.name)
     for helper in helpers:
@@ -1206,6 +1210,7 @@ def create_deterministic_zip(stage: Path, destination: Path) -> Path:
                     "cyxwiz-cli",
                     "cyxwiz-product-removal-finalizer",
                     "cyxwiz-route-probe",
+                    "cyxwiz-studio-ort",
                     "cyxwiz-plugin-check",
                 }
             )

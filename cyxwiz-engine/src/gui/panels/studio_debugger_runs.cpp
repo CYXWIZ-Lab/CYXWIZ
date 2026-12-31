@@ -82,6 +82,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     center_recording_ = true;
     optimizer_.reset();
     differences_.reset();
+    device_export_.reset();
     // Model > Layers reads this run from now on (a snapshot opened from
     // Compare before Layers is shown is kept).
     layer_capture_.reset();
@@ -513,6 +514,8 @@ void StudioDebuggerPanel::RenderRunInspector() {
     ImGui::Spacing();
     if (training && section_view_[0] == 2 && snapshot_view_ == 1 && differences_ && !RecordingBusy())
         RenderDifferenceInspector(*differences_);
+    if (training && section_view_[0] == 2 && snapshot_view_ == 2)
+        RenderDeviceExport(true);
 }
 
 void StudioDebuggerPanel::RenderRunHistory() {
@@ -639,8 +642,12 @@ void StudioDebuggerPanel::RenderRunHistory() {
 }
 
 void StudioDebuggerPanel::RenderSnapshotTable() {
-    static const char* const views[] = {"Snapshots", "Numerical differences"};
-    SubViewSelector("##training_compare", views, 2, &snapshot_view_);
+    static const char* const views[] = {"Snapshots", "Numerical differences", "Device & export"};
+    SubViewSelector("##training_compare", views, 3, &snapshot_view_);
+    if (snapshot_view_ == 2) {
+        RenderDeviceExport(false);
+        return;
+    }
     if (snapshot_view_ == 1) {
         RenderNumericalDifferences();
         return;
