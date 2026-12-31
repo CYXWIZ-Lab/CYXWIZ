@@ -1767,6 +1767,7 @@ private:
     std::vector<PendingDashboardWidget> pending_dashboard_widgets_;
     void ApplyPendingDashboardWidgets();
     void RenderDashboardWindows();
+    void LeaveDashboards();  // what a Samples widget plays stops
     // The Engine's PPO run of an RL graph (TOFIX195 S4.3), started by Train
     std::unique_ptr<cyxwiz::rl::RLTrainingRun> rl_run_;
     // Watching the run while it trains (TOFIX212 P5): the dashboard's choice.

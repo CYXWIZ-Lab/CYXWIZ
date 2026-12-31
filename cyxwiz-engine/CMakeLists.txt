@@ -330,6 +330,8 @@ set(ENGINE_SOURCES
     src/core/dashboard/dashboard_runtime.cpp
     src/core/dashboard/text_words.cpp
     src/core/dashboard/dashboard_session.cpp
+    src/core/dashboard/dashboard_samples.cpp
+    src/core/dashboard/sample_waves.cpp
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
     src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
@@ -992,6 +994,7 @@ set(ENGINE_SOURCES
     src/gui/dashboard/dashboard_window.cpp
     src/gui/dashboard/dashboard_sparse.cpp
     src/gui/dashboard/dashboard_links.cpp
+    src/gui/dashboard/samples_card.cpp
     src/gui/data_studio/visualizer.cpp
     src/gui/data_studio/data_studio_panel.cpp
     src/gui/data_studio/data_studio_panel_render.cpp
@@ -6590,6 +6593,14 @@ target_link_libraries(test_data_types PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_types PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_types)
 
+# ===== Test: the Dashboard's Samples widget: what a column's cells are, a page of rows, the files and their waves (TOFIX222) =====
+add_executable(test_dashboard_samples
+    tests/test_dashboard_samples.cpp
+)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_dashboard_samples)
+
 # ===== Test: the pins of a Data Loader as data (TOFIX222) =====
 add_executable(test_data_parts
     tests/test_data_parts.cpp
@@ -11158,6 +11169,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_loader_settings
     test_data_types
+    test_dashboard_samples
     test_data_parts
     test_part_reader
     test_data_columns_presentation

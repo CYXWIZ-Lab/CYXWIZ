@@ -1,16 +1,22 @@
 // Dashboard runtime (TOFIX134 P3.7): binding checks with rename candidates,
-// widget / KPI / summary SQL run through the real engine, the automatic layout.
+// widget / KPI / summary SQL run through the real engine, the automatic layout;
+// a Samples widget's pages and the layout of rows that are files (TOFIX222).
 
 #include "../src/core/dashboard/dashboard_runtime.h"
 #include "../src/core/dashboard/text_words.h"
 
 #include <arrow/api.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace cyxwiz;
 using namespace cyxwiz::dashboard;
@@ -53,12 +59,339 @@ double D(const QueryResult& r, const std::string& col) {
     auto x = (*s)->CastTo(arrow::float64());
     return std::static_pointer_cast<arrow::DoubleScalar>(*x)->value;
 }
+
+std::string Cell(const QueryResult& r, const std::string& col, int64_t row) {
+    auto s = r.table->GetColumnByName(col)->GetScalar(row);
+    return s.ok() && (*s)->is_valid ? (*s)->ToString() : "(null)";
+}
+
+const char* const kSize = "Gr\xC3\xB6\xC3\x9F" "e";  // a column with an umlaut
+const char* const kSaid = "he said \"it's\"";        // one with both quotes
+
+// 23 recordings: a class, a speaker (one with quotes), a size with ties and an empty cell.
+std::shared_ptr<arrow::Table> Files() {
+    arrow::StringBuilder path, cls, who;
+    arrow::DoubleBuilder size;
+    for (int i = 0; i < 23; ++i) {
+        (void)path.Append("wavs/T\xC3\xB6ne " + std::to_string(i) + ".wav");
+        (void)cls.Append(i % 2 ? "one" : "two");
+        (void)who.Append(i % 3 == 0 ? "O'Neil \"Bob\"" : "J\xC3\xBCrgen");
+        if (i == 7) (void)size.AppendNull();
+        else (void)size.Append(i / 4);
+    }
+    std::shared_ptr<arrow::Array> a, b, c, d;
+    (void)path.Finish(&a);
+    (void)cls.Finish(&b);
+    (void)who.Finish(&c);
+    (void)size.Finish(&d);
+    return arrow::Table::Make(arrow::schema({arrow::field("path", arrow::utf8()), arrow::field("class", arrow::utf8()),
+                                             arrow::field(kSaid, arrow::utf8()), arrow::field(kSize, arrow::float64())}),
+                              {a, b, c, d});
+}
+
+// The Samples widget's query: a page of rows under the filters, in an order
+// that no page repeats, whatever the columns are called.
+void TestSamplesQuery(const fs::path& root) {
+    SessionQueryEngine engine((root / "attach").string());
+    std::string error;
+    Check(engine.AttachArrow("Aufnahmen \"neu\"", 1, Files(), &error), "attach: " + error);
+    const std::string table = "Aufnahmen \"neu\"";
+    WidgetSpec w;
+    w.id = "s";
+    w.type = WidgetType::Samples;
+    w.samples.show = "path";
+    w.samples.titles = {"class", kSaid};
+    QueryRequest q = WidgetQuery(w, table, {});
+    QueryResult r = engine.Run(q);
+    Check(r.ok && r.table->num_rows() == 5 && D(r, kSamplesMatching) == 23, "the first page of 23: " + r.error);
+    Check(r.table->num_columns() == 4 && Cell(r, "path", 0) == "wavs/T\xC3\xB6ne 0.wav" && Cell(r, kSaid, 0) == "O'Neil \"Bob\"",
+          "the shown column and the titles, in the order of the data");
+    Check(q.cache, "the first page is kept with the project");
+
+    // Sorted by a column with ties and an empty cell: every row once.
+    w.samples.sort = kSize;
+    for (const bool descending : {false, true}) {
+        w.samples.descending = descending;
+        std::vector<std::string> seen;
+        double before = descending ? 1e9 : -1e9;
+        for (w.samples.page = 0; w.samples.page < 5; ++w.samples.page) {
+            WidgetSpec with_size = w;
+            with_size.samples.titles.push_back(kSize);
+            q = WidgetQuery(with_size, table, {});
+            r = engine.Run(q);
+            Check(r.ok && r.table->num_rows() == (w.samples.page < 4 ? 5 : 3) && D(r, kSamplesMatching) == 23,
+                  "page " + std::to_string(w.samples.page) + ": " + r.error);
+            for (int64_t i = 0; i < r.table->num_rows(); ++i) {
+                const std::string file = Cell(r, "path", i), size = Cell(r, kSize, i);
+                Check(std::find(seen.begin(), seen.end(), file) == seen.end(), file + " is on one page only");
+                seen.push_back(file);
+                Check(size != "(null)" || seen.size() == 23, "the empty cell comes last either way");
+                if (size == "(null)") continue;
+                Check(descending ? std::stod(size) <= before : std::stod(size) >= before, "sorted: " + size);
+                before = std::stod(size);
+            }
+        }
+        Check(!q.cache, "pages looked through are not");
+    }
+    // As a number, not as its text ("10" before "9"), though the title of that name is text.
+    w.samples.page = 0;
+    w.samples.descending = true;
+    r = engine.Run(WidgetQuery(w, table, {}));
+    Check(r.ok && Cell(r, "path", 0) == "wavs/T\xC3\xB6ne 20.wav", "rows with one value keep the order of the data: " + Cell(r, "path", 0));
+
+    // Another widget's filter: a value with quotes; its own does not filter it.
+    FilterState filters;
+    FilterPredicate who;
+    who.field = kSaid;
+    who.values = {"O'Neil \"Bob\""};
+    who.source_widget = "bars";
+    filters.Set(who);
+    FilterPredicate own;
+    own.field = "class";
+    own.values = {"one"};
+    own.source_widget = "s";
+    filters.Set(own);
+    q = WidgetQuery(w, table, filters);
+    r = engine.Run(q);
+    Check(r.ok && D(r, kSamplesMatching) == 8 && r.table->num_rows() == 5, "8 of the one with quotes: " + r.error);
+    // View SQL: the same query with the values written in runs by itself.
+    r = engine.Run({InlineParams(q.sql, q.params), {}, {table}});
+    Check(r.ok && D(r, kSamplesMatching) == 8, "the SQL shown runs as it is: " + r.error);
+    // Under both, seen from elsewhere.
+    WidgetSpec other = w;
+    other.id = "elsewhere";
+    r = engine.Run(WidgetQuery(other, table, filters));
+    Check(r.ok && D(r, kSamplesMatching) == 4, "both filters: " + r.error);
+    // Nothing matches: no rows, no error.
+    who.values = {"nobody"};
+    filters.Set(who);
+    r = engine.Run(WidgetQuery(w, table, filters));
+    Check(r.ok && r.table->num_rows() == 0, "an empty page: " + r.error);
+
+    // No shown column: each row's own columns, the titles and the total once.
+    w.samples.show.clear();
+    w.samples.titles = {"class"};
+    for (const std::string& sort : {std::string(), std::string(kSize)}) {
+        w.samples.sort = sort;
+        r = engine.Run(WidgetQuery(w, table, {}));
+        Check(r.ok && r.table->num_columns() == 5 && r.table->GetColumnByName(kSize) && !r.table->GetColumnByName("cyxwiz_row"),
+              "values" + (sort.empty() ? std::string() : " sorted") + ": " + r.error);
+    }
+    // No titles either.
+    w.samples.titles.clear();
+    for (const std::string& sort : {std::string(), std::string(kSize)}) {
+        w.samples.sort = sort;
+        r = engine.Run(WidgetQuery(w, table, {}));
+        Check(r.ok && r.table->num_columns() == 5, "every column: " + r.error);
+    }
+}
+
+// What a widget's result depends on: each setting that changes its query.
+void TestWidgetKey() {
+    WidgetSpec w;
+    w.type = WidgetType::Samples;
+    w.samples = {"path", {"a", "b"}, "size"};
+    const std::string key = WidgetKey(w);
+    const auto differs = [&](const std::string& what, const auto& change) {
+        WidgetSpec changed = w;
+        change(changed);
+        Check(WidgetKey(changed) != key, what + " asks again");
+    };
+    differs("the shown column", [](WidgetSpec& x) { x.samples.show = "text"; });
+    differs("one title less", [](WidgetSpec& x) { x.samples.titles.pop_back(); });
+    differs("the order", [](WidgetSpec& x) { x.samples.descending = true; });
+    differs("the page", [](WidgetSpec& x) { x.samples.page = 1; });
+    differs("the page's size", [](WidgetSpec& x) { x.samples.per_page = 6; });
+    WidgetSpec moved = w;
+    moved.at.x = 3;
+    moved.title = "Hear them";
+    moved.samples.folder = "elsewhere";  // where the files are is no part of the query
+    Check(WidgetKey(moved) == key, "its place and its title do not");
+    // A text widget: these three changed nothing until the filters did.
+    WidgetSpec text;
+    text.type = WidgetType::Plot;
+    text.text_view = TextView::Words;
+    text.text_field = "statement";
+    WidgetSpec common = text, by = text, field = text;
+    common.keep_stop_words = true;
+    by.label_field = "class";
+    field.text_field = "answer";
+    Check(WidgetKey(common) != WidgetKey(text) && WidgetKey(by) != WidgetKey(text) && WidgetKey(field) != WidgetKey(text),
+          "common words, the class column and the text column ask again");
+}
+
+const WidgetSpec* OfType(const std::vector<WidgetSpec>& widgets, WidgetType type) {
+    for (const auto& w : widgets)
+        if (w.type == type) return &w;
+    return nullptr;
+}
+
+// No two cards of the 12 columns share a place, and none hangs over the edge.
+bool Fits(const std::vector<WidgetSpec>& widgets) {
+    std::map<std::pair<int, int>, int> taken;
+    for (const auto& w : widgets)
+        for (int x = w.at.x; x < w.at.x + w.at.w; ++x)
+            for (int y = w.at.y; y < w.at.y + w.at.h; ++y)
+                if (x >= DashboardSpec::kColumns || ++taken[{x, y}] > 1) return false;
+    return true;
+}
+
+// The automatic layout of rows that are files: by the columns' types and
+// roles, whatever they are called.
+void TestFileLayouts(const fs::path& root) {
+    arrow::StringBuilder where, word, who, copy;
+    arrow::DoubleBuilder length, level, flat;
+    arrow::BooleanBuilder usable;
+    for (int i = 0; i < 60; ++i) {
+        (void)where.Append("clips/" + std::to_string(i) + ".wav");
+        (void)word.Append(i % 3 == 0 ? "yes" : i % 3 == 1 ? "no" : "stop");
+        (void)who.Append(i % 4 < 2 ? "ann" : "ben");
+        if (i == 9) (void)copy.Append("clips/8.wav");
+        else (void)copy.AppendNull();
+        (void)length.Append(0.3 + 0.013 * i);
+        (void)level.Append(-30.0 + (i * 7) % 20 + 0.01 * i);
+        (void)flat.Append(8000);
+        (void)usable.Append(i != 20);
+    }
+    std::vector<std::shared_ptr<arrow::Array>> arrays(8);
+    (void)where.Finish(&arrays[0]);
+    (void)word.Finish(&arrays[1]);
+    (void)who.Finish(&arrays[2]);
+    (void)copy.Finish(&arrays[3]);
+    (void)length.Finish(&arrays[4]);
+    (void)level.Finish(&arrays[5]);
+    (void)flat.Finish(&arrays[6]);
+    (void)usable.Finish(&arrays[7]);
+    std::rotate(arrays.begin(), arrays.end() - 1, arrays.end());  // yes or no comes first, and is no title
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("ok", arrow::boolean()), arrow::field("c0", arrow::utf8()), arrow::field("c1", arrow::utf8()), arrow::field("c2", arrow::utf8()),
+                       arrow::field("c3", arrow::utf8()), arrow::field("c4", arrow::float64()), arrow::field("c5", arrow::float64()),
+                       arrow::field("c6", arrow::float64())}),
+        arrays);
+    SessionQueryEngine engine((root / "attach").string());
+    std::string error;
+    Check(engine.AttachArrow("clips", 1, table, &error), "attach: " + error);
+    const QueryRunner run = [&](const QueryRequest& r) { return engine.Run(r); };
+    const DatasetProfile profile = ProfileTable("clips", run);
+    Check(profile.ok(), "profile: " + profile.error);
+    const DatasetContract contract =
+        BuildContract("k", profile.Facts(), {{"c1", ColumnRole::Target}}, {{"c0", ColumnRole::FilePath}, {"c3", ColumnRole::Ignore}, {"c2", ColumnRole::Category},
+                                                                          {"c4", ColumnRole::Numeric}, {"c5", ColumnRole::Numeric}, {"c6", ColumnRole::Numeric}});
+
+    DashboardSpec spec;
+    const auto sounds = AutomaticWidgets(profile, contract, {{"c0", TypeOfData::Preview::Sound, ""}}, spec);
+    const WidgetSpec* samples = OfType(sounds, WidgetType::Samples);
+    Check(samples && samples->automatic && samples->samples.show == "c0" && samples->samples.titles == std::vector<std::string>({"c1", "c2"}) &&
+              samples->samples.per_page == 5,
+          "recordings: the files, titled by the class and the speaker");
+    int means = 0;
+    bool by_speaker = false, by_class = false, classes = false;
+    std::vector<std::string> histograms;
+    for (const auto& w : sounds) {
+        if (w.type == WidgetType::Kpi && w.measure == Measure::Mean) ++means;
+        if (w.type != WidgetType::Plot) continue;
+        if (w.plot.kind == plot::Kind::Histogram) histograms.push_back(w.plot.x_column);
+        const bool of_level = w.plot.kind == plot::Kind::Bar && w.plot.y_columns == std::vector<std::string>({"c5"});
+        const bool of_length = w.plot.kind == plot::Kind::Bar && w.plot.y_columns == std::vector<std::string>({"c4"});
+        by_speaker = by_speaker || (of_level && w.plot.x_column == "c2");
+        by_class = by_class || (of_length && w.plot.x_column == "c1");
+        classes = classes || (w.plot.kind == plot::Kind::Bar && w.plot.x_column == "c1" && w.plot.y_columns.empty());
+    }
+    Check(means == 2, "the mean of the two numbers that differ, none of the one that does not");
+    Check(histograms == std::vector<std::string>({"c4", "c5"}), "each number's histogram once");
+    Check(by_speaker && by_class && classes, "the level by speaker, the length by class, the classes");
+    Check(!OfType(sounds, WidgetType::Missing), "an ignored column's empty cells are no missing values");
+    Check(Fits(sounds), "no card covers another");
+    for (const auto& w : sounds) {
+        const QueryRequest q = w.type == WidgetType::Kpi ? KpiQuery(w, "clips", {}) : WidgetQuery(w, "clips", {});
+        const QueryResult r = engine.Run(q);
+        Check(r.ok, "every card's query runs: " + r.error + " " + q.sql);
+    }
+
+    DashboardSpec pictures_spec;
+    const auto pictures = AutomaticWidgets(profile, contract, {{"c0", TypeOfData::Preview::Picture, ""}}, pictures_spec);
+    samples = OfType(pictures, WidgetType::Samples);
+    Check(samples && samples->samples.show == "c0" && samples->samples.per_page == 10 && Fits(pictures), "pictures: ten a page");
+
+    // Two columns of files: the one whose files are there.
+    DashboardSpec two;
+    const auto there = AutomaticWidgets(profile, contract, {{"c3", TypeOfData::Preview::Sound, "none is there"}, {"c0", TypeOfData::Preview::Sound, ""}}, two);
+    Check(OfType(there, WidgetType::Samples)->samples.show == "c0", "the column whose files are there");
+
+    // Numbers and texts: the layout there was before.
+    DashboardSpec plain, values;
+    const auto numbers = AutomaticWidgets(profile, contract, {}, plain);
+    Check(!OfType(numbers, WidgetType::Samples) && !OfType(numbers, WidgetType::Kpi) && OfType(numbers, WidgetType::Missing) && numbers.front().at.y == 0 &&
+              numbers.front().at.w == 4,
+          "a table without files: charts three across, no samples");
+    const auto written = AutomaticWidgets(profile, contract, {{"c0", TypeOfData::Preview::Text, ""}, {"c1", TypeOfData::Preview::Value, ""}}, values);
+    Check(DashboardToJson({{}, written}) == DashboardToJson({{}, numbers}), "a text column brings no samples either");
+    // Added by hand they show the text, or the values.
+    const SamplesSpec text = FirstSamples(profile, contract, {{"c1", TypeOfData::Preview::Value, ""}, {"c0", TypeOfData::Preview::Text, ""}});
+    Check(text.show == "c0" && text.titles == std::vector<std::string>({"c1", "c2"}), "a text, titled");
+    Check(FirstSamples(profile, contract, {}).show.empty() && !FirstSamples(profile, contract, {}).titles.empty(), "values, titled");
+}
+
+// A page of a large table: the time does not grow with the page's number.
+void TestManyRows(const fs::path& root) {
+    arrow::StringBuilder path, who;
+    arrow::DoubleBuilder level;
+    constexpr int kRows = 100000;
+    for (int i = 0; i < kRows; ++i) {
+        (void)path.Append("clips/" + std::to_string(i) + ".wav");
+        (void)who.Append("speaker " + std::to_string(i % 40));
+        (void)level.Append((i * 7919LL) % kRows);
+    }
+    std::shared_ptr<arrow::Array> a, b, c;
+    (void)path.Finish(&a);
+    (void)who.Finish(&b);
+    (void)level.Finish(&c);
+    SessionQueryEngine engine((root / "attach").string());
+    std::string error;
+    Check(engine.AttachArrow("many", 1,
+                             arrow::Table::Make(arrow::schema({arrow::field("path", arrow::utf8()), arrow::field("who", arrow::utf8()),
+                                                               arrow::field("level", arrow::float64())}),
+                                                {a, b, c}),
+                             &error),
+          "attach: " + error);
+    WidgetSpec w;
+    w.id = "s";
+    w.type = WidgetType::Samples;
+    w.samples = {"path", {"who"}};
+    FilterState filters;
+    FilterPredicate one;
+    one.field = "who";
+    one.values = {"speaker 3"};
+    one.source_widget = "bars";
+    filters.Set(one);
+    const auto timed = [&](const std::string& what, int page, const std::string& sort, const FilterState& under, double matching) {
+        w.samples.page = page;
+        w.samples.sort = sort;
+        QueryRequest q = WidgetQuery(w, "many", under);
+        q.cache = false;
+        const auto start = std::chrono::steady_clock::now();
+        const QueryResult r = engine.Run(q);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        Check(r.ok && r.table->num_rows() == 5 && D(r, kSamplesMatching) == matching, what + ": " + r.error);
+        std::cout << "  " << what << ": " << ms << " ms\n";
+        Check(ms < 2000, what + " is quick");
+    };
+    timed("the first page of 100,000 rows", 0, "", {}, kRows);
+    timed("the last one", kRows / 5 - 1, "", {}, kRows);
+    timed("the first one sorted", 0, "level", {}, kRows);
+    timed("the last one sorted", kRows / 5 - 1, "level", {}, kRows);
+    timed("one of a speaker, sorted", 3, "level", filters, kRows / 40);
+}
 }  // namespace
 
 int main() {
     const fs::path root = fs::temp_directory_path() / "cyxwiz_test_dashboard_runtime";
     std::error_code ec;
     fs::remove_all(root, ec);
+    TestSamplesQuery(root / "samples");
+    TestWidgetKey();
+    TestFileLayouts(root / "files");
+    TestManyRows(root / "many");
     {
         SessionQueryEngine engine((root / "attach").string());
         std::string error;
@@ -70,7 +403,7 @@ int main() {
 
         // The automatic layout.
         DashboardSpec spec;
-        auto autos = AutomaticWidgets(profile, contract, spec);
+        auto autos = AutomaticWidgets(profile, contract, {}, spec);
         Check(!autos.empty() && autos[0].plot.kind == plot::Kind::Histogram && autos[0].plot.x_column == "track_popularity" &&
                   autos[0].automatic, "the target first (a number: histogram)");
         bool bar = false, matrix = false, scatter = false, id_card = false;
@@ -341,7 +674,7 @@ int main() {
             Check(tc.Find("statement") && tc.Find("statement")->role == ColumnRole::Text, "the statements are text");
 
             DashboardSpec ts;
-            auto tw = AutomaticWidgets(tp, tc, ts);
+            auto tw = AutomaticWidgets(tp, tc, {}, ts);
             Check(tw.size() >= 3 && tw[0].type == WidgetType::Kpi && tw[0].measure == Measure::MedianWords && tw[1].measure == Measure::Vocabulary &&
                       tw[2].measure == Measure::EmptyTexts && tw[0].at.w == 4 && tw[2].at.x == 8 && tw[0].at.y == 0,
                   "the text KPIs first, a row of their own");
@@ -473,6 +806,6 @@ int main() {
     }
     fs::remove_all(root, ec);
     std::cout << "dashboard runtime: automatic layout, widget / sample / table / KPI / summary SQL through the engine with the "
-                 "cross-filter rule, binding checks with rename candidates and type changes, SQL as text with values written in, query widgets over the filtered rows, text widgets (words, phrases, by class, lengths, KPIs, word filters). OK\n";
+                 "cross-filter rule, binding checks with rename candidates and type changes, SQL as text with values written in, query widgets over the filtered rows, text widgets (words, phrases, by class, lengths, KPIs, word filters), pages of samples and the layout of rows that are files. OK\n";
     return 0;
 }

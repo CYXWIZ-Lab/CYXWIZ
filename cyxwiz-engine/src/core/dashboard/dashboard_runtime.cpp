@@ -69,6 +69,45 @@ std::string MeasureSql(Measure m, const std::string& col) {
 
 }  // namespace
 
+std::string WidgetKey(const WidgetSpec& w) {
+    std::string key = std::to_string(static_cast<int>(w.type));
+    const auto add = [&key](const std::string& part) { key += '\n' + part; };
+    const auto add_all = [&](const std::vector<std::string>& parts) {
+        add(std::to_string(parts.size()));
+        for (const auto& part : parts) add(part);
+    };
+    switch (w.type) {
+        case WidgetType::Kpi:
+            add(MeasureId(w.measure));
+            add(w.field);
+            break;
+        case WidgetType::Missing: break;
+        case WidgetType::Table:
+            add(std::to_string(w.rows));
+            add_all(w.columns);
+            break;
+        case WidgetType::Samples:
+            add(w.samples.show);
+            add_all(w.samples.titles);
+            add(w.samples.sort);
+            add(w.samples.descending ? "last" : "first");
+            add(std::to_string(w.samples.per_page));
+            add(std::to_string(w.samples.page));
+            break;
+        case WidgetType::Plot:
+            add(plot::SpecToJson(w.plot));
+            add(w.bucket);
+            add(w.query);
+            add(w.query_table);
+            add(TextViewId(w.text_view));
+            add(w.text_field);
+            add(w.label_field);
+            add(w.keep_stop_words ? "common words" : "");
+            break;
+    }
+    return key;
+}
+
 Binding CheckBinding(const WidgetSpec& w, const DatasetContract& contract, const std::map<std::string, std::string>& known_types) {
     Binding b;
     if (w.IsQuery()) return b;  // its columns come from the query (an error there says so)
@@ -206,6 +245,7 @@ QueryRequest TextWidgetQuery(const WidgetSpec& w, const std::string& table, cons
 QueryRequest WidgetQuery(const WidgetSpec& w, const std::string& table, const FilterState& filters, size_t row_cap,
                          const std::string& words_table) {
     if (w.IsText()) return TextWidgetQuery(w, table, filters, row_cap, words_table);
+    if (w.type == WidgetType::Samples) return SamplesQuery(w, table, filters);
     QueryRequest r;
     r.inputs = {table};
     r.label = "Dashboard widget";
@@ -251,6 +291,42 @@ QueryRequest WidgetQuery(const WidgetSpec& w, const std::string& table, const Fi
     if (w.type == WidgetType::Table) r.sql += " LIMIT " + std::to_string(std::max(1, w.rows));
     // The sample is taken from the filtered rows (DuckDB samples a FROM before its WHERE).
     else if (row_cap > 0) r.sql = "SELECT * FROM (" + r.sql + ") AS cyxwiz_rows USING SAMPLE reservoir(" + std::to_string(row_cap) + " ROWS) REPEATABLE (42)";
+    return r;
+}
+
+QueryRequest SamplesQuery(const WidgetSpec& w, const std::string& table, const FilterState& filters) {
+    const SamplesSpec& s = w.samples;
+    QueryRequest r;
+    r.inputs = {table};
+    r.label = "Dashboard samples";
+    r.cache = s.page == 0;  // what a reopened dashboard shows; not every page looked through
+    std::vector<QueryParam> cond_params;
+    const std::string where = Where(filters.WhereFor(w.id, cond_params));
+    for (int uses = 0; uses < 2; ++uses) r.params.insert(r.params.end(), cond_params.begin(), cond_params.end());
+    std::vector<std::string> text;
+    if (!s.show.empty()) text.push_back(s.show);
+    for (const auto& c : s.titles)
+        if (std::find(text.begin(), text.end(), c) == text.end()) text.push_back(c);
+    // As text, as the filters compare it: a picked value finds its rows again.
+    std::string select, quoted;
+    for (const auto& c : text) {
+        const std::string q = Quote(c);
+        select += ", CAST(" + q + " AS VARCHAR) AS " + q;
+        quoted += (quoted.empty() ? "" : ", ") + q;
+    }
+    if (s.sort.empty()) {
+        if (s.show.empty()) select += quoted.empty() ? ", *" : ", * EXCLUDE (" + quoted + ")";
+        r.sql = " FROM " + Quote(table) + where;
+    } else {
+        // Rows with one value keep the order of the data, so no page repeats or
+        // leaves out a row of another.
+        if (s.show.empty()) select += ", * EXCLUDE (" + quoted + (quoted.empty() ? "" : ", ") + "cyxwiz_row)";
+        r.sql = " FROM (SELECT *, row_number() OVER () AS cyxwiz_row FROM " + Quote(table) + where + ") AS cyxwiz_rows ORDER BY " +
+                AnyColumnNanAsNullSql("cyxwiz_rows." + Quote(s.sort)) + (s.descending ? " DESC" : "") + " NULLS LAST, cyxwiz_rows.cyxwiz_row";
+    }
+    const int per_page = std::max(1, s.per_page);
+    r.sql = "SELECT (SELECT count(*) FROM " + Quote(table) + where + ") AS " + kSamplesMatching + select + r.sql + " LIMIT " +
+            std::to_string(per_page) + " OFFSET " + std::to_string(static_cast<int64_t>(std::max(0, s.page)) * per_page);
     return r;
 }
 
@@ -333,16 +409,69 @@ QueryRequest StripQuery(const std::string& table, const FilterState& filters, co
     return r;
 }
 
-std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const DatasetContract& contract, DashboardSpec& spec) {
+namespace {
+
+// Bars stay readable up to this many values (more: the Profile tab lists the top ones).
+constexpr size_t kBarValues = 30;
+
+// The column whose files are shown, one whose files are there before one whose
+// files are not; null: no column names files the Engine shows.
+const ColumnLook* FilesColumn(const ColumnLooks& looks) {
+    const ColumnLook* files = nullptr;
+    for (const ColumnLook& look : looks)
+        if (look.NamesFiles() && (!files || (!files->warning.empty() && look.warning.empty()))) files = &look;
+    return files;
+}
+
+// The first category that tells the rows apart: a name of something (no yes or
+// no) with a readable number of values, that most rows do not leave empty.
+// Null: none.
+const ColumnContract* TellingCategory(const DatasetProfile& profile, const DatasetContract& contract) {
+    for (const ColumnContract& c : contract.columns) {
+        if (c.role != ColumnRole::Category && c.role != ColumnRole::Group) continue;
+        const ProfiledColumn* p = profile.Find(c.name);
+        if (p && p->facts.type != ColumnFacts::Type::Boolean && p->facts.distinct >= 2 && p->facts.distinct <= kBarValues && (p->top.empty() || !p->top.front().first.empty())) return &c;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+SamplesSpec FirstSamples(const DatasetProfile& profile, const DatasetContract& contract, const ColumnLooks& looks) {
+    SamplesSpec s;
+    const ColumnLook* shown = FilesColumn(looks);
+    for (size_t i = 0; !shown && i < looks.size(); ++i)
+        if (looks[i].preview == TypeOfData::Preview::Text) shown = &looks[i];
+    if (shown) s.show = shown->column;
+    if (shown && shown->preview == TypeOfData::Preview::Picture) s.per_page = 10;
+    if (const auto target = contract.Target(); target && *target != s.show) s.titles.push_back(*target);
+    if (const ColumnContract* category = TellingCategory(profile, contract)) s.titles.push_back(category->name);
+    const auto first = [&](ColumnRole role) {
+        for (const ColumnContract& c : contract.columns)
+            if (c.role == role && c.name != s.show) return c.name;
+        return std::string();
+    };
+    // A file's own text; what tells rows of one class apart.
+    std::string more = first(ColumnRole::Text);
+    if (more.empty() && s.titles.size() < 2) more = first(ColumnRole::Id);
+    if (!more.empty()) s.titles.push_back(more);
+    return s;
+}
+
+std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const DatasetContract& contract, const ColumnLooks& looks,
+                                         DashboardSpec& spec) {
     std::vector<WidgetSpec> out;
-    int slot = 0, top = 0;  // `top`: grid rows above the cards (the text KPIs)
-    const auto place = [&](WidgetSpec& w) {
+    int slot = 0, top = 0;  // `top`: grid rows above the cards three across
+    const auto add = [&](WidgetSpec& w, const Placement& at) {
         w.plot.legend = !w.plot.color_column.empty();  // one series needs no legend
-        w.at = {(slot % 3) * 4, top + (slot / 3) * 3, 4, 3};
-        ++slot;
+        w.at = at;
         w.automatic = true;
         w.id = spec.NewId();
         out.push_back(w);
+    };
+    const auto place = [&](WidgetSpec& w) {
+        add(w, {(slot % 3) * 4, top + (slot / 3) * 3, 4, 3});
+        ++slot;
     };
     const auto profile_of = [&](const std::string& name) { return profile.Find(name); };
     const std::optional<std::string> target = contract.Target();
@@ -373,6 +502,64 @@ std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const Da
             out.push_back(k);
         }
         top = 1;
+    }
+    // Rows that are files the Engine shows: their numbers' means and spread, the
+    // numbers by category, and the files themselves beside them.
+    const ColumnLook* files = FilesColumn(looks);
+    std::vector<std::string> drawn;  // number columns whose histogram is there
+    if (files) {
+        const auto histogram_or_mean = [&](const std::string& number, const std::string& by) {
+            WidgetSpec w;
+            w.type = WidgetType::Plot;
+            if (by.empty()) {
+                w.plot.kind = plot::Kind::Histogram;
+                w.plot.x_column = number;
+            } else {
+                w.plot.kind = plot::Kind::Bar;
+                w.plot.x_column = by;
+                w.plot.y_columns = {number};
+                w.plot.bar_horizontal = true;
+                w.title = "Mean " + number + " by " + by;
+            }
+            return w;
+        };
+        std::vector<std::string> numbers;
+        for (const auto& c : contract.columns)
+            if (const ProfiledColumn* p = c.role == ColumnRole::Numeric ? profile_of(c.name) : nullptr; p && p->max > p->min && numbers.size() < 4)
+                numbers.push_back(c.name);
+        for (size_t i = 0; i < numbers.size(); ++i) {
+            WidgetSpec k;
+            k.type = WidgetType::Kpi;
+            k.measure = Measure::Mean;
+            k.field = numbers[i];
+            const int width = DashboardSpec::kColumns / static_cast<int>(numbers.size());
+            add(k, {static_cast<int>(i) * width, top, width, 1});
+        }
+        if (!numbers.empty()) ++top;
+        for (size_t i = 0; i < std::min<size_t>(2, numbers.size()); ++i) {
+            WidgetSpec w = histogram_or_mean(numbers[i], {});
+            add(w, {static_cast<int>(i) * 6, top, 6, 3});
+            drawn.push_back(numbers[i]);
+        }
+        if (!drawn.empty()) top += 3;
+        const ColumnContract* category = TellingCategory(profile, contract);
+        const ProfiledColumn* classes = target && !target_numeric ? profile_of(*target) : nullptr;
+        if (classes && (classes->facts.distinct < 2 || classes->facts.distinct > kBarValues)) classes = nullptr;
+        const std::string by = category ? category->name : classes ? *target : std::string();
+        const bool means = !numbers.empty() && !by.empty();
+        if (means) {
+            WidgetSpec w = histogram_or_mean(drawn.back(), by);
+            add(w, {0, top, 6, 3});
+        }
+        WidgetSpec samples;
+        samples.type = WidgetType::Samples;
+        samples.samples = FirstSamples(profile, contract, looks);
+        add(samples, {means ? 6 : 0, top, 6, 3});
+        top += 3;
+        if (means && classes && by != *target) {
+            WidgetSpec w = histogram_or_mean(drawn.front(), *target);
+            place(w);
+        }
     }
     if (target) {
         WidgetSpec w;
@@ -436,8 +623,7 @@ std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const Da
         if (target && c.name == *target) continue;
         const ProfiledColumn* p = profile_of(c.name);
         if (!p) continue;
-        // Bars stay readable up to 30 values (more: the Profile tab lists the top ones).
-        if (c.role == ColumnRole::Category && categories < 6 && p->facts.distinct >= 2 && p->facts.distinct <= 30) {
+        if (c.role == ColumnRole::Category && categories < 6 && p->facts.distinct >= 2 && p->facts.distinct <= kBarValues) {
             WidgetSpec w;
             w.type = WidgetType::Plot;
             w.plot.kind = plot::Kind::Bar;
@@ -453,6 +639,10 @@ std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const Da
         if (!p || !(p->max > p->min)) continue;
         number_columns.push_back(c.name);
         if (target && c.name == *target) continue;
+        if (std::find(drawn.begin(), drawn.end(), c.name) != drawn.end()) {
+            ++numbers;
+            continue;
+        }
         if (numbers < 6) {
             WidgetSpec w;
             w.type = WidgetType::Plot;
@@ -488,8 +678,13 @@ std::vector<WidgetSpec> AutomaticWidgets(const DatasetProfile& profile, const Da
         w.title = "Correlation";
         place(w);
     }
-    // Missing values, when there are any.
-    if (profile.MissingCells() > 0) {
+    // Missing values, when there are any (a set of files' own index says with an
+    // empty cell that a file is no copy: such a column is ignored).
+    size_t missing = profile.MissingCells();
+    if (files)
+        for (const auto& c : contract.columns)
+            if (const ProfiledColumn* p = c.role == ColumnRole::Ignore ? profile_of(c.name) : nullptr) missing -= p->missing;
+    if (missing > 0) {
         WidgetSpec w;
         w.type = WidgetType::Missing;
         w.title = "Missing values";

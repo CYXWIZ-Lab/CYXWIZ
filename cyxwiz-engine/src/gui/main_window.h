@@ -614,7 +614,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
-    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
+    std::shared_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;
