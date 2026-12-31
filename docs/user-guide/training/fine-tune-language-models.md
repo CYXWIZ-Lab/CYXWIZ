@@ -124,6 +124,12 @@ A model with a layer that reads the padded steps (a Flatten, a Dense over the
 steps, a Cross Attention) keeps every batch at Max length; the run log says
 which (`SequenceBatcher: batches padded to ...`). See [padded token
 rows](../../concepts/padded-token-rows.md#batch-length).
+
+**Similar lengths together** (the Data Loader's Batches tab) puts windows of
+about one length into the same batch, so less of it is filler. With **Count by**:
+**Length** a batch holds as many windows as fit a number of tokens, so short ones
+share a larger batch. See [Which rows make a
+batch](../../main-window/data-split-and-loader-dialogs.md#which-rows-make-a-batch).
 - Use the same supervision mode for training, validation and test data.
 - If you set **Rejected column**, the Tokenizer saves preference pairs with
   `cyxwiz.token_windows.supervision = preference_pairs`. Keep exactly one
