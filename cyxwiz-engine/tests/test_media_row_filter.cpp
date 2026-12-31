@@ -455,6 +455,48 @@ void TestPictures(const fs::path& root) {
     registry.UnregisterTabularDataset(cyxwiz::DataRegistry::ImageIndexName("pets"));
 }
 
+// The condition is the same words, but the labels file names other recordings
+// for them: a run does not go on silently on other rows.
+void TestResume(const fs::path& root) {
+    std::cout << "a stopped run goes on\n";
+    Entry entry = WriteVoices(root / "resumed");
+    Register("resumed", entry);
+    const Graph graph = Filtered({{"Ann alone", "speaker = 'ann'"}}, "resumed");
+    const auto run = [&](int epochs, const fs::path& from) {
+        auto config = Compile(graph);
+        config.epochs = epochs;
+        const auto now = cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry("resumed");
+        return Train(cyxwiz::WithoutExcludedFiles(*now, "resumed", config), config, root / "resumed_run", [&](cyxwiz::TrainingExecutor& executor) {
+                   Graph named = graph;
+                   named.Node(1).parameters["folder_path"] = entry.folder_path.string();
+                   auto identity = cyxwiz::GraphRunIdentity("{}", named.nodes, named.links, "");
+                   identity.run_id = "filtered";
+                   if (from.empty()) executor.SetRunFolder(root / "resumed_run/first");
+                   else executor.SetResumeFrom(from);
+                   executor.EnableResumeCheckpoints(identity, 100);
+               }).metrics;
+    };
+    const auto first = run(1, {});
+    const auto checkpoint = cyxwiz::FindRunCheckpoint(root / "resumed_run/first", cyxwiz::RunCheckpoint::LatestResume);
+    Check(first.terminal_status == "completed" && checkpoint, "one epoch and its checkpoint " + first.terminal_reason);
+    if (!checkpoint) return;
+    const auto same = run(2, *checkpoint);
+    Check(same.terminal_status == "completed", "on the same recordings it goes on " + same.terminal_reason);
+
+    // The two speakers change places: as many recordings, and others.
+    std::ofstream list(root / "resumed/list.csv", std::ios::binary);
+    list << "file,label,speaker\n";
+    for (size_t i = 0; i < kRecordings; ++i)
+        list << "takes/c" << (i < 10 ? "0" : "") << i << ".wav," << static_cast<char>('a' + i % kClasses) << "," << (i % 2 ? "ann" : "bob") << "\n";
+    list.close();
+    cyxwiz::LoadAudioManifest(entry);
+    Register("resumed", entry);
+    const auto other = run(3, *checkpoint);
+    Check(other.terminal_status == "failed" && Has(other.terminal_reason, "resume_failed") && Has(other.terminal_reason, "leave"),
+          "on others it is refused: " + other.terminal_status + " " + other.terminal_reason);
+    Unregister("resumed");
+}
+
 // A picture the labels file names twice is one file: what one of its rows does
 // with it, the run does with both, and the counts say so.
 void TestPictureListedTwice(const fs::path& root) {
@@ -794,6 +836,7 @@ int main() {
         TestChangedLabels(root);
         TestPictures(root);
         TestPictureListedTwice(root);
+        TestResume(root);
         TestAgainstReference();
         TestSpokenDigits();
         Unregister(kDataset);
