@@ -782,14 +782,25 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                         const bool whole = spec.clip_mode == AudioClipMode::Whole;
                         std::vector<int64_t> first(n);
                         int64_t longest = whole ? minimum : spec.clip_samples;
+                        bool from_start = true;
                         for (size_t i = 0; i < n; ++i) {
                             const AudioClipWindow window = AudioClipWindowOf(spec.clip_mode, own[i], spec.clip_samples, false, 0,
                                                                              static_cast<int64_t>(chunk[i]));
                             first[i] = static_cast<int64_t>(i) * samples + window.first;
+                            from_start = from_start && window.first == 0;
                             own[i] = static_cast<int32_t>(window.samples);
                             if (whole) longest = std::max(longest, window.samples);
                         }
-                        left = GatherPreparedRows(af::flat(left), first, own, longest, 1);
+                        if (from_start) {
+                            // Whole columns: on ArrayFire's CPU backend the
+                            // gather takes longer than the features.
+                            const af::seq front(0.0, static_cast<double>(std::min(longest, samples) - 1));
+                            af::array clip = af::constant(0.0f, static_cast<dim_t>(longest), static_cast<dim_t>(n));
+                            clip(front, af::span) = left(front, af::span);
+                            left = clip;
+                        } else {
+                            left = GatherPreparedRows(af::flat(left), first, own, longest, 1);
+                        }
                         samples = longest;
                     }
                     waves.waveform = Tensor::FromRowMajorFlatArray(af::flat(left), {n, static_cast<size_t>(samples)});
