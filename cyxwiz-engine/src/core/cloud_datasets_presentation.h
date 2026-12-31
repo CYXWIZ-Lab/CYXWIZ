@@ -142,7 +142,7 @@ struct ListState {
     bool signed_in = false;
     bool connected = false;
     bool loaded = false;     // the list arrived at least once
-    network::CloudResult last;
+    network::CloudResult last{};
     size_t total = 0;
     size_t shown = 0;        // after the search and the filters
     // Public Datasets, where the gateway searches
