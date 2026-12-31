@@ -20,6 +20,7 @@
 #include "../src/core/audio_preparation.h"
 #include "../src/core/heard_clip.h"
 #include "../src/core/node_metadata_registry.h"
+#include "../src/core/path_text.h"
 #include "../src/core/prepared_audio_reader.h"
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
@@ -301,7 +302,7 @@ std::shared_ptr<const cyxwiz::PreparedAudioSet> Prepared(const Entry& entry, con
 
 std::vector<std::vector<float>> Sounds(const cyxwiz::PreparedAudioSet& set) {
     std::vector<std::vector<float>> out;
-    for (size_t i = 0; i < set.Count(); ++i) out.emplace_back(set.Values(i), set.Values(i) + set.Length(i));
+    for (size_t i = 0; i < set.Count(); ++i) out.emplace_back(set.Values(i), set.Values(i) + set.Stored(i));
     return out;
 }
 
@@ -363,6 +364,72 @@ void TestPrepared(const Entry& entry) {
         for (size_t i = 0; i < a->data.NumElements(); ++i) apart = std::max(apart, std::fabs(static_cast<double>(x[i]) - y[i]));
     }
     Check(apart < 2e-2, "a clip's features are the same from both kinds of set (farthest " + std::to_string(apart) + ")");
+}
+
+// Every way to cut a clip once: the features are those of a set whose files were
+// at the level, and cut, from the start.
+void TestClips(const Entry& entry, const fs::path& root) {
+    std::cout << "clips of every kind\n";
+    const auto plain = Compile(Plain()).audio_preprocessing, level = Compile(Levelled()).audio_preprocessing;
+    const auto whole = Sounds(*Prepared(entry, plain, Kind::Waveform));
+    Entry cut = entry;
+    cut.max_duration = 0.21f;
+    const int64_t cap = cyxwiz::AudioSetClipSamples(cut);
+    for (const auto mode : {cyxwiz::AudioClipMode::Head, cyxwiz::AudioClipMode::Centre, cyxwiz::AudioClipMode::Whole}) {
+        cut.clip_mode = mode;
+        const std::string word = cyxwiz::kAudioClipModeWords[static_cast<size_t>(mode)];
+        Entry made = cut;
+        made.folder_path = root / ("cut_" + word);
+        for (size_t i = 0; i < kRecordings; ++i) {
+            const auto window = cyxwiz::AudioClipWindowOf(mode, static_cast<int64_t>(whole[i].size()), cap, false, 0, static_cast<int64_t>(i));
+            const std::vector<float> even = Scaled(whole[i], GainOf(whole[i], level.level->spec));
+            cyxwiz::test::WriteAudio(made.folder_path / cyxwiz::PathFromText(entry.manifest->rows[i].path), SF_FORMAT_WAV | SF_FORMAT_FLOAT, kRate,
+                                     {even.begin() + window.first, even.begin() + window.first + window.samples});
+        }
+        cyxwiz::LoadAudioManifest(made);
+        const auto a = Sounds(*Prepared(cut, level, Kind::Features)), b = Sounds(*Prepared(made, plain, Kind::Features));
+        double apart = a.size() == b.size() && a.size() == kRecordings ? 0.0 : INFINITY;
+        for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) apart = std::max(apart, Furthest(a[i], b[i]));
+        Check(apart < 2e-2, word + ": the features of the clips cut from it (farthest " + std::to_string(apart) + " dB)");
+    }
+}
+
+// The level is of what is decoded: 8 and 24 bit files, and channels that are
+// mixed to one, at another rate too.
+void TestFiles(const fs::path& root) {
+    std::cout << "files of other formats\n";
+    struct File {
+        const char* name;
+        int format, rate, channels;
+        double loud;
+    };
+    const File files[] = {{"8bit", SF_FORMAT_WAV | SF_FORMAT_PCM_U8, kRate, 1, 0.3},   {"24bit", SF_FORMAT_WAV | SF_FORMAT_PCM_24, kRate, 1, 0.0003},
+                          {"float", SF_FORMAT_WAV | SF_FORMAT_FLOAT, kRate, 1, 1.4},   {"stereo", SF_FORMAT_WAV | SF_FORMAT_PCM_16, kRate, 2, 0.02},
+                          {"eight", SF_FORMAT_WAV | SF_FORMAT_PCM_24, kRate, 8, 0.05}, {"44k", SF_FORMAT_WAV | SF_FORMAT_PCM_24, 44100, 2, 0.01},
+                          {"full", SF_FORMAT_WAV | SF_FORMAT_PCM_16, kRate, 1, 1.0}};
+    for (const File& file : files) {
+        const auto tone = cyxwiz::test::Tone(static_cast<size_t>(file.rate) / 2, 440.0, file.rate, file.loud);
+        std::vector<float> samples;
+        for (const float v : tone)
+            for (int c = 0; c < file.channels; ++c) samples.push_back(c == 0 ? v : v * 0.5f);
+        cyxwiz::test::WriteAudio(root / "formats/a" / (std::string(file.name) + ".wav"), file.format, file.rate, samples, file.channels);
+    }
+    Entry entry;
+    entry.folder_path = root / "formats";
+    entry.target_sr = kRate;
+    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+    cyxwiz::LoadAudioManifest(entry);
+    const auto plain = Compile(Plain()).audio_preprocessing, level = Compile(Levelled()).audio_preprocessing;
+    const auto before = Sounds(*Prepared(entry, plain, Kind::Waveform)), after = Sounds(*Prepared(entry, level, Kind::Waveform));
+    double apart = before.size() == std::size(files) ? 0.0 : INFINITY;
+    std::string levels;
+    for (size_t i = 0; i < before.size(); ++i) {
+        apart = std::max(apart, Furthest(after[i], Scaled(before[i], GainOf(before[i], level.level->spec))));
+        char text[80];
+        std::snprintf(text, sizeof(text), " %s %.2f dB", entry.manifest->rows[i].path.c_str(), Db(Rms(after[i])));
+        levels += text;
+    }
+    Check(apart < 1e-6, "each at the level of what is decoded (farthest " + std::to_string(apart) + "):" + levels);
 }
 
 void TestKeys(const Entry& entry) {
@@ -478,6 +545,8 @@ int main() {
         TestSettings();
         TestPlace();
         TestPrepared(entry);
+        TestClips(entry, root);
+        TestFiles(root);
         TestKeys(entry);
         TestReader(entry);
         TestStatistics(entry);

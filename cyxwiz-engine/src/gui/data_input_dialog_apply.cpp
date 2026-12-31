@@ -1,6 +1,7 @@
 // DataInputDialog Apply and async load result handling.
 
 #include "node_config_dialog.h"
+#include "data_input_columns_page.h"
 #include "node_editor.h"
 #include "loaders/data_loader.h"
 #include "../core/data_input_parameters.h"
@@ -28,20 +29,28 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
-    // Into or out of paired speech the pins of the Data Loaders it reaches
-    // change (the parts, or Data and Labels; wired or not): one Undo step
-    // puts back the parameters, pins and links as they were, and each link
-    // removed is named under the strip and in the log.
+    // One Undo step puts back what the user changed. Into or out of paired
+    // speech the pins of the Data Loaders it reaches change as well (the parts,
+    // or Data and Labels; wired or not): the same step puts back pins and links,
+    // and each link removed is named under the strip and in the log.
     removed_links_.clear();
+    if (columns_page_->ChangesLoad()) has_changes_ = true;
+    const bool edited = has_changes_ || columns_page_->Changed();
     const bool was_paired = IsPairedSpeechDataInput(*node_);
-    const auto parameters_before = node_->parameters;
+    auto parameters_before = node_->parameters;
     ApplyToNode();
-    if (!node_ || !node_editor_ || IsPairedSpeechDataInput(*node_) == was_paired) return;
+    if (!node_ || !node_editor_) return;
+    const bool pins_change = IsPairedSpeechDataInput(*node_) != was_paired;
+    if (!pins_change && (!edited || node_->parameters == parameters_before)) return;
+    // What is loaded now was read with the new settings: Train loads it again
+    // after an Undo.
+    if (is_loading_async_ || hdf5_apply_.Busy()) parameters_before["data_loaded"] = "false";
     node_editor_->SaveUndoStateWithParameters(node_->id, parameters_before);
-    removed_links_ = node_editor_->SyncParameterDrivenPins(node_->id);
+    if (pins_change) removed_links_ = node_editor_->SyncParameterDrivenPins(node_->id);
 }
 
 void DataInputDialog::ApplyToNode() {
+    WriteColumns();
     // A CyxCloud file: the choice is saved on the node; nothing is read here
     // (a node trains from the cloud; the sample read comes with 4b.2).
     if (CloudSourceChosen()) {
@@ -105,6 +114,7 @@ void DataInputDialog::ApplyToNode() {
                     existing->second;
                 apply_in_progress_ = false;
                 CommitApplied();
+                KeepRolesInProject();
                 spdlog::info(
                     "DataInputDialog: unchanged Apply reused registered dataset '{}'",
                     existing->second);
@@ -239,26 +249,19 @@ void DataInputDialog::ApplyToNode() {
             node_->parameters["json_path"] = json_path_;
         }
 
-        // Label column for ML training. Disk-backed and other asynchronous
-        // sources may not have populated available_columns_ yet. In that
-        // state, preserve a previously selected label instead of silently
-        // replacing it with an empty string. A populated selector with
-        // index -1 still means the user deliberately chose "(None)".
-        std::string effective_label_column;
-        if (label_column_idx_ >= 0 && label_column_idx_ < static_cast<int>(available_columns_.size())) {
-            effective_label_column = available_columns_[label_column_idx_];
-        } else if (available_columns_.empty()) {
-            auto existing_label = node_->parameters.find("label_column");
-            if (existing_label != node_->parameters.end()) {
-                effective_label_column = existing_label->second;
-            }
+        // The label and the columns to read, as far as the data has them.
+        // Without its names (a file read only when it is loaded) they stay as
+        // saved.
+        if (!available_columns_.empty() && !paired_speech_ && !IsHdf5Source() &&
+            !columns_page_->KeepColumnsThere(available_columns_, ColumnsOfUse())) {
+            apply_status_message_ = "None of the columns to read is in this data. Choose them on the Columns tab, or read every column.";
+            apply_success_ = false;
+            spdlog::warn("DataInputDialog: none of the columns to read is in the data");
+            return;
         }
-        node_->parameters["label_column"] = effective_label_column;
-        // The event column of a time-to-event target, beside its label (the time).
-        if (event_column_[0] != '\0' && !effective_label_column.empty() && !paired_speech_ && !sequence_tagging_ &&
-            file_category_ != FileCategory::Text)
-            node_->parameters["event_column"] = event_column_;
-        else
+        WriteColumns();
+        // The event column is read with the label of a table.
+        if (columns_page_->Saved().label.empty() || paired_speech_ || sequence_tagging_ || file_category_ == FileCategory::Text)
             node_->parameters.erase("event_column");
         ApplySequenceSettings();
         // Paired speech writes its own columns, durations, case and reading
@@ -276,9 +279,8 @@ void DataInputDialog::ApplyToNode() {
         if (strlen(file_path_) > 0) {
             fs::path p(file_path_);
             std::string desc = p.filename().string();
-            if (label_column_idx_ >= 0 && label_column_idx_ < static_cast<int>(available_columns_.size())) {
-                desc += " \xC2\xB7 label " + available_columns_[label_column_idx_];
-            }
+            if (const auto label = node_->parameters.find("label_column"); label != node_->parameters.end() && !label->second.empty())
+                desc += " \xC2\xB7 label " + label->second;
             node_->description = desc;
         } else if (strlen(folder_path_) > 0) {
             fs::path p(folder_path_);
@@ -476,48 +478,6 @@ void DataInputDialog::ApplyToNode() {
         }
         loaded_dataset_name_ = GenerateDatasetName();
 
-        std::vector<std::string> included_columns;
-        if (!select_all_columns_) {
-            for (std::size_t i = 0;
-                 i < available_columns_.size() && i < selected_columns_.size();
-                 ++i) {
-                if (selected_columns_[i]) {
-                    included_columns.push_back(available_columns_[i]);
-                }
-            }
-            if (included_columns.empty()) {
-                apply_status_message_ =
-                    "Select at least one column in the Transformation tab";
-                apply_success_ = false;
-                apply_in_progress_ = false;
-                spdlog::warn("DataInputDialog: column projection is empty");
-                return;
-            }
-
-            const std::string& label_column = node_->parameters["label_column"];
-            if (!label_column.empty() &&
-                std::find(included_columns.begin(), included_columns.end(),
-                          label_column) == included_columns.end()) {
-                apply_status_message_ =
-                    "The selected label column must remain included";
-                apply_success_ = false;
-                apply_in_progress_ = false;
-                spdlog::warn(
-                    "DataInputDialog: selected label column '{}' was excluded",
-                    label_column);
-                return;
-            }
-        }
-        if (file_category_ == FileCategory::TimeSeries && time_column_[0] != '\0' && !included_columns.empty() &&
-            std::find(included_columns.begin(), included_columns.end(), time_column_) == included_columns.end()) {
-            apply_status_message_ = "The time column must remain included";
-            apply_success_ = false;
-            apply_in_progress_ = false;
-            return;
-        }
-        node_->parameters["selected_columns"] =
-            nlohmann::json(included_columns).dump();
-
         cyxwiz::loaders::ApplyContext ctx;
         ctx.dataset_name          = loaded_dataset_name_;
         ctx.source_path           = cyxwiz::ResolveProjectDataPath(
@@ -534,7 +494,7 @@ void DataInputDialog::ApplyToNode() {
         ctx.missing_value_tokens = missing_value_tokens_;
         ctx.skip_rows          = skip_rows_;
         ctx.max_rows           = (max_rows_ > 0) ? static_cast<int64_t>(max_rows_) : 0;
-        ctx.selected_columns   = included_columns;
+        ctx.selected_columns   = columns_page_->Saved().loaded;
         ctx.force_disk_backed  = force_disk_backed_;
         ctx.json_lines         = json_lines_;
         ctx.excel_sheet_idx    = sheet_idx_;
@@ -774,9 +734,6 @@ void DataInputDialog::PollAsyncLoadResult() {
     // Loaded, failed or stopped: what the paired view shows is read again (a
     // second Apply can finish before a frame shows the node unloaded).
     ForgetPairedView();
-    // The Event column's summary is read again from the table now loaded
-    // (it was worked out while the table was not in memory yet).
-    event_summary_ = {};
 
     if (!node_) return;
 
@@ -905,6 +862,7 @@ void DataInputDialog::PollAsyncLoadResult() {
 
         if (apply_success_) {
             CommitApplied();
+            KeepRolesInProject();
             ForgetLoadedSetFacts();
         }
         spdlog::info("DataInputDialog: async load complete - {}", apply_status_message_);

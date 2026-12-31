@@ -26,6 +26,8 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -156,6 +158,17 @@ GraphRowFilterResult FilterBy(const std::shared_ptr<arrow::Table>& index, const 
                     by = static_cast<uint32_t>(f + 1);
         }
     }
+    // A run leaves a file out, not a row: a picture that is listed twice goes
+    // with both of its rows.
+    if (!sounds) {
+        std::unordered_map<std::string_view, uint32_t> left;
+        for (size_t row = 0; row < paths.size(); ++row)
+            if (left_out_by[row] != 0) left.try_emplace(paths[row], left_out_by[row]);
+        if (!left.empty())
+            for (size_t row = 0; row < paths.size(); ++row)
+                if (left_out_by[row] == 0)
+                    if (const auto other = left.find(paths[row]); other != left.end()) left_out_by[row] = other->second;
+    }
     const size_t usable = paths.size() - static_cast<size_t>(std::count(left_out_by.begin(), left_out_by.end(), kUnusable));
     size_t reaching = usable;
     for (size_t f = 0; f < conditions.size(); ++f) {
@@ -250,6 +263,18 @@ GraphRowFilterResult FilterMediaRows(const std::string& dataset, const std::vect
     if (kept.size() == kKept) kept.pop_back();
     kept.push_front({index, folder, conditions, result});
     return result;
+}
+
+std::string PictureWithoutIndex(const std::string& dataset, const std::vector<std::string>& files) {
+    const auto held = DataRegistry::Instance().GetArrowDataset(DataRegistry::ImageIndexName(dataset));
+    const auto index = held ? held->GetArrowTable() : nullptr;
+    const auto listed = index ? index->GetColumnByName(kPath) : nullptr;
+    if (!listed) return {};
+    const std::vector<std::string> paths = Texts(*listed);
+    if (paths == files) return {};
+    const std::unordered_set<std::string_view> known(paths.begin(), paths.end());
+    const auto missing = std::find_if(files.begin(), files.end(), [&](const std::string& file) { return !known.contains(file); });
+    return missing == files.end() ? std::string() : *missing;
 }
 
 }  // namespace cyxwiz

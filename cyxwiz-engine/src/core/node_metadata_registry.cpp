@@ -1334,6 +1334,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Configure and load a project dataset through the Data Input dialog",
         "The dialog owns source discovery, parsing options, schema inspection, "
         "column roles, preview, and loading. The node emits one Dataset artifact. "
+        "Its Columns tab lists every column with a few of its values, its type of data (numbers, category, text, number "
+        "list, picture, sound, or one a plugin adds) and why it was chosen, and what the column is used for. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
         "(recordings with the text spoken in them, checked row by row). "
         "Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), "
@@ -1355,6 +1357,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"file_path", "file", "", "Initial file selected by the dialog", {}, "*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt"},
          {"file_type", "enum", "auto", "Input format", {"auto", "csv", "tsv", "parquet", "feather", "arrow", "ipc", "zip_text", "txt"}, ""},
          {"archive_member", "string", "", "ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file)", {}, ""},
+         {"column_types", "string", "", "The types of data chosen by hand on the dialog's Columns tab, as JSON: {\"code\": \"category\"}. Types: numbers, category, text, number_list, picture, sound, or one a plugin adds. A column that is not named has the type its values say (empty = all of them). The Data Loader's pins follow the types; a type that cannot read its column's values is not offered", {}, ""},
          {"configured", "bool", "false", "Whether the dialog has applied a source contract", {}, "", "", "", false, false,
           ParameterConsumption::UiOnly}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Dialog));

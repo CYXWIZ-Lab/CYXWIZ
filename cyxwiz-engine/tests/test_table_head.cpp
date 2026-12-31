@@ -1,0 +1,179 @@
+// The start of a table's file (core/table_head.h): the names and stored types
+// the load gives, and a part of the rows that does not grow with the file.
+
+#include "data_column_test_util.h"
+
+#include "core/arrow_dataset.h"
+#include "core/data_registry.h"
+#include "core/table_head.h"
+
+#include <arrow/io/file.h>
+#include <arrow/ipc/writer.h>
+#include <parquet/arrow/writer.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+using namespace cyxwiz;
+using namespace data_columns_test;
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path folder;
+
+std::string Write(const std::string& name, const std::string& text) {
+    std::ofstream(folder / name, std::ios::binary) << text;
+    return (folder / name).string();
+}
+
+TableHeadSource Csv(const std::string& path) {
+    TableHeadSource source;
+    source.path = path;
+    source.format = "csv";
+    return source;
+}
+
+std::string Fields(const TableHead& head) {
+    if (!head.table) return "refused: " + head.problem;
+    std::string text;
+    for (const auto& field : head.table->schema()->fields()) text += (text.empty() ? "" : ", ") + field->name() + " " + field->type()->ToString();
+    return text;
+}
+
+void TestCsv() {
+    TableHead head = ReadTableHead(Csv(Write("a.csv", "x,name,note\n1,ann,\"a\nb\"\n2,na,c\n")));
+    Check(Fields(head) == "x int64, name string, note string" && head.Whole() && head.rows_in_all == 2, "a small CSV is read whole: " + Fields(head));
+    const auto loaded = DataRegistry::Instance().LoadCSVToArrow((folder / "a.csv").string(), "table_head_test", true, ',', 0, 0, {"na"}, {}, '.', false, {}, '"');
+    bool same = loaded && head.table && loaded->GetNumColumns() == head.table->num_columns();
+    for (int i = 0; same && i < head.table->num_columns(); ++i) {
+        const auto& a = *loaded->GetSchema()->field(i);
+        const auto& b = *head.table->schema()->field(i);
+        // The load packs whole numbers into the fewest bytes.
+        same = a.name() == b.name() && (a.type()->Equals(*b.type()) || (arrow::is_integer(a.type()->id()) && arrow::is_integer(b.type()->id())));
+    }
+    Check(same, "with the names and types the load gives");
+    DataRegistry::Instance().UnloadDataset("table_head_test");
+
+    TableHeadSource source = Csv(Write("b.csv", "made by hand\n1;2,5\n3;4,5\n"));
+    source.skip_rows = 1;
+    source.has_header = false;
+    source.delimiter = ';';
+    source.decimal_point = ',';
+    head = ReadTableHead(source);
+    Check(Fields(head) == "f0 int64, f1 double", "its settings are the dialog's, and without a header the columns are named as the load names them: " + Fields(head));
+    source.max_rows = 1;
+    head = ReadTableHead(source);
+    Check(head.table && head.table->num_rows() == 1 && head.Whole(), "a load that stops after a row is looked at up to there");
+
+    source = Csv(Write("c.tsv", "a\tb\n1\tx\n"));
+    source.format = "tsv";
+    Check(Fields(ReadTableHead(source)) == "a int64, b string", "a TSV is split at its tabs");
+    head = ReadTableHead(Csv(Write("only.csv", "a,b\n")));
+    Check(head.table && head.table->num_columns() == 2 && head.table->num_rows() == 0, "a header alone has its columns: " + Fields(head));
+    head = ReadTableHead(Csv(Write("empty.csv", "")));
+    Check(!head.table && Has(head.problem, "mpty"), "an empty file is refused: " + head.problem);
+    head = ReadTableHead(Csv((folder / "gone.csv").string()));
+    Check(!head.table && Has(head.problem, "open"), "and one that is gone: " + head.problem);
+    head = ReadTableHead(Csv(Write("odd.csv", "a,b\n1,2\n1,2,3\n")));
+    Check(!head.table && Has(head.problem, "3"), "rows of another width are refused: " + head.problem);
+}
+
+void TestLongCsv() {
+    {
+        std::ofstream out(folder / "long.csv", std::ios::binary);
+        out << "x,y,name\n";
+        std::string rows;
+        for (int i = 0; i < 1000; ++i) rows += std::to_string(i) + ",0.5,some name of a row\n";
+        for (int i = 0; i < 1600; ++i) out << rows;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const TableHead head = ReadTableHead(Csv((folder / "long.csv").string()));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    std::printf("the start of a CSV of %.0f MB: %.0f ms, %lld rows\n", static_cast<double>(fs::file_size(folder / "long.csv")) / 1048576.0, ms,
+                head.table ? static_cast<long long>(head.table->num_rows()) : -1LL);
+    Check(head.table && !head.Whole() && head.table->num_rows() > 1000 && head.table->num_rows() < 600000, "of a long CSV one block is read");
+}
+
+void TestParquetAndArrow() {
+    std::vector<std::optional<int64_t>> ids;
+    for (int i = 0; i < 100000; ++i) ids.push_back(i);
+    const auto table = TableOf({{"id", Whole(ids)}, {"part", Whole(std::vector<std::optional<int64_t>>(ids.size(), 3))}});
+    {
+        const auto out = arrow::io::FileOutputStream::Open((folder / "t.parquet").string()).ValueOrDie();
+        Must(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 10000));
+        Must(out->Close());
+    }
+    TableHeadSource source;
+    source.path = (folder / "t.parquet").string();
+    source.format = "parquet";
+    TableHead head = ReadTableHead(source);
+    Check(head.table && head.rows_in_all == 100000 && head.table->num_rows() == 20000 && head.table->schema()->Equals(*table->schema()), "of a Parquet file 20,000 rows are read");
+    const auto last = head.table ? head.table->column(0)->GetScalar(head.table->num_rows() - 1).ValueOrDie()->ToString() : "";
+    Check(last.size() == 5 && last > "70000", "from all over the file: the last is row " + last);
+    head = ReadParquetHead(source.path, 12);
+    Check(head.table && head.table->num_rows() == 12, "or its first rows, as a preview asks for them");
+    source.path = Write("bad.parquet", "not one");
+    Check(!ReadTableHead(source).problem.empty(), "a file that is none is refused: " + ReadTableHead(source).problem);
+
+    source.path = (folder / "t.arrow").string();
+    source.format = "arrow";
+    {
+        const auto out = arrow::io::FileOutputStream::Open(source.path).ValueOrDie();
+        const auto writer = arrow::ipc::MakeFileWriter(out, table->schema()).ValueOrDie();
+        Must(writer->WriteTable(*table));
+        Must(writer->Close());
+        Must(out->Close());
+    }
+    head = ReadTableHead(source);
+    Check(head.table && head.rows_in_all == 100000 && head.table->num_rows() == 20000, "and of an Arrow file: " + head.problem);
+    head = {};
+    Check(fs::remove(source.path), "which is not held open once the look is over");
+    {
+        const auto out = arrow::io::FileOutputStream::Open(source.path).ValueOrDie();
+        const auto writer = arrow::ipc::MakeStreamWriter(out, table->schema()).ValueOrDie();
+        Must(writer->WriteTable(*table));
+        Must(writer->Close());
+        Must(out->Close());
+    }
+    head = ReadTableHead(source);
+    Check(head.table && head.rows_in_all == -1 && !head.Whole(), "a stream does not say how many rows it has");
+}
+
+void TestJson() {
+    TableHeadSource source;
+    source.path = Write("a.jsonl", "{\"a\": 1, \"b\": [1, 2]}\n{\"a\": 2, \"b\": []}\n");
+    source.format = "json";
+    TableHead head = ReadTableHead(source);
+    Check(Fields(head) == "a int64, b list<item: int64>" && head.Whole(), "a JSON Lines file: " + Fields(head));
+    std::string rows;
+    for (int i = 0; i < 200000; ++i) rows += "{\"a\": " + std::to_string(i) + ", \"note\": \"some words\"}\n";
+    source.path = Write("long.jsonl", rows);
+    head = ReadTableHead(source);
+    Check(head.table && !head.Whole() && head.table->num_rows() < 200000, "of a long one the first 4 MB, up to the end of a row: " + head.problem);
+    source.path = Write("plain.json", "[{\"a\": 1}]");
+    Check(Has(ReadTableHead(source).problem, "JSON Lines"), "plain JSON is refused in the user's words: " + ReadTableHead(source).problem);
+    source.format = "zip_text";
+    Check(!HasTableHead("zip_text") && Has(ReadTableHead(source).problem, "when it is applied"), "another file is read when it is applied");
+}
+
+}  // namespace
+
+int main() {
+    folder = fs::temp_directory_path() / "cyxwiz_table_head";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    try {
+        TestCsv();
+        TestLongCsv();
+        TestParquetAndArrow();
+        TestJson();
+    } catch (const std::exception& e) {
+        Check(false, std::string("stopped by: ") + e.what());
+    }
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    std::printf(failures == 0 ? "All tests passed\n" : "%d tests failed\n", failures);
+    return failures == 0 ? 0 : 1;
+}

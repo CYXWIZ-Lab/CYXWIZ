@@ -7,6 +7,7 @@
 #include <charconv>
 #include <limits>
 #include <memory>
+#include <unordered_set>
 #include <utility>
 
 namespace cyxwiz {
@@ -359,6 +360,15 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
 }
 
 SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& settings, const std::vector<ColumnSample>* samples) {
+    if (!samples) return TableColumns(schema, settings, std::function<std::string(size_t)>());
+    return TableColumns(schema, settings, [samples](size_t column) {
+        const std::vector<TypeChoice> guesses = column < samples->size() ? TypesOfColumn((*samples)[column]) : std::vector<TypeChoice>();
+        return guesses.empty() ? std::string() : guesses.front().type->id;
+    });
+}
+
+SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& settings, const std::function<std::string(size_t)>& best) {
+    const std::unordered_set<std::string_view> kept_out(settings.kept_out.begin(), settings.kept_out.end());
     SetColumns set(static_cast<size_t>(schema.num_fields()));
     for (size_t i = 0; i < set.size(); ++i) {
         SetColumn& column = set[i];
@@ -369,20 +379,19 @@ SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& setti
         column.label = !settings.label.empty() && column.name == settings.label && first();
         const auto target = std::find(settings.more_targets.begin(), settings.more_targets.end(), column.name);
         if (target != settings.more_targets.end() && !column.label && first()) column.target = static_cast<size_t>(target - settings.more_targets.begin()) + 1;
-        column.in_use = column.label || column.target > 0 || std::find(settings.kept_out.begin(), settings.kept_out.end(), column.name) == settings.kept_out.end();
+        column.in_use = column.label || column.target > 0 || !kept_out.count(column.name);
         if (const auto chosen = settings.types.find(column.name); chosen != settings.types.end()) {
             column.type = chosen->second;
             column.known = SetColumn::Known::Chosen;
             continue;
         }
         const auto stored = TypesOfData::Instance().ToldByStorage(field->type());
-        if (stored && !(column.label && samples)) {
+        if (stored && !(column.label && best)) {
             column.type = stored->id;
             column.known = SetColumn::Known::Stored;
-        } else if (samples && i < samples->size()) {
-            const std::vector<TypeChoice> guesses = TypesOfColumn((*samples)[i]);
-            if (!guesses.empty()) column.type = guesses.front().type->id;
-            if (!guesses.empty() && !column.label && guesses.front().type->columns_together) column.in_use = false;
+        } else if (best) {
+            column.type = best(i);
+            if (!column.label && ReadsTogether(column.type)) column.in_use = false;
         }
     }
     return set;

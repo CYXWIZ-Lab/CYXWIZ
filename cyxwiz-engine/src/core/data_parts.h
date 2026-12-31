@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -77,6 +78,8 @@ struct SetColumn {
     // 1, 2, ...: the loss reads it after the label, in this order; never an
     // input. 0: it is no further target.
     size_t target = 0;
+
+    bool operator==(const SetColumn&) const = default;
 };
 using SetColumns = std::vector<SetColumn>;
 
@@ -101,6 +104,10 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
 // chooses their type: they were no input before.
 SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& settings,
                         const std::vector<ColumnSample>* samples = nullptr);
+// The same with the guesses made before: `best(i)` is the id of the type the
+// cells of column i say, empty for none. Asked only for a column that needs it.
+SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& settings,
+                        const std::function<std::string(size_t)>& best);
 // A folder of files of type `type`, and with `classes` the folders' names.
 SetColumns FolderColumns(const std::string& type, bool classes);
 
@@ -174,6 +181,7 @@ std::vector<std::string> WiredPinProblems(const std::vector<DataPin>& pins, cons
 // The columns of a table of recordings with their texts; empty: it has none.
 struct RecordingColumns {
     std::string audio, text, speaker, durations;
+    bool operator==(const RecordingColumns&) const = default;
 };
 // Its pins as the saved wires know them: text 0, speaker 1, audio 2,
 // durations 3. For the one conversion of those graphs.

@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <iterator>
 
 namespace cyxwiz {
 
@@ -26,7 +27,8 @@ void LeaveOutAction::Read(const std::string& dataset) {
     else if (!config || config->dataset_name != dataset) blocker_ = "The open graph does not train on this set";
     if (!blocker_.empty()) return;
     input_id_ = config->data_source_node_id;
-    if (compile_ != live->ResultSerial()) {
+    const bool compiled = compile_ != live->ResultSerial();
+    if (compiled) {
         compile_ = live->ResultSerial();
         excluded_ = {config->excluded_files.begin(), config->excluded_files.end()};
         auto& registry = DataRegistry::Instance();
@@ -38,17 +40,12 @@ void LeaveOutAction::Read(const std::string& dataset) {
             folder_ = pictures->folder_path;
         }
     }
-    std::string condition;
-    std::vector<std::string> names;
-    for (const recipe::Filter& filter : recipe::FiltersOf(input_id_, editor_->GetNodes(), editor_->GetLinks(), nullptr)) {
-        if (!condition_.empty() && filter.condition == condition_) return;  // as it was
-        if (auto left_out = LeftOutNames(filter.condition)) {
-            condition = filter.condition;
-            names = std::move(*left_out);
-        }
-    }
-    condition_ = std::move(condition);
-    names_ = {names.begin(), names.end()};
+    // Not each frame: a graph can leave out a hundred thousand names.
+    if (!compiled && graph_ == live->GraphRevision()) return;
+    graph_ = live->GraphRevision();
+    names_.clear();
+    for (recipe::Filter& filter : recipe::FiltersOf(input_id_, editor_->GetNodes(), editor_->GetLinks(), nullptr))
+        if (filter.names) names_ = {std::make_move_iterator(filter.names->begin()), std::make_move_iterator(filter.names->end())};
 }
 
 LeaveOutAction::State LeaveOutAction::Of(const std::string& path, const std::string& name) const {

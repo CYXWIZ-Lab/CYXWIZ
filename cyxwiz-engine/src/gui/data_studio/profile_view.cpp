@@ -5,6 +5,7 @@
 
 #include "../../core/async_task_manager.h"
 #include "../../core/column_role_store.h"
+#include "../../core/data_columns_presentation.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/graph_compiler_dataset_hooks.h"
@@ -209,20 +210,38 @@ void ProfileView::SyncRolesToNode() {
     nlohmann::json roles = nlohmann::json::object();
     for (const auto& [column, role] : ProjectColumnRoles().RolesFor(SourceKey())) roles[column] = RoleId(role);
     const std::string value = roles.empty() ? std::string() : roles.dump();
-    if (value == node_roles_) return;  // the node already says so
-    if (!node_writer_(data_input_node_, {{"column_roles", value}})) {
+    if (value != node_roles_ && !node_writer_(data_input_node_, {{"column_roles", value}})) {
         spdlog::warn("Column roles: the Data Input node {} did not take column_roles", data_input_node_);
         return;
     }
     node_roles_ = value;
+    node_known_as_ = SourceKey();
 }
 
 void ProfileView::SetDataInputNode(int node_id, const std::string& node_roles) {
+    const bool known = node_id == data_input_node_ && !node_known_as_.empty() && node_known_as_ == SourceKey();
+    if (known && node_roles == node_roles_) return;
     data_input_node_ = node_id;
     node_roles_ = node_roles;
-    // Roles saved with the project before the node carried them (or a node
-    // added after they were set) reach the node now, not only on the next edit.
-    if (profile_ && !source_path_.empty()) SyncRolesToNode();
+    node_known_as_.clear();
+    if (node_id < 0 || !profile_ || source_path_.empty()) return;
+    if (!known && node_roles.empty()) {
+        SyncRolesToNode();
+        return;
+    }
+    // Undo, the Data Input's Columns page or another computer wrote them.
+    std::vector<std::string> unreadable;
+    const auto saved = data_columns_view::ReadSavedColumns({{data_columns_view::kRolesParameter, node_roles}}, unreadable).roles;
+    if (!unreadable.empty()) return;  // Compile says so; choosing a role here writes them again
+    std::map<std::string, ColumnRole> roles;
+    for (const auto& [column, id] : saved)
+        if (const auto role = RoleFromId(id)) roles[column] = *role;
+    node_known_as_ = SourceKey();
+    auto& store = ProjectColumnRoles();
+    if (!store.TakeRoles(node_known_as_, std::move(roles))) return;
+    save_error_.clear();
+    if (!store.Save(&save_error_)) spdlog::warn("Column roles: {}", save_error_);
+    RebuildContract();
 }
 
 void ProfileView::Render() {

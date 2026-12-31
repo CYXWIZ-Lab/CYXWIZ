@@ -36,6 +36,8 @@ public:
     const DatasetUserSettings* Find(const std::string& source_key) const;
     void SetRole(const std::string& source_key, const std::string& column, ColumnRole role);
     void ClearRole(const std::string& source_key, const std::string& column);  // back to inferred
+    // The dataset's roles are these and no others. Whether that changed any.
+    bool TakeRoles(const std::string& source_key, std::map<std::string, ColumnRole> roles);
     void SetMissingText(const std::string& source_key, const std::string& column, std::vector<std::string> texts);
     void SetSchema(const std::string& source_key, const std::string& fingerprint);
     // The user roles for BuildContract.

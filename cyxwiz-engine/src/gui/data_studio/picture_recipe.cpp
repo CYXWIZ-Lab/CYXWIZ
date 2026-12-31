@@ -53,6 +53,7 @@ void PictureRecipe::ReleaseTextures() {
 
 bool PictureRecipe::Shows(const ::gui::NodeEditor& editor, const TrainingConfiguration* config) const {
     if (config && config->image_preprocessing.resize_mode != ResizeMode::None) return true;
+    if (config && config->preprocessing_domain == PreprocessingDomain::Audio) return false;
     // Before the first compile: a Resize on the canvas.
     return std::any_of(editor.GetNodes().begin(), editor.GetNodes().end(),
                        [](const ::gui::MLNode& n) { return n.type == NodeType::Resize; });
