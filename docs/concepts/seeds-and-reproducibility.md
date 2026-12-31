@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-31
 related:
   - gpu-providers.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -85,7 +85,14 @@ them first and refuses a difference by name, before anything is loaded:
   later step's rate.
 
 For example: "the batch size is 12; the checkpoint's run trained with 6".
-More or fewer epochs at a constant rate continue, with a line in the log.
+More or fewer epochs at a constant rate continue, with a line in the log. So do
+the Data Loader's **Stop after steps**, **Stop after minutes** and **Batch size
+to validate**: they say how long a run trains and how it is judged, not what it
+learns. Only **Stop after steps** under such a schedule is refused, as the
+epochs are. A setting that chooses the rows of a batch (**Rows to use**, **Weight
+column**, **Rows per class** ...) makes it a different graph once it is on; at its
+default it is not counted, so a checkpoint saved before the setting existed
+still resumes.
 
 The resume is **exact** (the resumed run's steps are the uninterrupted run's)
 when the run has its model seed, its data order replays, and it trains on the

@@ -71,6 +71,24 @@ before it; with **Report every** set to 1 it names the batch. The run's trace
 a report batch; every other batch adds only its stage times to the totals.
 The **Health** gradient sizes are taken at the same points.
 
+### What Compile checks
+
+Compile holds the Data Loader's settings against the data and the graph, and
+says on the node what to change:
+
+| Setting | An error stops the run | Said, and the run trains |
+| --- | --- | --- |
+| **Weight column** | The table has no such column, or it is not a number column | It is an input of the model too; or a step before the Data Split still has to make it |
+| **Rows per class** | The rows have no classes (a regression, a series, sounds as targets) | |
+| **Balance training classes** | | The rows have no classes: it does nothing |
+| **Views of a row** above 1 | Nothing in the graph changes a row at random, so the copies would be equal | Only a Dropout in the model makes them different |
+| **Similar lengths together**, **Count by: Length** | | Every row has the same size: they change nothing |
+| **Rows to use** | | The run is a try: [its scores are not the model's](training-dashboard.md#a-run-on-part-of-the-rows) |
+| **Stop after minutes** | | The optimizer has a learning rate schedule, which cannot end with the minutes |
+
+Two settings that cannot both hold, and a value that is not one, are refused by
+name.
+
 ## Related
 
 - [Node dialogs](node-dialogs.md)

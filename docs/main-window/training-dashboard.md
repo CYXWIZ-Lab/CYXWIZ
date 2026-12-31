@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - ../user-guide/training/train-and-watch.md
   - ../user-guide/training/checkpoints-and-early-stopping.md
@@ -115,7 +115,10 @@ lines. It is folded at first; the line beside it says what it holds. When the
 dashboard is wide its groups sit side by side, otherwise one under the other.
 
 - **The run**: the stop code (`completed_all_epochs`,
-  `validation_loss_plateau_patience_3`, ...), the checkpoint's epoch and step
+  `validation_loss_plateau_patience_3`, `stop_after_steps_5000`, ...), the
+  share of the training time the model waited for its batches with what to
+  change when it is large (see [Waiting for data](#waiting-for-data)), the rows
+  a try was trained on, the checkpoint's epoch and step
   and its path, the batches (samples in each, how often the optimizer
   updates, how often the charts get a point), the last batch's loss while it
   trains, and the engine tasks running beside the run.
@@ -131,6 +134,28 @@ dashboard is wide its groups sit side by side, otherwise one under the other.
 
 Long paths and keys wrap inside the dashboard instead of running past its
 edge.
+
+### Waiting for data
+
+**Waited for data** is how much of the last epoch's training pass the model
+stood still because its next batch was not ready. A batch that was already
+waiting in the queue costs nothing. From 10% on, the line says what helps, in
+this order:
+
+1. **Batches ahead** (the Data Loader's **Advanced** tab), when it is 0: the next
+   batches are read while the model trains.
+2. **Worker threads**, while there are fewer than this computer allows: more rows
+   are prepared at once.
+3. Otherwise the data steps themselves are slower than the model.
+
+### A run on part of the rows
+
+A run whose Data Loader has **Rows to use** set to a share of the rows or to
+one batch is a try. Its scores say if the graph works, not how good the model
+is, so they are marked wherever they are shown: in the header and Run details,
+in **Runs** ("a try", below the whole runs), in the `note` column of
+**Runs (CSV)**, in the run's saved record, in a cross-validation's summary and in
+the `training_note` of an exported `.cyxmodel`.
 
 ## The cards
 
@@ -265,6 +290,8 @@ then says where it saved, or why it could not, under the menu you used.
 
 - Changed in 1.0.8: the *Waiting for the GPU* state, **Export runs (CSV)...**,
   and the **Key columns** / **All columns** views of the Runs table.
+- Changed in 1.0.8: **Waited for data**, and runs on part of the rows are
+  marked as tries.
 
 ## Related
 
