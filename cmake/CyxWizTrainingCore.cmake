@@ -153,6 +153,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/classification_decision.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
+    ${_cyxwiz_engine_src}/core/row_order.cpp
     ${_cyxwiz_engine_src}/core/batch_uploads.cpp
     ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
@@ -245,6 +246,11 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/clean_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
+    # The pins of a Data Loader, which a graph loads with, and the readers of their types.
+    ${_cyxwiz_engine_src}/core/data_types.cpp
+    ${_cyxwiz_engine_src}/core/data_parts.cpp
+    ${_cyxwiz_engine_src}/core/part_reader.cpp
+    ${_cyxwiz_engine_src}/core/paired_columns.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_document.cpp

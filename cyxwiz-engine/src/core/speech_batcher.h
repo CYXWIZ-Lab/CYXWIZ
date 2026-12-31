@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -79,12 +80,19 @@ public:
         return true;
     }
     // Nothing is drawn: past the batches by place, no row read.
-    void SkipBatches(size_t batches) override { order_.Skip(batches); }
-    bool IsEpochComplete() const override { return order_.IsEpochComplete(); }
-    size_t GetNumBatches() const override { return order_.GetNumBatches(); }
-    size_t GetNumSamples() const override { return Part(order_.Phase()).size(); }
-    void SetPhase(BatcherPhase phase) override { order_.SetPhase(phase); }
-    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
+    void SkipBatches(size_t batches) override { order_.Rows().Skip(batches); }
+    bool IsEpochComplete() const override { return order_.Rows().Complete(); }
+    size_t GetNumBatches() const override { return order_.Rows().Batches(); }
+    size_t GetNumSamples() const override { return Part(order_.Rows().Phase()).size(); }
+    void SetPhase(BatcherPhase phase) override { order_.Rows().SetPhase(phase); }
+    void SetDropLast(bool drop_last) override { order_.Rows().SetDropLast(drop_last); }
+    // The run's Data Loader (AudioEpochOrder::SetLoader): a row's class is its
+    // speaker, its length the recording's seconds, the longest of its parts.
+    void SetLoader(const RowOrderSettings& settings) { order_.SetLoader(settings); }
+    void SetWorkers(int workers) {
+        reader_.SetWorkers(workers);
+        if (pitch_) pitch_->SetWorkers(workers);
+    }
     void SetFlatten(bool /*flatten*/) override {}  // fields keep their shapes
 
     // The Normalize node's part (per bin or same; none). Throws for per clip.
@@ -128,7 +136,7 @@ public:
     bool ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows, std::vector<int32_t>& items,
                            std::string& error) const override;
 
-    const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Part(phase); }
+    const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Rows().Part(phase); }
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
     const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
     const AudioFeatureShape& FeatureShape() const { return reader_.FeatureShape(); }
@@ -144,7 +152,7 @@ public:
     const std::optional<PitchStatistics>& PitchScale() const { return pitch_scale_; }
 
 private:
-    Batch AssembleBatch(const size_t* rows, size_t n);
+    Batch AssembleBatch(std::span<const uint32_t> rows);
     void EncodeRows();
     // Each of `rows`' frames in the prepared set: the frames its audio field carries.
     std::vector<int64_t> PreparedFrames(const std::vector<size_t>& rows) const;
@@ -187,7 +195,7 @@ private:
 // rows' steps (`rows`, numbered in `manifest`), `what` the part's steps
 // ("text characters", "audio frames"). Throws "recording 7 ('a.wav') has 0
 // audio frames: every row of a batch needs at least one real step".
-void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* rows,
+void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, std::span<const uint32_t> rows,
                                   const std::vector<int32_t>& lengths, const char* what);
 
 // The speech batcher training and Run Test read for a paired speech entry:

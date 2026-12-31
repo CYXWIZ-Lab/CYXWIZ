@@ -60,7 +60,7 @@ SpeechBatcher::SpeechBatcher(const DataRegistry::AudioDatasetEntry& entry,
                              const SampleSplitSettings& split, bool shuffle, uint32_t shuffle_seed)
     : manifest_(Checked(entry, preprocess_config).manifest),
       reader_(entry, preprocess_config, batch_size, kUploader),
-      order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed),
+      order_(entry, split, batch_size, shuffle, shuffle_seed, kUploader),
       lowercase_(entry.lowercase),
       durations_from_column_(entry.durations_mode == AudioDurationsMode::Column),
       durations_count_(entry.durations_count) {
@@ -71,7 +71,7 @@ SpeechBatcher::SpeechBatcher(const DataRegistry::AudioDatasetEntry& entry,
     spdlog::info("SpeechBatcher: {} train / {} validation / {} test recordings, features [up to {} frames x {} bins], "
                  "batch_size={}, fields text{}{}, audio{}",
                  SamplesIn(BatcherPhase::Train), SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test),
-                 reader_.FeatureShape().frames, reader_.FeatureShape().bins, order_.BatchSize(),
+                 reader_.FeatureShape().frames, reader_.FeatureShape().bins, batch_size,
                  has_speakers_ ? ", speaker" : "", durations_from_column_ ? ", durations" : "", pitch_ ? ", pitch, voiced" : "");
 }
 
@@ -219,6 +219,7 @@ std::vector<int64_t> SpeechBatcher::PreparedFrames(const std::vector<size_t>& ro
 void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
     reader_.PrepareData(stopped);
     if (pitch_) pitch_->PrepareData(stopped);
+    order_.ReadPreparedLengths(*reader_.PreparedSet(), reader_.StepSeconds());
     // A7 (TOFIX251 251.16a): a Monotonic Alignment gives every character at
     // least one frame, so every usable row, in every part, needs a frame per
     // character in the set. Checked once, before the first step.
@@ -255,11 +256,10 @@ void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
 }
 
 Batch SpeechBatcher::GetNextBatch() {
-    if (IsEpochComplete()) return {};
-    const size_t actual_size = std::min(static_cast<size_t>(order_.BatchSize()), order_.Left());
-    if (actual_size == 0) return {};
-    Batch batch = AssembleBatch(order_.Cursor(), actual_size);
-    order_.Advance(actual_size);
+    const std::span<const uint32_t> rows = order_.Rows().BatchRows();
+    if (rows.empty()) return {};
+    Batch batch = AssembleBatch(rows);
+    order_.Rows().Advance();
     batch.last = IsEpochComplete();
     return batch;
 }
@@ -275,7 +275,7 @@ std::optional<Batch> SpeechBatcher::GetSourceSamples(const std::vector<size_t>& 
             throw std::runtime_error("recording " + std::to_string(index) + " ('" + row.path +
                                      "') is left out of the data: " + row.unusable);
     }
-    return AssembleBatch(indices.data(), indices.size());
+    return AssembleBatch(std::vector<uint32_t>(indices.begin(), indices.end()));
 }
 
 size_t SpeechBatcher::SourceSampleCount() const { return manifest_->rows.size(); }
@@ -294,7 +294,7 @@ std::string SpeechBatcher::SourceSampleName(size_t index) const {
     return path.substr(path.find_last_of('/') + 1);
 }
 
-void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* rows,
+void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, std::span<const uint32_t> rows,
                                   const std::vector<int32_t>& lengths, const char* what) {
     for (size_t i = 0; i < lengths.size(); ++i) {
         if (lengths[i] > 0) continue;
@@ -305,7 +305,8 @@ void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* r
     }
 }
 
-Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
+Batch SpeechBatcher::AssembleBatch(std::span<const uint32_t> rows) {
+    const size_t n = rows.size();
     if (!vocabulary_)
         throw std::runtime_error("SpeechBatcher: the character vocabulary was not prepared before the first batch");
     if (reader_.Statistics() == "per_bin" && !reader_.BinStatistics())
@@ -355,7 +356,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
 
     // The audio: the whole recordings' features (nothing drawn), Normalize.
     std::vector<int32_t> own_frames;
-    af::array features = reader_.Scale(reader_.ClipFeatures(rows, n, {}, own_frames), own_frames);
+    af::array features = reader_.Scale(reader_.ClipFeatures(rows, {}, own_frames), own_frames);
     features.eval();
     RefuseSpeechRowsWithoutSteps(*manifest_, rows, own_frames, "audio frames");
     const auto frames = static_cast<size_t>(features.dims(1));
@@ -364,7 +365,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
                             Tensor({n}, own_frames.data(), DataType::Int32)});
     if (pitch_) {
         std::vector<int32_t> pitch_frames;
-        const af::array hz = pitch_->ClipFeatures(rows, n, {}, pitch_frames);
+        const af::array hz = pitch_->ClipFeatures(rows, {}, pitch_frames);
         // The same recordings on the same frames, padded by the same rule.
         if (pitch_frames != own_frames || static_cast<size_t>(hz.dims(1)) != frames)
             throw std::runtime_error("SpeechBatcher: the prepared pitch has other frames than the prepared audio");
@@ -377,7 +378,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
         batch.fields.push_back({kSpeechVoicedField, Tensor::FromRowMajorFlatArray(af::flat(voiced), {n, frames, 1}), lengths});
     }
     // Recording numbers in the set: results and the oracle join back by them.
-    batch.row_ids.assign(rows, rows + n);
+    batch.row_ids.assign(rows.begin(), rows.end());
     batch.size = n;
     return batch;
 }
@@ -387,7 +388,8 @@ std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::Aud
                                                          const SampleSplitSettings& split) {
     auto batcher = std::make_shared<SpeechBatcher>(entry, config.audio_preprocessing, batch_size, split, config.shuffle,
                                                    static_cast<uint32_t>(config.dataloader_seed));
-    batcher->SetDropLast(config.drop_last);
+    batcher->SetLoader(LoaderRowOrder(config, batch_size));
+    batcher->SetWorkers(config.num_workers);
     // Only the Normalize node's part is read: the fields are the targets.
     batcher->SetRoleTransform(BuildRoleTransform(config, nullptr));
     for (const CompiledFieldPin& field : config.fields)

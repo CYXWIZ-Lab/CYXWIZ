@@ -217,31 +217,8 @@ void SoundGalleryView::ReadMel(Voice& voice) {
         voice.mel_wanted);
 }
 
-// The recording's small wave at its true level, and where it plays.
 void SoundGalleryView::Wave(size_t row, const ImVec2& at, const ImVec2& size) const {
-    const SoundFacts& facts = index_->facts[row];
-    const ui::Tokens& t = ui::CurrentTokens();
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const float middle = at.y + size.y * 0.5f;
-    if (!facts.error.empty()) {
-        const ImVec2 icon = ImGui::CalcTextSize(ICON_FA_TRIANGLE_EXCLAMATION);
-        draw->AddText(ImVec2(at.x + (size.x - icon.x) * 0.5f, middle - icon.y * 0.5f), ui::ToU32(t.caution), ICON_FA_TRIANGLE_EXCLAMATION);
-        return;
-    }
-    const auto columns = static_cast<size_t>(std::clamp<int64_t>(facts.frames, 1, kSoundWaveColumns));
-    const float step = size.x / static_cast<float>(columns);
-    const float scale = facts.peak * size.y * 0.5f / 127.0f;
-    const ImU32 colour = ui::ToU32(t.series[1]);
-    for (size_t c = 0; c < columns; ++c) {
-        const float top = middle - static_cast<float>(facts.wave[2 * c + 1]) * scale;
-        const float bottom = middle - static_cast<float>(facts.wave[2 * c]) * scale;
-        const float x = at.x + step * static_cast<float>(c);
-        draw->AddRectFilled(ImVec2(x, top), ImVec2(x + std::max(1.0f, step - (step > 3.0f ? 1.0f : 0.0f)), std::max(bottom, top + 1.0f)), colour);
-    }
-    if (player_ && player_->Playing(Id(row)) && facts.Seconds() > 0.0) {
-        const float x = at.x + size.x * static_cast<float>(std::min(1.0, player_->Position() / facts.Seconds()));
-        draw->AddRectFilled(ImVec2(x - 1.0f, at.y), ImVec2(x + 1.0f, at.y + size.y), ui::ToU32(t.accent));
-    }
+    DrawSmallWave(index_->facts[row], at, size, player_ && player_->Playing(Id(row)) ? player_->Position() : -1.0);
 }
 
 // Play, or Stop while it plays; true when pressed.

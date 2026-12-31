@@ -233,6 +233,25 @@ trains a Dense network on whole spoken digits this way: **MFCC**,
 depthwise-separable block and **Max Pool 1D**, and `test_09_mfcc_tdnn.cyxgraph`,
 a time-delay network (the frame layers of x-vector speaker models) on MFCC.
 
+### Put recordings of similar length together
+
+A batch of whole clips is as long as its longest one, and the rest is filler
+the model computes for nothing. Two settings of the Data Loader make less of
+it:
+
+- **Similar lengths together** (`similar_lengths`; on in a new Data Loader, off
+  in a graph saved without it): recordings of about one length share a batch,
+  and the batches still come in a new order every epoch. On 400 spoken digits
+  of 0.2 to 1.3 seconds in batches of 32, the filler falls from 48% of the
+  frames to 21%.
+- **Count by**: **Length** (`batch_by`) with **Length of a batch**
+  (`batch_length`) in seconds: a batch takes recordings until its padded length,
+  the longest one times how many there are, would pass that. **Batch size** is
+  then the most it may hold. A longer recording makes a batch of its own.
+
+A recording's length is what the file says, or what a **Voice Activity** leaves
+of it. In the other clip modes every clip is of one length and nothing changes.
+
 ## Leave the silence out
 
 Recordings often begin and end with silence. With **Head**, a clip of one
@@ -750,8 +769,13 @@ and read again in the same way.
 
 On a GPU the set stays in the device's memory for the run when it fits a
 quarter of it (the noises and the rooms: a quarter of that each); otherwise, and on the CPU, each batch is read from the file
-(on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
-preparation decodes on every CPU core.
+(on the CPU that is the faster way). The batches are the same either way.
+
+**Worker threads** on the Data Loader's **Advanced** tab is how many threads
+decode the recordings while the set is prepared; 0 takes every CPU core. With
+**Prefetch** above 0 on the **Batches** tab the training batches are made ahead
+on a thread of their own, so the model waits less for clips that are cut or
+changed for each batch. The batches are the same with any number of either.
 
 If you switch projects during a recording scan or preparation, the Engine
 saves results and cleans up old files in the project that started the work.

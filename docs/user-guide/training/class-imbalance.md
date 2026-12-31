@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - losses-and-optimizers.md
   - train-and-watch.md
@@ -81,12 +81,16 @@ equally often:
    Optional: **Balance seed** fixes the draw.
 
 Balancing changes the training batches only; validation and test keep
-their real class mix, so their figures stay honest. It applies to table
-data (in memory or read from Parquet on disk) with a class label; it does
-not apply to images, audio or token sequences, and not to a regression.
+their real class mix, so their figures stay honest. It applies to tables (in
+memory or read from Parquet on disk) with a class label, and to images and
+audio by their class. Recordings with their text are balanced by speaker. A row
+that comes twice in an epoch gets random changes of its own each time (an image
+flip, a **Random** window, noise). Balancing does not apply to token sequences,
+nor to a regression.
+
 When the data has no classes to balance, Compile says on the Data Loader that
-**Balance training classes** does nothing, and the run trains on the rows as they
-are.
+**Balance training classes** does nothing. Rows with fewer than two classes are
+read as they come, and the Console says so.
 
 ## Related
 

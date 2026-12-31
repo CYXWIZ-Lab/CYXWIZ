@@ -17,6 +17,7 @@
 
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/batch_preview_source.h"
 #include "../src/core/filter_condition_sql.h"
 #include "../src/core/heard_clip.h"
 #include "../src/core/image_index.h"
@@ -44,6 +45,7 @@
 #include <numeric>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace cyxwiz::test::audio_graph;
@@ -245,6 +247,25 @@ void TestRecordings(const Entry& entry) {
     size_t rows = 0;
     for (batcher->Reset(); !batcher->IsEpochComplete();) rows += static_cast<size_t>(batcher->GetNextBatch().size);
     Check(rows == loud.train.size(), "an epoch reads the training part once: " + std::to_string(rows));
+
+    // See a batch reads the same rows.
+    cyxwiz::BatchPreviewRequest request;
+    request.config = config;
+    const auto shown = cyxwiz::MakeBatchPreviewSource(std::move(request));
+    const auto go_on = [] { return false; };
+    std::string why;
+    std::set<int64_t> seen;
+    if (shown->Open(go_on, why)) {
+        cyxwiz::batch_view::PreviewBatch batch;
+        size_t batches = 1;
+        for (size_t number = 0; number < batches && shown->Read(number, true, batch, go_on, why); ++number) {
+            batches = batch.batches;
+            for (const auto id : batch.row_ids) seen.insert(static_cast<int64_t>(id));
+        }
+    }
+    Check(seen.size() == loud.train.size() &&
+              std::none_of(quiet.begin(), quiet.end(), [&](size_t row) { return seen.contains(static_cast<int64_t>(row)); }),
+          "See a batch shows the " + std::to_string(seen.size()) + " recordings the run trains on " + why);
 
     // A run from the graph to its test.
     auto run_config = config;

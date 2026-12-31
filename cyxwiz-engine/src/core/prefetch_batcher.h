@@ -142,6 +142,7 @@ public:
         std::lock_guard<std::mutex> lock(source_mutex_);
         return source_->GetSourceSamples(indices);
     }
+    bool HasPhase(BatcherPhase phase) const override { return source_->HasPhase(phase); }
     std::optional<std::vector<size_t>> PhaseItems() const override { return source_->PhaseItems(); }
     size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override {

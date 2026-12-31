@@ -20,6 +20,7 @@
 #include "../src/core/audio_preparation.h"
 #include "../src/core/heard_clip.h"
 #include "../src/core/node_metadata_registry.h"
+#include "../src/core/prepared_audio_reader.h"
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/recording_steps.h"
@@ -39,6 +40,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace cyxwiz::test::audio_graph;
@@ -383,6 +385,33 @@ void TestKeys(const Entry& entry) {
     Check(cyxwiz::RecordingStepsText(plain, kRate).empty(), "a graph without the steps adds nothing to its key");
 }
 
+// What a run's own reader reads after the setting changed.
+void TestReader(const Entry& entry) {
+    std::cout << "a run's reader\n";
+    const auto read = [&](const Params& settings, size_t& decoded) {
+        auto features = Compile(Levelled(settings)).audio_preprocessing;
+        features.has_feature_node = false;  // the clips as they are
+        cyxwiz::PreparedAudioReader reader(entry, features, 4, "test");
+        reader.PrepareData();
+        decoded = reader.DecodedRecordings();
+        std::vector<int32_t> own;
+        const std::vector<size_t> rows{0, 1, kRecordings - 1};
+        const af::array clips = af::flat(reader.ClipFeatures(rows.data(), rows.size(), {}, own));
+        std::vector<float> values(static_cast<size_t>(clips.elements()));
+        clips.as(f32).host(values.data());
+        return std::pair{reader.PreparedSet()->Path().filename().string(), values};
+    };
+    size_t first = 0, changed = 0, again = 0, back = 0;
+    const auto a = read({{"level_db", "-27"}}, first), b = read({{"level_db", "-31"}}, changed);
+    const auto c = read({{"level_db", "-31"}}, again), d = read({{"level_db", "-27"}}, back);
+    Check(first == kRecordings && changed == kRecordings && a.first != b.first,
+          "a changed level makes a new prepared set (" + std::to_string(changed) + " recordings prepared again)");
+    Check(again == 0 && back == 0 && c.first == b.first && d.first == a.first && c.second == b.second && d.second == a.second,
+          "the same level reads the set it made, also after another one was made");
+    const double apart = Furthest(b.second, Scaled(a.second, Factor(-4.0)));
+    Check(Peak(a.second) > 0.0 && apart < 1e-6, "its clips are 4 dB softer and otherwise the same (farthest " + std::to_string(apart) + ")");
+}
+
 // Per bin statistics are measured on the training recordings when the run starts.
 void TestStatistics(const Entry& entry) {
     std::cout << "Normalize after a step that changed\n";
@@ -450,6 +479,7 @@ int main() {
         TestPlace();
         TestPrepared(entry);
         TestKeys(entry);
+        TestReader(entry);
         TestStatistics(entry);
         TestRecord();
         TestTrains(entry, root);

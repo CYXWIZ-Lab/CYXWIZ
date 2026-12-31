@@ -6,14 +6,18 @@
 #include "../../core/data_registry.h"
 #include "../../core/display_text.h"
 #include "../../core/parquet_backed_dataset.h"
+#include "../../core/dashboard/dashboard_samples.h"
 #include "../../core/dashboard/sparse_summary.h"
 #include "../../core/dashboard/text_words.h"
+#include "../../core/project_data_path.h"
 #include "../../core/project_manager.h"
 #include "../../core/dataset_catalog.h"
+#include "../../core/file_dialogs.h"
 #include "../../core/session_query_service.h"
 #include "../icons.h"
 #include "../plot/plot_view.h"
 #include "dashboard_links.h"
+#include "samples_card.h"
 #include "../plot/plot_window.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -75,6 +79,7 @@ std::string WidgetTitle(const WidgetSpec& w) {
         case WidgetType::Kpi: return std::string(MeasureLabel(w.measure)) + (w.field.empty() ? "" : " of " + w.field);
         case WidgetType::Table: return "Table";
         case WidgetType::Missing: return "Missing values";
+        case WidgetType::Samples: return "Samples";
         case WidgetType::Plot: {
             if (w.IsText()) return std::string(TextViewLabel(w.text_view)) + " \xC2\xB7 " + w.text_field;
             const std::string col = !w.plot.x_column.empty() ? w.plot.x_column : !w.plot.y_columns.empty() ? w.plot.y_columns.front() : "";
@@ -134,6 +139,11 @@ void DashboardWindow::SetData(const std::string& dataset_name, const std::string
         profiled_generation_ = ~0ull;
         views_.clear();
         view_versions_.clear();
+        samples_.clear();
+        looks_.clear();
+        index_of_.clear();
+        source_.clear();
+        beside_.clear();
         // Sparse features: their own summary (no SQL).
         sparse_ = DataRegistry::Instance().IsSparseFeatureDataset(dataset_);
         sparse_summary_.reset();
@@ -240,20 +250,27 @@ void DashboardWindow::EnsureProfile() {
     ProfileOptions options;
     if (const auto* s = ProjectColumnRoles().Find(RoleSourceKey(entry->source_path, entry->Shown()))) options.missing_text = s->missing_text;
     auto result = std::make_shared<DatasetProfile>();
+    auto looks = std::make_shared<ColumnLooks>();
     const std::string table = dataset_;
+    const std::string folder = FilesOf({}, table, entry->source_path, ProjectManager::Instance().GetProjectRoot()).folder;
     std::weak_ptr<int> alive = alive_;
     profile_task_ = AsyncTaskManager::Instance().RunAsync(
         "Profile for the dashboard",
-        [table, options, result](LambdaTask& task) {
+        [table, options, folder, result, looks, samples = mode_ == Mode::Dashboard](LambdaTask& task) {
             ProfileOptions opts = options;
             opts.should_stop = [&task] { return task.ShouldStop(); };
             opts.progress = [&task](float f, const std::string& what) { task.ReportProgress(f, what); };
-            *result = ProfileTable(table, [](const QueryRequest& r) { return SessionQueryService::Instance().RunNow(r); }, opts);
-            if (!result->ok()) task.MarkFailed(result->error);
-            else spdlog::info("Dashboard: profiled '{}' in {:.0f} ms ({} columns)", table, result->elapsed_ms, result->columns.size());
+            const auto run = [](const QueryRequest& r) { return SessionQueryService::Instance().RunNow(r); };
+            *result = ProfileTable(table, run, opts);
+            if (!result->ok()) {
+                task.MarkFailed(result->error);
+                return;
+            }
+            spdlog::info("Dashboard: profiled '{}' in {:.0f} ms ({} columns)", table, result->elapsed_ms, result->columns.size());
+            if (samples && !task.ShouldStop()) *looks = LookAtColumns(table, *result, folder, run);
         },
         nullptr,
-        [this, alive, result](bool, const std::string&) {
+        [this, alive, result, looks](bool, const std::string&) {
             if (alive.expired()) return;
             profile_task_ = 0;
             if (!result->ok()) {
@@ -262,10 +279,12 @@ void DashboardWindow::EnsureProfile() {
             }
             profile_error_.clear();
             profile_ = result;
+            looks_ = std::move(*looks);
+            for (auto& [id, card] : samples_) card->ReadAgain();  // the data is new, so may its files be
             RebuildContract();
             // A new dashboard starts with the automatic layout (before widgets added from Data Studio).
             if (mode_ == Mode::Dashboard && !spec_.automatic_done) {
-                auto autos = AutomaticWidgets(*profile_, contract_, spec_);
+                auto autos = AutomaticWidgets(*profile_, contract_, looks_, spec_);
                 autos.insert(autos.end(), spec_.widgets.begin(), spec_.widgets.end());
                 spec_.widgets = std::move(autos);
                 spec_.automatic_done = true;
@@ -283,6 +302,12 @@ void DashboardWindow::RebuildContract() {
     if (!target_.empty()) contract_roles[target_] = ColumnRole::Target;
     const std::string key = entry ? RoleSourceKey(entry->source_path, entry->Shown()) : dataset_;
     contract_ = BuildContract(key, profile_->Facts(), contract_roles, ProjectColumnRoles().RolesFor(key));
+    if (entry && entry->source_path != source_) {
+        source_ = entry->source_path;
+        beside_ = FilesOf({}, dataset_, source_, ProjectManager::Instance().GetProjectRoot()).folder;
+    }
+    index_of_ = SetOfIndex(dataset_);
+    if (!index_of_.empty()) SetRolesOfIndex(contract_);
 }
 
 void DashboardWindow::SaveIfChanged() {
@@ -326,6 +351,9 @@ void DashboardWindow::AddWidget(const std::string& kind_id) {
     } else if (kind->type == WidgetType::Table) {
         for (const auto& c : contract_.columns)
             if (w.columns.size() < 6) w.columns.push_back(c.name);
+    } else if (kind->type == WidgetType::Samples) {
+        w.at.w = 6;
+        if (profile_) w.samples = FirstSamples(*profile_, contract_, looks_);
     }
     spec_.widgets.push_back(w);
     selected_ = w.id;
@@ -346,6 +374,7 @@ void DashboardWindow::Render() {
     ReleaseEditorIfGone();
     if (editor_) editor_->Render();
     FinishExport();
+    TidySamples();
     if (!visible) return;
     DrawLargeViews();
     const ui::Tokens& t = ui::CurrentTokens();
@@ -452,7 +481,7 @@ void DashboardWindow::DrawToolbar() {
     ImGui::SameLine();
     if (ui::SecondaryButton(ICON_FA_WAND_MAGIC_SPARKLES " Regenerate", profile_ != nullptr, "Profiling first")) {
         spec_.RemoveAutomatic();
-        auto autos = AutomaticWidgets(*profile_, contract_, spec_);
+        auto autos = AutomaticWidgets(*profile_, contract_, looks_, spec_);
         // The automatic widgets first, the hand-made ones after them.
         autos.insert(autos.end(), spec_.widgets.begin(), spec_.widgets.end());
         spec_.widgets = std::move(autos);
@@ -462,8 +491,11 @@ void DashboardWindow::DrawToolbar() {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rebuilds the automatic widgets from the current data and roles; the widgets you added stay.");
     ImGui::SameLine();
-    if (ui::SecondaryButton(ICON_FA_ROTATE " Re-query")) session_.RefreshAll();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Runs every widget's query again (the data itself is read again with Refresh above).");
+    if (ui::SecondaryButton(ICON_FA_ROTATE " Re-query")) {
+        session_.RefreshAll();
+        for (auto& [id, card] : samples_) card->ReadAgain();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Runs every widget's query again, and reads the files of Samples widgets again (the data itself is read again with Refresh above).");
     ImGui::SameLine();
     const plot::ViewHooks& h = plot::Hooks();
     if (ui::SecondaryButton(ICON_FA_IMAGE " Export PNG", h.capture_png && h.save_path && profile_ && !capture_, "Nothing to export yet")) {
@@ -653,10 +685,7 @@ void DashboardWindow::DrawCard(WidgetSpec& w, float width, float height) {
                 ImGui::SameLine();
             }
             if (ui::DangerButton("Remove")) {
-                const std::string id = w.id;
-                spec_.filters.ClearWidget(id);
-                spec_.widgets.erase(std::remove_if(spec_.widgets.begin(), spec_.widgets.end(), [&](const WidgetSpec& x) { return x.id == id; }),
-                                    spec_.widgets.end());
+                RemoveWidget(std::string(w.id));
                 ImGui::EndChild();
                 ImGui::PopID();
                 SaveIfChanged();
@@ -721,6 +750,8 @@ void DashboardWindow::DrawCard(WidgetSpec& w, float width, float height) {
                     ImGui::Text("%.1f%%", 100.0 * m / rows);
                 }
                 if (shown == 0) ImGui::TextColored(t.text_dim, "No missing values in these rows.");
+            } else if (w.type == WidgetType::Samples && r.table) {
+                DrawSamples(w, r, body);
             } else if (w.type == WidgetType::Plot && r.prepared) {
                 auto& view = views_[w.id];
                 if (!view) view = std::make_unique<plot::PlotView>(id_ + "_" + w.id);
@@ -744,6 +775,29 @@ void DashboardWindow::DrawCard(WidgetSpec& w, float width, float height) {
     }
     ImGui::EndChild();
     ImGui::PopID();
+}
+
+void DashboardWindow::DrawSamples(WidgetSpec& w, const WidgetResult& result, const ImVec2& size) {
+    auto& card = samples_[w.id];
+    if (!card) card = std::make_unique<SamplesCard>(id_ + "_" + w.id);
+    // The frame Export PNG reads.
+    const bool for_picture = capture_frame_ > 0 && ImGui::GetFrameCount() >= capture_frame_;
+    if (card->Draw(w, result, {contract_, looks_, dataset_, source_, index_of_, for_picture}, size, spec_.filters)) SaveIfChanged();
+}
+
+void DashboardWindow::TidySamples() {
+    for (auto it = samples_.begin(); it != samples_.end();) {
+        if (!spec_.Find(it->first)) {
+            it = samples_.erase(it);
+            continue;
+        }
+        if (it->second->DrawnAt() < ImGui::GetFrameCount() - 1) it->second->Leave();
+        ++it;
+    }
+}
+
+void DashboardWindow::Leave() {
+    for (auto& [id, card] : samples_) card->Leave();
 }
 
 void DashboardWindow::HighlightOf(const WidgetSpec& w, std::vector<std::string>& picked, double& lo, double& hi) const {
@@ -1006,6 +1060,17 @@ void DashboardWindow::DrawSettings(float width) {
             ImGui::TextColored(t.text_dim, "The share of missing values per column under the filters; NaN and texts marked as missing in Data Studio count.");
             ImGui::PopTextWrapPos();
             break;
+        case WidgetType::Samples: {
+            DrawSamplesSettings(w->samples);
+            ImGui::TextColored(t.text_dim, "Sorted by (none: in the order of the data)");
+            column_combo("##sort", w->samples.sort, FieldNeed::Any, true);
+            ImGui::BeginDisabled(w->samples.sort.empty());
+            ImGui::Checkbox("Highest first", &w->samples.descending);
+            ImGui::EndDisabled();
+            ui::Tooltip(w->samples.sort.empty() ? "Pick the column to sort by first."
+                                                : "Numbers from the highest down, dates from the newest, words from Z to A. Empty cells come last.");
+            break;
+        }
         case WidgetType::Table: {
             ImGui::TextColored(t.text_dim, "Columns");
             for (const auto& c : contract_.columns) {
@@ -1075,6 +1140,75 @@ void DashboardWindow::DrawSettings(float width) {
     ImGui::SameLine();
     if (ui::LinkButton("Done")) selected_.clear();
     SaveIfChanged();
+}
+
+void DashboardWindow::DrawSamplesSettings(SamplesSpec& s) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const auto look_at = [this](const std::string& column) {
+        const auto look = std::find_if(looks_.begin(), looks_.end(), [&](const ColumnLook& l) { return l.column == column; });
+        return look == looks_.end() ? nullptr : &*look;
+    };
+    const auto shown_as = [&](const ColumnContract& c) {
+        const ColumnLook* look = look_at(c.name);
+        const auto preview = look ? look->preview : TypeOfData::Preview::Value;
+        const char* as = preview == TypeOfData::Preview::Sound     ? "files of sound"
+                         : preview == TypeOfData::Preview::Picture ? "files of pictures"
+                         : preview == TypeOfData::Preview::Text    ? "text"
+                                                                   : RoleLabel(c.role);
+        return cyxwiz::core::DisplayText(c.name + "  \xC2\xB7  " + as);
+    };
+    const char* const values = "(each row's values)";
+    ImGui::TextColored(t.text_dim, "Shows");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##show", s.show.empty() ? values : cyxwiz::core::DisplayText(s.show).c_str())) {
+        if (ImGui::Selectable(values, s.show.empty())) s.show.clear();
+        for (const auto& c : contract_.columns)
+            if (ImGui::Selectable(shown_as(c).c_str(), s.show == c.name)) {
+                s.show = c.name;
+                std::erase(s.titles, c.name);
+            }
+        ImGui::EndCombo();
+    }
+    const ColumnLook* look = look_at(s.show);
+    const bool files = look && look->NamesFiles();
+    if (files && s.folder.empty() && !look->warning.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.caution, "%s", look->warning.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::TextColored(t.text_dim, "Titled by");
+    for (const auto& c : contract_.columns) {
+        if (c.name == s.show) continue;
+        const auto title = std::find(s.titles.begin(), s.titles.end(), c.name);
+        bool on = title != s.titles.end();
+        ImGui::PushID(c.name.c_str());
+        if (ImGui::Checkbox((cyxwiz::core::DisplayText(c.name) + "###title").c_str(), &on)) {
+            if (on) s.titles.push_back(c.name);
+            else s.titles.erase(title);
+        }
+        ImGui::PopID();
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_faint, "Click a class or a category in a title to filter the other widgets by it.");
+    ImGui::PopTextWrapPos();
+    ImGui::TextColored(t.text_dim, "Samples per page");
+    ui::NumberField("##per_page", &s.per_page, 1, SamplesSpec::kMostPerPage, 1);
+    // Where the files are, for names without a folder of their own.
+    ImGui::TextColored(t.text_dim, "Folder of the files");
+    const char* why_not = !files              ? "The shown column names no files."
+                          : !index_of_.empty() ? "The files are those of the loaded set: it says where they are."
+                                               : nullptr;
+    ImGui::BeginDisabled(why_not != nullptr);
+    ui::TextField("##folder", &s.folder);
+    ImGui::EndDisabled();
+    const std::string about = why_not ? std::string(why_not)
+                              : beside_.empty()
+                                  ? std::string("For names without a folder of their own. The data was read from no file, so nothing is looked up until this is given.")
+                                  : "For names without a folder of their own. Empty: beside the data's file, in " + beside_;
+    ui::Tooltip(about.c_str());
+    if (ui::SecondaryButton("Browse...", !why_not, why_not, ui::ButtonSize::Small))
+        if (const auto folder = FileDialogs::SelectFolder("Folder of the files", beside_.empty() ? nullptr : beside_.c_str()))
+            s.folder = MakeProjectRelativePath(*folder, ProjectManager::Instance().GetProjectRoot());
 }
 
 void DashboardWindow::RenderEmbedded() {

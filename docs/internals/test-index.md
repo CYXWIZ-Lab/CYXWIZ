@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 580 | 438 |
+| Engine tests | 600 | 458 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -163,6 +163,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_dashboard_model` | Dashboard model: spec JSON round trip and refusals, the shared filter (cross-filter rule, bound parameters), fields and renames, widget kinds over every plot kind. | yes |
 | `test_dashboard_runtime` | Dashboard runtime: binding checks with rename candidates, widget / KPI / summary SQL run through the real engine, the automatic layout. | yes |
+| `test_dashboard_samples` | The Dashboard's Samples widget without its window (dashboard_samples.h, sample_waves.h). | yes |
 | `test_plot_arrow_source` | Plot source from an Arrow table: numeric types, nulls, strings, chunks, row limit. | yes |
 | `test_plot_export` | Plot exports: CSV with all values (also when the drawing was reduced), quoting, and SVG for every kind. | yes |
 | `test_plot_graph` | Graph and mesh algorithms: groups, force / layered / circle layouts, the tidy tree, Delaunay triangles. | yes |
@@ -356,6 +357,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_batcher_resident` | Device-resident training features. | yes |
 | `test_async_task_lifecycle` | Task-manager shutdown and owner lifetime. | no |
 | `test_audio_training` | Audio graphs from the Data Input to a trained model. | yes |
+| `test_batch_preview` | See a batch (core/batch_view_presentation.h, core/batch_preview_source.h). | yes |
 | `test_batcher_refusals` | A batcher refuses what it cannot train on, with the reason, instead of returning something that trains silently wrong. | yes |
 | `test_branch_graph_training` | Branched graphs through the Engine's own path, against PyTorch: Data Input -&gt; Split -&gt; two Dense branches -&gt; Concatenate / Add -&gt; MSE. | yes |
 | `test_classification_probabilities` | ClassificationClassProbabilities: the per-class probabilities the Test step keeps for its curves. | yes |
@@ -376,6 +378,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
 | `test_inference_server_lifecycle` | Only used with a stopped listener. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
+| `test_largest_batch` | The search for the largest batch size that fits (core/largest_batch.h) with steps that only pretend to train. | yes |
 | `test_lean_optimizer_step` | The training step stores each layer's new weights before it steps the next layer, and Adam steps a large tensor one of its three at a time. | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_length_regulator_graph_training` | The Length Regulator on the graph runtime. | yes |
@@ -452,6 +455,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cyxql_parser` | Checks `gui/query/cyxql_examples.h` *(no description in the source yet)* | yes |
 | `test_data_analyzer_distributions` | The normal CDF and the Distribution tab's fits (maximum-likelihood parameters, AIC, BIC, Kolmogorov-Smirnov), against scipy. | yes |
 | `test_data_budget` | The data budget leaves the compute device room to start. | yes |
+| `test_data_columns_presentation` | The Data Input's Columns page as data (core/data_columns_presentation.h). | yes |
 | `test_data_convert_format_controls` | Checks `gui/data_convert_format_controls.h` *(no description in the source yet)* | yes |
 | `test_data_convert_formats` | Checks `core/data_convert_formats.h` *(no description in the source yet)* | yes |
 | `test_data_convert_pipeline_input` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
@@ -460,13 +464,18 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_convert_task` | Checks `core/data_convert_task.h` *(no description in the source yet)* | no |
 | `test_data_explore` | Data Studio Explore queries: incomplete rows, missing patterns, missing rows, outliers by three rules, correlation matrix. | yes |
 | `test_data_input_presentation` | The Data Input dialog's data strip, on the sentiment project's real numbers. | yes |
+| `test_data_loader_dialog` | The Data Loader's dialog drawn without a window. | yes |
 | `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
+| `test_data_loader_pins` | The pins of a Data Loader are the list it saved. | yes |
+| `test_data_loader_presentation` | The Data Loader as Properties and its dialog show it (core/data_loader_presentation.h). | yes |
+| `test_data_parts` | The pins of a Data Loader as data (core/data_parts.h). | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_data_studio_checks` | Data Studio &gt; Validate's model: the checks table and the "Add a check" form. | yes |
 | `test_data_studio_presentation` | Data Studio's shell model: jobs, rail, node strip and the last run. | yes |
 | `test_data_studio_publish` | Data Studio &gt; Publish's model: the outputs table on the Berean tier1 recipe (SQL step -&gt; 4 checks -&gt; Export Parquet). | yes |
 | `test_data_studio_results` | Data Studio &gt; Results' model: a test's errors joined back to the data by row, for a classifier and a regression. | yes |
+| `test_data_types` | The types of data (core/data_types.h). | yes |
 | `test_dataset_audit` | Last on purpose: the checks are asserts, and they must run in Release too (NDEBUG would compile them to nothing). | no |
 | `test_dataset_catalog` | Dataset catalog: one list over every registry map, one rule for what a dataset is, change events with generations delivered outside any lock. | yes |
 | `test_dataset_contract` | Column roles and the dataset contract. | yes |
@@ -494,7 +503,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_html_table` | Tables from HTML outputs: pandas _repr_html_ of the sentiment dataset, a shortened frame, an index name row, entities. | yes |
 | `test_image_cv_steps` | The OpenCV image steps. | yes |
 | `test_image_formats` | The Engine's image types (core/image_formats.h): every listed type decodes through the Engine's OpenCV, and types it cannot decode are not listed. | yes |
-| `test_image_gallery_presentation` | Explore &gt; Images: chips, filter, sort, pages, details. | yes |
+| `test_image_gallery_presentation` | Explore &gt; Samples for images: checks, class, sort, pages, details. | yes |
 | `test_image_index` | The image index table: header reads agree with a decode, rows follow the dataset, display names, cancel, quality columns. | yes |
 | `test_image_pipeline_preview` | "What the model sees": an image through Resize, the fixed transforms and draws of the random ones, with the code training runs. | yes |
 | `test_image_profile_presentation` | Explore &gt; Profile for an image dataset: tiles, classes, sizes, the Resize, prepared sets. | yes |
@@ -503,10 +512,11 @@ its own program and exits with a non-zero code when a check fails.
 | `test_image_split_presentation` | Data Studio &gt; ML readiness for an image dataset: the three parts the compile counted, each class's share in them, and the balance verdict. | yes |
 | `test_image_transform_graph` | Image transform nodes in a training graph. | yes |
 | `test_image_transforms` | Image transform nodes against torchvision. | yes |
-| `test_image_viewer` | Explore &gt; Images &gt; Viewer. | yes |
+| `test_image_viewer` | Explore &gt; Samples &gt; Viewer. | yes |
 | `test_label_column_resolver` | Checks `core/label_column_resolver.h` *(no description in the source yet)* | no |
 | `test_loaded_data_report` | What loaded data holds. | yes |
 | `test_materialization_cache` | Checks `core/materialization_cache.h` *(no description in the source yet)* | no |
+| `test_media_loader` | The Data Loader's settings on pictures, sounds and speech (split_row_order.h in their batchers). | yes |
 | `test_opencv_integration` | Tests all 4 phases of OpenCV integration. | no |
 | `test_paired_columns` | Scatter and correlation pairs come from the same row. | yes |
 | `test_pipeline_operator_metadata` | Checks `core/node_executors/pipeline_operator_factory.h` *(no description in the source yet)* | no |
@@ -518,10 +528,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_query_result_cache` | Saved query results: the key, saving and reading back (with the row-limit flag), the size limits, pruning, and one run for the same key asked twice at once. | yes |
 | `test_recurrent_af_profile_smoke` | Checks `cyxwiz/layers/recurrent.h` *(no description in the source yet)* | no |
 | `test_runtime_log_filter` | Checks `core/runtime_log_filter.h` *(no description in the source yet)* | no |
+| `test_sample_gallery_presentation` | Explore &gt; Samples, the page's own model (sample_gallery_presentation.h). | yes |
 | `test_sample_trace_presentation` | Checks `core/sample_trace_presentation.h` *(no description in the source yet)* | yes |
+| `test_samples_of_a_graph` | What Explore &gt; Samples says about the graph on the canvas. | yes |
 | `test_series_explore` | Data Studio's Explore tabs Series and Forecast. | yes |
 | `test_session_query_engine` | Session query engine: restricted DuckDB, read-only SQL, bound parameters, Arrow and Parquet attachment, row limit, cancellation. | yes |
 | `test_signal_explore` | Data Studio's Explore tab Signal. | yes |
+| `test_sound_profile` | Explore &gt; Profile of an audio dataset. | yes |
 | `test_sparse_feature_dataset` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | no |
 | `test_sparse_feature_dataset_cache` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | no |
 | `test_sparse_feature_registry` | Checks `core/data_registry.h` *(no description in the source yet)* | no |
@@ -556,6 +569,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
+| `test_loader_settings_compile` | The Data Loader's settings against the graph and its data, at Compile (loader_settings_compile.cpp). | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
 | `test_monotonic_alignment_compile` | Monotonic Alignment at Compile. | yes |
 | `test_new_node_graph_defaults` | A new Normalize's Statistics on the graph it joins. | yes |
@@ -606,6 +620,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_compare_presentation` | What the window Compare Voices says, in the words of the approved board. | yes |
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
+| `test_loader_settings` | The Data Loader's settings beyond batch size, shuffle and balancing (core/loader_settings.h). | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
 | `test_missing_values_presentation` | The one-click fix for missing values: the card both screens show and the steps each action adds. | yes |
 | `test_monitor_presentation` | What the Monitor window shows of a reading. | yes |
@@ -695,11 +710,16 @@ its own program and exits with a non-zero code when a check fails.
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_paired_speech_source` | A paired speech source. | yes |
+| `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
+| `test_row_order` | Which rows make which batch (core/row_order.h). | yes |
+| `test_run_ends` | Where a training run ends before its epochs do, and one try of a batch size. | yes |
+| `test_run_limit` | Where a run ends before its epochs do (core/run_limit.h) and what a run says about itself (core/run_notes.h). | yes |
 | `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
+| `test_sound_index` | The index of an audio dataset (sound_index.h). | yes |
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |

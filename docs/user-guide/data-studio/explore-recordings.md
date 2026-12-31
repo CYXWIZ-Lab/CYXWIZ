@@ -103,7 +103,9 @@ set.
   keys go to them, and Esc goes back.
 
 **Show in folder** opens its folder. **Open the index table** opens the index
-in Query.
+in Query. To hear recordings beside charts of the set, connect a
+[Dashboard](../../reference/nodes/visualization/dashboard.md) node to its Data
+Input: it has a Samples widget.
 
 ## Leave recordings out of training
 

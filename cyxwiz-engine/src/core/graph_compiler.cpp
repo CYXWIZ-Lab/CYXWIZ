@@ -6640,9 +6640,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
             }
             if (loader_node->parameters.count("prefetch_factor")) {
                 config.prefetch_factor = std::max(0, std::stoi(loader_node->parameters.at("prefetch_factor")));
-                CYXWIZ_BUILDER_INFO("GraphCompiler: DataLoader prefetch_factor={} will enable a bounded "
-                             "async batch queue on supported Arrow/Parquet batchers; num_workers={} "
-                             "still controls synchronous per-batch conversion inside each fetch",
+                CYXWIZ_BUILDER_INFO("GraphCompiler: DataLoader prefetch_factor={}: so many batches are made ahead on a "
+                             "thread of their own; num_workers={}: a table's rows are converted on so many "
+                             "threads, files decoded on them once (0: every core)",
                              config.prefetch_factor, config.num_workers);
             }
             if (loader_node->parameters.count("log_interval"))

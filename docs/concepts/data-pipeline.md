@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-31
 related:
   - how-graphs-run.md
   - steps-learn-from-train-rows.md
@@ -165,6 +165,11 @@ training executor. There is one per kind of data: a table in memory, a table
 on disk, images, audio, text and token sequences, and sparse features (for
 TF-IDF and Count output). Each applies the Data Loader's batch size and
 shuffling seed, and the training batches go through the band-3 nodes.
+
+For images and audio, which rows make which batch is worked out from the row
+numbers alone when an epoch begins: class balancing, the shuffle, recordings of
+similar length together, then the cut into batches. The order comes from the
+epoch's seed, so a run resumed inside an epoch reads the rows it had left.
 
 A prefetching batcher prepares the next batch on a worker thread while the
 device trains on the current one. When the training set fits on the GPU it

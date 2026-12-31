@@ -1,8 +1,9 @@
 #pragma once
 
 // Class balancing rules shared by the batcher of a table in memory
-// (ArrowDatasetBatcher) and of a table on disk (ParquetArrowBatcher,
-// TOFIX157 A3), so both give each class the same number of rows.
+// (ArrowDatasetBatcher), of a table on disk (ParquetArrowBatcher, TOFIX157 A3)
+// and the order of every other type's rows (RowOrder), so all give each class
+// the same number of rows.
 
 #include <algorithm>
 #include <cctype>

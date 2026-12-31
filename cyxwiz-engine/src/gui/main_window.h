@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <utility>
+#include "data_loader_run_hooks.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
@@ -390,6 +391,10 @@ private:
     ::gui::GraphTrainingDispatch MakeTrialsDispatch(std::vector<MLNode> nodes, std::vector<NodeLink> links,
                                                     std::function<void(cyxwiz::TrialSetup)> begin,
                                                     std::function<void(const std::string&)> not_started);
+    // The Data Loader dialog's "Find the largest that fits": a marked launch
+    // prepares the open graph's data as Train does, then the search tries batch
+    // sizes on the worker that calls it.
+    ::gui::DataLoaderRunHooks::BatchSizeSearch LargestBatchSearchFromGraph(int first);
     // The Model window's learning rate range test (TOFIX129 D11): a marked
     // launch whose dispatch trains with config.learning_rate_range; the
     // trained model in use is kept. "" when it starts (or waits for the
@@ -614,7 +619,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
-    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
+    std::shared_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;

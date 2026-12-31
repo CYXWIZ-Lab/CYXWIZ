@@ -260,12 +260,17 @@ set(ENGINE_SOURCES
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
+    src/core/split_row_order.cpp
     src/core/prepared_audio_set.cpp
     src/core/recording_steps.cpp  # what is done once to every whole recording: its silence out, its level evened
     src/core/data_types.cpp
     src/core/data_parts.cpp
     src/core/part_reader.cpp
     src/core/data_columns_presentation.cpp
+    src/core/data_loader_presentation.cpp
+    src/core/data_loader_facts.cpp
+    src/core/batch_view_presentation.cpp
+    src/core/batch_preview_source.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
@@ -335,6 +340,8 @@ set(ENGINE_SOURCES
     src/core/dashboard/dashboard_runtime.cpp
     src/core/dashboard/text_words.cpp
     src/core/dashboard/dashboard_session.cpp
+    src/core/dashboard/dashboard_samples.cpp
+    src/core/dashboard/sample_waves.cpp
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
     src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
@@ -595,6 +602,7 @@ set(ENGINE_SOURCES
     src/gui/properties_truth.cpp
     src/gui/properties_compiled_card.cpp
     src/gui/properties_kernel_grid.cpp
+    src/gui/properties_data_loader.cpp
     src/core/compiled_node_presentation.cpp
     src/core/node_explainer_cyx_decoder.cpp
     src/gui/panels/node_info_explainer.cpp
@@ -643,7 +651,6 @@ set(ENGINE_SOURCES
     src/core/html_table.cpp
     src/core/language_results.cpp
     src/core/variables_presentation.cpp
-    src/core/paired_columns.cpp
     src/core/plot_script.cpp
     src/core/script_keys.cpp
     src/core/editor/text_document.cpp
@@ -683,6 +690,11 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_hdf5_apply.cpp
     src/gui/data_io_dialogs.cpp
     src/gui/data_loader_generation_tab.cpp
+    src/gui/data_loader_dialog.cpp
+    src/gui/data_loader_dialog_pins.cpp
+    src/gui/data_loader_dialog_batch.cpp
+    src/gui/data_loader_dialog_checkpoints.cpp
+    src/gui/data_loader_widgets.cpp
     src/gui/generation_settings_widgets.cpp
     src/gui/generation_preview_view.cpp
     src/core/data_convert_task.cpp
@@ -1001,6 +1013,7 @@ set(ENGINE_SOURCES
     src/gui/dashboard/dashboard_window.cpp
     src/gui/dashboard/dashboard_sparse.cpp
     src/gui/dashboard/dashboard_links.cpp
+    src/gui/dashboard/samples_card.cpp
     src/gui/data_studio/visualizer.cpp
     src/gui/data_studio/data_studio_panel.cpp
     src/gui/data_studio/data_studio_panel_render.cpp
@@ -6614,6 +6627,14 @@ target_link_libraries(test_data_types PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_types PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_types)
 
+# ===== Test: the Dashboard's Samples widget: what a column's cells are, a page of rows, the files and their waves (TOFIX222) =====
+add_executable(test_dashboard_samples
+    tests/test_dashboard_samples.cpp
+)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_dashboard_samples)
+
 # ===== Test: the pins of a Data Loader as data (TOFIX222) =====
 add_executable(test_data_parts
     tests/test_data_parts.cpp
@@ -6637,6 +6658,44 @@ add_executable(test_data_columns_presentation
 target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_data_columns_presentation)
+
+# ===== Test: the Data Loader as its screens show it: edits, what a setting means for the data, a row a pin (TOFIX222) =====
+add_executable(test_data_loader_presentation
+    tests/test_data_loader_presentation.cpp
+)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_loader_presentation)
+
+# ===== Test: a batch for the screen: a cell a pin, the filler measured, and the rows a run's own batchers give (TOFIX222) =====
+add_executable(test_batch_preview
+    tests/test_batch_preview.cpp
+)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_batch_preview)
+
+# ===== Test: the Data Loader's dialog drawn without a window: its tabs, what Apply writes, a pin and its wires, a batch (TOFIX222) =====
+add_executable(test_data_loader_dialog
+    tests/test_data_loader_dialog.cpp
+)
+target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_loader_dialog)
+
+# ===== Test: which rows make which batch: class balancing as a table's, every other loader setting, resume (TOFIX222) =====
+add_executable(test_row_order
+    tests/test_row_order.cpp
+)
+target_link_libraries(test_row_order PRIVATE cyxwiz-training-core)
+
+# ===== Test: the Data Loader's settings on pictures, sounds and speech: rows and draws as recorded, batches made ahead (TOFIX222) =====
+add_executable(test_media_loader
+    tests/test_media_loader.cpp
+)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_media_loader)
 
 # ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
 add_executable(test_speech_batcher
@@ -10774,6 +10833,11 @@ add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
 target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
 add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
 
+# ===== Test: a Data Loader's pins from its saved list, on load and through every change of it, with their links (TOFIX222) =====
+add_executable(test_data_loader_pins tests/test_data_loader_pins.cpp)
+target_link_libraries(test_data_loader_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_loader_pins COMMAND test_data_loader_pins)
+
 # ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
 add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)
 target_link_libraries(test_graph_compiler_paired PRIVATE cyxwiz-training-core)
@@ -11229,9 +11293,15 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_loader_settings
     test_data_types
+    test_dashboard_samples
     test_data_parts
     test_part_reader
     test_data_columns_presentation
+    test_data_loader_presentation
+    test_batch_preview
+    test_data_loader_dialog
+    test_row_order
+    test_media_loader
     test_speech_batcher
     test_speech_training
     test_matching_pairs_training
