@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace cyxwiz::loader_view {
@@ -56,6 +58,17 @@ int ColumnAt(const SetColumns& set, const std::string& name) {
     for (size_t i = 0; i < set.size(); ++i)
         if (set[i].name == name) return static_cast<int>(i);
     return -1;
+}
+
+// Which columns are the first of their name: of columns of one name a pin reads
+// the first. All at once, for a table of thousands of them.
+std::vector<bool> FirstOfTheirName(const SetColumns& set) {
+    std::unordered_set<std::string_view> names;
+    names.reserve(set.size());
+    std::vector<bool> first;
+    first.reserve(set.size());
+    for (const SetColumn& column : set) first.push_back(names.insert(column.name).second);
+    return first;
 }
 
 const SetColumn* LabelOf(const SetColumns& set) {
@@ -265,6 +278,10 @@ std::string BatchesAnEpochText(const Settings& settings, const Facts& facts) {
     int batch_size = settings.Int("batch_size");
     if (facts.rows <= 0 || batch_size < 1) return {};
     if (settings.Text(keys::kBatchBy) == "length") return "as many batches per epoch as the lengths fill";
+    // The weighted sampler alone draws as many rows as there are.
+    if (const std::string balance = BalanceMode(settings);
+        balance != "none" && balance != "weighted_sampler" && facts.no_classes.empty())
+        return "as many batches per epoch as the balanced classes fill";
     double rows = static_cast<double>(facts.rows) * facts.train_share;
     if (settings.Text(keys::kRowsToUse) == "share") rows *= settings.Number(keys::kRowsShare);
     bool drop_last = settings.On("drop_last");
@@ -285,10 +302,6 @@ std::string SimilarLengthsText(double as_they_come, double similar) {
     if (as_they_come >= 0.0) return "without it " + percent(as_they_come) + " of this data's batches is filler (see the batch)";
     if (similar >= 0.0) return "with it " + percent(similar) + " of this data's batches is filler (see the batch)";
     return "rows of about one length share a batch, so less of it is filler; See a batch measures it";
-    // The weighted sampler alone draws as many rows as there are.
-    if (const std::string balance = BalanceMode(settings);
-        balance != "none" && balance != "weighted_sampler" && facts.no_classes.empty())
-        return "as many batches per epoch as the balanced classes fill";
 }
 
 std::string DescriptionText(const Settings& settings) {
@@ -304,6 +317,7 @@ NodePins PinsOf(const gui::MLNode& loader, const Facts& facts, const RecordingCo
     NodePins node;
     if (gui::HasSavedPins(loader)) {
         node.saved = true;
+        const std::string& list = loader.parameters.at(kPinsParameter);
         std::string error;
         node.pins = ReadablePins(list);  // as its pins on the canvas
         if (ParsePins(list, node.pins, error)) node.problem = PinsProblem(node.pins);
@@ -331,7 +345,6 @@ void PinsDraft::Take(const PinsChange& change) {
         const int to = move == change.moves.end() ? static_cast<int>(i) : move->to;
         if (to >= 0 && static_cast<size_t>(to) < before.size()) before[static_cast<size_t>(to)] = before_[i];
     }
-        const std::string& list = loader.parameters.at(kPinsParameter);
     pins_ = change.pins;
     before_ = std::move(before);
 }
@@ -384,10 +397,10 @@ std::vector<ColumnChoice> ColumnChoices(const std::vector<DataPin>& pins, size_t
     const SetColumn* label = LabelOf(facts.set);
     choices.push_back({"The label column", From::Label, {}, pin.from == From::Label,
                        label ? Quoted(label->name) + " now" : "none is chosen on the Data Input"});
+    const std::vector<bool> first = FirstOfTheirName(facts.set);
     for (size_t i = 0; i < facts.set.size(); ++i) {
         const SetColumn& column = facts.set[i];
-        // Of columns of one name a pin reads the first.
-        if (IsRunsOwn(column.name) || ColumnAt(facts.set, column.name) != static_cast<int>(i)) continue;
+        if (IsRunsOwn(column.name) || !first[i]) continue;
         std::string note = column.type.empty() ? "no type reads it" : WordAndPlace(column.type).first;
         if (column.name == facts.weight_column) note += ", the Weight column";
         else if (column.target > 0) note += ", read by the loss with the label";
@@ -506,6 +519,7 @@ PinsView BuildPins(const std::vector<DataPin>& pins, const std::vector<int>& out
         view.rows.push_back(std::move(row));
     }
 
+    const std::vector<bool> first = FirstOfTheirName(facts.set);
     for (size_t i = 0; i < facts.set.size(); ++i) {
         const SetColumn& column = facts.set[i];
         if (read[i] || IsRunsOwn(column.name)) continue;
@@ -517,7 +531,7 @@ PinsView BuildPins(const std::vector<DataPin>& pins, const std::vector<int>& out
         else if (column.target > 0) unused.note = "The loss reads it with the label column, at the label's pin.";
         else if (column.type.empty()) unused.note = "No type of data reads it.";
         else if (!column.in_use) unused.note = "It is not in use on the Data Input. Turn it on there.";
-        else if (ColumnAt(facts.set, column.name) != static_cast<int>(i))
+        else if (!first[i])
             unused.note = "Another column has the same name, and a pin reads the first.";
         view.unused.push_back(std::move(unused));
     }
