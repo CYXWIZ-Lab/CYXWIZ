@@ -256,6 +256,10 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/loader_settings.cpp
+    src/core/data_types.cpp
+    src/core/data_parts.cpp
+    src/core/part_reader.cpp
+    src/core/data_columns_presentation.cpp
     src/core/speech_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
@@ -6543,6 +6547,38 @@ target_link_libraries(test_loader_settings PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_loader_settings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_loader_settings)
 
+# ===== Test: the types of data: what a column is taken for (TOFIX222) =====
+add_executable(test_data_types
+    tests/test_data_types.cpp
+)
+target_link_libraries(test_data_types PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_types PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_types)
+
+# ===== Test: the pins of a Data Loader as data (TOFIX222) =====
+add_executable(test_data_parts
+    tests/test_data_parts.cpp
+)
+target_link_libraries(test_data_parts PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_parts PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_parts)
+
+# ===== Test: the rows of a batch for one pin (TOFIX222) =====
+add_executable(test_part_reader
+    tests/test_part_reader.cpp
+)
+target_link_libraries(test_part_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_part_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_part_reader)
+
+# ===== Test: the Data Input's Columns page as data (TOFIX222) =====
+add_executable(test_data_columns_presentation
+    tests/test_data_columns_presentation.cpp
+)
+target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_columns_presentation)
+
 # ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
 add_executable(test_speech_batcher
     tests/test_speech_batcher.cpp
@@ -11072,6 +11108,10 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_manifest
     test_paired_speech_source
     test_loader_settings
+    test_data_types
+    test_data_parts
+    test_part_reader
+    test_data_columns_presentation
     test_speech_batcher
     test_speech_training
     test_matching_pairs_training

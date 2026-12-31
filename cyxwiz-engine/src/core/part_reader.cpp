@@ -1,0 +1,666 @@
+#include "part_reader.h"
+
+#include "arrow_number.h"
+#include "feature_column_gather.h"
+#include "label_policy.h"
+#include "missing_values.h"
+
+#include <arrow/api.h>
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+
+namespace cyxwiz {
+
+namespace {
+
+constexpr const char* kLoader = "DataLoader";
+// A few widths for texts and lists, as the speech batcher gives its texts.
+constexpr size_t kStepMultiple = 16, kStepAbove = 64;
+constexpr int64_t kRowsBetweenStops = 4096;
+
+size_t BytesOf(DataType dtype) {
+    switch (dtype) {
+        case DataType::Float64:
+        case DataType::Int64: return 8;
+        case DataType::UInt8: return 1;
+        case DataType::Float32:
+        case DataType::Int32: return 4;
+    }
+    return 0;
+}
+
+// f with a T* of `dtype`'s element type at `values`.
+template <typename Function>
+void AsType(DataType dtype, std::byte* values, Function&& f) {
+    switch (dtype) {
+        case DataType::Float32: return f(reinterpret_cast<float*>(values));
+        case DataType::Float64: return f(reinterpret_cast<double*>(values));
+        case DataType::Int32: return f(reinterpret_cast<int32_t*>(values));
+        case DataType::Int64: return f(reinterpret_cast<int64_t*>(values));
+        case DataType::UInt8: return f(reinterpret_cast<uint8_t*>(values));
+    }
+}
+
+// f with the values of a number array, of the types IsNumericBatchFeatureType
+// takes, where they lie.
+template <typename Function>
+void WithNumbers(const arrow::Array& a, Function&& f) {
+    switch (a.type_id()) {
+        case arrow::Type::DOUBLE: return f(static_cast<const arrow::DoubleArray&>(a).raw_values());
+        case arrow::Type::FLOAT: return f(static_cast<const arrow::FloatArray&>(a).raw_values());
+        case arrow::Type::INT64: return f(static_cast<const arrow::Int64Array&>(a).raw_values());
+        case arrow::Type::INT32: return f(static_cast<const arrow::Int32Array&>(a).raw_values());
+        case arrow::Type::INT16: return f(static_cast<const arrow::Int16Array&>(a).raw_values());
+        case arrow::Type::INT8: return f(static_cast<const arrow::Int8Array&>(a).raw_values());
+        case arrow::Type::UINT64: return f(static_cast<const arrow::UInt64Array&>(a).raw_values());
+        case arrow::Type::UINT32: return f(static_cast<const arrow::UInt32Array&>(a).raw_values());
+        case arrow::Type::UINT16: return f(static_cast<const arrow::UInt16Array&>(a).raw_values());
+        case arrow::Type::UINT8: return f(static_cast<const arrow::UInt8Array&>(a).raw_values());
+        default: throw std::runtime_error("a list of " + a.type()->ToString() + " holds no numbers");
+    }
+}
+
+template <typename From, typename To>
+void CopyNumbers(const From* from, size_t count, To* to) {
+    if constexpr (std::is_same_v<From, To>) {
+        if (count > 0) std::memcpy(to, from, count * sizeof(To));
+    } else {
+        for (size_t i = 0; i < count; ++i) to[i] = static_cast<To>(from[i]);
+    }
+}
+
+// Whether `value` is kept as it is by a whole number type (true for the others).
+bool Fits(double value, DataType dtype) {
+    if (dtype == DataType::Float32 || dtype == DataType::Float64) return true;
+    const double most = dtype == DataType::Int32 ? 2147483647.0 : 9007199254740992.0;  // 2^53: whole in a double
+    return std::trunc(value) == value && std::fabs(value) <= most;
+}
+
+[[noreturn]] void RefuseNumber(const std::string& where, int64_t row, double value, DataType dtype) {
+    throw std::runtime_error(where + "row " + std::to_string(row) + " holds " + fmt::format("{}", value) + ", which " + StoredTypeId(dtype) +
+                             " cannot keep. Set the pin's Stored as to float32.");
+}
+
+// A column of names as texts; any other one as it is.
+std::shared_ptr<arrow::ChunkedArray> WithoutDictionary(const std::shared_ptr<arrow::ChunkedArray>& column) {
+    if (column->type()->id() != arrow::Type::DICTIONARY) return column;
+    arrow::ArrayVector chunks;
+    for (const auto& chunk : column->chunks()) {
+        const auto& names = static_cast<const arrow::DictionaryArray&>(*chunk);
+        const arrow::Array& words = *names.dictionary();
+        arrow::LargeStringBuilder texts;
+        arrow::Status status = texts.Reserve(names.length());
+        for (int64_t i = 0; i < names.length() && status.ok(); ++i) {
+            const int64_t at = names.IsNull(i) ? -1 : names.GetValueIndex(i);
+            if (at < 0 || words.IsNull(at)) status = texts.AppendNull();
+            else if (words.type_id() == arrow::Type::STRING) status = texts.Append(static_cast<const arrow::StringArray&>(words).GetView(at));
+            else if (words.type_id() == arrow::Type::LARGE_STRING) status = texts.Append(static_cast<const arrow::LargeStringArray&>(words).GetView(at));
+            else return column;  // names that are no texts: refused by its reader
+        }
+        std::shared_ptr<arrow::Array> made;
+        if (status.ok()) status = texts.Finish(&made);
+        if (!status.ok()) throw std::runtime_error("the names of a column cannot be read: " + status.ToString());
+        chunks.push_back(std::move(made));
+    }
+    return std::make_shared<arrow::ChunkedArray>(std::move(chunks), arrow::large_utf8());
+}
+
+bool IsText(const arrow::ChunkedArray& column) {
+    return column.type()->id() == arrow::Type::STRING || column.type()->id() == arrow::Type::LARGE_STRING;
+}
+
+// f(row, cell) for every cell of a text column; a cell without a value is an
+// empty text. False: the run was stopped.
+template <typename Function>
+bool ForEachText(const arrow::ChunkedArray& column, const PartPreparation& preparation, Function&& f) {
+    int64_t row = 0;
+    for (const auto& chunk : column.chunks()) {
+        const auto* texts = chunk->type_id() == arrow::Type::STRING ? static_cast<const arrow::StringArray*>(chunk.get()) : nullptr;
+        const auto* large = texts ? nullptr : static_cast<const arrow::LargeStringArray*>(chunk.get());
+        for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
+            if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+            f(row, chunk->IsNull(i) ? std::string_view() : texts ? texts->GetView(i) : large->GetView(i));
+        }
+    }
+    return true;
+}
+
+// Where a row lies in a column of several chunks.
+struct Chunks {
+    std::shared_ptr<arrow::ChunkedArray> column;
+    std::vector<int64_t> starts;
+
+    explicit Chunks(std::shared_ptr<arrow::ChunkedArray> of) : column(std::move(of)) {
+        int64_t start = 0;
+        for (const auto& chunk : column->chunks()) {
+            starts.push_back(start);
+            start += chunk->length();
+        }
+    }
+    const arrow::Array& At(int64_t row, int64_t& inside) const {
+        const size_t c = starts.size() == 1 ? 0 : static_cast<size_t>(std::upper_bound(starts.begin(), starts.end(), row) - starts.begin()) - 1;
+        inside = row - starts[c];
+        return *column->chunk(static_cast<int>(c));
+    }
+};
+
+// Rows of different length one after another: row i is [starts[i], starts[i + 1]).
+template <typename Value>
+struct RowsOfSteps {
+    std::vector<int64_t> starts{0};
+    std::vector<Value> values;
+
+    // What was added to `values` since the last row is the next row, cut to
+    // `most` steps (0: whole).
+    void EndRow(int64_t most) {
+        if (most > 0 && static_cast<int64_t>(values.size()) - starts.back() > most) values.resize(static_cast<size_t>(starts.back() + most));
+        starts.push_back(static_cast<int64_t>(values.size()));
+    }
+    int32_t Length(size_t row) const { return static_cast<int32_t>(starts[row + 1] - starts[row]); }
+    const Value* Row(size_t row) const { return values.data() + starts[row]; }
+};
+
+class TableReader : public PartReader {
+public:
+    explicit TableReader(const PartSource& source) : PartReader(source), label_(source.pin.from == DataPin::From::Label) {
+        if (!source.table || source.columns.empty()) throw std::runtime_error("Pin '" + pin_.name + "' reads no column. Choose its column, or remove its wires.");
+        rows_ = static_cast<size_t>(source.table->num_rows());
+        for (const int at : source.columns) {
+            if (at < 0 || at >= source.table->num_columns()) throw std::out_of_range("Pin '" + pin_.name + "': the data has no column " + std::to_string(at));
+            names_.push_back(source.table->schema()->field(at)->name());
+            columns_.push_back(WithoutDictionary(source.table->column(at)));
+        }
+    }
+
+    void CountMissing(std::vector<MissingColumn>& missing) const override {
+        for (size_t i = 0; i < columns_.size(); ++i) missing.push_back(CountMissingColumn(names_[i], *columns_[i], label_));
+    }
+
+protected:
+    // The one column of a type that reads one.
+    const arrow::ChunkedArray& Column() const { return *columns_.front(); }
+    std::string Here() const { return Where(names_.front()); }
+    [[noreturn]] void RefuseStored(size_t column, const std::string& takes) const {
+        throw std::runtime_error(Where(names_[column]) + "it is stored as " + columns_[column]->type()->ToString() + ", and " + takes +
+                                 ". Convert the column with a step, or choose another type.");
+    }
+
+    const bool label_;
+    size_t rows_ = 0;
+    std::vector<std::string> names_;
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns_;
+};
+
+class NumbersReader final : public TableReader {
+public:
+    explicit NumbersReader(const PartSource& source) : TableReader(source), parsed_(columns_.size()) {
+        for (size_t c = 0; c < columns_.size(); ++c)
+            if (!IsText(*columns_[c]) && !IsNumericBatchFeatureType(columns_[c]->type()) && columns_[c]->type()->id() != arrow::Type::BOOL)
+                RefuseStored(c, "Numbers reads numbers, true or false, and numbers written as text");
+        format_.row = {columns_.size()};
+    }
+
+    bool Prepare(const PartPreparation& preparation) override {
+        for (size_t c = 0; c < columns_.size(); ++c) {
+            if (!IsText(*columns_[c])) continue;
+            std::vector<float>& values = parsed_[c];
+            values.assign(rows_, 0.0f);
+            const bool whole = ForEachText(*columns_[c], preparation, [&](int64_t row, std::string_view cell) {
+                double value = 0.0;
+                if (ParseNumberCell(cell, value)) values[static_cast<size_t>(row)] = static_cast<float>(value);
+                else if (preparation.Uses(static_cast<size_t>(row)))
+                    throw std::runtime_error(Where(names_[c]) + "row " + std::to_string(row) + " holds '" + std::string(cell.substr(0, 60)) +
+                                             "', which is not a number. Replace or remove such rows with a step, or read the column as Text or Category.");
+            });
+            if (!whole) return false;
+        }
+        return true;
+    }
+
+    void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {
+        scratch.rows.assign(batch.rows.begin(), batch.rows.end());
+        auto* values = reinterpret_cast<float*>(out);
+        const size_t width = columns_.size();
+        for (size_t c = 0; c < width; ++c) {
+            if (parsed_[c].empty()) {
+                GatherNumberColumn(*columns_[c], scratch.rows.data(), scratch.rows.size(), static_cast<int64_t>(rows_), values + c, width);
+            } else {
+                for (size_t i = 0; i < batch.rows.size(); ++i) values[i * width + c] = parsed_[c][batch.rows[i]];
+            }
+        }
+    }
+
+private:
+    std::vector<std::vector<float>> parsed_;  // of the columns stored as text; empty for the others
+};
+
+class CategoryReader final : public TableReader {
+public:
+    explicit CategoryReader(const PartSource& source) : TableReader(source), policy_(source.classes) {
+        if (!IsText(Column()) && !IsNumericBatchFeatureType(Column().type()) && Column().type()->id() != arrow::Type::BOOL)
+            RefuseStored(0, "Category reads whole numbers and texts");
+    }
+
+    bool Prepare(const PartPreparation& preparation) override {
+        // The label's numbers that are its classes are read where they lie.
+        if (policy_ && policy_->classes.empty() && !IsText(Column())) return true;
+        if (!policy_) policy_ = Values(preparation);
+        return Number(preparation);
+    }
+
+    void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {
+        const size_t n = batch.rows.size();
+        if (ids_.empty()) {
+            scratch.rows.assign(batch.rows.begin(), batch.rows.end());
+            scratch.ids.resize(n);
+            ClassesOfRows(*policy_, Column(), scratch.rows.data(), n, scratch.ids.data());
+            AsType(format_.dtype, out, [&](auto* values) { CopyNumbers(scratch.ids.data(), n, values); });
+            return;
+        }
+        AsType(format_.dtype, out, [&](auto* values) {
+            for (size_t i = 0; i < n; ++i) values[i] = static_cast<std::remove_reference_t<decltype(*values)>>(ids_[batch.rows[i]]);
+        });
+    }
+
+private:
+    // The Train rows' values by class number, from the fitted step or fitted now.
+    std::shared_ptr<const LabelPolicy> Values(const PartPreparation& preparation) const {
+        auto policy = std::make_shared<LabelPolicy>();
+        policy->mode = LabelMode::ClassIndex;
+        policy->column = names_.front();
+        const FittedStep* given = nullptr;
+        if (preparation.fitted)
+            for (const FittedStep& step : *preparation.fitted)
+                if (step.kind == kCategoryValues && step.node == pin_.name) given = &step;
+        if (!given && !preparation.may_fit)
+            throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which values its categories have. Train it again.");
+        FittedStep fitted;
+        if (!given) {
+            LabelPass pass(LabelMode::ClassIndex, names_.front(), 0);
+            pass.Add(Column(), preparation.parts.empty() ? nullptr : preparation.parts.data());
+            const LabelClassSummary summary = pass.Summary();
+            if (summary.fraction)
+                throw std::runtime_error(Here() + "it holds " + fmt::format("{}", summary.first_fraction) +
+                                         ", and a category is a whole number or a text. Read the column as Numbers, or round it with a step.");
+            fitted.kind = kCategoryValues;
+            fitted.node = pin_.name;
+            for (size_t row = 0; row < rows_; ++row) fitted.fitted_on += preparation.PartOf(row) == 0;
+            if (IsText(Column())) {
+                fitted.text["values"] = summary.class_names;
+            } else {
+                std::vector<double>& numbers = fitted.state["values"];
+                for (const std::string& name : summary.class_names) ParseNumberCell(name, numbers.emplace_back());
+            }
+            given = &fitted;
+        }
+        if (const auto texts = given->text.find("values"); texts != given->text.end()) {
+            policy->classes = texts->second;
+            for (size_t i = 0; i < policy->classes.size(); ++i) policy->text_classes.emplace(policy->classes[i], static_cast<int32_t>(i));
+        } else if (const auto numbers = given->state.find("values"); numbers != given->state.end()) {
+            for (const double value : numbers->second) {
+                policy->number_classes.emplace(value, static_cast<int32_t>(policy->classes.size()));
+                policy->classes.push_back(fmt::format("{}", value));
+            }
+        }
+        if (given == &fitted && preparation.fitted) preparation.fitted->push_back(std::move(fitted));
+        return policy;
+    }
+
+    // Every used row's class number.
+    bool Number(const PartPreparation& preparation) {
+        ids_.assign(rows_, -1);
+        size_t unknown = 0;
+        int64_t unknown_row = 0;
+        std::string first;
+        const auto missed = [&](int64_t row, const std::string& value) {
+            if (!preparation.Uses(static_cast<size_t>(row))) return;
+            if (unknown++ == 0) unknown_row = row, first = value;
+        };
+        if (IsText(Column())) {
+            std::string key;  // reused, so a long value is not allocated for every row
+            const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
+                key.assign(cell);
+                const auto found = policy_->text_classes.find(key);
+                if (found != policy_->text_classes.end()) ids_[static_cast<size_t>(row)] = found->second;
+                else missed(row, key);
+            });
+            if (!whole) return false;
+        } else {
+            int64_t row = 0;
+            for (const auto& chunk : Column().chunks()) {
+                for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
+                    if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+                    const double value = ArrowNumberAt(*chunk, i);
+                    const auto found = policy_->number_classes.find(value);
+                    if (found != policy_->number_classes.end()) ids_[static_cast<size_t>(row)] = found->second;
+                    else missed(row, fmt::format("{}", value));
+                }
+            }
+        }
+        if (unknown > 0) {
+            const int part = preparation.PartOf(static_cast<size_t>(unknown_row));
+            throw std::runtime_error(Here() + std::to_string(unknown) + (unknown == 1 ? " row holds a value" : " rows hold values") +
+                                     " the Train rows do not have, first '" + first.substr(0, 60) + "' in " +
+                                     (part == 0 ? "Train" : part == 1 ? "Validation" : "Test") + " row " + std::to_string(unknown_row) +
+                                     ". Give Train rows of each value, or leave these rows out with a Row Filter.");
+        }
+        return true;
+    }
+
+    std::shared_ptr<const LabelPolicy> policy_;
+    std::vector<int32_t> ids_;  // one a row; empty: the column's own numbers are the classes
+};
+
+class TextReader final : public TableReader {
+public:
+    explicit TextReader(const PartSource& source) : TableReader(source), encode_(source.encode) {
+        if (!IsText(Column())) RefuseStored(0, "Text reads texts");
+        if (!encode_) throw std::runtime_error("Pin '" + pin_.name + "' is Text and has no vocabulary to make token ids with.");
+        format_.steps = true;
+        format_.multiple = kStepMultiple;
+        format_.above = kStepAbove;
+        format_.filler = source.pad_id;
+    }
+
+    bool Prepare(const PartPreparation& preparation) override {
+        ids_ = {};
+        ids_.starts.reserve(rows_ + 1);
+        const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
+            if (!cell.empty() && preparation.Uses(static_cast<size_t>(row))) encode_(cell, ids_.values);
+            ids_.EndRow(pin_.cut_after);
+            format_.longest = std::max(format_.longest, static_cast<size_t>(ids_.Length(static_cast<size_t>(row))));
+        });
+        ids_.values.shrink_to_fit();
+        return whole;
+    }
+
+    void Lengths(const BatchRows& batch, int32_t* lengths) const override {
+        for (size_t i = 0; i < batch.rows.size(); ++i) lengths[i] = ids_.Length(batch.rows[i]);
+    }
+
+    void Write(const BatchRows& batch, std::span<const int32_t> lengths, size_t steps, std::byte* out, PartScratch&) const override {
+        AsType(format_.dtype, out, [&](auto* values) {
+            for (size_t i = 0; i < batch.rows.size(); ++i)
+                CopyNumbers(ids_.Row(batch.rows[i]), static_cast<size_t>(lengths[i]), values + i * steps);
+        });
+    }
+
+private:
+    TextEncoder encode_;
+    RowsOfSteps<int32_t> ids_;
+};
+
+class NumberListReader final : public TableReader {
+public:
+    explicit NumberListReader(const PartSource& source) : TableReader(source), lists_(columns_.front()) {
+        if (!IsText(Column())) {
+            const auto id = Column().type()->id();
+            const bool list = id == arrow::Type::LIST || id == arrow::Type::LARGE_LIST || id == arrow::Type::FIXED_SIZE_LIST;
+            if (!list || !IsNumericBatchFeatureType(static_cast<const arrow::BaseListType&>(*Column().type()).value_type()))
+                RefuseStored(0, "Number list reads lists of numbers, and numbers written one after another as text");
+        }
+        format_.steps = true;
+        format_.multiple = kStepMultiple;
+        format_.above = kStepAbove;
+    }
+
+    // An empty or NaN number inside a list is missing too.
+    void CountMissing(std::vector<MissingColumn>& missing) const override {
+        TableReader::CountMissing(missing);
+        if (IsText(Column())) return;
+        for (const auto& chunk : Column().chunks()) {
+            for (int64_t i = 0; i < chunk->length(); ++i) {
+                if (chunk->IsNull(i)) continue;
+                const List list = ListAt(*chunk, i);
+                const auto id = list.values->type_id();
+                if (list.values->null_count() == 0 && id != arrow::Type::FLOAT && id != arrow::Type::DOUBLE) continue;
+                for (int64_t k = 0; k < list.length; ++k) {
+                    if (!std::isnan(ArrowNumberAt(*list.values, list.from + k))) continue;
+                    ++missing.back().rows;
+                    break;
+                }
+            }
+        }
+    }
+
+    bool Prepare(const PartPreparation& preparation) override {
+        if (IsText(Column())) return Parse(preparation);
+        int64_t row = 0;
+        for (const auto& chunk : Column().chunks()) {
+            for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
+                if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+                if (chunk->IsNull(i) || !preparation.Uses(static_cast<size_t>(row))) continue;
+                const List list = ListAt(*chunk, i);
+                format_.longest = std::max(format_.longest, static_cast<size_t>(list.length));
+                if (format_.dtype == DataType::Float32) continue;
+                WithNumbers(*list.values, [&](const auto* numbers) {
+                    if (std::is_integral_v<std::remove_cvref_t<decltype(*numbers)>> && format_.dtype == DataType::Int64) return;
+                    for (int64_t k = list.from; k < list.from + list.length; ++k)
+                        if (!Fits(static_cast<double>(numbers[k]), format_.dtype)) RefuseNumber(Here(), row, static_cast<double>(numbers[k]), format_.dtype);
+                });
+            }
+        }
+        return true;
+    }
+
+    void Lengths(const BatchRows& batch, int32_t* lengths) const override {
+        for (size_t i = 0; i < batch.rows.size(); ++i) {
+            if (IsText(Column())) {
+                lengths[i] = parsed_.Length(batch.rows[i]);
+                continue;
+            }
+            int64_t inside = 0;
+            const arrow::Array& chunk = lists_.At(batch.rows[i], inside);
+            lengths[i] = chunk.IsNull(inside) ? 0 : static_cast<int32_t>(ListAt(chunk, inside).length);
+        }
+    }
+
+    void Write(const BatchRows& batch, std::span<const int32_t> lengths, size_t steps, std::byte* out, PartScratch&) const override {
+        AsType(format_.dtype, out, [&](auto* values) {
+            for (size_t i = 0; i < batch.rows.size(); ++i) {
+                const size_t length = static_cast<size_t>(lengths[i]);
+                if (length == 0) continue;
+                if (IsText(Column())) {
+                    CopyNumbers(parsed_.Row(batch.rows[i]), length, values + i * steps);
+                    continue;
+                }
+                int64_t inside = 0;
+                const arrow::Array& chunk = lists_.At(batch.rows[i], inside);
+                const List list = ListAt(chunk, inside);
+                WithNumbers(*list.values, [&](const auto* numbers) { CopyNumbers(numbers + list.from, length, values + i * steps); });
+            }
+        });
+    }
+
+private:
+    struct List {
+        const arrow::Array* values;
+        int64_t from, length;  // after Cut after
+    };
+    List ListAt(const arrow::Array& chunk, int64_t i) const {
+        List list{};
+        const auto take = [&](const auto& lists) { list = {lists.values().get(), lists.value_offset(i), lists.value_length(i)}; };
+        if (chunk.type_id() == arrow::Type::LIST) take(static_cast<const arrow::ListArray&>(chunk));
+        else if (chunk.type_id() == arrow::Type::LARGE_LIST) take(static_cast<const arrow::LargeListArray&>(chunk));
+        else take(static_cast<const arrow::FixedSizeListArray&>(chunk));
+        if (pin_.cut_after > 0) list.length = std::min(list.length, pin_.cut_after);
+        return list;
+    }
+
+    bool Parse(const PartPreparation& preparation) {
+        parsed_ = {};
+        parsed_.starts.reserve(rows_ + 1);
+        std::vector<double> numbers;
+        const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
+            if (preparation.Uses(static_cast<size_t>(row))) {
+                if (!ParseNumberList(cell, numbers))
+                    throw std::runtime_error(Here() + "row " + std::to_string(row) + " holds '" + std::string(cell.substr(0, 60)) +
+                                             "', which is not a list of numbers (5 6 4, or [5, 6, 4]).");
+                for (const double number : numbers)
+                    if (!Fits(number, format_.dtype)) RefuseNumber(Here(), row, number, format_.dtype);
+                parsed_.values.insert(parsed_.values.end(), numbers.begin(), numbers.end());
+            }
+            parsed_.EndRow(pin_.cut_after);
+            format_.longest = std::max(format_.longest, static_cast<size_t>(parsed_.Length(static_cast<size_t>(row))));
+        });
+        parsed_.values.shrink_to_fit();
+        return whole;
+    }
+
+    Chunks lists_;
+    RowsOfSteps<double> parsed_;  // of a column stored as text; double, so an id keeps its last digit
+};
+
+void FillShorterRows(const PartFormat& format, const ShorterRows* how, std::span<const int32_t> lengths, size_t steps, std::byte* out) {
+    const size_t step_bytes = format.RowBytes();
+    for (size_t i = 0; i < lengths.size(); ++i) {
+        const size_t length = static_cast<size_t>(lengths[i]);
+        if (length >= steps) continue;
+        std::byte* rest = out + (i * steps + length) * step_bytes;
+        const size_t bytes = (steps - length) * step_bytes;
+        if (how && how->repeat_last && length > 0) {
+            for (size_t at = 0; at < bytes; at += step_bytes) std::memcpy(rest + at, rest - step_bytes, step_bytes);
+        } else if (format.filler == 0.0) {
+            std::memset(rest, 0, bytes);
+        } else {
+            AsType(format.dtype, rest, [&](auto* values) {
+                using Value = std::remove_reference_t<decltype(*values)>;
+                std::fill_n(values, bytes / sizeof(Value), static_cast<Value>(format.filler));
+            });
+        }
+    }
+}
+
+}  // namespace
+
+size_t PartFormat::RowBytes() const {
+    size_t bytes = BytesOf(dtype);
+    for (const size_t axis : row) bytes *= axis;
+    return bytes;
+}
+
+PartReader::PartReader(const PartSource& source) : pin_(source.pin) {
+    if (const std::string problem = PinsProblem({pin_}); !problem.empty()) throw std::runtime_error(problem);
+    const auto type = TypesOfData::Instance().Find(pin_.type);
+    if (!type) throw std::runtime_error("Pin '" + pin_.name + "': its type of data was removed.");
+    format_.dtype = pin_.stored_as.value_or(type->stored_as.front());
+    if (const ShorterRows* shorter = type->FindShorterRows(pin_.shorter_rows)) shorter_ = *shorter;
+}
+
+std::string PartReader::Where(const std::string& column) const { return "Pin '" + pin_.name + "', column '" + column + "': "; }
+
+std::unique_ptr<PartReader> MakePartReader(const PartSource& source) {
+    if (const std::string problem = PinsProblem({source.pin}); !problem.empty()) throw std::runtime_error(problem);
+    const auto type = TypesOfData::Instance().Find(source.pin.type);
+    auto reader = type && type->make_reader ? type->make_reader(source) : nullptr;
+    if (!reader) throw std::runtime_error("Pin '" + source.pin.name + "' is " + (type ? type->word : source.pin.type) + ", which has no reader: no batch can be made of it.");
+    return reader;
+}
+
+BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory& memory) {
+    BatchField field;
+    field.name = reader.Pin().name;
+    const size_t n = batch.rows.size();
+    if (n == 0) return field;
+    const PartFormat& format = reader.Format();
+    std::vector<size_t> shape{n};
+    std::span<const int32_t> lengths;
+    size_t steps = 0;
+    if (format.steps) {
+        memory.lengths.resize(n);
+        reader.Lengths(batch, memory.lengths.data());
+        lengths = memory.lengths;
+        const auto [shortest, longest] = std::minmax_element(lengths.begin(), lengths.end());
+        if (*shortest < 0 || static_cast<size_t>(*longest) > format.longest)
+            throw std::logic_error("Pin '" + field.name + "': a row has " + std::to_string(*shortest < 0 ? *shortest : *longest) + " steps, and its reader gives 0 to " +
+                                   std::to_string(format.longest));
+        const bool of_set = reader.Shorter() && reader.Shorter()->longest_of_set;
+        steps = std::max<size_t>(1, of_set ? format.longest : PaddedBatchSteps(static_cast<size_t>(*longest), format.longest, format.multiple, format.above));
+        shape.push_back(steps);
+        field.lengths = HostBatchTensor(kLoader, (field.name + " lengths").c_str(), {n}, lengths.data(), DataType::Int32);
+    }
+    shape.insert(shape.end(), format.row.begin(), format.row.end());
+    if (reader.WriteOnDevice(batch, lengths, steps, field.values)) return field;
+
+    memory.values.resize(n * std::max<size_t>(steps, 1) * format.RowBytes());
+    reader.Write(batch, lengths, steps, memory.values.data(), memory.scratch);
+    if (!format.steps) {
+        field.values = HostBatchTensor(kLoader, field.name.c_str(), shape, memory.values.data(), format.dtype);
+        return field;
+    }
+    FillShorterRows(format, reader.Shorter(), lengths, steps, memory.values.data());
+    RecordVariableBatchUpload(kLoader, field.name.c_str(), BatchUploadReason::Batch, memory.values.size() / BytesOf(format.dtype), format.dtype);
+    field.values = Tensor(shape, memory.values.data(), format.dtype);
+    return field;
+}
+
+PartReaders::PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows)
+    : readers_(std::move(readers)), memory_(readers_.size()), rows_(rows) {
+    if (rows > std::numeric_limits<uint32_t>::max())
+        throw std::runtime_error("The data has more than 4,294,967,295 rows, the most the Data Loader reads.");
+}
+
+bool PartReaders::Prepare(PartPreparation preparation) {
+    if (!preparation.parts.empty() && preparation.parts.size() != rows_)
+        throw std::logic_error("the split names " + std::to_string(preparation.parts.size()) + " rows, and the set has " + std::to_string(rows_));
+    std::vector<MissingColumn> missing, all;
+    for (const auto& reader : readers_) reader->CountMissing(all);
+    for (MissingColumn& column : all)  // a column two pins read is named once
+        if (std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
+    ThrowIfMissingValues(kLoader, missing, static_cast<int64_t>(rows_));
+
+    std::map<std::string, const PartReader*> prepared;
+    preparation.prepared = &prepared;
+    std::vector<PartReader*> left;
+    for (const auto& reader : readers_) left.push_back(reader.get());
+    while (!left.empty()) {
+        const size_t before = left.size();
+        for (auto next = left.begin(); next != left.end();) {
+            const std::vector<std::string> reads = (*next)->Reads();
+            if (!std::all_of(reads.begin(), reads.end(), [&](const std::string& pin) { return prepared.count(pin) > 0; })) {
+                ++next;
+                continue;
+            }
+            if (!(*next)->Prepare(preparation)) return false;
+            prepared.emplace((*next)->Pin().name, *next);
+            next = left.erase(next);
+        }
+        if (left.size() == before) {
+            const std::vector<std::string> reads = left.front()->Reads();
+            const auto lacking = std::find_if(reads.begin(), reads.end(), [&](const std::string& pin) { return prepared.count(pin) == 0; });
+            throw std::runtime_error("Pin '" + left.front()->Pin().name + "' is made from pin '" + *lacking + "', which the model does not read. Wire '" + *lacking +
+                                     "' too, or remove the wires of '" + left.front()->Pin().name + "'.");
+        }
+    }
+    return true;
+}
+
+std::vector<BatchField> PartReaders::Read(const BatchRows& batch) {
+    std::vector<BatchField> fields;
+    if (batch.rows.empty()) return fields;
+    if (const uint32_t last = *std::max_element(batch.rows.begin(), batch.rows.end()); last >= rows_)
+        throw std::out_of_range("row " + std::to_string(last) + " is outside the set of " + std::to_string(rows_) + " rows");
+    fields.reserve(readers_.size());
+    for (size_t i = 0; i < readers_.size(); ++i) fields.push_back(ReadPart(*readers_[i], batch, memory_[i]));
+    return fields;
+}
+
+const PartReader* PartReaders::Find(const std::string& pin) const {
+    const auto found = std::find_if(readers_.begin(), readers_.end(), [&](const auto& reader) { return reader->Pin().name == pin; });
+    return found == readers_.end() ? nullptr : found->get();
+}
+
+std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) { return std::make_unique<NumbersReader>(source); }
+std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source) { return std::make_unique<CategoryReader>(source); }
+std::unique_ptr<PartReader> MakeTextReader(const PartSource& source) { return std::make_unique<TextReader>(source); }
+std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source) { return std::make_unique<NumberListReader>(source); }
+
+}  // namespace cyxwiz
