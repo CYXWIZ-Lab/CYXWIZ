@@ -96,6 +96,11 @@ struct TrainingRunPlan {
     // steps an epoch. Empty: none (a scheduler node's own length does not
     // follow the epochs).
     std::string schedule_over_epochs;
+    // The Data Loader's Stop after (0: no limit); a schedule laid over the
+    // epochs is laid over the steps when they are fewer.
+    int stop_after_steps = 0;
+    int stop_after_minutes = 0;
+    int validation_batch_size = 0;  // 0: batch_size
 };
 
 // A checkpoint taken inside an epoch, for any kind of data (TOFIX242 2.6e):
@@ -144,6 +149,7 @@ struct TrainingResumeRuntime {
     int completed_epoch = 0;
     int optimizer_step_count = 0;
     int scheduler_step_count = 0;
+    double training_seconds = 0.0;    // what Stop after minutes counts (RunClock); 0 in older files
     float best_val_loss = 0.0f;       // +inf when no validation improved yet
     bool best_val_loss_set = false;
     // The run's own measure (run_measure.h) by its key ("c_index": the C-index
@@ -332,6 +338,8 @@ struct CheckpointSummary {
     std::string run_id;
     int completed_epoch = 0;
     int next_batch = 0;  // > 0: taken inside epoch completed_epoch + 1
+    int optimizer_step_count = 0;
+    double training_seconds = 0.0;
     float val_loss = 0.0f;
     bool val_loss_known = false;
     // The run's own measure by its key (run_measure.h; empty: none), its best

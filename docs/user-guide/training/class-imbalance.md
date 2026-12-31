@@ -84,6 +84,9 @@ Balancing changes the training batches only; validation and test keep
 their real class mix, so their figures stay honest. It applies to table
 data (in memory or read from Parquet on disk) with a class label; it does
 not apply to images, audio or token sequences, and not to a regression.
+When the data has no classes to balance, Compile says on the Data Loader that
+**Balance training classes** does nothing, and the run trains on the rows as they
+are.
 
 ## Related
 

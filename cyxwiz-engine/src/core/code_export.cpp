@@ -15,6 +15,7 @@
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
+#include "loader_settings_export.h"
 #include "loss_node_types.h"
 #include "loss_ignore_index.h"
 #include "matching_pairs.h"
@@ -1431,6 +1432,11 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         case CodeFramework::Keras: out.code = GenerateKerasCode(sorted_ids); break;
         case CodeFramework::PyCyxWiz: out.code = GeneratePyCyxWizCode(sorted_ids); break;
     }
+    for (const int id : sorted_ids)
+        if (const MLNode* node = FindNodeById(id); node && node->type == NodeType::DataLoader) {
+            out.code = LoaderSettingsComment(node->parameters) + out.code;
+            break;
+        }
     if (framework == CodeFramework::PyTorch) out.modules = modules_;
     return out;
 }

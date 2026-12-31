@@ -5,6 +5,7 @@
 #include <cctype>
 
 #include "rl_device_presentation.h"
+#include "run_limit.h"
 #include "training_progress_estimate.h"
 
 #include <algorithm>
@@ -681,6 +682,7 @@ std::string Outcome(RunState state, const HeaderFacts& h, Tone& tone) {
     switch (state) {
     case RunState::Completed:
         tone = Tone::Good;
+        if (const std::string limit = RunLimitWords(h.terminal_reason); !limit.empty()) return "Finished: " + limit + ".";
         return "Finished: every epoch ran.";
     case RunState::EarlyStopped: {
         tone = Tone::Bad;
@@ -882,6 +884,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     }
 
     out.outcome = Outcome(out.state, h, out.outcome_tone);
+    if (ended && !h.try_note.empty()) out.outcome += " " + h.try_note;
     out.missing_values = out.state == RunState::Failed && !h.missing_columns.empty();
 
     // The active model, once no run trains.
@@ -960,6 +963,8 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         out.run_rows.push_back({"Batches", batches});
     }
     if (running && run.current_batch > 0) out.run_rows.push_back({"Last batch loss", Format("%.4f", h.last_batch_loss)});
+    if ((running || ended) && !h.data_wait.empty()) out.run_rows.push_back({"Waited for data", h.data_wait});
+    if ((running || ended) && !h.try_note.empty()) out.run_rows.push_back({"Rows used", h.try_note});
     for (DetailRow& row : TaskRows(h.tasks)) out.run_rows.push_back(std::move(row));
     return out;
 }
@@ -1024,7 +1029,9 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         RunCell run;
         const std::string& what = r.dataset_name.empty() ? r.run_id : r.dataset_name;
         run.text = r.finished_at.empty() ? what : r.finished_at + kDot + what;
-        run.tooltip = "Run " + r.run_id + (r.dataset_name.empty() ? "" : "\nDataset " + r.dataset_name);
+        if (!r.try_note.empty()) run.text += " (a try)";
+        run.tooltip = "Run " + r.run_id + (r.dataset_name.empty() ? "" : "\nDataset " + r.dataset_name) +
+                      (r.try_note.empty() ? "" : "\n" + r.try_note);
         row.push_back(run);
         row.push_back(Result(r.run_status));
         if (r.has_validation_metrics) {

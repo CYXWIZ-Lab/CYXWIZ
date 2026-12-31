@@ -658,6 +658,13 @@ void CheckProviderLayers() {
     const Layer lstm{T::LSTM, {{"hidden_size", "16"}, {"return_sequences", "false"}}}, head{T::Dense, {{"units", "2"}}};
     auto config = Chain("[32, 8]", {lstm, head});
     config.batch_size = 4;
+    config.loader.views_per_row = 3;
+    const auto views = both(config).first;
+    config.loader.views_per_row = 1;
+    config.batch_size = 12;
+    Check(views.batch_size == 12 && views.total_bytes == both(config).first.total_bytes,
+          "three views of 4 rows are a batch of 12 rows to the memory");
+    config.batch_size = 4;
     const auto [lstm_arrayfire, lstm_provider] = both(config);
     // Its output's and input's, and the largest tensor's
     const uint64_t gradients = (16 + 32 * 8) * 4 * 4 + 64 * 16 * 4;

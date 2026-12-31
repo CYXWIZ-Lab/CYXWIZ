@@ -6877,6 +6877,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.validation_freq = static_cast<int>(config.validation_freq);
         facts.seed = static_cast<unsigned long long>(config.dataloader_seed);
         facts.grad_accum_steps = static_cast<int>(config.grad_accum_steps);
+        facts.loader = config.loader;
         facts.loss = cyxwiz::RunLossName(config);
         facts.optimizer = config.GetOptimizerName();
         facts.learning_rate = config.learning_rate;

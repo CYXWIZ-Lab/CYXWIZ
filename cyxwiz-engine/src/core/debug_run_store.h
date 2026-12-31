@@ -69,6 +69,8 @@ struct DebugReplayCompiledConfigSummary {
     int log_interval = 0;
     int validation_freq = 0;
     int grad_accum_steps = 0;
+    // The Data Loader's other settings that are on, by name (ChangedLoaderSettings).
+    std::map<std::string, std::string> loader_settings;
     float train_ratio = 0.0f;
     float val_ratio = 0.0f;
     float test_ratio = 0.0f;

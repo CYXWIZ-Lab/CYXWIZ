@@ -44,6 +44,7 @@
 #include "training_trace_collector.h"
 #include "probe_diagnostics.h"
 #include "training_activity.h"
+#include "batch_size_try.h"
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
@@ -77,6 +78,9 @@
 namespace cyxwiz {
 
 namespace {
+
+// The longest a try of a batch size looks for the data's longest row
+constexpr std::chrono::seconds kLongestTryReading{15};
 
 void LogTrainingBackendPlacementPlan(const TrainingConfiguration& config) {
     if (config.backend_placements.empty()) {
@@ -573,6 +577,43 @@ TrainingExecutor::RoundRunResult TrainingExecutor::TrainRound(const RoundRun& ro
     return result;
 }
 
+TrainingExecutor::RoundRunResult TrainingExecutor::TryBatchSize(int batch_size, TriedRows& rows) {
+    if (train_started_.load()) {
+        RoundRunResult result;
+        result.error = "this executor has already trained a run";
+        return result;
+    }
+    tried_rows_ = &rows;
+    RoundRunResult result = RunRound(RoundRun{}, batch_size);
+    tried_rows_ = nullptr;
+    return result;
+}
+
+void TrainingExecutor::GiveDeviceBack() {
+    model_.reset();
+    optimizer_.reset();
+    objective_.reset();
+    loss_.reset();
+    preference_reference_.reset();
+    pending_grad_norm_.reset();
+    health_.reset();
+    last_predictions_ = Tensor();
+    gradient_accumulator_.clear();
+    gradient_accumulation_device_weight_ = Tensor();
+    batchers_ = {};
+    // After an out-of-memory error the device may refuse the wait too; what is
+    // free goes back all the same.
+    try {
+        af::sync();
+    } catch (const af::exception&) {
+    }
+    try {
+        af::deviceGC();
+    } catch (const af::exception& e) {
+        spdlog::warn("TrainingExecutor: the device did not take its memory back: {}", e.what());
+    }
+}
+
 TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& round, int batch_size) {
     RoundRunResult result;
     // A round's stop is its own (RoundRun::should_stop): the session goes on
@@ -787,6 +828,12 @@ void TrainingExecutor::Train(
     }
     if (!gpu_lease.error.empty()) spdlog::warn("TrainingExecutor: {}; the run goes on without it", gpu_lease.error);
     const ScopedActiveExecutionDeviceContext active_execution_context_scope;
+    // A try leaves the device as it found it: after what it reads and holds is
+    // gone, while the device is still bound and leased.
+    struct TryEnds {
+        TrainingExecutor* executor;
+        ~TryEnds() { if (executor) executor->GiveDeviceBack(); }
+    } const try_ends{tried_rows_ ? this : nullptr};
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
@@ -1849,6 +1896,7 @@ void TrainingExecutor::Train(
     last_mid_epoch_checkpoint_step_ = -1;
     last_resume_save_ = std::chrono::steady_clock::now();
     clock_checkpoint_.clear();
+    double trained_before = 0.0;  // the seconds the run trained before a resume
     if (!resume_from_.empty()) {
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
@@ -1961,6 +2009,7 @@ void TrainingExecutor::Train(
                              adopted.model_seed, adopted.dataloader_seed);
             }
         }
+        trained_before = restored.training_seconds;
         start_epoch = restored.completed_epoch + 1;
         // Inside an epoch: any kind of data skips the batches it trained
         // (TOFIX242 2.6e).
@@ -2086,6 +2135,11 @@ void TrainingExecutor::Train(
         return v.value ? static_cast<float>(*v.value) : std::numeric_limits<float>::quiet_NaN();
     };
     snapshot_run_record_.regression = regression_metrics;
+    snapshot_run_record_.note = GetLiveMetrics().try_note;
+    if (!snapshot_run_record_.note.empty() && !round_run_) {
+        spdlog::warn("TrainingExecutor: {}", snapshot_run_record_.note);
+        TrainingTraceCollector::Instance().RecordRuntimeWarning("DataLoader.RowsToUse", snapshot_run_record_.note);
+    }
     const auto metric_kind = measured_only ? ParseRunMetric(measure->key)
                           : regression_metrics ? RunMetric::Regression
                              : active_sequence_batcher ? RunMetric::TokenAccuracy : RunMetric::Accuracy;
@@ -2097,7 +2151,17 @@ void TrainingExecutor::Train(
         if (value && judge && !IsOwnMeasure(metric_kind)) return "val_" + measure->key + "=" + MeasureText(*measure, *value);
         return CheckpointText(metric_kind, score);
     };
-    for (long long cursor = start_epoch; cursor <= epochs; ++cursor) {
+    run_clock_.Start(trained_before);
+    long long first_epoch = start_epoch;
+    // A resumed run that has trained its Stop after already has nothing left
+    // to train. (One stopped inside an epoch runs that epoch's validation
+    // again, after the batches it skips.)
+    if (const RunLimit limit = ReachedLimit(); limit != RunLimit::None && !pending_epoch_resume_ && first_epoch <= epochs) {
+        terminal_status = "completed";
+        terminal_reason = RunLimitCode(limit, config_.loader);
+        first_epoch = epochs + 1LL;
+    }
+    for (long long cursor = first_epoch; cursor <= epochs; ++cursor) {
         const int epoch = static_cast<int>(cursor);
         spdlog::debug("TrainingExecutor: Epoch {} starting", epoch);
         if (ShouldStop()) break;
@@ -2165,6 +2229,19 @@ void TrainingExecutor::Train(
             cyxwiz::plugin::PluginTrainingHookManager::Instance().NotifyEpochStart(ctx);
         }
 
+        std::optional<RepeatedBatch> tried_batch;
+        if (tried_rows_) {
+            IBatcher& source = active_sequence_batcher ? *active_sequence_batcher : *active_train_ibatcher;
+            const auto reading_ends = std::chrono::steady_clock::now() + kLongestTryReading;
+            Batch largest = TakeLargestBatch(source, *tried_rows_, [&] {
+                return stop_requested_.load() || std::chrono::steady_clock::now() >= reading_ends;
+            });
+            if (stop_requested_.load()) break;
+            tried_batch.emplace(source, std::move(largest),
+                                size_t{2} * static_cast<size_t>(std::max(1, config_.grad_accum_steps)));
+            af::deviceGC();  // the sizes the reading left in ArrayFire's cache
+        }
+
         // Keep BLAS for sustained training. For short OpenCL jobs the first
         // BLAS dispatch alone can take longer than the entire Dense run.
         const ScopedLinearExecution linear_execution(
@@ -2175,10 +2252,10 @@ void TrainingExecutor::Train(
         // One epoch loop for every kind of batch (TOFIX242 2.2c)
         size_t pass_samples = 0;
         if (active_sequence_batcher) {
-            TrainingPassBatches batches(*active_sequence_batcher, *label_policy_);
+            TrainingPassBatches batches(tried_batch ? *tried_batch : *active_sequence_batcher, *label_policy_);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
-            TrainingPassBatches batches(*active_train_ibatcher, config_);
+            TrainingPassBatches batches(tried_batch ? *tried_batch : *active_train_ibatcher, config_);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         }
         // The training pass alone, for samples per second (validation came into it: TRN-23)
@@ -2204,6 +2281,12 @@ void TrainingExecutor::Train(
             break;
         }
 
+        // Stop after steps / minutes: this is the run's last epoch, whole or
+        // not, and ends as the last one does. Epochs that end with it win.
+        const bool whole_epoch = trained_epoch_.has_value();
+        const bool last_whole_epoch = epoch == epochs && whole_epoch;
+        RunLimit limit = last_whole_epoch ? RunLimit::None : ReachedLimit();
+
         // Run validation (eval mode).
         //
         // For image/audio batchers, active_train_ibatcher and
@@ -2215,7 +2298,7 @@ void TrainingExecutor::Train(
         // For Arrow/Parquet/legacy paths these are separate instances so
         // SetPhase is a no-op on the default IBatcher impl.
         const bool should_validate_this_epoch =
-            !range_test_ && ShouldRunValidationEpoch(config_, epoch, epochs);
+            !range_test_ && (limit != RunLimit::None || ShouldRunValidationEpoch(config_, epoch, epochs));
         bool validation_ran_this_epoch = false;
         if (should_validate_this_epoch) {
             model_->SetTraining(false);
@@ -2277,6 +2360,11 @@ void TrainingExecutor::Train(
             stop_after_training_pass();
             break;
         }
+        // Minutes that ended during the validation; without one the next
+        // epoch ends at its first step, with its own.
+        if (limit == RunLimit::None && should_validate_this_epoch && !last_whole_epoch) limit = ReachedLimit();
+        // Its epoch schedulers and its patience count whole epochs.
+        const bool cut_short = limit != RunLimit::None && !whole_epoch;
 
         auto epoch_end = std::chrono::steady_clock::now();
         float epoch_time = std::chrono::duration<float>(epoch_end - epoch_start).count();
@@ -2358,7 +2446,7 @@ void TrainingExecutor::Train(
         CrashRunRecorder::Instance().UpdateLastExecutedEpoch(epoch, metric_kind, train_score);
         training_trace.RecordEpochMetrics(train_score, validation_score, epoch_time * 1000.0f);
 
-        if (scheduler_controller_) {
+        if (scheduler_controller_ && !cut_short) {
             // What a plateau scheduler watches fall: the validation loss, or
             // without one the measure that judges the run.
             std::optional<float> scheduler_validation_loss;
@@ -2524,7 +2612,7 @@ void TrainingExecutor::Train(
                     spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val_loss={:.4f})",
                                  epochs_without_improvement, best_val_loss);
                 }
-                if (early_stopping_patience > 0 &&
+                if (early_stopping_patience > 0 && !cut_short &&
                     epochs_without_improvement >= early_stopping_patience) {
                     spdlog::info("TrainingExecutor: Early stopping after {} non-improving epoch(s) (patience={})",
                                  epochs_without_improvement, early_stopping_patience);
@@ -2546,6 +2634,12 @@ void TrainingExecutor::Train(
                     spdlog::info("Best so far: epoch {}, val_{}={}", best.best_measure_epoch, judge->key,
                                  MeasureText(*judge, *best.best_val_measure));
             }
+        }
+        const bool limit_ends_run = limit != RunLimit::None && !stop_after_epoch;
+        if (limit_ends_run) {
+            terminal_status = "completed";
+            terminal_reason = RunLimitCode(limit, config_.loader);
+            stop_after_epoch = true;
         }
 
         // An early stop makes this the last epoch for "after the last epoch".
@@ -2583,6 +2677,7 @@ void TrainingExecutor::Train(
             record.train_rmse = train_score.rmse;
             record.train_no_pairs = train_score.no_pairs;
             record.train_detail = train_score.detail;
+            if (current.data_wait_share >= 0.0f) record.data_wait = current.data_wait_share;
             if (validation_has_loss) {
                 record.val_loss = validation_score.loss;
                 record.val_metric = validation_score.value;
@@ -2623,6 +2718,9 @@ void TrainingExecutor::Train(
         }
 
         if (stop_after_epoch) {
+            // A larger limit goes on from here; one reached inside the epoch
+            // left its checkpoint where the training pass ended.
+            if (limit_ends_run && whole_epoch) keep_epoch_end_checkpoint();
             break;
         }
 
@@ -2675,6 +2773,14 @@ void TrainingExecutor::Train(
                           : range_test_done_      ? "range_test_finished"
                                                   : "completed_all_epochs";
     }
+    const std::string limit_words = RunLimitWords(terminal_reason);
+    if (!limit_words.empty()) {
+        // An optimizer node's schedule has run out with the steps (CheckResumePlan).
+        const bool goes_on = resume_enabled_ && (run_plan_.schedule_over_epochs.empty() ||
+                                                 terminal_reason == RunLimitCode(RunLimit::Minutes, config_.loader));
+        spdlog::info("TrainingExecutor: the run is complete at optimizer step {}: {}{}", OptimizerSteps(), limit_words,
+                     goes_on ? ". To train on, raise it and resume the run" : "");
+    }
     UpdateMetrics([&](TrainingMetrics& m) {
         m.is_training = false;
         m.is_paused = false;
@@ -2687,6 +2793,8 @@ void TrainingExecutor::Train(
             m.status_message = "Training cancelled";
         } else if (range_test_) {
             m.status_message = "Learning rate range test finished";
+        } else if (!limit_words.empty()) {
+            m.status_message = "Training complete: " + limit_words;
         } else {
             m.status_message = "Training complete";
         }
@@ -3008,6 +3116,7 @@ void TrainingExecutor::Train(
     // Post-training facts arrive after the final curve point and must survive reopening the run.
     if (!snapshot_run_record_.epochs.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
         snapshot_run_record_.scores = training_trace.Scores();
+        snapshot_run_record_.ended = terminal_reason;
         std::string error;
         if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
             spdlog::warn("TrainingExecutor: could not save the final training record: {}", error);
@@ -3572,6 +3681,21 @@ void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
     // The optimizer node's schedule is laid over the epochs when the first
     // epoch attaches it (AttachGraphScheduleIfPending).
     run_plan_.schedule_over_epochs = graph_schedule_pending_ ? config_.lr_schedule : std::string();
+    run_plan_.stop_after_steps = config_.loader.stop_after_steps;
+    run_plan_.stop_after_minutes = config_.loader.stop_after_minutes;
+    run_plan_.validation_batch_size = config_.loader.validation_batch_size;
+}
+
+double TrainingExecutor::TrainedSeconds() {
+    if (studio_live_) run_clock_.Exclude(std::exchange(studio_live_->held_seconds_, 0.0));
+    return run_clock_.Seconds();
+}
+
+RunLimit TrainingExecutor::ReachedLimit() {
+    const LoaderSettings& loader = config_.loader;
+    if ((loader.stop_after_steps <= 0 && loader.stop_after_minutes <= 0) || round_run_ || range_test_) return RunLimit::None;
+    return ReachedRunLimit(loader, loader.stop_after_steps > 0 ? OptimizerSteps() : 0,
+                           loader.stop_after_minutes > 0 ? TrainedSeconds() : 0.0);
 }
 
 TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch,
@@ -3588,6 +3712,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
     runtime.data_order_exact = data_order_exact_;
+    runtime.training_seconds = TrainedSeconds();
     {
         // Copy only the fields the checkpoint owns, once under the metrics lock.
         std::lock_guard<std::mutex> lock(metrics_mutex_);
@@ -3757,7 +3882,9 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     graph_schedule_pending_ = false;
     const int accumulation = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
     const long long per_epoch = (static_cast<long long>(batches_per_epoch) + accumulation - 1) / accumulation;
-    const long long total = std::max<long long>(1, per_epoch * std::max(1, training_epochs_));
+    long long total = std::max<long long>(1, per_epoch * std::max(1, training_epochs_));
+    // A run that stops after so many steps ends its schedule with them.
+    if (config_.loader.stop_after_steps > 0 && !round_run_) total = std::min<long long>(total, config_.loader.stop_after_steps);
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
     const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
@@ -3928,6 +4055,7 @@ bool TrainingExecutor::WaitWhilePaused() {
             }
         });
     if (studio_live_) studio_live_->Boundary(true, sample_ok);
+    const auto paused_at = run_clock_.Now();
     while (is_paused_.load() && !stop_requested_.load()) {
         if (sample_ok && studio_live_->TakeRequest()) {
             const int epoch = GetLiveMetrics().current_epoch, update = OptimizerSteps();
@@ -3950,6 +4078,7 @@ bool TrainingExecutor::WaitWhilePaused() {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (studio_live_) studio_live_->Boundary(false, false);
+    run_clock_.Exclude(std::chrono::duration<double>(run_clock_.Now() - paused_at).count());
     return !stop_requested_.load();
 }
 
@@ -4001,6 +4130,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     std::vector<ReportWindow> report_windows(pass.Count());  // one per loss
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
+    double wait_total_ms = 0.0;  // of the fetches, what the loop stood waiting (a queued batch: nothing)
     bool last_batch_reported = false;
     int last_checked_batch = 0;
     const auto read_epoch_sums = [&]() {
@@ -4130,6 +4260,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     if (studio_live_) studio_live_->pending_update_.reset();
     TrainingStepInput step;
     bool stopped = false;  // the pass ended before its last batch
+    const double trained_at_start = TrainedSeconds();
     while (!batches.Complete()) {
         // A stop between batches, or one that ends a pause (WaitWhilePaused
         // returns false): the same stop, so a paused run stopped with a
@@ -4157,6 +4288,17 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     spdlog::warn("TrainingExecutor: {}", message);
                     TrainingTraceCollector::Instance().RecordRuntimeWarning("ResumeCheckpoint.Skipped", message);
                 }
+            }
+            stopped = true;
+            break;
+        }
+        // Stop after (steps, minutes) ends the pass on a completed optimizer
+        // step. The checkpoint comes before the run's closing validation, so
+        // a run resumed with a larger limit goes on as if it had not ended.
+        if (batch_num > 0 && gradient_accumulated_batches_ == 0 && ReachedLimit() != RunLimit::None) {
+            if (resume_enabled_ && pass_samples > 0) {
+                SaveResumeCheckpoint(epoch - 1, progress_now());
+                last_batch_reported = true;  // the sums are read
             }
             stopped = true;
             break;
@@ -4194,6 +4336,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         round_samples_ += step.size;
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
+        wait_total_ms += loader.wait_ms >= 0.0f ? loader.wait_ms : fetch_ms;
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, IsAccuracy(current_acc) ? 0.0f : kNoAccuracy);
 
         // The step, its error named once with the batch (TOFIX251 251.13,
@@ -4569,13 +4712,18 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // batch): what a stop that comes before its validation ends keeps (Train).
     if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();
 
+    const double pass_ms = 1000.0 * (TrainedSeconds() - trained_at_start);
+    const float wait_share =
+        pass_samples > 0 && pass_ms > 0.0 ? static_cast<float>(std::min(1.0, wait_total_ms / pass_ms)) : -1.0f;
     UpdateMetrics([&](TrainingMetrics& m) {
         publish(m);
+        m.data_wait_share = wait_share;
         if (train_measure) m.train_measure = std::move(*train_measure);
     });
     if (batch_num > 0) {
-        spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", epoch,
-                     batch_num, sample_count, fetch_total_ms / static_cast<double>(batch_num), fetch_max_ms);
+        spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms, "
+                     "waited={:.0f}% of the pass", epoch, batch_num, sample_count,
+                     fetch_total_ms / static_cast<double>(batch_num), fetch_max_ms, 100.0f * std::max(0.0f, wait_share));
     }
     CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::EpochComplete, epoch, batch_num, total, current_loss,
                                            current_acc);

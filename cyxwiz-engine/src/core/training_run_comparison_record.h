@@ -75,6 +75,7 @@ struct TrainingRunComparisonRecord {
     std::string device_backend;  // "arrayfire_cpu"; empty when not recorded
     std::string device_name;     // "GeForce GTX 1050 Ti"
     bool device_fallback = false;  // the chosen device failed its check
+    std::string try_note;  // why the scores are not the model's (TryRunNote); empty for a whole run
 };
 
 // A CSV field: quoted when it holds a comma, a quote or a line break.

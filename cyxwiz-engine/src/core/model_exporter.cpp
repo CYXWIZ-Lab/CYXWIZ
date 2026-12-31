@@ -1717,6 +1717,7 @@ ModelManifest ModelExporter::CreateManifest(
     manifest.author = options.author;
     manifest.description = options.description;
     manifest.custom_metadata = options.custom_metadata;
+    if (metrics && !metrics->try_note.empty()) manifest.custom_metadata["training_note"] = metrics->try_note;
     auto family_it = manifest.custom_metadata.find("model_family");
     if (family_it != manifest.custom_metadata.end()) {
         manifest.model_family = family_it->second;

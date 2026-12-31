@@ -75,7 +75,7 @@ std::vector<gui::NodeLink> Links() {
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
           const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {},
-          const std::string& graph_json = {}, const std::string& measure = {}) {
+          const std::string& graph_json = {}, const std::string& measure = {}, int optimizer_steps = 0) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -92,6 +92,7 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     runtime.plan.execution_device = "arrayfire_cpu:0";
     runtime.plan.losses = std::move(losses);
     runtime.completed_epoch = completed_epoch;
+    runtime.optimizer_step_count = optimizer_steps;
     runtime.model_seed = 7;
     runtime.dataloader_seed = 42;
     runtime.data_order_exact = true;
@@ -371,6 +372,27 @@ int main() {
               "the run's identity names the graph and each Data Input's file under the project");
     }
 
+    // The Data Loader's own settings: at rest, and those that only say how
+    // long a run trains or how it is judged, leave the graph what it was.
+    {
+        const auto with = [&](std::map<std::string, std::string> settings) {
+            auto nodes = Graph("3", "4", "8");
+            nodes[1].parameters.merge(settings);
+            return cyxwiz::TrainingGraphFingerprint(nodes, links);
+        };
+        Check(with({{"rows_to_use", "all"}, {"rows_share", "0.3"}, {"similar_lengths", "false"}, {"views_per_row", "1"}, {"batches_per_epoch", "0"},
+                    {"stop_after_steps", "0"}, {"weight_column", ""}}) == graph_a,
+              "settings at rest leave a graph saved without them the same");
+        Check(with({{"stop_after_steps", "500"}, {"stop_after_minutes", "30"}, {"validation_batch_size", "64"}}) == graph_a,
+              "limits and the validation batch size are not the graph's");
+        for (const auto& [key, value] : std::map<std::string, std::string>{{"views_per_row", "2"},
+                                                                           {"weight_column", "w"},
+                                                                           {"rows_per_class", "4"},
+                                                                           {"similar_lengths", "true"},
+                                                                           {"batches_per_epoch", "10"}})
+            Check(with({{key, value}}) != graph_a, key + " changes what the run learns");
+    }
+
     const fs::path folder = work / "checkpoints";
     // A run that kept its best at epoch 2 and a resume checkpoint after
     // epoch 3.
@@ -566,6 +588,30 @@ int main() {
         const auto finished = cyxwiz::BuildResumeRunList(folder, done);
         Check(finished.rows.size() == 1 && Contains(finished.rows.front().refusal, "raise Epochs"),
               "a Data Loader that does not train past the checkpoint refuses it");
+    }
+    // The Data Loader's Stop after: a run past the limit is complete, a
+    // larger limit goes on.
+    {
+        cyxwiz::ResumeRunRequest limited = now;
+        limited.loader.stop_after_steps = 20;
+        const fs::path stopped = work / "stopped_by_steps";
+        Save(stopped / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0,
+             graph_a, {}, {}, {}, 20);
+        const auto same = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(same.rows.size() == 1 && !same.rows.front().can_resume &&
+                  Contains(same.rows.front().refusal, "the run is complete") &&
+                  Contains(same.rows.front().refusal, "raise it to continue the run"),
+              "the same Stop after steps says the run is complete (" +
+                  (same.rows.empty() ? std::string("no row") : same.rows.front().refusal) + ")");
+        limited.loader.stop_after_steps = 21;
+        const auto more = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(more.rows.size() == 1 && more.rows.front().can_resume,
+              "one step more goes on (" + (more.rows.empty() ? std::string("no row") : more.rows.front().refusal) + ")");
+        limited.loader.stop_after_steps = 0;
+        limited.loader.stop_after_minutes = 1;
+        const auto minutes = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(minutes.rows.size() == 1 && minutes.rows.front().can_resume,
+              "a checkpoint that holds no minutes counts them from the resume");
     }
     // A second run stopped inside epoch 3: listed first (newest).
     {

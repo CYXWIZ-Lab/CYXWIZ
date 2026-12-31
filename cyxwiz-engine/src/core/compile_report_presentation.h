@@ -58,6 +58,7 @@ struct ConfigFacts {
     int validation_freq = 0;
     unsigned long long seed = 0;
     int grad_accum_steps = 1;
+    LoaderSettings loader;  // each setting that is on has a row
 
     std::string loss;
     std::string optimizer;

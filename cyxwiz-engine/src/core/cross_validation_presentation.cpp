@@ -435,6 +435,7 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         if (!v.note.empty()) v.note += " ";
         v.note += Capitalised(who) + ": " + text + ".";
     }
+    if (!o.try_note.empty()) v.note += (v.note.empty() ? "" : " ") + o.try_note;
     return v;
 }
 

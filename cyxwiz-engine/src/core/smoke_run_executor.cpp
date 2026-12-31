@@ -272,6 +272,10 @@ SmokeRunResult SmokeRunExecutor::Run(
         if (stop_requested()) throw std::runtime_error("Stopped.");
         auto& registry = DataRegistry::Instance();
         const int batch_size = capability.batch_size;
+        // The check reads plain batches of its own size. What the Data Loader
+        // says of a run's rows and batches (so many of each class, a length)
+        // need not fit them.
+        config.loader = {};
         std::shared_ptr<IBatcher> metric_source;
         std::shared_ptr<IBatcher> history_validation, history_test;
         const auto original_table = options.preparation && config.preprocessing_domain == PreprocessingDomain::Tabular

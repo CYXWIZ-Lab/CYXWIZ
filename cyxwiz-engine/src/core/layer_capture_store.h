@@ -68,6 +68,7 @@ struct TrainingEpochRecord {
     bool train_no_pairs = false, val_no_pairs = false;
     std::string train_detail{}, val_detail{};
     std::string log_line{}; // Exact epoch message emitted by this run, without the sink prefix.
+    std::optional<float> data_wait{}; // The share of the training pass spent waiting for its batches (0-1).
 };
 struct TrainingRunRecord {
     std::string run_id;
@@ -85,6 +86,8 @@ struct TrainingRunRecord {
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
     sample_trace::Facts trace;
     TrainingRunScores scores;
+    std::string note;   // why the scores are not the model's (TryRunNote); empty for a whole run
+    std::string ended;  // the run's stop code ("completed_all_epochs"); empty before its end
     RunMetric Metric() const { return regression ? RunMetric::Regression : scores.kind; }
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);

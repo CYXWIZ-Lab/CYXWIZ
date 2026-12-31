@@ -49,7 +49,7 @@ struct ModelMemoryEstimate {
     bool available = false;
     std::string unavailable_reason;
     std::vector<std::string> not_counted;  // plain words, each a thing of unknown size
-    int batch_size = 0;
+    int batch_size = 0;  // rows in a training batch, each view of a row one
 
     uint64_t trained_elements = 0;       // learnable parameters
     uint64_t state_elements = 0;         // kept, not trained (BatchNorm running statistics, frozen layers)

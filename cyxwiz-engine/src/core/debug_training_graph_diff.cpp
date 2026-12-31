@@ -157,7 +157,7 @@ ParameterChanges ChangedParameterKeys(const nlohmann::json& baseline,
 
 nlohmann::json CompiledConfigJson(
     const DebugReplayCompiledConfigSummary& config) {
-    return {
+    nlohmann::json fields = {
         {"valid", config.valid},
         {"layer_count", config.layer_count},
         {"input_shape", config.input_shape},
@@ -200,6 +200,8 @@ nlohmann::json CompiledConfigJson(
         {"strict_execution",
          config.strict_execution},
     };
+    for (const auto& [name, value] : config.loader_settings) fields[name] = value;
+    return fields;
 }
 
 nlohmann::json BackendJson(const DebugRunExecutionSummary& execution) {

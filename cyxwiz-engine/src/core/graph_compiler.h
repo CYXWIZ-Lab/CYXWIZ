@@ -1555,6 +1555,12 @@ private:
     // resolutions do not fit the clips, no loss that sees the level.
     void CheckNoiseRemoval(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
 
+    // The Data Loader's settings against the data, the model and the random
+    // steps of the graph, in the finished configuration
+    // (loader_settings_compile.cpp): a column that is not there, classes no row
+    // has, copies that would be equal, a setting that does nothing here.
+    void CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
+
     // Two encoders that learn matching pairs (TOFIX222;
     // matching_pairs_compile.cpp). A Paired Embeddings in the shape walk: its
     // settings, and one row of numbers of one size on A and on B. Returns its

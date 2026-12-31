@@ -2,6 +2,7 @@
 #include "studio_recording.h"
 #include "debug_run_paths.h"
 #include "debug_session.h"
+#include "run_notes.h"
 #include "training_trace_collector.h"
 
 #include <nlohmann/json.hpp>
@@ -190,6 +191,7 @@ DebugReplayCompiledConfigSummary CompiledConfigSummaryFromJson(
     config.log_interval = j.value("log_interval", 0);
     config.validation_freq = j.value("validation_freq", 0);
     config.grad_accum_steps = j.value("grad_accum_steps", 0);
+    config.loader_settings = j.value("loader_settings", std::map<std::string, std::string>{});
     config.train_ratio = j.value("train_ratio", 0.0f);
     config.val_ratio = j.value("val_ratio", 0.0f);
     config.test_ratio = j.value("test_ratio", 0.0f);
@@ -405,6 +407,7 @@ DebugRunReplayCapsule MakeDebugRunReplayCapsule(
         compiled.log_interval = config->log_interval;
         compiled.validation_freq = config->validation_freq;
         compiled.grad_accum_steps = config->grad_accum_steps;
+        compiled.loader_settings = ChangedLoaderSettings(config->loader);
         compiled.train_ratio = config->train_ratio;
         compiled.val_ratio = config->val_ratio;
         compiled.test_ratio = config->test_ratio;
@@ -480,6 +483,7 @@ nlohmann::json DebugRunReplayCapsuleToJson(
             {"log_interval", config.log_interval},
             {"validation_freq", config.validation_freq},
             {"grad_accum_steps", config.grad_accum_steps},
+            {"loader_settings", config.loader_settings},
             {"train_ratio", config.train_ratio},
             {"val_ratio", config.val_ratio},
             {"test_ratio", config.test_ratio},

@@ -947,10 +947,10 @@ void TestTrainingRunComparisonRecord() {
           "a run judged by its measure keeps it for the table of runs: " + held_out.val_measure + "; " +
               held_out.test_measure);
     const std::string held_out_csv = cyxwiz::TrainingRunComparisonTableSummary({held_out});
-    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %";
+    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %,";
     Check(held_out_csv.size() > held_out_tail.size() &&
               held_out_csv.compare(held_out_csv.size() - held_out_tail.size(), held_out_tail.size(), held_out_tail) == 0,
-          "and the CSV ends with it");
+          "and the CSV ends with it, and with no note for a run on every row");
     Check(held_out.partition_manifest_fingerprint != record.partition_manifest_fingerprint,
           "parts of whole classes are other parts than parts of rows");
     const std::string csv = cyxwiz::TrainingRunComparisonTableSummary({record});
@@ -989,6 +989,15 @@ void TestTrainingRunComparisonRecord() {
           "run comparison sort should keep all records");
     Check(sorted.front().run_id == "run-001",
           "run comparison sort should prefer higher test accuracy");
+
+    auto tried = record;
+    tried.run_id = "run-a-try";
+    tried.final_test_accuracy = 0.99f;
+    tried.try_note = "A try on one batch.";
+    Check(cyxwiz::SortTrainingRunComparisonsByBestMetric({tried, weaker, record}).back().run_id == "run-a-try",
+          "a try on part of the rows comes last, however high its score");
+    const std::string tried_csv = cyxwiz::TrainingRunComparisonTableSummary({tried});
+    Check(tried_csv.find(",A try on one batch.") != std::string::npos, "and the CSV says it is a try");
 
     auto tie_b = record;
     tie_b.run_id = "run-tie-b";

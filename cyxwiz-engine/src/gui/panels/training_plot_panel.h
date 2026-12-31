@@ -224,6 +224,9 @@ public:
     // and whether it replays exactly (the header says so; its time is the
     // resumed part's).
     void SetResumedRun(int resumed_after_epoch, bool exact, const std::string& not_exact_reason);
+    // What the run says about itself (run_notes.h): why its scores are not the
+    // model's, and how long its latest epoch waited for data.
+    void SetRunNotes(std::string try_note, std::string data_wait);
 
     // A run refused for missing values gets the fix under its outcome
     // (TOFIX223 0.3, mockup board 2); the main window adds the steps.
@@ -456,6 +459,7 @@ private:
     int resumed_after_epoch_ = 0;  // > 0: the run continued a resume checkpoint
     bool resume_exact_ = false;
     std::string resume_not_exact_reason_;
+    std::string try_note_, data_wait_;  // SetRunNotes
     std::vector<MissingColumn> missing_columns_;  // a run refused for missing values
     int64_t missing_values_total_rows_ = -1;
     MissingValuesActions missing_values_actions_;
