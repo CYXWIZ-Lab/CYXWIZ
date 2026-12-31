@@ -1,0 +1,32 @@
+#pragma once
+
+// Builds an audio dataset's sound index on a background task after the
+// dataset loads, keeps it for Explore, and registers its table as
+// DataRegistry::ImageIndexName(name). Training never waits for it.
+
+#include "data_registry.h"
+#include "image_index_service.h"  // ImageIndexStatus
+#include "sound_index.h"
+
+#include <memory>
+#include <string>
+
+namespace cyxwiz {
+
+// Starts (or restarts) the index of `dataset`; a build still running for it is
+// stopped. `again`: reads every file, whatever the project kept of it.
+void BuildSoundIndexInBackground(const std::string& dataset, const DataRegistry::AudioDatasetEntry& entry,
+                                 bool again = false);
+
+// Stops the build of `dataset`; what it has read is kept for the next one.
+void StopSoundIndex(const std::string& dataset);
+
+ImageIndexStatus GetSoundIndexStatus(const std::string& dataset);
+
+// The finished index; null while there is none.
+std::shared_ptr<const SoundIndex> GetSoundIndex(const std::string& dataset);
+
+// Stops the builds and lets go of the indexes of datasets no longer loaded.
+void ReleaseSoundIndexesOfUnloadedSets();
+
+}  // namespace cyxwiz

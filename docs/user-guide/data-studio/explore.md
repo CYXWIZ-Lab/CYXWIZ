@@ -29,14 +29,14 @@ it, and plot it, before you prepare it for training.
 
 ## The views
 
-Explore has 16 views, and a 17th, **Images**, when an image dataset is
+Explore has 16 views, and a 17th, **Samples**, when an image dataset or a set of recordings is
 picked.
 
 | View | What it answers | Page |
 | --- | --- | --- |
 | **Query** | Any read-only SQL over the loaded tables | [Query a dataset with SQL](query.md) |
 | **Profile** | Each column's type, role and figures; an image dataset's classes, sizes and quality | [Profile a dataset](profile.md) |
-| **Images** | An image dataset's pictures in a grid, a list or a viewer | [Look at an image dataset](explore-images.md) |
+| **Samples** | An image dataset's pictures, or recordings to look at and play, in a grid, a list or a viewer | [Look at an image dataset](explore-images.md), [Look at and listen to a set of recordings](explore-recordings.md) |
 | **Missing** | Where values are missing, and dropping or filling them | [Find missing values and outliers](missing-values-and-outliers.md) |
 | **Outliers** | Values far from the rest, and flagging, clipping or dropping them | [Find missing values and outliers](missing-values-and-outliers.md#find-outliers) |
 | **Correlation** | How the number columns move together | [Correlation and distribution](correlation-and-distribution.md) |
@@ -98,7 +98,7 @@ you:
 - *Nothing feeds a Data Split or a Data Loader yet, so training reads no
   table.*
 
-Changed in 1.0.8: the Missing, Outliers, Correlation, Distribution, Images
+Changed in 1.0.8: the Missing, Outliers, Correlation, Distribution, Samples
 and Plugins views, and the line saying what training reads.
 
 ## Related

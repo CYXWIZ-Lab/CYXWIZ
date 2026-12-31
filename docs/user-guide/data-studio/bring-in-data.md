@@ -1,13 +1,13 @@
 ---
 title: Bring data into Data Studio
-description: Add a Data Input node from Data Studio's Bring in job, see what each one loaded, and read an image dataset's index table.
+description: Add a Data Input node from Data Studio's Bring in job, see what each one loaded, and read the index table of images or recordings.
 type: how-to
 area: data-studio
 audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - overview.md
   - explore.md
@@ -55,7 +55,7 @@ JPEG (`.jpg` `.jpeg` `.jpe`), PNG, BMP (`.bmp` `.dib`), TIFF (`.tif`
 PFM.
 
 The same list is used everywhere: the Data Input's folder scan, the image
-index, training, Explore > Images and the asset previews. Other files in an
+index, training, Explore > Samples and the asset previews. Other files in an
 image folder are skipped. TGA, AVIF, HEIC, JPEG 2000, JPEG XL and EXR are
 not read: convert them first.
 
@@ -96,12 +96,42 @@ SELECT label_name, COUNT(*) FROM "cat_dog_index" GROUP BY label_name
 It is dropped when the images are unloaded and rebuilt when they are loaded
 again.
 
-Changed in 1.0.8: the image index, its quality columns and the image types
-list shared by every reader.
+## The index of recordings
+
+Loading an audio dataset builds an index table too, one row per recording,
+named after the dataset with `_index` (`spoken_digits_index`). It reads every
+file once, on a background task that uses a quarter of the processor's cores,
+at most four. What it found is kept in the project's `cache/audio`, so opening
+the set again reads only the files that changed. The 400 recordings of
+`examples/datasets/spoken_digits` take 0.07 s the first time and 0.01 s after
+that.
+
+| Column | What |
+| --- | --- |
+| `path`, `file` | The recording's place in the set's folder, and its file name |
+| `label`, `label_name` | The class index and name (a set with classes) |
+| The other columns that group the recordings | The group column, and the labels file's columns with at most 200 values that repeat |
+| `text` | What is said, when the set has it |
+| `seconds`, `sample_rate`, `channels` | Its length and format |
+| `level_db`, `peak_db` | Its RMS level and its highest peak, in dB of full scale (empty for a recording of only silence) |
+| `silence` | The share of its length that is silence at the start and the end, 0 to 1 |
+| `clipped` | Samples cut off at full scale |
+| `bytes` | The file size |
+| `readable` | `false` when the file cannot be read as audio |
+| `found` | [What the checks found](explore-recordings.md#what-is-checked), empty when nothing |
+| `copy_of` | The recording it is an exact copy of |
+
+```sql
+SELECT speaker, AVG(level_db) FROM "spoken_digits_index" GROUP BY speaker
+```
+
+Changed in 1.0.8: the index of recordings; the image index, its quality
+columns and the image types list shared by every reader.
 
 ## Related
 
 - [The Data Studio window](overview.md)
 - [Explore a dataset](explore.md)
 - [Look at an image dataset](explore-images.md)
+- [Look at and listen to a set of recordings](explore-recordings.md)
 - [Split images and audio](split-images-and-audio.md)

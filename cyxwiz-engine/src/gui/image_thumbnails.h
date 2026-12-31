@@ -83,7 +83,7 @@ struct ThumbnailText {
 void ThumbnailPlacement(const ImageThumbnails::Thumb& thumb, bool fill, const ImVec2& at, float size, ImVec2* p0, ImVec2* p1,
                         ImVec2* uv0, ImVec2* uv1);
 
-// A square tile of an image (Explore > Images, the Data Input dialog's
+// A square tile of an image (Explore > Samples, the Data Input dialog's
 // strip, a Plot node's gallery): the thumbnail (or its placeholder), its
 // labels, hover and selection washes. Returns true when clicked; `opened`
 // on a double-click.

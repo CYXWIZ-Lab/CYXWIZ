@@ -181,7 +181,7 @@ prepared images are 8-bit, so each result is stored as 0 to 255 (pyramid
 detail around mid-grey, 128 = no detail). They must come before the first
 random transform; the compiler says which one to move them before, and
 checks each step on the size it receives (pyramid levels, warp points, tile
-grids, kernel sizes). Data Studio's **Explore > Images > What the model
+grids, kernel sizes). Data Studio's **Explore > Samples > What the model
 sees** shows each step on the picked image
 ([Explore images](../../../user-guide/data-studio/explore-images.md)).
 

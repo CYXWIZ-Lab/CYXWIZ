@@ -1,0 +1,127 @@
+#pragma once
+
+// The index of an audio dataset: what each recording of its manifest sounds
+// like (its level and peak, the silence at its ends, clipping, an exact copy
+// of another, a small wave to draw) and the columns that group the recordings
+// (class, speaker, any other of the labels file). Explore > Samples and Profile
+// read it; as a table it is registered as "<dataset>_index"
+// (DataRegistry::ImageIndexName), so Query and the other tools work on
+// recordings too.
+//
+// The manifest has decoded every file once; the index reads each once more, a
+// block at a time, and keeps what it found in the project's cache/audio by the
+// file's size and write time, so a set is read once and a changed file alone
+// again.
+
+#include "audio_manifest.h"
+#include "data_registry.h"
+#include "sample_gallery_presentation.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace arrow {
+class Table;
+}
+
+namespace cyxwiz {
+
+// A recording below this level (RMS, dB of full scale) is quiet; one with
+// only silence is too.
+inline constexpr double kQuietDb = -35.0;
+// Silence at the ends: the whole 10 ms pieces before the first and after the
+// last one that is within 35 dB of the recording's loudest piece. More than
+// this share of its length is long.
+inline constexpr double kSilenceBelowLoudestDb = 35.0;
+inline constexpr double kLongSilenceShare = 0.30;
+// Clipped: this many samples in a row at full scale.
+inline constexpr int kClippedRun = 3;
+
+// Columns of the small wave.
+inline constexpr size_t kSoundWaveColumns = 64;
+
+// What one file holds, as training hears it: its channels' average.
+struct SoundFacts {
+    std::string error;       // why it cannot be read; empty: it was
+    int sample_rate = 0;     // Hz, as the file says
+    int channels = 0;
+    int64_t frames = 0;
+    double rms = 0.0;        // 1 at full scale; 0: only silence
+    float peak = 0.0f;       // the largest |sample|
+    int64_t silent_start = 0, silent_end = 0;  // samples
+    int64_t clipped = 0;     // samples in runs of kClippedRun or more at full scale
+    std::array<uint8_t, 16> digest{};  // of the samples and their rate
+    // The lowest and highest sample of each column, 127 at the peak; a
+    // recording of fewer samples than columns leaves the last ones 0.
+    std::array<int8_t, 2 * kSoundWaveColumns> wave{};
+
+    double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
+    double LevelDb() const;  // -infinity: only silence
+    double PeakDb() const;
+    double SilenceShare() const {
+        return frames > 0 ? static_cast<double>(silent_start + silent_end) / static_cast<double>(frames) : 0.0;
+    }
+};
+
+// Bits of SoundIndex::checks, in the order the page lists them.
+enum SoundCheck : uint32_t {
+    kSoundQuiet = 1u << 0,
+    kSoundLongSilence = 1u << 1,
+    kSoundUnreadable = 1u << 2,
+    kSoundClipped = 1u << 3,
+    kSoundCopy = 1u << 4,     // the same samples as an earlier recording
+    kSoundEmpty = 1u << 5,    // 0 bytes, or a file without a sample
+    kSoundLeftOut = 1u << 6,  // it can be read, but its row cannot be used (no label, listed again)
+};
+
+struct SoundIndex {
+    std::filesystem::path folder;
+    std::shared_ptr<const AudioManifest> manifest;  // a row's file, label and text
+    // One per manifest row.
+    std::vector<SoundFacts> facts;
+    std::vector<uint32_t> checks;
+    std::vector<int32_t> copy_of;  // the earlier row with the same sound; -1: none
+    std::vector<samples::Category> categories;
+    std::vector<std::string> texts;  // a labels file's text column; empty: none, or in the manifest (paired)
+    // The middle level of the recordings that are not quiet, dB; NaN: none.
+    double usual_level_db = std::numeric_limits<double>::quiet_NaN();
+    size_t files_read = 0;  // by this build; the others were kept
+
+    size_t Count() const { return facts.size(); }
+    std::string_view File(size_t row) const;  // its name alone
+    std::filesystem::path Path(size_t row) const;
+    std::string_view Text(size_t row) const;
+    // Why it cannot be read or used; empty: it is fine.
+    std::string Problem(size_t row) const;
+};
+
+// Files read of those to read; return false to stop.
+using SoundIndexProgress = std::function<bool(size_t done, size_t total)>;
+
+// The index of a loaded audio dataset, on `threads` threads (0: a quarter of
+// the cores, at most 4, so work in front goes on). `again`: reads every file,
+// whatever was kept. Null when `progress` stopped it; what was read until then
+// is kept. Throws when the entry has no manifest.
+std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
+                                                  const SoundIndexProgress& progress = {}, bool again = false,
+                                                  int threads = 0);
+
+// The index as a table, a row per recording: path, file, label and label_name
+// (a set with classes), the other categories, text, seconds, sample_rate,
+// channels, level_db, peak_db, silence (the share of its length), clipped,
+// bytes, readable, found, copy_of. Nulls where a file could not be read.
+std::shared_ptr<arrow::Table> SoundIndexTable(const SoundIndex& index);
+
+// The bits' names, bit i at i; and those of `checks`: "Quiet, Long silence".
+const std::vector<samples::Check>& SoundChecks();
+std::string SoundChecksText(uint32_t checks);
+
+}  // namespace cyxwiz

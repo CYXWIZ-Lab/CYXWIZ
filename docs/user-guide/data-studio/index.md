@@ -58,6 +58,7 @@ flowchart LR
 - [Profile a dataset](profile.md): column roles, texts as missing, image
   profiles.
 - [Look at an image dataset](explore-images.md)
+- [Look at and listen to a set of recordings](explore-recordings.md)
 - [Find missing values and outliers](missing-values-and-outliers.md)
 - [Correlation and distribution](correlation-and-distribution.md)
 - [Statistics](statistics.md): hypothesis tests and regression.
