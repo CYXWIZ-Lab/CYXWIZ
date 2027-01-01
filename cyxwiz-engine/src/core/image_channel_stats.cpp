@@ -12,7 +12,9 @@
 namespace cyxwiz {
 
 namespace {
-constexpr size_t kChunk = 2048;  // images per upload
+constexpr size_t kChunk = 2048;              // images per upload
+constexpr size_t kChunkBytes = 64ull << 20;  // and their pixels
+constexpr unsigned kValues = 256;            // a pixel's: 0 to 255
 }
 
 ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set,
@@ -34,9 +36,10 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set, const st
     std::vector<double> sum(channels, 0.0), squares(channels, 0.0);
     std::vector<size_t> readable;
     std::vector<uint8_t> packed;
-    for (size_t begin = 0; begin < total; begin += kChunk) {
+    const size_t chunk = std::clamp<size_t>(kChunkBytes / row, 1, kChunk);
+    for (size_t begin = 0; begin < total; begin += chunk) {
         if (cancel && cancel->load()) return {};
-        const size_t end = std::min(total, begin + kChunk);
+        const size_t end = std::min(total, begin + chunk);
         // The chunk's readable rows. Consecutive rows are already contiguous
         // in the mapped set and upload in place; only other chunks are packed.
         readable.clear();
@@ -63,20 +66,19 @@ ImageChannelStats MeasureImageChannelStats(const PreparedImageSet& set, const st
             // [channels, pixels]: rows are [H, W, C] with the channel fastest.
             const dim_t pixels = static_cast<dim_t>(count * row / channels);
             const af::array bytes(static_cast<dim_t>(channels), pixels, data);
-            const af::array x = bytes.as(f32) / 255.0f;
-            // f32 on the device (some devices have no f64), doubles on the host.
-            const af::array s = af::sum(x, 1);
-            const af::array q = af::sum(x * x, 1);
-            std::vector<float> hs(channels), hq(channels);
-            MaterializeArrayFireToHost(s, hs.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                       "ImageChannelStats::Measure", "arrayfire_aggregate_vector",
-                                       "bounded_metric_readback", "per-channel pixel sum");
-            MaterializeArrayFireToHost(q, hq.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                       "ImageChannelStats::Measure", "arrayfire_aggregate_vector",
-                                       "bounded_metric_readback", "per-channel pixel sum of squares");
+            // How often each value is there, in whole numbers: a float that sums
+            // many pixels one after another stops growing at 2^24.
             for (size_t c = 0; c < channels; ++c) {
-                sum[c] += hs[c];
-                squares[c] += hq[c];
+                const af::array counts = af::histogram(bytes.row(static_cast<int>(c)), kValues, 0.0, kValues);
+                std::vector<unsigned> seen(kValues);
+                MaterializeArrayFireToHost(counts, seen.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
+                                           "ImageChannelStats::Measure", "arrayfire_aggregate_vector",
+                                           "bounded_metric_readback", "how often a channel has each value");
+                for (size_t v = 0; v < seen.size(); ++v) {
+                    const double value = static_cast<double>(v) / 255.0;
+                    sum[c] += value * seen[v];
+                    squares[c] += value * value * seen[v];
+                }
             }
         }
         if (progress) progress(end, total);

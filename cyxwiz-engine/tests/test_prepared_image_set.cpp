@@ -201,6 +201,21 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry, size_t expe
           "cancellation on the final progress callback discards the measurement");
 }
 
+// Pictures of one color with more pixels than a float can count one by one.
+void CheckManyPixels(const fs::path& folder) {
+    for (const char* name : {"one.png", "two.png"}) Write(folder / "a" / name, cv::Mat(4, 4, CV_8UC3, cv::Scalar(90, 128, 200)));
+    DataRegistry::ImageDatasetEntry entry;
+    entry.folder_path = folder.string();
+    entry.layout = 0;
+    const auto prepared = PrepareImageSet(entry, {4000, 3000, ResizeMode::Exact});
+    Check(prepared.set != nullptr, "prepared large");
+    const ImageChannelStats stats = MeasureImageChannelStats(*prepared.set);
+    const double colors[] = {200 / 255.0, 128 / 255.0, 90 / 255.0};
+    for (size_t c = 0; c < 3; ++c)
+        Check(stats.images == 2 && std::abs(stats.mean[c] - colors[c]) < 1e-9 && stats.std_dev[c] < 1e-6,
+              "24 million pixels of one color have that mean and no spread: " + std::to_string(stats.mean[c]) + ", " + std::to_string(stats.std_dev[c]));
+}
+
 // Data Studio's Use in Normalize and Normalize from the training rows
 // (TOFIX253 Part B): measured on the Data Split's Train part only, the
 // held-out images left out; both parts together give every image's figures.
@@ -769,6 +784,7 @@ int main() {
     CheckClassOrder(root);
     CheckChannelStats(folders, 5);
     CheckTrainPartStats(folders);
+    CheckManyPixels(root / "large");
     DataRegistry::ImageDatasetEntry readable;
     readable.folder_path = (root / "readable").string();
     readable.layout = 0;
