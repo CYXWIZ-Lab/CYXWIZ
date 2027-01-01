@@ -939,6 +939,29 @@ void TestExport() {
     file.Set("Rows", "source_type", "file"), file.Set("Rows", "file_type", "csv");
     const std::string whole = code(file);
     Check(Has(whole, "def load_csv(") && Has(whole, "\"columns\": [\n        \"a\",\n        \"b\",") && Has(whole, "\"f\"\n    ]"), "a script that reads the file takes the columns the pin names, and no other " + error);
+    // Wherever the list has the pin that the model reads: Labels first, or a pin
+    // nothing is wired to.
+    const std::string named = "Data: numbers(a, b)", rest = "Data: numbers(*)", labels = "Labels: category(*label)", idle = "idle: numbers(c)";
+    for (const bool own : {true, false})
+        for (const auto& list : std::vector<std::vector<std::string>>{{named, labels}, {labels, named}, {idle, labels, named}, {rest, labels, idle}, {labels, rest, idle}, {idle, rest, labels}}) {
+            std::string pins;
+            for (const std::string& pin : list) pins += (pins.empty() ? "" : "; ") + pin;
+            const bool by_name = pins.find(named) != std::string::npos;
+            const size_t read = by_name ? 2 : 7;  // of nine numbers, all but c and the label
+            Model m = Squeezed(pins, "Data", own ? "Data" : "Labels", 1, T::MSELoss, own ? static_cast<int>(read) : 1, {{"label_column", "r"}});
+            m.Set("Rows", "source_type", "file"), m.Set("Rows", "file_type", "csv"), m.Set("Split", "stratified", "false");
+            const std::string script = code(m);
+            const auto kept_out = [&script](const std::string& column) { return Has(script, "\"" + column + "\",\n            \"pin\""); };
+            const bool right = by_name ? Has(script, "\"columns\": [\n        \"a\",\n        \"b\"\n    ]") && !kept_out("c")
+                                       : !Has(script, "\"columns\": [") && kept_out("c") && !kept_out("a");
+            const auto run = Compiled(m);
+            Check(Has(script, "def load_csv(") && right && Has(script, "\"answer\": \"input\"") == own && run.input_shape == std::vector<size_t>{read}, std::string("    and so it does for ") + pins + (own ? ", its own answer " : ", with a label ") + error + Errors(run));
+        }
+    // A column chosen as a Category is no number of Data's.
+    Model chosen = Squeezed("", "Data", "Labels", 2, T::MSELoss, 1, {{"label_column", "r"}, {cyxwiz::kColumnTypesParameter, R"({"c": "category"})"}});
+    chosen.Set("Rows", "source_type", "file"), chosen.Set("Rows", "file_type", "csv"), chosen.Set("Split", "stratified", "false");
+    const std::string without = code(chosen);
+    Check(Has(without, "def load_csv(") && Has(without, "\"c\",\n            \"type\"") && Compiled(chosen).input_shape == std::vector<size_t>{7}, "    nor does it, as the Engine, read a column that was chosen as another type " + error);
 }
 
 }  // namespace

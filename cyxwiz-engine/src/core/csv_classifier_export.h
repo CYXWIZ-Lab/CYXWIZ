@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <locale>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -97,6 +98,24 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         }
     }
 
+    // The pin the model reads and the label's, wherever a saved list puts them;
+    // a Data Loader without a list has Data, then Labels.
+    const std::vector<DataPin> pins = ReadablePins(param(loader, kPinsParameter, ""));
+    const auto is_label = [&pins](size_t pin) {
+        return pins.empty() ? pin == 1 : pin < pins.size() && pins[pin].from == DataPin::From::Label;
+    };
+    size_t data_pin = loader.outputs.size();
+    for (const auto& link : links)
+        for (size_t pin = 0; pin < loader.outputs.size(); ++pin)
+            if (link.to_node == order[3]->id && link.from_pin == loader.outputs[pin].id) data_pin = pin;
+    if (data_pin == loader.outputs.size() || is_label(data_pin)) return {};
+    const int data_id = loader.outputs[data_pin].id;
+    const auto gives_label = [&](int pin_id) {
+        for (size_t pin = 0; pin < loader.outputs.size(); ++pin)
+            if (loader.outputs[pin].id == pin_id) return is_label(pin);
+        return false;
+    };
+
     // Sorted order alone is insufficient. Check the actual feature and target wires.
     std::unordered_map<int, size_t> position;
     for (size_t i = 0; i < end; ++i) position.emplace(order[i]->id, i);
@@ -107,14 +126,14 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         if (it == position.end()) continue;
         const size_t i = it->second;
         const auto& dest = *order[i];
-        if (link.to_node == loss.id && link.from_node == loader.id && loader.outputs.size() > 1 &&
-            loss.inputs.size() > 1 && link.from_pin == loader.outputs[1].id && link.to_pin == loss.inputs[1].id) {
+        if (link.to_node == loss.id && link.from_node == loader.id && loss.inputs.size() > 1 &&
+            gives_label(link.from_pin) && link.to_pin == loss.inputs[1].id) {
             if (labels) return {};
             labels = true;
             continue;
         }
         if (rows_can_answer && link.to_node == loss.id && loss.inputs.size() > 1 && link.to_pin == loss.inputs[1].id &&
-            ((!loader.outputs.empty() && link.from_pin == loader.outputs.front().id) ||
+            (link.from_pin == data_id ||
              (normalize && !normalize->outputs.empty() && link.from_pin == normalize->outputs.front().id))) {
             if (labels || loss.type == NodeType::CrossEntropyLoss) return {};
             labels = own_rows = true;
@@ -122,7 +141,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         }
         if (i == 0 || connected[i] || link.from_node != order[i - 1]->id || dest.inputs.empty() ||
             order[i - 1]->outputs.empty() || link.to_pin != dest.inputs.front().id ||
-            link.from_pin != order[i - 1]->outputs.front().id) return {};
+            link.from_pin != (order[i - 1] == &loader ? data_id : order[i - 1]->outputs.front().id)) return {};
         connected[i] = true;
     }
     if (!labels || std::find(connected.begin() + 1, connected.end(), false) != connected.end()) return {};
@@ -144,13 +163,19 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     bool readable = true;
     auto excluded = RoleKeptOutColumns(input, label, &readable);
     if (!readable) return {{}, "Cannot export CSV training with unreadable Data Input column_roles. Check column roles."};
-    // The Data pin of a saved list: the columns it names, or those that no
-    // other pin does.
-    const std::vector<DataPin> pins = ReadablePins(param(loader, kPinsParameter, ""));
-    const std::vector<std::string> columns = pins.empty() ? std::vector<std::string>{} : pins.front().columns;
-    for (const DataPin& pin : pins)
-        for (const std::string& column : pin.columns)
-            if (columns.empty() && column != label) excluded.emplace_back(column, "pin");
+    // The columns the model's pin names; else every one that no other pin does
+    // and that was not chosen to be read as another type of data.
+    const std::vector<std::string> columns = data_pin < pins.size() ? pins[data_pin].columns : std::vector<std::string>{};
+    if (columns.empty()) {
+        for (const DataPin& pin : pins)
+            for (const std::string& column : pin.columns)
+                if (column != label) excluded.emplace_back(column, "pin");
+        std::map<std::string, std::string> types;
+        std::string problem;
+        if (!ReadColumnTypes(param(input, kColumnTypesParameter, ""), types, problem)) return {{}, problem};
+        for (const auto& [column, type] : types)
+            if (type != kNumbersType && column != label) excluded.emplace_back(column, "type");
+    }
     float beta = 1.0f;
     if (loss.type == NodeType::SmoothL1Loss || loss.type == NodeType::HuberLoss) {
         const auto value = param(loss, "beta", "1.0");
