@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - .github/workflows/embedding-gradient.yml
+      - .github/actions/oneapi-cpu/action.yml
       - cyxwiz-backend/src/algorithms/layers/embedding.cpp
       - cyxwiz-backend/src/algorithms/layers/embedding_gradient.h
       - scripts/arrayfire_probes/embedding_gradient/**
@@ -36,19 +37,8 @@ jobs:
       - name: Check the CPU backend and portable token ordering
         run: .\build\Release\embedding_gradient_probe.exe cpu
 
-      # This runner is disposable. Register the CPU ICD here only, so SYCL
-      # can use it without relying on any GPU driver on the host.
       - name: Install Intel OpenCL CPU runtime
-        shell: pwsh
-        run: |
-          python -m venv "$env:RUNNER_TEMP\ocl"
-          & "$env:RUNNER_TEMP\ocl\Scripts\python.exe" -m pip install --only-binary=:all: intel-opencl-rt==2025.1.1
-          $bin = "$env:RUNNER_TEMP\ocl\Library\bin"
-          $icd = (Get-Item "$bin\intelocl64.dll").FullName
-          $vendors = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
-          if (!(Test-Path $vendors)) { New-Item -Path $vendors -Force | Out-Null }
-          New-ItemProperty -Path $vendors -Name $icd -PropertyType DWord -Value 0 -Force
-          $bin >> $env:GITHUB_PATH
+        uses: ./.github/actions/oneapi-cpu
 
       - name: Check oneAPI on the CPU through SYCL
         timeout-minutes: 8
