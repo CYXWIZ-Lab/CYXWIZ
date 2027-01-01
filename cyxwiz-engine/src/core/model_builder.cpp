@@ -13,6 +13,7 @@
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
 #include "sequence_layer_dimensions.h"
+#include "tensor_index_select.h"
 #include "sequence_projection_configuration_policy.h"
 #include "attention_node_configuration.h"
 #include <cyxwiz/attention_dimensions.h>
@@ -369,33 +370,6 @@ const char* ReductionName(Reduction reduction) {
         case Reduction::None: return "none";
     }
     return "mean";
-}
-
-std::vector<int> ParseIntListParam(const CompiledLayer& layer,
-                                   const std::string& key) {
-    auto it = layer.parameters.find(key);
-    if (it == layer.parameters.end()) {
-        return {};
-    }
-
-    std::string value = it->second;
-    value.erase(std::remove(value.begin(), value.end(), '['), value.end());
-    value.erase(std::remove(value.begin(), value.end(), ']'), value.end());
-    value.erase(std::remove(value.begin(), value.end(), ' '), value.end());
-
-    std::vector<int> out;
-    std::stringstream ss(value);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-        if (token.empty()) {
-            continue;
-        }
-        try {
-            out.push_back(std::stoi(token));
-        } catch (...) {
-        }
-    }
-    return out;
 }
 
 TensorMaskOp ParseTensorMaskOp(const CompiledLayer& layer) {
@@ -932,7 +906,27 @@ bool BuildSequential(
                 if (heads == 0 || embed_dim % heads != 0) {
                     throw std::runtime_error("CrossAttention embed_dim must be divisible by num_heads");
                 }
-                model.Add<CrossAttentionModule>(embed_dim, heads, dropout, bias != "false" && bias != "0");
+                auto module = std::make_unique<CrossAttentionModule>(embed_dim, heads, dropout,
+                                                                      bias != "false" && bias != "0");
+                // ResolveSequencePaths::inputs is the Query path. A Conv1D
+                // before Key or Value changes those lengths independently.
+                if (on_paths && HasSequenceWindowLayer(config)) {
+                    const auto& plan = config.graph_plan;
+                    const auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(),
+                        [&](const auto& n) { return n.node_id == layer_cfg.node_id; });
+                    if (node != plan.nodes.end() && node->input_pin_ids.size() == 3) {
+                        for (const auto& edge : plan.edges) {
+                            if (edge.to_node_id != node->node_id) continue;
+                            const auto from = sequence_paths.outputs.find(edge.from_node_id);
+                            if (from == sequence_paths.outputs.end()) continue;
+                            if (edge.to_pin_id == node->input_pin_ids[1])
+                                module->SetLengthWindowsAt(CrossAttentionModule::kKeyLengthsSlot, from->second.LengthWindows());
+                            if (edge.to_pin_id == node->input_pin_ids[2])
+                                module->SetLengthWindowsAt(CrossAttentionModule::kValueLengthsSlot, from->second.LengthWindows());
+                        }
+                    }
+                }
+                model.AddModule(std::move(module));
                 CYXWIZ_BUILDER_INFO("  [{}] CrossAttention(embed_dim={}, heads={}, dropout={})", i, embed_dim,
                                     heads, dropout);
                 current_input_size = embed_dim;
@@ -1591,6 +1585,10 @@ bool BuildSequential(
                     break;
                 }
                 model.Add<ReshapeModule>(layer_cfg.output_shape);
+                // A selected step squeezed from [1, features] to [features]
+                // replaces the encoder's running width (all steps combined).
+                if (layer_cfg.output_shape.size() == 1 && layer_cfg.output_shape[0] > 0)
+                    current_input_size = layer_cfg.output_shape[0];
                 // A [sequence, features] result: the sequence layers after it
                 // size their outputs from its length (SequenceInputFeatures
                 // gives them its width).
@@ -1631,14 +1629,15 @@ bool BuildSequential(
             }
 
             case gui::NodeType::TensorIndexSelect: {
-                const int dim = static_cast<int>(ParseFloatParam(layer_cfg, "dim", 0.0f));
-                const std::vector<int> indices = ParseIntListParam(layer_cfg, "indices");
+                auto selection = ResolveTensorIndexSelection(layer_cfg.parameters, layer_cfg.input_shape);
+                const size_t count = selection.indices.size();
+                if (layer_cfg.input_shape.size() == 1) current_input_size = count;
                 model.Add<TensorShapeModule>(TensorShapeOp::IndexSelect,
                                              std::vector<size_t>{},
-                                             dim,
-                                             indices);
+                                             selection.dim,
+                                             std::move(selection.indices));
                 CYXWIZ_BUILDER_INFO("  [{}] TensorIndexSelect(dim={}, indices={})",
-                             i, dim, indices.size());
+                             i, selection.dim, count);
                 break;
             }
 
@@ -2880,7 +2879,14 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
         config.graph_op_node_ids);
     // A graph with branches reads padded rows' lengths too (the walk follows
     // its edges, sequence_length_readers.h).
-    RouteSequenceLengths(*out.model, config);
+    try {
+        RouteSequenceLengths(*out.model, config);
+    } catch (const std::invalid_argument& error) {
+        out.model.reset();
+        out.error_message = errors::FormatError(errors::Training::ModelBuildFailed, "Invalid sequence length routes",
+                                               error.what());
+        return out;
+    }
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);
     out.module_provenance = std::move(sequential.module_provenance);

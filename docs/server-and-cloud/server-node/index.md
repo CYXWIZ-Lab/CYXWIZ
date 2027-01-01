@@ -53,8 +53,8 @@ flowchart LR
 ```
 
 1. **Build** the node's programs. [Build and install a server node](install.md)
-2. **Check the machine** with `--doctor`, then start the daemon with the
-   P2P secret. [Run a server node](run-a-server-node.md)
+2. **Check the machine** with `--doctor`, then start the daemon.
+   [Run a server node](run-a-server-node.md)
 3. **Sign in** in the window with your CyxWiz account, or with
    `cyxwiz-node sign-in`. [Sign in](sign-in.md)
 4. **Choose what to lend** on the **Devices** page and click **Apply**, or

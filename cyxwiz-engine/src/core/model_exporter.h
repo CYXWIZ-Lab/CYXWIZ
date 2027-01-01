@@ -80,14 +80,19 @@ public:
     );
 
     /**
-     * Export a dense Float32 stack in inference mode with a dynamic batch.
+     * Export a stack in inference mode with a dynamic batch. An initial
+     * Embedding uses Int32 input [batch, steps] with a fixed trained_config
+     * sample shape [steps]. Other inputs and model outputs use Float32.
+     * TransformerEncoder uses opset 17+. Export the executable to preserve
+     * lengths derived from token IDs or supplied as separate inputs.
      * Supply trained_config.input_shape for multidimensional samples before
      * Flatten. Without it the first Linear defines the input row width.
      * LayerNorm requires opset 17 or later and normalizes a trailing suffix
      * of the sample shape. The dynamic batch remains independent.
-     * For split or named-input Cross Attention graphs use Export with
-     * ModelFormat::ONNX. Opsets 13 through 20 support fixed, unpadded
-     * Float32 samples, a dynamic batch and one prediction.
+     * For padded attention or branches, use Export with the executable
+     * and ModelFormat::ONNX to preserve length routes. Opsets 13 through
+     * 20 support fixed Float32 samples, dynamic batch and one prediction.
+     * Each consumed input length is an Int64 vector of valid step counts.
      * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
@@ -129,6 +134,12 @@ public:
     static bool IsFormatSupported(ModelFormat format);
 
     // Cheap format selection only. ValidateForExport checks the full plan.
+    struct OnnxInput {
+        int minimum_opset = 7;
+        bool token_ids = false;
+        bool attention = false;
+    };
+    static OnnxInput DescribeOnnxInput(IExecutableModel& model);
     static bool IsAttentionGraph(IExecutableModel& model);
 
     /**

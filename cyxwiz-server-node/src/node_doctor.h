@@ -42,12 +42,12 @@ struct DoctorFacts {
     std::filesystem::path data_dir;
     bool data_dir_writable = false;
     std::string data_dir_error;
-    std::uint64_t data_dir_free_bytes = 0;
+    std::optional<std::uint64_t> data_dir_room;  // RoomForJobs
     std::string central_server;
     bool central_server_reachable = false;
 };
 
-inline constexpr std::uint64_t kDoctorMinimumFreeBytes = 10ull * 1024 * 1024 * 1024;
+inline constexpr std::uint64_t kDoctorLittleRoom = 10ull * 1024 * 1024 * 1024;
 
 std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts);
 bool NodeIsReady(const std::vector<DoctorCheck>& checks);  // no Fail

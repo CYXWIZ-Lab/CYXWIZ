@@ -32,9 +32,9 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 579 | 437 |
+| Engine tests | 581 | 439 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 28 | 28 |
+| Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -221,7 +221,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_archive_text_source` | Checks `core/archive_text_source.h` *(no description in the source yet)* | no |
-| `test_bert_encoder_contracts` | Checks `core/bert_encoder_contract.h` *(no description in the source yet)* | no |
+| `test_bert_encoder_contracts` | Checks BERT sequence and token classifiers, training gradients, padding and optional ONNX inference. | no |
 | `test_causal_lm_testing` | Checks `core/test_manager.h` *(no description in the source yet)* | no |
 | `test_checkpoint_tokenizer` | The tokenizer kept in every checkpoint. | yes |
 | `test_cross_attention_graph_training` | Cross Attention through the Engine's own path, against PyTorch. | yes |
@@ -446,6 +446,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_audio_voice_activity` | The Voice Activity node: the silence taken out of every recording when it is prepared, before a clip is cut from it. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
+| `test_cloud_datasets_presentation` | The Cloud Browser's words and rules. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
 | `test_column_transform_operators` | Fitted column transforms. | yes |
 | `test_csv_records` | CSV records (RFC 4180) for the Table Viewer: quoted commas, line breaks and quotes, as pandas writes the sentiment dataset. | yes |
@@ -588,6 +589,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_cloud_browser` | The Cloud Browser against a gateway and an account server on the loopback address, signed in through the Engine's own sign-in. | yes |
 | `test_cloud_gateway_address` | Where the Engine looks for the CyxCloud gateway. | yes |
 | `test_cloud_lifetimes` | Real GUI ownership paths against an isolated loopback service. | yes |
 | `test_cloud_source_presentation` | The Data Input dialog's CyxCloud source panel. | yes |
@@ -806,7 +808,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands: how it is doing, its jobs, a stop, a restart, its settings. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 51 more | yes |
+| `test_job_execution_service` | A renter's jobs on this node: who gets in, which jobs train, and how each of them ends. | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_machine_account` | This machine in its owner's account: it registers there once, renews its sign-in with its own key, and is signed out when its owner removes it. | yes |
 | `test_node_commands` | Cyxwiz-node: what each command asks the node, what it prints, and the code it ends with, against a node that answers what the case says. | yes |
@@ -821,8 +823,10 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_node_status` | How the node says it is doing: one state, why, and what its owner can do. | yes |
 | `test_node_watch` | The window's questions to its node: none of them holds a frame up, a page that nobody sees asks nothing, and what the owner asks for has its end. | yes |
 | `test_node_window_presentation` | What the node's window shows in each state, from what a node really answers: a laptop with an Intel Iris Xe and an i5-1135G7. | yes |
-| `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
-| `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
+| `test_own_work` | Whether this computer's owner uses the card that the node lends: read from the counters of Windows, and judged over minutes. | yes |
+| `test_p2p_tickets` | Who gets in at the node's port for Engines: only whoever the central server gave a ticket. | yes |
+| `test_secret_file` | A secret, such as the ticket for a training group, comes from a file kept to its owner, never the command line. | yes |
+| `test_security` | Tests API key management and rate limiting | yes |
 | `test_served_models` | Models for the owner's own programs. | yes |
 | `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |

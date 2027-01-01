@@ -85,6 +85,7 @@ TEST_CASE("Another server gets a new node with the same devices and models", "[n
     CHECK(memory.server == "https://two.example");
     CHECK(memory.node_id.empty());
     CHECK(memory.sign_in.empty());
+    CHECK(memory.ticket_keys.empty());  // another server signs with another key
     CHECK_FALSE(memory.takes_part);
     CHECK(memory.devices == Lending("").devices);
     CHECK(memory.models == Lending("").models);  // its owner's own, whatever the server

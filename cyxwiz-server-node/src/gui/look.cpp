@@ -191,7 +191,8 @@ void SayRight(float width, Face face, const ImVec4& colour, const std::string& t
     SayIn(std::min(width, WidthOf(face, text)), face, colour, text);
 }
 
-void Paragraph(Face face, const ImVec4& colour, const std::string& text, float width) {
+float Paragraph(Face face, const ImVec4& colour, const std::string& text, float width) {
+    float last = 0.0f;
     const float room = ImGui::GetContentRegionAvail().x;
     width = std::max(Px(40.0f), width > 0.0f ? std::min(width, room) : room);
     ImFont* font = FaceOf(face);
@@ -203,13 +204,15 @@ void Paragraph(Face face, const ImVec4& colour, const std::string& text, float w
         const char* line = std::find(at, end, '\n');
         const char* cut = font->CalcWordWrapPositionA(1.0f, at, line, width);
         if (cut == at) cut = std::min(at + 1, line);
-        Draw(face, colour, at, cut, Extent(face, at, cut));
+        last = Extent(face, at, cut);
+        Draw(face, colour, at, cut, last);
         at = cut;
         while (at < end && *at == ' ') ++at;
         if (at < end && *at == '\n') ++at;
     }
     ImGui::EndGroup();
     ImGui::PopStyleVar();
+    return last;
 }
 
 bool Link(Face face, const std::string& text, bool enabled) {
@@ -255,7 +258,7 @@ void At(float x, float left) {
     ImGui::SetCursorScreenPos({left + x, ImGui::GetCursorScreenPos().y});
 }
 
-void Bar(float fraction, const ImVec4& colour, float height, float width) {
+void Bar(float fraction, const ImVec4& colour, float height, float width, float last, const ImVec4& last_colour) {
     const auto& t = ui::CurrentTokens();
     if (width <= 0.0f) width = ImGui::GetContentRegionAvail().x;
     const float high = Px(height), full = std::clamp(fraction, 0.0f, 1.0f) * width;
@@ -265,7 +268,13 @@ void Bar(float fraction, const ImVec4& colour, float height, float width) {
     const ImVec4 track = ui::Mix(CurrentSurfaces().card, t.text, 0.10f);
     draw->AddRectFilled(at, {at.x + width, at.y + high}, ImGui::GetColorU32(track), high * 0.5f);
     if (full > 0.0f) {
-        draw->AddRectFilled(at, {at.x + std::max(high, full), at.y + high}, ImGui::GetColorU32(colour), high * 0.5f);
+        const float end = std::max(high, full), first = std::clamp(fraction - last, 0.0f, 1.0f) * width;
+        draw->AddRectFilled(at, {at.x + end, at.y + high}, ImGui::GetColorU32(last > 0.0f ? last_colour : colour), high * 0.5f);
+        if (last > 0.0f && first >= 1.0f) {
+            draw->PushClipRect(at, {at.x + first, at.y + high}, true);
+            draw->AddRectFilled(at, {at.x + end, at.y + high}, ImGui::GetColorU32(colour), high * 0.5f);
+            draw->PopClipRect();
+        }
     }
     ImGui::Dummy({width, high});
 }

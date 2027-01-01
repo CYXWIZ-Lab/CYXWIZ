@@ -456,6 +456,7 @@ void DataInputDialog::RenderContent() {
     // it to the dialog/node state. Cheap when no load is in flight.
     PollAsyncLoadResult();
     PollPreviewPageResult();
+    CheckCloudAccount();
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 8.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));

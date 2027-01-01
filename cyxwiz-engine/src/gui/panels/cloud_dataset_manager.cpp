@@ -1,5 +1,6 @@
 #include "cloud_dataset_manager.h"
 #include "../../auth/auth_client.h"
+#include "../../core/async_task_manager.h"
 #include "../../core/engine_config.h"
 #include <spdlog/spdlog.h>
 #include "../icons.h"
@@ -106,8 +107,10 @@ void CloudDatasetManagerPanel::Render() {
         if (!last_error_.empty() && error_time_ > 0) {
             error_time_ -= ImGui::GetIO().DeltaTime;
             ImGui::Separator();
+            ImGui::PushTextWrapPos(0.0f);  // to its end, also in a narrow panel
             ImGui::TextColored(t.error,
                 ICON_FA_CIRCLE_EXCLAMATION " %s", last_error_.c_str());
+            ImGui::PopTextWrapPos();
         }
 
         // Create dataset wizard (modal)
@@ -417,9 +420,12 @@ void CloudDatasetManagerPanel::RenderStreamingStatus() {
                     current_dataset_.id,
                     stream_batch_size_,
                     [](const network::StreamingBatch&) {},
-                    [this](const std::string& error) {
-                        last_error_ = error;
-                        error_time_ = 5.0f;
+                    // Called on the stream's thread, while the screen reads these.
+                    [this, session = std::weak_ptr<const void>(session_)](const std::string& error) {
+                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread(session, [this, error] {
+                            last_error_ = error;
+                            error_time_ = 5.0f;
+                        });
                     },
                     nullptr,
                     0,

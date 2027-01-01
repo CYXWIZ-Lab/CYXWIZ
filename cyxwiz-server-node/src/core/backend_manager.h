@@ -29,7 +29,10 @@ struct NodeConfig {
     std::string server_ca_file;
     std::string central_server = "localhost:50051";
     std::string auth_api_url = "http://127.0.0.1:3002/api";
+    // The CyxCloud gateway that jobs' data comes from; empty: beside the central server
+    std::string cloud_gateway;
     std::string CentralAddress() const;
+    std::string CloudGatewayAddress() const;
     std::string AuthApiUrl() const;
     std::string ipc_address = "localhost:50054";
     std::string p2p_address = "0.0.0.0:50052";
@@ -39,15 +42,10 @@ struct NodeConfig {
     std::string http_api_address = "127.0.0.1";
     int http_api_port = 8082;
 
-    // P2P Authentication
-    // File holding the secret that validates the Engine's P2P tokens; it must
-    // match Central Server's jwt.p2p_secret. A relative path is relative to
-    // the config file's folder. The secret itself never sits in the config.
-    std::string p2p_secret_file;
-
     // Training
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
+    bool offered_while_in_use = false;  // also while the owner's own programs keep the lent card busy
 
     // Models for the owner's own programs: off opens none of the model services
     // (deployment, inference, HTTP API)

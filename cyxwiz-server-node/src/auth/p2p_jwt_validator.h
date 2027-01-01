@@ -1,75 +1,48 @@
 #pragma once
-/**
- * @file p2p_jwt_validator.h
- * @brief P2P JWT validator for Engine → Server Node connections
- *
- * This validator verifies JWT tokens issued by the Central Server for P2P
- * direct connections between Engine and Server Node. Each token authorizes
- * a specific Engine to execute a specific job on a specific node.
- *
- * Token Structure (from Central Server auth/jwt.rs):
- * - sub: Engine user ID
- * - job_id: Job UUID this token authorizes
- * - node_id: Assigned Server Node UUID
- * - exp: Expiration timestamp (Unix)
- * - iat: Issued at timestamp (Unix)
- * - iss: "CyxWiz-Central-Server"
- */
 
-#include <string>
-#include <optional>
+// Checks the tickets that Engines show this node.
+//
+// The central server signs a ticket for each reservation (its auth/ticket.rs): who reserved which
+// node until when. This node has only the server's public key, which it gets when it registers: that
+// checks a ticket and cannot make one.
+
 #include <cstdint>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace cyxwiz {
 
-/**
- * @brief P2P authentication claims extracted from JWT
- */
 struct P2PAuthClaims {
-    std::string sub;       // Engine user ID
-    std::string job_id;    // Job UUID
-    std::string node_id;   // Server Node UUID
-    std::string reservation_id;   // The reservation this token belongs to
-    int64_t reservation_expires;  // When the reservation ends (Unix time)
-    int64_t exp;           // Expiration (Unix timestamp)
-    int64_t iat;           // Issued at (Unix timestamp)
-    std::string iss;       // Issuer (should be "CyxWiz-Central-Server")
+    std::string sub;       // the account that reserved
+    std::string job_id;    // the reservation's first job
+    std::string node_id;
+    std::string reservation_id;
+    int64_t reservation_expires = 0;  // when the reservation ends (Unix time)
+    int64_t exp = 0;                  // when the ticket does
+    int64_t iat = 0;                  // when the reservation was made
+    std::string iss;       // "CyxWiz-Central-Server"
 };
 
-/**
- * @brief Validates P2P JWT tokens from Central Server
- *
- * Uses HS256 (HMAC-SHA256) algorithm for verification, matching the
- * Central Server's JWT signing configuration.
- */
+// How far the clocks of two machines may differ: the server writes the times in a ticket.
+inline constexpr std::int64_t kClocksApart = 120;
+
 class P2PJwtValidator {
 public:
-    /**
-     * @brief Construct a validator with the shared secret
-     * @param secret The secret key matching Central Server's jwt.secret or jwt.p2p_secret
-     */
-    explicit P2PJwtValidator(const std::string& secret);
+    // The server's public keys (Ed25519, PEM) that count from now on. None: every ticket is refused.
+    void SetKeys(std::vector<std::string> keys);
 
-    /**
-     * @brief Validate token and extract claims
-     * @param token The JWT token string
-     * @return Claims if valid, nullopt if invalid/expired
-     */
-    std::optional<P2PAuthClaims> ValidateToken(const std::string& token);
+    // What the ticket says, when the server signed it and it is not over; else nothing, and the log says why.
+    std::optional<P2PAuthClaims> ValidateToken(const std::string& token) const;
 
-    /**
-     * @brief Validate token for a specific job on this node
-     * @param token The JWT token string
-     * @param expected_job_id The job ID this connection should be for
-     * @param expected_node_id This node's UUID
-     * @return The claims if the token is valid AND matches job/node, nullopt otherwise
-     */
-    std::optional<P2PAuthClaims> ValidateForJob(const std::string& token,
-                        const std::string& expected_job_id,
-                        const std::string& expected_node_id);
+    // The same for one job on one node
+    std::optional<P2PAuthClaims> ValidateForJob(const std::string& token, const std::string& expected_job_id,
+                                                const std::string& expected_node_id) const;
 
 private:
-    std::string secret_;
+    mutable std::mutex mutex_;
+    std::vector<std::string> keys_;
 };
 
-} // namespace cyxwiz
+}  // namespace cyxwiz

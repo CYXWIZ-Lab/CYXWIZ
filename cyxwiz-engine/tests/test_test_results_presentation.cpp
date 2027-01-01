@@ -874,6 +874,13 @@ void CheckExportModel() {
           "without the ONNX exporter: package and safetensors");
     Check(AvailableFormats(true).size() == 3 && !IsAvailable(cyxwiz::ModelFormat::GGUF, true),
           "ONNX when built; GGUF never offered");
+    Check(UnavailableReason(cyxwiz::ModelFormat::ONNX, false, true).find("build") != std::string::npos &&
+              UnavailableReason(cyxwiz::ModelFormat::ONNX, true, false).find("prediction") != std::string::npos &&
+              UnavailableReason(cyxwiz::ModelFormat::ONNX, true, true).empty(),
+          "an unavailable ONNX request explains the build or model constraint");
+    Check(!IsAvailable(cyxwiz::ModelFormat::ONNX, true, false) &&
+              IsAvailable(cyxwiz::ModelFormat::Safetensors, true, false),
+          "weights remain available independently of ONNX eligibility");
     const std::string path = DefaultPath("D:/tmp/project", "D:/tmp/project/cyxgraph/sentiment_lstm.cyxgraph",
                                          cyxwiz::ModelFormat::CyxModel);
     Check(path == (std::filesystem::path("D:/tmp/project") / "exports" / "sentiment_lstm.cyxmodel").string(),

@@ -4,6 +4,7 @@
 #include "core/machine_capability.h"
 #include "core/node_options.h"
 #include "core/node_status.h"
+#include "core/own_work.h"
 #include "core/start_with_computer.h"
 
 #include <grpcpp/grpcpp.h>
@@ -89,6 +90,13 @@ public:
     // The node ends: a change now would not be kept, or would bring it back into
     // the server's list. Everything else is answered until Stop.
     void NodeEnds() { ending_ = true; }
+
+    // Whether the owner's own programs keep the card busy that jobs train on: every ten seconds
+    // from Start on, in the thread that measures. Changes what the central server offers.
+    void SeeOwnWork();
+    // The same, seen by somebody else. `card`: as Windows counts it, empty: none is lent;
+    // `use`: empty: the counters did not answer; `program`: that uses the most, empty: not known
+    void SeeOwnWork(const std::string& card, const std::optional<core::CardUse>& use, const std::string& program, std::int64_t now);
 
     // How the node is doing now
     core::NodeStatus Status() const;
@@ -211,6 +219,8 @@ private:
     // What this machine can do. Kept until GoOn, which follows each check of the devices,
     // or until they are measured anew: the window asks for it every few seconds.
     std::shared_ptr<const cyxwiz::MachineCapability> Capability();
+    // The card that jobs train on, as the counters of Windows call it; empty: none, or not known
+    std::string LentCard() const;
     // Offline or not, as the node remembers it: after a start, and after what makes it
     // leave the server, which ends that choice
     void OfflineAsRemembered();
@@ -237,6 +247,13 @@ private:
     mutable std::mutex models_problem_mutex_;
     std::string models_problem_;  // why they are not served though they should be
     std::atomic<bool> ending_{false};
+
+    core::CardCounters card_counters_;  // these two are of the thread that looks
+    std::pair<std::uint32_t, std::string> busiest_;  // a process and what it is called
+    std::atomic<bool> sees_own_use_{core::CardCounters::Known()};
+    mutable std::mutex own_work_mutex_;
+    core::OwnWork own_work_;
+    std::string own_program_, lent_card_;
 
     std::unique_ptr<grpc::Server> server_;
     std::atomic<bool> running_{false};

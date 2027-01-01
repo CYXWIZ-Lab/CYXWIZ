@@ -5,9 +5,11 @@
 #include "loss_node_types.h"
 #include "recurrent_configuration_policy.h"
 #include "speaker_layers.h"
+#include "tensor_index_select.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -71,12 +73,77 @@ inline nlohmann::json AudioSettings(const gui::MLNode& source, const gui::MLNode
     if (feature->type == T::MFCC) args["n_mfcc"] = spec.n_mfcc;
     return args;
 }
+inline bool HasPrimaryChain(const std::vector<const gui::MLNode*>& nodes, const std::vector<gui::NodeLink>& links) {
+    for (size_t j = 1; j < nodes.size(); ++j) {
+        const auto& from = *nodes[j - 1];
+        const auto& to = *nodes[j];
+        if (from.outputs.empty() || to.inputs.empty() ||
+            std::none_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                return link.from_node == from.id && link.from_pin == from.outputs.front().id &&
+                       link.to_node == to.id && link.to_pin == to.inputs.front().id;
+            })) return false;
+    }
+    return true;
+}
+
+// A fixed-shape sample selection, optionally followed by Squeeze. As in
+// ModelBuilder, Squeeze is a reshape of each sample and never removes a row.
+inline nlohmann::json Selection(const gui::MLNode& source, const gui::MLNode& pick, const gui::MLNode* squeeze) {
+    using speaker_layer_detail::Text;
+    const auto shape = nlohmann::json::parse(Text(source.parameters, "shape", ""), nullptr, false);
+    const size_t limit = (std::numeric_limits<int>::max)();
+    if (!shape.is_array() || shape.empty())
+        throw std::invalid_argument(pick.name + ": set the input sample shape before exporting selection");
+    std::vector<size_t> sample;
+    size_t count = 1;
+    for (const auto& n : shape) {
+        if (!n.is_number_unsigned() || !n.get<uint64_t>() || n.get<uint64_t>() > limit / count)
+            throw std::invalid_argument(pick.name + ": invalid or oversized sample shape");
+        sample.push_back(n.get<size_t>());
+        count *= sample.back();
+    }
+    TensorIndexSelection selection;
+    try {
+        selection = ResolveTensorIndexSelection(pick.parameters, sample);
+    } catch (const std::invalid_argument& error) {
+        throw std::invalid_argument(pick.name + ": " + error.what());
+    }
+    auto& extent = sample[static_cast<size_t>(selection.dim)];
+    if (selection.indices.size() > limit / (count / extent))
+        throw std::invalid_argument(pick.name + ": selected sample is too large");
+    extent = selection.indices.size();
+    if (squeeze) {
+        int axis = -1;
+        if (!sequence_parameter::ParseInteger(Text(squeeze->parameters, "dim", "-1"), axis))
+            throw std::invalid_argument(squeeze->name + ": Squeeze dim must be an integer");
+        if (axis == -1) {
+            sample.erase(std::remove(sample.begin(), sample.end(), 1), sample.end());
+        } else {
+            if (axis < 0) axis += static_cast<int>(sample.size());
+            if (axis < 0 || static_cast<size_t>(axis) >= sample.size() || sample[static_cast<size_t>(axis)] != 1)
+                throw std::invalid_argument(squeeze->name + ": Squeeze requires a singleton sample dimension");
+            sample.erase(sample.begin() + axis);
+        }
+        if (sample.empty()) sample.push_back(1);
+    }
+    return {{"input", shape}, {"axis", selection.dim}, {"indices", selection.indices},
+            {"output", sample}, {"reshape", int(squeeze != nullptr)}};
+}
+
 inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const std::vector<gui::NodeLink>& links,
-                            const std::map<int, int>& counted, bool& audio_batch, AudioSources sources) {
+                            const std::map<int, int>& counted, bool& audio_batch, AudioSources sources,
+                            bool& selection_only) {
     using T = gui::NodeType;
     using namespace speaker_layer_detail;
     size_t end = nodes.size();
     if (end && nodes.back()->type == T::Output) --end;
+    const bool select = end >= 2 && nodes.front()->type == T::DataInput && nodes[1]->type == T::TensorIndexSelect;
+    const auto* squeeze = select && end >= 3 && nodes[2]->type == T::Squeeze ? nodes[2] : nullptr;
+    if (select && end == (squeeze ? 3u : 2u) && links.size() == nodes.size() - 1 && HasPrimaryChain(nodes, links)) {
+        selection_only = true;
+        const nlohmann::json config = {{"selection", Selection(*nodes.front(), *nodes[1], squeeze)}};
+        return "\nCONFIG = " + config.dump(4) + "\n";
+    }
     if (end < 5 || nodes.front()->type != T::DataInput || nodes[end - 1]->type != T::Adam) return {};
     const auto& loss = *nodes[end - 2];
     const bool angular = loss.type == T::AngularMarginLoss;
@@ -100,7 +167,9 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
     if (pool) ++i;
     const bool embedding = angular && nodes[i]->type == T::Dense;
     if (embedding) ++i;
-    if ((!pool && !recurrent) || (tokens && pool) || i != end - 3) return {};
+    if (select) {
+        if (audio || angular || tokens || i + (squeeze ? 2 : 1) != end - 3) return {};
+    } else if ((!pool && !recurrent) || (tokens && pool) || i != end - 3) return {};
 
     // Topological order alone does not imply that the model is a chain.
     // An optional second edge carries Data Loader labels to the loss.
@@ -115,19 +184,17 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
         if (audio) throw std::invalid_argument("Audio export requires one input chain and optional loader labels");
         return {};
     }
-    for (size_t j = 1; j < nodes.size(); ++j) {
-        const auto& from = *nodes[j - 1];
-        const auto& to = *nodes[j];
-        if (from.outputs.empty() || to.inputs.empty() ||
-            std::none_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
-                return link.from_node == from.id && link.from_pin == from.outputs.front().id &&
-                       link.to_node == to.id && link.to_pin == to.inputs.front().id;
-            })) return {};
-    }
+    if (!HasPrimaryChain(nodes, links)) return {};
     size_t width = 0;
     constexpr size_t limit = std::numeric_limits<int>::max();
     nlohmann::json config = {{"cell", ""}, {"pool", 0}, {"embedding", 0}, {"tokens", int(tokens)}};
-    if (audio) {
+    if (select) {
+        config["selection"] = Selection(*nodes.front(), *nodes[1], squeeze);
+        const auto& selected = config["selection"]["output"];
+        if (selected.size() != 1)
+            throw std::invalid_argument(head.name + ": select and squeeze to one vector per sample before Dense");
+        width = selected[0].get<size_t>();
+    } else if (audio) {
         if (tokens || loss.type == T::MSELoss)
             throw std::invalid_argument("Audio batches require one class label per recording");
         config["audio"] = AudioSettings(*nodes.front(), pipeline.feature, width);
@@ -192,8 +259,8 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
         config["grow_epochs"] = schedule.grow_epochs;
     } else {
         config["units"] = Whole(head.parameters, "units", tokens ? "128" : "64", 1, "Dense width");
-        if (tokens && width > limit / config["units"].get<size_t>())
-            throw std::invalid_argument("Time Distributed weight count exceeds the device index range");
+        if ((tokens || select) && width > limit / config["units"].get<size_t>())
+            throw std::invalid_argument(head.name + ": weight count exceeds the device index range");
     }
     config["objective"] = angular ? "angular" : loss.type == T::MSELoss ? "mse" : "cross_entropy";
     const auto& opt = nodes[end - 1]->parameters;
@@ -221,6 +288,14 @@ class GeneratedModel:
     def __init__(self):
         _prepare_device()
         self.network = cx.Sequential()
+        self._backward_shape = None
+        if "selection" in CONFIG:
+            selection = CONFIG["selection"]
+            self.network.add_index_select(selection["axis"], selection["indices"])
+            if selection["reshape"]:
+                self.network.add_reshape(selection["output"])
+            if "objective" not in CONFIG:
+                return
         if "audio" in CONFIG:
             self._recordings = {}
             self._recording_paths = set()
@@ -248,15 +323,43 @@ class GeneratedModel:
             self.loss = cx.MSELoss() if CONFIG["objective"] == "mse" else cx.CrossEntropyLoss()
         self.optimizer = cx.Adam(*CONFIG["adam"])
 
+    def _check_input(self, x, lengths):
+        self._backward_shape = None
+        if "selection" in CONFIG:
+            if lengths is not None:
+                raise ValueError("Index selection reads fixed positions and does not apply sequence lengths")
+            if list(x.shape()[1:]) != CONFIG["selection"]["input"]:
+                raise ValueError("Input shape must match the fixed sample shape before index selection")
+
     def forward(self, x, training=False, lengths=None):
+        self._check_input(x, lengths)
         self.network.set_training(training)
-        return self.network.forward(x, lengths)
+        output = self.network.forward(x, lengths)
+        if training:
+            self._backward_shape = tuple(output.shape())
+        return output
+
+    def backward(self, gradient):
+        if self._backward_shape is None:
+            raise RuntimeError("Call forward with training=True before backward")
+        if tuple(gradient.shape()) != self._backward_shape:
+            raise ValueError("Gradient shape must match the model output")
+        self._backward_shape = None
+        return self.network.backward(gradient)
 
     def predict(self, x, lengths=None):
+        self._check_input(x, lengths)
         return self.network.predict(x, lengths)
 
+)PY";
+
+inline constexpr char kTrain[] = R"PY(
     def train_batch(self, x, targets, lengths=None, *, epoch=1):
-        """Use Int32 [batch, steps] for token labels or one target per sequence otherwise."""
+        """Use Float32 targets shaped like the output for MSE. Supply Int32 class IDs per token or sequence for classification."""
+        self._check_input(x, lengths)
+        if "selection" in CONFIG and CONFIG["objective"] == "cross_entropy":
+            if tuple(targets.shape()) != (x.shape()[0],):
+                raise ValueError("Index selection requires one class label per sample")
         if CONFIG["tokens"]:
             if tuple(targets.shape()) != tuple(x.shape()[:2]):
                 raise ValueError("Token labels must match the batch and step dimensions")
@@ -282,7 +385,9 @@ inline constexpr char kMain[] = R"PY(
 
 if __name__ == "__main__":
     model = GeneratedModel()
-    if "audio" in CONFIG:
+    if "objective" not in CONFIG:
+        print("Model ready. Call model.forward(x, training=True) followed by model.backward(gradient).")
+    elif "audio" in CONFIG:
         print("Model ready. Call model.train_audio(paths, labels) or model.predict_audio(paths).")
     else:
         print("Model ready. Supply prepared sequence batches to model.train(batches, epochs).")

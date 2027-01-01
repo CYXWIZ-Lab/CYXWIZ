@@ -36,6 +36,12 @@ inline std::string Error(const NeuralOpRequest& r) {
         r.sliding_window > limit) {
         return "attention sizes exceed the int range";
     }
+    // Fused providers receive each row's Int32 key count packed as a
+    // Float32 tensor. Beyond the consecutive integer range a rounded count
+    // can expose a padded key or hide a real key. ArrayFire masks in Int32.
+    if (r.key_lengths && r.kv_seq > (size_t{1} << std::numeric_limits<float>::digits)) {
+        return "attention key lengths exceed exact Float32 integer precision";
+    }
     return {};
 }
 

@@ -1,9 +1,14 @@
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <optional>
 #include <string>
 #include <filesystem>
 #include <system_error>
@@ -98,6 +103,61 @@ inline std::string WhyNotWritten() {
     if (error == ENOSPC) return "the disk of this node is full";
     return error ? std::generic_category().message(error) : std::string("the disk of this node did not take it");
 }
+
+// How the node looks at a disk. A test gives another answer.
+inline std::function<std::filesystem::space_info(const std::filesystem::path&, std::error_code&)>& LookAtDisk() {
+    static std::function<std::filesystem::space_info(const std::filesystem::path&, std::error_code&)> look =
+        [](const std::filesystem::path& folder, std::error_code& ec) { return std::filesystem::space(folder, ec); };
+    return look;
+}
+
+// How many bytes jobs may still bring to `folder`, which may not be there yet: a tenth of the
+// disk stays free for whoever owns this computer, or 10 GB of a large one. None: the disk does
+// not say.
+inline std::optional<std::uint64_t> RoomForJobs(const std::filesystem::path& folder) {
+    std::error_code ec;
+    auto disk = LookAtDisk()(folder, ec);
+    for (auto at = folder; ec == std::errc::no_such_file_or_directory && at.has_relative_path();) {
+        at = at.parent_path();
+        disk = LookAtDisk()(at, ec);
+    }
+    if (ec) return std::nullopt;
+    const std::uint64_t kept = std::min<std::uint64_t>(disk.capacity / 10, 10ull << 30);
+    return disk.available > kept ? disk.available - kept : 0;
+}
+
+inline constexpr const char* kDiskIsFull = "the disk of this node is full, up to what it keeps free for its owner";
+
+// Why a job may not bring this many bytes more to `folder`; empty: it may.
+inline std::string NoRoomFor(const std::filesystem::path& folder, std::uint64_t bytes) {
+    const auto room = RoomForJobs(folder);
+    if (!room || bytes <= *room) return {};  // no answer: the write says it
+    if (*room >> 20 == 0) return kDiskIsFull;
+    return "the disk of this node has room for " + std::to_string(*room >> 20) + " MB more, beside what it keeps free";
+}
+
+// Why this node can take no job's data at all; empty: it can. `spare`: so much more has to be free.
+inline std::string DiskProblem(std::uint64_t spare = 1ull << 20) {
+    std::optional<std::uint64_t> room;
+    try {
+        room = RoomForJobs(NodeDataRoot());
+    } catch (const std::filesystem::filesystem_error&) {  // the user's temporary folder is gone
+    }
+    if (!room) return "the disk for the data of jobs does not answer";
+    return *room < spare ? kDiskIsFull : "";
+}
+
+// Why nobody is offered this node for its disk. One that was full needs 1 GB to spare: else the
+// node would come and go with every heartbeat. Who has it reserved needs no more than some room.
+inline std::string DiskKeepsItOffOffer() {
+    static std::atomic<bool> before{false};
+    const auto problem = DiskProblem(before ? 1ull << 30 : 1ull << 20);
+    before = !problem.empty();
+    return problem;
+}
+
+// So much is written between two looks at the disk
+inline constexpr std::uint64_t kBetweenLooksAtDisk = 64ull << 20;
 
 // How long a job that did not finish can still go on from its checkpoints here.
 inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};

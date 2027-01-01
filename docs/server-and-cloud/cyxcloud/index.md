@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-26
 related:
   - architecture.md
   - storage-node.md
@@ -38,6 +38,7 @@ checked against its hash when it is read back.
 | Store and fetch files: website Drive, CLI, HTTP API | Drive, `cyxcloud`, curl | [Use CyxCloud](use-cyxcloud.md) |
 | Decide whether CyxCloud fits | | [Why CyxCloud](why-cyxcloud.md) |
 | Train from a dataset in CyxCloud | The Engine: Data Input > **CyxCloud**, or the Cloud Browser | [Train from a CyxCloud dataset](../../distributed-training/cloud-datasets.md) |
+| See who can read your datasets, share, publish or delete them | The Engine's Cloud Browser | [See and share your cloud datasets](../../distributed-training/cloud-browser.md) |
 | Upload, list, download or share datasets from a terminal | The `cyxcloud` CLI | [The cyxcloud CLI](cli.md) |
 | Lend disk space | A storage node (`cyxcloud node init`, `start`) | [Run a storage node](storage-node.md) |
 | Run your own CyxCloud | The gateway, Postgres, Redis, storage nodes | [Run CyxCloud](run-cyxcloud.md) |

@@ -7,11 +7,12 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: server-and-cloud
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-26
 related:
   - why-cyxcloud.md
   - cli.md
   - ../../distributed-training/cloud-datasets.md
+  - ../../distributed-training/cloud-browser.md
   - architecture.md
   - front-door.md
 ---
@@ -192,12 +193,16 @@ in the same bucket as your Drive files.
 
 Datasets are what the Engine and server nodes read. In the Engine, sign in
 (**Account**, top right), open the Cloud Browser (sidebar, **Network**
-group), right-click a dataset and choose **Use for Training**. A Data Input
+group) and select **Use** on a dataset's row. A Data Input
 then names a file in the dataset, and the server node you train on streams
 it from the gateway with an access token scoped to that dataset. Remote
 training reads Arrow IPC or Parquet files. The full steps are on
 [Train from a CyxCloud dataset](../../distributed-training/cloud-datasets.md);
 the calls behind it are on [Dataset services](datasets.md).
+
+The Cloud Browser also shows who can read each dataset, shares one with a
+person by email address, makes it public and deletes it: see
+[See and share your cloud datasets](../../distributed-training/cloud-browser.md).
 
 For a node you start yourself, `cyxcloud token create example-notes --ttl 2h`
 prints a dataset access token (1 minute to 30 days).
@@ -213,8 +218,10 @@ prints a dataset access token (1 minute to 30 days).
   are not encrypted before they are split. Storage node owners hold pieces
   of your files (never a whole file). Do not store secrets in CyxCloud yet.
 - Every byte passes through the one gateway.
-- `cyxcloud dataset rm` removes the dataset and its access tokens; its files
-  stay stored, and no command deletes them yet.
+- Deleting a dataset, also with `cyxcloud dataset rm`, erases its files from
+  every storage node. Two cases differ: data public for longer than 24 hours
+  stays public, and files that came from your Drive stay in Drive. An older
+  server removes only the dataset and its access tokens and keeps the files.
 
 ## If something goes wrong
 

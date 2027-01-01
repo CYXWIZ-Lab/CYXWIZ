@@ -270,6 +270,7 @@ NodeDisplayInfo GRPCClient::ConvertNodeInfo(const cyxwiz::protocol::NodeInfo& pr
     info.name = proto.name();
     info.region = proto.region();
     info.is_online = proto.is_online();
+    info.used_by_owner = !info.is_online && proto.not_offered() == cyxwiz::protocol::NOT_OFFERED_OWNER_USES_IT;
 
     // Network endpoint
     info.ip_address = proto.ip_address();
@@ -340,7 +341,8 @@ NodeDisplayInfo GRPCClient::ConvertNodeInfo(const cyxwiz::protocol::NodeInfo& pr
 
 bool GRPCClient::ListNodes(std::vector<NodeDisplayInfo>& out_nodes,
                             bool online_only,
-                            int page_size) {
+                            int page_size,
+                            bool also_used_by_owner) {
     if (!connected_ || !node_discovery_stub_) {
         last_error_ = "Not connected to server";
         spdlog::error(last_error_);
@@ -350,6 +352,7 @@ bool GRPCClient::ListNodes(std::vector<NodeDisplayInfo>& out_nodes,
     try {
         cyxwiz::protocol::ListNodesRequest request;
         request.set_online_only(online_only);
+        request.set_also_used_by_owner(also_used_by_owner);
         request.set_page_size(page_size);
 
         cyxwiz::protocol::ListNodesResponse response;

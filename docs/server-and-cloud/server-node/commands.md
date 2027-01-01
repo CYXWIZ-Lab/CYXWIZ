@@ -59,6 +59,7 @@ The node remembers all of it: after a restart it goes online by itself.
 | `check-devices` | Checks every device: each trains small tests, and the results are compared with known answers. Then it measures the speed of those that passed. It takes some minutes, and the node takes no job meanwhile. It does not begin while a job is there or somebody has the machine reserved. `check-devices --stop` ends it; what it has not finished keeps its earlier result. |
 | `offline` | Nobody new gets in, and the server is told at once. Whoever has the machine reserved keeps it to the end of the reservation, also when they extend it. It counts over a restart. |
 | `online` | Others can reserve the machine again. |
+| `set offer-while-in-use yes` | Others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep its graphics card busy. `no`, as it is from the start: not meanwhile. It counts at once. |
 | `jobs` | The last ten jobs, how each ended and why. `--last N` shows as many as you say. |
 | `stop-job [ID] --now` | Stops the job that runs, with a checkpoint. With several jobs, give the id it prints. Without `--now` it only says that this [lowers the machine's reputation score](run-a-server-node.md#leaving-a-reservation-early). |
 | `logs` | The last 20 lines of the node's log. `--last N`, `--level warning` (only warnings and errors; also `debug`, `info`, `error`), `--follow` (goes on until Ctrl+C; when the node stops it ends with 3). |

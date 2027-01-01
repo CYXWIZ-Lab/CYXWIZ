@@ -65,14 +65,10 @@ contain the Engine only; a server node is built from the source tree.
    The node cleans `cyxwiz-node` when it starts, unless another node on this
    computer uses it, and leaves what lies beside it alone. The checkpoints of
    unfinished jobs stay for seven days.
-2. **Get the P2P secret** from whoever runs the central server you will
-   register with, and save it in a file only your user can read (on Linux
-   and macOS, `chmod 600`). The daemon does not start without it. See
-   [Run a server node](run-a-server-node.md#what-the-node-needs).
-3. **Open the P2P port** (50052) in the firewall for the machines whose
+2. **Open the P2P port** (50052) in the firewall for the machines whose
    Engines will train on this node. Keep every other node port closed to
    other machines; [Ports](../ports.md) says why for each one.
-4. Optional, macOS: sign the programs with the entitlements file to read
+3. Optional, macOS: sign the programs with the entitlements file to read
    temperatures and power. See [Temperature and power on macOS](macos-sensors.md).
 
 ## Check it
@@ -100,8 +96,8 @@ the node can take training jobs:
 | **Verified routes** | No device route passed verification here, or a verified device has changed since (a new driver, another card): run `--verify-devices`. FAIL when no verified route is still current, WARN when some are. |
 | **Training benchmark** | No measurement yet; the node reports a compute score of 0. Run `--benchmark`. |
 | **Compute preference** | The preferred device saved on this machine is not a currently verified route. |
-| **Job data folder** | The folder is not writable, or has little free space. |
-| **Central server** | The central server address does not answer. |
+| **Job data folder** | FAIL: the folder is not writable, or its disk has only what the node keeps free (a tenth, or 10 GB of a large one): it takes no job then. WARN: there is room for less than 10 GB of data. |
+| **Central server** | The central server address does not answer. Nobody new can reserve this node until it does. |
 
 Then run `--benchmark` once. It measures training throughput on every
 verified route and saves the result; the node reports it when it

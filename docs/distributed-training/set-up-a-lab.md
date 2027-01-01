@@ -53,8 +53,7 @@ flowchart TB
    the server side serves central on 50051, the gateway on 50060 (gRPC) and
    8180 (HTTP), and sign-in on 3002; with one, a single port (8000, or 443
    with TLS).
-4. **Build and start each server node** with the P2P secret of your central
-   server. See [Run a server node](../server-and-cloud/server-node/run-a-server-node.md).
+4. **Build and start each server node**. See [Run a server node](../server-and-cloud/server-node/run-a-server-node.md).
 5. Optional: **start storage nodes** with `cyxcloud node init` and
    `cyxcloud node start`. See
    [Run a storage node](../server-and-cloud/cyxcloud/storage-node.md).
@@ -70,8 +69,8 @@ flowchart TB
 
 ## Rules for the lab
 
-- **Secrets stay on each machine**, readable by their owner only: the P2P
-  secret file, storage node keys and access secrets, sign-in files. Never in
+- **Secrets stay on each machine**, readable by their owner only: the
+  central server's ticket key, storage node keys and access secrets, sign-in files. Never in
   a repository, never in a log or a screenshot.
 - **Keep the lab private.** Jobs run without a sandbox and the traffic to a
   node is not encrypted; see

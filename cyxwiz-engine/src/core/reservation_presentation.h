@@ -24,9 +24,15 @@ struct ReservationNodeFacts {
     long long jobs_completed = 0;
     std::string region;
     bool online = false;
+    bool used_by_owner = false;      // not online: its owner's own programs use the card
     double price_usd_per_hour = 0.0; // <= 0: the node lists no dollar price
     bool free_tier = false;
 };
+
+// "Online", "Busy with its owner's own work" or "Offline"
+std::string NodeStateText(const ReservationNodeFacts& node);
+// "3 nodes available · 1 busy with its owner's own work"
+std::string NodeCountText(std::size_t online, std::size_t used_by_owner);
 
 // ---- Reserve ---------------------------------------------------------------
 

@@ -99,8 +99,6 @@ void PrintUsage(const char* program) {
               << "  --config=PATH        Config file (default: the first of ./config/server_config.yaml,\n"
               << "                       ./server_config.yaml, ../config/server_config.yaml, then\n"
               << "                       %APPDATA%/CyxWiz or ~/.config/cyxwiz/server_config.yaml)\n"
-              << "  --p2p-secret-file=PATH File holding the secret the central server signs Engine\n"
-              << "                       tokens with ([jwt].p2p_secret); keep it to its owner (chmod 600)\n"
               << "  --group-coordinator=ADDR Join the training group this coordinator runs (HOST:PORT or\n"
               << "                       https://HOST:PORT); with --group-ticket-file\n"
               << "  --group-ticket-file=PATH File holding this node's ticket for that group; keep it to its\n"
@@ -142,9 +140,6 @@ struct DaemonConfig {
     std::string group_ticket_file;
     bool group_ticket_on_command_line = false;  // --group-ticket=: refused
     std::string group_memory_cap_mb;
-    std::filesystem::path p2p_secret_file;
-    bool p2p_secret_on_command_line = false;  // --p2p-secret=: refused
-    std::string p2p_secret;                   // read from p2p_secret_file
     std::vector<std::string> options;  // those of a running node as they were given, without --config
 
     // From the settings with the options over them (WithOptions)
@@ -157,7 +152,6 @@ struct DaemonConfig {
         auth_api_url = cfg.auth_api_url;
         http_address = cfg.http_api_address;
         http_port = cfg.http_api_port;
-        p2p_secret_file = cyxwiz::PathFromText(cfg.p2p_secret_file);
     }
 };
 
@@ -423,10 +417,6 @@ DaemonConfig ParseArgs(int argc, char** argv) {
         } else if (std::strncmp(argv[i], "--config=", 9) == 0) {
             config.config_path = argv[i] + 9;
             continue;
-        } else if (std::strncmp(argv[i], "--p2p-secret-file=", 18) == 0) {
-            config.p2p_secret_file = argv[i] + 18;
-        } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0 || std::strcmp(argv[i], "--p2p-secret") == 0) {
-            config.p2p_secret_on_command_line = true;
         } else if (std::strncmp(argv[i], "--group-coordinator=", 20) == 0) {
             config.group_coordinator = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--group-ticket-file=", 20) == 0) {
@@ -475,10 +465,6 @@ int main(int argc, char** argv) {
         if (!one_shot) cyxwiz::servernode::core::StartNodeLog(cyxwiz::servernode::NodeLogFile({}, {}), "info");
         return 1;
     };
-    if (cli_config.p2p_secret_on_command_line) {
-        return refuse("--p2p-secret= puts the secret where every user of this machine can read it "
-                      "(the process list). Write it to a file only you can read and pass --p2p-secret-file=PATH");
-    }
     if (cli_config.group_ticket_on_command_line) {
         return refuse("--group-ticket= puts the ticket where every user of this machine can read it "
                       "(the process list). Write it to a file only you can read and pass --group-ticket-file=PATH");
@@ -516,13 +502,6 @@ int main(int argc, char** argv) {
 
     if (!cli_config.ipc_address.empty()) daemon_config.ipc_address = cli_config.ipc_address;
     if (!cli_config.inference_address.empty()) daemon_config.inference_address = cli_config.inference_address;
-    // The config's secret file is relative to the config file; --p2p-secret-file
-    // to the folder the daemon starts in.
-    if (!cli_config.p2p_secret_file.empty()) {
-        daemon_config.p2p_secret_file = cli_config.p2p_secret_file;
-    } else if (!daemon_config.p2p_secret_file.empty() && daemon_config.p2p_secret_file.is_relative()) {
-        daemon_config.p2p_secret_file = std::filesystem::path(config_path).parent_path() / daemon_config.p2p_secret_file;
-    }
     daemon_config.run_benchmark = cli_config.run_benchmark;
     daemon_config.run_doctor = cli_config.run_doctor;
     daemon_config.verify_devices = cli_config.verify_devices;
@@ -569,25 +548,6 @@ int main(int argc, char** argv) {
     cyxwiz::servernode::core::StartNodeLog(
         cyxwiz::servernode::NodeLogFile(node_config.log_file, config_path), node_config.log_level);
 
-    // Engine jobs are accepted only with a token signed by the central server;
-    // without the secret the node could not check them, so it does not start.
-    if (daemon_config.p2p_secret_file.empty()) {
-        spdlog::error("No P2P secret: pass --p2p-secret-file=PATH or set network.p2p_secret_file "
-                      "(the file holds the central server's jwt.p2p_secret)");
-        cyxwiz::Shutdown();
-        return 1;
-    }
-    {
-        const auto secret = cyxwiz::servernode::core::ReadSecretFile(daemon_config.p2p_secret_file);
-        if (!secret.error.empty()) {
-            spdlog::error("P2P secret: {}", secret.error);
-            cyxwiz::Shutdown();
-            return 1;
-        }
-        daemon_config.p2p_secret = secret.secret;
-        spdlog::info("P2P secret read from {}", cyxwiz::PathText(daemon_config.p2p_secret_file));
-    }
-
     // What this node remembers of its last run at this server; else a name of its
     // own until the server gives it an id.
     const auto user_dir = cyxwiz::servernode::NodeUserDir();
@@ -623,7 +583,8 @@ int main(int argc, char** argv) {
         if (!daemon_config.config_path.empty() && backend_config_mgr) {
             backend_config_mgr->Load(daemon_config.config_path);
         }
-        cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs);
+        cyxwiz::servernode::SetJobLimits(node_config.training_enabled, node_config.max_concurrent_jobs,
+                                         node_config.offered_while_in_use);
 
         std::vector<cyxwiz::DeviceInfo> devices;
         LoadDeviceEvidence(devices);
@@ -647,7 +608,8 @@ int main(int argc, char** argv) {
         // The P2P service: Engines' jobs, and the one check of every job
         auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
         p2p_service->Initialize(job_executor, daemon_config.central_server,
-                              node_id, daemon_config.p2p_secret);
+                              node_id);
+        p2p_service->SetCloudGateway(node_config.CloudGatewayAddress());
 
         // The central server, as this node knows it. It goes online once the ports
         // are its own (StartHeartbeat below).
@@ -656,6 +618,9 @@ int main(int argc, char** argv) {
             node_id
         );
         node_client->SetAuthApiUrl(daemon_config.auth_api_url);
+        node_client->OnTicketKeys([service = p2p_service.get()](const std::vector<std::string>& keys) {
+            service->SetTicketKeys(keys);
+        });
         node_client->RememberIn(node_memory);
 
         // Job outcomes and the reservation end reach the Central Server
@@ -809,6 +774,7 @@ int main(int argc, char** argv) {
                 group_options.ticket = ticket.secret;
                 group_options.node_version = cyxwiz::GetVersionString();
                 group_options.memory_cap_bytes = group_memory_cap_bytes;
+                group_options.cloud_gateway = node_config.CloudGatewayAddress();
                 group_worker = std::make_unique<cyxwiz::servernode::GroupWorker>(std::move(group_options));
                 group_worker->Start();
             }

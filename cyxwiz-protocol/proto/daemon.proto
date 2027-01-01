@@ -88,6 +88,9 @@ message GPUMetrics {
     float power_watts = 12;
     bool is_nvidia = 13;           // NVML available
     bool usage_known = 14;         // this system says how busy the card is
+    float usage_others = 15;       // by programs that are not the node (0-1)
+    bool others_known = 16;
+    bool jobs_train_on_it = 17;
 }
 
 message SystemMetrics {
@@ -164,6 +167,7 @@ enum NodeState {
     NODE_STATE_OFFLINE = 7;          // by its owner's choice
     NODE_STATE_CHECKING = 8;         // its devices
     NODE_STATE_CONNECTING = 9;       // asked the server, and has no answer yet
+    NODE_STATE_OWN_WORK = 10;        // its owner's own programs use what it lends
 }
 
 // NodeStatus.next_step for a button, or for a command
@@ -187,6 +191,7 @@ message NodeStatus {
     NodeStep step = 6;
     int64 reserved_until = 7;  // Unix seconds; 0: nobody has this machine
     bool offline = 8;       // by its owner's choice, also while someone's job goes on
+    string notice = 9;      // to know beside it, with nothing to do; empty: nothing
 }
 
 // How the running node was started, so that its next start can be the same
@@ -328,6 +333,8 @@ message GetConfigResponse {
     uint64 memory_for_models_mb = 17;        // that all models together may take; 0: the usual
     uint64 usual_memory_for_models_mb = 18;  // a quarter of what is lent of the device that jobs train on
     bool serve_models_again = 19;            // after a restart
+    optional bool offered_while_in_use = 20; // also while the owner's own programs keep the lent card busy; not there: an older node
+    bool sees_own_use = 21;                  // this system tells the node of them
 }
 
 // The daemon saves these to its settings file. Jobs, models and the log follow at once;
@@ -348,6 +355,7 @@ message SetConfigRequest {
     optional bool serve_models = 15;
     optional uint64 memory_for_models_mb = 16;
     optional bool serve_models_again = 17;
+    optional bool offered_while_in_use = 18;
 }
 
 message SetConfigResponse {

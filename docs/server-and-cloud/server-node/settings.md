@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 related:
   - run-a-server-node.md
   - serve-models.md
@@ -82,7 +82,8 @@ its id, with the region "unknown".
 
 - **Address**, its examples, and whether central and sign-in answer (**Check
   again**). See [The server address](../server-address.md). Datasets come from
-  the gateway address in each job, so there is no gateway field.
+  the CyxCloud at that address; `network.cloud_gateway` in the file names one that
+  runs elsewhere.
 - **Certificate authority (optional)**, for an `https://` server whose
   certificate comes from a private CA: **Browse...**, **Clear**, and the
   CA's SHA-256 fingerprint.
@@ -94,6 +95,13 @@ as you save. A job that runs goes on when you turn jobs off;
 only new ones are refused, and the Engine shows why. Jobs that run together share
 the device, so one job at a time is the safe choice for a single graphics card. A
 reservation keeps its place between two of its jobs.
+
+**Offer this machine only while I don't use its graphics card** is on from the start.
+While your own programs keep the card busy, nobody can reserve the machine; a job that
+already runs goes on. See
+[When you use the machine yourself](run-a-server-node.md#when-you-use-the-machine-yourself).
+Where the system does not tell the node which programs use the card (macOS and Linux),
+the switch cannot be used and says so.
 
 **Models**, for [your own programs](serve-models.md):
 
@@ -142,7 +150,7 @@ network:
   server_ca_file: ""                          # private CA (PEM) for an https:// server
   central_server: localhost:50051
   auth_api_url: http://127.0.0.1:3002/api
-  p2p_secret_file: p2p.secret                 # relative to this file's folder
+  cloud_gateway: ""                           # empty: beside the central server
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
   deployment_address: 127.0.0.1:50056
@@ -152,6 +160,7 @@ network:
 training:
   enabled: true
   max_concurrent_jobs: 2
+  offered_while_in_use: false
 deployment:
   enabled: true
   memory_for_models_mb: 0                     # 0: a quarter of what you lend
@@ -166,11 +175,12 @@ logging:
 | `network.cyxwiz_server` | empty | The [server address](../server-address.md). When set it decides `central_server` and `auth_api_url`. |
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
-| `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
+| `network.cloud_gateway` | empty | The CyxCloud that jobs' data comes from, when it is not at the server address (or on port 50060 of the central server's machine). The node asks no other, whatever a job names. |
 | `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
+| `training.offered_while_in_use` | `false` | `true`: others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep the graphics card busy |
 | `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
 | `deployment.memory_for_models_mb` | `0` | The most memory that all [served models](serve-models.md#the-memory-of-models-and-jobs) together may have, in MB. `0`: a quarter of what you lend |
 | `deployment.again_after_restart` | `true` | `false`: the node does not load its models again after a restart |

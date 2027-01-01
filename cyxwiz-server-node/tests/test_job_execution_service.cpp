@@ -1,3 +1,4 @@
+// A renter's jobs on this node: who gets in, which jobs train, and how each of them ends.
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_session.hpp>
@@ -10,6 +11,7 @@
 #include <functional>
 #include <future>
 #include <random>
+#include <utility>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 
@@ -19,6 +21,7 @@
 #include "../src/remote_dataset_fetcher.h"
 #include "../src/cloud_dataset_fetcher.h"
 #include "fake_cloud_gateway.h"
+#include "ticket_key.h"
 #include "network/dataset_file_server.h"
 #include "core/arrow_dataset.h"
 #include "core/graph_compiler_dataset_hooks.h"
@@ -52,7 +55,11 @@ using namespace cyxwiz::server_node;
 using namespace cyxwiz::protocol;
 
 // Test constants
-static const std::string TEST_SECRET = "test_p2p_secret";
+// The central server's key for tickets
+const TicketKey& ServersKey() {
+    static const TicketKey key;
+    return key;
+}
 static const std::string TEST_NODE_ID = "test_node";
 static constexpr int TEST_RPC_DEADLINE_SECONDS = 12;
 
@@ -107,29 +114,11 @@ bool CloseStream(grpc::ClientReaderWriter<TrainingCommand, TrainingUpdate>* stre
     return stream->WritesDone();
 }
 
-// Helper function to generate valid JWT tokens for testing
+// A ticket as the central server gives it
 std::string GenerateTestJwt(const std::string& job_id,
                             const std::string& node_id = TEST_NODE_ID,
                             int expires_in_seconds = 3600) {
-    using jwt_traits = jwt::traits::nlohmann_json;
-
-    auto now = std::chrono::system_clock::now();
-    auto exp = now + std::chrono::seconds(expires_in_seconds);
-
-    auto token = jwt::create<jwt_traits>()
-        .set_issuer("CyxWiz-Central-Server")
-        .set_subject("test_user")
-        .set_issued_at(now)
-        .set_expires_at(exp)
-        .set_payload_claim("job_id", job_id)
-        .set_payload_claim("node_id", node_id)
-        .set_payload_claim("reservation_id", job_id)
-        .set_payload_claim("reservation_expires",
-                           jwt::basic_claim<jwt_traits>(static_cast<int64_t>(
-                               std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count())))
-        .sign(jwt::algorithm::hs256{TEST_SECRET});
-
-    return token;
+    return Ticket(job_id, node_id, std::chrono::seconds(expires_in_seconds)).sign(SignedWith(ServersKey()));
 }
 
 // Test fixture for JobExecutionService
@@ -150,7 +139,8 @@ public:
         executor = std::make_shared<cyxwiz::servernode::JobExecutor>("test_node");
 
         // Jobs train with the shared core; Central Server is not running.
-        service->Initialize(executor, "localhost:50051", "test_node", "test_p2p_secret");
+        service->Initialize(executor, "localhost:50051", "test_node");
+        service->SetTicketKeys({ServersKey().checks});
         service->SetLongestAbsence(std::chrono::seconds(1));
 
         // Start server on any free port: a fixed one collides with a node
@@ -347,11 +337,13 @@ public:
     grpc::Status RegisterNode(grpc::ServerContext*, const RegisterNodeRequest*, RegisterNodeResponse* response) override {
         response->set_status(STATUS_SUCCESS);
         response->set_node_id("test_node");
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext*, const HeartbeatRequest*, HeartbeatResponse* response) override {
         response->set_status(STATUS_SUCCESS);
         response->set_keep_alive(true);
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
 
@@ -403,7 +395,7 @@ private:
 
 TEST_CASE("JobExecutionService - Server Startup", "[p2p][service]") {
     auto test_service = std::make_unique<JobExecutionServiceImpl>();
-    test_service->Initialize(nullptr, "localhost:50051", "test_node_startup", "test_p2p_secret");
+    test_service->Initialize(nullptr, "localhost:50051", "test_node_startup");
 
     SECTION("Server starts successfully") {
         REQUIRE(test_service->StartServer("127.0.0.1:0"));
@@ -471,7 +463,7 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
                                       .set_expires_at(now + std::chrono::hours(1))
                                       .set_payload_claim("job_id", std::string("test_job_004"))
                                       .set_payload_claim("node_id", std::string(TEST_NODE_ID))
-                                      .sign(jwt::algorithm::hs256{TEST_SECRET});
+                                      .sign(SignedWith(ServersKey()));
         ConnectRequest request;
         request.set_job_id("test_job_004");
         request.set_auth_token(token);
@@ -484,6 +476,33 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
         REQUIRE(test.stub->ConnectToNode(&context, request, &response).ok());
         REQUIRE(response.status() == STATUS_ERROR);
         REQUIRE(response.error().code() == 401);
+    }
+
+    SECTION("A ticket of somebody else is refused, and so is every one before the node has a key") {
+        const TicketKey stranger;
+        ConnectRequest request;
+        request.set_job_id("test_job_005");
+        for (const bool has_key : {true, false}) {
+            if (!has_key) test.service->SetTicketKeys({});
+            request.set_auth_token(has_key ? Ticket("test_job_005", TEST_NODE_ID).sign(SignedWith(stranger))
+                                           : GenerateTestJwt("test_job_005"));
+            ConnectResponse response;
+            grpc::ClientContext context;
+            SetRpcDeadline(context);
+            REQUIRE(test.stub->ConnectToNode(&context, request, &response).ok());
+            CHECK(response.status() == STATUS_ERROR);
+            CHECK(response.error().code() == 401);
+        }
+    }
+
+    SECTION("A message larger than a graph is turned away before anybody reads it") {
+        ConnectRequest request;
+        request.set_job_id("test_job_006");
+        request.set_auth_token(std::string(20 * 1024 * 1024, 'x'));
+        ConnectResponse response;
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        CHECK(test.stub->ConnectToNode(&context, request, &response).error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
     }
 
     SECTION("Node capabilities are populated") {
@@ -988,11 +1007,12 @@ TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]"
 
     grpc::Status status;
     const auto updates = RunAsEngine(test, "sent_again", files, status);
-    // It goes on from what the first run trained, on data it fetched again; a
-    // fresh start would report the first batch of the first epoch
+    // It goes on from what the first run trained, on data it fetched again. A
+    // fresh start would report the first batch of the first epoch; stopped right
+    // after that batch, the next run reports the epoch without one of its own
     const auto progress = std::find_if(updates.begin(), updates.end(), [](const auto& u) { return u.has_progress(); });
     REQUIRE(progress != updates.end());
-    CHECK((progress->progress().current_epoch() > 1 || progress->progress().current_batch() > 1));
+    CHECK_FALSE((progress->progress().current_epoch() == 1 && progress->progress().current_batch() == 1));
     INFO(status.error_message());
     CHECK(status.ok());
     REQUIRE_FALSE(updates.empty());
@@ -1141,6 +1161,7 @@ TEST_CASE("An error on the way ends the job, not the node", "[p2p][data]") {
         const DataDir none({});
         const NoTempFolder gone;
         REQUIRE(engine.Until(files, Ended));
+        CHECK(cyxwiz::servernode::DiskProblem() == "the disk for the data of jobs does not answer");
     }
     REQUIRE(engine.update.has_error());
     CHECK(engine.update.error().error_code() == "INTERNAL");
@@ -1300,9 +1321,54 @@ TEST_CASE("The machine is measured while somebody looks or it is busy, and only 
     CHECK(collector.Measured() >= after_the_look + 2);
     ends = true;
     work.join();
-    const auto stop = std::chrono::steady_clock::now();
     collector.StopCollection();
-    CHECK(std::chrono::steady_clock::now() - stop < 500ms);
+
+    // To stop does not wait for the next second. Other programs can hold it up once, not three times
+    std::chrono::steady_clock::duration quickest = 1h;
+    for (int i = 0; i < 3; ++i) {
+        collector.StartCollection();
+        std::this_thread::sleep_for(300ms);
+        const auto stop = std::chrono::steady_clock::now();
+        collector.StopCollection();
+        quickest = std::min(quickest, std::chrono::steady_clock::now() - stop);
+    }
+    CHECK(quickest < 500ms);
+}
+
+TEST_CASE("The thread that measures looks now and then, also while nobody asks", "[metrics]") {
+    using namespace std::chrono_literals;
+    cyxwiz::servernode::core::MetricsCollector collector;
+    collector.StartCollection();
+    std::atomic<int> looks{0};
+    std::atomic<bool> hangs{false}, in_it{false};
+    collector.LookEvery(1s, [&] {
+        ++looks;
+        in_it = true;
+        while (hangs) std::this_thread::sleep_for(10ms);
+        in_it = false;
+    });
+    std::this_thread::sleep_for(4500ms);
+    CHECK(looks >= 2);
+    CHECK(looks <= 4);
+    CHECK(collector.Measured() == 0);
+
+    // One that hangs holds up who asks for two seconds, and no longer
+    hangs = true;
+    while (!in_it) std::this_thread::sleep_for(10ms);
+    const auto asked = std::chrono::steady_clock::now();
+    collector.GetCurrentMetrics();
+    CHECK(std::chrono::steady_clock::now() - asked < 5s);
+    std::thread later([&] {
+        std::this_thread::sleep_for(300ms);
+        hangs = false;
+    });
+    collector.LookEvery({}, {});
+    CHECK_FALSE(in_it);  // whom it asks can go now
+    later.join();
+    const int before = looks;
+    std::this_thread::sleep_for(1500ms);
+    CHECK(looks == before);
+    collector.StopCollection();
 }
 
 TEST_CASE("A job's time does not count the jobs before it", "[p2p][timing]") {
@@ -1847,6 +1913,120 @@ TEST_CASE("Jobs get what the owner's models leave free", "[p2p][job][models]") {
         CHECK(engine.update.error().error_message().find("5.0 GB free for jobs, beside what its owner uses") != std::string::npos);
         CHECK(central.WaitFor("job pushed_out lost by the node"));
     }
+}
+
+TEST_CASE("A job counts with what the node finds it needs, not with what it says", "[p2p][job]") {
+    namespace core = cyxwiz::servernode::core;
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    LendAll lend_all;
+    const auto route = cyxwiz::servernode::NodeJobRoute();
+    REQUIRE(route);
+    core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull << 30}});
+
+    std::uint64_t needs = 0;
+    {
+        RemoteGraphJob files;
+        auto config = FreshRemoteJob("says_little", 500, files, kLongEpochs);
+        config.set_estimated_memory(1);
+        REQUIRE(SendJobAs(test, config) == "");
+        const auto counted = [&] {
+            core::JobsNow jobs;
+            test.service->HoldJobs(true, [&](const core::JobsNow& here) { jobs = here; });
+            return jobs.bytes;
+        };
+        CHECK(counted() == 1);  // all the node knows before it has the data
+        EngineStream engine(test, "says_little");
+        REQUIRE(engine.Until(files, Progress));
+        needs = counted();
+        CHECK(needs > 1024 * 1024);
+        TrainingCommand command;
+        command.set_stop(true);
+        REQUIRE(engine.stream->Write(command));
+        REQUIRE(engine.Until(files, Ended));
+    }
+
+    // There is room for what the next one says, and not for what it needs
+    const auto room = static_cast<double>(cyxwiz::kAdmissionRuntimeReserveBytes + needs / 2);
+    core::SetNodeDeviceMemory(
+        {{route->type, route->device_id, static_cast<std::uint64_t>(room / cyxwiz::kAdmissionMemoryShare)}});
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("says_too_little", 2, files);
+    config.set_estimated_memory(1);
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "says_too_little");
+    REQUIRE(engine.Until(files, Ended));
+    REQUIRE(engine.update.has_error());
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.error().error_message().find("the job needs about ") != std::string::npos);
+    CHECK(engine.update.error().error_code() == "OUT_OF_MEMORY");
+    CHECK(central.WaitFor("job says_too_little cannot train"));
+}
+
+TEST_CASE("A node whose disk is full takes no job", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const std::filesystem::path&, std::error_code&) {
+        return std::filesystem::space_info{100ull << 30, 9ull << 30, 9ull << 30};
+    });
+    RemoteGraphJob files;
+    const auto refusal = SendJobAs(test, FreshRemoteJob("no_room", 2, files));
+    const auto problem = cyxwiz::servernode::DiskProblem();
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(problem == "the disk of this node is full, up to what it keeps free for its owner");
+    CHECK(refusal.find("This node cannot train now: " + problem) != std::string::npos);
+}
+
+TEST_CASE("A full disk keeps nobody out who has the machine", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files, others;
+    const auto config = FreshRemoteJob("fills_the_disk", 2, files);
+    const auto other = FreshRemoteJob("comes_new", 2, others);
+    REQUIRE(SendJobAs(test, config) == "");
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const std::filesystem::path&, std::error_code&) {
+        return std::filesystem::space_info{100ull << 30, 9ull << 30, 9ull << 30};
+    });
+    const auto again = SendJobAs(test, config);  // its Engine lost the connection
+    const auto new_one = SendJobAs(test, other);
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(again == "");
+    CHECK(new_one.find("the disk of this node is full") != std::string::npos);
+}
+
+TEST_CASE("A disk at its limit does not come and go", "[job]") {
+    using cyxwiz::servernode::DiskKeepsItOffOffer;
+    std::uint64_t room = 1ull << 30;
+    bool there = true, root_made = true;
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [&](const std::filesystem::path& at, std::error_code& ec) {
+        ec = {};
+        if (!there) ec = std::make_error_code(at == cyxwiz::servernode::NodeDataRoot() ? std::errc::io_error : std::errc{});
+        else if (!root_made && at == cyxwiz::servernode::NodeDataRoot()) ec = std::make_error_code(std::errc::no_such_file_or_directory);
+        return std::filesystem::space_info{100ull << 30, (10ull << 30) + room, (10ull << 30) + room};
+    });
+    DiskKeepsItOffOffer();  // whatever it was before, it is not full now
+    room = 5ull << 20;
+    const auto enough = DiskKeepsItOffOffer();
+    room = 0;
+    const auto full = DiskKeepsItOffOffer();
+    room = 5ull << 20;
+    const auto a_little = DiskKeepsItOffOffer();
+    const auto for_the_renter = cyxwiz::servernode::DiskProblem();
+    room = 1ull << 30;
+    const auto spare = DiskKeepsItOffOffer();
+    root_made = false;  // the folder comes with the first job
+    const auto no_folder = DiskKeepsItOffOffer();
+    there = false;  // the disk mounted there fails; the one above it does not answer for it
+    const auto gone = DiskKeepsItOffOffer();
+    there = root_made = true;
+    DiskKeepsItOffOffer();
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(enough == "");
+    CHECK(full == cyxwiz::servernode::kDiskIsFull);
+    CHECK(a_little == cyxwiz::servernode::kDiskIsFull);
+    CHECK(for_the_renter == "");  // the machine was reserved before
+    CHECK(spare == "");
+    CHECK(no_folder == "");
+    CHECK(gone == "the disk for the data of jobs does not answer");
 }
 
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
@@ -2663,6 +2843,17 @@ TEST_CASE("Remote jobs fetch the Engine's dataset files, then train", "[remote_d
         CHECK_FALSE(fetcher->Fetch("not_in_the_graph", unused, refusal));
         CHECK(refusal.find("not an input") != std::string::npos);
     }
+    // The disk is its owner's: what would fill it does not come in
+    {
+        const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const fs::path&, std::error_code&) {
+            return fs::space_info{100ull << 30, 11ull << 30, (10ull << 30) + 100};
+        });
+        fs::path unused;
+        std::string refusal;
+        CHECK_FALSE(fetcher->Fetch(dataset, unused, refusal));
+        cyxwiz::servernode::LookAtDisk() = look;
+        CHECK(refusal.find("the disk of this node is full") != std::string::npos);
+    }
 
     for (auto& reply : engine_replies) reply.join();
     engine_replies.clear();
@@ -2759,7 +2950,7 @@ TEST_CASE("Remote jobs fetch a CyxCloud dataset the Engine never ships", "[remot
             return true;
         },
         "cloud_job", work / "node_cache", /*chunk_timeout_ms=*/300, /*max_resumes=*/1);
-    CloudDatasetFetcher cloud_fetcher(work / "node_cache");
+    CloudDatasetFetcher cloud_fetcher(work / "node_cache", gateway.address());
 
     JobConfig config;
     config.set_job_id("cloud_job");
@@ -2993,7 +3184,7 @@ TEST_CASE("Doctor shows each provider check of a GPU route", "[doctor]") {
     facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
     facts.data_dir = "data";
     facts.data_dir_writable = true;
-    facts.data_dir_free_bytes = 100ull << 30;
+    facts.data_dir_room = 100ull << 30;
     const auto provider_lines = [](const std::vector<cyxwiz::servernode::DoctorCheck>& checks) {
         std::vector<cyxwiz::servernode::DoctorCheck> lines;
         for (const auto& check : checks) {
@@ -3111,7 +3302,7 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
     ready.preferred_route = std::make_pair(std::string("arrayfire_opencl"), 0);
     ready.data_dir = "D:/data";
     ready.data_dir_writable = true;
-    ready.data_dir_free_bytes = 100ull << 30;
+    ready.data_dir_room = 100ull << 30;
     ready.central_server = "localhost:50051";
     ready.central_server_reachable = true;
 
@@ -3162,15 +3353,19 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
         facts.preferred_route = std::make_pair(std::string("arrayfire_cuda"), 0);
         CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Compute preference") == DoctorStatus::Fail);
     }
-    SECTION("an unwritable data folder fails; a nearly full one warns") {
+    SECTION("an unwritable data folder fails, and so does a full one; little room warns") {
         auto facts = ready;
         facts.data_dir_writable = false;
         CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == DoctorStatus::Fail);
         facts.data_dir_writable = true;
-        facts.data_dir_free_bytes = 1ull << 30;
-        CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == DoctorStatus::Warn);
+        for (const auto& [room, status] : {std::pair{std::optional<std::uint64_t>(1ull << 30), DoctorStatus::Warn},
+                                           {std::optional<std::uint64_t>(0), DoctorStatus::Fail},
+                                           {std::optional<std::uint64_t>(), DoctorStatus::Warn}}) {
+            facts.data_dir_room = room;
+            CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == status);
+        }
     }
-    SECTION("an unreachable central server warns (P2P jobs still work)") {
+    SECTION("an unreachable central server warns: it can come back by itself") {
         auto facts = ready;
         facts.central_server_reachable = false;
         const auto result = cyxwiz::servernode::EvaluateNodeReadiness(facts);

@@ -1036,6 +1036,8 @@ Token embedding lookup: [batch, seq_len] -> [batch, seq_len, embedding_dim].
 
 - `size_t EmbeddingDim() const`
 
+- `float MaxNorm() const`
+
 ## TiedOutputProjectionModule
 
 `class cyxwiz::TiedOutputProjectionModule : public cyxwiz::Module`
@@ -1135,6 +1137,10 @@ Parameter-free sinusoidal positional encoding.
 Consumes and returns `[batch, seq_len, d_model]` tensors. Gradients pass through unchanged because the encoding is constant.
 
 - `explicit PositionalEncodingModule(size_t d_model, size_t max_sequence_length = 512)`
+
+- `size_t ModelWidth() const`
+
+- `size_t MaxSequenceLength() const`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1393,6 +1399,10 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
 
 - `TransformerEncoderModule(size_t d_model, size_t num_heads, size_t dim_feedforward, float dropout, bool norm_first, float ffn_dropout)`
 
+- `const TransformerEncoderLayer& GetLayer() const&`
+
+- `const TransformerEncoderLayer& GetLayer() const && = delete`
+
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
   Parameters:
@@ -1576,15 +1586,37 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 
 - `void ResetIncrementalState() override`
 
+- `size_t EmbedDim() const`
+
+- `size_t NumHeads() const`
+
+- `const MultiHeadAttentionOptions& Options() const&`
+
+- `const MultiHeadAttentionOptions& Options() const && = delete`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const&`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete`
+
 ## CrossAttentionModule
 
-`class cyxwiz::CrossAttentionModule : public cyxwiz::Module`
+`class cyxwiz::CrossAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader`
 
 Cross attention over MultiHeadAttentionLayer.
 
 Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, tk, embed_dim] (torch nn.MultiheadAttention(q, k, v), batch_first). Returns [batch, tq, embed_dim]; BackwardInputs returns {dQ, dK, dV}. Only the graph runtime drives it (Forward with one tensor is refused).
 
 - `CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true)`
+
+- `static constexpr size_t kKeyLengthsSlot = 0`: Key and Value describe the same positions. Their per-row lengths must agree. The output still contains one row per Query position.
+
+- `static constexpr size_t kValueLengthsSlot = 1`
+
+- `size_t SequenceLengthSlots() const override`
+
+- `void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+- `void SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -2103,6 +2135,10 @@ The target shape describes one sample. Forward preserves the leading batch dimen
 
 - `explicit ReshapeModule(std::vector<size_t> target_sample_shape)`
 
+- `const std::vector<size_t>& TargetSampleShape() const&`
+
+- `const std::vector<size_t>& TargetSampleShape() const && = delete`
+
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
   Parameters:
@@ -2212,6 +2248,14 @@ Batch-preserving tensor shape/index module.
 The target shape and dim/indices parameters address sample dimensions. The leading batch dimension is preserved automatically.
 
 - `explicit TensorShapeModule(TensorShapeOp op, std::vector<size_t> target_shape = {}, int dim = 0, std::vector<int> indices = {})`
+
+- `TensorShapeOp Operation() const`
+
+- `int SampleAxis() const`
+
+- `const std::vector<int>& Indices() const&`
+
+- `const std::vector<int>& Indices() const && = delete`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 

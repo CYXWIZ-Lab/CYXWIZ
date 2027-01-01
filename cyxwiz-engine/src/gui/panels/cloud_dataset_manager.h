@@ -100,6 +100,8 @@ private:
 
     // Error handling
     std::string last_error_;
+    // What a stream says after this panel is gone is dropped.
+    std::shared_ptr<const char> session_ = std::make_shared<const char>();
     
     // Owned DataStreamClient for auto-connection
     std::unique_ptr<network::DataStreamClient> owned_client_;

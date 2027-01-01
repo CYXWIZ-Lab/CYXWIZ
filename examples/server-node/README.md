@@ -7,7 +7,7 @@ serving the trained model to your own programs:
 
 | File | What it is |
 | --- | --- |
-| `server_config.yaml` | A starting config for `cyxwiz-server-daemon` and `cyxwiz-server-gui`: the server address (a placeholder) and the P2P secret file. Every other key keeps its default. |
+| `server_config.yaml` | A starting config for `cyxwiz-server-daemon` and `cyxwiz-server-gui`: the server address (a placeholder) alone. Every other key keeps its default. |
 | `blobs_remote.cyxgraph` | A small classifier a server node can train: Data Input, Data Split (70 / 15 / 15), Data Loader (batches of 32, 20 epochs), Dense (32) and ReLU, Dense (4), Cross Entropy, Adam (learning rate 0.005), Output. |
 | `ask_model.py` | Asks the served model about every row of the table and counts the right answers. Python 3, standard library only. |
 
@@ -43,8 +43,6 @@ Arrow IPC file.
    `./config/server_config.yaml` first.
 3. Replace `<central-server-address>` with your server address, in one of
    the forms on [The server address](../../docs/server-and-cloud/server-address.md).
-4. Save the P2P secret you got from whoever runs the server side as
-   `config/p2p.secret`, readable by your user only.
 
 ## Lend the machine without a window
 
@@ -116,5 +114,5 @@ explains the memory, the restart and what can go wrong.
   file come from the server node's source.
 
 A full remote job (reserve, ship the data, train, export) was not run for
-this example: it needs a server side with a P2P secret, which a docs build
+this example: it needs a server side, which a docs build
 does not have. Report what you see if a step differs.

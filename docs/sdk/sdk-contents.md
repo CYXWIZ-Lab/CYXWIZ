@@ -126,17 +126,17 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/activations/tanh.h` |  | `Tanh` |
 | `cyxwiz/layers/attention.h` |  | `MultiHeadAttentionLayer`, `Projection`, `ProjectionViews` |
 | `cyxwiz/layers/convolution.h` |  | `Conv1DLayer`, `Conv2DLayer`, `DepthwiseConv2DLayer`, `ConvTranspose2DLayer` |
-| `cyxwiz/layers/dense.h` |  | `DenseLayer` |
+| `cyxwiz/layers/dense.h` |  | `DenseLayer`, `ParameterViews` |
 | `cyxwiz/layers/dropout.h` |  | `DropoutLayer` |
 | `cyxwiz/layers/embedding.h` |  | `EmbeddingLayer` |
 | `cyxwiz/layers/flatten.h` |  | `FlattenLayer` |
 | `cyxwiz/layers/layer_base.h` |  | `Layer` |
 | `cyxwiz/layers/linear.h` |  | `LinearLayer`, `CosineDenseLayer` |
 | `cyxwiz/layers/linear_sparse_csr.h` |  | `LinearSparseCsrBatchView` |
-| `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer` |
+| `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `AffineViews`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer` |
 | `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer`, `AttentivePoolLayer`, `SequencePoolStatistic` |
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
-| `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
+| `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `BlockViews`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
 | `cyxwiz/layers/upsampling.h` |  | `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode` |
 | `cyxwiz/losses/audio.h` | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... | `SISDRLoss`, `StftResolution`, `MultiResolutionStftOptions`, `MultiResolutionStftLoss` |
 | `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb` |

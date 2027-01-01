@@ -25,9 +25,9 @@ Input Connected() {
     in.connected = true;
     in.gateway = "192.168.10.16:50060";
     in.account = "e2e-user@local.test";
-    static const DatasetIn datasets[] = {
-        {"3b9d2c1e-5f60-4a71-8b92-c3d4e5f60718", "berean-raw-v2", 0, 166615611, 3},
-        {"f8ccb4ed-dda2-4b37-a693-61657fd6a257", "tiny-causal-lm", 2, 6088, 2}};
+    static const DatasetRow datasets[] = {
+        MakeDatasetRow({"3b9d2c1e-5f60-4a71-8b92-c3d4e5f60718", "berean-raw-v2", 0, 166615611, 3}),
+        MakeDatasetRow({"f8ccb4ed-dda2-4b37-a693-61657fd6a257", "tiny-causal-lm", 2, 6088, 2})};
     static const FileIn files[] = {
         {"2f1c7f8e-7d3a-4b4e-9c2d-1a2b3c4d5e6f", "simplewiki_20231101.parquet", 156885218},
         {"a1", "bsb.txt", 4331393},
@@ -45,10 +45,16 @@ void CheckConnectedAndPicked() {
     Check(v.connection == "Connected to 192.168.10.16:50060 as e2e-user@local.test" && v.connection_tone == Tone::Success,
           "connection line: " + v.connection);
     Check(v.offer_open_browser && !v.offer_sign_in && !v.offer_try_again, "connected offers the Cloud browser only");
-    Check(v.datasets.size() == 2 && v.datasets[0].selected && v.datasets[0].trust == "Self" &&
-              v.datasets[0].meta == "3 files \xC2\xB7 158.9 MB" && v.datasets[1].trust == "Verified",
-          "dataset rows: " + v.datasets[0].meta);
+    Check(in.datasets[0].trust == "Self" && in.datasets[0].meta == "3 files \xC2\xB7 158.9 MB" &&
+              in.datasets[1].trust == "Verified" && in.datasets[1].name == "tiny-causal-lm",
+          "dataset rows: " + in.datasets[0].meta);
+    Check(v.dataset_name == "berean-raw-v2", "the chosen dataset: " + v.dataset_name);
     Check(Contains(v.datasets_hint, "shared with you"), "datasets hint: " + v.datasets_hint);
+    in.left_out = "Only 5,000 of your 5,350 datasets are listed here.";
+    Check(Build(in).datasets_hint == in.left_out + " Refresh after an upload. Public datasets: Cloud Browser, Use for training.",
+          "a list that is not whole says so: " + Build(in).datasets_hint);
+    in.missing = "This dataset does not exist.";
+    Check(Contains(Build(in).datasets_hint, in.missing + " " + in.left_out), "also when the node's own is missing");
     Check(v.files.size() == 3 && v.files[0].trainable && v.files[0].selected &&
               v.files[0].meta == "Parquet \xC2\xB7 149.6 MB",
           "parquet row: " + v.files[0].meta);
@@ -110,7 +116,8 @@ void CheckPickingRules() {
     in.selected_dataset_id.clear();
     in.files = {};
     v = Build(in);
-    Check(v.apply_blocked_reason == "Pick a dataset and a file" && v.files_hint == "Pick a dataset to see its files.",
+    Check(v.dataset_name.empty() && v.apply_blocked_reason == "Pick a dataset and a file" &&
+              v.files_hint == "Pick a dataset to see its files.",
           "no dataset: " + v.files_hint);
 
     in.datasets = {};
@@ -122,6 +129,10 @@ void CheckPickingRules() {
     in.loading_datasets = false;
     in.datasets_error = "deadline exceeded";
     Check(Contains(Build(in).datasets_hint, "deadline exceeded"), "list error shown");
+    in.datasets_error.clear();
+    in.missing = "This dataset does not exist.";
+    Check(Build(in).datasets_hint == "The dataset of this Data Input is not available. This dataset does not exist.",
+          "a dataset that is gone says so: " + Build(in).datasets_hint);
 }
 
 void CheckNotConnected() {
@@ -152,7 +163,7 @@ void CheckNotConnected() {
     v = Build(in);
     Check(Contains(v.connection, "Gateway unreachable at 192.168.10.16:50060 (connection refused)") && v.offer_try_again,
           "unreachable: " + v.connection);
-    Check(v.datasets.empty() && v.files.empty() && v.datasets_hint.empty(), "no lists without a connection");
+    Check(v.files.empty() && v.datasets_hint.empty(), "no lists without a connection");
 
     Input fresh;
     fresh.signed_in = true;
@@ -160,7 +171,7 @@ void CheckNotConnected() {
 }
 
 void CheckWords() {
-    Check(TrustWord(0) == "Self" && TrustWord(3) == "Attested" && TrustWord(4) == "Unverified" && TrustWord(9) == "Unverified",
+    Check(TrustWord(0) == "Self" && TrustWord(3) == "Attested" && TrustWord(4) == "Unknown source" && TrustWord(9) == "Unknown source",
           "trust words");
     Check(ShortId("2f1c7f8e-7d3a") == "2f1c7f8e" && ShortId("abc") == "abc", "short ids");
     Remembered chosen{"tiny-causal-lm", "f8", "tokens.parquet", "fa02", 3117};

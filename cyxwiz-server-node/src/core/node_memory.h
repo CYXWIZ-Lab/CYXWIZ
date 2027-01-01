@@ -49,6 +49,9 @@ struct NodeMemory {
     std::string accounts;  // the accounts service that gave sign_in and machine_key
     std::string node_id;  // empty until a server gave it one
     std::string sign_in;  // the owner's token
+    // What the server's tickets are checked with (its public keys), so that who reserved this
+    // node still gets in when it starts while the server is away
+    std::vector<std::string> ticket_keys;
     bool takes_part = false;
     std::int64_t offline_since = 0;  // by its owner's choice, who still lends it (Unix time); 0: not
     std::vector<ChosenDevice> devices;  // in the order the owner sees them

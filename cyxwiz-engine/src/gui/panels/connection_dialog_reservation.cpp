@@ -74,6 +74,7 @@ ReservationNodeFacts ConnectionDialog::FactsFor(const network::NodeDisplayInfo& 
     facts.jobs_completed = node.total_jobs_completed;
     facts.region = node.region;
     facts.online = node.is_online;
+    facts.used_by_owner = node.used_by_owner;
     facts.price_usd_per_hour = node.price_usd_equivalent;
     facts.free_tier = node.free_tier_available;
     return facts;
@@ -141,7 +142,7 @@ void ConnectionDialog::RenderReservationPanel() {
         ImGui::TextUnformatted(quote.title.c_str());
         ImGui::SameLine();
         ImGui::TextColored(Muted(), "%s", quote.subtitle.c_str());
-        RightText(node->is_online ? kVerified : kNotYet, node->is_online ? "Online" : "Offline");
+        RightText(node->is_online ? kVerified : kNotYet, NodeStateText(in.node));
 
         ImGui::Spacing();
         ImGui::TextColored(Muted(), "How long");

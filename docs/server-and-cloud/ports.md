@@ -49,7 +49,7 @@ A config file written by an earlier version may still hold `0.0.0.0:50056` and
 `0.0.0.0:50057`: change them to the values shown here.
 
 The node dials out to the central server, sign-in and, for CyxCloud
-datasets, the gateway named in each job.
+datasets, the gateway of its own server address.
 
 ## Engine
 

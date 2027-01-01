@@ -50,6 +50,13 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "LayerNorm"; }
+    struct AffineViews {
+        const Tensor& gamma;
+        const Tensor& beta;
+        float epsilon;
+    };
+    AffineViews Affine() const & { return {gamma_, beta_, eps_}; }
+    AffineViews Affine() const && = delete;
     // Lets go of the last Backward's gradients (GetParameters then gives them
     // empty) once their owner has used them; the next Backward makes new ones.
     void ReleaseGradients();

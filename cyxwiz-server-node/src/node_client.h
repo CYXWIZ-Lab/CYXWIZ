@@ -3,6 +3,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -66,6 +67,10 @@ public:
 
     // Where the machine's addresses come from; a test gives others.
     void SetLocalAddresses(std::function<std::vector<std::string>()> addresses) { local_addresses_ = std::move(addresses); }
+
+    // Hears what Engines' tickets are checked with, each time the server says something else. Set it
+    // before RememberIn, which knows what the server said last.
+    void OnTicketKeys(std::function<void(const std::vector<std::string>&)> hear) { on_ticket_keys_ = std::move(hear); }
 
     // The file with what this node remembers. It takes its id and its sign-in
     // from there, and keeps them there from now on.
@@ -228,7 +233,7 @@ private:
     void SignInRefused(const std::string& token, const std::string& reason);
     // A refused sign-in stays the node's state until there is a new one: a
     // server that goes away meanwhile does not hide it.
-    void SetLink(core::ServerLink::State state, const std::string& reason = {});
+    void SetLink(core::ServerLink::State state, const std::string& reason = {}, bool too_old = false);
     struct EndReport {
         std::variant<protocol::ReportJobCompleteFromNodeRequest, protocol::ReportReservationEndFromNodeRequest> request;
         std::int64_t until = 0;  // Unix time
@@ -236,7 +241,7 @@ private:
     void KeepReport(EndReport report);
     void ReportLoop();
     bool Send(EndReport report, grpc::ClientContext& context);  // false: it did not reach the server
-    void StoreLink(core::ServerLink::State state, const std::string& reason = {});  // with token_mutex_ held
+    void StoreLink(core::ServerLink::State state, const std::string& reason = {}, bool too_old = false);  // with token_mutex_ held
 
     std::string central_server_address_;
     // Where the sign-in is renewed (the daemon's yaml or --server). It was
@@ -260,6 +265,11 @@ private:
     std::atomic<bool> takes_part_{false};
     std::atomic<bool> must_register_{false};  // the server does not know the node, or not its devices or address of now
     std::string registered_address_;  // round_mutex_
+    void HearTicketKeys(std::vector<std::string> keys);
+    std::function<void(const std::vector<std::string>&)> on_ticket_keys_;
+    std::mutex ticket_keys_mutex_;  // also held while on_ticket_keys_ hears them
+    std::optional<std::vector<std::string>> ticket_keys_;  // none: not heard yet
+
     std::function<std::vector<std::string>()> local_addresses_ = &HardwareDetector::GetLocalAddresses;
 
     core::NodeMemoryFile* memory_ = nullptr;

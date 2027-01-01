@@ -23,6 +23,7 @@ struct ServerLink {
     State state = State::NotJoined;
     std::string reason;      // the server's or the network's own words
     std::int64_t since = 0;  // when this state began, in seconds since 1970; 0: from the start
+    bool too_old = false;    // Refused for what the server is, not for whose node this is
     bool operator==(const ServerLink&) const = default;
 };
 
@@ -35,6 +36,7 @@ struct NodeFacts {
     std::string device;           // what the next job trains on; empty: none is known
     bool device_verified = false; // and whether it passed this machine's check
     std::string devices_problem;  // why what was lent before the start cannot be lent now
+    std::string disk_problem;     // why no job's data has room here
     std::string models_problem;   // why it serves its owner no models, though it should
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved
@@ -42,6 +44,11 @@ struct NodeFacts {
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
     bool on_battery = false;      // this computer, and so it may go to sleep
+    // The owner's own programs on the lent card. They keep it busy since then, and so it is
+    // not offered; 0: it is, as far as they go
+    std::int64_t own_work_since = 0;
+    int own_use = 0;              // how much of it, in percent, when that is worth saying
+    std::string own_program;      // the one that uses the most; empty: not known
     std::int64_t not_free_until = 0;  // the last moment it was known to be in use, offline or without its server; 0: never
 };
 
@@ -55,6 +62,7 @@ enum class NodeState {
     Offline,         // by its owner's choice
     Checking,        // its devices
     Connecting,      // to its server: nobody knows yet
+    OwnWork,         // its owner's own programs use what it lends
 };
 
 // next_step for a button, or for a command
@@ -78,6 +86,7 @@ struct NodeStatus {
     NodeStep step = NodeStep::None;
     std::int64_t reserved_until = 0;  // 0: nobody has it
     bool offline = false;   // by its owner's choice, also while someone's job goes on
+    std::string notice;     // to know beside it, with nothing to do; empty: nothing
 };
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);

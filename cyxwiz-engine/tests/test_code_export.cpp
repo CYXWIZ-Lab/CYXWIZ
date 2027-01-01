@@ -1041,6 +1041,88 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
+void CheckIndexSelectExport(bool dump, gui::NodeType objective = gui::NodeType::Output) {
+    using T = gui::NodeType;
+    const auto generate = [](const std::string& axis, const std::string& index, const std::string& squeeze,
+                             std::string& error, bool classifier = false,
+                             cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyCyxWiz,
+                             const std::string& shape = "[3,5]", T loss_type = T::CrossEntropyLoss) {
+        Graph g;
+        const int data = g.Add(T::DataInput, "Steps", {{"shape", shape}});
+        const int pick = g.Add(T::TensorIndexSelect, "Pick step", {{"dim", axis}, {"indices", index}});
+        const int vector = g.Add(T::Squeeze, "Vector", {{"dim", squeeze}});
+        g.Connect(data, pick);
+        g.Connect(pick, vector);
+        if (classifier) {
+            const int head = g.Add(T::Dense, "Classes", {{"units", "2"}});
+            const int loss = g.Add(loss_type, "Loss");
+            g.Connect(vector, head);
+            g.Connect(head, loss);
+            g.Connect(loss, g.Add(T::Adam, "Adam", {{"learning_rate", "0.003"}}));
+        } else {
+            g.Connect(vector, g.Add(T::Output, "Selected"));
+        }
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, options);
+    };
+    std::string error;
+    const auto code = generate("0", " [ +01 ] ", "0", error, objective != T::Output,
+                               cyxwiz::CodeFramework::PyCyxWiz, "[3,5]", objective);
+    if (dump) {
+        if (code.empty()) {
+            std::cerr << error << "\n";
+            ++g_failures;
+        }
+        std::cout << code;
+        return;
+    }
+    const auto config = [](const std::string& source) {
+        const auto start = source.find("CONFIG = ");
+        if (start == std::string::npos) return nlohmann::json::object();
+        const auto first = start + 9;
+        const auto last = source.find("\n}", first);
+        if (last == std::string::npos) return nlohmann::json::object();
+        return nlohmann::json::parse(source.substr(first, last - first + 2));
+    };
+    auto selection = config(code)["selection"];
+    Check(error.empty() && selection["axis"] == 0 && selection["indices"] == nlohmann::json::array({1}) &&
+              selection["output"] == nlohmann::json::array({5}) && Contains(code, ".add_index_select(") &&
+              Contains(code, ".add_reshape("),
+          "PyCyxWiz selects and squeezes a sample step, preserving the batch: " + error);
+    Check(Contains(code, "self.network.backward(gradient)") && !Contains(code, "def train(") &&
+              !Contains(code, "loss.backward()"),
+          "selection alone exposes the native backward pass without inventing a loss");
+    const auto negative = generate("-2", "-1", "-1", error);
+    auto last = config(negative)["selection"];
+    Check(error.empty() && last["axis"] == 0 && last["indices"] == nlohmann::json::array({-1}) &&
+              last["output"] == nlohmann::json::array({5}),
+          "negative axes and squeeze-all apply only to sample dimensions");
+    const auto train = generate("0", "1", "0", error, true);
+    auto settings = config(train);
+    Check(error.empty() && settings["input_size"] == 5 && settings["units"] == 2 &&
+              settings["objective"] == "cross_entropy" && Contains(train, "self.network.train_batch(") &&
+              Contains(train, "one class label per sample") && !Contains(train, "loss.backward()"),
+          "the selected token trains through native Dense, Cross Entropy and Adam: " + error);
+    const auto regression = generate("0", "1", "0", error, true, cyxwiz::CodeFramework::PyCyxWiz, "[3,5]", T::MSELoss);
+    Check(error.empty() && config(regression)["objective"] == "mse" && Contains(regression, "cx.MSELoss()") &&
+              Contains(regression, "self.network.train_batch("),
+          "selected vectors support regression with MSE and Adam: " + error);
+    Check(generate("0", "1,2", "0", error, true).empty() && Contains(error, "Vector"),
+          "Squeeze cannot remove a two-step axis");
+    Check(generate("0", "3", "0", error).empty() && Contains(error, "Pick step"),
+          "out-of-range selection is refused before generating code");
+    Check(generate("0", "0", "0", error, true, cyxwiz::CodeFramework::PyCyxWiz, "[1,1073741824]").empty() &&
+              Contains(error, "weight count"),
+          "the selected vector must fit the Dense weight product");
+    Check(generate("0", "1oops", "0", error).empty() && Contains(error, "Pick step") &&
+              Contains(error, "indices"),
+          "a malformed selection is refused by node name");
+    for (auto target : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras})
+        Check(generate("0", "1", "0", error, false, target).empty() && Contains(error, "Pick step"),
+              "an unsupported selection is named instead of being dropped");
+}
+
 // Unsqueeze: the node's dim counts a sample's axes (the compiler's rule),
 // torch's the batch first, so a dim of 0 or more is one more in the export.
 void CheckUnsqueeze() {
@@ -3247,6 +3329,14 @@ void CheckSpeakerExport(bool dump = false) {
 }
 
 int main(int argc, char** argv) {
+    const std::string mode = argc == 2 ? argv[1] : "";
+    if (mode == "--dump-index-select" || mode == "--dump-index-select-training" || mode == "--dump-index-select-mse") {
+        spdlog::set_level(spdlog::level::off);
+        using T = gui::NodeType;
+        CheckIndexSelectExport(true, mode == "--dump-index-select-mse" ? T::MSELoss :
+                                     mode == "--dump-index-select-training" ? T::CrossEntropyLoss : T::Output);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-attention-masks") {
         // Keep compiler diagnostics out of the Python source on redirected stdout.
         spdlog::set_level(spdlog::level::off);
@@ -3339,6 +3429,7 @@ int main(int argc, char** argv) {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
+        CheckIndexSelectExport(false);
         CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();

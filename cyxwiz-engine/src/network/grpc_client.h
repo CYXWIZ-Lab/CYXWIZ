@@ -15,6 +15,7 @@ struct NodeDisplayInfo {
     std::string name;
     std::string region;
     bool is_online = false;
+    bool used_by_owner = false;  // there, and not offered: its owner's own programs use the card
 
     // Network endpoint
     std::string ip_address;
@@ -96,9 +97,11 @@ public:
                   int page_size = 100);
 
     // Node discovery operations
+    // `also_used_by_owner`: also those that are there and whose owner uses them now
     bool ListNodes(std::vector<NodeDisplayInfo>& out_nodes,
                    bool online_only = true,
-                   int page_size = 50);
+                   int page_size = 50,
+                   bool also_used_by_owner = false);
 
     bool FindNodes(const NodeSearchCriteria& criteria,
                    std::vector<NodeDisplayInfo>& out_nodes);

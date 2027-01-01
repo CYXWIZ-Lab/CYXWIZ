@@ -44,8 +44,7 @@ The node starts when you sign in to Windows and goes online by itself.
 - `service` alone says how it is, and what is wrong with the entry: for example
   that the program was moved. `service on` puts it right.
 
-A secret is never in the entry: the daemon takes it from
-[a file](run-a-server-node.md#what-the-node-needs) only.
+No password or sign-in is ever in the entry.
 
 ## What each system does
 
@@ -93,8 +92,8 @@ sudo usermod -aG render,video "$USER"
 
 Nobody sees a node that starts without a window. Its
 [log](commands.md#commands) says what was wrong, also when the node ended
-before it was ready: a settings file that is missing or cannot be read, a
-missing secret file, or a port that another program has. Only a port for
+before it was ready: a settings file that is missing or cannot be read, or a
+port that another program has. Only a port for
 [models](serve-models.md) does not end it: the node then works on without them.
 
 - Windows: `%APPDATA%\CyxWiz\server-node\logs\server-node.log`

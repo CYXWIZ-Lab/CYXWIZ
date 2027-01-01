@@ -4,12 +4,14 @@
 // SHA-256 trailer), and the fetcher must accept only what verifies.
 #include "cloud_dataset_fetcher.h"
 #include "fake_cloud_gateway.h"
+#include "node_data_dir.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 
 namespace fs = std::filesystem;
 using cyxwiz::server_node::CloudDatasetFetcher;
@@ -52,7 +54,7 @@ TEST_CASE("cloud dataset fetch: the file arrives whole and verified", "[cloud]")
     FakeGateway gateway;
     gateway.service.content = Content(4321);
     gateway.service.chunk_size = 1000;  // 5 chunks, the last short
-    CloudDatasetFetcher fetcher(work);
+    CloudDatasetFetcher fetcher(work, gateway.address());
 
     fs::path file;
     std::string error;
@@ -73,7 +75,7 @@ TEST_CASE("cloud dataset fetch: what the gateway refuses or loses never binds", 
     FakeGateway gateway;
     gateway.service.content = Content(3000);
     gateway.service.chunk_size = 1000;
-    CloudDatasetFetcher fetcher(work);
+    CloudDatasetFetcher fetcher(work, gateway.address());
     fs::path file;
     std::string error;
 
@@ -106,13 +108,82 @@ TEST_CASE("cloud dataset fetch: what the gateway refuses or loses never binds", 
     }
     SECTION("a gateway that stops sending") {
         gateway.service.mode = Mode::Slow;
-        CloudDatasetFetcher impatient(work, 500);
+        CloudDatasetFetcher impatient(work, gateway.address(), 500);
         REQUIRE_FALSE(impatient.Fetch(Source(gateway), file, error));
         CHECK(error.find("no data for") != std::string::npos);
     }
     // Nothing half-written stays behind.
     CHECK(!fs::exists(work / "tiny_causal_lm_tokens.arrow"));
     CHECK(!fs::exists(work / "tiny_causal_lm_tokens.arrow.part"));
+    fs::remove_all(work, ec);
+}
+
+TEST_CASE("cloud dataset fetch: a job cannot send the node to another address", "[cloud]") {
+    const fs::path work = fs::temp_directory_path() / "cyxwiz_cloud_fetch_test_own";
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    FakeGateway own, other;
+    own.service.content = Content(3000);
+    other.service.content = Content(10);
+    CloudDatasetFetcher fetcher(work, own.address());
+    fs::path file;
+    std::string error;
+    REQUIRE(fetcher.Fetch(Source(other), file, error));
+    CHECK(ReadAll(file) == own.service.content);
+    REQUIRE_FALSE(fetcher.Fetch(Source(other, "a-token-of-the-other"), file, error));
+    CHECK(error.find("this node reads only from there, and the job names " + other.address()) != std::string::npos);
+    CHECK(own.service.requests == 2);
+    CHECK(other.service.requests == 0);
+
+    CloudDatasetFetcher nowhere(work, "");
+    REQUIRE_FALSE(nowhere.Fetch(Source(other), file, error));
+    CHECK(error.find("no CyxCloud to read from") != std::string::npos);
+    CHECK(other.service.requests == 0);
+    fs::remove_all(work, ec);
+}
+
+TEST_CASE("cloud dataset fetch: the disk never fills up", "[cloud]") {
+    const fs::path work = fs::temp_directory_path() / "cyxwiz_cloud_fetch_test_disk";
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    FakeGateway gateway;
+    gateway.service.content = Content(3000);
+    CloudDatasetFetcher fetcher(work, gateway.address());
+    fs::path file;
+    std::string error;
+    std::uint64_t free = 0;
+    int looks = 0;
+    const auto before = std::exchange(cyxwiz::servernode::LookAtDisk(), [&](const fs::path&, std::error_code&) {
+        ++looks;
+        return fs::space_info{100ull << 30, free, free};
+    });
+    auto source = Source(gateway);
+    source.set_size_bytes(3000);
+
+    // 10 GB of this disk are its owner's
+    free = (10ull << 30) + 2999;
+    CHECK_FALSE(fetcher.Fetch(source, file, error));
+    CHECK(error.find("the disk of this node is full") != std::string::npos);
+    CHECK(gateway.service.requests == 0);
+    free += 1;
+    const bool fits = fetcher.Fetch(source, file, error);
+    INFO(error);
+    CHECK(fits);
+
+    // It fills up after the job said how much it brings: another program, or a job that said too little
+    cyxwiz::servernode::LookAtDisk() = [&](const fs::path&, std::error_code&) {
+        return fs::space_info{100ull << 30, free, looks++ == 0 ? free : 0};
+    };
+    looks = 0;
+    CHECK_FALSE(fetcher.Fetch(source, file, error));
+    CHECK(error.find("the disk of this node is full") != std::string::npos);
+    CHECK_FALSE(fs::exists(work / "tiny_causal_lm_tokens.arrow.part"));
+
+    // A tenth of a small disk
+    cyxwiz::servernode::LookAtDisk() = [](const fs::path&, std::error_code&) { return fs::space_info{1000, 150, 150}; };
+    CHECK(cyxwiz::servernode::NoRoomFor(work, 50).empty());
+    CHECK_FALSE(cyxwiz::servernode::NoRoomFor(work, 51).empty());
+    cyxwiz::servernode::LookAtDisk() = before;
     fs::remove_all(work, ec);
 }
 
