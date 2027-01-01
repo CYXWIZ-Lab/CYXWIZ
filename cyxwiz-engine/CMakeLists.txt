@@ -269,6 +269,7 @@ set(ENGINE_SOURCES
     src/core/counted_list_reader.cpp
     src/core/picture_reader.cpp
     src/core/sound_reader.cpp
+    src/core/column_check.cpp
     src/core/data_columns_presentation.cpp
     src/core/table_head.cpp
     src/core/data_loader_presentation.cpp
@@ -6732,6 +6733,14 @@ target_link_libraries(test_sound_reader PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_sound_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_sound_reader)
 
+# ===== Test: what Apply finds in the cells of a table's columns, each type's own check, one of a type from outside (TOFIX222) =====
+add_executable(test_column_check
+    tests/test_column_check.cpp
+)
+target_link_libraries(test_column_check PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_column_check PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_column_check)
+
 # ===== Test: the batches of a Data Loader's pins: a part a pin, the order of the rows, resume, refusals, a type from outside (TOFIX222) =====
 add_executable(test_pins_batcher
     tests/test_pins_batcher.cpp
@@ -11495,6 +11504,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_part_reader
     test_picture_reader
     test_sound_reader
+    test_column_check
     test_pins_batcher
     test_pins_training
     test_picture_pins

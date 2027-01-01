@@ -13,6 +13,7 @@
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
 #include "annotation_manager.h"
+#include "column_checks.h"
 #include "picture_reader.h"
 #include "sound_reader.h"
 #include "prepared_image_set.h"
@@ -715,6 +716,10 @@ const bool kGraphDatasetCatalogInstalled = [] {
     SetGraphDatasetCatalog(std::move(catalog));
     TypesOfData::Instance().SetReader(kPictureType, MakePictureReader);
     TypesOfData::Instance().SetReader(kSoundType, MakeSoundReader);
+    TypesOfData::Instance().SetCheck(kSoundType, CheckSoundCells);
+    TypesOfData::Instance().SetCheck(kTextType, CheckTextCells);
+    TypesOfData::Instance().SetCheck(kCategoryType, CheckCategoryCells);
+    TypesOfData::Instance().SetCheck(kNumberListType, CheckNumberListCells);
     return true;
 }();
 

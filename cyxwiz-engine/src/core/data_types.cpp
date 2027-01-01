@@ -751,11 +751,19 @@ bool TypesOfData::Register(TypeOfData type, std::string* error) {
 }
 
 void TypesOfData::SetReader(std::string_view id, std::function<std::unique_ptr<PartReader>(const PartSource&)> make_reader) {
+    Change(id, [&](TypeOfData& type) { type.make_reader = std::move(make_reader); });
+}
+
+void TypesOfData::SetCheck(std::string_view id, std::function<void(const ColumnToCheck&, std::vector<bool>&, ColumnCheck&)> check) {
+    Change(id, [&](TypeOfData& type) { type.check = std::move(check); });
+}
+
+void TypesOfData::Change(std::string_view id, const std::function<void(TypeOfData&)>& change) {
     std::unique_lock lock(mutex_);
     for (auto& type : types_) {
         if (type->id != id) continue;
         auto entry = std::make_shared<TypeOfData>(*type);
-        entry->make_reader = std::move(make_reader);
+        change(*entry);
         type = std::move(entry);
         ++generation_;
         return;

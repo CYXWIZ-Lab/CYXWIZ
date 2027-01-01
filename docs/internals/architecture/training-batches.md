@@ -129,6 +129,10 @@ pin is prepared first, and fits each row's numbers to the steps of its sound. Th
 parts `pitch` and `voiced` of a Pitch node have no pin: the sound's reader makes
 their readers (`PartReader::MakePart`).
 
+A type can also check the cells of its columns (`TypeOfData::check`,
+`src/core/column_checks.h`): what the Data Input shows after Apply
+(`CheckColumns`) comes from there, for a plugin's type too.
+
 `BatchField::items` holds which pictures a batch's rows have, for a loss that
 compares rows by item.
 
@@ -321,6 +325,7 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; the same files in another order or by other names; files of every kind, missing or damaged; two runs at once | `test_picture_reader` |
 | A table whose cells name sounds gives the batches of a set of those sounds bit for bit; two Sound pins, numbers counted in a sound, pitch, names without extension, files that are missing | `test_sound_reader` |
 | The batches of six speech sets, as recorded before their sounds were read by a pin | `test_sound_batches_recorded` |
+| What each type finds in the cells of its columns | `test_column_check` |
 | Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
 | A pin that is the model's input and its answer: compile, train, resume, test, a model that hands a picture on has no error, two pins of one column | `test_input_as_answer` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
