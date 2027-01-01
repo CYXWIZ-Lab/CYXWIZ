@@ -629,19 +629,34 @@ void TestRunTest() {
     Check(cyxwiz::TrainedGraphChange(config, config).empty() && Has(cyxwiz::TrainedGraphChange(config, Compiled(other)), "'picture'"),
           "another picture step is a change of what the model learned: " + cyxwiz::TrainedGraphChange(config, Compiled(other)));
 
-    // Another table, whose names lie beside its own file.
     auto& registry = cyxwiz::DataRegistry::Instance();
+    const auto whole = [&](const std::string& table, size_t expected, const std::string& what) {
+        std::string stopped;
+        size_t rows = 0;
+        try {
+            auto now = config;
+            const auto role = cyxwiz::ArrowTestRole(registry.GetArrowDataset(table), "label", cyxwiz::TestDatasetScope::EntireProvidedDataset)(now, 9, &trained, {});
+            while (role.rows && !role.rows->IsEpochComplete()) rows += role.rows->GetNextBatch().size;
+        } catch (const std::exception& e) {
+            stopped = e.what();
+        }
+        Check(stopped.empty() && rows == expected, what + " is tested whole: " + std::to_string(rows) + " " + stopped);
+    };
     registry.RegisterArrowTable(Rows(), "picture_pins_more");
-    std::string stopped;
-    size_t rows = 0;
-    try {
-        auto now = config;
-        const auto role = cyxwiz::ArrowTestRole(registry.GetArrowDataset("picture_pins_more"), "label", cyxwiz::TestDatasetScope::EntireProvidedDataset)(now, 9, &trained, {});
-        while (role.rows && !role.rows->IsEpochComplete()) rows += role.rows->GetNextBatch().size;
-    } catch (const std::exception& e) {
-        stopped = e.what();
+    whole("picture_pins_more", kRows, "another table");
+
+    // One with a file of its own: its pictures are beside that file, and nowhere else.
+    const fs::path tables = root / "tables";
+    const char* const names[] = {"cat", "dog", "owl"};
+    std::string cells = "file,t,x,label\n";
+    for (int i = 0; i < 9; ++i) {
+        const std::string file = "own/" + std::to_string(i) + ".ppm";
+        WritePicture(tables / file, i % 3, i);
+        cells += file + "," + std::string(2, static_cast<char>('a' + i % 3)) + "," + std::to_string(i) + "," + names[i % 3] + "\n";
     }
-    Check(stopped.empty() && rows == static_cast<size_t>(kRows), "another table is tested whole: " + std::to_string(rows) + " " + stopped);
+    std::ofstream(tables / "more.csv") << cells;
+    registry.LoadTabularCSV((tables / "more.csv").string(), "picture_pins_own_file");
+    whole("picture_pins_own_file", 9, "a table with its pictures beside it");
 }
 
 // What looks at the rows without training: See a batch and Local Debug.

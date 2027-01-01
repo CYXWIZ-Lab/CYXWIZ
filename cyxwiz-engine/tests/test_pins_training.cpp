@@ -870,6 +870,9 @@ void TestKeptFormats() {
     without_a.excluded_feature_columns.push_back("a");
     without_b.excluded_feature_columns.push_back("b");
     if (cyxwiz::PinFormatsOf(without_a, table, "label") == cyxwiz::PinFormatsOf(without_b, table, "label")) mixed += " another column kept out;";
+    Config elsewhere = config;
+    elsewhere.loader_pins.folder = "elsewhere";
+    if (cyxwiz::PinFormatsOf(elsewhere, table, "label") == cyxwiz::PinFormatsOf(config, table, "label")) mixed += " another folder for its files;";
     Check(mixed.empty(), "one graph's formats are not taken for another's:" + mixed);
 
     // Tables that come and go at one place in memory.
