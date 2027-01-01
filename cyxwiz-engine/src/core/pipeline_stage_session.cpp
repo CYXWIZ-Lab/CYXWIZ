@@ -8,10 +8,12 @@
 #include "model_memory_estimate.h"
 #include "run_execution_device.h"
 #include "sha256_digest.h"
+#include "system_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_pass.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
+#include <cyxwiz/device.h>
 #include <cyxwiz/device_memory.h>
 #include <cyxwiz/memory_manager.h>
 
@@ -58,23 +60,20 @@ std::string PipelineRefusal(const PreparedGroupJob& job) {
     return {};
 }
 
-// Whole megabytes, as a cap is given (up, so that a figure over the cap reads
-// so), and gigabytes for people: two near figures must not read the same.
-std::string MemoryText(uint64_t bytes) {
-    constexpr uint64_t kMb = 1ull << 20;
-    if (bytes < kMb) return std::to_string((bytes + 1023) / 1024) + " KB";
-    const std::string text = std::to_string((bytes + kMb - 1) / kMb) + " MB";
-    return bytes < 1024 * kMb ? text : text + " (" + FormatDataBytes(bytes) + ")";
-}
-
-// A loaded tensor to the compute device, in the layout its layer uses, its
-// host copy let go. The small ones stay in the host's memory until they are
-// used: they add up to little.
-void KeepOnDevice(Tensor& tensor) {
-    constexpr size_t kLarge = 1ull << 20;
-    if (tensor.NumBytes() < kLarge || tensor.GetDataType() != DataType::Float32 || tensor.Shape().size() > 4) return;
-    tensor.SetFromRowMajorFlatArray(tensor.GetRowMajorFlatArray(), tensor.Shape());
-    tensor.GetSemanticArray();
+// The compute device and the host's memory, as the optimizer state's place
+// depends on them. The device's free memory is read now, with nothing built.
+OptimizerStateLimits ReadStateLimits(const ExecutionDeviceContext& device, const PipelineStageOptions& options) {
+    OptimizerStateLimits limits;
+    limits.choice = options.optimizer_state;
+    limits.memory_cap_bytes = options.memory_cap_bytes;
+    const NeuralDeviceTarget target = NeuralTargetOfExecutionContext(device);
+    const DeviceInfo info = Device(target.platform, target.device_id).GetInfo();
+    if (info.shares_host_memory_known) limits.device_has_own_memory = !info.shares_host_memory;
+    if (info.memory_available_known) limits.device_bytes = info.memory_available;
+    else if (info.memory_total_known) limits.device_bytes = info.memory_total;
+    const system_metrics::Sample host = system_metrics::Probe().Read();
+    if (host.memory_known) limits.host_free_bytes = host.memory_available_bytes;
+    return limits;
 }
 
 // One part of a state on its way in: its bytes counted and hashed.
@@ -158,7 +157,7 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     });
     session->gpu_lease_ = std::move(lease.lease);
 
-    if (options.memory_cap_bytes > 0 && !session->FitsMemoryCap(options, failure)) return nullptr;
+    if (!session->PlaceInMemory(options, failure)) return nullptr;
 
     // Every stage on the run's seed: the layers before the stage are built
     // and dropped in the whole model's order, so the stage starts at the
@@ -168,6 +167,10 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     session->stage_ = ModelStage::Build(config, options.range, error, session->job_.labels.get());
     if (!session->stage_) {
         failure = Failure(TrainingFailureKind::Refused, "this stage cannot be built: " + error);
+        return nullptr;
+    }
+    if (!session->stage_->StageOptimizer().SetStateInHostMemory(session->optimizer_state_to_host_, error)) {
+        failure = Failure(TrainingFailureKind::Refused, error);
         return nullptr;
     }
     session->stage_->Model().SetTraining(true);
@@ -186,14 +189,33 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     return session;
 }
 
-bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, RoundFailure& failure) {
+bool PipelineStageSession::PlaceInMemory(const PipelineStageOptions& options, RoundFailure& failure) {
     const TrainingConfiguration& config = job_.config;
     memory_cap_ = options.memory_cap_bytes;
-    const auto refuse = [&](const std::string& needs) {
+    FreeUnusedDeviceMemory();  // what the device has free is read next
+    const OptimizerStateLimits limits = ReadStateLimits(*device_, options);
+    cap_counts_device_alone_ = limits.CountsDeviceAlone();
+    const auto place = [&](const ModelMemoryEstimate& estimate) {
+        const OptimizerStatePlace chosen = ChooseOptimizerStatePlace(estimate, limits);
+        if (chosen.where == OptimizerStatePlace::Where::DoesNotFit) return chosen;
+        optimizer_state_to_host_ = chosen.where == OptimizerStatePlace::Where::InHostMemory;
+        spdlog::info("Pipeline stage: the optimizer keeps its state {}: {}",
+                     optimizer_state_to_host_ ? "in the host's memory between updates" : "on the device", chosen.why);
+        return chosen;
+    };
+    // Without a cap an estimate is only for the choice.
+    const bool to_choose =
+        limits.choice == OptimizerStateChoice::Auto && cap_counts_device_alone_ && limits.device_bytes.has_value();
+    if (memory_cap_ == 0 && !to_choose) {
+        place(ModelMemoryEstimate{});
+        return true;
+    }
+    const auto refuse = [&](const std::string& needs, const std::string& why_not_less) {
         failure = Failure(TrainingFailureKind::OutOfMemory,
                           "layers " + std::to_string(options.range.first_layer) + " to " + std::to_string(options.range.end_layer) +
                               " need " + needs + " of memory to train at batch size " + std::to_string(batch_size_) +
-                              "; this node allows " + MemoryText(memory_cap_));
+                              "; this node allows " + MemoryText(memory_cap_) +
+                              (why_not_less.empty() ? "" : " (the optimizer's state stays on the device: " + why_not_less + ")"));
         return false;
     };
     if (const std::string problem = ModelStage::StageProblem(config, options.range); !problem.empty()) {
@@ -202,32 +224,39 @@ bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, Ro
     }
     // The layers before the stage are built too, one at a time: one whose
     // weights are over the cap by themselves is not tried.
-    for (size_t i = 0; i < options.range.end_layer; ++i) {
+    for (size_t i = 0; memory_cap_ > 0 && i < options.range.end_layer; ++i) {
         const CompiledLayer& layer = config.layers[i];
         if (layer.type != gui::NodeType::Dense || layer.input_shape.empty() || layer.units <= 0) continue;
         if (layer.input_shape.back() > memory_cap_ / sizeof(float) / static_cast<uint64_t>(layer.units)) {
-            return refuse("over " + MemoryText(memory_cap_) + " for the weights of '" + layer.name + "' alone");
+            return refuse("over " + MemoryText(memory_cap_) + " for the weights of '" + layer.name + "' alone", {});
         }
     }
     const ModelMemoryEstimate estimate = EstimateTrainingMemory(config, &options.range);
     FreeUnusedDeviceMemory();
     if (!estimate.available) {
-        failure = Failure(ClassifyTrainingFailure(estimate.unavailable_reason),
-                          "this stage's memory cannot be estimated: " + estimate.unavailable_reason);
+        const std::string problem = "this stage's memory cannot be estimated: " + estimate.unavailable_reason;
+        if (memory_cap_ == 0) {
+            spdlog::warn("Pipeline stage: {}; the optimizer keeps its state on the device", problem);
+            return true;
+        }
+        failure = Failure(ClassifyTrainingFailure(estimate.unavailable_reason), problem);
         return false;
     }
     for (const std::string& unknown : estimate.not_counted)
         spdlog::warn("Pipeline stage: the memory estimate does not count {}", unknown);
-    estimated_memory_ = estimate.PeakWithCheckpointBytes();
-    spdlog::info("Pipeline stage: estimated to need {}: weights {}, gradients {}, optimizer {}, activations {}, and "
-                 "on top of them, one at a time, {} for a backward pass, {} for an optimizer step, {} for a checkpoint; "
-                 "the cap is {}",
-                 MemoryText(estimated_memory_), FormatDataBytes(estimate.parameter_bytes + estimate.state_bytes),
-                 FormatDataBytes(estimate.gradient_bytes), FormatDataBytes(estimate.optimizer_bytes),
+    const OptimizerStatePlace chosen = place(estimate);
+    estimated_memory_ = chosen.needed_bytes;
+    spdlog::info("Pipeline stage: estimated to need {}{}: weights {}, gradients {}, optimizer {} ({} of it in the host's memory), "
+                 "activations {}, and on top of them, one at a time, {} for a backward pass, {} for an optimizer step, {} for a "
+                 "checkpoint; the cap is {}",
+                 MemoryText(estimated_memory_), cap_counts_device_alone_ ? " on the device" : "",
+                 FormatDataBytes(estimate.parameter_bytes + estimate.state_bytes), FormatDataBytes(estimate.gradient_bytes),
+                 FormatDataBytes(estimate.optimizer_bytes), FormatDataBytes(optimizer_state_to_host_ ? estimate.host_state_bytes : 0),
                  FormatDataBytes(estimate.activation_bytes), FormatDataBytes(estimate.backward_bytes),
-                 FormatDataBytes(estimate.optimizer_step_bytes), FormatDataBytes(estimate.checkpoint_bytes),
-                 MemoryText(memory_cap_));
-    return estimated_memory_ <= memory_cap_ || refuse("about " + MemoryText(estimated_memory_));
+                 FormatDataBytes(optimizer_state_to_host_ ? estimate.host_state_step_bytes : estimate.optimizer_step_bytes),
+                 FormatDataBytes(estimate.checkpoint_bytes), memory_cap_ > 0 ? MemoryText(memory_cap_) : "not set");
+    return chosen.where != OptimizerStatePlace::Where::DoesNotFit ||
+           refuse("about " + MemoryText(estimated_memory_), limits.choice == OptimizerStateChoice::Auto ? chosen.why : "");
 }
 
 bool PipelineStageSession::HoldsState(RoundFailure& failure) const {
@@ -241,9 +270,9 @@ bool PipelineStageSession::WithinMemoryCap(const char* what, RoundFailure& failu
     // and with them the reading after a phase shows the most it held in it.
     const uint64_t device = ReadDeviceMemoryHeld().allocated_bytes;
     const uint64_t host = MemoryManager::GetAllocatedBytes();
-    const uint64_t held = device + host;
-    const std::string text = MemoryText(held) + " of memory after " + what + ", " + MemoryText(device) + " on the device and " +
-                             MemoryText(host) + " in the host's memory";
+    const uint64_t held = cap_counts_device_alone_ ? device : device + host;
+    const std::string text = MemoryText(held) + (cap_counts_device_alone_ ? " of the device's memory" : " of memory") + " after " + what +
+                             ", " + MemoryText(device) + " on the device and " + MemoryText(host) + " in the host's memory";
     if (held > peak_memory_) {
         spdlog::info("Pipeline stage: holds {}: the most so far", text);
         peak_memory_ = held;
@@ -550,12 +579,21 @@ StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundF
     step_ = TrainingStepInput{};
     last_output_ = Tensor();
     bool over_cap = false;
-    const auto take = [&](Tensor& tensor, std::string& error) {
-        FreeUnusedDeviceMemory();  // the tensor this one's neighbour replaced
-        KeepOnDevice(tensor);
+    const auto within_cap = [&](std::string& error) {
         over_cap = !WithinMemoryCap("taking a tensor of its state", failure);
         if (over_cap) error = failure.text;
         return !over_cap;
+    };
+    const auto to_device = [&](Tensor& tensor, std::string& error) {
+        // A small one stays in the host's memory until it is used: they add up
+        // to little.
+        constexpr size_t kLarge = 1ull << 20;
+        FreeUnusedDeviceMemory();  // the tensor this one's neighbour replaced
+        if (tensor.NumBytes() >= kLarge) tensor.MoveToDevice();
+        return within_cap(error);
+    };
+    const auto optimizer_take = [&](Tensor& tensor, std::string& error) {
+        return optimizer_state_to_host_ ? within_cap(error) : to_device(tensor, error);
     };
     const auto reader = [](HashedPart& part) { return [&part](char* to, size_t bytes) { return part.Read(to, bytes); }; };
     try {
@@ -563,10 +601,9 @@ StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundF
         Optimizer& optimizer = stage_->StageOptimizer();
         {
             OptimizerState empty;
-            bool dropped = optimizer.ExportState(empty, error);
-            empty.tensors.clear();
+            const bool known = optimizer.VisitState(empty, [](const std::string&, const Tensor&) { return true; }, error);
             empty.step_count = 0;
-            if (!dropped || !optimizer.ImportState(empty, error)) {
+            if (!known || !optimizer.TakeState(std::move(empty), error)) {
                 failure = Failure(TrainingFailureKind::Internal, "the optimizer's state cannot be replaced: " + error);
                 return StageLoad::Failed;
             }
@@ -574,8 +611,8 @@ StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundF
         FreeUnusedDeviceMemory();
         HashedPart values(source, source.state_bytes);
         HashedPart optimizer_state(source, source.optimizer_bytes);
-        const bool fits = LoadModelState(stage_->Model(), layout_, reader(values), take, error) &&
-                          ReadOptimizerPayloadV2(source.optimizer_bytes, reader(optimizer_state), take, optimizer, error);
+        const bool fits = LoadModelState(stage_->Model(), layout_, reader(values), to_device, error) &&
+                          ReadOptimizerPayloadV2(source.optimizer_bytes, reader(optimizer_state), optimizer_take, optimizer, error);
         if (over_cap) return StageLoad::Failed;
         if (!fits && error.empty()) return StageLoad::Stopped;
         // A state that does not fit may only be damaged: its hashes say.

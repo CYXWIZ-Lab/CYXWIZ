@@ -45,8 +45,10 @@ struct GroupWorkerOptions {
     // The longest wait between two attempts to reach the coordinator.
     double retry_seconds_max = 30.0;
     // The most memory a pipeline stage may hold on this node for its weights,
-    // gradients, optimizer state and activations (on the device and in the
-    // host's memory; the program itself is not counted). 0: no limit. A stage
+    // gradients, optimizer state and activations (the program itself is not
+    // counted): on a GPU with its own memory in that memory alone, where the
+    // optimizer's state may go to the host's memory to keep it; else on the
+    // device and in the host's memory together. 0: no limit. A stage
     // that needs more is refused before it is built; one that passes it while
     // training stops, and the job with it. A job in rounds is refused when
     // this is set: rounds do not keep a cap yet.
@@ -95,8 +97,9 @@ struct GroupWorkerStatus {
     uint32_t stages = 0;
     uint64_t stage_steps = 0;
     uint64_t stage_restores = 0;  // times it was put back to a checkpoint, or to the start
-    // The stage's memory: the estimate it was let in on (0: this node has no
-    // cap) and the most it held so far.
+    // The stage's memory: the estimate it was let in on (0: not estimated,
+    // which takes a cap or a GPU whose own memory is known) and the most it
+    // held so far.
     uint64_t stage_memory_estimate = 0;
     uint64_t stage_memory_peak = 0;
     // The link as the coordinator measured it (0 until measured).

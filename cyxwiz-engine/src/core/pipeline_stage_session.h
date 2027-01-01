@@ -20,6 +20,7 @@
 // holds the run's compute device on it.
 
 #include "model_stage.h"
+#include "optimizer_state_place.h"
 #include "round_training_session.h"
 
 #include <cyxwiz/tensor.h>
@@ -45,12 +46,14 @@ struct PipelineStageOptions {
     // The run's seed: every stage builds its part of one model from it. It
     // replaces the graph's own model seed.
     uint64_t model_seed = 0;
-    // The most memory the stage may hold for its tensors, on the compute
-    // device and in the host's memory together; 0: no limit. The stage's
-    // training memory is estimated before it is built, and a stage that needs
-    // more is refused; what it holds is checked after every forward, backward
-    // and step.
+    // The most memory the stage may hold for its tensors: on a compute device
+    // with memory of its own in that memory alone, else on the device and in
+    // the host's memory together; 0: no limit. The stage's training memory is
+    // estimated before it is built, and a stage that needs more is refused;
+    // what it holds is checked after every forward, backward and step.
     uint64_t memory_cap_bytes = 0;
+    // Auto: this machine decides for its own stage (optimizer_state_place.h).
+    OptimizerStateChoice optimizer_state = OptimizerStateChoice::Auto;
 };
 
 // Where a stage's state goes (SendState). A call that returns false stops it.
@@ -149,29 +152,36 @@ public:
     // Gives the stage's whole state to `sink`: its values in its layout's
     // order (every tensor, float32), then its optimizer's state as a
     // checkpoint writes it (optimizer/state.bin, checkpoint_payload_io.h). One
-    // tensor at a time is in the host's memory. False with an empty `error`
-    // when the sink stopped it.
+    // tensor at a time is in the host's memory, beside an optimizer's state
+    // kept there. False with an empty `error` when the sink stopped it.
     bool SendState(const StageStateSink& sink, std::string& error);
     // Puts a state SendState gave into the stage in place of what it holds: its
     // values, its optimizer's state and the rows it was given. A tensor at a
-    // time goes from the source to the device, and the optimizer's old state is
-    // let go first, so this holds less than a step does. Unless it is Loaded the
-    // stage holds a part of a state: it refuses every forward, step and
-    // SendState until a state is Loaded. `failure` says why it Failed.
+    // time goes from the source to where the stage keeps it, and the optimizer's
+    // old state is let go first, so this holds less than a step does. Unless it
+    // is Loaded the stage holds a part of a state: it refuses every forward,
+    // step and SendState until a state is Loaded. `failure` says why it Failed.
     StageLoad LoadState(const StageStateSource& source, RoundFailure& failure);
     // Nothing was trained or loaded: the stage is what Open built on the seed.
     bool AsBuilt() const { return as_built_; }
 
-    // The most the stage was estimated to hold (0 without a cap: not
-    // estimated), and the most it was seen to hold.
+    // The most the stage was estimated to hold (0: not estimated, which takes a
+    // cap or a device whose own memory is known), and the most it was seen to
+    // hold; both as the cap counts them (memory_cap_bytes). With the optimizer's
+    // state in the host's memory a step gives back what ArrayFire kept of it
+    // before it is read, so the most it held for a moment may not be seen.
     uint64_t EstimatedMemoryBytes() const { return estimated_memory_; }
     uint64_t PeakMemoryBytes() const { return peak_memory_; }
+    // The optimizer's state is in the host's memory between updates.
+    bool OptimizerStateInHost() const { return stage_->StageOptimizer().StateInHostMemory(); }
 
 private:
     PipelineStageSession();
     static bool ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error);
     static Tensor FromBytes(const StageTensorBytes& tensor);
-    bool FitsMemoryCap(const PipelineStageOptions& options, RoundFailure& failure);
+    // Estimates the stage and chooses where its optimizer's state goes; false
+    // when it is over the cap either way.
+    bool PlaceInMemory(const PipelineStageOptions& options, RoundFailure& failure);
     // False after a LoadState that did not finish.
     bool HoldsState(RoundFailure& failure) const;
     // Notes what the stage holds after `what`; false when it is over the cap.
@@ -188,6 +198,8 @@ private:
     bool as_built_ = true;
     bool holds_state_ = true;
     uint64_t memory_cap_ = 0;
+    bool cap_counts_device_alone_ = false;
+    bool optimizer_state_to_host_ = false;  // what PlaceInMemory chose
     uint64_t estimated_memory_ = 0;
     uint64_t peak_memory_ = 0;
     std::unique_ptr<LeasedRowsReader> rows_;
