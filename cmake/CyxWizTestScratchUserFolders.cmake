@@ -9,7 +9,9 @@
 # that adds such executables: it adds the file to each executable of that
 # directory named test_*, bench_*, benchmark_* or tool_*, and to the test tools
 # listed below. A program that ships (redist/scripts/package_release.py) never
-# gets it: it must use the user's real folders.
+# gets it: it must use the user's real folders. cyxwiz-text-runtime-tests is
+# listed as the test program it is, but its folder does not call the function:
+# it builds without the Engine's sources, and uses no user folder.
 
 set(CYXWIZ_SCRATCH_TEST_TOOLS
     cyxwiz-tests
@@ -19,6 +21,7 @@ set(CYXWIZ_SCRATCH_TEST_TOOLS
     cyxwiz-bench-training-loop
     cyxwiz-graph-compile-check
     cyxwiz-rl-stability-gate
+    cyxwiz-text-runtime-tests
     cyxwiz-training-profile
     generate_installer_metadata_fixture
     CACHE INTERNAL "Test tools that run in a scratch user folder")

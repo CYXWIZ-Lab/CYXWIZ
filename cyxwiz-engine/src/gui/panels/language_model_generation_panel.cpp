@@ -380,6 +380,7 @@ void LanguageModelGenerationPanel::RenderRawTokenIds() {
                 if (const auto error = ActivateLanguageModelDevice(*model); !error.empty()) throw std::runtime_error(error);
                 LanguageModelRunOptions options;
                 options.seed = settings.seed;
+                options.runtime = model->text_runtime.runtime.get();
                 auto reply = GenerateLanguageModelReply(*model->model, *model->tokenizer, settings, "", prompt, options,
                                                         [&task] { return task.IsCancelRequested(); }, {});
                 std::lock_guard<std::mutex> lock(state->mutex);
@@ -877,8 +878,7 @@ void LanguageModelGenerationPanel::RenderSettingsRail() {
 void LanguageModelGenerationPanel::RenderSpeed() {
     const auto& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_bright, "Speed");
-    const auto* sequential = model_->model->AsSequentialModel();
-    const bool cache = sequential && sequential->SupportsIncrementalDecoding();
+    const bool cache = LanguageModelHasCache(*model_->model, model_->text_runtime.runtime.get());
     ImGui::BeginDisabled(!cache || run_ != nullptr);
     ImGui::Checkbox("KV cache", &use_kv_cache_);
     ImGui::EndDisabled();
@@ -938,7 +938,8 @@ void LanguageModelGenerationPanel::StartSpeedMeasurement() {
         [model, settings, prompt, state](LambdaTask& task) {
             if (const auto error = ActivateLanguageModelDevice(*model); !error.empty()) throw std::runtime_error(error);
             const auto speed = MeasureLanguageModelSpeed(*model->model, *model->tokenizer, settings, prompt,
-                                                         [&task] { return task.IsCancelRequested(); });
+                                                         [&task] { return task.IsCancelRequested(); },
+                                                         model->text_runtime.runtime.get());
             std::lock_guard<std::mutex> lock(state->mutex);
             state->text = LanguageModelSpeedText(speed);
         },
@@ -998,6 +999,7 @@ bool LanguageModelGenerationPanel::Start(const std::string& message, bool replac
     const bool sampled = settings_.decoding == GenerationPreviewDecoding::Sampling;
     options.seed = sampled && random_seed_ ? std::random_device{}() : settings_.seed;
     options.use_kv_cache = use_kv_cache_;
+    options.runtime = model_->text_runtime.runtime.get();
     // A chat keeps the cache between turns, for a model only this panel runs
     // (the session's model is shared with Test and Inference).
     if (Chat() && use_kv_cache_ && model_->source != "This session's model") options.reuse_cache = cache_ids_.get();

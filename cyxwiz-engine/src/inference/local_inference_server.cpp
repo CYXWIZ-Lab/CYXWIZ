@@ -35,6 +35,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The most tokens one /v1/generate request gets, whatever it asks for.
+constexpr size_t kMostNewTokens = 256;
+
 bool ReadInt64Value(const json& value, int64_t& out) {
     if (value.is_number_integer()) {
         out = value.get<int64_t>();
@@ -382,6 +385,15 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         pair_score_defaults_ = new_pair_score_defaults;
         decision_ = new_decision;
         model_path_ = model_path;
+        text_runtime_ = {};  // the last model's goes first: this one may need its memory
+        if (language_model_contract_.compatible) {
+            TextRuntimeNeeds needs;
+            // A tokenizer without a limit cuts no prompt: the model's own length is the only end
+            if (const size_t longest = language_model_contract_.max_sequence_length; longest > 0)
+                needs.positions = longest + kMostNewTokens;
+            needs.tokens = language_model_contract_.tokenizer_vocabulary_size;
+            text_runtime_ = ChooseTextRuntime(model_.get(), WeightsOfPackage(model_path), needs);
+        }
 
         spdlog::info("Loaded model: {} ({} layers) on {}", GetModelName(), model_->Size(),
                      model_context_->route_identity);
@@ -397,6 +409,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
 void LocalInferenceServer::UnloadModel() {
     if (!PrepareModelChange()) return;
     std::lock_guard<std::mutex> lock(model_mutex_);
+    text_runtime_ = {};
     model_.reset();
     model_context_.reset();
     text_tokenizer_.reset();
@@ -427,6 +440,11 @@ void LocalInferenceServer::UnloadModel() {
 bool LocalInferenceServer::HasModel() const {
     std::lock_guard<std::mutex> lock(model_mutex_);
     return model_ != nullptr;
+}
+
+TextRuntimeChoice LocalInferenceServer::GetTextRuntime() const {
+    std::lock_guard<std::mutex> lock(model_mutex_);
+    return text_runtime_;
 }
 
 std::string LocalInferenceServer::GetModelName() const {
@@ -1293,9 +1311,7 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             res.set_content(error.dump(), "application/json");
             return;
         }
-        if (max_new_tokens > 256) {
-            max_new_tokens = 256;
-        }
+        max_new_tokens = std::min(max_new_tokens, kMostNewTokens);
     }
 
     try {
@@ -1371,26 +1387,29 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
             return;
         }
 
-        Tensor contract_input({1, prompt_ids.size()},
-                              prompt_ids.data(),
-                              DataType::Int64);
-        const Tensor contract_logits = model_->Forward(contract_input);
-        const auto runtime_contract = ValidateLanguageModelRuntimeOutput(
-            contract_logits,
-            prompt_ids.size(),
-            language_model_contract_.tokenizer_vocabulary_size);
-        if (!runtime_contract.compatible) {
-            json error = {
-                {"error", {
-                    {"message", std::string("Model output contract failed: ") +
-                                    runtime_contract.error},
-                    {"type", "invalid_request_error"},
-                    {"code", "generation_output_contract_error"}
-                }}
-            };
-            res.status = 400;
-            res.set_content(error.dump(), "application/json");
-            return;
+        // A text runtime was chosen only for a model with a score for every token.
+        if (!text_runtime_.runtime) {
+            Tensor contract_input({1, prompt_ids.size()},
+                                  prompt_ids.data(),
+                                  DataType::Int64);
+            const Tensor contract_logits = model_->Forward(contract_input);
+            const auto runtime_contract = ValidateLanguageModelRuntimeOutput(
+                contract_logits,
+                prompt_ids.size(),
+                language_model_contract_.tokenizer_vocabulary_size);
+            if (!runtime_contract.compatible) {
+                json error = {
+                    {"error", {
+                        {"message", std::string("Model output contract failed: ") +
+                                        runtime_contract.error},
+                        {"type", "invalid_request_error"},
+                        {"code", "generation_output_contract_error"}
+                    }}
+                };
+                res.status = 400;
+                res.set_content(error.dump(), "application/json");
+                return;
+            }
         }
 
         LanguageModelGenerationConfig generation_config;
@@ -1498,7 +1517,9 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
         }
 
         const LanguageModelGenerationResult generation =
-            GenerateTokenIdsWithReport(*model_, prompt_ids, generation_config, seed);
+            text_runtime_.runtime
+                ? GenerateTokenIdsWithReport(*text_runtime_.runtime, prompt_ids, generation_config, seed)
+                : GenerateTokenIdsWithReport(*model_, prompt_ids, generation_config, seed);
         const std::vector<int64_t>& generated_ids = generation.token_ids;
         const std::vector<int64_t>& new_token_ids = generation.new_token_ids;
 

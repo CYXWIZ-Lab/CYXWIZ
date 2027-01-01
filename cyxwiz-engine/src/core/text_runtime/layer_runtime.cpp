@@ -6,7 +6,6 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
-#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -21,7 +20,7 @@ public:
     // `continued` and `reset` are empty for a model without a cache.
     LayerRuntime(Whole whole, Continued continued, std::function<void()> reset, LayerRuntimeSettings settings)
         : whole_(std::move(whole)), continued_(std::move(continued)), reset_(std::move(reset)),
-          part_(settings.tokens_at_once), score_count_(settings.score_count) {
+          part_(settings.tokens_at_once) {
         if (continued_) tokens_ = std::move(settings.held);
     }
 
@@ -47,7 +46,7 @@ public:
         }
     }
 
-    size_t Held() const override { return tokens_.size(); }
+    const std::vector<int64_t>& HeldTokens() const override { return tokens_; }
 
     void Clear() override {
         tokens_.clear();
@@ -87,15 +86,13 @@ private:
         const ScopedArrayFireHostSyncAttribution attribution(ArrayFireHostSyncCategory::OutputMaterialization,
                                                              "GenerateTokenIdsWithReport::NextTokenLogits");
         const float* data = last.ReadData<float>();
-        const size_t count = last.NumElements();
-        scores.assign(data, data + (score_count_ > 0 ? (std::min)(score_count_, count) : count));
+        scores.assign(data, data + last.NumElements());
     }
 
     Whole whole_;
     Continued continued_;
     std::function<void()> reset_;
     size_t part_;
-    size_t score_count_;
     std::vector<int64_t> tokens_;  // the text so far; with a cache, what the layers hold
 };
 

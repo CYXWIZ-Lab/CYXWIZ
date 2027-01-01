@@ -123,18 +123,18 @@ void TestCachedLayers() {
         cyxwiz::LayerRuntimeSettings settings;
         settings.keep_positions = keep;
         const auto runtime = cyxwiz::MakeLayerRuntime(model, settings);
-        Check(runtime->Facts().keeps_positions == keep && runtime->Facts().name == "Engine layers" && runtime->Held() == 0,
+        Check(runtime->Facts().keeps_positions == keep && runtime->Facts().name == "Engine layers" && runtime->HeldTokens().empty(),
               "it says whether it keeps positions");
         for (size_t length = 3; length <= kText.size(); ++length) {
             const size_t fed = length == 3 ? 3 : 1;
             Check(runtime->Next(kText.data() + length - fed, fed, length - fed, scores), "a text is read");
-            Check(runtime->Held() == length, "it holds what it read");
+            Check(runtime->HeldTokens().size() == length, "it holds what it read");
             const std::vector<int64_t> so_far(kText.begin(), kText.begin() + length);
             Check(Apart(scores, ModelScores(model, so_far)) <= kNear,
                   std::string(keep ? "kept" : "computed again") + ": the model's scores at length " + std::to_string(length));
         }
         runtime->Clear();
-        Check(runtime->Held() == 0, "cleared, it holds nothing");
+        Check(runtime->HeldTokens().empty(), "cleared, it holds nothing");
     }
 
     // Read in parts of any size: the same scores, and cancel is asked after each part but the last
@@ -160,7 +160,7 @@ void TestCachedLayers() {
         scores = {42.0f};
         Check(!runtime->Next(kText.data(), kText.size(), 0, scores, [&] { return ++asked == 2; }) && asked == 2,
               "cancel stops the reading");
-        Check(runtime->Held() == 0 && scores == std::vector<float>{42.0f}, "cancelled, it holds nothing and gives no scores");
+        Check(runtime->HeldTokens().empty() && scores == std::vector<float>{42.0f}, "cancelled, it holds nothing and gives no scores");
         Check(runtime->Next(kText.data(), 5, 0, scores) &&
                   Apart(scores, ModelScores(model, {kText.begin(), kText.begin() + 5})) <= kNear,
               "after a cancel a text is read from its start");
@@ -172,11 +172,11 @@ void TestCachedLayers() {
         const auto runtime = cyxwiz::MakeLayerRuntime(model);
         Check(runtime->Next(kText.data(), 8, 0, scores), "eight tokens");
         const std::vector<int64_t> other = {9, 9, 2};
-        Check(runtime->Next(other.data(), other.size(), 3, scores) && runtime->Held() == 6, "it continues at position 3");
+        Check(runtime->Next(other.data(), other.size(), 3, scores) && runtime->HeldTokens().size() == 6, "it continues at position 3");
         Check(Apart(scores, ModelScores(model, {1, 4, 7, 9, 9, 2})) <= kNear, "what was held from position 3 on is dropped");
         Check(runtime->Next(other.data(), 1, 6, scores) && Apart(scores, ModelScores(model, {1, 4, 7, 9, 9, 2, 9})) <= kNear,
               "and the text goes on from there");
-        Check(runtime->Next(other.data(), 2, 0, scores) && runtime->Held() == 2 &&
+        Check(runtime->Next(other.data(), 2, 0, scores) && runtime->HeldTokens().size() == 2 &&
                   Apart(scores, ModelScores(model, {9, 9})) <= kNear,
               "a new text replaces the old one");
         runtime->Clear();
@@ -189,22 +189,10 @@ void TestCachedLayers() {
         cyxwiz::LayerRuntimeSettings settings;
         settings.held.assign(kText.begin(), kText.begin() + 5);
         const auto second = cyxwiz::MakeLayerRuntime(model, settings);
-        Check(second->Held() == 5 && second->Next(kText.data() + 5, 2, 5, scores) && second->Held() == 7,
+        Check(second->HeldTokens().size() == 5 && second->Next(kText.data() + 5, 2, 5, scores) && second->HeldTokens().size() == 7,
               "a second runtime continues the first one's text");
         Check(Apart(scores, ModelScores(model, {kText.begin(), kText.begin() + 7})) <= kNear, "with the model's scores");
         second->Clear();
-    }
-
-    // Fewer scores, when asked
-    {
-        cyxwiz::LayerRuntimeSettings settings;
-        settings.score_count = 4;
-        const auto runtime = cyxwiz::MakeLayerRuntime(model, settings);
-        Check(runtime->Next(kText.data(), 3, 0, scores) && scores.size() == 4, "the first four scores");
-        std::vector<float> all = ModelScores(model, {kText.begin(), kText.begin() + 3});
-        all.resize(4);
-        Check(Apart(scores, all) <= kNear, "they are the model's first four");
-        runtime->Clear();
     }
 
     // What it refuses
@@ -220,7 +208,7 @@ void TestCachedLayers() {
         };
         Check(refused(kText.data(), 0, 0) && refused(nullptr, 1, 0), "no token is refused");
         Check(refused(kText.data(), 1, 1), "a position after what it holds is refused");
-        Check(runtime->Next(kText.data(), 2, 0, scores) && refused(kText.data(), 1, 3) && runtime->Held() == 2,
+        Check(runtime->Next(kText.data(), 2, 0, scores) && refused(kText.data(), 1, 3) && runtime->HeldTokens().size() == 2,
               "a refused call changes nothing");
         runtime->Clear();
     }
@@ -234,14 +222,14 @@ void TestLayersWithoutCache() {
     settings.tokens_at_once = 2;                // no cache: no parts
     settings.held = {1, 2, 3};                  // and nothing to continue
     const auto runtime = cyxwiz::MakeLayerRuntime(model, settings);
-    Check(!runtime->Facts().keeps_positions && runtime->Held() == 0, "a model without a cache says so");
+    Check(!runtime->Facts().keeps_positions && runtime->HeldTokens().empty(), "a model without a cache says so");
     std::vector<float> scores;
     size_t asked = 0;
     Check(runtime->Next(kText.data(), 5, 0, scores, [&] { ++asked; return true; }) && asked == 0, "it reads a text at once");
     Check(scores.size() == kVocab && scores[9] == 1.0f && scores[kVocab - 1] == 5.0f, "the scores after the fifth token");
-    Check(runtime->Next(kText.data() + 5, 1, 5, scores) && scores[3] == 1.0f && scores[kVocab - 1] == 6.0f && runtime->Held() == 6,
+    Check(runtime->Next(kText.data() + 5, 1, 5, scores) && scores[3] == 1.0f && scores[kVocab - 1] == 6.0f && runtime->HeldTokens().size() == 6,
           "one more token: the whole text again");
-    Check(runtime->Next(kText.data(), 1, 2, scores) && scores[1] == 1.0f && scores[kVocab - 1] == 3.0f && runtime->Held() == 3,
+    Check(runtime->Next(kText.data(), 1, 2, scores) && scores[1] == 1.0f && scores[kVocab - 1] == 3.0f && runtime->HeldTokens().size() == 3,
           "a text that changes in its middle");
 
     // A layer that fails: its words reach the caller, and nothing is held
@@ -252,7 +240,7 @@ void TestLayersWithoutCache() {
     } catch (const std::runtime_error& reason) {
         words = reason.what();
     }
-    Check(words == "the layer failed" && runtime->Held() == 0, "after an error nothing is held: " + words);
+    Check(words == "the layer failed" && runtime->HeldTokens().empty(), "after an error nothing is held: " + words);
     fail = false;
     Check(runtime->Next(kText.data(), 2, 0, scores) && scores[kVocab - 1] == 2.0f, "and the next text is read");
 }
@@ -330,7 +318,7 @@ void TestCacheIsEmptied() {
         // A text that changes in its middle is read again from its start, once
         Check(runtime->Next(kText.data(), 8, 0, scores), way + "eight tokens");
         calls.clear();
-        Check(runtime->Next(kText.data(), 2, 3, scores) && runtime->Held() == 5 && calls == Calls({3, 2}),
+        Check(runtime->Next(kText.data(), 2, 3, scores) && runtime->HeldTokens().size() == 5 && calls == Calls({3, 2}),
               way + "a text changed at position 3 is read again from its start, in parts");
         calls.clear();
         Check(runtime->Next(kText.data(), 1, 5, scores) && calls == Calls({1}), way + "and goes on with one token");
@@ -345,12 +333,12 @@ void TestCacheIsEmptied() {
             threw = true;
         }
         layer.fail = false;
-        Check(threw && runtime->Held() == 0 && layer.resets > resets, way + "after a failure the layers hold nothing");
+        Check(threw && runtime->HeldTokens().empty() && layer.resets > resets, way + "after a failure the layers hold nothing");
 
         // Cancelled between two parts: the same
         Check(runtime->Next(kText.data(), 2, 0, scores), way + "two tokens");
         resets = layer.resets;
-        Check(!runtime->Next(kText.data(), 7, 2, scores, [] { return true; }) && runtime->Held() == 0 && layer.resets > resets,
+        Check(!runtime->Next(kText.data(), 7, 2, scores, [] { return true; }) && runtime->HeldTokens().empty() && layer.resets > resets,
               way + "after a cancel the layers hold nothing");
 
         // A cancel callback that throws is a failure like any other
@@ -361,15 +349,8 @@ void TestCacheIsEmptied() {
         } catch (const std::runtime_error&) {
             threw = true;
         }
-        Check(threw && runtime->Held() == 0 && layer.resets > resets, way + "a cancel that throws leaves nothing held");
+        Check(threw && runtime->HeldTokens().empty() && layer.resets > resets, way + "a cancel that throws leaves nothing held");
     }
-
-    // More scores asked for than there are: all of them
-    cyxwiz::LayerRuntimeSettings many;
-    many.score_count = kVocab + 5;
-    const auto runtime = cyxwiz::MakeLayerRuntime(*model, many);
-    Check(runtime->Next(kText.data(), 2, 0, scores) && scores.size() == kVocab, "no more scores than the model has");
-    runtime->Clear();
 }
 
 }  // namespace

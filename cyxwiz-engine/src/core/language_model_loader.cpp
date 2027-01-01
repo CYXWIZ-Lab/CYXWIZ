@@ -342,6 +342,23 @@ LoadedLanguageModel LoadFromPackage(const LanguageModelLoadRequest& request, con
     return loaded;
 }
 
+// What writes the text of a model that is ready, on the thread whose device is the model's.
+TextRuntimeChoice TextRuntimeOf(const LoadedLanguageModel& loaded, const LanguageModelLoadRequest& request) {
+    using Source = LanguageModelLoadRequest::Source;
+    // Nothing tells yet that a model of the session got other weights after a runtime copied them.
+    if (request.source == Source::Session)
+        return ChooseLayers("The text runtime keeps its own copy of the weights, and this session's model can change after it. "
+                            "To use it, save the model as a package and open the package.");
+    SequentialModel* const layers = loaded.model->AsSequentialModel();
+    TextRuntimeNeeds needs;
+    needs.positions = static_cast<size_t>(std::max(0, loaded.settings.context));
+    needs.tokens = loaded.tokenizer->VocabularySize();
+    TextWeights weights;
+    if (request.source == Source::Package) weights = WeightsOfPackage(request.package_path);
+    else if (layers) weights = WeightsOfModel(*layers);
+    return ChooseTextRuntime(layers, weights, needs);
+}
+
 }  // namespace
 
 LoadedLanguageModel LoadLanguageModel(const LanguageModelLoadRequest& request, const std::function<bool()>& cancel,
@@ -354,6 +371,7 @@ LoadedLanguageModel LoadLanguageModel(const LanguageModelLoadRequest& request, c
     }
     loaded.settings.enabled = true;
     FreeUnusedDeviceMemory();  // what reading the weights left; a chat needs other sizes
+    loaded.text_runtime = TextRuntimeOf(loaded, request);
     spdlog::info("LM Generation: loaded {} ({}) on {}", loaded.name, loaded.subtitle, loaded.device_label);
     return loaded;
 }

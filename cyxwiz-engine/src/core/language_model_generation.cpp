@@ -8,6 +8,8 @@
 #include "cyxwiz/portable_random.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -125,176 +127,110 @@ void RequireValidLanguageModelGenerationConfig(
     }
 }
 
-std::vector<NextTokenCandidate> BuildNextTokenDistribution(
-    const std::vector<float>& logits,
-    size_t batch_size,
-    size_t sequence_length,
-    size_t vocab_size,
-    const LanguageModelGenerationConfig& config,
-    size_t batch_index) {
-
+NextTokenChoice::NextTokenChoice(const LanguageModelGenerationConfig& config)
+    : temperature_(config.temperature), top_k_(config.top_k), top_p_(config.top_p), min_p_(config.min_p),
+      greedy_(config.sampling_mode == LanguageModelSamplingMode::Greedy) {
     RequireValidLanguageModelGenerationConfig(config);
-    if (batch_size == 0) {
-        throw std::invalid_argument(
-            "BuildNextTokenDistribution requires batch_size > 0");
-    }
-    if (sequence_length == 0) {
-        throw std::invalid_argument(
-            "BuildNextTokenDistribution requires sequence_length > 0");
-    }
-    if (vocab_size == 0) {
-        throw std::invalid_argument(
-            "BuildNextTokenDistribution requires vocab_size > 0");
-    }
-    if (batch_index >= batch_size) {
-        throw std::invalid_argument(
-            "BuildNextTokenDistribution batch_index out of range");
-    }
+}
 
-    const size_t expected_size = batch_size * sequence_length * vocab_size;
-    if (logits.size() != expected_size) {
-        throw std::invalid_argument(
-            "BuildNextTokenDistribution logits shape mismatch");
+// The most likely first; of equal ones, the lower token: what a comparing sort
+// gives, without its comparisons, which took most of a token's choice with a
+// large vocabulary. The candidates come with their tokens rising and chances
+// from 0 to 1. Of two such numbers the larger has the larger bits, and the bits
+// of 1 are below 2^30: three rounds of ten bits, each of which leaves equals in
+// their order.
+void NextTokenChoice::SortByChance() {
+    constexpr size_t kRounds = 3, kBits = 10, kDigits = size_t{1} << kBits;
+    const auto digit = [](const TokenChance& candidate, size_t round) {  // 0 for the largest
+        return kDigits - 1 - ((std::bit_cast<uint32_t>(candidate.probability) >> (round * kBits)) & (kDigits - 1));
+    };
+    std::array<std::array<size_t, kDigits>, kRounds> starts{};
+    for (const auto& candidate : candidates_)
+        for (size_t round = 0; round < kRounds; ++round) ++starts[round][digit(candidate, round)];
+    spare_.resize(candidates_.size());
+    for (size_t round = 0; round < kRounds; ++round) {
+        size_t start = 0;
+        for (size_t& each : starts[round]) start += std::exchange(each, start);
+        for (const auto& candidate : candidates_) spare_[starts[round][digit(candidate, round)]++] = candidate;
+        candidates_.swap(spare_);
     }
+}
 
-    const size_t offset =
-        ((batch_index * sequence_length) + (sequence_length - 1)) * vocab_size;
-
-    std::vector<NextTokenCandidate> candidates;
-    candidates.reserve(vocab_size);
-
+NextTokenCandidate NextTokenChoice::Choose(const std::vector<float>& scores, std::mt19937& rng) {
+    candidates_.clear();
+    if (scores.empty()) throw std::invalid_argument("The model gave no scores to choose the next token from.");
+    if (scores.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("The next token can be chosen from at most 4294967295 scores.");
+    const auto require_chances = [this](double sum) {
+        if (sum > 0.0 && std::isfinite(sum)) return;
+        candidates_.clear();
+        throw std::runtime_error(
+            "The next token cannot be chosen: a score of the model is not a finite number, or every token is blocked.");
+    };
+    candidates_.reserve(scores.size());
     float max_scaled = -std::numeric_limits<float>::infinity();
-    for (size_t token = 0; token < vocab_size; ++token) {
-        const float scaled = logits[offset + token] / config.temperature;
+    for (size_t token = 0; token < scores.size(); ++token) {
+        const float scaled = scores[token] / temperature_;
         max_scaled = std::max(max_scaled, scaled);
-        candidates.push_back({static_cast<int64_t>(token), scaled});
+        candidates_.push_back({static_cast<uint32_t>(token), scaled});
     }
 
     double exp_sum = 0.0;
-    for (auto& candidate : candidates) {
-        const double value =
-            std::exp(static_cast<double>(candidate.probability - max_scaled));
+    for (auto& candidate : candidates_) {
+        const double value = std::exp(static_cast<double>(candidate.probability - max_scaled));
         candidate.probability = static_cast<float>(value);
         exp_sum += value;
     }
-    if (exp_sum <= 0.0 || !std::isfinite(exp_sum)) {
-        throw std::runtime_error(
-            "BuildNextTokenDistribution failed to normalize logits");
-    }
-    for (auto& candidate : candidates) {
-        candidate.probability =
-            static_cast<float>(static_cast<double>(candidate.probability) /
-                               exp_sum);
-    }
+    require_chances(exp_sum);
+    for (auto& candidate : candidates_)
+        candidate.probability = static_cast<float>(static_cast<double>(candidate.probability) / exp_sum);
 
-    std::sort(candidates.begin(),
-              candidates.end(),
-              [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
-                  if (a.probability == b.probability) {
-                      return a.token_id < b.token_id;
-                  }
-                  return a.probability > b.probability;
-              });
+    SortByChance();
 
-    if (config.top_k > 0 && candidates.size() > config.top_k) {
-        candidates.resize(config.top_k);
-    }
-
-    if (config.min_p > 0.0f && !candidates.empty()) {
-        const float floor = candidates.front().probability * config.min_p;
+    if (top_k_ > 0 && candidates_.size() > top_k_) candidates_.resize(top_k_);
+    if (min_p_ > 0.0f) {
+        const float floor = candidates_.front().probability * min_p_;
         size_t keep = 1;
-        while (keep < candidates.size() && candidates[keep].probability >= floor) ++keep;
-        candidates.resize(keep);
+        while (keep < candidates_.size() && candidates_[keep].probability >= floor) ++keep;
+        candidates_.resize(keep);
     }
-
-    if (config.top_p < 1.0f) {
-        std::vector<NextTokenCandidate> nucleus;
-        nucleus.reserve(candidates.size());
+    if (top_p_ < 1.0f) {
         float cumulative = 0.0f;
-        for (const auto& candidate : candidates) {
-            nucleus.push_back(candidate);
-            cumulative += candidate.probability;
-            if (cumulative >= config.top_p) {
-                break;
-            }
+        size_t keep = 0;
+        while (keep < candidates_.size()) {
+            cumulative += candidates_[keep++].probability;
+            if (cumulative >= top_p_) break;
         }
-        candidates = std::move(nucleus);
+        candidates_.resize(keep);
     }
 
+    // In this order: a 32-bit sum depends on it, and every chance told is divided by the sum
     float filtered_sum = 0.0f;
-    for (const auto& candidate : candidates) {
-        filtered_sum += candidate.probability;
-    }
-    if (filtered_sum <= 0.0f) {
-        throw std::runtime_error(
-            "BuildNextTokenDistribution produced no viable candidates");
-    }
-    for (auto& candidate : candidates) {
-        candidate.probability /= filtered_sum;
-    }
+    for (const auto& candidate : candidates_) filtered_sum += candidate.probability;
+    require_chances(filtered_sum);
+    for (auto& candidate : candidates_) candidate.probability /= filtered_sum;
 
-    return candidates;
+    size_t chosen = 0;
+    if (greedy_) {
+        // The division by their sum can have made the first ones equal: the lowest token of them
+        for (size_t i = 1; i < candidates_.size() && candidates_[i].probability == candidates_[0].probability; ++i)
+            if (candidates_[i].token_id < candidates_[chosen].token_id) chosen = i;
+    } else {
+        weights_.clear();
+        weights_.reserve(candidates_.size());
+        for (const auto& candidate : candidates_) weights_.push_back(candidate.probability);
+        chosen = cyxwiz::portable::Discrete(rng, weights_);
+        if (chosen >= candidates_.size()) chosen = 0;  // no weight above 0: the first candidate
+    }
+    return {candidates_[chosen].token_id, candidates_[chosen].probability};
 }
 
-NextTokenSelection SelectNextTokenFromDistribution(
-    const std::vector<NextTokenCandidate>& candidates,
-    const LanguageModelGenerationConfig& config,
-    std::mt19937& rng) {
-
-    RequireValidLanguageModelGenerationConfig(config);
-    if (candidates.empty()) {
-        throw std::invalid_argument(
-            "SelectNextTokenFromDistribution requires candidates");
-    }
-
-    NextTokenSelection selection;
-    selection.candidates = candidates;
-
-    if (config.sampling_mode == LanguageModelSamplingMode::Greedy) {
-        const auto best = std::max_element(
-            candidates.begin(),
-            candidates.end(),
-            [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
-                if (a.probability == b.probability) {
-                    return a.token_id > b.token_id;
-                }
-                return a.probability < b.probability;
-            });
-        selection.token_id = best->token_id;
-        selection.probability = best->probability;
-        return selection;
-    }
-
-    std::vector<double> weights;
-    weights.reserve(candidates.size());
-    for (const auto& candidate : candidates) {
-        weights.push_back(static_cast<double>(candidate.probability));
-    }
-
-    size_t index = cyxwiz::portable::Discrete(rng, weights);
-    if (index >= candidates.size()) index = 0;  // no weight above 0: the first candidate
-    selection.token_id = candidates[index].token_id;
-    selection.probability = candidates[index].probability;
-    return selection;
-}
-
-NextTokenSelection SelectNextTokenFromLogits(
-    const std::vector<float>& logits,
-    size_t batch_size,
-    size_t sequence_length,
-    size_t vocab_size,
-    const LanguageModelGenerationConfig& config,
-    std::mt19937& rng,
-    size_t batch_index) {
-
-    const auto candidates = BuildNextTokenDistribution(
-        logits,
-        batch_size,
-        sequence_length,
-        vocab_size,
-        config,
-        batch_index);
-    return SelectNextTokenFromDistribution(candidates, config, rng);
+std::vector<NextTokenCandidate> NextTokenChoice::Candidates(size_t count) const {
+    if (count == 0 || count > candidates_.size()) count = candidates_.size();
+    std::vector<NextTokenCandidate> first;
+    first.reserve(count);
+    for (size_t i = 0; i < count; ++i) first.push_back({candidates_[i].token_id, candidates_[i].probability});
+    return first;
 }
 
 namespace {
@@ -339,16 +275,33 @@ void ApplyLogitPenalties(std::vector<float>& logits, const std::vector<int64_t>&
         if (valid(id)) logits[static_cast<size_t>(id)] = -std::numeric_limits<float>::infinity();
 }
 
-// `runtime` holds the first `start_offset` tokens of the prompt.
+// Where a runtime goes on with `text`: after the tokens it holds of it. At
+// least one token is left to read, for its scores.
+size_t HeldOf(const TextRuntime& runtime, const std::vector<int64_t>& text) {
+    const std::vector<int64_t>& held = runtime.HeldTokens();
+    const size_t most = std::min(held.size(), text.size() - 1);
+    return static_cast<size_t>(
+        std::mismatch(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(most), text.begin()).first - held.begin());
+}
+
+// The scores of the token after `text`, which is read from `at` on. False:
+// cancelled, and nothing is held.
+bool ScoresAfter(TextRuntime& runtime, const std::vector<int64_t>& text, size_t at,
+                 const LanguageModelGenerationConfig& config, std::vector<float>& scores) {
+    if (!runtime.Next(text.data() + at, text.size() - at, at, scores, config.should_cancel)) return false;
+    if (config.token_count > 0 && scores.size() > config.token_count) scores.resize(config.token_count);
+    return true;
+}
+
+// Goes on with what `runtime` holds of the prompt.
 LanguageModelGenerationResult GenerateWithRuntime(
     TextRuntime& runtime,
-    size_t start_offset,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
     uint32_t seed,
     bool keep_steps) {
 
-    RequireValidLanguageModelGenerationConfig(config);
+    NextTokenChoice choice(config);  // refuses settings that cannot be used
     if (prompt_ids.empty()) {
         throw std::invalid_argument(
             "GenerateTokenIdsWithReport requires at least one prompt token");
@@ -375,7 +328,7 @@ LanguageModelGenerationResult GenerateWithRuntime(
     if (keep_steps) result.steps.reserve(config.max_new_tokens);
 
     std::mt19937 rng(seed);
-    result.used_kv_cache = runtime.Facts().keeps_positions;
+    const bool keeps = config.use_kv_cache && runtime.Facts().keeps_positions;
     std::vector<float> logits_values;
     for (size_t step = 0; step < config.max_new_tokens; ++step) {
         if (config.should_cancel && config.should_cancel()) {
@@ -387,36 +340,28 @@ LanguageModelGenerationResult GenerateWithRuntime(
             break;
         }
 
-        // The prompt once (from `start_offset` when the runtime already holds
-        // its beginning), then only the newest token.
-        const size_t at = step == 0 ? start_offset : generated.size() - 1;
-        if (!runtime.Next(generated.data() + at, generated.size() - at, at, logits_values, config.should_cancel)) {
+        // The prompt once (from where the runtime already holds it), then
+        // only the newest token. Without the cache, the whole text each time.
+        const size_t at = !keeps ? 0 : step == 0 ? HeldOf(runtime, generated) : generated.size() - 1;
+        if (!ScoresAfter(runtime, generated, at, config, logits_values)) {
             result.stop_reason = LanguageModelGenerationStopReason::UserCancelled;
             break;
         }
-        const size_t vocab = logits_values.size();
-        ApplyLogitPenalties(logits_values, generated, prompt_ids.size(), config);
-        auto selection = SelectNextTokenFromLogits(
-            logits_values,
-            1,
-            1,
-            vocab,
-            config,
-            rng,
-            0);
-
-        if (config.candidates_kept > 0 && selection.candidates.size() > config.candidates_kept) {
-            selection.candidates.resize(config.candidates_kept);
-            selection.candidates.shrink_to_fit();
+        if (step == 0) {
+            result.used_kv_cache = keeps;
+            result.reused_cache_tokens = at;
         }
+        ApplyLogitPenalties(logits_values, generated, prompt_ids.size(), config);
+        const NextTokenCandidate chosen = choice.Choose(logits_values, rng);
 
         // The IDs-only caller may stream the current distribution, but it
         // does not need the previous tokens' vocabulary-sized distributions.
         LanguageModelGenerationStep current{
-            step, generated.size(), selection.token_id, selection.probability, std::move(selection.candidates)};
+            step, generated.size(), chosen.token_id, chosen.probability,
+            choice.Candidates(config.candidates_kept)};
         if (keep_steps) result.steps.push_back(std::move(current));
-        generated.push_back(selection.token_id);
-        new_tokens.push_back(selection.token_id);
+        generated.push_back(chosen.token_id);
+        new_tokens.push_back(chosen.token_id);
         result.remaining_budget = RemainingGenerationBudget(
             config.max_new_tokens - new_tokens.size(),
             generated.size(),
@@ -424,7 +369,7 @@ LanguageModelGenerationResult GenerateWithRuntime(
         if (config.on_step) config.on_step(keep_steps ? result.steps.back() : current);
 
         if (config.eos_token_id >= 0 &&
-            selection.token_id == config.eos_token_id) {
+            chosen.token_id == config.eos_token_id) {
             result.stop_reason = LanguageModelGenerationStopReason::EosToken;
             break;
         }
@@ -439,9 +384,9 @@ LanguageModelGenerationResult GenerateWithRuntime(
     return result;
 }
 
-// Beam search over full forwards (each beam recomputes its sequence).
-// Deterministic; penalties and the stop check apply per beam.
-// Every beam is read from its start: `runtime` computes all positions again.
+// Beam search. Deterministic; penalties and the stop check apply per beam.
+// A beam is read from where it leaves the text that `runtime` holds, the beam
+// read before it; a runtime that keeps no positions computes each whole.
 LanguageModelGenerationResult GenerateBeamSearch(
     TextRuntime& runtime,
     const std::vector<int64_t>& prompt_ids,
@@ -462,6 +407,8 @@ LanguageModelGenerationResult GenerateBeamSearch(
     std::vector<Beam> alive = {{prompt_ids, 0.0}};
     std::vector<Beam> finished;
     bool cancelled = false;
+    const bool keeps = config.use_kv_cache && runtime.Facts().keeps_positions;
+    const size_t reused = keeps ? HeldOf(runtime, prompt_ids) : 0;
     size_t steps = 0;
     for (; steps < config.max_new_tokens && !alive.empty(); ++steps) {
         if (config.should_cancel && config.should_cancel()) {
@@ -478,7 +425,10 @@ LanguageModelGenerationResult GenerateBeamSearch(
         std::vector<float> logits;
         for (size_t b = 0; b < alive.size(); ++b) {
             const auto& tokens = alive[b].tokens;
-            runtime.Next(tokens.data(), tokens.size(), 0, logits);
+            if (!ScoresAfter(runtime, tokens, keeps ? HeldOf(runtime, tokens) : 0, config, logits)) {
+                cancelled = true;
+                break;
+            }
             ApplyLogitPenalties(logits, tokens, prompt_ids.size(), config);
             const float max_logit = *std::max_element(logits.begin(), logits.end());
             double sum = 0.0;
@@ -495,6 +445,7 @@ LanguageModelGenerationResult GenerateBeamSearch(
                                    alive[b].log_probability + logits[order[i]] - log_sum});
             }
         }
+        if (cancelled) break;
         std::sort(options.begin(), options.end(),
                   [](const Option& a, const Option& c) { return a.log_probability > c.log_probability; });
         std::vector<Beam> next;
@@ -540,6 +491,10 @@ LanguageModelGenerationResult GenerateBeamSearch(
     result.new_token_ids.assign(best->tokens.begin() + static_cast<std::ptrdiff_t>(prompt_ids.size()),
                                 best->tokens.end());
     result.token_ids = config.include_prompt ? best->tokens : result.new_token_ids;
+    if (!result.new_token_ids.empty()) {
+        result.used_kv_cache = keeps;
+        result.reused_cache_tokens = reused;
+    }
     for (size_t i = 0; i < result.new_token_ids.size(); ++i)
         result.steps.push_back({i, prompt_ids.size() + i, result.new_token_ids[i], 0.0f, {}});
     result.remaining_budget = RemainingGenerationBudget(config.max_new_tokens - result.new_token_ids.size(),
@@ -550,10 +505,9 @@ LanguageModelGenerationResult GenerateBeamSearch(
 }
 
 // Every call computes all positions again: beam search, and a model without a cache.
-LayerRuntimeSettings WholeTextSettings(const LanguageModelGenerationConfig& config) {
+LayerRuntimeSettings WholeTextSettings() {
     LayerRuntimeSettings settings;
     settings.keep_positions = false;
-    settings.score_count = config.token_count;
     return settings;
 }
 
@@ -565,17 +519,15 @@ LanguageModelGenerationResult GenerateSequential(
     bool keep_steps) {
     if (config.num_beams > 1) {
         if (config.reuse_cache) config.reuse_cache->clear();
-        return GenerateBeamSearch(*MakeLayerRuntime(model, WholeTextSettings(config)), prompt_ids, config);
+        return GenerateBeamSearch(*MakeLayerRuntime(model, WholeTextSettings()), prompt_ids, config);
     }
     const bool use_cache = config.use_kv_cache && model.SupportsIncrementalDecoding();
     // A reused cache must hold exactly the start of this prompt and leave at
     // least one token to feed; otherwise it is emptied (offset 0 resets it).
-    size_t start_offset = 0;
     auto* reuse = use_cache ? config.reuse_cache : nullptr;
     if (config.reuse_cache && !use_cache) config.reuse_cache->clear();
-    if (reuse && !reuse->empty() && reuse->size() < prompt_ids.size() &&
-        std::equal(reuse->begin(), reuse->end(), prompt_ids.begin()))
-        start_offset = reuse->size();
+    const bool continues =
+        reuse && reuse->size() < prompt_ids.size() && std::equal(reuse->begin(), reuse->end(), prompt_ids.begin());
     struct CacheRelease {  // free cached keys/values however generation ends
         SequentialModel& model;
         bool active;
@@ -589,23 +541,15 @@ LanguageModelGenerationResult GenerateSequential(
     LayerRuntimeSettings settings;
     settings.keep_positions = use_cache;
     settings.tokens_at_once = config.prompt_tokens_at_once;
-    settings.score_count = config.token_count;
-    settings.held.assign(prompt_ids.begin(), prompt_ids.begin() + start_offset);
+    if (continues) settings.held = *reuse;
     const auto runtime = MakeLayerRuntime(model, std::move(settings));
-    auto result = GenerateWithRuntime(*runtime, start_offset, prompt_ids, config, seed, keep_steps);
+    auto result = GenerateWithRuntime(*runtime, prompt_ids, config, seed, keep_steps);
     // Cancellation before the first forward leaves the prompt unevaluated.
     // Let CacheRelease discard the stale prefix and the model state together.
-    if (result.new_token_ids.empty()) {
-        result.used_kv_cache = false;
-        return result;
-    }
-    result.reused_cache_tokens = start_offset;
-    if (reuse) {
-        // The cache now covers every token fed: the prompt and each new token
-        // except the last (which no forward has seen yet).
-        std::vector<int64_t> covered = prompt_ids;
-        covered.insert(covered.end(), result.new_token_ids.begin(), result.new_token_ids.end() - 1);
-        *reuse = std::move(covered);
+    if (reuse && !result.new_token_ids.empty()) {
+        // Every token fed: the prompt and each new token except the last
+        // (which no forward has seen yet).
+        *reuse = runtime->HeldTokens();
         cache_release.active = false;  // kept for the next call
     }
     return result;
@@ -629,9 +573,34 @@ LanguageModelGenerationResult GenerateTokenIdsWithReport(
     if (auto* sequential = model.AsSequentialModel())
         return GenerateTokenIdsWithReport(*sequential, prompt_ids, config, seed);
     if (config.reuse_cache) config.reuse_cache->clear();
-    const auto runtime = MakeLayerRuntime(model, WholeTextSettings(config));
+    const auto runtime = MakeLayerRuntime(model, WholeTextSettings());
     if (config.num_beams > 1) return GenerateBeamSearch(*runtime, prompt_ids, config);
-    return GenerateWithRuntime(*runtime, 0, prompt_ids, config, seed, /*keep_steps=*/true);
+    return GenerateWithRuntime(*runtime, prompt_ids, config, seed, /*keep_steps=*/true);
+}
+
+LanguageModelGenerationResult GenerateTokenIdsWithReport(
+    TextRuntime& runtime,
+    const std::vector<int64_t>& prompt_ids,
+    const LanguageModelGenerationConfig& config,
+    uint32_t seed) {
+    if (!config.reuse_cache) runtime.Clear();
+    struct Release {  // nothing stays held, however generation ends, unless the caller goes on with it
+        TextRuntime& runtime;
+        std::vector<int64_t>* reuse;
+        bool active = true;
+        ~Release() {
+            if (!active) return;
+            runtime.Clear();
+            if (reuse) reuse->clear();
+        }
+    } release{runtime, config.reuse_cache};
+    auto result = config.num_beams > 1 ? GenerateBeamSearch(runtime, prompt_ids, config)
+                                       : GenerateWithRuntime(runtime, prompt_ids, config, seed, /*keep_steps=*/true);
+    if (config.reuse_cache) {
+        *config.reuse_cache = runtime.HeldTokens();
+        release.active = false;
+    }
+    return result;
 }
 
 std::vector<int64_t> GenerateTokenIdsWithConfig(

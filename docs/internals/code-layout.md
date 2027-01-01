@@ -62,10 +62,10 @@ flowchart TD
   remote job trains with the same code as a local one.
 - Protocol types carry data between processes; they never become a second
   domain model.
-- `cyxwiz-text-runtime` depends on nothing here and nothing links it: its
-  files are loaded by name at run time and asked through
-  `cyxwiz-text-runtime/include/cyxwiz_text_runtime.h`. Today only the test
-  `test_text_runtime_module` loads them
+- `cyxwiz-text-runtime` depends on nothing here and nothing links it: the
+  Engine loads its files from beside the program at run time
+  (`core/text_runtime/module_file`) and asks them through
+  `cyxwiz-text-runtime/include/cyxwiz_text_runtime.h`
   ([decision 0007](decisions/0007-text-runtime-behind-one-interface.md)).
 - Plugins see only the Plugin SDK: the Apache-2.0 headers in
   `cyxwiz-engine/src/plugin` and `cyxwiz-backend/include/cyxwiz`, packaged by
@@ -129,8 +129,12 @@ picks each next token (sampling, penalties, stop rules, beam search) and asks a
 in, the scores of the token that follows come out. The chat, the local
 inference server, the training preview and the import check all go through it.
 `LayerRuntime` in the same folder is the runtime every model has: the model's
-own layers, with their cache where every layer has one. The interface includes
-standard headers only, so a caller learns nothing of what computes the scores
+own layers, with their cache where every layer has one. `ModuleRuntime` runs a
+model on the processor with a file of the text runtime module;
+`ChooseTextRuntime` makes one when the chat or the inference server opens a
+model, or says why the layers write its text. The training preview and the
+import check always write with the layers. The interface includes standard
+headers only, so a caller learns nothing of what computes the scores
 (`scripts/checks/check_text_runtime_boundary.py` keeps it so). `text_plan` in
 the same folder describes a built model as a short list of simple operations
 that names the model's weights and holds none; a layer it cannot describe

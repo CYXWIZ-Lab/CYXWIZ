@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 572 | 431 |
+| Engine tests | 573 | 432 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -683,6 +683,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
+| `test_module_runtime` | The Engine writes text with the text runtime module. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |

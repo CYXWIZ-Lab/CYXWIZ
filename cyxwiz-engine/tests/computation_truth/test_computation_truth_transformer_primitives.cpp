@@ -2274,17 +2274,11 @@ void TestGenerationSamplingDistributionParity() {
     config.top_k = 4;
     config.top_p = 0.85f;
 
-    const std::vector<float> logits = {
-        9.0f, 8.0f, 7.0f, 6.0f, 5.0f,
-        0.25f, 1.25f, -0.75f, 2.0f, 0.5f,
-    };
-
-    const auto candidates = cyxwiz::BuildNextTokenDistribution(
-        logits,
-        1,
-        2,
-        5,
-        config);
+    const std::vector<float> logits = {0.25f, 1.25f, -0.75f, 2.0f, 0.5f};
+    cyxwiz::NextTokenChoice greedy(config);
+    std::mt19937 rng(11);
+    const auto selection = greedy.Choose(logits, rng);
+    const auto candidates = greedy.Candidates();
 
 #if defined(CYXWIZ_HAS_PYTORCH) && !defined(_DEBUG)
     auto torch_logits = torch::tensor(
@@ -2329,12 +2323,6 @@ void TestGenerationSamplingDistributionParity() {
                         1e-5f,
                         "Generation top-k/top-p distribution matches PyTorch");
 
-    config.sampling_mode = cyxwiz::LanguageModelSamplingMode::Greedy;
-    std::mt19937 rng(11);
-    const auto selection = cyxwiz::SelectNextTokenFromDistribution(
-        candidates,
-        config,
-        rng);
     Check(selection.token_id == expected_ids.front(),
           "Generation greedy selection should match PyTorch argmax candidate");
     CheckNear(selection.probability,
@@ -2348,15 +2336,10 @@ void TestGenerationSamplingDistributionParity() {
     config.sampling_mode = cyxwiz::LanguageModelSamplingMode::Multinomial;
     std::mt19937 replay_rng_a(2026);
     std::mt19937 replay_rng_b(2026);
+    cyxwiz::NextTokenChoice replay_a(config), replay_b(config);
     for (size_t i = 0; i < 8; ++i) {
-        const auto selected_a = cyxwiz::SelectNextTokenFromDistribution(
-            candidates,
-            config,
-            replay_rng_a);
-        const auto selected_b = cyxwiz::SelectNextTokenFromDistribution(
-            candidates,
-            config,
-            replay_rng_b);
+        const auto selected_a = replay_a.Choose(logits, replay_rng_a);
+        const auto selected_b = replay_b.Choose(logits, replay_rng_b);
         Check(selected_a.token_id == selected_b.token_id,
               "Generation multinomial seeded replay token ID should be stable");
         CheckNear(selected_a.probability,
@@ -2373,6 +2356,11 @@ void TestGenerationSamplingDistributionParity() {
         Check(in_candidate_set,
               "Generation multinomial selection should stay within PyTorch candidate set");
     }
+    CheckCandidatesNear(replay_a.Candidates(),
+                        expected_ids,
+                        expected_probabilities,
+                        1e-5f,
+                        "Generation multinomial distribution matches PyTorch");
 }
 
 void TestTinyCausalLanguageModelLogitsAndLossParity() {

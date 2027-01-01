@@ -18,8 +18,6 @@ struct LayerRuntimeSettings {
     // With the cache, a long text is read in parts of this many tokens, and
     // `cancel` is asked after each part. 0: at once.
     size_t tokens_at_once = 0;
-    // The first this many scores. 0: all of them.
-    size_t score_count = 0;
     // Tokens the layers' cache already holds from an earlier call.
     std::vector<int64_t> held;
 };

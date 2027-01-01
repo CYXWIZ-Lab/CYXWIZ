@@ -1,10 +1,7 @@
 #include "child_process.h"
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "windows_error_text.h"
 #else
 #include <cerrno>
 #include <csignal>
@@ -131,19 +128,7 @@ struct OwnedHandle {
 };
 
 std::string WindowsError(DWORD code) {
-    wchar_t* text = nullptr;
-    const DWORD size = FormatMessageW(
-        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
-        reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::string message;
-    if (size > 0) {
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(size), nullptr, 0, nullptr, nullptr);
-        message.resize(static_cast<size_t>(bytes));
-        WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(size), message.data(), bytes, nullptr, nullptr);
-    }
-    if (text) LocalFree(text);
-    while (!message.empty() && (message.back() == '\n' || message.back() == '\r' || message.back() == ' '))
-        message.pop_back();
+    const std::string message = WindowsErrorText(code);
     return (message.empty() ? std::string("Windows error") : message) + " (" + std::to_string(code) + ")";
 }
 

@@ -825,6 +825,10 @@ set(ENGINE_SOURCES
     src/core/language_model_checkpoints.cpp
     src/core/resume_run_presentation.cpp
     src/core/language_model_loader.cpp
+    src/core/text_runtime/module_file.cpp
+    src/core/text_runtime/module_runtime.cpp
+    src/core/text_runtime/text_runtime_choice.cpp
+    src/core/text_runtime/text_weights.cpp
     # DNN inference (Phase 3)
     src/inference/dnn_preprocessor.cpp
     src/gui/panels/model_panel.cpp
@@ -1342,10 +1346,17 @@ endif()
 target_include_directories(cyxwiz-engine-objects BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/external/imnodes
+    ${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/include  # the text runtime module's C header; its files are loaded, never linked
 )
 # Vendored: its header's warnings are not ours (TOFIX187).
 target_include_directories(cyxwiz-engine-objects SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/ImGuiColorTextEdit)
 target_include_directories(cyxwiz-engine-objects SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
+
+# What is said when no text runtime file is beside the program: a build without them has none to lose.
+if(CYXWIZ_BUILD_TEXT_RUNTIME)
+    set_property(SOURCE src/core/text_runtime/text_runtime_choice.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS CYXWIZ_BUILT_WITH_TEXT_RUNTIME)
+endif()
 
 include(CyxWizInstallerTargets)
 
@@ -1475,11 +1486,12 @@ add_custom_target(cyxwiz-node-templates
 )
 add_dependencies(cyxwiz-engine cyxwiz-node-templates)
 
-# The neural provider modules are loaded at run time, so nothing links them:
-# without this, a build of the Engine alone kept an older module beside it.
-foreach(_cyxwiz_provider cyxwiz-opencl-provider cyxwiz-nvidia-provider)
-    if(TARGET ${_cyxwiz_provider})
-        add_dependencies(cyxwiz-engine ${_cyxwiz_provider})
+# The neural provider modules and the text runtime module's files are loaded at
+# run time, so nothing links them: without this, a build of the Engine alone
+# kept an older module beside it.
+foreach(_cyxwiz_module cyxwiz-opencl-provider cyxwiz-nvidia-provider cyxwiz-text-runtime)
+    if(TARGET ${_cyxwiz_module})
+        add_dependencies(cyxwiz-engine ${_cyxwiz_module})
     endif()
 endforeach()
 
@@ -2634,7 +2646,7 @@ add_executable(test_language_model_generation
 target_link_libraries(test_language_model_generation PRIVATE cyxwiz-training-core)
 
 target_sources(test_language_model_generation PRIVATE tests/test_training_generation_preview.cpp tests/test_text_runtime.cpp
-    tests/test_text_plan.cpp)
+    tests/test_text_plan.cpp tests/test_next_token.cpp)
 target_link_libraries(test_language_model_generation PRIVATE spdlog::spdlog nlohmann_json::nlohmann_json)
 
 target_include_directories(test_language_model_generation PRIVATE
@@ -2664,10 +2676,7 @@ if(CYXWIZ_BUILD_TEXT_RUNTIME)
     )
     target_link_libraries(test_text_runtime_module PRIVATE cyxwiz-engine-lib)
     target_link_libraries(test_text_runtime_module PRIVATE cyxwiz-training-core)
-    target_include_directories(test_text_runtime_module PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/include
-    )
+    target_include_directories(test_text_runtime_module PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(test_text_runtime_module PRIVATE
         Arrow::arrow_shared
         Parquet::parquet_shared
@@ -2676,7 +2685,6 @@ if(CYXWIZ_BUILD_TEXT_RUNTIME)
         spdlog::spdlog
         fmt::fmt
         cyxwiz-backend
-        ${CMAKE_DL_LIBS}
     )
     if(WIN32)
         target_compile_definitions(test_text_runtime_module PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -2684,9 +2692,52 @@ if(CYXWIZ_BUILD_TEXT_RUNTIME)
     target_compile_definitions(test_text_runtime_module PRIVATE
         CYXWIZ_TEXT_RUNTIME_CASES="${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/tests/fixtures"
     )
-    add_dependencies(test_text_runtime_module cyxwiz-text-runtime)
     set_target_properties(test_text_runtime_module PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME text_runtime_module COMMAND test_text_runtime_module)
+
+    # ===== Test: Module Runtime (the Engine writes text with the module, as its layers do) =====
+    add_executable(test_module_runtime
+        tests/test_module_runtime.cpp
+    )
+    target_link_libraries(test_module_runtime PRIVATE cyxwiz-engine-lib)
+    target_link_libraries(test_module_runtime PRIVATE cyxwiz-training-core)
+    target_include_directories(test_module_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_module_runtime PRIVATE
+        Arrow::arrow_shared
+        Parquet::parquet_shared
+        imgui::imgui
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog
+        fmt::fmt
+        cyxwiz-backend
+    )
+    if(WIN32)
+        target_compile_definitions(test_module_runtime PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    # Files with a module file's name that this program must pass over, in a folder of their own
+    foreach(_fake IN ITEMS "abi|999u|1|1" "processor|CYXWIZ_TEXT_RUNTIME_ABI|0|1" "plan|CYXWIZ_TEXT_RUNTIME_ABI|1|77"
+                           "function|CYXWIZ_TEXT_RUNTIME_ABI|1|1")
+        string(REPLACE "|" ";" _fake "${_fake}")
+        list(GET _fake 0 _name)
+        list(GET _fake 1 _abi)
+        list(GET _fake 2 _usable)
+        list(GET _fake 3 _plan_version)
+        add_library(fake_text_runtime_${_name} MODULE tests/fake_text_runtime.cpp)
+        target_include_directories(fake_text_runtime_${_name} PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/include)
+        target_compile_definitions(fake_text_runtime_${_name} PRIVATE CYXWIZ_TEXT_RUNTIME_BUILD
+            FAKE_ABI=${_abi} FAKE_USABLE=${_usable} FAKE_PLAN_VERSION=${_plan_version})
+        set_target_properties(fake_text_runtime_${_name} PROPERTIES
+            PREFIX "" OUTPUT_NAME cyxwiz-text-runtime-cpu-other-${_name} SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_text_runtimes")
+        add_dependencies(test_module_runtime fake_text_runtime_${_name})
+    endforeach()
+    target_compile_definitions(test_module_runtime PRIVATE
+        CYXWIZ_FAKE_TEXT_RUNTIMES="$<TARGET_FILE_DIR:fake_text_runtime_abi>"
+        CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+        CYXWIZ_PUBLISHED_LM_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures"
+    )
+    set_target_properties(test_module_runtime PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME module_runtime COMMAND test_module_runtime)
 endif()
 
 # ===== Test: Language Model Chat (LM Generation panel core, TOFIX159) =====
@@ -8426,6 +8477,15 @@ target_compile_definitions(test_published_lm_chat PRIVATE
     CYXWIZ_PUBLISHED_LM_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures"
 )
 # An oracle test: registered per device in CYXWIZ_ORACLE_TESTS below.
+
+# The test programs that open a language model as the chat or the inference server does, or that load a module file
+# themselves (ChooseTextRuntime, LoadLanguageModel, LocalInferenceServer::LoadModel). They use the text runtime module's
+# files that lie beside them, so those are built first: never an older one, and never none.
+if(CYXWIZ_BUILD_TEXT_RUNTIME)
+    foreach(_test IN ITEMS test_inference_server_lifecycle test_module_runtime test_published_lm_chat test_text_runtime_module)
+        add_dependencies(${_test} cyxwiz-text-runtime)
+    endforeach()
+endif()
 
 set(CYXWIZ_BRANCH_GRAPH_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/branch_graph_pytorch.json"

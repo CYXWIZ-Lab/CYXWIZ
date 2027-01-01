@@ -41,3 +41,10 @@ foreach(level IN LISTS levels)
     set_tests_properties(cyxwiz-text-runtime-${level} cyxwiz-text-runtime-${level}-one-by-one
                          PROPERTIES TIMEOUT 1800 LABELS text-runtime)
 endforeach()
+
+# In the whole project ctest treats these tests as it does every other: the graphics cards that its device switch does
+# not name are hidden from them. The program has no ArrayFire in it, so it gets no source of the switch; and this folder
+# built by itself has no switch.
+if(COMMAND cyxwiz_test_device_switch_for_tests)
+    cyxwiz_test_device_switch_for_tests()
+endif()

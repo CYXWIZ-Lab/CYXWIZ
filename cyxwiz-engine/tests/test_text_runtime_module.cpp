@@ -13,12 +13,10 @@
 #include "core/language_model_chat.h"
 #include "core/language_model_loader.h"
 #include "core/published_model_import.h"
-#include "core/text_runtime/text_plan.h"
+#include "core/text_runtime/module_runtime.h"
 #include "core/user_folders.h"
-#include "text_plan_cases.h"
+#include "text_plan_models.h"
 #include "text_plan_reference.h"
-
-#include <cyxwiz_text_runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -42,21 +40,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
-
 namespace {
 
 namespace fs = std::filesystem;
-using cyxwiz::TextPlan;
-using cyxwiz::TextPlanActivation;
-using cyxwiz::TextPlanOp;
+using namespace text_plan_models;
 using text_plan_reference::Weights;
 using Tokens = std::vector<int64_t>;
 
@@ -102,20 +89,6 @@ std::string Short(double value) {
 // The order of a weight's numbers
 // ---------------------------------------------------------------------------------------------------------------
 
-// The plan, the fixed cases and the module count a weight row after row: number (r, c) of a [rows, columns] weight
-// is at r * columns + c. A Tensor keeps its numbers in that order in the computer's memory; only the device's array
-// is column after column, and the Tensor turns it. So these two are the only place where a weight changes hands, and
-// CheckOrder() holds them against what a layer computes.
-std::vector<float> Numbers(const cyxwiz::Tensor& weight) {
-    if (weight.GetDataType() != cyxwiz::DataType::Float32) throw std::runtime_error("a weight that is not Float32");
-    const float* numbers = weight.ReadData<float>();
-    return std::vector<float>(numbers, numbers + weight.NumElements());
-}
-
-cyxwiz::Tensor WeightOf(const std::vector<size_t>& shape, const std::vector<float>& numbers) {
-    return cyxwiz::Tensor(shape, numbers.data());
-}
-
 void CheckOrder() {
     // A linear map from 3 numbers to 2: its weight is [2, 3] in the plan, and each number of it is another one.
     // Given the three unit vectors, the layer's outputs are the weight's columns.
@@ -139,160 +112,8 @@ void CheckOrder() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The cases: a model with its weights filled by the fixed cases' rule (cyxwiz-text-runtime/tests/fixtures/README.md)
+// Scores held against each other
 // ---------------------------------------------------------------------------------------------------------------
-
-struct Case {
-    std::string label;
-    std::function<void(cyxwiz::SequentialModel&, size_t longest)> build;
-};
-
-std::vector<Case> Cases() {
-    std::vector<Case> cases;
-    for (const auto& variant : text_plan_cases::BlockVariants())
-        cases.push_back({variant.label, [variant](cyxwiz::SequentialModel& model, size_t longest) { text_plan_cases::Build(model, variant, longest); }});
-    for (const auto& stack : text_plan_cases::LayerStacks())
-        cases.push_back({stack.label, [stack](cyxwiz::SequentialModel& model, size_t longest) { text_plan_cases::Build(model, stack, longest); }});
-    return cases;
-}
-
-// Lower case, words joined by '-'
-std::string NameOf(const std::string& label) {
-    std::string name;
-    for (const char c : label) {
-        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        if (letter) name += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-        else if (!name.empty() && name.back() != '-') name += '-';
-    }
-    while (!name.empty() && name.back() == '-') name.pop_back();
-    return name;
-}
-
-uint64_t Fnv1a(const std::string& text) {
-    uint64_t hash = 14695981039346656037ull;
-    for (const char c : text) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
-    return hash;
-}
-
-uint64_t Mixed(uint64_t x) {
-    x += 0x9E3779B97F4A7C15ull;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-
-// Halves, quarters and whole numbers only: written with %.9g they read back as the same number, whether a reader
-// takes them as 32 or as 64 bits
-struct Fill {
-    std::string name;
-    float offset = 0.0f;
-    float amplitude = 0.0f;
-};
-
-std::vector<float> Filled(const Fill& fill, size_t count, uint64_t seed) {
-    const uint64_t start = Fnv1a(fill.name) ^ seed;
-    std::vector<float> values(count);
-    for (size_t i = 0; i < count; ++i) {
-        const double u = static_cast<double>(Mixed(start + i) >> 11) / 9007199254740992.0;  // 2^53
-        values[i] = static_cast<float>(static_cast<double>(fill.offset) + static_cast<double>(fill.amplitude) * (2.0 * u - 1.0));
-    }
-    return values;
-}
-
-// How large each weight's numbers are, by what the plan does with it: gains around 1, shifts and biases around 0, and
-// what feeds an activation wide, so that it is tried far from 0 on both sides. The two forms of GELU are the exception:
-// they differ by at most 0.0005, and only where a number is between about 0.5 and 4, so wide numbers would hide it.
-std::vector<Fill> FillsOf(const TextPlan& plan) {
-    using Kind = TextPlanOp::Kind;
-    std::map<std::string, Fill> fills;
-    const auto fill = [&](const std::string& name, float offset, float amplitude) {
-        if (!name.empty()) fills.emplace(name, Fill{name, offset, amplitude});  // a weight used twice: its first use
-    };
-    std::vector<float> feeds(plan.ops.size(), 0.5f);  // the amplitude of a linear map's weight, by its value
-    for (const TextPlanOp& op : plan.ops)
-        if (op.kind == Kind::Activation)
-            feeds[static_cast<size_t>(op.a)] = op.activation == TextPlanActivation::Gelu || op.activation == TextPlanActivation::GeluTanh ? 1.0f : 4.0f;
-    feeds[static_cast<size_t>(plan.scores)] = 2.0f;
-    for (const TextPlanOp& op : plan.ops) {
-        switch (op.kind) {
-            case Kind::Tokens: fill(op.weight, 0.0f, 1.0f); break;
-            case Kind::AddPositionRows:
-            case Kind::AddRow: fill(op.weight, 0.0f, 0.5f); break;
-            case Kind::Norm:
-                fill(op.weight, 1.0f, 0.5f);
-                fill(op.bias, 0.0f, 0.25f);
-                break;
-            case Kind::Linear:
-                fill(op.weight, 0.0f, feeds[static_cast<size_t>(op.out)]);
-                fill(op.bias, 0.0f, 0.5f);
-                break;
-            case Kind::Attention: {
-                const auto& attention = op.attention;
-                for (const std::string* weight : {&attention.q_weight, &attention.k_weight, &attention.v_weight, &attention.out_weight})
-                    fill(*weight, 0.0f, 0.5f);
-                for (const std::string* bias : {&attention.q_bias, &attention.k_bias, &attention.v_bias, &attention.out_bias})
-                    fill(*bias, 0.0f, 0.25f);
-                fill(attention.q_gain, 1.0f, 0.5f);
-                fill(attention.k_gain, 1.0f, 0.5f);
-                break;
-            }
-            default: break;
-        }
-    }
-    std::vector<Fill> in_order;
-    for (const auto& weight : plan.weights) in_order.push_back(fills.at(weight.name));
-    return in_order;
-}
-
-size_t CountOf(const std::vector<size_t>& shape) {
-    size_t count = 1;
-    for (const size_t size : shape) count *= size;
-    return count;
-}
-
-struct Model {
-    std::string label, name;
-    uint64_t seed = 0;
-    cyxwiz::SequentialModel layers;
-    TextPlan plan;
-    std::string plan_text;
-    std::vector<Fill> fills;
-    Weights weights;  // what the layers hold, row after row
-};
-
-std::unique_ptr<Model> Make(const Case& from, size_t longest = text_plan_cases::kLongest) {
-    auto model = std::make_unique<Model>();
-    model->label = from.label;
-    model->name = NameOf(from.label);
-    model->seed = Fnv1a(model->name);
-    from.build(model->layers, longest);
-    model->layers.SetTraining(false);
-    cyxwiz::TextPlanMade made = cyxwiz::MakeTextPlan(model->layers);
-    if (!made.made) throw std::runtime_error("no plan: " + made.reason);
-    model->plan = std::move(made.plan);
-    const TextPlan& plan = model->plan;
-    if (const std::string wrong = cyxwiz::CheckTextPlan(plan); !wrong.empty()) throw std::runtime_error("its plan does not pass: " + wrong);
-    model->plan_text = plan.Text();
-    model->fills = FillsOf(plan);
-
-    std::map<std::string, cyxwiz::Tensor> given;
-    for (size_t i = 0; i < plan.weights.size(); ++i) {
-        const std::vector<float>& numbers = model->weights[plan.weights[i].name] = Filled(model->fills[i], CountOf(plan.weights[i].shape), model->seed);
-        given.emplace(plan.weights[i].name, WeightOf(plan.weights[i].shape, numbers));
-    }
-    model->layers.SetParameters(given);
-    // A table that is given its weights puts zeros in the row of the token it gives zeros for. The rule fills that row
-    // too, so that a runtime that reads it is seen; it is put back here, and the layer still gives zeros for the token.
-    if (const int zero_row = plan.ops.front().zero_row; zero_row >= 0) {
-        const size_t width = plan.ops.front().width;
-        const float* row = model->weights.at(plan.ops.front().weight).data() + static_cast<size_t>(zero_row) * width;
-        dynamic_cast<cyxwiz::EmbeddingModule&>(*model->layers.GetModule(0)).GetLayer().SetEmbedding(zero_row, cyxwiz::Tensor({width}, row));
-    }
-    const auto held = model->layers.GetParameters();
-    for (const auto& [name, numbers] : model->weights)
-        if (Numbers(held.at(name)) != numbers) throw std::runtime_error("the layers do not hold the weight " + name + " they were given");
-    return model;
-}
 
 // The layers' scores at every position of a text: [tokens, score width]
 std::vector<float> LayerScores(Model& model, const Tokens& tokens) {
@@ -575,192 +396,72 @@ int WriteCases(const std::vector<std::unique_ptr<Model>>& models, const fs::path
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// A module file, loaded as a program loads one: by its name, through the C interface only
+// The module, as the Engine loads and runs it
 // ---------------------------------------------------------------------------------------------------------------
 
-#if defined(_WIN32)
-constexpr const char* kLibraryEnding = ".dll";
-#elif defined(__APPLE__)
-constexpr const char* kLibraryEnding = ".dylib";
-#else
-constexpr const char* kLibraryEnding = ".so";
-#endif
+using ModuleFile = std::shared_ptr<const cyxwiz::TextModuleFile>;
 
-class ModuleFile {
-public:
-    explicit ModuleFile(const fs::path& path) : name(path.filename().string()) {
-#ifdef _WIN32
-        handle_ = LoadLibraryW(path.c_str());
-        if (!handle_) throw std::runtime_error(name + " cannot be loaded: Windows error " + std::to_string(GetLastError()));
-#else
-        handle_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!handle_) throw std::runtime_error(name + " cannot be loaded: " + dlerror());
-#endif
-        try {
-#define CYXWIZ_TAKE(function) Take(function, "cyxwiz_text_runtime_" #function)
-            CYXWIZ_TAKE(abi);
-            if (abi() != CYXWIZ_TEXT_RUNTIME_ABI)
-                throw std::runtime_error(name + " has the interface number " + std::to_string(abi()) + ", not " + std::to_string(CYXWIZ_TEXT_RUNTIME_ABI));
-            CYXWIZ_TAKE(info_get);
-            CYXWIZ_TAKE(set_log);
-            CYXWIZ_TAKE(sizes_get);
-            CYXWIZ_TAKE(create);
-            CYXWIZ_TAKE(weight);
-            CYXWIZ_TAKE(ready);
-            CYXWIZ_TAKE(next);
-            CYXWIZ_TAKE(held);
-            CYXWIZ_TAKE(clear);
-            CYXWIZ_TAKE(facts_get);
-            CYXWIZ_TAKE(destroy);
-#undef CYXWIZ_TAKE
-        } catch (...) {
-            Close();
-            throw;
-        }
-    }
-    ~ModuleFile() { Close(); }
-    ModuleFile(const ModuleFile&) = delete;
-    ModuleFile& operator=(const ModuleFile&) = delete;
+// Gives the numbers a test holds for each weight of a plan
+cyxwiz::TextWeights WeightsIn(const Weights& weights) {
+    return [&weights](const TextPlan& plan, const cyxwiz::TakeTextWeight& take) {
+        for (const auto& weight : plan.weights) take(weight.name, weight.shape, weights.at(weight.name).data(), weights.at(weight.name).size());
+    };
+}
 
-    std::string name;
-    decltype(&cyxwiz_text_runtime_abi) abi = nullptr;
-    decltype(&cyxwiz_text_runtime_info_get) info_get = nullptr;
-    decltype(&cyxwiz_text_runtime_set_log) set_log = nullptr;
-    decltype(&cyxwiz_text_runtime_sizes_get) sizes_get = nullptr;
-    decltype(&cyxwiz_text_runtime_create) create = nullptr;
-    decltype(&cyxwiz_text_runtime_weight) weight = nullptr;
-    decltype(&cyxwiz_text_runtime_ready) ready = nullptr;
-    decltype(&cyxwiz_text_runtime_next) next = nullptr;
-    decltype(&cyxwiz_text_runtime_held) held = nullptr;
-    decltype(&cyxwiz_text_runtime_clear) clear = nullptr;
-    decltype(&cyxwiz_text_runtime_facts_get) facts_get = nullptr;
-    decltype(&cyxwiz_text_runtime_destroy) destroy = nullptr;
-
-private:
-    template <typename Function>
-    void Take(Function& function, const char* symbol) {
-#ifdef _WIN32
-        void* const found = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle_), symbol));
-#else
-        void* const found = dlsym(handle_, symbol);
-#endif
-        if (!found) throw std::runtime_error(name + " has no " + symbol);
-        function = reinterpret_cast<Function>(found);
-    }
-    void Close() {
-#ifdef _WIN32
-        if (handle_) FreeLibrary(static_cast<HMODULE>(handle_));
-#else
-        if (handle_) dlclose(handle_);
-#endif
-        handle_ = nullptr;
-    }
-    void* handle_ = nullptr;
-};
-
-// One runtime of a module file, with its weights, ready
 class Runtime {
 public:
-    // `numbers`: a weight's numbers, row after row, by the plan's name of it
-    Runtime(const ModuleFile& file, const TextPlan& plan, const std::string& plan_text, size_t positions, uint32_t threads, size_t longest_part,
-            const std::function<std::vector<float>(const std::string&)>& numbers)
-        : file_(file), width_(plan.score_width) {
-        cyxwiz_text_runtime_options options{};
-        options.struct_bytes = sizeof options;
-        options.threads = threads;
-        options.positions = positions;
-        options.longest_part = longest_part;
-        told.struct_bytes = sizeof told;
-        Ok("sizes", file.sizes_get(plan_text.data(), plan_text.size(), &options, &told, words_, sizeof words_));
-        Ok("create", file.create(plan_text.data(), plan_text.size(), &options, &runtime_, words_, sizeof words_));
-        if (!runtime_) throw std::runtime_error("create said it made a runtime and gave none");
-        try {
-            for (const auto& weight : plan.weights) {
-                const std::vector<float> values = numbers(weight.name);
-                const std::vector<uint64_t> shape(weight.shape.begin(), weight.shape.end());
-                Ok("weight " + weight.name, file.weight(runtime_, weight.name.c_str(), shape.data(), static_cast<uint32_t>(shape.size()),
-                                                        CYXWIZ_TEXT_RUNTIME_FLOAT32, values.data(), values.size() * sizeof(float), words_, sizeof words_));
-            }
-            Ok("ready", file.ready(runtime_, words_, sizeof words_));
-        } catch (...) {
-            file_.destroy(runtime_);
-            throw;
-        }
-    }
-    ~Runtime() { file_.destroy(runtime_); }
-    Runtime(const Runtime&) = delete;
-    Runtime& operator=(const Runtime&) = delete;
+    Runtime(const ModuleFile& file, const TextPlan& plan, const cyxwiz::ModuleRuntimeSettings& settings, const cyxwiz::TextWeights& weights)
+        : told(cyxwiz::ModuleRuntime::Sizes(*file, plan, settings)), runtime_(file, plan, settings, weights) {}
 
     // The tokens first .. end - 1 of a text, read at their own positions: the scores after the last of them
     std::vector<float> Read(const Tokens& text, size_t first, size_t end) {
-        std::vector<float> scores(width_, NAN);
-        Ok("next", file_.next(runtime_, text.data() + first, end - first, first, scores.data(), scores.size(), nullptr, nullptr, words_, sizeof words_));
-        if (file_.held(runtime_) != end) throw std::runtime_error("after " + std::to_string(end) + " tokens it holds " + std::to_string(file_.held(runtime_)));
+        std::vector<float> scores;
+        runtime_.Next(text.data() + first, end - first, first, scores);
+        HoldsOrThrow(end);
         return scores;
     }
-    cyxwiz_text_runtime_facts Facts() {
-        cyxwiz_text_runtime_facts facts{};
-        facts.struct_bytes = sizeof facts;
-        Ok("facts", file_.facts_get(runtime_, &facts));
-        return facts;
-    }
     void Clear() {
-        file_.clear(runtime_);
-        if (file_.held(runtime_) != 0) throw std::runtime_error("cleared, it still holds positions");
+        runtime_.Clear();
+        HoldsOrThrow(0);
     }
+    cyxwiz_text_runtime_facts Facts() const { return runtime_.Counters(); }
+    std::string File() const { return runtime_.Facts().name; }
 
-    const std::string& File() const { return file_.name; }
-    cyxwiz_text_runtime_sizes told{};  // what it said it would hold
+    const cyxwiz_text_runtime_sizes told;  // what it said it would hold
 
 private:
-    void Ok(const std::string& call, int status) {
-        words_[sizeof words_ - 1] = '\0';
-        if (status != CYXWIZ_TEXT_RUNTIME_OK) throw std::runtime_error(call + " gave status " + std::to_string(status) + ": " + words_);
+    void HoldsOrThrow(size_t count) const {
+        if (runtime_.HeldTokens().size() != count || Facts().held != count)
+            throw std::runtime_error("after " + std::to_string(count) + " tokens the Engine says " + std::to_string(runtime_.HeldTokens().size()) + " are held, and the module " +
+                                     std::to_string(Facts().held));
     }
-    const ModuleFile& file_;
-    size_t width_;
-    cyxwiz_text_runtime* runtime_ = nullptr;
-    char words_[512] = {};
+    cyxwiz::ModuleRuntime runtime_;
 };
 
-void PrintLog(int level, const char* text, void*) {
-    if (level >= 2 && text) std::cerr << "module, at " << g_checking << ": " << text << (std::string(text).ends_with('\n') ? "" : "\n");
-}
-
-// The module files of a folder that this computer can use
-std::vector<std::unique_ptr<ModuleFile>> UsableModules(const fs::path& folder) {
-    std::vector<fs::path> paths;
-    for (const auto& entry : fs::directory_iterator(folder)) {
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("cyxwiz-text-runtime-cpu-", 0) == 0 && entry.path().extension() == kLibraryEnding) paths.push_back(entry.path());
-    }
-    std::sort(paths.begin(), paths.end());
-    Check(!paths.empty(), "no text runtime module (cyxwiz-text-runtime-cpu-<level>" + std::string(kLibraryEnding) + ") is in " + folder.string() +
-                              ": nothing was compared with the model's layers");
-    std::vector<std::unique_ptr<ModuleFile>> usable;
+// The module files of a folder that this computer can use. Every file is what its name says, and has a rank of its own.
+std::vector<ModuleFile> UsableModules(const fs::path& folder) {
+    const auto found = cyxwiz::FindTextModuleFiles(folder);
+    Check(!found.usable.empty() || !found.others.empty(), "no text runtime module (cyxwiz-text-runtime-cpu-<level>) is in " + folder.string() +
+                                                              ": nothing was compared with the model's layers");
     std::set<uint32_t> ranks;
-    for (const fs::path& path : paths)
-        Try("the module file " + path.filename().string(), [&] {
-            auto file = std::make_unique<ModuleFile>(path);
-            cyxwiz_text_runtime_info info{};
-            info.struct_bytes = sizeof info;
-            if (!Check(file->info_get(&info) == CYXWIZ_TEXT_RUNTIME_OK, file->name + " says what it is")) return;
-            info.part[sizeof info.part - 1] = info.level[sizeof info.level - 1] = info.why_not[sizeof info.why_not - 1] = info.library[sizeof info.library - 1] = '\0';
-            Check(std::string(info.part) == "cpu" && path.stem().string() == "cyxwiz-text-runtime-cpu-" + std::string(info.level),
-                  file->name + " is the part and level of its name: " + info.part + " " + info.level);
-            Check(info.plan_version == static_cast<uint32_t>(TextPlan::kVersion), file->name + " reads the plan's version: " + std::to_string(info.plan_version));
-            Check(ranks.insert(info.rank).second, file->name + " has a rank of its own: " + std::to_string(info.rank));
-            if (!info.usable) {
-                std::cout << file->name << ": not usable on this computer: " << info.why_not << "\n";
-                Check(info.why_not[0] != '\0', file->name + " says why it is not usable");
-                return;
-            }
-            std::cout << file->name << ": rank " << info.rank << ", " << info.library << "\n";
-            file->set_log(PrintLog, nullptr);
-            usable.push_back(std::move(file));
-        });
-    if (!paths.empty()) Check(!usable.empty(), "at least one module file is usable on this computer");
-    return usable;
+    const auto check = [&](const cyxwiz::TextModuleFile& file) {
+        const auto& info = file.Info();
+        Check(std::string(info.part) == "cpu" && fs::path(file.Name()).stem().string() == "cyxwiz-text-runtime-cpu-" + std::string(info.level),
+              file.Name() + " is the part and level of its name: " + info.part + " " + info.level);
+        Check(info.plan_version == static_cast<uint32_t>(TextPlan::kVersion), file.Name() + " reads the plan's version: " + std::to_string(info.plan_version));
+        Check(ranks.insert(info.rank).second, file.Name() + " has a rank of its own: " + std::to_string(info.rank));
+    };
+    for (const ModuleFile& file : found.usable) {
+        check(*file);
+        std::cout << file->Name() << ": rank " << file->Info().rank << ", " << file->Info().library << "\n";
+    }
+    for (const auto& other : found.others) {
+        if (!Check(other.for_another_processor && !other.why.empty(), other.name + " can be used, or says what processor it needs: " + other.why)) continue;
+        std::cout << other.name << ": not usable on this computer: " << other.why << "\n";
+        Try("the module file " + other.name, [&] { check(cyxwiz::TextModuleFile(fs::absolute(folder / other.name))); });
+    }
+    if (!found.others.empty()) Check(!found.usable.empty(), "at least one module file is usable on this computer");
+    return found.usable;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -900,11 +601,10 @@ void CheckMemory(Runtime& runtime, const TextPlan& plan, size_t positions, const
 }
 
 void CheckCase(const ModuleFile& file, Model& model, const Texts& all, Tally& tally) {
-    const std::string here = file.name + ", " + model.name + ", ";
+    const std::string here = file->Name() + ", " + model.name + ", ";
     const size_t width = model.plan.score_width, positions = all.texts.back().tokens.size();
-    const auto held = model.layers.GetParameters();
     // Two threads: enough to try more than one, and other work on the computer goes on
-    Runtime runtime(file, model.plan, model.plan_text, positions, 2, 0, [&](const std::string& name) { return Numbers(held.at(name)); });
+    Runtime runtime(file, model.plan, {positions, 0, 2}, cyxwiz::WeightsOfModel(model.layers));
     for (const auto& text : all.texts) CheckText(runtime, model.name + ", " + text.what, text.tokens, text.scores, width, tally);
 
     // The first text, then position kChanged given anew with another token, then the rest: as a fresh read of that text
@@ -927,7 +627,7 @@ void CheckCase(const ModuleFile& file, Model& model, const Texts& all, Tally& ta
     CheckMemory(runtime, model.plan, positions, here + "after every text");
 }
 
-void CheckModules(const std::vector<std::unique_ptr<ModuleFile>>& modules, const std::vector<std::unique_ptr<Model>>& models) {
+void CheckModules(const std::vector<ModuleFile>& modules, const std::vector<std::unique_ptr<Model>>& models) {
     if (modules.empty()) return;
     std::vector<Texts> texts(models.size());
     for (size_t i = 0; i < models.size(); ++i) Try("the layers of " + models[i]->name, [&] { texts[i] = TextsOf(*models[i]); });
@@ -935,8 +635,8 @@ void CheckModules(const std::vector<std::unique_ptr<ModuleFile>>& modules, const
         const size_t checks = g_checks, failures = g_failures;
         Tally tally;
         for (size_t i = 0; i < models.size(); ++i)
-            if (!texts[i].texts.empty()) Try(file->name + ", " + models[i]->name, [&] { CheckCase(*file, *models[i], texts[i], tally); });
-        std::cout << file->name << ": " << g_checks - checks << " checks on " << models.size() << " models, " << g_failures - failures << " failed; "
+            if (!texts[i].texts.empty()) Try(file->Name() + ", " + models[i]->name, [&] { CheckCase(file, *models[i], texts[i], tally); });
+        std::cout << file->Name() << ": " << g_checks - checks << " checks on " << models.size() << " models, " << g_failures - failures << " failed; "
                   << tally.rows << " positions, at most " << Short(tally.from_layers.difference) << " from the layers (" << tally.from_layers.where << "), "
                   << Short(tally.from_itself.difference) << " between two ways to read (" << tally.from_itself.where << ")\n";
     }
@@ -971,7 +671,7 @@ bool HasSlopes(const TextPlan& plan) {
 // 2.5e-4. Distance slopes make no angle: kLimit.
 double LayersMayBeOff(const TextPlan& plan) { return HasSine(plan) ? 1e-3 : HasRotary(plan) ? 2.5e-4 : kLimit; }
 
-void CheckLongPositions(const std::vector<std::unique_ptr<ModuleFile>>& modules, const std::vector<Case>& cases) {
+void CheckLongPositions(const std::vector<ModuleFile>& modules, const std::vector<Case>& cases) {
     Tokens tokens(kLongText);
     for (size_t i = 0; i < tokens.size(); ++i) tokens[i] = static_cast<int64_t>(Mixed(i) % text_plan_cases::kVocab);
     size_t tried = 0;
@@ -988,9 +688,9 @@ void CheckLongPositions(const std::vector<std::unique_ptr<ModuleFile>>& modules,
             std::string line = "2,048 tokens, " + model->name + ": from the reference, the layers " + Short(of_layers.worst) +
                                " (their angles allow " + Short(LayersMayBeOff(model->plan)) + ")";
             for (const auto& file : modules) {
-                g_checking = file->name + ", 2,048 tokens, " + model->name;
+                g_checking = file->Name() + ", 2,048 tokens, " + model->name;
                 // In parts of 128 tokens, by three calls
-                Runtime runtime(*file, model->plan, model->plan_text, kLongText, 2, 128, [&](const std::string& name) { return model->weights.at(name); });
+                Runtime runtime(file, model->plan, {kLongText, 128, 2}, WeightsIn(model->weights));
                 Difference difference;
                 size_t read = 0;
                 for (const size_t position : kLongScored) {
@@ -998,7 +698,7 @@ void CheckLongPositions(const std::vector<std::unique_ptr<ModuleFile>>& modules,
                     difference.Add(scores.data(), &reference[position * width], width);
                     read = position + 1;
                 }
-                line += ", " + file->name + " " + Short(difference.worst);
+                line += ", " + file->Name() + " " + Short(difference.worst);
                 Check(difference.Within(), g_checking + ": " + difference.Words());
                 CheckMemory(runtime, model->plan, kLongText, g_checking);
             }
@@ -1020,7 +720,7 @@ struct TemporaryFolder {
     }
 };
 
-void CheckPublishedModel(const std::vector<std::unique_ptr<ModuleFile>>& modules, const fs::path& folder, const fs::path& plan_file) {
+void CheckPublishedModel(const std::vector<ModuleFile>& modules, const fs::path& folder, const fs::path& plan_file) {
     // Opened the way the LM Generation panel opens one: the folder as a .cyxmodel, and that
     const TemporaryFolder temporary;
     const auto published = cyxwiz::LookAtPublishedModel(folder / "model.safetensors");
@@ -1035,10 +735,9 @@ void CheckPublishedModel(const std::vector<std::unique_ptr<ModuleFile>>& modules
     layers->SetTraining(false);
     const cyxwiz::TextPlanMade made = cyxwiz::MakeTextPlan(*layers);
     if (!Check(made.made, "the published model has a plan: " + made.reason)) return;
-    const std::string plan_text = made.plan.Text();
     if (!plan_file.empty()) {
         std::ofstream out(plan_file, std::ios::binary | std::ios::trunc);
-        out << plan_text;
+        out << made.plan.Text();
         out.close();
         if (Check(out.good(), "the plan is written")) std::cout << "The plan is in " << plan_file.string() << "\n";
     }
@@ -1061,12 +760,12 @@ void CheckPublishedModel(const std::vector<std::unique_ptr<ModuleFile>>& modules
     Check(rounding.spread > 0.0 && rounding.SameLimit() < kShows, "rounding moves the published model's scores, and by less than another setting would: " +
                                                                       Short(rounding.SameLimit()));
     for (const auto& file : modules)
-        Try(file->name + ", the published model", [&] {
+        Try(file->Name() + ", the published model", [&] {
             Tally tally;
-            Runtime runtime(*file, made.plan, plan_text, tokens.size(), 0, 0, [&](const std::string& name) { return weights.at(name); });
+            Runtime runtime(file, made.plan, {tokens.size(), 0, 0}, WeightsIn(weights));
             CheckText(runtime, "the published model", tokens, scores, made.plan.score_width, tally, &rounding);
             CheckMemory(runtime, made.plan, tokens.size(), g_checking);
-            std::cout << file->name << ", the published model: " << made.plan.ops.size() << " operations, " << tokens.size() << " tokens, at most "
+            std::cout << file->Name() << ", the published model: " << made.plan.ops.size() << " operations, " << tokens.size() << " tokens, at most "
                       << Short(tally.from_layers.difference) << " from the layers, " << Short(tally.from_itself.difference)
                       << " between two ways to read; from double precision " << Short(tally.whole_from_exact) << " read whole and "
                       << Short(tally.single_from_exact) << " one token at a time\n";
@@ -1096,7 +795,7 @@ int Run(int argc, char** argv) {
     if (asked.count("--write-cases")) return WriteCases(models, asked["--write-cases"]);
 
     CheckCaseFiles(CaseFiles(models), CYXWIZ_TEXT_RUNTIME_CASES);
-    std::vector<std::unique_ptr<ModuleFile>> modules;
+    std::vector<ModuleFile> modules;
     Try("the module files", [&] {
         modules = UsableModules(asked.count("--modules") ? fs::path(asked["--modules"]) : cyxwiz::core::ExecutableDirectory());
     });

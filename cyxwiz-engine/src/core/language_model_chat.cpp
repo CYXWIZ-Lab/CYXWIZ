@@ -2,6 +2,7 @@
 
 #include "executable_model.h"
 #include "generation_preview_presentation.h"
+#include "text_runtime/text_runtime.h"
 #include "../inference/text_inference_input.h"
 
 #include <cyxwiz/sequential.h>
@@ -213,7 +214,9 @@ LanguageModelReply GenerateLanguageModelReply(
 
     const auto start = std::chrono::steady_clock::now();
     LanguageModelGenerationResult result;
-    {
+    if (options.runtime) {
+        result = GenerateTokenIdsWithReport(*options.runtime, prompt.ids, config, options.seed);
+    } else {
         EvaluationScope modes(model);
         result = GenerateTokenIdsWithReport(model, prompt.ids, config, options.seed);
     }
@@ -233,17 +236,24 @@ LanguageModelReply GenerateLanguageModelReply(
     return reply;
 }
 
+bool LanguageModelHasCache(const IExecutableModel& model, const TextRuntime* runtime) {
+    if (runtime) return runtime->Facts().keeps_positions;
+    const auto* layers = model.AsSequentialModel();
+    return layers && layers->SupportsIncrementalDecoding();
+}
+
 LanguageModelSpeed MeasureLanguageModelSpeed(IExecutableModel& model, const GenerationTokenizer& tokenizer,
                                              const TrainingGenerationPreviewSettings& settings,
-                                             const LanguageModelPrompt& prompt, const std::function<bool()>& cancel) {
+                                             const LanguageModelPrompt& prompt, const std::function<bool()>& cancel,
+                                             TextRuntime* runtime) {
     auto greedy = settings;
     greedy.decoding = GenerationPreviewDecoding::Greedy;
     LanguageModelSpeed speed;
-    const auto* sequential = model.AsSequentialModel();
-    speed.cache_supported = sequential && sequential->SupportsIncrementalDecoding();
+    speed.cache_supported = LanguageModelHasCache(model, runtime);
     const auto run = [&](bool cache) {
         LanguageModelRunOptions options;
         options.use_kv_cache = cache;
+        options.runtime = runtime;
         options.ignore_stops = true;
         const auto reply = GenerateLanguageModelReply(model, tokenizer, greedy, "", prompt, options, cancel, {});
         if (reply.stop_reason == LanguageModelGenerationStopReason::UserCancelled)

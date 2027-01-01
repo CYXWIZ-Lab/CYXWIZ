@@ -5,6 +5,7 @@
 #include "core/generation_preview_presentation.h"
 #include "core/language_model_chat.h"
 #include "core/language_model_checkpoints.h"
+#include "core/text_runtime/text_runtime.h"
 #include "core/training_checkpoint.h"
 #include <cyxwiz/optimizers/sgd.h>
 
@@ -228,6 +229,51 @@ void TestReplies() {
     std::filesystem::remove_all(dir);
 }
 
+// What writes the text decides whether there is a cache, not the model beside it
+void TestCacheOfWhatWrites() {
+    class Runtime final : public cyxwiz::TextRuntime {
+    public:
+        explicit Runtime(bool keeps) : keeps_(keeps) {}
+        bool Next(const int64_t* tokens, size_t count, size_t at, std::vector<float>& scores,
+                  const std::function<bool()>& = {}) override {
+            held_.resize(at);
+            held_.insert(held_.end(), tokens, tokens + count);
+            scores.assign(6, -10.0f);
+            scores[4] = 10.0f;
+            return true;
+        }
+        const std::vector<int64_t>& HeldTokens() const override { return held_; }
+        void Clear() override { held_.clear(); }
+        cyxwiz::TextRuntimeFacts Facts() const override { return {"a runtime", keeps_}; }
+
+    private:
+        bool keeps_;
+        std::vector<int64_t> held_;
+    };
+    auto without = std::make_shared<cyxwiz::SequentialModel>(), with = std::make_shared<cyxwiz::SequentialModel>();
+    without->Add<ScriptedLogits>();
+    dynamic_cast<ScriptedLogits&>(*without->GetModule(0)).script = {4};
+    with->Add<cyxwiz::EmbeddingModule>(6, 8);
+    with->Add<cyxwiz::TimeDistributedDenseModule>(8, 6);
+    cyxwiz::SequentialExecutableModel no_cache(without), cache(with);
+    Runtime keeps(true), forgets(false);
+    Require(!cyxwiz::LanguageModelHasCache(no_cache, nullptr) && cyxwiz::LanguageModelHasCache(cache, nullptr),
+            "without a runtime the layers write, and have a cache or not");
+    Require(cyxwiz::LanguageModelHasCache(no_cache, &keeps), "a runtime that keeps positions has a cache, whatever the layers have");
+    Require(!cyxwiz::LanguageModelHasCache(cache, &forgets), "a runtime that keeps none has no cache, whatever the layers have");
+
+    // The measured speed says the same
+    const auto tokenizer = TrainingTokenizer();
+    auto s = ChatSettings();
+    cyxwiz::LanguageModelPrompt prompt;
+    prompt.ids = {4, 5};
+    prompt.new_tokens_fit = 3;
+    for (Runtime* runtime : {&keeps, &forgets}) {
+        const auto speed = cyxwiz::MeasureLanguageModelSpeed(no_cache, *tokenizer, s, prompt, {}, runtime);
+        Require(speed.tokens == 3 && speed.cache_supported == (runtime == &keeps), "the speed with and without a cache");
+    }
+}
+
 void TestCheckpointHelpers() {
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() /
@@ -340,6 +386,7 @@ int main() {
     TestTokenizer();
     TestPromptTrimming();
     TestReplies();
+    TestCacheOfWhatWrites();
     TestCheckpointHelpers();
     std::cout << "Language model chat test passed\n";
     return 0;

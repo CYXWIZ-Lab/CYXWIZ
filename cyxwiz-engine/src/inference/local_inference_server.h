@@ -5,6 +5,7 @@
 #include "core/metric_learning_inference_outputs.h"
 #include "core/model_decision.h"
 #include "core/sequence_model_input.h"
+#include "core/text_runtime/text_runtime_choice.h"
 #include "bert_encoder_inference_contract.h"
 #include "language_model_inference_contract.h"
 
@@ -105,6 +106,12 @@ public:
     std::string GetModelName() const;
 
     /**
+     * What writes the loaded language model's text, or why its layers do.
+     * Both are empty for a model that writes no text.
+     */
+    TextRuntimeChoice GetTextRuntime() const;
+
+    /**
      * Get total request count
      */
     uint64_t GetRequestCount() const { return request_count_.load(); }
@@ -143,6 +150,7 @@ private:
     // Published with the model before Start, immutable until Stop joins.
     std::unique_ptr<const ExecutionDeviceContext> model_context_;
     std::unique_ptr<SequentialModel> model_;
+    TextRuntimeChoice text_runtime_;  // beside the model, for /v1/generate; used under model_mutex_
     std::unique_ptr<Tokenizer> text_tokenizer_;
     bool has_text_vocabulary_ = false;
     LanguageModelPackageContract language_model_contract_;

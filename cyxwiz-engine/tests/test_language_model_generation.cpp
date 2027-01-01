@@ -98,29 +98,23 @@ void TestGreedyTopKDistribution() {
     cyxwiz::LanguageModelGenerationConfig config;
     config.top_k = 2;
 
-    const std::vector<float> logits = {
-        0.0f, 1.0f, 2.0f, 3.0f,
-        4.0f, 1.0f, 0.0f, 2.0f,
-    };
-
-    const auto candidates = cyxwiz::BuildNextTokenDistribution(
-        logits, 1, 2, 4, config);
+    cyxwiz::NextTokenChoice choice(config);
+    std::mt19937 rng(123);
+    const auto selected = choice.Choose({4.0f, 1.0f, 0.0f, 2.0f}, rng);
+    const auto candidates = choice.Candidates();
 
     Check(candidates.size() == 2,
           "top_k should keep only the requested number of candidates");
     Check(candidates[0].token_id == 0,
-          "distribution should use logits from the last sequence position");
+          "the most likely token should come first");
     Check(candidates[1].token_id == 3,
-          "top_k should keep the second-best last-position token");
+          "top_k should keep the second-best token");
     CheckNear(candidates[0].probability + candidates[1].probability,
               1.0f,
               1e-6f,
               "filtered candidate probabilities should renormalize");
 
-    std::mt19937 rng(123);
-    const auto selected = cyxwiz::SelectNextTokenFromDistribution(
-        candidates, config, rng);
-    Check(selected.token_id == 0,
+    Check(selected.token_id == 0 && selected.probability == candidates[0].probability,
           "greedy selection should choose the highest-probability token");
 }
 
@@ -128,9 +122,10 @@ void TestTopPFiltering() {
     cyxwiz::LanguageModelGenerationConfig config;
     config.top_p = 0.70f;
 
-    const std::vector<float> logits = {4.0f, 3.0f, 2.0f, 1.0f};
-    const auto candidates = cyxwiz::BuildNextTokenDistribution(
-        logits, 1, 1, 4, config);
+    cyxwiz::NextTokenChoice choice(config);
+    std::mt19937 rng(1);
+    (void)choice.Choose({4.0f, 3.0f, 2.0f, 1.0f}, rng);
+    const auto candidates = choice.Candidates();
 
     Check(candidates.size() == 2,
           "top_p should keep candidates until cumulative probability crosses threshold");
@@ -152,46 +147,12 @@ void TestMultinomialSelectionIsSeeded() {
 
     std::mt19937 rng_a(7);
     std::mt19937 rng_b(7);
-    const auto selected_a = cyxwiz::SelectNextTokenFromLogits(
-        logits, 1, 1, 4, config, rng_a);
-    const auto selected_b = cyxwiz::SelectNextTokenFromLogits(
-        logits, 1, 1, 4, config, rng_b);
-
-    Check(selected_a.token_id == selected_b.token_id,
-          "multinomial sampling should be reproducible with the same seed");
-    Check(selected_a.candidates.size() == 3,
+    cyxwiz::NextTokenChoice choice_a(config), choice_b(config);
+    for (int i = 0; i < 20; ++i)
+        Check(choice_a.Choose(logits, rng_a).token_id == choice_b.Choose(logits, rng_b).token_id,
+              "multinomial sampling should be reproducible with the same seed");
+    Check(choice_a.Candidates().size() == 3,
           "multinomial sampling should expose the filtered candidate set");
-}
-
-void TestShapeValidation() {
-    cyxwiz::LanguageModelGenerationConfig config;
-    bool threw = false;
-    try {
-        (void)cyxwiz::BuildNextTokenDistribution(
-            {1.0f, 2.0f}, 1, 1, 3, config);
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    Check(threw, "generation distribution should reject logits shape mismatch");
-
-    // No batch, no position, no vocabulary, a row that is not there, and fewer values than the shape says
-    struct Shape { std::vector<float> logits; size_t batch, positions, vocab, row; };
-    for (const Shape& shape : std::vector<Shape>{{{}, 0, 1, 1, 0}, {{1.0f}, 1, 0, 1, 0}, {{1.0f}, 1, 1, 0, 0},
-                                                 {{1.0f}, 1, 1, 1, 1}, {{1.0f}, 1, 2, 1, 0}}) {
-        std::mt19937 rng(1);
-        bool refused = false;
-        try {
-            (void)cyxwiz::SelectNextTokenFromLogits(shape.logits, shape.batch, shape.positions, shape.vocab, config, rng, shape.row);
-        } catch (const std::invalid_argument&) {
-            refused = true;
-        }
-        Check(refused, "choosing the next token should reject a shape of " + std::to_string(shape.batch) + " x " +
-                           std::to_string(shape.positions) + " x " + std::to_string(shape.vocab));
-    }
-    // The last position decides
-    std::mt19937 rng(1);
-    Check(cyxwiz::SelectNextTokenFromLogits({9.0f, 0.0f, 0.0f, 0.0f, 2.0f, 5.0f}, 1, 2, 3, config, rng, 0).token_id == 2,
-          "the next token is chosen from the last position's scores");
 }
 
 void TestGenerateTokenIdsWithReportStopsAtEos() {
@@ -348,10 +309,15 @@ void TestDecodingOptions() {
     // Min-p keeps tokens at least that fraction as likely as the best one.
     cyxwiz::LanguageModelGenerationConfig config;
     const std::vector<float> logits = {2.0f, 1.0f, 0.0f, -1.0f};
-    config.min_p = 0.5f;
-    Check(cyxwiz::BuildNextTokenDistribution(logits, 1, 1, 4, config).size() == 1, "min-p 0.5 keeps the best token");
-    config.min_p = 0.3f;
-    Check(cyxwiz::BuildNextTokenDistribution(logits, 1, 1, 4, config).size() == 2, "min-p 0.3 keeps two tokens");
+    const auto kept = [&](float min_p) {
+        config.min_p = min_p;
+        cyxwiz::NextTokenChoice choice(config);
+        std::mt19937 rng(1);
+        (void)choice.Choose(logits, rng);
+        return choice.Candidates().size();
+    };
+    Check(kept(0.5f) == 1, "min-p 0.5 keeps the best token");
+    Check(kept(0.3f) == 2, "min-p 0.3 keeps two tokens");
     config.min_p = 1.0f;
     Check(!cyxwiz::ValidateLanguageModelGenerationConfig(config).empty(), "min-p 1 is refused");
 
@@ -644,19 +610,21 @@ void TestDeviceGenerationReadback() {
                     Check(readback_count == 3 && readback_bytes == 3 * vocab * sizeof(float),
                           "one vocabulary row per token");
                     std::mt19937 rng(seed);
+                    cyxwiz::NextTokenChoice choice(config);
                     std::vector<int64_t> expected;
                     for (size_t step = 0; step < report.steps.size(); ++step) {
-                        const auto reference = cyxwiz::SelectNextTokenFromLogits(
-                            PrefixLogits(prefix + step, vocab), 1, prefix + step, vocab, config, rng);
+                        const auto all = PrefixLogits(prefix + step, vocab);  // the last position's decide
+                        const auto reference = choice.Choose({all.end() - static_cast<std::ptrdiff_t>(vocab), all.end()}, rng);
+                        const auto candidates = choice.Candidates();
                         const auto& actual = report.steps[step];
                         Check(actual.step_index == step && actual.input_length == prefix + step &&
                               actual.token_id == reference.token_id, "seeded token/step parity");
                         CheckNear(actual.probability, reference.probability, 0, "selected probability parity");
-                        Check(actual.candidates.size() == reference.candidates.size(), "candidate count parity");
+                        Check(actual.candidates.size() == candidates.size(), "candidate count parity");
                         for (size_t i = 0; i < actual.candidates.size(); ++i) {
-                            Check(actual.candidates[i].token_id == reference.candidates[i].token_id,
+                            Check(actual.candidates[i].token_id == candidates[i].token_id,
                                   "candidate ID parity");
-                            CheckNear(actual.candidates[i].probability, reference.candidates[i].probability,
+                            CheckNear(actual.candidates[i].probability, candidates[i].probability,
                                       0, "candidate probability parity");
                         }
                         expected.push_back(reference.token_id);
@@ -962,6 +930,7 @@ void TestCachedReplyMemory() {
 void TestTrainingGenerationPreview();
 void TestTextRuntime();
 void TestTextPlan();
+void TestNextToken();
 
 int main(int argc, char** argv) {
     const std::string backend = argc > 1 ? argv[1] : "cpu";
@@ -981,6 +950,7 @@ int main(int argc, char** argv) {
     TestTrainingGenerationPreview();
     TestTextRuntime();
     TestTextPlan();
+    TestNextToken();
     TestKvCacheMatchesFullRecompute();
     TestCachedReplyMemory();
     TestConfigValidation();
@@ -988,7 +958,6 @@ int main(int argc, char** argv) {
     TestGreedyTopKDistribution();
     TestTopPFiltering();
     TestMultinomialSelectionIsSeeded();
-    TestShapeValidation();
     TestGenerateTokenIdsWithReportStopsAtEos();
     TestGenerateTokenIdsWithReportStopsAtMaxTokens();
     TestGenerateTokenIdsWithConfigCompatibilityWrapper();

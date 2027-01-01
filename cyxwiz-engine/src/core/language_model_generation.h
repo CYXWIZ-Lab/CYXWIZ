@@ -12,6 +12,7 @@ namespace cyxwiz {
 struct TrainingGenerationPreviewSettings;
 class IExecutableModel;
 class SequentialModel;
+class TextRuntime;
 struct LanguageModelGenerationStep;
 
 enum class LanguageModelSamplingMode {
@@ -71,9 +72,10 @@ struct LanguageModelGenerationConfig {
     // Reuse attention keys/values between tokens when every module supports
     // incremental decoding (same tokens as full recomputation, much faster).
     bool use_kv_cache = true;
-    // With the cache, a prompt is read this many tokens at a time (0 = all at
-    // once): the layers hold the values of one part, not of the whole prompt,
-    // and should_cancel is asked after each part but the last.
+    // With the cache, the model's layers read a prompt this many tokens at a
+    // time (0 = all at once): they hold the values of one part, not of the
+    // whole prompt, and should_cancel is asked after each part but the last.
+    // A runtime the caller keeps reads in parts of its own, and asks between them.
     size_t prompt_tokens_at_once = 128;
     // How many candidates each step reports, the most likely first (0 = all):
     // all of them is an entry for every token of the vocabulary, kept until
@@ -92,12 +94,6 @@ struct LanguageModelGenerationConfig {
 struct NextTokenCandidate {
     int64_t token_id = 0;
     float probability = 0.0f;
-};
-
-struct NextTokenSelection {
-    int64_t token_id = 0;
-    float probability = 0.0f;
-    std::vector<NextTokenCandidate> candidates;
 };
 
 struct LanguageModelGenerationStep {
@@ -142,27 +138,41 @@ void RequireValidLanguageModelGenerationConfig(
 // Empty when there is no padding token (negative) or it is the end token.
 std::vector<int64_t> BlockedGenerationTokenIds(int64_t pad_token_id, int64_t eos_token_id);
 
-std::vector<NextTokenCandidate> BuildNextTokenDistribution(
-    const std::vector<float>& logits,
-    size_t batch_size,
-    size_t sequence_length,
-    size_t vocab_size,
-    const LanguageModelGenerationConfig& config,
-    size_t batch_index = 0);
+// Chooses one token after another from a model's scores, greedily or by
+// sampling, with the temperature, top-k, min-p and top-p of `config`. Its
+// memory is kept between them, so that the next one takes none. The penalties
+// and the blocked tokens depend on the text and are applied to the scores
+// before. Beam search chooses among whole texts and does not use this.
+class NextTokenChoice {
+public:
+    // Throws std::invalid_argument for settings that cannot be used.
+    explicit NextTokenChoice(const LanguageModelGenerationConfig& config);
 
-NextTokenSelection SelectNextTokenFromDistribution(
-    const std::vector<NextTokenCandidate>& candidates,
-    const LanguageModelGenerationConfig& config,
-    std::mt19937& rng);
+    // From one score for each token of the vocabulary. Throws
+    // std::invalid_argument when there is none, and std::runtime_error when no
+    // chance can be made of them.
+    NextTokenCandidate Choose(const std::vector<float>& scores, std::mt19937& rng);
 
-NextTokenSelection SelectNextTokenFromLogits(
-    const std::vector<float>& logits,
-    size_t batch_size,
-    size_t sequence_length,
-    size_t vocab_size,
-    const LanguageModelGenerationConfig& config,
-    std::mt19937& rng,
-    size_t batch_index = 0);
+    // What the last token was chosen from, with their chances, the most likely
+    // first: the first `count`, 0 for all. Empty after a Choose that threw.
+    std::vector<NextTokenCandidate> Candidates(size_t count = 0) const;
+
+private:
+    // A NextTokenCandidate of half its size: every token of a vocabulary has one.
+    struct TokenChance {
+        uint32_t token_id;
+        float probability;
+    };
+    void SortByChance();
+
+    float temperature_;
+    size_t top_k_;
+    float top_p_;
+    float min_p_;
+    bool greedy_;
+    std::vector<TokenChance> candidates_, spare_;
+    std::vector<float> weights_;
+};
 
 LanguageModelGenerationResult GenerateTokenIdsWithReport(
     SequentialModel& model,
@@ -175,6 +185,17 @@ LanguageModelGenerationResult GenerateTokenIdsWithReport(
 // graph with branches (each token recomputes the whole sequence).
 LanguageModelGenerationResult GenerateTokenIdsWithReport(
     IExecutableModel& model,
+    const std::vector<int64_t>& prompt_ids,
+    const LanguageModelGenerationConfig& config,
+    uint32_t seed = 5489u);
+
+// With a runtime the caller made and keeps beside the model (ChooseTextRuntime).
+// The runtime alone knows the text it holds: with config.reuse_cache it goes on
+// from the longest start that text and the prompt share, whatever the vector
+// says, and the vector gets what it then holds; without, it holds nothing
+// before and after.
+LanguageModelGenerationResult GenerateTokenIdsWithReport(
+    TextRuntime& runtime,
     const std::vector<int64_t>& prompt_ids,
     const LanguageModelGenerationConfig& config,
     uint32_t seed = 5489u);

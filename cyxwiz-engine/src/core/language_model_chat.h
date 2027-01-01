@@ -14,6 +14,7 @@
 namespace cyxwiz {
 
 class IExecutableModel;
+class TextRuntime;
 struct TextTokenizerPackage;
 
 // Using a trained language model directly (TOFIX159, LM Generation panel,
@@ -89,6 +90,9 @@ struct LanguageModelRunOptions {
     bool use_kv_cache = true;
     // The cache kept from the previous turn (see LanguageModelGenerationConfig::reuse_cache).
     std::vector<int64_t>* reuse_cache = nullptr;
+    // Writes the text instead of the model (LoadedLanguageModel::text_runtime);
+    // null: the model's own layers do.
+    TextRuntime* runtime = nullptr;
     // Speed measurement: no end-of-sequence or stop text, always the full token count.
     bool ignore_stops = false;
 };
@@ -101,7 +105,12 @@ LanguageModelReply GenerateLanguageModelReply(
     const LanguageModelRunOptions& options, const std::function<bool()>& cancel,
     const std::function<void(const std::string& text, size_t tokens)>& on_text);
 
+// Whether what writes the model's text, `runtime` or else its layers, keeps
+// the positions it has read: then there is a KV cache to switch on and off.
+bool LanguageModelHasCache(const IExecutableModel& model, const TextRuntime* runtime);
+
 // The same prompt with the KV cache on and off (greedy, the full token count).
+// `runtime`: see LanguageModelRunOptions.
 struct LanguageModelSpeed {
     size_t tokens = 0;
     double cached_tokens_per_second = 0.0;    // 0 when the model has no KV cache.
@@ -110,7 +119,8 @@ struct LanguageModelSpeed {
 };
 LanguageModelSpeed MeasureLanguageModelSpeed(IExecutableModel& model, const GenerationTokenizer& tokenizer,
                                              const TrainingGenerationPreviewSettings& settings,
-                                             const LanguageModelPrompt& prompt, const std::function<bool()>& cancel);
+                                             const LanguageModelPrompt& prompt, const std::function<bool()>& cancel,
+                                             TextRuntime* runtime = nullptr);
 // "With the KV cache 76 tokens/s · without 9 tokens/s · 8.4x faster (64 tokens)".
 std::string LanguageModelSpeedText(const LanguageModelSpeed& speed);
 

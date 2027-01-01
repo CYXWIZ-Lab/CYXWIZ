@@ -32,9 +32,12 @@ that, only the scores.
 
 1. **One interface.** `TextRuntime` (`core/text_runtime/text_runtime.h`):
    tokens go in at a position, the scores of the token that follows come out;
-   it holds the positions it has read, and can be cleared. The interface
-   includes standard headers only. `core/language_model_generation` is its only
-   caller, and every reply goes through it.
+   it holds the text it has read, says which tokens that is, and can be
+   cleared. The runtime's own record of that text is the only one: a caller
+   asks it where to go on. The interface includes standard headers only.
+   `core/language_model_generation` is the only code that reads a text with it,
+   and every reply goes through it; `core/language_model_chat` asks a runtime
+   whether it keeps the positions it has read, and nothing else.
 2. **The model's own layers are one runtime.** `LayerRuntime` wraps a model's
    `Forward` and its layers' cache. Every model has it, so every model can
    write text.
@@ -47,9 +50,8 @@ that, only the scores.
    second time, so what the model computes is the only truth. It names weights
    by the model's parameter names and holds none. The plan and the weights are
    all that code which is not the model's own layers needs to compute the
-   model's scores. Two things run a plan today: the reference in the tests, and
-   the text runtime module (item 6). The Engine does not load the module yet:
-   text is written by the model's own layers.
+   model's scores. Two things run a plan: the reference in the tests, and the
+   text runtime module (item 6).
 4. **Never a guess.** A layer or a setting the plan cannot say gives no plan,
    with the layer's name and the reason. That includes a class made from a
    layer the plan knows: it can compute something else. `CheckTextPlan` checks
@@ -71,6 +73,24 @@ that, only the scores.
    static build, so there is a file for each (`x64`, `haswell`, `skylakex`).
    Each says whether this processor can run it, and its rank; the usable file
    of the highest rank is the one to take.
+8. **Chosen once, when a model is opened.** `ChooseTextRuntime`
+   (`core/text_runtime/text_runtime_choice.h`) gives a `ModuleRuntime`, or the
+   reason in a user's words why the model's layers write its text: the model is
+   on a graphics card, no file beside the program can be used, the model has no
+   plan or knows fewer tokens than its tokenizer, its memory does not fit, a
+   weight is refused. One line in the log says which it is and why. A file of
+   another ABI number or plan version is never used. An error while text is written is the user's to see; the runtime is not
+   changed in the middle of a reply.
+9. **The runtime lives beside the model it was made from.** The chat's loaded
+   model and the inference server's each hold one. It has its own copy of the
+   weights, so on the processor a model is held twice. The copy comes from one
+   of two sources (`text_weights.h`): the package file, each weight checked by
+   its SHA-256, or the built model's parameters, one layer at a time. Nothing
+   tells a runtime that the weights it copied have changed, so text is still
+   written by the layers where they can: in the training preview, and in a chat
+   with the session's own model. An import writes one token with the layers
+   too: that check is of the weights they were given, and a second copy of them
+   for one token would be waste.
 
 ## Consequences
 
@@ -95,6 +115,9 @@ that, only the scores.
   activations: scores within 1e-4, the same best token, the same text read
   whole, one token at a time and after an earlier position is given anew, and
   positions up to 2,047 against the reference.
+- `test_module_runtime` holds the Engine's replies with the module against the
+  layers' for every generation setting, the same list of block settings and an
+  example graph, and tries each reason the module is not used.
 - `scripts/checks/check_text_runtime_boundary.py` keeps the interface on
   standard headers, keeps ggml and llama.cpp headers out of the Engine's
   and the backend's sources, and keeps the Engine's, the backend's and

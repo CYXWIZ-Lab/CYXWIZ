@@ -2,6 +2,7 @@
 
 #include "language_model_chat.h"
 #include "language_model_checkpoints.h"
+#include "text_runtime/text_runtime_choice.h"
 
 #include <cyxwiz/device.h>
 
@@ -27,6 +28,8 @@ struct LanguageModelFact {
 struct LoadedLanguageModel {
     std::shared_ptr<IExecutableModel> model;
     std::shared_ptr<GenerationTokenizer> tokenizer;
+    // What writes its text: a runtime with its own copy of the weights, or why `model` does.
+    TextRuntimeChoice text_runtime;
     // The graph Data Loader's generation settings (context set), else defaults.
     TrainingGenerationPreviewSettings settings;
     bool settings_from_graph = false;
