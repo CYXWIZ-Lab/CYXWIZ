@@ -592,6 +592,30 @@ void TestOrderAndResume(const fs::path& root) {
     const int alone = sorted_batches(false), together = sorted_batches(true);
     Check(together == 20 && alone < 15, "Similar lengths together puts the recordings in the order of their seconds: " + std::to_string(together) +
                                             " of 20 batches, without it " + std::to_string(alone));
+
+    // Each recording counts as long as it is, not as another one.
+    double longest = 0.0;
+    for (const auto& row : entry.manifest->rows) longest = std::max(longest, static_cast<double>(row.Seconds()));
+    cyxwiz::TrainingConfiguration by_seconds = cyxwiz::test::RecordingsConfig(entry, by_speaker);
+    by_seconds.loader.batch_by = cyxwiz::LoaderSettings::CountBy::Length;
+    by_seconds.loader.batch_length = 2.0 * longest;
+    const Batcher counted = cyxwiz::MakeRecordingsBatcher(entry, by_seconds, by_speaker.batch_size, by_speaker.split);
+    (void)counted->PrepareFittedSteps({}, true);
+    counted->SetPhase(cyxwiz::BatcherPhase::Train);
+    double fullest = 0.0;
+    size_t most_rows = 0;
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        counted->BeginEpoch(seed);
+        while (!counted->IsEpochComplete()) {
+            const cyxwiz::Batch batch = counted->GetNextBatch();
+            double of_batch = 0.0;
+            for (const int64_t row : batch.row_ids) of_batch = std::max(of_batch, static_cast<double>(entry.manifest->rows[static_cast<size_t>(row)].Seconds()));
+            fullest = std::max(fullest, of_batch * static_cast<double>(batch.size));
+            most_rows = std::max(most_rows, batch.size);
+        }
+    }
+    Check(fullest <= 2.0 * longest + 1e-6 && most_rows > 2, "counted by Length no batch passes its seconds: " + std::to_string(fullest) + " of " +
+                                                                std::to_string(2.0 * longest) + ", up to " + std::to_string(most_rows) + " recordings");
 }
 
 void TestLeftOut(const fs::path& root) {

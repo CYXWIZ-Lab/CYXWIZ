@@ -29,6 +29,8 @@
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -646,10 +648,12 @@ void TestLabelPins() {
     Check(!Compiled(from_label("category(label)")).HasErrors(), "its column may be read by its name" + Errors(Compiled(from_label("category(label)"))));
 
     // A label of numbers is learned as its loss reads it, whatever spare pin comes before its own.
-    std::vector<std::optional<double>> grades;
-    for (int i = 0; i < kRows; ++i) grades.push_back(10.0 + 2.0 * (i % 3));
+    // Stored as whole numbers: the split keeps the shares of their ranges for such a
+    // loss, and of every single one for a loss of classes.
+    std::vector<std::optional<int64_t>> grades;
+    for (int i = 0; i < kRows; ++i) grades.push_back(10 + 7 * i % 20);
     cyxwiz::DataRegistry::Instance().RegisterArrowTable(
-        Set()->GetArrowTable()->AddColumn(0, arrow::field("grade", arrow::float64()), Reals(grades)).ValueOrDie(), "graded rows");
+        Set()->GetArrowTable()->AddColumn(0, arrow::field("grade", arrow::int64()), Whole(grades)).ValueOrDie(), "graded rows");
     const auto graded = [](const std::string& pins) {
         Model m = On(pins, {}, {{"label_column", "grade"}, {"dataset_name", "graded rows"}});
         const int hidden = m.Join({m.OnPin("a", T::Dense, "Of a", {{"units", "4"}}), m.OnPin("b", T::Dense, "Of b", {{"units", "4"}})});
@@ -862,6 +866,10 @@ void TestKeptFormats() {
         if (cyxwiz::PinFormatsOf(config, table, "label") != formats) mixed += " the first again after " + name + ";";
     }
     if (cyxwiz::PinFormatsOf(config, table->Slice(0), "label") == formats) mixed += " another table;";
+    Config without_a = config, without_b = config;
+    without_a.excluded_feature_columns.push_back("a");
+    without_b.excluded_feature_columns.push_back("b");
+    if (cyxwiz::PinFormatsOf(without_a, table, "label") == cyxwiz::PinFormatsOf(without_b, table, "label")) mixed += " another column kept out;";
     Check(mixed.empty(), "one graph's formats are not taken for another's:" + mixed);
 
     // Tables that come and go at one place in memory.
@@ -937,6 +945,21 @@ void TestLoaderSettings() {
     Model none = On("a: numbers(a, b); y: numbers(y); text: text(t)", {{"rows_per_class", "4"}, {"batch_size", "8"}}, {{"label_column", ""}});
     none.Loss(T::MSELoss, "Error", none.OnPin("a", T::Dense, "Out", {{"units", "1"}}), "y");
     Refused(none, "Loader", "no pin gives a class", "and is refused when there is none");
+    // Of two such pins the label's, wherever it stands.
+    Model two = On("a: numbers(a, b); colour: category(colour); kind: category(*label); y: numbers(y)", {{"rows_per_class", "4"}, {"batch_size", "8"}});
+    two.Loss(T::MSELoss, "Error", two.OnPin("a", T::Dense, "Out", {{"units", "1"}}), "y");
+    const auto by_label = Compiled(two);
+    std::shared_ptr<const cyxwiz::LabelPolicy> none_read;
+    const auto grouped = cyxwiz::MakePinsBatcher(by_label, Set()->GetArrowTable(), "label", 8, none_read);
+    grouped->PrepareFittedSteps({}, true);
+    grouped->BeginEpoch(3);
+    bool fours = !by_label.HasErrors() && grouped->GetNumBatches() > 0;
+    while (!grouped->IsEpochComplete()) {
+        std::array<int, 3> of_kind{};
+        for (const auto row : grouped->GetNextBatch().row_ids) ++of_kind[static_cast<size_t>(row % 3)];
+        fours = fours && std::all_of(of_kind.begin(), of_kind.end(), [](int rows) { return rows == 0 || rows == 4; });
+    }
+    Check(fours, "and of two category pins nothing is wired to, from the label's" + Errors(by_label));
     // The Weight column says how often a row is drawn, and is in no pin of every column.
     Model weighed = On("all: numbers(*); text: text(t)", {{"weight_column", "often"}});
     weighed.Loss(T::MSELoss, "Error", weighed.After(weighed.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read", {}), "all");
