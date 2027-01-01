@@ -911,13 +911,14 @@ inline arrow::Result<std::shared_ptr<arrow::RecordBatch>> TrainRowsOf(const std:
     return combined;
 }
 
+// `missing`: as AppendNumericLabels takes it.
 inline arrow::Result<std::vector<int64_t>> ReadNumericLabelColumn(
     const std::shared_ptr<arrow::Table>& table,
-    const std::string& label_column) {
+    const std::string& label_column, std::vector<char>* missing = nullptr) {
     if (!table) {
         return arrow::Status::Invalid("cannot read labels from a null table");
     }
-    return split_partition_detail::ReadLabels(table, label_column);
+    return split_partition_detail::ReadLabels(table, label_column, missing);
 }
 
 } // namespace cyxwiz

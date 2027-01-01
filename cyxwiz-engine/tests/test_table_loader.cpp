@@ -482,7 +482,124 @@ void TestRowsPerClass(const std::vector<Source>& tables) {
     Check(!batches.empty() && std::all_of(batches.begin(), batches.end(), [](const auto& batch) {
               return std::count_if(batch.begin(), batch.end(), [](int64_t r) { return ClassOf(r) == 1; }) == 3 && batch.size() == 6;
           }), "a class with no Train rows takes no place in a batch");
+}
+
+// ---------------------------------------------------------------------------
+// The same rows on disk as in memory.
+
+// x, the row's number; a label of any numbers; the parts as in Rows when
+// `marked`, else the run splits it; and a weight when asked for.
+std::shared_ptr<arrow::Table> Labelled(int64_t rows, const std::function<double(int64_t)>& label, bool marked,
+                                       const std::function<double(int64_t)>& weight = {}) {
+    arrow::FieldVector fields = {arrow::field("x", arrow::float32()), arrow::field("label", arrow::float64())};
+    arrow::ArrayVector columns = {Numbers<arrow::FloatBuilder>(rows, [](int64_t r) { return r; }),
+                                  Numbers<arrow::DoubleBuilder>(rows, label)};
+    if (marked) {
+        fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+        columns.push_back(Numbers<arrow::Int8Builder>(rows, PartOf));
     }
+    if (weight) {
+        fields.push_back(arrow::field("w", arrow::float64()));
+        columns.push_back(Numbers<arrow::DoubleBuilder>(rows, weight));
+    }
+    return arrow::Table::Make(arrow::schema(fields), columns);
+}
+
+std::shared_ptr<const cyxwiz::SparseFeatureDataset> SparseOf(const arrow::Table& table) {
+    cyxwiz::SparseFeatureDataset::Contents contents;
+    contents.name = "sparse";
+    contents.num_rows = table.num_rows();
+    contents.num_features = 1;
+    contents.row_offsets.resize(static_cast<size_t>(table.num_rows()) + 1, 0);
+    contents.feature_names = {"x"};
+    contents.labels = table.GetColumnByName("label");
+    contents.label_name = "label";
+    return cyxwiz::SparseFeatureDataset::Create(std::move(contents)).ValueOrDie();
+}
+
+// The rows of 60 epochs: a row drawn by weight has come by then.
+std::set<int64_t> RowsOfARun(IBatcher& batcher) {
+    std::set<int64_t> rows;
+    for (uint64_t e = 0; e < 60; ++e) rows.merge(Distinct(Epoch(batcher, e)));
+    return rows;
+}
+
+void TestSameRowsEverywhere(const fs::path& root) {
+    constexpr int64_t kRows = 700;
+    auto binary = Run();
+    binary.loss_type = gui::NodeType::BCEWithLogits;
+    binary.output_size = 1;
+    struct Labels {
+        const char* name;
+        std::function<double(int64_t)> of;
+    };
+    // No label policy is made for these. As many Train rows of 0 as of 1, a 1
+    // first: One batch of 7 gives the row over to one of them.
+    const Labels labels[] = {{"targets 0 and 1", [](int64_t r) { return (r / 5 * 3 + r % 5 + 1) % 2; }},
+                             {"targets between 0 and 1", [](int64_t r) { return static_cast<double>(r) / kRows; }}};
+    for (const Labels& label : labels) {
+        for (const bool marked : {true, false}) {
+            const auto table = Labelled(kRows, label.of, marked);
+            const auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "rows");
+            const auto disk = OnDisk(*table, root, 50);
+            bool same = true, sparse_too = true;
+            size_t share = 0;
+            for (const int seed : {11, 12, 13}) {
+                for (const bool one_batch : {false, true}) {
+                    auto config = binary;
+                    config.dataloader_seed = seed;
+                    config.loader.rows = one_batch ? LoaderSettings::Rows::OneBatch : LoaderSettings::Rows::Share;
+                    config.loader.rows_share = 0.1;
+                    const auto rows = Distinct(Epoch(*cyxwiz::BuildArrowTrainingBatchers(config, memory, "label", 7).train, 1));
+                    same = same && rows == Distinct(Epoch(*cyxwiz::BuildParquetTrainingBatchers(config, disk, "label", 7).train, 1));
+                    if (!marked)
+                        sparse_too = sparse_too && rows == Distinct(Epoch(*cyxwiz::BuildSparseTrainingBatchers(config, SparseOf(*table), 7).train, 1));
+                    if (!one_batch) share = rows.size();
+                }
+            }
+            const std::string name = std::string(label.name) + (marked ? ", parts marked" : ", split by the run");
+            Check(same && share == 42, name + ": a share and one batch take the same rows on disk as in memory (" + std::to_string(share) + ")");
+            if (!marked) Check(sparse_too, name + ": and of sparse rows");
+        }
+    }
+
+    // An empty label of a row that Validation or Test holds is not Train's.
+    auto balanced = Run();
+    balanced.balance_classes = true;
+    balanced.balance_mode = "oversample";
+    const auto train = Epoch(*cyxwiz::BuildSparseTrainingBatchers(balanced, SparseOf(*Labelled(kRows, ClassOf, false)), 7).train, 1);
+    const auto in_train = Distinct(train);
+    int64_t held_out = 0;
+    while (in_train.count(held_out)) ++held_out;
+    const auto one_empty = [&](int64_t r) { return r == held_out ? std::numeric_limits<double>::quiet_NaN() : ClassOf(r); };
+    Check(Flat(train).size() > in_train.size() &&
+              Epoch(*cyxwiz::BuildSparseTrainingBatchers(balanced, SparseOf(*Labelled(kRows, one_empty, false)), 7).train, 1) == train,
+          "sparse, a held-out row without a label: Train is balanced as with it");
+
+    // With weights, by class and for a time series.
+    const auto weight = [](int64_t r) { return r % 10 == 0 ? 0.0 : r % 3 == 0 ? 2.5 : 1.0; };
+    for (const bool series : {false, true}) {
+        const auto table = Rows(kRows, weight);
+        const auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "rows");
+        const auto disk = OnDisk(*table, root, 50);
+        bool same = true;
+        for (const int seed : {21, 22}) {
+            for (const bool one_batch : {false, true}) {
+                auto config = Run();
+                config.is_time_series = series;
+                config.dataloader_seed = seed;
+                config.loader.rows = one_batch ? LoaderSettings::Rows::OneBatch : LoaderSettings::Rows::Share;
+                config.loader.rows_share = 0.1;
+                config.loader.weight_column = "w";
+                config.excluded_feature_columns = {"w"};
+                const auto rows = RowsOfARun(*cyxwiz::BuildArrowTrainingBatchers(config, memory, "label", 7).train);
+                same = same && rows == RowsOfARun(*cyxwiz::BuildParquetTrainingBatchers(config, disk, "label", 7).train) &&
+                       std::none_of(rows.begin(), rows.end(), [&](int64_t row) { return weight(row) == 0.0; });
+            }
+        }
+        Check(same, std::string(series ? "a time series" : "a table") + " with weights: the same rows on disk as in memory");
+    }
+}
 
 // What Compile makes of the Weight column: the rows are drawn by it, and it is
 // kept out of the inputs.
@@ -541,6 +658,169 @@ void TestWeights(const fs::path& root) {
     }
     CheckRefused([&] { (void)cyxwiz::BuildSparseTrainingBatchers(config, Sparse(60), 7); }, "Clear the Weight column",
                  "sparse rows have no column to weigh them by");
+}
+
+// Which weights are refused does not depend on where the table is.
+void TestOddWeights(const fs::path& root) {
+    constexpr int64_t kRows = 700;
+    auto config = Run();
+    DrawBy(config, "w");
+    config.loader.rows = LoaderSettings::Rows::Share;
+    config.loader.rows_share = 0.1;
+    const auto build = [&](const std::function<double(int64_t)>& weight, bool disk) {
+        const auto table = Rows(kRows, weight);
+        return disk ? cyxwiz::BuildParquetTrainingBatchers(config, OnDisk(*table, root, 50), "label", 7)
+                    : cyxwiz::BuildArrowTrainingBatchers(config, std::make_shared<cyxwiz::ArrowDataset>(table, "rows"), "label", 7);
+    };
+    const auto used = RowsOfARun(*build([](int64_t) { return 1.0; }, false).train);
+    int64_t unused = 0;
+    while (PartOf(unused) != 0 || used.count(unused)) ++unused;
+    const auto at = [](int64_t odd, double value) {
+        return [odd, value](int64_t row) { return row == odd ? value : 1.0; };
+    };
+    constexpr double kNone = std::numeric_limits<double>::quiet_NaN(), kInfinite = std::numeric_limits<double>::infinity();
+    for (const bool disk : {false, true}) {
+        const std::string name = disk ? "on disk" : "in memory";
+        config.loader.rows = LoaderSettings::Rows::Share;
+        Check(Refusal([&] { (void)build(at(unused, kNone), disk); }).empty() && Refusal([&] { (void)build(at(3, -1.0), disk); }).empty(),
+              name + ": a weight of a row that a share or Validation keeps out is not asked for");
+        for (const double odd : {kNone, -1.0, kInfinite, 1e300})
+            CheckRefused([&] { (void)build(at(*used.begin(), odd), disk); }, " in row " + std::to_string(*used.begin()), name + ", weight " + std::to_string(odd).substr(0, 6));
+        CheckRefused([&] { (void)build([](int64_t) { return 1e-60; }, disk); }, "is 0 for every Train row", name + ", weights too small to tell from 0");
+        config.loader.rows = LoaderSettings::Rows::OneBatch;
+        const auto rows = RowsOfARun(*build([](int64_t row) { return row % 2 ? kInfinite : row % 4 ? kNone : -1.0; }, disk).train);
+        Check(rows.size() == 7 && std::all_of(rows.begin(), rows.end(), [](int64_t row) { return row % 2; }),
+              name + ", one batch: a row without a weight above 0 is not in it");
+    }
+}
+
+// Each row comes as often as its weight says: over many epochs its count is
+// within the chance of so many draws, the last row group's rows too.
+void TestDraws(const fs::path& root) {
+    constexpr double kWeights[] = {0.1, 0.7, 0.0, 2.9, 1.3, 0.1, 5.0};
+    constexpr int kEpochs = 1500;
+    const auto weight = [&](int64_t row) { return kWeights[row % 7]; };
+    const auto table = Rows(60, weight);
+    double sum = 0.0;
+    for (int64_t r = 0; r < 60; ++r) sum += PartOf(r) == 0 ? weight(r) : 0.0;
+    auto config = Run();
+    DrawBy(config, "w");
+    for (const bool shuffle : {true, false}) {
+        config.shuffle = shuffle;
+        for (const bool disk : {false, true}) {
+            const auto set = disk ? cyxwiz::BuildParquetTrainingBatchers(config, OnDisk(*table, root, 7), "label", 7)
+                                  : cyxwiz::BuildArrowTrainingBatchers(config, std::make_shared<cyxwiz::ArrowDataset>(table, "rows"), "label", 7);
+            std::map<int64_t, double> times;
+            bool whole = true;
+            for (uint64_t e = 0; e < kEpochs; ++e) {
+                const auto rows = Flat(Epoch(*set.train, e));
+                whole = whole && rows.size() == 36;
+                for (const int64_t row : rows) ++times[row];
+            }
+            double worst = 0.0, spread = 0.0;
+            int rows = 0;
+            for (int64_t r = 0; r < 60; ++r) {
+                if (PartOf(r) != 0) continue;
+                const double chance = weight(r) / sum, draws = 36.0 * kEpochs;
+                if (chance == 0.0) {
+                    whole = whole && !times.count(r);
+                    continue;
+                }
+                const double off = (times[r] - draws * chance) / std::sqrt(draws * chance * (1.0 - chance));
+                worst = std::max(worst, std::fabs(off));
+                spread += off * off;
+                ++rows;
+            }
+            spread /= rows;
+            Check(whole && worst < 4.0 && spread > 0.4 && spread < 1.8,
+                  std::string(disk ? "on disk" : "in memory") + (shuffle ? "" : ", not shuffled") + ", 36 draws an epoch: each of " + std::to_string(rows) +
+                      " rows as often as its weight says (off by at most " + std::to_string(worst) + " times what chance gives, " + std::to_string(spread) + " on average)");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A batcher in use.
+
+void ApplyOrder(cyxwiz::TrainingBatcherSet& set, const RowOrderSettings& order) {
+    if (set.arrow_train) set.arrow_train->SetLoader(order);
+    if (set.parquet_train) set.parquet_train->SetLoader(order);
+    if (set.sparse_train) set.sparse_train->SetLoader(order);
+}
+
+void TestInUse(const std::vector<Source>& tables) {
+    for (const Source& table : tables) {
+        auto plain = Run();
+        auto share = Run();
+        share.loader.rows = LoaderSettings::Rows::Share;
+        share.loader.rows_share = 0.1;
+        const Batches all = Epoch(*table.build(plain, 700).train, 3), some = Epoch(*table.build(share, 700).train, 3);
+        auto set = table.build(share, 700);
+        (void)Epoch(*set.train, 1);
+        ApplyOrder(set, cyxwiz::TableLoaderOrder(plain, 7));
+        const bool wide = Epoch(*set.train, 3) == all;
+        if (set.arrow_train) {
+            (void)set.train->BeginEpoch(4);
+            bool kept = true;
+            while (!set.train->IsEpochComplete()) kept = set.train->GetNextBatch().loader.resident && kept;
+            Check(kept, table.name + ", all rows after a share: every batch comes from the converted rows");
+        }
+        ApplyOrder(set, cyxwiz::TableLoaderOrder(share, 7));
+        Check(wide && Epoch(*set.train, 3) == some && Distinct(some).size() < 60, table.name + ": other settings in place of the first, and back");
+
+        // Rows by number, those a share leaves out too.
+        const auto picked = set.train->GetSourceSamples({5, 1, 699, 1});
+        bool read = picked && picked->size == 4;
+        if (read && table.name != "sparse") {
+            const float* x = picked->data.ReadData<float>();
+            read = x[0] == 5.0f && x[1] == 1.0f && x[2] == 699.0f && x[3] == 1.0f;
+        }
+        size_t train = 0;
+        for (size_t row = 0; row < 700; ++row) train += set.train->SourceSamplePart(row) == kTrain;
+        Check(read && train == table.build(plain, 700).num_train_samples && Epoch(*set.train, 3) == some,
+              table.name + ", a share: any row can be read by its number");
+
+        // See a batch sets Drop last once more.
+        auto one = Run();
+        one.batch_size = 5000;
+        one.loader.rows = LoaderSettings::Rows::OneBatch;
+        const auto single = table.build(one, 60);
+        const Batches whole = Epoch(*single.train, 1);
+        single.train->SetDropLast(true);
+        Check(whole.size() == 1 && Epoch(*single.train, 1) == whole && single.train->GetNumBatches() == 1,
+              table.name + ", one batch: Drop last set again does not drop it");
+
+        const auto dropping = table.build(plain, 700);
+        (void)dropping.train->BeginEpoch(3);
+        Batches begun = {dropping.train->GetNextBatch().row_ids};
+        dropping.train->SetDropLast(true);
+        while (!dropping.train->IsEpochComplete()) begun.push_back(dropping.train->GetNextBatch().row_ids);
+        plain.drop_last = true;
+        Check(begun == Epoch(*table.build(plain, 700).train, 3), table.name + ", Drop last set inside an epoch: the short batch is left out");
+
+        // Made ahead on a thread: the same batches, resumed too.
+        auto ahead = share;
+        ahead.loader.batches_per_epoch = 40;
+        ahead.loader.views_per_row = 2;
+        const Batches expected = Epoch(*table.build(ahead, 700).train, 9);
+        ahead.prefetch_factor = 3;
+        const auto prefetched = table.build(ahead, 700);
+        Check(expected.size() == 40 && Epoch(*prefetched.train, 9) == expected && Resumes(*prefetched.train, 10),
+              table.name + ", with Prefetch: the same batches, and a run resumed among them reads on");
+    }
+    // A part that no row is in, with settings that need rows.
+    const auto unmarked = [](int64_t row) { return static_cast<double>(row % 2); };
+    const auto rows = Labelled(20, unmarked, true, [](int64_t) { return 0.0; });
+    const auto parts = Numbers<arrow::Int8Builder>(20, [](int64_t) { return 1; });
+    const auto held_out = rows->SetColumn(2, rows->field(2), std::make_shared<arrow::ChunkedArray>(parts)).ValueOrDie();
+    for (const auto kept : {LoaderSettings::Rows::All, LoaderSettings::Rows::Share, LoaderSettings::Rows::OneBatch}) {
+        auto config = Run();
+        config.loader.rows = kept;
+        config.loader.batches_per_epoch = 5;
+        DrawBy(config, "w");
+        const auto set = cyxwiz::BuildArrowTrainingBatchers(config, std::make_shared<cyxwiz::ArrowDataset>(held_out, "rows"), "label", 7);
+        Check(Epoch(*set.train, 1).empty() && Flat(Pass(*set.val)).size() == 20, "no Train rows in memory: no batches, and Validation is read");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -614,6 +894,18 @@ void TestLengths(const std::vector<Source>& tables) {
     sequences->Reset();
     Check(pair.size == 10 && pair.row_ids[0] == pair.row_ids[1] && sequences->GetNextBatch().size == 9,
           "token sequences: 2 views of a row, and Validation in batches of its own size");
+    // Train left in the middle for Validation, and begun again.
+    const Batches straight = Epoch(*SequencesByPart(1000), 5);
+    const auto phases = SequencesByPart(1000);
+    (void)phases->BeginEpoch(5);
+    (void)phases->GetNextBatch();
+    phases->SetPhase(kVal);
+    const size_t held_out = phases->GetNumSamples();  // asked before the pass begins
+    phases->Reset();
+    const bool val = held_out == 200 && Flat(Pass(*phases)).size() == 200;
+    phases->SetPhase(kTrain);
+    Check(val && phases->IsEpochComplete() && phases->GetNumBatches() == straight.size() && Epoch(*phases, 5) == straight,
+          "token sequences: Train after Validation, from its seed, as if there had been none");
     RowOrderSettings classes;
     classes.loader.rows_per_class = 2;
     CheckRefused([&] { sequences->SetLoader(classes); }, "set Rows per class to 0", "token sequences, 2 rows per class");
@@ -667,6 +959,21 @@ void TestTokenWindows(const fs::path& root) {
               std::string("token windows on disk") + (drop_last ? ", Drop last" : "") + ": the rows and batches of before");
     }
     order.drop_last = false;
+    // A writer may leave row groups without a row: they are passed over.
+    const auto windows = TokenWindows(60);
+    const fs::path gaps = root / "windows_with_gaps.parquet";
+    auto out = arrow::io::FileOutputStream::Open(gaps.string()).ValueOrDie();
+    auto writer = parquet::arrow::FileWriter::Open(*windows->schema(), arrow::default_memory_pool(), out, parquet::default_writer_properties(),
+                                                   parquet::ArrowWriterProperties::Builder().store_schema()->build()).ValueOrDie();
+    for (const auto& [first, rows] : {std::pair<int64_t, int64_t>{0, 6}, {6, 0}, {6, 20}, {26, 34}, {60, 0}})
+        if (const auto wrote = writer->WriteTable(*windows->Slice(first, rows), 60); !wrote.ok()) throw std::runtime_error(wrote.ToString());
+    (void)writer->Close();
+    (void)out->Close();
+    const auto file = cyxwiz::ParquetBackedDataset::Open(gaps.string(), "gaps");
+    const auto passing = stream(order, file);
+    const Batches read = Epoch(*passing, 1);
+    Check(file->GetNumRowGroups() == 5 && Flat(read).size() == 60 && Distinct(read).size() == 60 && Resumes(*passing, 2),
+          "token windows on disk: row groups without a row are passed over");
     order.loader.rows = LoaderSettings::Rows::Share;
     order.loader.rows_share = 0.1;
     const auto share = stream(order, many);
@@ -676,7 +983,7 @@ void TestTokenWindows(const fs::path& root) {
     memory.SetLoader(order);
     const Batches used = Epoch(*share, 1);
     Check(Distinct(used).size() == 60 && Distinct(used) == Distinct(Epoch(memory, 1)) && Distinct(Epoch(*share, 2)) == Distinct(used) &&
-              share->GetNumSamples() == 60 && used.size() == share->GetNumBatches(),
+              share->GetNumSamples() == 60 && memory.GetNumSamples() == 60 && used.size() == share->GetNumBatches(),
           "token windows on disk, a share of 0.1: the 60 windows that memory would use, every epoch");
     order.loader = {};
     order.loader.batches_per_epoch = 200;
@@ -790,22 +1097,20 @@ int main() {
     std::error_code ignored;
     fs::remove_all(root, ignored);
     fs::create_directories(root);
-    try {
-        const auto tables = Tables(root);
-        TestAsBefore(root);
-        TestRowsToUse(tables);
-        TestBatchesAnEpoch(tables);
-        TestValidationBatchSize(tables);
-        TestViews(tables);
-        TestRowsPerClass(tables);
-        TestWeights(root);
-        TestLengths(tables);
-        TestTokenWindows(root);
-        TestSmallSets(tables);
-        TestRuns(root);
-    } catch (const std::exception& e) {
-        Check(false, std::string("no exception: ") + e.what());
-    }
+    // One that ends early leaves the others to be read.
+    const auto run = [](const auto& test) {
+        try {
+            test();
+        } catch (const std::exception& e) {
+            Check(false, std::string("no exception: ") + e.what());
+        }
+    };
+    std::vector<Source> tables;
+    run([&] { tables = Tables(root); });
+    for (const auto test : {TestAsBefore, TestSameRowsEverywhere, TestWeights, TestOddWeights, TestDraws, TestTokenWindows, TestRuns})
+        run([&] { test(root); });
+    for (const auto test : {TestRowsToUse, TestBatchesAnEpoch, TestValidationBatchSize, TestViews, TestRowsPerClass, TestInUse, TestLengths, TestSmallSets})
+        run([&] { test(tables); });
     fs::remove_all(root, ignored);
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;

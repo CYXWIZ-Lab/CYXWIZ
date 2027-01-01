@@ -157,7 +157,7 @@ public:
     // The classes in label order, as ArrowDatasetBatcher names them.
     std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    void SetDropLast(bool drop_last) override { drop_last_ = drop_last && !one_batch_; }
     // Serve only this batcher's split of `split` (its phase); recounts and
     // restarts the epoch.
     void SetRowSplit(std::shared_ptr<const ParquetRowSplit> split);
@@ -233,6 +233,7 @@ private:
     size_t rows_before_ = 0;    // rows served by this epoch's rounds before
 
     // What SetLoader set.
+    bool one_batch_ = false;  // Rows to use: One batch, which Drop last does not leave out
     size_t views_ = 1;
     size_t batches_per_epoch_ = 0;  // 0: one round
     size_t batches_served_ = 0;     // this epoch

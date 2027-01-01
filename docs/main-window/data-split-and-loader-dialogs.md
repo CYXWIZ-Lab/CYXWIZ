@@ -194,7 +194,7 @@ before it trains and says what to change:
 | **Rows to use**, **Batches an epoch**, **Views of a row**, **Batch size to validate** | Yes | Yes | Yes | Yes |
 | **Rows per class** | Yes | Refused | Yes | Refused: a sequence has no class |
 | **Weight column** | Yes | Yes | Refused: there is no column of numbers | In memory; refused for windows read from disk |
-| **Similar lengths together** | No effect: every row has one size | No effect | No effect | Yes; from disk, among the rows read together |
+| **Similar lengths together** | No effect: every row has one size, with columns of padded tokens too | No effect | No effect | Yes; from disk, among the rows read together |
 | **Count by: Length** | No effect: every row has one size. Refused for columns of padded tokens | As in memory | No effect | In memory, in tokens; refused for windows read from disk |
 
 A table on disk is read a part at a time, within the data budget. **Rows per
@@ -202,8 +202,9 @@ class**, and **Count by: Length** for token windows, would need all of its rows 
 hand. Raise the data budget so that the table is read into memory, and they work.
 A windowed time series is a table of numbers; its rows have no classes.
 
-A Weight column with a negative value or an empty one is refused, with the row's
-number.
+A Weight column with a negative value or an empty one in a row the run uses is
+refused, with the row's number. *One batch* leaves out the rows without a weight
+above 0.
 
 ### What Compile checks
 
