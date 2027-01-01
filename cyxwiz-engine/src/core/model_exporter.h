@@ -35,7 +35,7 @@ public:
     /**
      * Export a trained model to the specified format
      *
-     * @param model Trained SequentialModel
+     * @param model Trained layer stack or executable graph
      * @param optimizer Optimizer state (optional, for resumable training)
      * @param training_metrics Training metrics (loss, accuracy history)
      * @param graph_json Node graph as JSON string (from NodeEditor)
@@ -85,6 +85,9 @@ public:
      * Flatten. Without it the first Linear defines the input row width.
      * LayerNorm requires opset 17 or later and normalizes a trailing suffix
      * of the sample shape. The dynamic batch remains independent.
+     * For split or named-input Cross Attention graphs use Export with
+     * ModelFormat::ONNX. Opsets 13 through 20 support fixed, unpadded
+     * Float32 samples, a dynamic batch and one prediction.
      * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
@@ -125,6 +128,9 @@ public:
      */
     static bool IsFormatSupported(ModelFormat format);
 
+    // Cheap format selection only. ValidateForExport checks the full plan.
+    static bool IsAttentionGraph(IExecutableModel& model);
+
     /**
      * Get file extension for a format
      */
@@ -146,7 +152,14 @@ public:
     bool ValidateForExport(
         SequentialModel& model,
         ModelFormat format,
-        std::string& error_message
+        std::string& error_message,
+        const ExportOptions& options = {}
+    );
+    bool ValidateForExport(
+        IExecutableModel& model,
+        ModelFormat format,
+        std::string& error_message,
+        const ExportOptions& options = {}
     );
 
     /**
@@ -156,6 +169,10 @@ public:
 
 private:
     std::string last_error_;
+
+    ExportResult WriteOnnx(SequentialModel* stack, IExecutableModel* graph,
+                           const std::string& output_path, const ExportOptions& options,
+                           ProgressCallback progress_cb);
 
     // Helper to extract tensor data to byte vector
     std::vector<uint8_t> TensorToBytes(const Tensor& tensor, size_t num_bytes);

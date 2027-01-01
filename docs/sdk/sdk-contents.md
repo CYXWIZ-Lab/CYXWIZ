@@ -124,7 +124,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/activations/relu.h` |  | `ReLU` |
 | `cyxwiz/activations/sigmoid.h` |  | `Sigmoid` |
 | `cyxwiz/activations/tanh.h` |  | `Tanh` |
-| `cyxwiz/layers/attention.h` |  | `MultiHeadAttentionLayer` |
+| `cyxwiz/layers/attention.h` |  | `MultiHeadAttentionLayer`, `Projection`, `ProjectionViews` |
 | `cyxwiz/layers/convolution.h` |  | `Conv1DLayer`, `Conv2DLayer`, `DepthwiseConv2DLayer`, `ConvTranspose2DLayer` |
 | `cyxwiz/layers/dense.h` |  | `DenseLayer` |
 | `cyxwiz/layers/dropout.h` |  | `DropoutLayer` |

@@ -1337,6 +1337,10 @@ public:
         size_t working;
     };
     TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const;
+    size_t EmbedDim() const { return embed_dim_; }
+    size_t NumHeads() const { return num_heads_; }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const & { return layer_->Projections(); }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete;
 
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;

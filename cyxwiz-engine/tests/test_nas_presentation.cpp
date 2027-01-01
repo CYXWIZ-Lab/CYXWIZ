@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -144,6 +145,15 @@ int main() {
     const auto unloaded = np::ReadShape(TrainingConfiguration{});
     Check(!unloaded.ok && unloaded.why.find("load the graph's data") != std::string::npos,
           "no input size: the data is not loaded: " + unloaded.why);
+    numbers.input_shape = {0, 5};
+    Check(!np::ReadShape(numbers).ok, "reject unknown feature dimensions");
+    numbers.input_shape = {(std::numeric_limits<size_t>::max)(), 2};
+    Check(!np::ReadShape(numbers).ok, "reject a feature count that wraps");
+    numbers.input_shape = {1};
+    numbers.output_size = static_cast<size_t>((std::numeric_limits<int>::max)()) + 1;
+    Check(np::ReadShape(numbers).outputs_text == "2147483648 values", "preserve output count above signed int range");
+    Check(np::Grouped((std::numeric_limits<int64_t>::min)()) == "-9,223,372,036,854,775,808",
+          "group minimum signed count without negating it");
 
     Check(np::HeadNote(nodes, links, shape) == "The head (Dense 3, the 10 outputs) is never removed, resized or swapped.",
           "head note: " + np::HeadNote(nodes, links, shape));
@@ -151,8 +161,17 @@ int main() {
     // The score card.
     const auto score = NASEvaluator::ScoreArchitecture(Trainable(nodes, links).first, Trainable(nodes, links).second);
     Check(np::ScoreSummary(score, nodes, links) ==
-              "Parameters 109,386 \xC2\xB7 model layers: 3x Dense, 2x ReLU \xC2\xB7 no skip connections",
+              "Parameters 109,386 \xC2\xB7 218,368 FLOPs per sample \xC2\xB7 model layers: 3x Dense, 2x ReLU "
+              "\xC2\xB7 no skip connections",
           "summary: " + np::ScoreSummary(score, nodes, links));
+    auto partial = score;
+    partial.trainable_params = 8906;
+    Check(np::ScoreSummary(partial, nodes, links).find("8,906 trainable") != std::string::npos,
+          "show the trainable subset of the model");
+    ArchitectureScore failed;
+    failed.error_message = "Aligner needs frame counts";
+    Check(np::ScoreSummary(failed, nodes, links) == "Quick score unavailable. Aligner needs frame counts" &&
+              np::ScoreParts(failed).empty(), "show a reason instead of a false numeric estimate");
     Check(np::ScoreParts(score).size() == 5 && np::ScoreParts(score)[0].label == "Size", "five score parts");
     Check(np::LayersText(nodes, links) == "Dense 128, ReLU, Dense 64, ReLU, Dense 10", "layers: " + np::LayersText(nodes, links));
     Check(np::Mutations().size() == 6, "six change buttons");
