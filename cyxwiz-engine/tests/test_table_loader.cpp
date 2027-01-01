@@ -759,6 +759,12 @@ void TestInUse(const std::vector<Source>& tables) {
         (void)Epoch(*set.train, 1);
         ApplyOrder(set, cyxwiz::TableLoaderOrder(plain, 7));
         const bool wide = Epoch(*set.train, 3) == all;
+        if (set.arrow_train) {
+            (void)set.train->BeginEpoch(4);
+            bool kept = true;
+            while (!set.train->IsEpochComplete()) kept = set.train->GetNextBatch().loader.resident && kept;
+            Check(kept, table.name + ", all rows after a share: every batch comes from the converted rows");
+        }
         ApplyOrder(set, cyxwiz::TableLoaderOrder(share, 7));
         Check(wide && Epoch(*set.train, 3) == some && Distinct(some).size() < 60, table.name + ": other settings in place of the first, and back");
 
