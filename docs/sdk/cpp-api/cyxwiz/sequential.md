@@ -1036,6 +1036,8 @@ Token embedding lookup: [batch, seq_len] -> [batch, seq_len, embedding_dim].
 
 - `size_t EmbeddingDim() const`
 
+- `float MaxNorm() const`
+
 ## TiedOutputProjectionModule
 
 `class cyxwiz::TiedOutputProjectionModule : public cyxwiz::Module`
@@ -1135,6 +1137,10 @@ Parameter-free sinusoidal positional encoding.
 Consumes and returns `[batch, seq_len, d_model]` tensors. Gradients pass through unchanged because the encoding is constant.
 
 - `explicit PositionalEncodingModule(size_t d_model, size_t max_sequence_length = 512)`
+
+- `size_t ModelWidth() const`
+
+- `size_t MaxSequenceLength() const`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1392,6 +1398,10 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
 - `TransformerEncoderModule(size_t d_model, size_t num_heads, size_t dim_feedforward = 2048, float dropout = 0.1f, bool norm_first = false)`
 
 - `TransformerEncoderModule(size_t d_model, size_t num_heads, size_t dim_feedforward, float dropout, bool norm_first, float ffn_dropout)`
+
+- `const TransformerEncoderLayer& GetLayer() const&`
+
+- `const TransformerEncoderLayer& GetLayer() const && = delete`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -2125,6 +2135,10 @@ The target shape describes one sample. Forward preserves the leading batch dimen
 
 - `explicit ReshapeModule(std::vector<size_t> target_sample_shape)`
 
+- `const std::vector<size_t>& TargetSampleShape() const&`
+
+- `const std::vector<size_t>& TargetSampleShape() const && = delete`
+
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
   Parameters:
@@ -2234,6 +2248,14 @@ Batch-preserving tensor shape/index module.
 The target shape and dim/indices parameters address sample dimensions. The leading batch dimension is preserved automatically.
 
 - `explicit TensorShapeModule(TensorShapeOp op, std::vector<size_t> target_shape = {}, int dim = 0, std::vector<int> indices = {})`
+
+- `TensorShapeOp Operation() const`
+
+- `int SampleAxis() const`
+
+- `const std::vector<int>& Indices() const&`
+
+- `const std::vector<int>& Indices() const && = delete`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 

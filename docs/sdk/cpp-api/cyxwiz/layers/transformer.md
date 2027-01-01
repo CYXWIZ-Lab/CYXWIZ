@@ -35,8 +35,23 @@ Encoder/decoder constructors reject invalid dimensions or dropout before weight 
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `const MultiHeadAttentionLayer& GetSelfAttention() const`
+- `BlockViews Block() const&`
+- `BlockViews Block() const && = delete`
 - `float GetFeedForwardDropout() const`
 - `void SetTraining(bool training) override`: Training mode (affects BatchNorm, Dropout, etc.)
+
+## TransformerEncoderLayer::BlockViews
+
+`struct cyxwiz::TransformerEncoderLayer::BlockViews`
+
+Borrow the inference layers without copying training gradients.
+
+- `const LayerNormLayer& norm1`
+- `const LayerNormLayer& norm2`
+- `const DenseLayer& linear1`
+- `const DenseLayer& linear2`
+- `int hidden_width`
+- `bool norm_first`
 
 ## TransformerNormType
 

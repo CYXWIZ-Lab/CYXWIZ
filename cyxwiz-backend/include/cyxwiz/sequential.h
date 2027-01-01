@@ -854,6 +854,7 @@ public:
     EmbeddingLayer& GetLayer() { return *layer_; }
     size_t NumEmbeddings() const { return num_embeddings_; }
     size_t EmbeddingDim() const { return embedding_dim_; }
+    float MaxNorm() const { return max_norm_; }
 
 private:
     std::unique_ptr<EmbeddingLayer> layer_;
@@ -931,6 +932,8 @@ class CYXWIZ_API PositionalEncodingModule : public Module {
 public:
     explicit PositionalEncodingModule(size_t d_model,
                                       size_t max_sequence_length = 512);
+    size_t ModelWidth() const { return d_model_; }
+    size_t MaxSequenceLength() const { return max_sequence_length_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1167,6 +1170,8 @@ public:
     TransformerEncoderModule(size_t d_model, size_t num_heads,
                              size_t dim_feedforward, float dropout,
                              bool norm_first, float ffn_dropout);
+    const TransformerEncoderLayer& GetLayer() const & { return *layer_; }
+    const TransformerEncoderLayer& GetLayer() const && = delete;
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1773,6 +1778,8 @@ private:
 class CYXWIZ_API ReshapeModule : public Module {
 public:
     explicit ReshapeModule(std::vector<size_t> target_sample_shape);
+    const std::vector<size_t>& TargetSampleShape() const & { return target_sample_shape_; }
+    const std::vector<size_t>& TargetSampleShape() const && = delete;
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1858,6 +1865,10 @@ public:
                                std::vector<size_t> target_shape = {},
                                int dim = 0,
                                std::vector<int> indices = {});
+    TensorShapeOp Operation() const { return op_; }
+    int SampleAxis() const { return dim_; }
+    const std::vector<int>& Indices() const & { return indices_; }
+    const std::vector<int>& Indices() const && = delete;
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
