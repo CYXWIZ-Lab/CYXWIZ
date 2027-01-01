@@ -9,6 +9,7 @@
 #include "../src/core/sha256_digest.h"
 #include "../src/network/dataset_file_server.h"
 #include "causal_lm_token_window_fixture.h"
+#include "paired_speech_graph_test_util.h"
 #include "route_qualification_test_fixture.h"
 
 #include <nlohmann/json.hpp>
@@ -287,6 +288,30 @@ int main() {
         Check(!cyxwiz::PlanGraphJobDatasets(with_scaler.dump(), plan, error) &&
                   Contains(error, "data preparation step"),
               "graph with a preparation step refused: " + error);
+    }
+
+    std::cout << "refuses files that the rows name\n";
+    {
+        namespace columns = cyxwiz::test::paired_graph;
+        columns::Graph sounds = columns::AlignerGraph().g, texts = columns::PairedBase();
+        texts.Field("text", texts.Add(columns::T::Embedding, "Characters", {{"num_embeddings", "64"}, {"embedding_dim", "8"}}));
+        cyxwiz::GraphJobDatasetPlan plan;
+        std::string error;
+        const auto refuses = [&](const std::string& word) {
+            error.clear();
+            return !cyxwiz::PlanGraphJobDatasets(columns::SavedGraphJson(sounds), plan, error) &&
+                   error == "The pin 'audio' of 'Loader' reads files that the rows name (" + word +
+                                "), and a remote node gets the table without them. Train it on this computer.";
+        };
+        const bool refused_sounds = refuses("Sound");
+        Check(refused_sounds, "a pin of sounds: " + error);
+        std::string& pins = sounds.Node(sounds.loader).parameters["pins"];
+        pins.replace(pins.find("sound("), 6, "picture(");
+        const bool refused_pictures = refuses("Picture");
+        Check(refused_pictures, "a pin of pictures: " + error);
+        error.clear();
+        const bool planned = cyxwiz::PlanGraphJobDatasets(columns::SavedGraphJson(texts), plan, error);
+        Check(planned && plan.ship == std::vector<std::string>{"speech"}, "a table whose files no node reads is sent: " + error);
     }
 
     std::cout << "refuses a graph that names a file besides its datasets\n";

@@ -1,8 +1,9 @@
-// A graph on a table with a Sound column reads the batches it always read: the
-// rows of each batch, every text, speaker, count of frames and sound of the
-// committed speech and matching-pairs examples, and of a file of one's own, are
-// the recorded ones, for Train (two epochs), Validation and Test, with similar
-// lengths together and without (TOFIX222). The values are kept as hashes:
+// A graph on a table with a Sound column reads the batches it read before its
+// sounds were read by a pin: the rows of each batch, every text, speaker, count
+// of frames and sound of the committed speech and matching-pairs examples, and of
+// a file of one's own, are the recorded ones, for Train (two epochs), Validation
+// and Test, with similar lengths together and without (TOFIX222). The values are
+// kept as hashes:
 //
 //   whole numbers   which rows, texts, speakers, durations, lengths, shapes and
 //                   pins' names: the same on every computer
@@ -21,12 +22,12 @@
 
 #include "media_set_test_util.h"
 #include "oracle/training_oracle_test.h"
-#include "paired_recordings_test_util.h"
+#include "table_file_test_util.h"
 
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/recordings_batcher.h"
+#include "../src/core/run_pins.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -147,14 +148,10 @@ const std::vector<Case>& Cases() {
         {"a file of one's own",
          "speech/tiny_tts_pitch.cyxgraph",
          OwnFile,
-         {{"audio_filename_col", "sound"},
-          {"audio_text_col", "said"},
-          {"audio_speaker_col", "who"},
-          {"audio_group_col", "session"},
-          {"audio_durations_col", "milliseconds"},
-          {"audio_durations_unit", "milliseconds"},
-          {"audio_lowercase", "false"},
-          {"delimiter", "|"}},
+         {{"delimiter", "|"},
+          {"column_types", R"({"sound":"sound","said":"text","who":"category","milliseconds":"number_list"})"},
+          {"column_roles", R"({"session":"group"})"},
+          {"column_reading", R"({"sound":{"sample_rate":"8000"},"said":{"lower_case":"false"},"milliseconds":{"counted_in":"milliseconds"}})"}},
          "text: text(said); speaker: category(who); audio: sound(sound); durations: number_list(milliseconds) as=int32"},
     };
     return cases;
@@ -170,7 +167,7 @@ Batches Open(const Case& of, bool similar_lengths) {
     cyxwiz::GraphDocument graph;
     std::string error;
     if (!cyxwiz::ParseGraphDocument(text.str(), graph, error)) throw std::runtime_error(of.name + " does not load: " + error);
-    cyxwiz::DataRegistry::AudioDatasetEntry entry;
+    std::shared_ptr<arrow::Table> table;
     for (auto& node : graph.nodes) {
         if (node.type == gui::NodeType::DataLoader) {
             node.parameters["similar_lengths"] = similar_lengths ? "true" : "false";
@@ -179,11 +176,12 @@ Batches Open(const Case& of, bool similar_lengths) {
         if (node.type != gui::NodeType::DataInput) continue;
         for (const auto& [key, value] : of.data) node.parameters[key] = value;
         if (of.file) node.parameters["file_path"] = cyxwiz::PathText(of.file());
-        entry = cyxwiz::test::LoadPairedRecordings(node, kRoot);
+        table = cyxwiz::test::LoadTableOf(node, kRoot);
     }
     const auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, false);
     if (!config.is_valid) throw std::runtime_error(of.name + " does not compile: " + config.error_message);
-    return cyxwiz::MakeRecordingsBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
+    std::shared_ptr<const cyxwiz::LabelPolicy> labels;  // none is learned
+    return cyxwiz::MakePinsBatcher(config, table, "", config.batch_size, labels);
 }
 
 // --- The passes -----------------------------------------------------------

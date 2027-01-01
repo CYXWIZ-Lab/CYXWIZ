@@ -47,7 +47,7 @@ namespace paired = cyxwiz::test::paired_graph;
 namespace runs = cyxwiz::test::pair_runs;
 namespace speaker = cyxwiz::test::speaker_graph;
 using cyxwiz::TrainingConfiguration;
-using runs::Entry;
+using Clips = cyxwiz::DataRegistry::AudioDatasetEntry;
 using runs::Weights;
 using Graph = paired::Graph;
 using T = gui::NodeType;
@@ -80,11 +80,35 @@ Scores ScoresOf(cyxwiz::IExecutableModel& model, const TrainingConfiguration& co
     return out;
 }
 
+// A set of clips, or a table whose column names its sounds.
+struct Set {
+    Clips clips;
+    fs::path table;  // empty: the clips
+};
+
+// The set is loaded as `name` while this lives.
+class Loaded {
+public:
+    Loaded(const std::string& name, const Set& set) : name_(name) {
+        if (!set.table.empty()) table_.emplace(name, set.table);
+        else cyxwiz::DataRegistry::Instance().RegisterAudioDataset(name, set.clips);
+    }
+    ~Loaded() {
+        if (!table_) cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(name_);
+    }
+    Loaded(const Loaded&) = delete;
+    Loaded& operator=(const Loaded&) = delete;
+
+private:
+    const std::string name_;
+    std::optional<cyxwiz::test::LoadedTable> table_;
+};
+
 // The batches a run of `config` reads, with what it fits on the Train part.
-std::shared_ptr<cyxwiz::IBatcher> BatcherOf(const Entry& entry, const TrainingConfiguration& config) {
-    if (entry.paired) return runs::PairsBatcher(entry, config, 4);
+std::shared_ptr<cyxwiz::IBatcher> BatcherOf(const Set& set, const TrainingConfiguration& config) {
+    if (!set.table.empty()) return runs::PairsBatcher(config, 4);
     std::shared_ptr<const cyxwiz::LabelPolicy> labels;
-    auto batcher = cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config), &labels);
+    auto batcher = cyxwiz::MakeAudioTrainingBatcher(set.clips, config, 4, cyxwiz::AudioTrainingSplit(config), &labels);
     batcher->PrepareFittedSteps({}, true);
     batcher->PrepareData();
     return batcher;
@@ -115,10 +139,10 @@ std::string FirstDifference(const std::string& a, const std::string& b) {
     }
 }
 
-// `graph` over `entry` (registered as `dataset`): made with the set loaded, saved
+// `graph` over `set` (loaded as `dataset`): made with the set loaded, saved
 // as a package and as a checkpoint, and opened after the set is gone. A model
 // whose size `needs` the number of frames is refused instead, and says so.
-void OpensWithoutItsData(const std::string& name, const Graph& graph, const std::string& dataset, const Entry& entry,
+void OpensWithoutItsData(const std::string& name, const Graph& graph, const std::string& dataset, const Set& set,
                          const fs::path& work, const std::string& needs) {
     std::cout << name << "\n";
     const std::string saved = paired::SavedGraphJson(graph);
@@ -134,14 +158,14 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
     fs::remove_all(recorded);
     fs::remove_all(checkpoint);
     {
-        const runs::Registered registered(dataset, entry);
+        const Loaded loaded(dataset, set);
         config = paired::Compile(graph);
         if (config.HasErrors()) throw std::runtime_error("the graph does not compile: " + paired::ErrorsOf(config));
         code = PyTorchOf(graph);
         af::setSeed(7);
         auto built = cyxwiz::BuildExecutableFromConfig(config);
         if (!built.ok()) throw std::runtime_error("the graph does not build: " + built.error_message);
-        batcher = BatcherOf(entry, config);
+        batcher = BatcherOf(set, config);
         batches.emplace(*batcher, config);
         if (!batches->Next(step)) throw std::runtime_error("the set gives no batch");
         // A layer sized by what reaches it is made at the first batch.
@@ -187,7 +211,7 @@ void OpensWithoutItsData(const std::string& name, const Graph& graph, const std:
     if (!needs.empty()) {
         Check(!result.success && result.error_message.find(needs) != std::string::npos,
               "the package is refused: " + result.error_message);
-        const runs::Registered again(dataset, entry);
+        const Loaded again(dataset, set);
         const auto with = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
         const bool opened = with.success && imported;
         Check(opened && runs::WeightsOf(*imported) == weights && ScoresOf(*imported, config, step) == scores,
@@ -275,16 +299,16 @@ int main() {
     fs::create_directories(root);
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
-    const auto opens = [&](const std::string& name, const Graph& graph, const std::string& dataset, const Entry& entry,
+    const auto opens = [&](const std::string& name, const Graph& graph, const std::string& dataset, const Set& set,
                            const std::string& needs = {}) {
         try {
-            OpensWithoutItsData(name, graph, dataset, entry, root, needs);
+            OpensWithoutItsData(name, graph, dataset, set, root, needs);
         } catch (const std::exception& e) {
             Check(false, std::string("threw: ") + e.what());
         }
     };
     try {
-        const Entry tones = clips::WriteClips(root / "tones");
+        const Set tones = {clips::WriteClips(root / "tones"), {}};
         const auto classifier = [&](const std::string& name, const Layers& layers, const Params& feature = {},
                                     T type = T::MelSpectrogram, const std::string& statistics = "per_clip") {
             opens(name, Same(clips::AudioGraph("tones", layers, feature, type, statistics)), "tones", tones);
@@ -337,7 +361,7 @@ int main() {
                  {{T::Conv1D, wide}, {T::BatchNorm, {}}, {T::ReLU, {}}, {T::GlobalAvgPool, {}}, {T::Dense, clips::kScores}});
 
         // Its classes are typed: counted ones need the recordings, whatever the widths.
-        const Entry voices = speaker::WriteVoices(root / "voices", 12, 6);
+        const Set voices = {speaker::WriteVoices(root / "voices", 12, 6), {}};
         speaker::Settings typed;
         typed.cosine = {{cyxwiz::kCosineClassesParameter, cyxwiz::kCosineClassesTyped},
                         {cyxwiz::kCosineClassCountParameter, "6"}};
@@ -348,7 +372,7 @@ int main() {
         samples.g.Node(samples.data).parameters["dataset_name"] = "tones";
         opens("noise removal on the samples", samples.g, "tones", tones);
 
-        const Entry pairs = runs::WritePairs(root / "pairs");
+        const Set pairs = {{}, runs::WritePairs(root / "pairs")};
         opens("matching pairs, softmax", runs::PairsGraph("softmax", 1, 8).g, "speech", pairs);
         opens("matching pairs, sigmoid", runs::PairsGraph("sigmoid", 1, 8).g, "speech", pairs);
         opens("matching pairs, a Conv1D on the text", PairsWithTextConv(), "speech", pairs);

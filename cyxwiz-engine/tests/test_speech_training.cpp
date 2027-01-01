@@ -1,8 +1,7 @@
-// A graph on a paired speech Data Loader's named pins trains, resumes and is
-// tested (TOFIX251 251.13), through the Engine's own path: the Data Input's
-// set registered as the loader registers it, the graph compiled, and the
-// media recipe ResolveRun hands the Engine (AudioTrainingRecipe, the speech
-// recipe for a paired entry) building the recordings batcher from the run.
+// A graph on the named pins of a table of recordings and texts trains, resumes
+// and is tested (TOFIX251 251.13), through the Engine's own path: the Data
+// Input's table loaded as the loader loads it, the graph compiled, and the
+// recipe ResolveRun gives for it building the pins' batcher from the run.
 //
 // The graph is the design's acceptance graph (Q4 (b),
 // paired_speech_graph_test_util.h): text -> Embedding -> Global Avg Pool,
@@ -39,18 +38,15 @@
 #include "../src/core/layer_capture.h"
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
+#include "table_file_test_util.h"
 
 #include "../src/core/audio_features.h"
 #include "../src/core/audio_input_presentation.h"
-#include "../src/core/audio_manifest.h"
-#include "../src/core/data_registry.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/loss_node_types.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/recordings_batcher.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
@@ -73,7 +69,6 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 namespace paired = cyxwiz::test::paired_graph;
 
 namespace {
@@ -108,8 +103,8 @@ size_t Samples(size_t row) { return 2000 + 500 * (row % 4); }
 
 // Row r: speaker r % 3, a tone at that speaker's pitch, 0.25 to 0.44 s. With
 // `durations`, a durations column made with that spec: each character the
-// row's frames over its characters, the remainder on the last.
-Entry WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* durations = nullptr) {
+// row's frames over its characters, the remainder on the last. The table's file.
+fs::path WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* durations = nullptr) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
     out << "file|text|speaker" << (durations ? "|durations" : "") << "\n";
@@ -130,17 +125,7 @@ Entry WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* du
         }
         out << "\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    return folder / "metadata.csv";
 }
 
 std::vector<float> Floats(const cyxwiz::Tensor& tensor) {
@@ -157,11 +142,10 @@ struct Run {
     std::optional<cyxwiz::TrainedRun> trained;
 };
 
-// One run through the recipe the Engine hands a paired set to: a straight
+// One run of the loaded table through the recipe the Engine gives it: a straight
 // run keeping a resume checkpoint every 2 steps in `folder`, or a run
 // resumed from `resume_from`.
-Run TrainSpeech(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
-                const fs::path& resume_from = {}) {
+Run TrainSpeech(cyxwiz::TrainingConfiguration config, const fs::path& folder, const fs::path& resume_from = {}) {
     Run out;
     config.model_seed = 7;
     config.dataloader_seed = 7;
@@ -171,7 +155,7 @@ Run TrainSpeech(const Entry& entry, cyxwiz::TrainingConfiguration config, const 
     config.save_best_checkpoint = false;  // the last weights, not a restored best
     config.checkpoint_dir = (folder / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const cyxwiz::TrainingRecipe recipe = cyxwiz::test::RecipeOf(config);
     if (!recipe) {
         out.error = recipe.error;
         return out;
@@ -229,11 +213,10 @@ std::string CheckpointInsideEpoch3(const fs::path& straight) {
 }
 
 // A run resumed from the straight run's checkpoint `inside`, in work/resumed.
-Run ResumeInside(const Entry& entry, const cyxwiz::TrainingConfiguration& config, const fs::path& work,
-                 const std::string& inside) {
+Run ResumeInside(const cyxwiz::TrainingConfiguration& config, const fs::path& work, const std::string& inside) {
     fs::create_directories(work / "resumed");
     fs::copy(work / "straight" / inside, work / "resumed" / inside, fs::copy_options::recursive);
-    return TrainSpeech(entry, config, work / "resumed", work / "resumed" / inside);
+    return TrainSpeech(config, work / "resumed", work / "resumed" / inside);
 }
 
 // The same on the CPU bit for bit; on another device within 1e-6 + 1e-5 |v|.
@@ -294,7 +277,7 @@ void CheckNamedDebug(cyxwiz::TrainingConfiguration local) {
     }
 }
 
-void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
+void TestTrainResumeAndRunTest(const fs::path& work) {
     std::cout << "the acceptance graph trains, resumes and is tested\n";
     paired::Acceptance a = paired::AcceptanceGraph(
         "speaker", {}, "64",
@@ -304,11 +287,11 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     const cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
     Check(!config.HasErrors() && config.HasFields() && !config.losses.empty() &&
               config.losses.front().target_part == "speaker" && config.batch_size == kBatch && config.epochs == kEpochs,
-          "it compiles on the registered set: " + paired::ErrorsOf(config));
+          "it compiles on the loaded table: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
 
     CheckNamedDebug(config);
-    const Run straight = TrainSpeech(entry, config, work / "straight");
+    const Run straight = TrainSpeech(config, work / "straight");
     const auto& s = straight.metrics;
     Check(straight.error.empty() && s.terminal_status == "completed" && straight.batches == 20,
           "it trains its 20 steps (" + std::to_string(straight.batches) + ", " + s.terminal_status + ": " +
@@ -329,7 +312,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     scaled.preprocessing.has_normalization = true;
     scaled.preprocessing.norm_statistics = "per_bin";
     scaled.preprocessing.norm_node_name = "Scaling";
-    const Run normalized = TrainSpeech(entry, scaled, work / "scaled");
+    const Run normalized = TrainSpeech(scaled, work / "scaled");
     const std::string shown = cyxwiz::audio_input_view::NormalizeState(
         "per_bin", "Scaling", normalized.trained ? &normalized.trained->config : nullptr, 0);
     Check(normalized.error.empty() && Has(shown, "Fitted on 8 Train clips"),
@@ -342,7 +325,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     const auto checkpoint = cyxwiz::OpenCheckpoint(work / "straight" / inside, open_error);
     Check(checkpoint && KeepsTextSteps(checkpoint->Preparation().fitted_steps),
           "the checkpoint keeps the vocabulary and the speaker map" + open_error);
-    const Run resumed = ResumeInside(entry, config, work, inside);
+    const Run resumed = ResumeInside(config, work, inside);
     const Gap gap = Compare(straight.parameters, resumed.parameters);
     Check(resumed.error.empty() && resumed.metrics.terminal_status == "completed" && resumed.metrics.resume_exact &&
               gap.compared > 0 && gap.differ == 0,
@@ -352,7 +335,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
 
     // Run Test: the 4 test recordings, read with the model's vocabulary and map.
     if (!straight.model || !straight.trained) return;
-    const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const cyxwiz::TrainingRecipe recipe = cyxwiz::test::RecipeOf(config);
     cyxwiz::TestExecutor tester(config, recipe.make_test);
     tester.SetModel(straight.model);
     tester.SetTrainedRun(*straight.trained);
@@ -388,7 +371,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
 paired::Graph TimedGraph(const std::string& name) {
     paired::Graph g = paired::DurationsGraph(
         {{gui::NodeType::MelSpectrogram, "Mel"}},
-        paired::PairedBase({{"audio_durations", "column"}}, name, {},
+        paired::PairedBase({}, name, {},
                            {{"batch_size", std::to_string(kBatch)}, {"epochs", std::to_string(kEpochs)}, {"shuffle", "true"}},
                            gui::NodeType::MSELoss));
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
@@ -414,7 +397,7 @@ paired::Graph TimedGraph(const std::string& name) {
 // not read (TOFIX251 251.14, Q15 R1): made with the unread Mel's settings,
 // the set's durations fit its frames; with that Mel's hop at 64, the batcher
 // refuses them in its words, naming hop 64.
-void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
+void TestDurationsFitUnreadFeatureNode() {
     std::cout << "the durations fit the frames of a Mel the model does not read\n";
     const paired::Graph g = TimedGraph("timed");
     const cyxwiz::TrainingConfiguration config = paired::Compile(g);
@@ -423,7 +406,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
           "a durations model with an unread Mel compiles on the set: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
     const std::string fitted = ThrownBy([&] {
-        (void)cyxwiz::MakeRecordingsBatcher(entry, config, kBatch, cyxwiz::AudioTrainingSplit(config))->PrepareFittedSteps({}, true);
+        (void)cyxwiz::test::BatcherOf(config, kBatch)->PrepareFittedSteps({}, true);
     });
     Check(fitted.empty(), "the durations fit the unread Mel's frames: " + fitted);
 
@@ -432,7 +415,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
         if (node.type == gui::NodeType::MelSpectrogram) node.parameters["hop_length"] = "64";
     const cyxwiz::TrainingConfiguration hop64 = paired::Compile(other);
     const std::string refused = ThrownBy([&] {
-        (void)cyxwiz::MakeRecordingsBatcher(entry, hop64, kBatch, cyxwiz::AudioTrainingSplit(hop64))->PrepareFittedSteps({}, true);
+        (void)cyxwiz::test::BatcherOf(hop64, kBatch)->PrepareFittedSteps({}, true);
     });
     Check(Has(refused, "frames from their Mel frames (hop 64 samples at 8000 Hz)"),
           "with its hop at 64 they do not, and the batcher says so: " + refused);
@@ -444,7 +427,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
 // straight run's parameters and epochs (the loss, MAE and RMSE: the real
 // tokens counted before the stop are kept with the checkpoint); Run Test
 // reports the loss, MAE and RMSE over the 23 real tokens of the 4 test rows.
-void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
+void TestDurationsTrainResumeAndRunTest(const fs::path& work) {
     std::cout << "a durations model trains, resumes and is tested\n";
     const cyxwiz::TrainingConfiguration config = paired::Compile(TimedGraph("timed"));
     Check(!config.HasErrors() && !config.losses.empty() && config.losses.front().target_part == "durations" &&
@@ -457,7 +440,7 @@ void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work
     };
 
     CheckNamedDebug(config);
-    const Run straight = TrainSpeech(entry, config, work / "straight");
+    const Run straight = TrainSpeech(config, work / "straight");
     const auto& s = straight.metrics;
     Check(straight.error.empty() && s.terminal_status == "completed" && straight.batches == 20,
           "it trains its 20 steps (" + std::to_string(straight.batches) + ", " + s.terminal_status + ": " +
@@ -476,7 +459,7 @@ void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work
     const std::string inside = CheckpointInsideEpoch3(work / "straight");
     Check(!inside.empty(), "the straight run kept a checkpoint inside epoch 3");
     if (inside.empty()) return;
-    const Run resumed = ResumeInside(entry, config, work, inside);
+    const Run resumed = ResumeInside(config, work, inside);
     const auto& r = resumed.metrics;
     const Gap parameters = Compare(straight.parameters, resumed.parameters);
     const Gap epochs = Compare({{"loss", s.loss_history}, {"MAE", s.mae_history}, {"RMSE", s.rmse_history}},
@@ -489,7 +472,7 @@ void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work
               " differ)" + resumed.error + (r.resume_exact ? "" : ", not exact: " + r.resume_not_exact_reason));
 
     if (!straight.model || !straight.trained) return;
-    const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const cyxwiz::TrainingRecipe recipe = cyxwiz::test::RecipeOf(config);
     cyxwiz::TestExecutor tester(config, recipe.make_test);
     tester.SetModel(straight.model);
     tester.SetTrainedRun(*straight.trained);
@@ -517,21 +500,19 @@ int main() {
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
-        const Entry entry = WriteSet(root / "speech");
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
-        TestTrainResumeAndRunTest(entry, root / "runs");
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+        {
+            const cyxwiz::test::LoadedTable speech("speech", WriteSet(root / "speech"));
+            TestTrainResumeAndRunTest(root / "runs");
+        }
 
         // The durations made with the graph's unread Mel's own settings.
         cyxwiz::AudioPreprocessingConfig mel;
         for (const auto& node : TimedGraph("timed").nodes)
             if (node.type == gui::NodeType::MelSpectrogram) cyxwiz::ReadAudioFeatureNode(node, mel);
         const cyxwiz::audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(mel, kRate);
-        const Entry timed = WriteSet(root / "timed", &spec);
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("timed", timed);
-        TestDurationsFitUnreadFeatureNode(timed);
-        TestDurationsTrainResumeAndRunTest(timed, root / "timed_runs");
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("timed");
+        const cyxwiz::test::LoadedTable timed("timed", WriteSet(root / "timed", &spec));
+        TestDurationsFitUnreadFeatureNode();
+        TestDurationsTrainResumeAndRunTest(root / "timed_runs");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

@@ -62,7 +62,6 @@
 namespace fs = std::filesystem;
 namespace runs = cyxwiz::test::pair_runs;
 namespace paired = cyxwiz::test::paired_graph;
-using runs::Entry;
 using runs::Run;
 using runs::Weights;
 
@@ -109,7 +108,7 @@ std::set<std::string> PairsNames(const Weights& weights) {
 
 // ----------------------------------------- 1. no decay and no penalty --
 
-void TestNoDecay(const Entry& entry, const fs::path& work) {
+void TestNoDecay(const fs::path& work) {
     std::cout << "the scale and the bias are never decayed or penalised\n";
     for (const std::string& form : kForms) {
         // One step over the whole Train part: the same gradients with and
@@ -147,7 +146,7 @@ void TestNoDecay(const Entry& entry, const fs::path& work) {
                 config.weight_decay_exclude = decays ? c.exclude : "none";
                 config.regularization_l1 = decays ? c.l1 : 0.0f;
                 config.regularization_l2 = decays ? c.l2 : 0.0f;
-                return runs::TrainPairs(entry, config, work / "decay");
+                return runs::TrainPairs(config, work / "decay");
             };
             const Run without = stepped(false), with = stepped(true);
             if (!without.Completed() || !with.Completed()) {
@@ -173,11 +172,11 @@ void TestNoDecay(const Entry& entry, const fs::path& work) {
 
 // --------------------------------------------- 2. one upload a batch --
 
-void TestOneUpload(const Entry& entry) {
+void TestOneUpload() {
     std::cout << "the text goes to the device once a batch\n";
     const paired::MatchingPairs m = runs::PairsGraph("softmax", 1, 8);
     const auto config = Compiled(m);
-    const auto batcher = runs::PairsBatcher(entry, config, 8);
+    const auto batcher = runs::PairsBatcher(config, 8);
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     const auto loss = cyxwiz::BuildLossFromConfig(config);
     if (!built.ok() || !loss) return Check(false, "it builds: " + built.error_message);
@@ -252,12 +251,12 @@ void TestLengths() {
 
 // ------------------------------------------------- 4. the gradients --
 
-void TestGradients(const Entry& entry) {
+void TestGradients() {
     std::cout << "every weight's gradient is the slope of the loss\n";
     for (const std::string& form : kForms) {
         // A start where both sides of the scale's slope are felt, not the paper's steep one.
         const auto config = Compiled(runs::PairsGraph(form, 1, 8, {{"start_scale", "3"}, {"start_bias", "-1"}}));
-        const auto batcher = runs::PairsBatcher(entry, config, 8);
+        const auto batcher = runs::PairsBatcher(config, 8);
         auto built = cyxwiz::BuildExecutableFromConfig(config);
         const auto loss = cyxwiz::BuildLossFromConfig(config);
         cyxwiz::TrainingPassBatches batches(*batcher, config);
@@ -312,7 +311,7 @@ void TestGradients(const Entry& entry) {
 
 // ------------------------------------------ 5. held at 100, and kept --
 
-void TestHeldAndKept(const Entry& entry, const fs::path& work) {
+void TestHeldAndKept(const fs::path& work) {
     std::cout << "the scale is held at 100 and kept by a new start\n";
     const float most = std::log(cyxwiz::PairedEmbeddings::kMostScale);
     const auto same = [](float a, float b) { return std::fabs(a - b) <= 1e-6f * std::fabs(b); };
@@ -341,7 +340,7 @@ void TestHeldAndKept(const Entry& entry, const fs::path& work) {
         paired::MatchingPairs m = runs::PairsGraph(form, 2, 8);
         const auto first_config = Compiled(m);
         const fs::path folder = work / ("first_" + form);
-        const Run first = runs::TrainPairs(entry, first_config, folder, [&](cyxwiz::TrainingExecutor& executor) {
+        const Run first = runs::TrainPairs(first_config, folder, [&](cyxwiz::TrainingExecutor& executor) {
             executor.SetRunFolder(folder);
             executor.EnableResumeCheckpoints({"first"}, 1000, 0);
         });
@@ -361,7 +360,7 @@ void TestHeldAndKept(const Entry& entry, const fs::path& work) {
         again.optimizer_type = gui::NodeType::SGD;
         again.learning_rate = 1e-20f;
         again.initialize_from_checkpoint = kept.back().string();
-        const Run second = runs::TrainPairs(entry, again, work / ("second_" + form));
+        const Run second = runs::TrainPairs(again, work / ("second_" + form));
         const auto fresh = cyxwiz::BuildExecutableFromConfig(first_config);
         const float start = fresh.ok() ? runs::One(runs::WeightsOf(*fresh.model), "log_scale") : 0.0f;
         Check(read && second.Completed() && second.weights == then && runs::One(then, "log_scale") != start,
@@ -376,14 +375,15 @@ void TestHeldAndKept(const Entry& entry, const fs::path& work) {
         cyxwiz::ModelImporter importer;
         std::shared_ptr<cyxwiz::IExecutableModel> imported;
         // As an Engine that has not loaded the set opens it.
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
-        const auto result = importer.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
+        const auto result = [&] {
+            const cyxwiz::test::UnloadedTable unloaded("speech");
+            return importer.ImportExecutableModel(package.string(), imported, cyxwiz::ImportOptions{});
+        }();
         if (!exported.success || !result.success || !imported) {
             Check(false, form + ": the package saves and loads: " + exported.error_message + result.error_message);
             continue;
         }
-        const auto batcher = runs::PairsBatcher(entry, first.trained->config, 8);
+        const auto batcher = runs::PairsBatcher(first.trained->config, 8);
         cyxwiz::TrainingPassBatches batches(*batcher, first.trained->config);
         cyxwiz::TrainingStepInput step;
         const bool given = batches.Next(step);
@@ -406,7 +406,7 @@ void TestHeldAndKept(const Entry& entry, const fs::path& work) {
 
 // ------------------------------- 6. what else walks a model's layers --
 
-void TestFrozen(const Entry& entry, const fs::path& work) {
+void TestFrozen(const fs::path& work) {
     std::cout << "a frozen Paired Embeddings, and a frozen encoder\n";
     paired::MatchingPairs m = runs::PairsGraph("sigmoid", 2, 8);
     m.g.Node(m.pairs).parameters[cyxwiz::frozen::kFrozen] = "true";
@@ -416,7 +416,7 @@ void TestFrozen(const Entry& entry, const fs::path& work) {
     config.weight_decay = 0.5f;
     config.regularization_l2 = 0.1f;
     auto built = cyxwiz::BuildExecutableFromConfig(config);
-    const Run run = runs::TrainPairs(entry, config, work / "frozen");
+    const Run run = runs::TrainPairs(config, work / "frozen");
     if (!built.ok() || !run.Completed()) return Check(false, "it trains: " + run.Status() + built.error_message);
     const std::set<std::string> frozen = built.model->GetFrozenParameterNames();
     const std::set<std::string> pairs = PairsNames(run.weights);
@@ -430,11 +430,11 @@ void TestFrozen(const Entry& entry, const fs::path& work) {
           "they end where they began, and the rest trains");
 }
 
-void TestValidationEverySecondEpoch(const Entry& entry, const fs::path& work) {
+void TestValidationEverySecondEpoch(const fs::path& work) {
     std::cout << "validation every second epoch\n";
     auto config = Compiled(runs::PairsGraph("softmax", 5, 8));
     config.validation_freq = 2;
-    const Run run = runs::TrainPairs(entry, config, work / "second_epochs");
+    const Run run = runs::TrainPairs(config, work / "second_epochs");
     size_t validated = 0;
     for (const float loss : run.epoch_val_losses) validated += cyxwiz::EpochValidated(loss);
     const bool none = std::none_of(run.epoch_accuracies.begin(), run.epoch_accuracies.end(),
@@ -513,7 +513,7 @@ void TestSummaryAndEstimate() {
 void TestCrossValidationRefuses() {
     std::cout << "cross-validation\n";
     const auto outcome = cyxwiz::RunCrossValidation(Compiled(runs::PairsGraph("softmax", 1, 8)), nullptr, "", 1, 8, {});
-    Check(!outcome.ok && Has(outcome.error, "paired speech") && Has(outcome.error, "train it with Train and its Data Split"),
+    Check(!outcome.ok && Has(outcome.error, "by pins of its own") && Has(outcome.error, "train it with Train and its Data Split"),
           "it refuses in words: " + outcome.error);
 }
 
@@ -528,15 +528,14 @@ int main() {
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
-        const Entry entry = runs::WritePairs(root / "pairs");
-        const runs::Registered registered("speech", entry);
-        TestNoDecay(entry, root);
-        TestOneUpload(entry);
+        const runs::Registered speech("speech", runs::WritePairs(root / "pairs"));
+        TestNoDecay(root);
+        TestOneUpload();
         TestLengths();
-        TestGradients(entry);
-        TestHeldAndKept(entry, root);
-        TestFrozen(entry, root);
-        TestValidationEverySecondEpoch(entry, root);
+        TestGradients();
+        TestHeldAndKept(root);
+        TestFrozen(root);
+        TestValidationEverySecondEpoch(root);
         TestLocalDebug();
         TestSummaryAndEstimate();
         TestCrossValidationRefuses();

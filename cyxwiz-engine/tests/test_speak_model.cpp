@@ -1,8 +1,8 @@
 // A trained speech model speaks from its checkpoint folder alone (SpeakModel,
 // speak_model.h; TOFIX251 251.18).
 //
-// Trained here, through the Engine's own path (WAV files with their texts, the
-// speech recipe, 20 steps), then spoken from the run's folder:
+// Trained here, through the Engine's own path (a table of WAV files and their
+// texts, 20 steps), then spoken from the run's folder:
 //   - durations from a column, one voice, Normalize Same, a Dropout after the
 //     Length Regulator (speaking uses none);
 //   - Align mode with the Monotonic Alignment and its prior, three speakers,
@@ -24,7 +24,7 @@
 // kMelTolerance, the largest |difference| over the largest |value|.
 //
 // Then every refusal of Load and Speak by its words, cancel and progress at
-// each stage, a loaded set of the same name that must change nothing, the
+// each stage, a loaded table of the same name that must change nothing, the
 // position tables' limits, durations or a pitch that are not numbers, durations
 // too long, and a Mel that is not numbers. Runs on the device
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
@@ -34,16 +34,14 @@
 #include "paired_speech_graph_test_util.h"
 #include "speak_checkpoint_test_util.h"
 #include "speaker_checkpoint_test_util.h"
+#include "table_file_test_util.h"
 
 #include "../src/core/audio_features.h"
-#include "../src/core/audio_manifest.h"
 #include "../src/core/audio_preparation.h"
-#include "../src/core/data_registry.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_run_identity.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/pitch_statistics.h"
@@ -85,7 +83,6 @@ namespace paired = cyxwiz::test::paired_graph;
 using cyxwiz::SpeakModel;
 using cyxwiz::SpeakOptions;
 using cyxwiz::SpokenAudio;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 using json = nlohmann::json;
 using cyxwiz::test::speak_checkpoint::kRate;
 using cyxwiz::test::speak_checkpoint::kSpeakers;
@@ -136,8 +133,9 @@ size_t Samples(size_t row) { return 2000 + 500 * (row % 4); }
 
 // Row r: speaker r % 3, a tone near that speaker's pitch, 2 % higher with each
 // row, so that no speaker's pitch is one value. With `durations`, a durations
-// column that shares the row's Mel frames between its characters.
-Entry WriteSet(const fs::path& folder, bool speakers, bool durations) {
+// column that shares the row's Mel frames between its characters. The table's
+// file.
+fs::path WriteSet(const fs::path& folder, bool speakers, bool durations) {
     cyxwiz::audio::AudioFeatureSpec mel;
     mel.sample_rate = kRate;
     mel.n_fft = 256;
@@ -164,22 +162,12 @@ Entry WriteSet(const fs::path& folder, bool speakers, bool durations) {
         }
         out << "\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    return folder / "metadata.csv";
 }
 
-// Trains `g` on `entry` for 20 steps, keeping its checkpoints and its graph in
+// Trains `g` on the loaded table for 20 steps, keeping its checkpoints and its graph in
 // `run`; empty, or why it did not train.
-std::string Train(const Entry& entry, paired::Graph& g, const fs::path& run) {
+std::string Train(paired::Graph& g, const fs::path& run) {
     for (auto& node : g.nodes)
         if (node.type == T::Adam) node.parameters["learning_rate"] = "0.02";
     cyxwiz::TrainingConfiguration config = paired::Compile(g);
@@ -192,7 +180,7 @@ std::string Train(const Entry& entry, paired::Graph& g, const fs::path& run) {
     config.early_stopping_patience = 0;
     config.checkpoint_dir = (run / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const cyxwiz::TrainingRecipe recipe = cyxwiz::test::RecipeOf(config);
     if (!recipe) return recipe.error;
     std::string error;
     auto executor = recipe.make(config, config.batch_size, error);
@@ -396,10 +384,10 @@ struct Case {
 void TestTrained(Case c, const fs::path& root) {
     std::cout << c.name << "\n";
     const fs::path data = root / c.name / "data", run = root / c.name / "run";
-    const Entry entry = WriteSet(data, c.speakers, c.durations);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
-    const std::string failed = Train(entry, c.graph, run);
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+    const std::string failed = [&] {
+        const cyxwiz::test::LoadedTable speech("speech", WriteSet(data, c.speakers, c.durations));
+        return Train(c.graph, run);
+    }();
     Check(failed.empty(), "it trains " + failed);
     if (!failed.empty()) return;
 
@@ -502,10 +490,10 @@ void TestVoiceGraph(const fs::path& root) {
     const fs::path data = root / "voice" / "data", run = root / "voice" / "run";
     paired::Graph graph = paired::VoiceGraph(kBins).g;
     AddNormalize(graph, {{"statistics", "per_bin"}});
-    const Entry entry = WriteSet(data, true, false);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
-    const std::string failed = Train(entry, graph, run);
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+    const std::string failed = [&] {
+        const cyxwiz::test::LoadedTable speech("speech", WriteSet(data, true, false));
+        return Train(graph, run);
+    }();
     Check(failed.empty(), "it trains " + failed);
     if (!failed.empty()) return;
     const auto model = SpeakModel::Load(run);
@@ -935,19 +923,18 @@ void TestCancelAndProgress(const fs::path& root) {
     Check(!after.cancelled && after.samples == whole.samples, "and it speaks the same after being stopped");
 }
 
-void TestLoadedSetOfTheSameName(const fs::path& root) {
-    std::cout << "a set loaded under the model's dataset name\n";
+void TestLoadedTableOfTheSameName(const fs::path& root) {
+    std::cout << "a table loaded under the model's dataset name\n";
     paired::Graph voices = Frames();
     AddSpeaker(voices, NodeNamed(voices, "Text embedding"));
     voices.Node(NodeNamed(voices, "Text embedding")).parameters["num_embeddings"] = "9";
     const fs::path checkpoint = Made(voices).Save(root);
     const std::vector<float> before = SpeakModel::Load(checkpoint)->Speak("a cat", "bob").samples;
     // No speakers, and more characters than this model's Embedding has rows.
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", WriteSet(root / "other", false, true));
-    Check(paired::Compile(voices).HasErrors(), "the set does not fit the model's graph");
+    const cyxwiz::test::LoadedTable other("speech", WriteSet(root / "other", false, true));
+    Check(paired::Compile(voices).HasErrors(), "the table does not fit the model's graph");
     std::vector<float> beside;
     const std::string why = ThrownBy([&] { beside = SpeakModel::Load(checkpoint)->Speak("a cat", "bob").samples; });
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
     Check(why.empty() && beside == before, "and the model speaks the same beside it " + why);
 }
 
@@ -1000,15 +987,13 @@ void TestMelToAudioNode(const fs::path& root) {
     }
 
     // Trained with the node and without it, on the same recordings.
-    const Entry entry = WriteSet(root / "node" / "data", false, true);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
+    const cyxwiz::test::LoadedTable speech("speech", WriteSet(root / "node" / "data", false, true));
     paired::Graph without = Frames(), with = Frames();
     with.Link(NodeNamed(with, "Frames head"), with.Add(T::MelToAudio, "Speech", {{"griffin_lim_steps", "4"}}));
     // Kept in the middle of the graph, where a plan that saw it would change.
     std::rotate(with.nodes.begin() + 4, with.nodes.end() - 1, with.nodes.end());
-    const std::string first = Train(entry, without, root / "node" / "without");
-    const std::string second = Train(entry, with, root / "node" / "with");
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+    const std::string first = Train(without, root / "node" / "without");
+    const std::string second = Train(with, root / "node" / "with");
     Check(first.empty() && second.empty(), "both train " + first + second);
     if (!first.empty() || !second.empty()) return;
     const Weights a = ReadStored(root / "node" / "without", without).weights;
@@ -1084,7 +1069,7 @@ int main(int argc, char** argv) {
         TestLoadRefusals(root);
         TestSpeakRefusals(root);
         TestCancelAndProgress(root);
-        TestLoadedSetOfTheSameName(root);
+        TestLoadedTableOfTheSameName(root);
         TimeSpeaking(root);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

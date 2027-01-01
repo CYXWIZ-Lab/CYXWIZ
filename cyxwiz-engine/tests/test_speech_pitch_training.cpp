@@ -26,15 +26,12 @@
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
 #include "recordings_run_test_util.h"
+#include "table_file_test_util.h"
 
-#include "../src/core/audio_manifest.h"
-#include "../src/core/data_registry.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_document.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/recordings_batcher.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
@@ -61,7 +58,6 @@
 namespace fs = std::filesystem;
 namespace paired = cyxwiz::test::paired_graph;
 namespace held_out = cyxwiz::test::held_out;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 using T = gui::NodeType;
 
 namespace {
@@ -99,23 +95,14 @@ void TestKnownPitches() {
     g.next_node = document.next_node_id;
     g.next_pin = document.next_pin_id;
     g.next_link = document.next_link_id;
-    Entry entry;
+    std::shared_ptr<arrow::Table> table;
     for (auto& node : g.nodes) {
         if (node.type == T::DataLoader) g.loader = node.id;
         if (node.type != T::DataInput) continue;
-        entry.paired = true;
-        entry.labeled_subdirs = false;
-        entry.csv_path = fs::path(CYXWIZ_SOURCE_ROOT) / node.parameters.at("file_path");
-        entry.folder_path = entry.csv_path.parent_path();
-        entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
-        entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-        entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
-        node.parameters["data_loaded"] = "true";
-        node.parameters["configured"] = "true";
         node.parameters["dataset_name"] = "tiny_speech_pitch";
+        table = cyxwiz::test::LoadTableOf(node, CYXWIZ_SOURCE_ROOT);
     }
-    cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("tiny_speech_pitch", entry);
+    const auto cell = [&table](const char* column, int64_t row) { return (*table->GetColumnByName(column)->GetScalar(row))->ToString(); };
     const auto pitch =
         paired::AddPitch(g, paired::NodeNamed(g, "Length Regulator"), 32, {{"fmin", "250"}, {"fmax", "2000"}});
     const auto config = paired::Compile(g);
@@ -126,10 +113,8 @@ void TestKnownPitches() {
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     if (!built.ok()) throw std::runtime_error("it does not build: " + built.error_message);
     built.model->SetTraining(false);
-    const auto batcher =
-        cyxwiz::MakeRecordingsBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
+    const auto batcher = cyxwiz::test::BatcherOf(config, config.batch_size);
     const auto learned = cyxwiz::test::LearnedBy(batcher->PrepareFittedSteps({}, true));
-    batcher->PrepareData();
     const cyxwiz::PitchStatistics& scale = learned.pitch.value();
     const auto& names = learned.scaled_speakers;
 
@@ -152,16 +137,16 @@ void TestKnownPitches() {
             if (!shapes) break;
             const float* values = average.ReadData<float>();
             for (size_t b = 0; b < step.size; ++b, ++rows) {
-                const auto& row = entry.manifest->rows.at(static_cast<size_t>(step.batch->row_ids.at(b)));
-                const auto speaker = std::find(names.begin(), names.end(), row.speaker) - names.begin();
+                const std::string text = cell("text", step.batch->row_ids.at(b)), who = cell("speaker", step.batch->row_ids.at(b));
+                const auto speaker = std::find(names.begin(), names.end(), who) - names.begin();
                 const auto& part = scale.Of(static_cast<int32_t>(speaker));
-                for (size_t t = 0; t < row.text.size(); ++t) {
-                    const char c = row.text[t];
+                for (size_t t = 0; t < text.size(); ++t) {
+                    const char c = text[t];
                     const float z = values[b * average.Shape()[1] + t];
                     if (const auto vowel = kVowels.find(c); vowel != kVowels.end()) {
-                        Seen& seen = vowels[{c, row.speaker}];
+                        Seen& seen = vowels[{c, who}];
                         const double hz = std::exp(part.mean + part.std * z);
-                        seen.right += std::fabs(hz / (vowel->second * kSpeakers.at(row.speaker)) - 1.0) < 0.01;
+                        seen.right += std::fabs(hz / (vowel->second * kSpeakers.at(who)) - 1.0) < 0.01;
                         seen.sum += z;
                         ++seen.count;
                     } else if (c == ' ' || c == 's') {
@@ -191,7 +176,7 @@ void TestKnownPitches() {
     // One scale for both would leave ln(1.25) over its std, more than 0.5.
     Check(apart < 0.25,
           "the same vowel of the low and the middle speaker reads nearly the same (" + std::to_string(apart) + " apart)");
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("tiny_speech_pitch");
+    cyxwiz::DataRegistry::Instance().UnregisterTabularDataset("tiny_speech_pitch");
 }
 
 // --- A corpus whose melody the text does not tell ---------------------------
@@ -226,8 +211,8 @@ const std::map<char, Sound> kSounds = {{'a', Sound{{1.0, 0.6, 0.3, 0.1, 0.05, 0.
 
 // Two or three words of a vowel or two, an `s` after some; each word at 220 Hz
 // moved by up to 5 semitones. Frame k is centred on sample k * kHop, so a
-// character starts half a hop before its first frame's centre.
-Entry WriteMelodies(const fs::path& folder) {
+// character starts half a hop before its first frame's centre. The table's file.
+fs::path WriteMelodies(const fs::path& folder) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
     out << "file|text|durations\n";
@@ -267,17 +252,7 @@ Entry WriteMelodies(const fs::path& folder) {
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate, samples);
         out << name << '|' << text << '|' << durations << "\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    return folder / "metadata.csv";
 }
 
 // Text -> Embedding -> a Conv1D block -> Length Regulator -> a Conv1D block ->
@@ -313,7 +288,7 @@ struct Run {
 
 // A run from the start, with `keep` a checkpoint in `folder` every 4 steps, or
 // one resumed from `resume_from`.
-Run Train(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder, const fs::path& resume_from = {},
+Run Train(cyxwiz::TrainingConfiguration config, const fs::path& folder, const fs::path& resume_from = {},
           bool keep = false) {
     if (config.HasErrors()) throw std::runtime_error("the graph does not compile: " + paired::ErrorsOf(config));
     config.model_seed = config.dataloader_seed = 7;
@@ -322,7 +297,7 @@ Run Train(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::pa
     config.save_best_checkpoint = false;
     config.checkpoint_dir = (folder / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    const auto recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const auto recipe = cyxwiz::test::RecipeOf(config);
     if (!recipe) throw std::runtime_error(recipe.error);
     std::string error;
     auto executor = recipe.make(config, config.batch_size, error);
@@ -353,9 +328,8 @@ struct HeldOut {
     held_out::Detail detail;  // of the lower half of the bins
 };
 
-HeldOut Measure(const Entry& entry, const Run& run) {
-    const auto batcher = cyxwiz::MakeRecordingsBatcher(entry, run.trained, run.trained.batch_size,
-                                                           cyxwiz::AudioTrainingSplit(run.trained));
+HeldOut Measure(const Run& run) {
+    const auto batcher = cyxwiz::test::BatcherOf(run.trained, run.trained.batch_size);
     (void)batcher->PrepareFittedSteps(run.trained.fitted_steps, false);
     auto mels = held_out::MelsOf(*run.model, run.trained, *batcher, cyxwiz::BatcherPhase::Test, 0);
     if (mels.size() != 12) throw std::runtime_error(std::to_string(mels.size()) + " held-out recordings, not 12");
@@ -366,10 +340,10 @@ HeldOut Measure(const Entry& entry, const Run& run) {
     return out;
 }
 
-void TestPitchHelps(const Entry& entry, const fs::path& work) {
+void TestPitchHelps(const fs::path& work) {
     std::cout << "a melody the text does not tell, without pitch and with it\n";
-    const HeldOut plain = Measure(entry, Train(entry, paired::Compile(MelodyGraph(false, 30)), work / "plain"));
-    const HeldOut pitched = Measure(entry, Train(entry, paired::Compile(MelodyGraph(true, 30)), work / "pitched"));
+    const HeldOut plain = Measure(Train(paired::Compile(MelodyGraph(false, 30)), work / "plain"));
+    const HeldOut pitched = Measure(Train(paired::Compile(MelodyGraph(true, 30)), work / "pitched"));
     std::printf("    held-out Mel loss %.4f and %.4f; low bins' detail %.3f and %.3f, the recordings' %.3f\n", plain.error,
                 pitched.error, plain.detail.made, pitched.detail.made, plain.detail.recorded);
     Check(plain.error > 0.0 && pitched.error < 0.75 * plain.error,
@@ -380,10 +354,10 @@ void TestPitchHelps(const Entry& entry, const fs::path& work) {
               Text(" (%.2f times the other's, over %.2f)", pitched.detail.made / plain.detail.made, 1.25));
 }
 
-void TestResume(const Entry& entry, const fs::path& work) {
+void TestResume(const fs::path& work) {
     std::cout << "stopped inside epoch 3 and resumed\n";
     const auto config = paired::Compile(MelodyGraph(true, 4));
-    const Run straight = Train(entry, config, work / "straight", {}, true);
+    const Run straight = Train(config, work / "straight", {}, true);
     std::string inside;
     for (const auto& item : fs::directory_iterator(work / "straight")) {
         const std::string name = item.path().filename().string();
@@ -402,7 +376,7 @@ void TestResume(const Entry& entry, const fs::path& work) {
           "the checkpoint keeps the pitch scale of the 72 Train recordings");
     fs::create_directories(work / "resumed");
     fs::copy(work / "straight" / inside, work / "resumed" / inside, fs::copy_options::recursive);
-    const Run resumed = Train(entry, config, work / "resumed", work / "resumed" / inside);
+    const Run resumed = Train(config, work / "resumed", work / "resumed" / inside);
     const bool exact = cyxwiz::test::TrainingTestDevice().name == "cpu";
     size_t compared = 0, differ = resumed.parameters.size() == straight.parameters.size() ? 0 : 1;
     for (const auto& [name, values] : straight.parameters) {
@@ -420,7 +394,7 @@ void TestResume(const Entry& entry, const fs::path& work) {
               std::to_string(compared) + " differ) " + resumed.metrics.resume_not_exact_reason);
 
     // Run Test: the 12 test recordings by the run's own scale.
-    const auto recipe = cyxwiz::AudioTrainingRecipe(entry);
+    const auto recipe = cyxwiz::test::RecipeOf(config);
     cyxwiz::TestExecutor tester(config, recipe.make_test);
     tester.SetModel(straight.model);
     tester.SetTrainedRun({straight.trained, straight.labels});
@@ -442,11 +416,9 @@ int main() {
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
         TestKnownPitches();
-        const Entry entry = WriteMelodies(work / "melodies");
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("melodies", entry);
-        TestResume(entry, work);
-        TestPitchHelps(entry, work);
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("melodies");
+        const cyxwiz::test::LoadedTable melodies("melodies", WriteMelodies(work / "melodies"));
+        TestResume(work);
+        TestPitchHelps(work);
         const std::string device = cyxwiz::test::TrainingDeviceProblem();
         Check(device.empty(), "every run stayed on the test device " + device);
     } catch (const std::exception& e) {

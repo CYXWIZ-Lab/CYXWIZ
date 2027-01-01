@@ -18,7 +18,7 @@
 //      its parameters are compared with the fixture's, put in the Engine's
 //      layouts by the same matcher.
 //
-// The model on a paired speech Data Loader's named pins (speech_named_inputs)
+// The model on the named pins of a table of recordings (speech_named_inputs)
 // is trained the same way from its parts, its padded durations target
 // through the masked loss; its first step (output, loss, every gradient) is
 // held to torch's before the trajectory. The model with two losses on one
@@ -899,7 +899,7 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
 
 // ------------------------------------------------------ named pins --
 
-// A graph on a paired speech Data Loader's named pins (TOFIX251 251.13) with a
+// A graph on the named pins of a table of recordings (TOFIX251 251.13) with a
 // padded target (251.14, design section 12): text -> Embedding 12 x 8 ->
 // Transformer Encoder (d 8, 2 heads, ff 16; the text's lengths), plus
 // speaker -> Embedding 3 x 8 -> Unsqueeze (a size-1 token axis), added to
@@ -916,7 +916,7 @@ const char* const kNamedInputsModel = "speech_named_inputs";
 
 cyxwiz::test::paired_graph::Graph NamedInputsGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::MSELoss);
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     for (auto& node : g.nodes)
         if (node.type == NodeType::Adam) {
@@ -995,7 +995,7 @@ const char* const kTwoHeadsModel = "speech_two_heads";
 
 cyxwiz::test::paired_graph::Graph TwoHeadsGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::MSELoss);
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     g.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
     int adam = -1;
@@ -1066,7 +1066,7 @@ const char* const kLengthRegulatorModel = "speech_length_regulator";
 
 cyxwiz::test::paired_graph::Graph LengthRegulatorGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::L1Loss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::L1Loss);
     int adam = -1;
     for (auto& node : g.nodes)
         if (node.type == NodeType::Adam) {
@@ -1534,11 +1534,11 @@ std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     return std::make_unique<cyxwiz::SequenceBatcher>(std::move(samples), batcher);
 }
 
-// A named-parts fixture's rows as the recordings batcher hands them out
-// (recordings_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
+// A named-parts fixture's rows as a run on a table of recordings hands them out
+// (pins_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
 // lengths, the speaker Int64 [B], the durations Int32 [B, steps] padded with
 // 0 and the text's lengths; in order, Train only. Every batch keeps the
-// fixture's width (the recordings batcher pads to the batch's longest row; the
+// fixture's width (a run pads to the batch's longest row; the
 // encoder and the loss read the same real tokens either way, and the output
 // keeps torch's shape).
 class NamedPartsBatches final : public cyxwiz::IBatcher {
@@ -2540,17 +2540,12 @@ void CheckSpeechPartsTraining(const json& fixture, const std::string& name, cyxw
     fs::remove_all(work);
 }
 
-// What the Studio's loader tells the compiler about a dataset: a paired speech
-// set is audio (the Mel node is on its graphs' training path).
+// What the Studio's loader tells the compiler about a dataset.
 void RegisterDatasetHooks() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
         if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
         return std::nullopt;
     };
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);

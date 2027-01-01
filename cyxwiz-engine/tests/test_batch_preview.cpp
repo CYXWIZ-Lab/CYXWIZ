@@ -259,8 +259,8 @@ void TestAWideTable() {
           "are read without converting all of it: at most " + std::to_string(largest) + " bytes at once " + why);
 }
 
-void TestRecordings(const runs::Entry& entry) {
-    std::cout << "Recordings with their texts\n";
+void TestSounds() {
+    std::cout << "Sounds and texts\n";
     const auto graph = runs::PairsGraph("softmax", 1, 8);
     const auto config = runs::paired::Compile(graph.g);
     if (config.HasErrors()) return Check(false, "the graph compiles: " + runs::paired::ErrorsOf(config));
@@ -276,10 +276,10 @@ void TestRecordings(const runs::Entry& entry) {
     const Part& text = part("text");
     const Part& audio = part("audio");
     const auto row = static_cast<size_t>(batch.row_ids.at(0));
-    Check(batch.rows == 8 && text.preview == cyxwiz::TypeOfData::Preview::Text && text.cells[0].text == entry.manifest->rows[row].text,
+    Check(batch.rows == 8 && text.preview == cyxwiz::TypeOfData::Preview::Text && text.cells[0].text == runs::TextOf(row),
           "the text of a row is its recording's: " + text.cells[0].text);
     Check(audio.preview == cyxwiz::TypeOfData::Preview::Sound && fs::exists(audio.cells[0].file) &&
-              audio.cells[0].text == "r" + std::to_string(row) + ".wav",
+              audio.cells[0].text == "wavs/r" + std::to_string(row) + ".wav",
           "and its sound can be played from its file: " + audio.cells[0].text);
     int32_t longest = 0;
     for (const int32_t length : audio.lengths) longest = std::max(longest, length);
@@ -306,9 +306,8 @@ int main() {
         TestReadingBesideTheScreen();
         TestATable();
         TestAWideTable();
-        const runs::Entry entry = runs::WritePairs(root / "pairs");
-        const runs::Registered registered("speech", entry);
-        TestRecordings(entry);
+        const runs::Registered speech("speech", runs::WritePairs(root / "pairs"));
+        TestSounds();
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

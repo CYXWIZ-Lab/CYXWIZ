@@ -422,7 +422,7 @@ void TestRecordingsWithText() {
         paired::Graph on_text = g;
         put(on_text, on_text.Add(type, "Step"), on_text.loader, -1);
         const std::string said = paired::ErrorsOf(paired::Compile(on_text));
-        Check(Has(said, "'Step' reads the pin 'text'") && Has(said, "a pin of type Sound"), "on the text it is refused: " + said);
+        Check(Has(said, "'Step' works on sounds, and the pin 'text'") && Has(said, "set the pin's type to Sound"), "on the text it is refused: " + said);
         put(g, g.Add(type, type == T::EvenLevel ? "Level" : "Silence"), offer->after, steps->OutputOf(offer->after));
         const auto config = paired::Compile(g);
         Check(!config.HasErrors() && (type == T::EvenLevel ? config.audio_preprocessing.level.has_value() : config.audio_preprocessing.voice_activity.has_value()),

@@ -133,6 +133,7 @@ void TestSameAsASet() {
         }
     }
     Check(same && batches >= 5, "a column that names the files of a set of sounds gives that set's batches bit for bit, in " + std::to_string(batches) + " batches");
+    Check(!pins->SourceSampleName(9).empty() && pins->SourceSampleName(9) == clips->SourceSampleName(9), "and a row goes by its file's name: " + pins->SourceSampleName(9));
 
     pins->SetPhase(BatcherPhase::Train);
     pins->BeginEpoch(9);

@@ -85,9 +85,8 @@ void CheckRefusals() {
         links.erase(std::remove_if(links.begin(), links.end(),
                                    [&](const ::gui::NodeLink& l) { return l.to_pin == durations_pin; }),
                     links.end());
-        Check(ErrorNode(Compile(s.g), "Length Regulator 'Regulator' has nothing on its Durations pin: wire the Data "
-                                      "Loader's durations pin (durations From a column), or a Monotonic Alignment "
-                                      "node's Durations output.") == "Regulator",
+        Check(ErrorNode(Compile(s.g), "Length Regulator 'Regulator' has nothing on its Durations pin: wire a pin of number lists of the Data "
+                                      "Loader, one number a character, or a Monotonic Alignment node's Durations output.") == "Regulator",
               "R1: Durations unwired");
     }
     {

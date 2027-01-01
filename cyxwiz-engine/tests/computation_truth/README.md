@@ -399,7 +399,7 @@ and the Mel set prepared through `PrepareAudioSet` (Features, Whole: each
 recording's own frames) against torchaudio's `MelSpectrogram` and
 `AmplitudeToDB` (top_db 80), within 1e-4 of the largest value.
 
-Then its batches (`RecordingsBatcher`, `TestBatchesAgainstPython`): the same
+Then its batches (`PinsBatcher`, `TestBatchesAgainstPython`): the same
 file read with its durations column and Normalize per bin, each batch a set
 of named fields (text, speaker, durations, audio; `Batch::fields` in
 `dataset_batcher.h`). The generator ports the batcher: the durations fitted

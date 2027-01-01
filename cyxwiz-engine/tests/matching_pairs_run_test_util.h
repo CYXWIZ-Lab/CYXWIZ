@@ -1,7 +1,7 @@
 #pragma once
 
-// A made-up paired speech set for the tests that train a graph of two encoders
-// on matching pairs, and a run of it as the Engine trains it.
+// A made-up table of sounds and texts for the tests that train a graph of two
+// encoders on matching pairs, and a run of it as the Engine trains it.
 //
 // 64 recordings: a tone of one of 8 pitches and one of 8 lengths, no two rows
 // alike. The text says both: a letter for the pitch, then a mark for each step
@@ -16,12 +16,9 @@
 #include "audio_file_test_util.h"
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
+#include "table_file_test_util.h"
 
-#include "../src/core/audio_manifest.h"
-#include "../src/core/data_registry.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/recordings_batcher.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_trace_collector.h"
@@ -44,7 +41,8 @@ namespace cyxwiz::test::pair_runs {
 
 namespace fs = std::filesystem;
 namespace paired = cyxwiz::test::paired_graph;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
+using Entry = fs::path;  // a set: its table's file
+using Registered = cyxwiz::test::LoadedTable;
 using Params = paired::Params;
 
 constexpr int kRate = 8000;
@@ -80,31 +78,8 @@ inline Entry WritePairs(const fs::path& folder, bool shuffled = false, bool repe
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate, SoundOf(item));
         out << name << '|' << TextOf(text_of[item]) << "|ann\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    return folder / "metadata.csv";
 }
-
-// The set registered under a name for as long as this lives.
-class Registered {
-public:
-    Registered(std::string name, const Entry& entry) : name_(std::move(name)) {
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset(name_, entry);
-    }
-    ~Registered() { cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(name_); }
-    Registered(const Registered&) = delete;
-    Registered& operator=(const Registered&) = delete;
-
-private:
-    std::string name_;
-};
 
 // The graph of paired_speech_graph_test_util.h on that set: `form` softmax or
 // sigmoid, Adam at 0.02, shuffled batches. The scale and the bias start where a
@@ -155,15 +130,14 @@ struct Run {
     std::string Status() const { return metrics.terminal_status + ": " + metrics.terminal_reason + error; }
 };
 
-// The run through the recipe the Engine hands a paired set to, on the test's
-// device, with the seeds and the log interval `config` holds. `prepare` sees the
+// The run of the loaded table `config` names, on the test's device, with the seeds and the log interval `config` holds. `prepare` sees the
 // run before it starts (its checkpoints, a resume).
-inline Run TrainAsConfigured(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
+inline Run TrainAsConfigured(cyxwiz::TrainingConfiguration config, const fs::path& folder,
                              const std::function<void(cyxwiz::TrainingExecutor&)>& prepare = {}) {
     Run out;
     config.checkpoint_dir = (folder / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, out.error);
+    auto executor = cyxwiz::test::RecipeOf(config).make(config, config.batch_size, out.error);
     if (!executor) return out;
     if (prepare) prepare(*executor);
     executor->Train(
@@ -185,21 +159,19 @@ inline Run TrainAsConfigured(const Entry& entry, cyxwiz::TrainingConfiguration c
 }
 
 // The same from fixed seeds, every batch logged.
-inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, const fs::path& folder,
+inline Run TrainPairs(cyxwiz::TrainingConfiguration config, const fs::path& folder,
                       const std::function<void(cyxwiz::TrainingExecutor&)>& prepare = {}) {
     config.model_seed = 7;
     config.dataloader_seed = 7;
     config.log_interval = 1;
-    return TrainAsConfigured(entry, std::move(config), folder, prepare);
+    return TrainAsConfigured(std::move(config), folder, prepare);
 }
 
 // The batcher a run of `config` reads, its text steps fitted, or those `config`
 // (a trained run's) holds.
-inline std::shared_ptr<cyxwiz::RecordingsBatcher> PairsBatcher(const Entry& entry, const cyxwiz::TrainingConfiguration& config,
-                                                              int batch) {
-    auto batcher = cyxwiz::MakeRecordingsBatcher(entry, config, batch, cyxwiz::AudioTrainingSplit(config));
+inline std::shared_ptr<cyxwiz::PinsBatcher> PairsBatcher(const cyxwiz::TrainingConfiguration& config, int batch) {
+    auto batcher = cyxwiz::test::BatcherOf(config, batch);
     batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty());
-    batcher->PrepareData();
     return batcher;
 }
 

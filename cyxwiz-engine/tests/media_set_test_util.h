@@ -1,19 +1,19 @@
 #pragma once
 
-// Small sets of pictures, sounds and speech that say what was drawn for a row:
-// a picture is dark on the left and light on the right, so a flip shows; a
-// sound's sample t has the value t / 32768, so a window's first value is its
-// place. `ReadPass` reads a batcher to the end and writes its rows as text
-// ("3 1 4|0 2": two batches) with what the values say of each.
+// Small sets of pictures and sounds, and a small table of speech. They say what
+// was drawn for a row: a picture is dark on the left and light on the right, so
+// a flip shows; a sound's sample t has the value t / 32768, so a window's first
+// value is its place. `ReadPass` reads a batcher to the end and writes its rows
+// as text ("3 1 4|0 2": two batches) with what the values say of each.
 
 #include "audio_file_test_util.h"
+#include "recordings_run_test_util.h"
 #include "role_transform_test_util.h"
 
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
-#include "../src/core/paired_speech_text.h"
 #include "../src/core/prepared_image_set.h"
 
 #include <cmath>
@@ -80,26 +80,17 @@ inline std::shared_ptr<const PreparedImageSet> WritePictureSet(const std::filesy
 }
 
 // 13 tones with texts of 2 to 14 characters and three speakers, 7 / 4 / 2 rows.
-inline DataRegistry::AudioDatasetEntry WriteSpeechSet(const std::filesystem::path& folder) {
-    std::filesystem::create_directories(folder);
-    std::ofstream out(folder / "metadata.csv", std::ios::binary);
-    out << "file|text|speaker\n";
+inline Recordings WriteSpeechSet(const std::filesystem::path& folder) {
+    Recordings set;
+    set.folder = folder;
+    set.rate = kMediaRate;
     for (size_t row = 0; row < 13; ++row) {
-        const std::string name = "r" + std::to_string(row) + ".wav";
-        WriteAudio(folder / name, kWav, kMediaRate, Tone(1200 + 350 * (row * 5 % 13), 300.0 + 60.0 * static_cast<double>(row), kMediaRate));
-        out << name << '|' << std::string("a bird in a tree").substr(0, 2 + row * 4 % 13) << "x|"
-            << (row % 13 < 7 ? "ann" : row < 11 ? "bob" : "cid") << "\n";
+        set.files.push_back("r" + std::to_string(row) + ".wav");
+        WriteAudio(folder / set.files.back(), kWav, kMediaRate, Tone(1200 + 350 * (row * 5 % 13), 300.0 + 60.0 * static_cast<double>(row), kMediaRate));
+        set.texts.push_back(std::string("a bird in a tree").substr(0, 2 + row * 4 % 13) + "x");
+        set.speakers.push_back(row < 7 ? "ann" : row < 11 ? "bob" : "cid");
     }
-    out.close();
-    DataRegistry::AudioDatasetEntry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kMediaRate;
-    entry.clip_mode = AudioClipMode::Whole;
-    LoadAudioManifest(entry);
-    return entry;
+    return Filled(std::move(set));
 }
 
 inline AudioPreprocessingConfig SmallMel() {

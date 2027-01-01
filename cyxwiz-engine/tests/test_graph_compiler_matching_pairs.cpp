@@ -114,12 +114,12 @@ void Remove(Graph& g, const std::vector<int>& ids) {
     std::erase_if(g.nodes, [&](const ::gui::MLNode& node) { return gone(node.id); });
 }
 std::vector<int> TextSide(const MatchingPairs& m) { return {m.embedding, m.text_gru, m.text_row}; }
-// The Mel stays: paired speech counts its frames with it, read by the model or not.
+// The Mel stays: the durations are counted in its frames, read by the model or not.
 std::vector<int> AudioSide(const MatchingPairs& m) { return {m.audio_gru, m.audio_row}; }
 
-// Every set here, by its rows; each has its own fingerprint, so its facts are its own.
+// Every table here, by its rows.
 void Install(size_t rows, bool speakers = false) {
-    InstallPairedSpeechSet("pairs " + std::to_string(rows) + (speakers ? " with speakers" : ""), rows, speakers);
+    InstallPairedSpeechSet("speech", rows, speakers);
 }
 // Train 24 (six batches of 4), Validation 12, Test 12: nothing to warn about.
 constexpr size_t kRows = 48;
@@ -337,18 +337,15 @@ void CheckSides() {
 
 void CheckSameItem() {
     std::cout << "which rows are the same\n";
-    const auto wired = [](const std::string& part, const Params& speech = {}) {
-        MatchingPairs m = MatchingPairsGraph({}, {}, {}, speech);
+    const auto wired = [](const std::string& part) {
+        MatchingPairs m = MatchingPairsGraph();
         Unlink(m.g, m.g.loss, 1);
         m.g.Field(part, m.g.loss, 1);
         return m.g;
     };
-    Says("the audio", wired("audio"), {Error("Loss", kSameItemWords)});
-    Says("the speaker of a set without speakers", wired("speaker"), {Error("Loss", kSameItemWords)});
-    Says("the durations, found in the model", wired("durations"), {Error("Loss", kSameItemWords)});
-    Says("the durations, from a column", wired("durations", {{"audio_durations", "column"}}), {Error("Loss", kSameItemWords)});
+    // Any pin may say it: rows are the same by its values.
     Install(kRows, true);
-    Says("the speaker", wired("speaker"), {Error("Loss", kSameItemWords)});
+    for (const char* part : {"audio", "speaker", "durations"}) Says(part, wired(part), {});
     Install(kRows);
     // Something the model or a step makes.
     MatchingPairs layer = MatchingPairsGraph();
@@ -359,7 +356,7 @@ void CheckSameItem() {
     Says("the pairs themselves", pairs.g, {Error("Loss", kSameItemWords)});
     MatchingPairs mel = MatchingPairsGraph();
     Rewire(mel.g, mel.mel, mel.g.loss, 1);
-    Says("the audio's features", mel.g, {Error("Loss", kSameItemWords)});
+    Says("the audio by its features", mel.g, {});
     MatchingPairs aligned = MatchingPairsGraph();
     const int means = aligned.g.Add(T::TimeDistributed, "Means", {{"units", "12"}});
     const int aligner = aligned.g.Add(T::MonotonicAlignment, "Aligner");
@@ -390,13 +387,13 @@ void CheckOtherLosses() {
         Check(ErrorsOf(config).find("[Loss] " + words) != std::string::npos, name + " is refused" + IssuesOf(config));
     };
     refuses("an L1 Loss on the audio its prediction is made from", one_loss(T::L1Loss, "audio", false),
-            "'Loss \xC2\xB7 audio' reads the audio as its target, and its prediction is made from the audio: a model that "
-            "reads its own target learns to copy it");
+            "'Loss \xC2\xB7 audio' reads the audio as its target, and its prediction is made from the audio: a model gives "
+            "back rows of one size, and these have a length of their own. Wire another pin to its Targets");
     refuses("a Cross Entropy on the text its prediction is made from", one_loss(T::CrossEntropyLoss, "text", true),
-            "'Loss \xC2\xB7 text' reads the text as its target, and its prediction is made from the text: a model that reads "
-            "its own target learns to copy it");
+            "'Loss \xC2\xB7 text' reads the text as its target, and its prediction is made from the text: a model gives back "
+            "rows of one size, and these have a length of their own. Wire another pin to its Targets");
     refuses("a Cross Entropy on the padded text", one_loss(T::CrossEntropyLoss, "text", false),
-            "'Loss' reads every position of its targets, and the text target is padded after each row's text. Losses that "
+            "'Loss' reads every position of its targets, and the text target is padded after each row's own steps. Losses that "
             "read each row's length: MSE, L1, Smooth L1 and Huber Loss");
     refuses("an MSE Loss on the text's ids", one_loss(T::MSELoss, "text", false),
             "The text target holds token ids, which are classes, and 'Loss' would learn them as numbers: a class loss that "
@@ -484,6 +481,7 @@ void CheckBatches() {
 // A set whose rows are one thing: nothing to match.
 void CheckOnePartARow() {
     std::cout << "data with one part a row\n";
+    cyxwiz::SetGraphDatasetCatalog({});
     for (const char* category : {"audio", "tabular"}) {
         Graph g;
         const int data = g.Add(T::DataInput, "Rows", {{"file_category", category}, {"dataset_name", "rows"},
@@ -507,11 +505,11 @@ void CheckOnePartARow() {
         for (const auto& issue : config.issues) errors += issue.level == IssueLevel::Error;
         const std::string words =
             "[Loss] 'Loss' learns which two parts of a row belong together, such as a recording and its text, and 'Rows' "
-            "gives one part a row: open a table with both, or recordings with their texts as Paired speech, and give each "
-            "part its own pin on the Data Loader";
+            "gives one part a row: open a table with a column for each, and give each its own pin on the Data Loader";
         Check(errors == 1 && ErrorsOf(config).find(words) != std::string::npos,
               std::string(category) + " rows are refused, once" + IssuesOf(config));
     }
+    Install(kRows);
 }
 
 void CheckContract() {

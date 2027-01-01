@@ -259,7 +259,7 @@ void CheckTraining() {
 // A graph without a regulator: its lengths domains are exactly its parts'.
 void CheckRoutesWithoutRegulator() {
     std::cout << "a graph without a regulator\n";
-    Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    Graph g = PairedBase({}, "speech", {}, {}, T::MSELoss);
     g.Node(g.loss).parameters["targets"] = "log1p";
     const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
     const int encoder =

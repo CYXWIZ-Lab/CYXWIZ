@@ -18,7 +18,7 @@
 // prints the figures of the README as a table: a row for each start and seed (7,
 // 1 and 2 unless given). A Sigmoid graph starts from the bias it holds and once
 // more from -ln(batch size - 1), the bias at which a model that knows nothing
-// says "one of the batch". SET is another paired speech set: its table, its
+// says "one of the batch". SET is another table with the same columns: its file, its
 // folder (with utterances.csv) or its folder's name in examples/datasets
 // (ljspeech). --set changes one setting in every graph that has the node, as
 // typing it in Properties would ("Data Loader.batch_size=64"). The prepared
@@ -27,16 +27,16 @@
 
 #include "matching_pairs_run_test_util.h"
 #include "oracle/train_oracle_support.h"
-#include "paired_recordings_test_util.h"
 
 #include "../src/core/async_task_manager.h"
-#include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_importer.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/pair_recall_collector.h"
+#include "../src/core/run_pins.h"
 #include "../src/core/sample_split.h"
+#include "../src/core/sound_reader.h"
 
 #include <algorithm>
 #include <array>
@@ -58,7 +58,6 @@
 
 namespace fs = std::filesystem;
 namespace runs = cyxwiz::test::pair_runs;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 using T = gui::NodeType;
 
 namespace {
@@ -93,7 +92,7 @@ struct Setting {
 
 struct Example {
     cyxwiz::GraphDocument graph;
-    Entry recordings;
+    std::shared_ptr<arrow::Table> table;  // the one its Data Input names
 };
 
 // The one node of a type; `Graph` is a GraphDocument, const or not.
@@ -126,16 +125,14 @@ fs::path TableOf(const std::string& set) {
     throw std::runtime_error("'" + set + "' is no table, no folder with utterances.csv and no set of examples/datasets");
 }
 
-// A graph file with `settings` put in and its recordings, or those of `table`,
-// loaded and registered as the Studio does.
+// A graph file with `settings` put in and its table, or the one in `table`,
+// loaded as the Studio does.
 Example Open(const fs::path& file, const std::vector<Setting>& settings = {}, const fs::path& table = {}) {
     Example example;
     std::string error;
     if (!cyxwiz::ParseGraphDocument(cyxwiz::test::ReadText(file), example.graph, error))
         throw std::runtime_error(cyxwiz::PathText(file) + " does not load: " + error);
     gui::MLNode& input = Only(example.graph, T::DataInput, "Data Input");
-    if (!cyxwiz::audio_input_view::IsPairedSpeech(input.parameters))
-        throw std::runtime_error(cyxwiz::PathText(file) + ": its Data Input reads no paired speech");
     if (!table.empty()) {
         input.parameters["file_path"] = cyxwiz::PathText(table);
         input.parameters["dataset_name"] = cyxwiz::PathText(table.parent_path().filename());
@@ -148,7 +145,7 @@ Example Open(const fs::path& file, const std::vector<Setting>& settings = {}, co
                                      setting.key + "'");
         node->parameters[setting.key] = setting.value;
     }
-    example.recordings = cyxwiz::test::LoadPairedRecordings(input, kRoot);
+    example.table = cyxwiz::test::LoadTableOf(input, kRoot);
     return example;
 }
 
@@ -163,9 +160,34 @@ cyxwiz::TrainingConfiguration CompileExample(const Example& example, const std::
 }
 
 cyxwiz::SampleSplitParts PartsOf(const Example& example, const cyxwiz::TrainingConfiguration& config) {
-    const auto& manifest = *example.recordings.manifest;
-    return cyxwiz::SplitSamples(manifest.UsableRows(), manifest.Labels(), cyxwiz::AudioTrainingSplit(config),
-                                manifest.Groups());
+    cyxwiz::SampleSplitParts parts;
+    const std::vector<int8_t> of_row = cyxwiz::RunRowParts(config, example.table, "");
+    for (size_t row = 0; row < of_row.size(); ++row) {
+        if (of_row[row] < 0 || of_row[row] > 2) continue;
+        (of_row[row] == 0 ? parts.train : of_row[row] == 1 ? parts.val : parts.test).push_back(row);
+    }
+    return parts;
+}
+
+// Each row's text and the seconds of its sound.
+struct Spoken {
+    std::vector<std::string> texts;
+    std::vector<double> seconds;
+};
+Spoken SpokenIn(const Example& example, const cyxwiz::TrainingConfiguration& config) {
+    const auto& pins = config.loader_pins;
+    const auto pin = [&](const char* type) {
+        return std::find_if(pins.pins.begin(), pins.pins.end(), [type](const cyxwiz::DataPin& p) { return p.type == type; })->columns.at(0);
+    };
+    const auto named = example.table->GetColumnByName(pin(cyxwiz::kSoundType)), said = example.table->GetColumnByName(pin(cyxwiz::kTextType));
+    const auto sounds = cyxwiz::SoundsOfColumn(named, pins.folder, 0);
+    Spoken spoken;
+    for (int64_t row = 0; row < example.table->num_rows(); ++row) {
+        spoken.texts.push_back((*said->GetScalar(row))->ToString());
+        const auto* sound = sounds->Of(static_cast<size_t>(row));
+        spoken.seconds.push_back(sound ? sound->Seconds() : 0.0);
+    }
+    return spoken;
 }
 
 // --- What length alone finds ------------------------------------------------
@@ -192,11 +214,10 @@ double FoundAmongFirst(size_t closer, size_t equal, size_t own, size_t k) {
 // The recall over the Test part of a search that reads nothing but lengths: the
 // seconds a text of so many characters takes, a straight line through the Train
 // rows, against the seconds each recording has; the nearest first.
-Recalls LengthCue(const Example& example, const cyxwiz::SampleSplitParts& parts) {
-    const auto& rows = example.recordings.manifest->rows;
+Recalls LengthCue(const Spoken& spoken, const cyxwiz::SampleSplitParts& parts) {
     double n = 0.0, x = 0.0, y = 0.0, xx = 0.0, xy = 0.0;
     for (const size_t row : parts.train) {
-        const double characters = static_cast<double>(Characters(rows[row].text)), seconds = rows[row].Seconds();
+        const double characters = static_cast<double>(Characters(spoken.texts[row])), seconds = spoken.seconds[row];
         n += 1.0;
         x += characters;
         y += seconds;
@@ -210,15 +231,15 @@ Recalls LengthCue(const Example& example, const cyxwiz::SampleSplitParts& parts)
     const std::vector<size_t>& test = parts.test;
     std::vector<double> told, heard;  // the seconds a text tells, and those its recording has
     for (const size_t row : test) {
-        told.push_back(start + slope * static_cast<double>(Characters(rows[row].text)));
-        heard.push_back(rows[row].Seconds());
+        told.push_back(start + slope * static_cast<double>(Characters(spoken.texts[row])));
+        heard.push_back(spoken.seconds[row]);
     }
     Recalls recalls{};
     for (size_t way = 0; way < 2; ++way) {
         const std::vector<double>& asks = way == 0 ? told : heard;
         const std::vector<double>& answers = way == 0 ? heard : told;
         for (size_t asking = 0; asking < test.size(); ++asking) {
-            const auto is_own = [&](size_t row) { return rows[test[row]].text == rows[test[asking]].text; };
+            const auto is_own = [&](size_t row) { return spoken.texts[test[row]] == spoken.texts[test[asking]]; };
             double nearest = -1.0;
             for (size_t row = 0; row < test.size(); ++row) {
                 const double off = std::fabs(asks[asking] - answers[row]);
@@ -280,7 +301,7 @@ void TestLengthCue(const Example& example, const cyxwiz::TrainingConfiguration& 
     const auto parts = PartsOf(example, config);
     Check(parts.train.size() == 288 && parts.val.size() == 36 && parts.test.size() == 36,
           "288 recordings to train on, 36 for Validation and 36 for Test");
-    const Recalls cue = LengthCue(example, parts), said = {0.097, 0.280, 0.458, 0.094, 0.431, 0.573};
+    const Recalls cue = LengthCue(SpokenIn(example, config), parts), said = {0.097, 0.280, 0.458, 0.094, 0.431, 0.573};
     std::string words;
     bool same = std::fabs(Mean(cue) - 0.322) < 0.0006;
     for (size_t i = 0; i < cue.size(); ++i) {
@@ -292,27 +313,26 @@ void TestLengthCue(const Example& example, const cyxwiz::TrainingConfiguration& 
 
 // The trained graph as a package, opened by an Engine that has not loaded the
 // recordings: nothing says there how long a text or a recording is.
-void TestPackage(const Example& example, const runs::Run& run, const std::string& form, const fs::path& folder) {
+void TestPackage(const runs::Run& run, const std::string& form, const fs::path& folder) {
     const fs::path package = folder / "model.cyxmodel";
     const auto exported = cyxwiz::ModelExporter{}.ExportCyxModel(*run.model, nullptr, &run.metrics,
                                                                  cyxwiz::test::ReadText(GraphOf(form)), package.string(),
                                                                  cyxwiz::ExportOptions{});
     const std::string& dataset = run.trained->config.dataset_name;
     std::shared_ptr<cyxwiz::IExecutableModel> opened;
-    Check(cyxwiz::DataRegistry::Instance().IsAudioDataset(dataset), "the recordings are loaded as '" + dataset + "'");
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(dataset);
-    const auto result = cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), opened, cyxwiz::ImportOptions{});
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(dataset, example.recordings);
+    const auto result = [&] {
+        const cyxwiz::test::UnloadedTable unloaded(dataset);
+        return cyxwiz::ModelImporter{}.ImportExecutableModel(package.string(), opened, cyxwiz::ImportOptions{});
+    }();
     Check(exported.success && result.success && opened && runs::WeightsOf(*opened) == run.weights,
           "a package of it opens without its recordings, every weight as trained " + exported.error_message +
               result.error_message);
 }
 
-void TestShortRun(const Example& example, cyxwiz::TrainingConfiguration config, const std::string& form,
-                  const fs::path& folder) {
+void TestShortRun(cyxwiz::TrainingConfiguration config, const std::string& form, const fs::path& folder) {
     std::puts(("a short run, " + form).c_str());
     config.epochs = 6;
-    const runs::Run run = runs::TrainAsConfigured(example.recordings, config, folder);
+    const runs::Run run = runs::TrainAsConfigured(config, folder);
     Check(run.Completed() && run.metrics.loss_history.size() == 6, "it runs 6 epochs (" + run.Status() + ")");
     if (!run.Completed() || run.metrics.loss_history.empty()) return;
     const std::vector<float>& train = run.metrics.loss_history;
@@ -331,7 +351,7 @@ void TestShortRun(const Example& example, cyxwiz::TrainingConfiguration config, 
               run.metrics.best_measure_epoch >= 1 && test.value && test.Count("rows") == 36 && test.Count("items") == 36,
           "the best epoch goes by the mean recall, and Test has one over 36 different texts: " + test.text);
     Check(chance && std::fabs(chance->value - 16.0 / 108.0) < 1e-6, "luck gives 14.8 % there");
-    TestPackage(example, run, form, folder);
+    TestPackage(run, form, folder);
 }
 
 void RunChecks(const fs::path& work) {
@@ -341,14 +361,14 @@ void RunChecks(const fs::path& work) {
         std::puts((std::string("the ") + kForms[i] + " graph").c_str());
         examples[i] = Open(GraphOf(kForms[i]));
         const auto& path = Only(examples[i].graph, T::DataInput, "Data Input").parameters.at("file_path");
-        Check(cyxwiz::PathFromText(path).is_relative() && examples[i].recordings.manifest->UsableRows().size() == 360,
+        Check(cyxwiz::PathFromText(path).is_relative() && examples[i].table->num_rows() == 360,
               "its Data Input names a file of the repository, 360 recordings");
         configs[i] = CompileExample(examples[i], kForms[i]);
     }
     TestOnlyTheFormDiffers(examples[0].graph, examples[1].graph);
     if (failures) return;
     TestLengthCue(examples[0], configs[0]);
-    for (size_t i = 0; i < kForms.size(); ++i) TestShortRun(examples[i], configs[i], kForms[i], work / kForms[i]);
+    for (size_t i = 0; i < kForms.size(); ++i) TestShortRun(configs[i], kForms[i], work / kForms[i]);
 }
 
 // --- Measuring --------------------------------------------------------------
@@ -406,10 +426,9 @@ struct Measured {
     std::string test;  // Test's rows and what luck gives there
 };
 
-Measured MeasureRun(const Example& example, cyxwiz::TrainingConfiguration config, const std::string& start, int seed,
-                    const fs::path& folder) {
+Measured MeasureRun(cyxwiz::TrainingConfiguration config, const std::string& start, int seed, const fs::path& folder) {
     config.model_seed = config.dataloader_seed = seed;
-    const runs::Run run = runs::TrainAsConfigured(example.recordings, config, folder);
+    const runs::Run run = runs::TrainAsConfigured(config, folder);
     const auto& m = run.metrics;
     const std::string name = start + ", seed " + std::to_string(seed);
     const bool whole = run.error.empty() && (m.terminal_status == "completed" || m.terminal_status == "early_stopped");
@@ -468,7 +487,7 @@ void Measure(const Request& request, const fs::path& work) {
     for (size_t s = 0; s < starts.size(); ++s)
         for (const int seed : request.seeds) {
             const fs::path folder = work / ("start" + std::to_string(s) + "_seed" + std::to_string(seed));
-            const Measured run = MeasureRun(starts[s].example, starts[s].config, starts[s].name, seed, folder);
+            const Measured run = MeasureRun(starts[s].config, starts[s].name, seed, folder);
             if (run.row.empty()) continue;
             starts[s].last = run;
             table.push_back(run.row);
@@ -484,7 +503,7 @@ void Measure(const Request& request, const fs::path& work) {
     std::puts("");
     for (const Start& start : starts) {
         const auto parts = PartsOf(start.example, start.config);
-        const Recalls cue = LengthCue(start.example, parts);
+        const Recalls cue = LengthCue(SpokenIn(start.example, start.config), parts);
         std::string words;
         for (size_t i = 0; i < cue.size(); ++i)
             words += (i == 0 ? "" : i == 3 ? ", audio to text " : " / ") + Percent(cue[i]);
