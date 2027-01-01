@@ -20,7 +20,7 @@ static_assert(core::kArchitectureSearchMaxTrain == kNASRanked, "Train the best N
 // The model's input and output, read from the compiled graph.
 struct GraphShape {
     bool ok = false;
-    int outputs = 0;
+    size_t outputs = 0;
     std::string task;  // "classification", "regression" or "image_classification" (the score column)
     std::string text;  // "784 features in, 10 classes out"
     std::string inputs_text;   // "784 features"
@@ -40,7 +40,7 @@ struct ScorePart {
 };
 // Size, Efficiency, Depth, Variety, Skip links.
 std::vector<ScorePart> ScoreParts(const ArchitectureScore& score);
-// "Parameters 109,386 · model layers: 3x Dense, 2x ReLU · no skip connections"
+// Parameter and per-sample FLOP counts, or why the model cannot be scored.
 std::string ScoreSummary(const ArchitectureScore& score, const std::vector<gui::MLNode>& nodes,
                          const std::vector<gui::NodeLink>& links);
 std::string ScoreText(double value);  // "0.31"

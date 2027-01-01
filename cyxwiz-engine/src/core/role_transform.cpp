@@ -5,13 +5,16 @@
 #include "classification_decision.h"
 #include "dataset_partitions.h"
 #include "graph_compiler.h"
+#include "normalize_divisor.h"
 #include "regression_target_transform.h"
 #include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
 
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -25,12 +28,16 @@ std::string LossName(const TrainingConfiguration& config) {
     return config.loss_type == gui::NodeType::HuberLoss ? std::string("Huber") : config.GetLossName();
 }
 
-// `text` as a whole finite number, or false.
-bool NumberOf(const std::string& text, double& value) {
+// Parse at source precision, then check the actual training target range.
+bool NumberOf(const std::string& text, float& value) {
     if (text.empty()) return false;
     char* end = nullptr;
-    value = std::strtod(text.c_str(), &end);
-    return end == text.c_str() + text.size() && std::isfinite(value);
+    errno = 0;
+    const double parsed = std::strtod(text.c_str(), &end);
+    if (errno == ERANGE || end != text.c_str() + text.size() ||
+        !(std::abs(parsed) <= (std::numeric_limits<float>::max)())) return false;
+    value = static_cast<float>(parsed);
+    return parsed == 0.0 || value != 0.f;
 }
 
 }  // namespace
@@ -90,6 +97,13 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
     if (trained.normalize && trained.statistics != now.statistics)
         return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
                trained.statistics;
+    if (trained.normalize && trained.per_column) {
+        if ((!trained.norm_columns.empty() && trained.norm_columns.size() != trained.channel_mean.size()) ||
+            (!now.norm_columns.empty() && now.norm_columns.size() != now.channel_mean.size()))
+            return "Normalize needs one name per feature column when names are supplied";
+        if (const auto change = ColumnNamesChange(trained.norm_columns, now.norm_columns); !change.empty())
+            return change;
+    }
     if (trained.excluded_columns != now.excluded_columns)
         return "the columns kept out of the features (the Data Input's roles) changed";
     const bool trained_pad = trained.token_padding.has_value(), now_pad = now.token_padding.has_value();
@@ -115,10 +129,11 @@ RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared
                                  " outputs: give the last layer one unit");
     std::string not_numbers;
     size_t not_number_count = 0;
+    transform.class_values.reserve(class_names.size());
     for (const auto& name : class_names) {
-        double value = 0.0;
+        float value = 0.0f;
         if (NumberOf(name, value)) {
-            transform.class_values.push_back(static_cast<float>(value));
+            transform.class_values.push_back(value);
         } else if (not_number_count++ < 3) {
             not_numbers += (not_numbers.empty() ? "'" : ", '") + name + "'";
         }
@@ -129,7 +144,7 @@ RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared
             " dataset's labels are " +
             (class_names.empty() ? std::string("missing")
                                  : "class names (" + not_numbers + (not_number_count > 3 ? ", ..." : "") +
-                                       "), not numbers") +
+                                       "), which must be finite numbers within Float32 range") +
             ": give the " + data_kind + " items a labels CSV with a number column, or train with a class loss "
             "such as Cross Entropy");
     return transform;
@@ -147,44 +162,49 @@ std::vector<std::string> RunClassNames(const LabelPolicy* labels, const std::vec
 
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher) {
     const size_t n = classes.size();
-    if (transform.form == TargetForm::ClassIndex && transform.labels && !transform.labels->item_classes.empty()) {
-        // Whole classes apart: the set's class numbers become the run's.
-        std::vector<int32_t> targets(n);
-        for (size_t i = 0; i < n; ++i) targets[i] = transform.labels->RunClassOf(classes[i]);
-        return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
-    }
-    if (transform.form == TargetForm::ClassIndex) {
-        // HostBatchTensor copies the values into tensor-owned storage.
-        if constexpr (std::is_same_v<int, int32_t>) {
+    const bool mapped = transform.labels && !transform.labels->item_classes.empty();
+    if constexpr (std::is_same_v<int, int32_t>) {
+        if (transform.form == TargetForm::ClassIndex && !mapped)
             return HostBatchTensor(batcher, "labels", {n}, classes.data(), DataType::Int32);
-        } else {
-            std::vector<int32_t> targets(classes.begin(), classes.end());
-            return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
-        }
     }
-    if (transform.form == TargetForm::OneHot) {
+
+    // Fill the tensor-owned host storage instead of a second dense buffer.
+    // A split by whole classes renumbers the Train classes in both forms.
+    Tensor targets;
+    if (transform.form == TargetForm::ClassIndex) {
+        targets = Tensor({n}, DataType::Int32);
+        auto* output = targets.MutableData<int32_t>();
+        for (size_t i = 0; i < n; ++i)
+            output[i] = mapped ? transform.labels->RunClassOf(classes[i]) : classes[i];
+    } else if (transform.form == TargetForm::OneHot) {
         const size_t width = transform.classes;
-        std::vector<float> targets(n * width, 0.0f);
+        OneHotElements(batcher, n, width);
+        targets = Tensor({n, width}, DataType::Float32);
+        auto* output = targets.MutableData<float>();  // the inactive cells are zero
         for (size_t i = 0; i < n; ++i) {
-            CheckClassLabelInWidth(batcher, classes[i], width);
-            targets[i * width + static_cast<size_t>(classes[i])] = 1.0f;
+            const int c = mapped ? transform.labels->RunClassOf(classes[i]) : classes[i];
+            CheckClassLabelInWidth(batcher, c, width);
+            output[i * width + static_cast<size_t>(c)] = 1.0f;
         }
-        return HostBatchTensor(batcher, "labels", {n, width}, targets.data());
-    }
-    std::vector<float> targets(n);
-    for (size_t i = 0; i < n; ++i) {
-        const int c = classes[i];
-        if (transform.class_values.empty()) {
-            targets[i] = static_cast<float>(c);
-        } else if (c >= 0 && static_cast<size_t>(c) < transform.class_values.size()) {
-            targets[i] = transform.class_values[static_cast<size_t>(c)];
-        } else {
-            throw std::runtime_error(std::string(batcher) + ": label " + std::to_string(c) +
-                                     " has no number (the labels have " +
-                                     std::to_string(transform.class_values.size()) + ")");
+    } else {
+        targets = Tensor({n, 1}, DataType::Float32);
+        auto* output = targets.MutableData<float>();
+        for (size_t i = 0; i < n; ++i) {
+            const int c = classes[i];
+            if (transform.class_values.empty()) {
+                CheckClassLabelInWidth(batcher, c, 2);  // binary targets are 0 or 1
+                output[i] = static_cast<float>(c);
+            } else if (c >= 0 && static_cast<size_t>(c) < transform.class_values.size()) {
+                output[i] = transform.class_values[static_cast<size_t>(c)];
+            } else {
+                throw std::runtime_error(std::string(batcher) + ": label " + std::to_string(c) +
+                                         " has no number (the labels have " +
+                                         std::to_string(transform.class_values.size()) + ")");
+            }
         }
     }
-    return HostBatchTensor(batcher, "labels", {n, 1}, targets.data());
+    RecordBatchUpload(batcher, "labels", BatchUploadReason::Batch, targets.Shape(), targets.GetDataType());
+    return targets;
 }
 
 RoleTransform SuppliedRoleTransform(TrainingConfiguration& config, const RoleTransform& train,

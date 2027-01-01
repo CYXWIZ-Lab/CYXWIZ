@@ -3,8 +3,16 @@
 #include "preprocessing_state.h"
 
 #include <cmath>
+#include <utility>
 
 namespace cyxwiz {
+namespace {
+
+bool ValidTargetScale(double mean, double scale) {
+    return std::isfinite(mean) && std::isfinite(scale) && scale > 0.0;
+}
+
+}  // namespace
 
 bool ResolveRegressionTargetTransform(
     RegressionTargetTransform& transform,
@@ -40,8 +48,11 @@ bool ResolveRegressionTargetTransform(
         return false;
     }
 
-    transform.offsets.reserve(state.features.size());
-    transform.scales.reserve(state.features.size());
+    // Publish only a complete set. A later column may be out of order or
+    // invalid, even when the first columns matched the compiled targets.
+    std::vector<double> offsets, scales;
+    offsets.reserve(state.features.size());
+    scales.reserve(state.features.size());
     for (size_t i = 0; i < state.features.size(); ++i) {
         const auto& feature = state.features[i];
         const auto& expected = transform.target_columns[i];
@@ -55,23 +66,42 @@ bool ResolveRegressionTargetTransform(
         const auto scale = feature.numeric_values.find("scale");
         if (mean == feature.numeric_values.end() ||
             scale == feature.numeric_values.end() ||
-            !std::isfinite(mean->second) || !std::isfinite(scale->second) ||
-            scale->second <= 0.0) {
+            !ValidTargetScale(mean->second, scale->second)) {
             error = "regression target state for column '" + feature.name +
                     "' has invalid mean/scale values";
             return false;
         }
-        transform.offsets.push_back(mean->second);
-        transform.scales.push_back(scale->second);
+        offsets.push_back(mean->second);
+        scales.push_back(scale->second);
     }
 
+    transform.offsets = std::move(offsets);
+    transform.scales = std::move(scales);
     transform.resolved = true;
     return true;
 }
 
 bool ResolveRunTargetTransform(RegressionTargetTransform& transform, size_t width, std::string& error) {
     error.clear();
-    if (!transform.resolved && !ResolveRegressionTargetTransform(transform, error)) return false;
+    if (!transform.resolved) {
+        if (!ResolveRegressionTargetTransform(transform, error)) return false;
+    } else if (transform.enabled) {
+        // Supplied roles may already have resolved the artifact. Validate
+        // that in-memory contract without reading a possibly changed file.
+        if (!transform.IsResolvedForWidth(transform.target_columns.size())) {
+            transform.resolved = false;
+            error = "resolved target transform needs one mean and scale per target column";
+            return false;
+        }
+        for (size_t i = 0; i < transform.scales.size(); ++i) {
+            if (!ValidTargetScale(transform.offsets[i], transform.scales[i])) {
+                transform.resolved = false;
+                error = "regression target state for column '" + transform.target_columns[i] +
+                        "' has invalid mean/scale values";
+                return false;
+            }
+        }
+    }
     if (!transform.IsResolvedForWidth(width)) {
         error = "resolved target transform width does not match model output";
         return false;

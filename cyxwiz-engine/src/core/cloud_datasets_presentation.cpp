@@ -173,10 +173,11 @@ TrustLevel TrustOf(const CloudDatasetInfo& dataset) {
 // ---- My Datasets
 
 Access AccessOf(const CloudDatasetInfo& dataset) {
-    if (IsOlder(dataset)) return Access::NotSaid;
-    if (!dataset.owned) return Access::SharedWithYou;
     // The gateway answers 0 once the 24 hours are over; this computer's clock has no say.
-    if (IsPublic(dataset)) return dataset.undo_until != 0 ? Access::PublicUndo : Access::Public;
+    if (IsPublic(dataset)) return dataset.owned && dataset.undo_until != 0 ? Access::PublicUndo : Access::Public;
+    // Never "only you" for a word that this Engine does not know
+    if (dataset.visibility != "private") return Access::NotSaid;
+    if (!dataset.owned) return Access::SharedWithYou;
     return dataset.share_count > 0 ? Access::YouAndOthers : Access::OnlyYou;
 }
 
@@ -199,10 +200,13 @@ Cell WhoCell(const CloudDatasetInfo& dataset, int64_t now) {
                     Tone::Good};
         case Access::Public:
             return {"Everyone with an account",
-                    "Public: everyone with a CyxWiz account can use it. It stays public.", Tone::Good};
+                    dataset.owned ? "Public: everyone with a CyxWiz account can use it. It stays public."
+                                  : "Public: everyone with a CyxWiz account can use it. It belongs to another account, "
+                                    "which shared it with you too.",
+                    Tone::Good};
         case Access::NotSaid: break;
     }
-    return {"Not known", "This CyxCloud server does not say yet who can see a dataset.", Tone::Dim};
+    return {"Not known", "The Engine cannot tell who can see it: this CyxCloud server is older than the Engine, or newer.", Tone::Dim};
 }
 
 Row MakeRow(const CloudDatasetInfo& dataset, int64_t now) {
@@ -510,8 +514,10 @@ std::string SavedNotice(const std::string& name, SaveStep step, const std::strin
     return step == SaveStep::Share ? name + " is shared with " + Trimmed(email) + "." : name + " is private.";
 }
 
-std::string StillPublicNotice(const CloudDatasetInfo& dataset) {
-    if (!IsPublic(dataset)) return {};
+std::string NotPrivateNotice(const CloudDatasetInfo& dataset) {
+    if (IsOlder(dataset) || dataset.visibility == "private") return {};
+    if (!IsPublic(dataset))
+        return "The Engine cannot tell who can see " + dataset.name + ": this CyxCloud server is newer than it. Update the Engine.";
     return dataset.name + (AccessOf(dataset) == Access::PublicUndo
                                ? " is public. To take it back, choose Actions > Make private again on its row."
                                : " is public, and it stays public. Only CYXWIZ can take it down.");

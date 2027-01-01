@@ -14,6 +14,7 @@
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/layer_capture.h"
+#include "../src/core/sequence_length_readers.h"
 
 #include <algorithm>
 #include "../src/gui/loaders/data_loader.h"
@@ -203,6 +204,103 @@ void CheckRefused(Graph graph, const std::string& text, const std::string& what)
     Check(!config.is_valid && reported, what + ": refused with '" + text + "'");
 }
 
+void CheckPaddingRoutes() {
+    // Value is field 0, Query field 1, and Key field 2. Reversing the
+    // links must not change which mask the downstream self-attention sees.
+    using namespace cyxwiz;
+    TrainingConfiguration config;
+    config.fields = {{"value", 113, FieldRole::Input, true, DataType::Float32, -1, {3, 2}},
+                     {"query", 111, FieldRole::Input, true, DataType::Float32, -1, {2, 2}},
+                     {"key", 112, FieldRole::Input, true, DataType::Float32, -1, {3, 2}}};
+    config.layers.resize(2);
+    config.layers[0].type = ::gui::NodeType::CrossAttention;
+    config.layers[0].node_id = 5;
+    config.layers[1].type = ::gui::NodeType::MultiHeadAttention;
+    config.layers[1].node_id = 6;
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.nodes = {{::gui::NodeType::DataInput, 1, "Data", {}, {}, {111, 112, 113}},
+                  {::gui::NodeType::CrossAttention, 5, "Cross", {}, {501, 502, 503}, {511}},
+                  {::gui::NodeType::MultiHeadAttention, 6, "Self", {}, {601}, {611}}};
+    plan.edges = {{1, 113, 5, 503}, {1, 112, 5, 502}, {1, 111, 5, 501}, {5, 511, 6, 601}};
+    const auto masks = CrossAttentionLengthInputs(config);
+    Check(masks.size() == 1 && masks[0].refusal.empty() && masks[0].key.field == 2 && masks[0].value.field == 0,
+          "mask comes from the actual Key and Value pins");
+    Check(SequenceLengthsClashes(config).empty() && LayersSequenceLengthsInput(config).at(1) == 1,
+          "the next attention gets only Query lengths");
+    config.fields[1].lengths_padded = false;
+    Check(LayersReadingSequenceLengths(config) == std::vector<bool>{true, false},
+          "padded keys with an unpadded Query do not pad the next attention");
+    config.fields[0].lengths_padded = false;
+    Check(!CrossAttentionLengthInputs(config).at(0).refusal.empty(), "one-sided padding refused");
+}
+
+void CheckPaddedGradients() {
+    using namespace cyxwiz;
+    CrossAttentionModule module(2, 1, 0.0f, false);
+    const float eye[] = {1, 0, 0, 1};
+    const Tensor identity({2, 2}, eye, DataType::Float32);
+    module.SetParameters({{"W_q", identity}, {"W_k", identity}, {"W_v", identity}, {"W_o", identity}});
+    // Zero keys give equal weights on valid steps. The second row's last
+    // value would dominate its mean if the mask were dropped.
+    const float values[] = {2, 4, 6, 8, 10, 12, 3, 5, 7, 9, -99, -99};
+    const std::vector<Tensor> inputs{Tensor::Ones({2, 2, 2}), Tensor::Zeros({2, 3, 2}),
+                                     Tensor({2, 3, 2}, values, DataType::Float32)};
+    const auto lengths = [](int32_t count, size_t width = 3) {
+        const int32_t steps[] = {static_cast<int32_t>(width), count};
+        return std::make_shared<SequenceLengths>(Tensor({2}, steps, DataType::Int32), width);
+    };
+    const auto key = CrossAttentionModule::kKeyLengthsSlot;
+    const auto value = CrossAttentionModule::kValueLengthsSlot;
+    module.SetSequenceLengthsAt(key, lengths(2));
+    module.SetSequenceLengthsAt(value, lengths(2));
+    const auto out = module.ForwardInputs(inputs);
+    Check(out.Shape() == std::vector<size_t>{2, 2, 2}, "padded Cross Attention preserves Query shape");
+    const float expected[] = {6, 8, 6, 8, 5, 7, 5, 7};
+    for (size_t i = 0; i < 8; ++i)
+        Check(std::abs(out.ReadData<float>()[i] - expected[i]) < 1e-5f, "mean of the real values at every query");
+    const auto ones = Tensor::Ones({2, 2, 2});
+    const auto gradients = module.BackwardInputs(ones);
+    for (size_t i = 10; i < 12; ++i)
+        Check(gradients[1].ReadData<float>()[i] == 0 && gradients[2].ReadData<float>()[i] == 0,
+              "padded Key and Value receive zero gradients");
+    Check(std::abs(gradients[2].ReadData<float>()[8] - 1.0f) < 1e-5f, "the last real Value receives both queries");
+    const auto params_grad = module.GetGradients();
+    const auto& weight_grad = params_grad.at("W_v");
+    for (size_t i = 0; i < 4; ++i)
+        Check(std::abs(weight_grad.ReadData<float>()[i] - (i % 2 ? 30.0f : 22.0f)) < 1e-5f,
+              "padded values do not enter the projection weight gradient");
+
+    // The values alone would not detect a misplaced mask during backward.
+    // Record the small deterministic case for the independent PyTorch check.
+    const auto flat = [](const Tensor& x) {
+        const auto* p = x.ReadData<float>();
+        return std::vector<float>(p, p + x.NumElements());
+    };
+    json observed{{"out", flat(out)}, {"dq", flat(gradients[0])},
+                  {"dk", flat(gradients[1])}, {"dv", flat(gradients[2])}};
+    for (const auto& [name, g] : params_grad) observed[name] = flat(g);
+    std::cout << "Padded attention gradients " << observed.dump() << std::endl;
+
+    for (const bool both : {true, false}) {
+        module.SetSequenceLengthsAt(key, lengths(2));
+        if (both) module.SetSequenceLengthsAt(value, lengths(1));
+        bool refused = false, stale = false;
+        try { module.ForwardInputs(inputs); } catch (const std::invalid_argument&) { refused = true; }
+        try { module.BackwardInputs(ones); } catch (const std::runtime_error&) { stale = true; }
+        Check(refused && stale, "a bad pair of lengths rejects the forward and invalidates the previous backward");
+        const auto full = module.ForwardInputs(inputs);
+        Check(full.ReadData<float>()[4] < 0.0f, "a failed forward spends both slots");
+    }
+    // Keys passed through a stride-2 convolution, Values were already
+    // downsampled. Compare the lengths at the attention pins.
+    module.SetLengthWindowsAt(key, {{2, 2, 0, 1}});
+    module.SetSequenceLengthsAt(key, lengths(4, 6));
+    module.SetSequenceLengthsAt(value, lengths(2));
+    const auto after_window = module.ForwardInputs(inputs);
+    Check(std::abs(after_window.ReadData<float>()[4] - 5.0f) < 1e-5f, "mask uses the Key branch's own windows");
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "cross_attention_graph_pytorch.json";
@@ -222,6 +320,8 @@ int main(int, char** argv) {
     Check(in.good(), "cross_attention_graph_pytorch.json is readable");
     const json fixture = json::parse(in);
     for (const auto& c : fixture.at("cases")) RunCase(c);
+    CheckPaddingRoutes();
+    CheckPaddedGradients();
 
     const json& shared = fixture.at("cases").at(0);
     const auto with_attention = [&](const std::string& key, const std::string& value) {

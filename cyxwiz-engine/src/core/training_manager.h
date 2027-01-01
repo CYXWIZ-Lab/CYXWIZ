@@ -28,6 +28,14 @@ enum class ActiveModelOrigin {
     LoadedCheckpoint
 };
 
+// The editor document used to build the model. Keep its name and debugger
+// revision with the weights even if the editor switches to a different graph.
+struct ModelExportGraph {
+    std::string json;
+    std::string path;
+    uint64_t hash = 0;
+};
+
 struct ActiveModelInfo {
     std::optional<TrainingConfiguration> evaluation_config;
     ActiveModelOrigin origin = ActiveModelOrigin::None;
@@ -63,6 +71,7 @@ struct ActiveModelInfo {
     // A loaded checkpoint v2's Train role transform (TOFIX242 2.6c): Run
     // Test refuses a graph that reads the rows otherwise.
     std::optional<RoleTransform> trained_role_transform;
+    std::shared_ptr<const ModelExportGraph> export_graph;
 };
 
 // One read under the manager lock. Metadata is always present, even with no model.
@@ -218,6 +227,9 @@ public:
         int keep = 0;
         int every_minutes = 0;
         std::filesystem::path resume_from;
+        // The document itself is already captured in identity.graph_json.
+        std::string graph_path;
+        uint64_t graph_hash = 0;
     };
     void SetNextRunCheckpoints(std::optional<RunCheckpointPlan> plan) {
         std::lock_guard<std::mutex> lock(next_layer_snapshots_mutex_);
@@ -279,7 +291,8 @@ public:
         std::shared_ptr<ArrowDataset> dataset,
         const std::string& checkpoint_path,
         const std::string& graph_fingerprint = "",
-        std::function<bool()> cancel_requested = {});
+        std::function<bool()> cancel_requested = {},
+        std::shared_ptr<const ModelExportGraph> export_graph = {});
 
     /**
      * Clear the preserved model (e.g., when starting a new project)

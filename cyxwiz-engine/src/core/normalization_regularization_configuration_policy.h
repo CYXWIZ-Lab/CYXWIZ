@@ -118,7 +118,29 @@ inline std::optional<std::string> ResolveEpsilon(
     if (value <= 0.0) {
         return std::string(layer_name) + " eps must be a finite number > 0.";
     }
-    epsilon = static_cast<float>(value);
+    const float narrowed = static_cast<float>(value);
+    if (narrowed == 0.0f) {
+        return std::string(layer_name) +
+            " eps rounds to 0 in Float32. Choose a representable positive epsilon.";
+    }
+    epsilon = narrowed;
+    return std::nullopt;
+}
+
+// Zero and one select distinct behavior for both settings. Keep those
+// endpoints legal only when the parsed value actually reaches them.
+inline std::optional<std::string> ResolveUnitInterval(
+    const std::string& text, const char* setting, float& output) {
+    const auto value = ParseFiniteDouble(text);
+    if (!value || *value < 0.0 || *value > 1.0) {
+        return std::string(setting) + " must be a finite number in [0, 1].";
+    }
+    const float narrowed = static_cast<float>(*value);
+    if (*value > 0.0 && *value < 1.0 && (narrowed == 0.0f || narrowed == 1.0f)) {
+        return std::string(setting) +
+            " rounds to 0 or 1 in Float32. Choose a representable rate or an explicit endpoint.";
+    }
+    output = narrowed;
     return std::nullopt;
 }
 
@@ -134,17 +156,7 @@ ResolveNormalizationRegularizationConfiguration(
 
     if (node_type == gui::NodeType::Dropout) {
         if (const std::string* text = FindNonEmpty(parameters, "rate")) {
-            const auto value = ParseFiniteDouble(*text);
-            if (!value || *value < 0.0 || *value > 1.0) {
-                return std::string(
-                    "Dropout rate must be a finite number in [0, 1].");
-            }
-            const float rate = static_cast<float>(*value);
-            if (*value > 0.0 && *value < 1.0 && (rate == 0.0f || rate == 1.0f)) {
-                return std::string(
-                    "Dropout rate rounds to 0 or 1 in Float32. Choose a representable rate or an explicit endpoint.");
-            }
-            configuration.dropout_rate = rate;
+            return ResolveUnitInterval(*text, "Dropout rate", configuration.dropout_rate);
         }
         return std::nullopt;
     }
@@ -155,12 +167,7 @@ ResolveNormalizationRegularizationConfiguration(
             return error;
         }
         if (const std::string* text = FindNonEmpty(parameters, "momentum")) {
-            const auto value = ParseFiniteDouble(*text);
-            if (!value || *value < 0.0 || *value > 1.0) {
-                return std::string(
-                    "BatchNorm momentum must be a finite number in [0, 1].");
-            }
-            configuration.momentum = static_cast<float>(*value);
+            return ResolveUnitInterval(*text, "BatchNorm momentum", configuration.momentum);
         }
         return std::nullopt;
     }

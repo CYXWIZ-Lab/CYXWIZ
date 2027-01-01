@@ -4,10 +4,6 @@
 
 network:
   central_server: "localhost:50051"
-  # File holding the P2P secret (the central server's jwt.p2p_secret), which
-  # validates the Engine's tokens. Relative to this file's folder; keep the file
-  # to its owner (chmod 600). Never put the secret itself here.
-  p2p_secret_file: "p2p.secret"
 
 logging:
   level: "debug"  # trace, debug, info, warn, error or off

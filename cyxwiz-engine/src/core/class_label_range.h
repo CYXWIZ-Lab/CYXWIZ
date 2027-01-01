@@ -5,12 +5,15 @@
 // otherwise be trained on with no error: labels 1..K with K outputs, or
 // -1 / +1 labels, lose a class silently.
 
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -23,18 +26,28 @@ namespace cyxwiz {
                              "; check the label column and the last layer's units)");
 }
 
-// A number label read without the run's label policy (label_policy.h), as a
-// class number: a fraction is no class and is refused (it was truncated:
-// 1.9 trained as class 1, TAB-04); a value outside int's range (or NaN)
-// saturates, so the width check refuses it, instead of an out-of-range cast.
-inline int WholeClassLabel(const char* batcher, const std::string& column, float value) {
-    if (!(value > -2147483648.0f)) return std::numeric_limits<int>::min();
-    if (!(value < 2147483648.0f)) return std::numeric_limits<int>::max();
-    if (std::trunc(value) != value) {
-        throw std::runtime_error(std::string(batcher) + ": label " + std::to_string(value) + " in column '" + column +
-                                 "' is not a class: a class label is a whole number (0, 1, 2 ...) or a text");
+// Raw class numbers must fit the Int32 target before any narrowing. A
+// Float32 intermediate can change an ID or erase a fractional part.
+template <typename Number>
+inline int32_t WholeClassLabel(const char* batcher, const std::string& column, Number value) {
+    if constexpr (std::is_floating_point_v<Number>) {
+        if (std::isfinite(value) && std::trunc(value) == value &&
+            static_cast<double>(value) >= (std::numeric_limits<int32_t>::min)() &&
+            static_cast<double>(value) <= (std::numeric_limits<int32_t>::max)())
+            return static_cast<int32_t>(value);
+    } else if (std::in_range<int32_t>(value)) {
+        return static_cast<int32_t>(value);
     }
-    return static_cast<int>(value);
+    char text[64];
+    const auto end = std::to_chars(text, text + sizeof(text), value);
+    throw std::runtime_error(std::string(batcher) + ": label " + std::string(text, end.ptr) + " in column '" +
+                             column + "' is not a class: a class label is a whole number in the Int32 range");
+}
+
+inline size_t OneHotElements(const char* batcher, size_t rows, size_t classes) {
+    if (classes == 0 || rows > std::vector<float>().max_size() / classes)
+        throw std::overflow_error(std::string(batcher) + ": one-hot targets exceed the tensor size limit");
+    return rows * classes;
 }
 
 inline void CheckClassLabelInWidth(const char* batcher, int64_t label, size_t num_classes) {

@@ -92,7 +92,4 @@ private:
 // and no file when the dataset is not registered.
 SqlTransformInput SqlInputForDataset(const std::string& alias, const std::string& dataset);
 
-// Why this alias cannot name an input table, or empty when it can.
-std::string SqlInputAliasRejection(const std::string& alias);
-
 }  // namespace cyxwiz

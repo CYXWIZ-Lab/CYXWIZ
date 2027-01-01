@@ -152,8 +152,9 @@ Yes, from a checkpoint. See
 
 ### Which formats can I export a model to?
 
-A CyxWiz package (`.cyxmodel`), Safetensors, and ONNX for layer stacks in
-builds with ONNX support. See [Model formats](concepts/model-formats.md).
+The Engine exports CyxWiz packages (`.cyxmodel`) and Safetensors.
+Builds with the ONNX exporter also support selected layer stacks and
+Cross Attention graphs. See [Model formats](concepts/model-formats.md).
 
 ### Can I start from PyTorch weights?
 

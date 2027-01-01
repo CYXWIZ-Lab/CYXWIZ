@@ -14,6 +14,8 @@ using gui::NodeType;
 using gui::NodeCategory;
 using gui::PinType;
 
+struct NamedInputsDefinition;  // the Engine's own (core/named_inputs.h)
+
 /**
  * Node implementation status for Node Browser display
  */
@@ -225,6 +227,9 @@ struct NodeMetadata {
     // Non-empty: the node is made another way, never added from the palette
     // (a Subgraph comes from grouping nodes); says how to make it.
     std::string made_by;
+    // Set by the Engine for a built-in node whose user adds, names and removes
+    // its inputs; null when its inputs are fixed. Not for plugins.
+    const NamedInputsDefinition* named_inputs = nullptr;
 
     // Helper methods
     bool IsTemplate() const { return status == NodeImplementationStatus::Template; }

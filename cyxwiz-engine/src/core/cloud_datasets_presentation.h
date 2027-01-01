@@ -44,7 +44,7 @@ network::TrustLevel TrustOf(const network::CloudDatasetInfo& dataset);
 // ---- My Datasets
 
 enum class Access {
-    NotSaid,        // an older gateway
+    NotSaid,        // an older gateway, or a newer one with a word of its own
     OnlyYou,
     YouAndOthers,
     SharedWithYou,
@@ -218,8 +218,9 @@ Removal MakeRemoval(const network::CloudDatasetInfo& dataset, int64_t limit_byte
 // ---- What the screen says after an action
 
 std::string SavedNotice(const std::string& name, SaveStep step, const std::string& email);
-// Why "Only me" is not true, for a dataset made public from elsewhere; empty: it is not public.
-std::string StillPublicNotice(const network::CloudDatasetInfo& dataset);
+// Why "Only me" is not true, for a dataset made public from elsewhere, or one that a newer gateway
+// shows in a way of its own; empty: it is private, or an older gateway does not say.
+std::string NotPrivateNotice(const network::CloudDatasetInfo& dataset);
 std::string PublishedNotice(const network::CloudDatasetInfo& dataset, int64_t now);
 std::string PrivateAgainNotice(const network::CloudDatasetInfo& dataset);
 std::string RemovedNotice(const network::CloudDatasetInfo& dataset, bool still_public);

@@ -11,10 +11,15 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/graph_parameter_count.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_summary_presentation.h"
+#include "../src/core/spatial_layer_shapes.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "computation_truth/test_device_selection.h"
+#include "cross_attention_graph_test_util.h"
+
+#include <algorithm>
 
 #include <nlohmann/json.hpp>
 
@@ -22,7 +27,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -332,6 +339,176 @@ void CheckSpeechLayerCosts() {
           "Monotonic Alignment: not counted, the recordings' frames named: " + aligned.formula);
 }
 
+void CheckCrossAttentionCost() {
+    // The three inputs are linked in reverse pin order. Two query vectors
+    // and three each of K and V give 160 projection and 48 attention MACs.
+    const auto graph = cyxwiz::test::cross_attention_graph::CrossAttentionGraph({8, 4}, {2, 3}, 4, 2, 3, true);
+    auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, true);
+    const auto cross = std::find_if(config.layers.begin(), config.layers.end(),
+                                    [](const auto& layer) { return layer.type == gui::NodeType::CrossAttention; });
+    Check(config.is_valid && cross != config.layers.end(), "compile the rectangular attention graph");
+    if (cross == config.layers.end()) return;
+    const auto cost = cyxwiz::CountLayerMultiplyAdds(*cross, config);
+    Check(cost.counted && cost.value == 208, "rectangular cross-attention counts projections and scores");
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.config = &config;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    const auto summary = cyxwiz::BuildModelSummary(inputs);
+    Check(summary.HasMultiplyAdds() && summary.multiply_adds == 208 + 2 * 4 * 3 &&
+              summary.uncounted_layers == 0, "the summary includes cross attention and the dense head");
+    if constexpr (sizeof(size_t) >= 8) {
+        const auto queries = cross->input_shape[0];
+        cross->input_shape[0] = (std::numeric_limits<size_t>::max)() / 4;
+        const auto too_large = cyxwiz::CountLayerMultiplyAdds(*cross, config);
+        Check(!too_large.counted && too_large.formula == cyxwiz::kMultiplyAddsOutOfRange,
+              "cross-attention projections cannot wrap a signed cost");
+        cross->input_shape[0] = queries;
+    }
+    // Change only the Value pin, leaving the Key and Query unchanged.
+    const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                   [&](const auto& n) { return n.node_id == cross->node_id; });
+    if (node == config.graph_plan.nodes.end() || node->input_pin_ids.size() != 3) {
+        Check(false, "cross attention should have three input pins");
+        return;
+    }
+    for (const auto& edge : config.graph_plan.edges) {
+        if (edge.to_node_id == node->node_id && edge.to_pin_id == node->input_pin_ids[2])
+            config.output_pin_shapes.at(edge.from_pin_id)[0] = 4;
+    }
+    Check(!cyxwiz::CountLayerMultiplyAdds(*cross, config).counted,
+          "incompatible Key and Value lengths cannot produce a plausible MAC count");
+    config.output_pin_shapes.clear();
+    Check(!cyxwiz::CountLayerMultiplyAdds(*cross, config).counted &&
+              !cyxwiz::CountLayerMultiplyAdds(*cross).counted, "missing keys do not imply self-attention");
+}
+
+void CheckCostBounds() {
+    if constexpr (sizeof(size_t) < 8) return;
+    const size_t wide = uint64_t{1} << 32;
+    cyxwiz::LayerCostInput dense;
+    dense.kind = cyxwiz::LayerCostKind::Dense;
+    dense.input = dense.output = {wide};
+    const auto overflow = cyxwiz::CountMultiplyAdds(dense);
+    Check(!overflow.counted, "2^64 multiply-adds incorrectly counted as " + std::to_string(overflow.value));
+
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.input_shape = {uint64_t{1} << 62};
+    config.layers.resize(1);
+    config.layers[0].type = gui::NodeType::ReLU;
+    config.layers[0].output_shape = {1};
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.batch = 1;
+    const auto activation = cyxwiz::BuildModelSummary(inputs);
+    Check(activation.activations_text == "-", "2^64 activation bytes incorrectly displayed as " +
+                                                activation.activations_text);
+
+    Check(overflow.formula == cyxwiz::kMultiplyAddsOutOfRange, "distinguish overflow from an unknown cost");
+    Check(!activation.HasActivationBytesPerSample() && !activation.rows.front().HasActivationBytes() &&
+              cyxwiz::ModelSummaryCsv(activation).find("18446744073709551615") == std::string::npos,
+          "CSV and summary hide an unrepresentable activation");
+    config.input_shape = {uint64_t{1} << 62, 4, 0};
+    const auto empty = cyxwiz::BuildModelSummary(inputs);
+    Check(empty.rows.front().activation_bytes == 0 && empty.activation_bytes_per_sample == 4,
+          "a zero extent makes the whole tensor empty");
+    config.input_shape = config.layers[0].output_shape = {uint64_t{1} << 61};
+    const auto sum = cyxwiz::BuildModelSummary(inputs);
+    Check(sum.rows.front().HasActivationBytes() && sum.rows.back().HasActivationBytes() &&
+              !sum.HasActivationBytesPerSample(), "sum of representable activations exceeds uint64");
+    config.layers[0].output_shape = {0};
+    inputs.batch = 2;
+    const auto batch = cyxwiz::BuildModelSummary(inputs);
+    Check(batch.activation_bytes_per_sample == (uint64_t{1} << 63) && batch.activations_text == "-",
+          "batch overflow preserves the per-sample count");
+
+    auto& layer = config.layers[0];
+    layer.type = gui::NodeType::Dense;
+    config.input_shape = layer.input_shape = layer.output_shape = {wide / 2};
+    const auto large = cyxwiz::BuildModelSummary(inputs);
+    Check(large.multiply_adds == (1LL << 62) && large.multiply_adds_note.find("9223372036.85 G") != std::string::npos,
+          "twice the MAC count can exceed the signed range");
+    config.layers.push_back(layer);
+    const auto total = cyxwiz::BuildModelSummary(inputs);
+    Check(!total.HasMultiplyAdds() && total.rows.back().share == 0.0 &&
+              cyxwiz::ModelSummaryText(total).find("Multiply-adds a sample: -") != std::string::npos,
+          "overflow of the total must not show a partial count or shares");
+
+    cyxwiz::LayerCostInput cost;
+    cost.kind = cyxwiz::LayerCostKind::RNN;
+    cost.input = {1, 1};
+    cost.hidden = 3000000000LL;
+    Check(cyxwiz::CountMultiplyAdds(cost).value == 9000000003000000000LL,
+          "a single layer does not pay for unreachable stacked recurrent layers");
+    cost.stacked = 2;
+    Check(!cyxwiz::CountMultiplyAdds(cost).counted, "stacked recurrent cost overflow");
+    cost.kind = cyxwiz::LayerCostKind::Attention;
+    cost.input = {3, 8};
+    cost.heads = 4;
+    cost.kv_heads = 2;
+    Check(cyxwiz::CountMultiplyAdds(cost).value == 720, "grouped attention counts reduced K/V projections");
+    cost.kind = cyxwiz::LayerCostKind::Conv3D;
+    cost.input = cost.output = {1, 1, 1, 1};
+    cost.kernel = 1LL << 21;
+    Check(!cyxwiz::CountMultiplyAdds(cost).counted, "kernel cube exceeds signed range");
+
+    const auto depthwise = gui::NodeType::DepthwiseConv2D;
+    const cyxwiz::spatial::Params params{{"depth_multiplier", "2"}};
+    Check(cyxwiz::spatial::ResolveGeometry(depthwise, params, (1ULL << 30) - 1).channels_out == 2147483646,
+          "depth multiplier near the signed limit");
+    try {
+        cyxwiz::spatial::ResolveGeometry(depthwise, params, 1ULL << 30);
+        Check(false, "depth multiplier exceeding int32 must fail");
+    } catch (const std::invalid_argument& e) {
+        Check(std::string(e.what()).find("depthwise output channels") != std::string::npos, e.what());
+    }
+}
+
+void CheckParameterBounds() {
+    // No weights are allocated. Shapes and per-layer counts are the metadata
+    // the live compiler supplies to the summary.
+    const size_t side = size_t{1} << 31;
+    const long long large = 1LL << 62;
+    Check(cyxwiz::GraphParameterCount({}) == 1 && cyxwiz::GraphParameterCount({side, side}) == large &&
+              cyxwiz::GraphParameterCount({side, side, 4, 0}) == 0,
+          "scalar, large and empty parameter tensors");
+    for (size_t factor : {2, 4}) {
+        bool refused = false;
+        try {
+            cyxwiz::GraphParameterCount({side, side, factor});
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, "an overflowing parameter shape cannot reach the signed graph count");
+    }
+
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.layers.resize(2);
+    for (auto& layer : config.layers) layer.type = gui::NodeType::Embedding;
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.parameters_counted = true;
+    inputs.layer_parameters = {{0, large - 1}, {1, 1}};
+    const auto bytes = cyxwiz::BuildModelSummary(inputs);
+    Check(bytes.parameters_known && bytes.parameters == large && bytes.weights_text == "-" &&
+              bytes.weights_note.find("out of range") != std::string::npos &&
+              bytes.weights_note.find(cyxwiz::FormatCompiledBytes(1ULL << 63)) != std::string::npos,
+          "the count and float16 estimate survive an overflowing float32 byte estimate");
+    inputs.layer_parameters = {{0, (std::numeric_limits<long long>::max)()}, {1, 1}};
+    const auto sum = cyxwiz::BuildModelSummary(inputs);
+    Check(!sum.parameters_known && sum.parameters_text == "-" && sum.weights_text == "-" &&
+              sum.rows.back().parameters_known && sum.rows.back().parameters == 1 &&
+              cyxwiz::ModelSummaryText(sum).find("Parameter count out of range") != std::string::npos,
+          "an overflowing total keeps valid rows and suppresses both aggregate tiles");
+    inputs.layer_parameters = {{0, 2}, {1, -1}};
+    const auto invalid = cyxwiz::BuildModelSummary(inputs);
+    Check(!invalid.parameters_known && !invalid.rows.back().parameters_known,
+          "an invalid layer count cannot be subtracted from another layer");
+}
+
 void CheckWords() {
     const Compiled compiled = CompileAndCount("mnist_cnn", MnistCnn());
     const auto summary = Summarize(compiled);
@@ -446,6 +623,9 @@ int main(int argc, char** argv) {
         CheckAgainstTorch(name, build, truth, print);
     }
     CheckWords();
+    CheckCrossAttentionCost();
+    CheckCostBounds();
+    CheckParameterBounds();
     CheckSpeechLayerCosts();
 
     if (failures > 0) {

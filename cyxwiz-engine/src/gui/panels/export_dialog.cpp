@@ -2,6 +2,8 @@
 #include "../icons.h"
 #include "../../core/file_dialogs.h"
 #include <imgui.h>
+#include <imgui_stdlib.h>
+#include "../../core/training_manager.h"
 #include <spdlog/spdlog.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/optimizer.h>
@@ -15,8 +17,9 @@
 #include "../../core/project_manager.h"
 #include <algorithm>
 #include <cfloat>
-#include <cstdio>
 #include <filesystem>
+#include <stdexcept>
+#include <stdexcept>
 
 namespace cyxwiz {
 
@@ -42,21 +45,19 @@ ExportDialog::~ExportDialog() {
 void ExportDialog::Open(ModelFormat initial_format) {
     is_open_ = true;
     // Reopened during an export: its progress stays on screen.
-    if (is_exporting_ || completion_pending_.load()) return;
+    if (IsExporting()) return;
     show_result_ = false;
     export_progress_ = 0;
     export_total_ = 0;
-    selected_format_ = model_export::IsAvailable(initial_format, kOnnxBuilt, OnnxWritable()) ? initial_format
-                                                                                         : ModelFormat::CyxModel;
+    selected_format_ = initial_format;
+    unavailable_ = model_export::UnavailableReason(initial_format, kOnnxBuilt, OnnxWritable());
     include_training_history_ = true;
-    include_graph_ = true;
-    const std::string path =
-        model_export::DefaultPath(ProjectManager::Instance().GetProjectRoot(), graph_path_, selected_format_);
-    std::snprintf(output_path_, sizeof(output_path_), "%s", path.c_str());
-    const std::string name = model_export::DefaultName(trained_metadata_.model_name, graph_path_);
-    std::snprintf(model_name_, sizeof(model_name_), "%s", name.c_str());
-    std::snprintf(author_, sizeof(author_), "%s", trained_metadata_.author.c_str());
-    std::snprintf(description_, sizeof(description_), "%s", trained_metadata_.description.c_str());
+    include_graph_ = graph_ && !graph_->json.empty();
+    const std::string path = graph_ ? graph_->path : std::string{};
+    output_path_ = model_export::DefaultPath(ProjectManager::Instance().GetProjectRoot(), path, selected_format_);
+    model_name_ = model_export::DefaultName(trained_metadata_.model_name, path);
+    author_ = trained_metadata_.author;
+    description_ = trained_metadata_.description;
 }
 
 void ExportDialog::Close() {
@@ -67,54 +68,64 @@ void ExportDialog::SetModelData(
     std::shared_ptr<IExecutableModel> model,
     std::shared_ptr<const Optimizer> optimizer,
     std::shared_ptr<const TrainingMetrics> metrics,
-    std::string graph_json,
-    uint64_t graph_hash,
-    const ExportOptions& trained_metadata,
+    std::shared_ptr<const ModelExportGraph> graph,
+    ExportOptions trained_metadata,
     std::optional<ProcessDeviceSelection> model_device
 ) {
+    if (IsExporting()) return;
     model_ = std::move(model);
+    // Inspect module kinds once per run snapshot. Shape and parameter
+    // validation stays on the export worker.
+    has_extension_ = false;
+    if (model_) {
+        for (size_t i = 0; i < model_->LayerCount(); ++i) {
+            if (dynamic_cast<const GuardedExtensionModule*>(model_->LayerModule(i))) {
+                has_extension_ = true;
+                break;
+            }
+        }
+    }
+    onnx_writable_ = !has_extension_ && (LayerStack() || model_->HeadCount() == 1);
+    has_attention_ = model_ && ModelExporter::IsAttentionGraph(*model_);
     model_device_ = model_device;
     optimizer_ = std::move(optimizer);
     metrics_ = std::move(metrics);
-    graph_json_ = std::move(graph_json);
-    graph_hash_ = graph_hash;
-    trained_metadata_ = trained_metadata;
+    graph_ = std::move(graph);
+    trained_metadata_ = std::move(trained_metadata);
 }
 
 bool ExportDialog::LayerStack() const {
     return !model_ || model_->AsSequentialModel() != nullptr;
 }
 
-bool ExportDialog::HasExtensionModules() const {
-    const SequentialModel* stack = model_ ? model_->AsSequentialModel() : nullptr;
-    if (!stack) return false;
-    for (size_t i = 0; i < stack->Size(); ++i)
-        if (dynamic_cast<const GuardedExtensionModule*>(stack->GetModule(i))) return true;
-    return false;
-}
-
-// ONNX is written from a stack of built-in layers: not for a graph with
-// branches, nor when a layer is an extension node, whose computation is the
-// extension's own code (TOFIX125 P6).
-bool ExportDialog::OnnxWritable() const {
-    return LayerStack() && !HasExtensionModules();
-}
 
 void ExportDialog::Render() {
     const ui::Tokens& t = ui::CurrentTokens();
     if (completion_pending_.exchange(false)) {
         show_result_ = true;
         if (export_complete_callback_) {
-            export_complete_callback_(
-                last_result_,
-                completed_export_options_,
-                completed_graph_hash_,
-                completed_graph_json_,
-                completed_optimizer_available_,
-                completed_metrics_available_);
+            try {
+                static const std::string empty_graph;
+                export_complete_callback_(last_result_, export_options_, graph_ ? graph_->hash : 0,
+                                          graph_ ? graph_->json : empty_graph, optimizer_ != nullptr, metrics_ != nullptr);
+            } catch (const std::exception& e) {
+                spdlog::warn("Could not inspect the model export: {}", e.what());
+                inspection_failed_ = true;
+            } catch (...) {
+                spdlog::warn("Could not inspect the model export");
+                inspection_failed_ = true;
+            }
         }
+        is_exporting_ = false;
     }
-    if (!is_open_) return;
+    if (!is_open_) {
+        if (!IsExporting() && model_) {
+            // A hidden panel must not keep a previous run's weights resident.
+            SetModelData(nullptr, nullptr, nullptr, nullptr);
+            export_options_ = {};
+        }
+        return;
+    }
 
     ImGui::SetNextWindowSize(ImVec2(560, 460), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
@@ -130,6 +141,8 @@ void ExportDialog::Render() {
                 std::vector<ui::KeyValue> rows;
                 for (const auto& [key, value] : model_export::ResultRows(last_result_)) rows.push_back({key, value});
                 ui::FactsTable("##export_result", rows);
+                if (inspection_failed_)
+                    ImGui::TextColored(t.warning, "The file was exported but its inspection failed.");
             } else {
                 ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextUnformatted(last_result_.error_message.c_str());
@@ -151,6 +164,12 @@ void ExportDialog::Render() {
             ImGui::TextColored(t.text_dim, "Train the graph first; the trained model is what gets exported.");
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
+            if (ui::PrimaryButton("Close")) Close();
+        } else if (!unavailable_.empty()) {
+            ImGui::TextWrapped("%s", unavailable_.c_str());
+            if (ui::SecondaryButton("Choose another format", true, nullptr, ui::ButtonSize::Regular))
+                Open(ModelFormat::CyxModel);
+            ImGui::SameLine();
             if (ui::PrimaryButton("Close")) Close();
         } else {
             const float footer_h = ui::ButtonHeight(ui::ButtonSize::Regular) + ImGui::GetStyle().ItemSpacing.y * 2.0f;
@@ -177,8 +196,7 @@ void ExportDialog::RenderFormatSelection() {
     ImGui::TextColored(t.text_dim, "Format");
     if (ui::SegmentedControl("##export_format", labels.data(), static_cast<int>(labels.size()), &selected)) {
         selected_format_ = choices[static_cast<size_t>(selected)].format;
-        const std::string path = model_export::WithExtension(output_path_, selected_format_);
-        std::snprintf(output_path_, sizeof(output_path_), "%s", path.c_str());
+        output_path_ = model_export::WithExtension(output_path_, selected_format_);
     }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(t.text_dim, "%s", choices[static_cast<size_t>(selected)].description.c_str());
@@ -192,7 +210,7 @@ void ExportDialog::RenderOptions() {
     const float browse = ui::ButtonWidth("Browse...", ui::ButtonSize::Small);
     const float field = ImGui::GetContentRegionAvail().x - browse - ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetNextItemWidth((std::max)(120.0f, field));
-    ImGui::InputText("##output_path", output_path_, sizeof(output_path_));
+    ImGui::InputText("##output_path", &output_path_);
     ImGui::SameLine();
     if (ui::SecondaryButton("Browse...", true, nullptr, ui::ButtonSize::Small)) {
         const std::filesystem::path current(output_path_);
@@ -203,8 +221,7 @@ void ExportDialog::RenderOptions() {
         const auto path = FileDialogs::SaveFile("Export model", {{extension + " files", extension}, {"All Files", "*"}},
                                                 folder.empty() ? nullptr : folder.c_str(), name.c_str());
         if (path) {
-            const std::string chosen = model_export::WithExtension(*path, selected_format_);
-            std::snprintf(output_path_, sizeof(output_path_), "%s", chosen.c_str());
+            output_path_ = model_export::WithExtension(*path, selected_format_);
         }
     }
     ImGui::Spacing();
@@ -212,13 +229,15 @@ void ExportDialog::RenderOptions() {
         ImGui::TextColored(t.text_dim, "Include");
         // A graph with branches, and an extension node, are rebuilt from
         // the graph: always included.
-        const bool graph_required = !LayerStack() || HasExtensionModules();
-        if (graph_required) include_graph_ = true;
-        ImGui::BeginDisabled(graph_required);
+        const bool graph_required = !LayerStack() || has_extension_;
+        const bool has_graph = graph_ && !graph_->json.empty();
+        if (graph_required) include_graph_ = has_graph;
+        ImGui::BeginDisabled(graph_required || !has_graph);
         ImGui::Checkbox("Graph", &include_graph_);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(!graph_required ? "The node graph, to open and edit it in CyxWiz."
+            ImGui::SetTooltip(!has_graph ? "This run has no captured graph. Export weights only or reload the checkpoint."
+                              : !graph_required ? "The node graph, to open and edit it in CyxWiz."
                               : LayerStack()  ? "Always included: extension nodes are rebuilt from the graph."
                                               : "Always included: a graph with branches is rebuilt from its graph.");
         ImGui::SameLine();
@@ -230,7 +249,11 @@ void ExportDialog::RenderOptions() {
         ImGui::TextColored(t.text_dim, "Opset version");
         ImGui::SetNextItemWidth(100);
         ImGui::InputInt("##opset", &opset_version_);
-        opset_version_ = std::clamp(opset_version_, 1, 20);
+        opset_version_ = std::clamp(opset_version_, LayerStack() && !has_attention_ ? 7 : 13, 20);
+        if (has_attention_ || !LayerStack())
+            ImGui::TextWrapped("Use fixed Float32 sample shapes. The batch size can vary.");
+        if (model_ && model_->ReadsSequenceLengths())
+            ImGui::TextWrapped("Padded attention needs one Int64 length per sample for each padded input.");
     }
     ImGui::Spacing();
 }
@@ -240,12 +263,12 @@ void ExportDialog::RenderMetadata() {
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::TextColored(t.text_dim, "Name");
     ImGui::SetNextItemWidth(width);
-    ImGui::InputText("##model_name", model_name_, sizeof(model_name_));
+    ImGui::InputText("##model_name", &model_name_);
     ImGui::TextColored(t.text_dim, "Author (optional)");
     ImGui::SetNextItemWidth(width);
-    ImGui::InputText("##author", author_, sizeof(author_));
+    ImGui::InputText("##author", &author_);
     ImGui::TextColored(t.text_dim, "Description (optional)");
-    ImGui::InputTextMultiline("##description", description_, sizeof(description_), ImVec2(width, 60));
+    ImGui::InputTextMultiline("##description", &description_, ImVec2(width, 60));
 }
 
 void ExportDialog::RenderProgress() {
@@ -261,7 +284,7 @@ void ExportDialog::RenderProgress() {
 void ExportDialog::RenderButtons() {
     const ui::Tokens& t = ui::CurrentTokens();
     if (model_) ImGui::TextColored(t.text_dim, "%zu layers%s", model_->LayerCount(), LayerStack() ? "" : ", with branches");
-    const bool can_export = output_path_[0] != '\0' && model_ && !is_exporting_ && !completion_pending_.load();
+    const bool can_export = !output_path_.empty() && model_ && !IsExporting();
     const float right = ui::ButtonWidth("Cancel", ui::ButtonSize::Regular) + ImGui::GetStyle().ItemSpacing.x +
                         ui::ButtonWidth("Export", ui::ButtonSize::Regular);
     if (model_) ui::SameLineRight(right);
@@ -271,94 +294,73 @@ void ExportDialog::RenderButtons() {
 }
 
 void ExportDialog::StartExport() {
-    if (!model_) return;
-
-    is_exporting_ = true;
+    if (!model_ || IsExporting()) return;
     show_result_ = false;
     export_progress_ = 0;
+    inspection_failed_ = false;
     export_total_ = 6;
+    {
+        std::lock_guard<std::mutex> lock(status_mutex_);
+        export_status_.clear();
+    }
 
-    // Keep the completed run snapshot; UI controls only change inclusion/format.
+    // The dialog cannot switch runs until Render dispatches completion.
+    // Share the immutable training document and read the selected options
+    // in place instead of copying both into the worker and back again.
     export_options_ = trained_metadata_;
-    // Build export options
     export_options_.format = selected_format_;
-    // The package does not carry optimizer state yet (no optimizer state API).
     export_options_.include_optimizer_state = false;
     export_options_.include_training_history = include_training_history_;
     export_options_.include_graph = include_graph_;
-    export_options_.compress = false;  // not implemented for CYXW v3
+    export_options_.compress = false;
     export_options_.onnx_opset_version = opset_version_;
     export_options_.quantization = Quantization::None;
-    // Fields left empty keep what the trained run recorded.
-    if (model_name_[0]) export_options_.model_name = model_name_;
-    if (author_[0]) export_options_.author = author_;
-    if (description_[0]) export_options_.description = description_;
+    if (!model_name_.empty()) export_options_.model_name = model_name_;
+    export_options_.author = author_;
+    export_options_.description = description_;
 
-    // Wait for any previous export thread
-    if (export_thread_ && export_thread_->joinable()) {
-        export_thread_->join();
-    }
-
-    // Capture the selected run and graph once, before another model can be loaded.
-    export_thread_ = std::make_unique<std::thread>(
-        [this, model = model_, optimizer = optimizer_, metrics = metrics_, graph_json = graph_json_,
-         output_path = std::string(output_path_), graph_hash = graph_hash_, options = export_options_,
-         model_device = model_device_]() mutable {
-        ModelExporter exporter;
-
-        auto progress_callback = [this](int current, int total, const std::string& status) {
-            export_progress_ = current;
-            export_total_ = total;
-            {
-                std::lock_guard<std::mutex> lock(status_mutex_);
-                export_status_ = status;
+    if (export_thread_ && export_thread_->joinable()) export_thread_->join();
+    is_exporting_ = true;
+    try {
+        export_thread_ = std::make_unique<std::thread>([this] {
+            try {
+                if (selected_format_ == ModelFormat::CyxModel && (!LayerStack() || has_extension_) &&
+                    (!graph_ || graph_->json.empty()))
+                    throw std::runtime_error("This model requires its original training graph. Export weights only "
+                                             "or reopen the trained run.");
+                if (model_device_) {
+                    // A new thread can start on a different ArrayFire backend.
+                    const auto activation = Device(model_device_->type, model_device_->device_id).ActivateExact(false);
+                    if (!activation.success)
+                        throw std::runtime_error("Could not activate the trained model's device. " + activation.message);
+                }
+                const auto progress = [this](int current, int total, const std::string& status) {
+                    export_progress_ = current;
+                    export_total_ = total;
+                    std::lock_guard<std::mutex> lock(status_mutex_);
+                    export_status_ = status;
+                };
+                const std::string empty_graph;
+                ModelExporter exporter;
+                last_result_ = exporter.Export(*model_, optimizer_.get(), metrics_.get(),
+                                               graph_ ? graph_->json : empty_graph, output_path_,
+                                               export_options_, progress);
+            } catch (const std::exception& e) {
+                last_result_ = {};
+                last_result_.error_message = e.what();
+            } catch (...) {
+                last_result_ = {};
+                last_result_.error_message = "Unexpected error while exporting the trained model.";
             }
-        };
-
-        // A new thread starts on ArrayFire's default backend, which can
-        // differ from the one holding the weights (OpenCL training with a
-        // oneAPI default); reading them there fails with error 503.
-        ExportResult result;
-        bool device_ready = true;
-        if (model_device) {
-            const auto activation =
-                Device(model_device->type, model_device->device_id)
-                    .ActivateExact(false);
-            if (!activation.success) {
-                device_ready = false;
-                result.success = false;
-                result.error_message =
-                    "Could not switch export to the device that holds the "
-                    "trained model: " + activation.message;
-            }
-        }
-        if (device_ready) {
-            result = exporter.Export(
-                *model,
-                optimizer.get(),
-                metrics.get(),
-                graph_json,
-                output_path,
-                options,
-                progress_callback
-            );
-        }
-
-        last_result_ = result;
-        completed_export_options_ = std::move(options);
-        completed_graph_hash_ = graph_hash;
-        completed_graph_json_ = std::move(graph_json);
-        completed_optimizer_available_ = optimizer != nullptr;
-        completed_metrics_available_ = metrics != nullptr;
+            if (last_result_.success) spdlog::info("Model exported successfully to {}", last_result_.output_path);
+            else spdlog::error("Model export failed: {}", last_result_.error_message);
+            completion_pending_ = true;
+        });
+    } catch (const std::exception& e) {
+        last_result_ = {};
+        last_result_.error_message = e.what();
         completion_pending_ = true;
-        is_exporting_ = false;
-
-        if (result.success) {
-            spdlog::info("Model exported successfully to {}", result.output_path);
-        } else {
-            spdlog::error("Model export failed: {}", result.error_message);
-        }
-    });
+    }
 }
 
 } // namespace cyxwiz

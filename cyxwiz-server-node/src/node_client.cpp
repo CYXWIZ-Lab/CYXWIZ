@@ -42,6 +42,7 @@
 #include "core/execution_device_preferences.h"
 #include "core/lent_devices.h"
 #include "core/machine_capability.h"
+#include "node_data_dir.h"
 #include "node_job_route.h"
 #include "node_job_timing.h"
 
@@ -63,11 +64,23 @@ namespace servernode {
 
 namespace {
 
+// Whether this machine is there for others, also while its owner uses the card
+bool LendsItself() {
+    const auto& limits = JobLimits();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty() &&
+           DiskKeepsItOffOffer().empty();
+}
+
+const char* const kServerTooOld = "It is older than this node and signs no tickets that the node can check. It has to be updated";
+
 // Whether somebody new can have this machine now. The central server offers no
 // node that says no; who has it reserved keeps it.
-bool TakesNewJobs() {
-    const auto& limits = JobLimits();
-    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
+bool TakesNewJobs() { return LendsItself() && !JobLimits().BusyWithOwnWork(); }
+
+void SayWhetherOffered(protocol::NodeInfo& info, bool leaving) {
+    const bool lends = !leaving && LendsItself(), used = JobLimits().BusyWithOwnWork();
+    info.set_is_online(lends && !used);
+    info.set_not_offered(lends && used ? protocol::NOT_OFFERED_OWNER_USES_IT : protocol::NOT_OFFERED_UNSPECIFIED);
 }
 
 }  // namespace
@@ -114,7 +127,7 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.set_staked_amount(0.0);
 
     // Status
-    info.set_is_online(TakesNewJobs());
+    SayWhetherOffered(info, false);
     info.set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()
@@ -429,6 +442,7 @@ void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
         needs_sign_in_ = true;
         StoreLink(core::ServerLink::State::SignInNeeded, known.signed_out);
     }
+    if (!known.ticket_keys.empty()) HearTicketKeys(known.ticket_keys);
     memory_ = &memory;
 }
 
@@ -457,16 +471,17 @@ void NodeClient::Wish(bool takes_part) {
     });
 }
 
-void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
+void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason, bool too_old) {
     std::lock_guard<std::mutex> lock(token_mutex_);
-    if (!needs_sign_in_) StoreLink(state, reason);
+    if (!needs_sign_in_) StoreLink(state, reason, too_old);
 }
 
-void NodeClient::StoreLink(core::ServerLink::State state, const std::string& reason) {
+void NodeClient::StoreLink(core::ServerLink::State state, const std::string& reason, bool too_old) {
     std::lock_guard<std::mutex> lock(link_mutex_);
     if (link_.state != state) link_.since = static_cast<std::int64_t>(std::time(nullptr));
     link_.state = state;
     link_.reason = reason;
+    link_.too_old = too_old;
 }
 
 void NodeClient::BeatNow() {
@@ -523,6 +538,17 @@ bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std:
     return registered;
 }
 
+void NodeClient::HearTicketKeys(std::vector<std::string> keys) {
+    std::lock_guard<std::mutex> lock(ticket_keys_mutex_);
+    if (ticket_keys_ == keys) return;
+    if (ticket_keys_ && !keys.empty()) {
+        spdlog::info("The central server signs its tickets with another key from now on");
+    }
+    if (on_ticket_keys_) on_ticket_keys_(keys);
+    if (memory_) memory_->Change([&](core::NodeMemory& memory) { memory.ticket_keys = keys; });
+    ticket_keys_ = std::move(keys);
+}
+
 bool NodeClient::Register(std::string* refusal) {
     // It is tried again and again while the server is away: only what comes of it
     // goes into the log
@@ -533,6 +559,13 @@ bool NodeClient::Register(std::string* refusal) {
 
     const auto addresses = local_addresses_();
     node_info.set_ip_address(addresses.empty() ? "127.0.0.1" : addresses.front());
+    // Nobody would get in at a server that signed nothing when this node asked it before
+    bool asks_first = false;
+    {
+        std::lock_guard<std::mutex> lock(ticket_keys_mutex_);
+        asks_first = ticket_keys_ && ticket_keys_->empty();
+    }
+    if (asks_first) SayWhetherOffered(node_info, true);
 
     // Clear any default devices and add only user-enabled devices from allocations
     node_info.clear_devices();
@@ -608,8 +641,15 @@ bool NodeClient::Register(std::string* refusal) {
                 node_id_ = response.node_id();
             }
             session_token_ = response.session_token();
+            HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
             registered_address_ = node_info.ip_address();
             is_registered_ = true;
+            if (response.ticket_keys().empty()) {
+                if (!asks_first) SendHeartbeat(true);  // it offers this node now
+                SetLink(core::ServerLink::State::Refused, kServerTooOld, true);
+                if (refusal) *refusal = kServerTooOld;
+                return false;
+            }
             must_register_ = false;
             SetLink(core::ServerLink::State::Connected);
 
@@ -720,7 +760,7 @@ bool NodeClient::SendHeartbeat(bool leaving) {
     // Add current status
     auto* current_status = request.mutable_current_status();
     current_status->set_node_id(GetNodeId());
-    current_status->set_is_online(!leaving && TakesNewJobs());
+    SayWhetherOffered(*current_status, leaving);
     current_status->set_ram_available(HardwareDetector::GetAvailableRAM());
     current_status->set_last_heartbeat(
         std::chrono::duration_cast<std::chrono::seconds>(
@@ -748,6 +788,12 @@ bool NodeClient::SendHeartbeat(bool leaving) {
 
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
         reserved_until_ = response.reserved_until();
+        HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
+        if (response.ticket_keys().empty()) {
+            must_register_ = true;
+            SetLink(core::ServerLink::State::Refused, kServerTooOld, true);
+            return false;
+        }
         std::lock_guard<std::mutex> lock(token_mutex_);
         if (auth_token_ == token) needs_sign_in_ = false;
         if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);
@@ -782,7 +828,8 @@ void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
 }
 
 bool NodeClient::KeepsItsAccount() const {
-    return takes_part_ && !NeedsSignIn() && Link().state != core::ServerLink::State::Refused;
+    const auto link = Link();
+    return takes_part_ && !NeedsSignIn() && (link.state != core::ServerLink::State::Refused || link.too_old);
 }
 
 bool NodeClient::SignIn(const std::string& token, const MachineKey& machine) {

@@ -28,6 +28,10 @@ public:
     // wait for the figures, and they would show a card that waits.
     void MeasureWhile(std::function<bool()> busy);
 
+    // Has the thread that measures call `look` now and then, also while nobody asks: what asks
+    // a driver can hang, and holds up no other thread there. Empty: no more, and none runs.
+    void LookEvery(std::chrono::milliseconds time, std::function<void()> look);
+
     // The figures of the last second. After a pause they are measured now, which
     // takes a third of a second.
     SystemMetrics GetCurrentMetrics();
@@ -45,9 +49,13 @@ private:
     std::thread collection_thread_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;   // for the thread: somebody asks, or it ends
-    std::condition_variable fresh_;  // for who asks: there are new figures
+    std::condition_variable fresh_;  // for who asks: there are new figures, or a look is over
     bool running_ = false;
     std::function<bool()> busy_;
+    std::function<void()> look_;
+    std::chrono::milliseconds look_every_{0};
+    std::chrono::steady_clock::time_point look_at_;
+    bool looking_ = false;
     std::chrono::steady_clock::time_point asked_, measured_at_;
     int measured_ = 0;
     SystemMetrics current_metrics_;

@@ -50,6 +50,7 @@ set(SHARED_CORE_SOURCES
     src/core/secret_file.cpp
     src/core/backend_manager.cpp
     src/core/config_manager.cpp
+    src/core/card_use.cpp
     src/core/metrics_collector.cpp
     src/core/node_options.cpp
     src/auth/account_service.cpp
@@ -69,6 +70,7 @@ endif()
 # Daemon service (server-side) - only for daemon
 set(IPC_SERVER_SOURCES
     src/core/node_devices.cpp
+    src/core/own_work.cpp
     src/core/processor.cpp
     src/core/sign_in_presentation.cpp
     src/device_check.cpp
@@ -145,8 +147,6 @@ set(DAEMON_SOURCES
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
     src/api/rate_limiter.cpp
-    # Security
-    src/security/docker_manager.cpp
     # P2P Authentication
     src/auth/p2p_jwt_validator.cpp
 )
@@ -676,6 +676,16 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_status PRIVATE cxx_std_20)
     add_test(NAME test_node_status COMMAND test_node_status)
 
+    # Whether the owner's own programs keep the lent card busy
+    add_executable(test_own_work tests/test_own_work.cpp src/core/card_use.cpp src/core/own_work.cpp)
+    target_include_directories(test_own_work PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_own_work PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_own_work PRIVATE cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(test_own_work PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME test_own_work COMMAND test_own_work)
+
     # What the node's window shows, state by state, made of the node's answers
     add_executable(test_node_window_presentation
         tests/test_node_window_presentation.cpp
@@ -865,7 +875,15 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_settings PRIVATE cxx_std_20)
     add_test(NAME test_node_settings COMMAND test_node_settings)
 
-    # The P2P secret is read from a file kept to its owner
+    # Only whoever the central server gave a ticket gets in
+    add_executable(test_p2p_tickets tests/test_p2p_tickets.cpp src/auth/p2p_jwt_validator.cpp)
+    target_include_directories(test_p2p_tickets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_p2p_tickets PRIVATE jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json spdlog::spdlog
+        OpenSSL::Crypto Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_p2p_tickets PRIVATE cxx_std_20)
+    add_test(NAME test_p2p_tickets COMMAND test_p2p_tickets)
+
+    # A secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
     target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_secret_file PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
@@ -965,7 +983,6 @@ if(CYXWIZ_BUILD_TESTS)
         tests/test_security.cpp
         src/api/api_key_manager.cpp
         src/api/rate_limiter.cpp
-        src/security/docker_manager.cpp
     )
 
     # api_key_manager.cpp draws through the header-only cyxwiz/portable_random.h;

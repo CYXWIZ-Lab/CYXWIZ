@@ -449,8 +449,8 @@ need a preview or many settings. See [Node dialogs](main-window/node-dialogs.md)
 **oneAPI**: Intel's computing platform; one of the GPU back ends, for Intel
 GPUs.
 
-**ONNX**: an open model file format. The Engine exports layer stacks to it
-in builds with ONNX support.
+**ONNX**: an open model file format. Builds with the ONNX exporter can
+write supported layer stacks and Cross Attention graphs for inference.
 
 **OpenCL**: an open GPU computing standard; one of the GPU back ends, for
 NVIDIA and Intel GPUs.

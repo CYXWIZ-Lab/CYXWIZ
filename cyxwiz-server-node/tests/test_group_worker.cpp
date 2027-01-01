@@ -31,6 +31,7 @@
 #include <chrono>
 #include <atomic>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef CYXWIZ_SOURCE_ROOT
@@ -446,7 +447,9 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
             coordinator.cloud_gateway = gateway.address();
             coordinator.cloud_sha256 = Sha256Of(content);
         }
-        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.cloud_gateway = gateway.address();
+        cyxwiz::servernode::GroupWorker worker(std::move(options));
         worker.Run();
         const auto status = worker.Status();
         INFO(status.text);
@@ -472,7 +475,9 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
             coordinator.cloud_gateway = gateway.address();
             coordinator.cloud_sha256 = std::string(64, '0');
         }
-        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.cloud_gateway = gateway.address();
+        cyxwiz::servernode::GroupWorker worker(std::move(options));
         worker.Run();
         const auto status = worker.Status();
         CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);

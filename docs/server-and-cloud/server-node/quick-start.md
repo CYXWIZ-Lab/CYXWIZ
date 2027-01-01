@@ -40,8 +40,7 @@ example graph `examples/server-node/blobs_remote.cyxgraph` on it.
   repository's `examples/` folder, which holds
   [examples/server-node](../../../examples/server-node/README.md).
 - The [server address](../server-address.md) of a server side you can use
-  (`<central-server-address>` below), its P2P secret from whoever runs it,
-  and a CyxWiz account on it.
+  (`<central-server-address>` below), and a CyxWiz account on it.
 
 About 15 minutes of reading, plus the build.
 
@@ -84,15 +83,6 @@ are in [Build and install a server node](install.md).
 
 2. Open `config/server_config.yaml` and replace `<central-server-address>`
    with your server address.
-3. Save the P2P secret next to it, readable by your user only:
-
-   ```powershell
-   Set-Content -NoNewline -Path config\p2p.secret -Value '<P2P secret>'
-   ```
-
-   ```bash
-   printf '%s' '<P2P secret>' > config/p2p.secret && chmod 600 config/p2p.secret
-   ```
 
 Both programs read `./config/server_config.yaml` first, so start them from
 this folder. Every key is on [Server node settings](settings.md).
@@ -114,7 +104,7 @@ this folder. Every key is on [Server node settings](settings.md).
    ```
 
    On Linux and macOS, run `./cyxwiz-server-daemon`. The log says
-   "P2P secret read from ...", then "Server Daemon is ready!" with the address
+   "Server Daemon is ready!" with the address
    of each service, and "Press Ctrl+C to shutdown".
    Leave this terminal open.
 3. In a second terminal in the same folder, check the devices, once on a new

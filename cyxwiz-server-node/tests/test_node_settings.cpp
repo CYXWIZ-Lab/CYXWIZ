@@ -118,7 +118,7 @@ TEST_CASE("A key that does nothing is reported", "[settings]") {
     REQUIRE(ConfigManager{}.LoadConfig(folder.File("server_config.yaml"), config));
     CHECK(Logged("training.max_concurent_jobs is not a setting"));
     CHECK(Logged("api.require_authentication is not a setting"));
-    CHECK(Logged("network.p2p_secret is not read"));
+    CHECK(Logged("network.p2p_secret is no longer used"));
     CHECK_FALSE(Logged("abc"));
 }
 

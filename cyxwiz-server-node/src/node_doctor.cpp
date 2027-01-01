@@ -150,19 +150,26 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
     if (!facts.data_dir_writable) {
         checks.push_back({"Job data folder", DoctorStatus::Fail,
                           PathText(facts.data_dir) + " is not writable: " + facts.data_dir_error});
-    } else if (facts.data_dir_free_bytes < kDoctorMinimumFreeBytes) {
+    } else if (!facts.data_dir_room) {
         checks.push_back({"Job data folder", DoctorStatus::Warn,
-                          PathText(facts.data_dir) + " has " + Gigabytes(facts.data_dir_free_bytes) +
-                              " free; remote datasets may not fit (set CYXWIZ_NODE_DATA_DIR to a data drive)"});
+                          PathText(facts.data_dir) + ": its disk does not say how much room it has"});
+    } else if (*facts.data_dir_room >> 20 == 0) {
+        checks.push_back({"Job data folder", DoctorStatus::Fail,
+                          PathText(facts.data_dir) + ": its disk is full, up to what the node keeps free for you; jobs are "
+                              "refused (make room, or set CYXWIZ_NODE_DATA_DIR to a data drive)"});
+    } else if (*facts.data_dir_room < kDoctorLittleRoom) {
+        checks.push_back({"Job data folder", DoctorStatus::Warn,
+                          PathText(facts.data_dir) + " has room for " + Gigabytes(*facts.data_dir_room) +
+                              " of jobs' data; larger datasets do not fit (set CYXWIZ_NODE_DATA_DIR to a data drive)"});
     } else {
         checks.push_back({"Job data folder", DoctorStatus::Ok,
-                          PathText(facts.data_dir) + " (" + Gigabytes(facts.data_dir_free_bytes) + " free)"});
+                          PathText(facts.data_dir) + " (room for " + Gigabytes(*facts.data_dir_room) + ")"});
     }
 
     checks.push_back(facts.central_server_reachable
                          ? DoctorCheck{"Central server", DoctorStatus::Ok, facts.central_server + " reachable"}
                          : DoctorCheck{"Central server", DoctorStatus::Warn,
-                                       facts.central_server + " not reachable; direct Engine (P2P) jobs still work"});
+                                       facts.central_server + " not reachable; nobody new can reserve this node until it answers"});
 
     checks.push_back({"Environment", DoctorStatus::Ok,
                       "build " + facts.build + ", " + facts.capability.environment.os + ", fingerprint " +
@@ -219,8 +226,7 @@ DoctorFacts GatherDoctorFacts(const DoctorOptions& options) {
     }
     if (!facts.data_dir_writable) facts.data_dir_error = ec ? ec.message() : "cannot create a file";
     std::filesystem::remove(probe, ec);
-    const auto space = std::filesystem::space(facts.data_dir, ec);
-    if (!ec) facts.data_dir_free_bytes = space.available;
+    facts.data_dir_room = RoomForJobs(facts.data_dir);
 
     facts.central_server = options.central_server;
     if (!options.central_server.empty()) {

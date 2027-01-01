@@ -168,6 +168,10 @@ void CheckCloudSource() {
     in.kind = "Parquet table";
     in.file_size = 156885218;
     in.cloud = true;
+    const std::string source = in.source;
+    in.source = "\xE6\xB8\xAC\xE5\xAE\x9A a/b.parquet";  // as somebody wrote it
+    Check(BuildStrip(in).title == in.source, "a CyxCloud name is text, no path");
+    in.source = source;
     in.cloud_dataset = "berean-raw-v2";
     const Strip s = BuildStrip(in);
     Check(s.title == "simplewiki_20231101.parquet" && s.state == "Not loaded" && s.tone == LoadTone::NotLoaded,

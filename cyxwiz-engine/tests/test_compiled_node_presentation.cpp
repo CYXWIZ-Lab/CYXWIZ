@@ -15,7 +15,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -100,6 +102,8 @@ void CheckFormatting() {
     Check(cyxwiz::FormatCompiledCount(3002048) == "3,002,048" && cyxwiz::FormatCompiledCount(0) == "0" &&
               cyxwiz::FormatCompiledCount(256) == "256",
           "counts are grouped by thousands");
+    Check(cyxwiz::FormatCompiledCount((std::numeric_limits<long long>::min)()) == "-9,223,372,036,854,775,808",
+          "the signed minimum formats without negating it");
     Check(cyxwiz::FormatCompiledBytes(1425408) == "1.36 MB" && cyxwiz::FormatCompiledBytes(791808) == "773.2 KB" &&
               cyxwiz::FormatCompiledBytes(0) == "0 bytes",
           "memory uses 1024-based units");
@@ -109,6 +113,16 @@ void CheckFormatting() {
         {{0, 0}, {1, 1}, {2, 2}});
     Check(per_layer.at(0) == 10 && per_layer.at(2) == 7 && per_layer.size() == 2,
           "parameter names are summed per top-level layer index");
+    const long long limit = (std::numeric_limits<long long>::max)();
+    Check(cyxwiz::CountParametersPerLayer({{"layer0.weight", limit - 1}, {"layer0.bias", 1}}, {{0, 0}}).at(0) == limit,
+          "the largest signed layer total fits");
+    bool refused = false;
+    try {
+        cyxwiz::CountParametersPerLayer({{"layer0.weight", limit}, {"layer0.bias", 1}}, {{0, 0}});
+    } catch (const std::overflow_error&) {
+        refused = true;
+    }
+    Check(refused, "an unrepresentable layer sum stops the live count");
     // Layer 0 made a layout module and its own, layer 1 the third.
     const auto shifted = cyxwiz::CountParametersPerLayer({{"layer1.weight", 10}, {"layer2.gamma", 3}},
                                                          {{0, 0}, {1, 0}, {2, 1}});
@@ -334,6 +348,24 @@ void CheckNer() {
           "word Embedding offers to select the fused layer's node");
     Check(word.input_sample == "[96]" && word.output_sample == "[96, 100]" && word.parameters == "3,000,000",
           "word Embedding shapes and parameters");
+    // Alter metadata only. A valid element count can still exceed the byte range.
+    if constexpr (sizeof(size_t) == sizeof(uint64_t)) {
+        auto large = ner;
+        auto& parameters = large.config.layers.at(0).parameters;
+        parameters["word_num_embeddings"] = "4611686018427387904";
+        parameters["word_embedding_dim"] = "2";
+        const auto boundary = Card(large, "Word Embedding", "Embedding");
+        Check(boundary.parameters == "9,223,372,036,854,775,808" && boundary.parameter_memory == "out of range",
+              "preserve the exact count and avoid wrapping the byte estimate");
+        parameters["word_embedding_dim"] = "4";
+        const auto overflow = Card(large, "Word Embedding", "Embedding");
+        Check(overflow.parameters == "not counted" && overflow.parameter_memory == "-" &&
+                  Card(large, "Concat Word + POS", "Concatenate").parameter_note.find("Word not counted") == 0,
+              "both views refuse an overflowing embedding product");
+        parameters["word_num_embeddings"] = "12invalid";
+        Check(Card(large, "Word Embedding", "Embedding").parameters == "not counted",
+              "a partial number cannot become a smaller vocabulary");
+    }
 
     const auto lstm = Card(ner, "BiLSTM Sequence Encoder", "LSTM");
     Check(lstm.role == "Layer 2 of 4: LSTM" && lstm.input_sample == "[96, 116]" && lstm.output_sample == "[96, 256]" &&

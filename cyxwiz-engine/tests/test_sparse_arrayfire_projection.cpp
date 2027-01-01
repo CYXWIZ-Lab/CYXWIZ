@@ -3,6 +3,7 @@
 #include <cyxwiz/tensor.h>
 
 #include "algorithms/arrayfire_backend_utils.h"
+#include "support/test_device_switch.h"
 
 #include <nlohmann/json.hpp>
 
@@ -127,9 +128,7 @@ void CheckTensor(const cyxwiz::Tensor& actual,
     }
 }
 
-void TestSparseForwardAndWeightGradient(const BackendRequest& request) {
-    af::setBackend(request.backend);
-    af::setDevice(0);
+void TestSparseForwardAndWeightGradient() {
 
     // X = [[1, 0, 2, 0],
     //      [0, 3, 0, 4]]
@@ -225,11 +224,7 @@ void TestSparseGradientBoundaries() {
     CheckTensor(wide.GetGradients().at("weight"), {outputs,2}, expected, "multi-tile sparse reduction");
 }
 
-void TestLinearAndSequentialSparseParity(
-    const BackendRequest& request,
-    const SparseLinearFixture& fixture) {
-    af::setBackend(request.backend);
-    af::setDevice(0);
+void TestLinearAndSequentialSparseParity(const SparseLinearFixture& fixture) {
 
     Check(fixture.input_shape.size() == 2 &&
               fixture.weight_shape.size() == 2 &&
@@ -375,8 +370,11 @@ void TestLinearAndSequentialSparseParity(
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::string backend_name = argc == 2 ? argv[1] : "cpu";
-    const auto request = ParseBackend(backend_name);
+    const auto& device = cyxwiz::test::ProcessTestDevice();
+    const std::string backend_name = argc == 2 ? argv[1] : device.name;
+    const auto request = argc == 1 && device.is_default
+        ? std::optional<BackendRequest>{{af::getActiveBackend(), "default"}}
+        : ParseBackend(backend_name);
     if (!request || argc > 2) {
         std::cerr << "usage: test_sparse_arrayfire_projection "
                      "[cpu|cuda|opencl|oneapi]\n";
@@ -387,14 +385,22 @@ int main(int argc, char** argv) {
         const auto fixture = LoadPyTorchFixture(argv[0]);
         const int available = af::getAvailableBackends();
         if ((available & static_cast<int>(request->backend)) == 0) {
-            std::cout << "SKIP: ArrayFire " << request->name
-                      << " backend is not installed\n";
-            return 0;
+            cyxwiz::test::SkipTest(std::string("ArrayFire backend unavailable: ") + request->name);
         }
-        TestSparseForwardAndWeightGradient(*request);
-        TestLinearAndSequentialSparseParity(*request, fixture);
+        if (af::getActiveBackend() != request->backend) af::setBackend(request->backend);
+        // An explicit CLI backend can differ from the process default.
+        // When they match, keep the configured device throughout the test.
+        if (!device.is_default && backend_name == device.name) af::setDevice(device.id);
+        const int selected = af::getDevice();
+        if (!device.is_default && backend_name == device.name)
+            Check(selected == device.id, "requested sparse projection device");
+        std::cout << "Sparse projection device: " << request->name << ' ' << selected << '\n';
+        TestSparseForwardAndWeightGradient();
+        TestLinearAndSequentialSparseParity(fixture);
         TestRepeatedSparseGradient();
         TestSparseGradientBoundaries();
+        Check(af::getActiveBackend() == request->backend && af::getDevice() == selected,
+              "sparse projection stayed on its selected device");
     } catch (const af::exception& error) {
         std::cerr << "FAIL: ArrayFire " << request->name
                   << " sparse projection failed: " << error.what() << '\n';

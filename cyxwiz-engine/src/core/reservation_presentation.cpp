@@ -85,6 +85,19 @@ std::string FormatClockTime(long long unix_seconds) {
     return text;
 }
 
+std::string NodeStateText(const ReservationNodeFacts& node) {
+    if (node.online) return "Online";
+    return node.used_by_owner ? "Busy with its owner's own work" : "Offline";
+}
+
+std::string NodeCountText(std::size_t online, std::size_t used_by_owner) {
+    std::string text = std::to_string(online) + (online == 1 ? " node available" : " nodes available");
+    if (used_by_owner > 0) {
+        text += " · " + std::to_string(used_by_owner) + (used_by_owner == 1 ? " busy with its owner's own work" : " busy with their owners' own work");
+    }
+    return text;
+}
+
 ReserveQuote BuildReserveQuote(const ReserveQuoteInputs& in) {
     ReserveQuote quote;
     quote.title = in.node.name.empty() ? "Selected node" : in.node.name;
@@ -109,7 +122,8 @@ ReserveQuote BuildReserveQuote(const ReserveQuoteInputs& in) {
     if (in.reserving) {
         quote.disabled_reason = "Waiting for the central server.";
     } else if (!in.node.online) {
-        quote.disabled_reason = "This node is offline.";
+        quote.disabled_reason = in.node.used_by_owner ? "Its owner uses it now. It is offered again when their programs leave the graphics card."
+                                                      : "This node is offline.";
     } else if (!in.has_account) {
         quote.disabled_reason = "Sign in to reserve a node.";
     }

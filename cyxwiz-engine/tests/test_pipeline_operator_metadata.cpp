@@ -3522,6 +3522,31 @@ void CheckCoreLayerFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
               std::fabs(resolved.epsilon - 0.001f) < 1e-8f &&
               resolved.momentum == 0.0f,
           "BatchNorm policy should accept equal epsilon aliases and preserve zero momentum");
+    for (auto type : {gui::NodeType::BatchNorm, gui::NodeType::LayerNorm}) {
+        for (const char* key : {"eps", "epsilon"}) {
+            const auto error = cyxwiz::ResolveInvalidNormalizationRegularizationConfigurationReason(
+                type, {{key, "1e-50"}});
+            Check(error && error->find("Float32") != std::string::npos,
+                  "a positive epsilon must stay positive after narrowing");
+        }
+        Check(!cyxwiz::ResolveNormalizationRegularizationConfiguration(type, {}, resolved) &&
+                  resolved.epsilon == 1e-5f,
+              "default normalization epsilon stays unchanged");
+    }
+    for (const char* value : {"1e-50", "0.9999999999"}) {
+        Check(cyxwiz::ResolveInvalidNormalizationRegularizationConfigurationReason(
+                  gui::NodeType::BatchNorm, {{"momentum", value}}).has_value() &&
+                  cyxwiz::ResolveInvalidNormalizationRegularizationConfigurationReason(
+                      gui::NodeType::Dropout, {{"rate", value}}).has_value(),
+              "interior momentum and dropout rates must stay inside (0, 1) in Float32");
+    }
+    Check(!cyxwiz::ResolveNormalizationRegularizationConfiguration(
+               gui::NodeType::BatchNorm, {{"momentum", "1"}, {"eps", "1e-30"}}, resolved) &&
+              resolved.momentum == 1.0f && resolved.epsilon == 1e-30f,
+          "explicit unit momentum and a small representable epsilon stay valid");
+    Check(!cyxwiz::ResolveNormalizationRegularizationConfiguration(
+               gui::NodeType::Dropout, {{"rate", "1"}}, resolved) && resolved.dropout_rate == 1.0f,
+          "explicit unit dropout stays valid");
     Check(cyxwiz::ResolveInvalidNormalizationRegularizationConfigurationReason(
               gui::NodeType::BatchNorm,
               {{"eps", "1e-5"}, {"epsilon", "1e-4"}}).has_value(),

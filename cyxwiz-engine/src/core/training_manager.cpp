@@ -25,6 +25,7 @@
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include "noise_removal.h"
 #include "normalize_from_training.h"
+#include "table_feature_order.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
 #include "model_builder.h"
@@ -520,6 +521,12 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
             result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
     }
     // What the run fitted on its Train rows: Run Test scales by the model's.
+    try {
+        CheckedTableFeatureOrder(preparation.fitted_steps);
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+        return result;
+    }
     result.prepared.fitted_steps = preparation.fitted_steps;
     // Normalize's values measured on the Train part (TOFIX253 Part B), one of
     // those steps: Run Test uses them, never values measured again.
@@ -569,7 +576,8 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
     std::shared_ptr<ArrowDataset> dataset,
     const std::string& checkpoint_path,
     const std::string& graph_fingerprint,
-    std::function<bool()> cancel_requested) {
+    std::function<bool()> cancel_requested,
+    std::shared_ptr<const ModelExportGraph> export_graph) {
     CheckpointEvaluationLoadResult result;
     const auto was_cancelled = [&cancel_requested]() {
         return cancel_requested && cancel_requested();
@@ -652,6 +660,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         info->model_device = CurrentThreadModelDevice();
         info->checkpoint_path = resolved.string();
         info->graph_fingerprint = graph_fingerprint;
+        info->export_graph = std::move(export_graph);
         info->effective_dataset_name = config.dataset_name;
         info->effective_label_column =
             config.dataset_roles.train.label_column.empty()
@@ -1915,6 +1924,13 @@ void TrainingManager::TrainingThreadFunc(
                 if (!id.empty()) replay_recipe_ = std::make_shared<ReplayRecipe>(
                     ReplayRecipe{id, recipe, config, recorded && !recorded->dataset_manifest_json.empty() ? *recorded : run_checkpoints->identity,
                                  *info->model_device, std::move(original_files)});
+            }
+            // Replay may need a copy of the identity above. Transfer the run's
+            // document only after that copy, under the same lock as its weights.
+            if (run_checkpoints && !run_checkpoints->identity.graph_json.empty()) {
+                info->export_graph = std::make_shared<const ModelExportGraph>(ModelExportGraph{
+                    std::move(run_checkpoints->identity.graph_json), std::move(run_checkpoints->graph_path),
+                    run_checkpoints->graph_hash});
             }
             last_trained_model_ = current_executor_->ReleaseModel();
             last_optimizer_ = current_executor_->ReleaseOptimizer();

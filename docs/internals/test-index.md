@@ -32,9 +32,9 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 582 | 440 |
+| Engine tests | 584 | 442 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 28 | 28 |
+| Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -365,6 +365,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
 | `test_gradient_boosting_time_to_event` | Gradient Boosting's time-to-event objective against PyTorch and xgboost. | yes |
 | `test_gradient_tree_learner` | Checks the gradient tree learner against slow reference searches written here. | yes |
+| `test_gradient_window` | Training-core regression for count-weighted device gradient windows. | yes |
 | `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
 | `test_graph_compiler_multi_loss` | Several losses in one graph at Compile. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
@@ -693,6 +694,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
 | `test_hub_download` | A dataset's files listed and downloaded into a project's folder, from providers that are a server on this computer. | yes |
+| `test_named_inputs` | Inputs a user adds, names and removes: their names, pins and Properties rows, and the canvas's own edits, undo, refusals and link drag. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
@@ -754,7 +756,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
 | `tests/unit/test_linear_algebra_tensor.cpp` | Tensor linear algebra (LinearAlgebra::*(const Tensor&)) on the ArrayFire device. |
-| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer rejects mismatched gradients and stale inputs" and 4 more |
+| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer initializes on device and supplies zero gradients on demand" and 5 more |
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
 | `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
@@ -766,7 +768,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_nvidia_provider_rnn_parity.cpp` | The provider's pilot op (rnn_forward) must match the CPU reference RNNLayer exactly — same weights, same input. |
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
-| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
+| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 18 more |
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 9 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
@@ -809,7 +811,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands: how it is doing, its jobs, a stop, a restart, its settings. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 51 more | yes |
+| `test_job_execution_service` | A renter's jobs on this node: who gets in, which jobs train, and how each of them ends. | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_machine_account` | This machine in its owner's account: it registers there once, renews its sign-in with its own key, and is signed out when its owner removes it. | yes |
 | `test_node_commands` | Cyxwiz-node: what each command asks the node, what it prints, and the code it ends with, against a node that answers what the case says. | yes |
@@ -824,8 +826,10 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_node_status` | How the node says it is doing: one state, why, and what its owner can do. | yes |
 | `test_node_watch` | The window's questions to its node: none of them holds a frame up, a page that nobody sees asks nothing, and what the owner asks for has its end. | yes |
 | `test_node_window_presentation` | What the node's window shows in each state, from what a node really answers: a laptop with an Intel Iris Xe and an i5-1135G7. | yes |
-| `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
-| `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
+| `test_own_work` | Whether this computer's owner uses the card that the node lends: read from the counters of Windows, and judged over minutes. | yes |
+| `test_p2p_tickets` | Who gets in at the node's port for Engines: only whoever the central server gave a ticket. | yes |
+| `test_secret_file` | A secret, such as the ticket for a training group, comes from a file kept to its owner, never the command line. | yes |
+| `test_security` | Tests API key management and rate limiting | yes |
 | `test_served_models` | Models for the owner's own programs. | yes |
 | `test_sign_in_presentation` | Why there was no sign-in, in words that say what happened and what to do next (the service's raw text never shows), and the typed address of a server. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |

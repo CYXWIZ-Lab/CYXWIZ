@@ -45,9 +45,13 @@
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+#include <onnxruntime_cxx_api.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -344,6 +348,25 @@ void CheckTestRunsGraphModel(const std::string& name, const cyxwiz::TrainingConf
         Check(m.regression_predictions.size() == rows * width, name + ": a prediction per output value");
         for (size_t i = 0; i < m.regression_predictions.size() && i < rows * width; ++i)
             Check(std::abs(m.regression_predictions[i] - out[i]) < 1e-4f, name + ": the test's output is the model's");
+
+        // A large offset cancels in the error metrics. The optional
+        // Float32 table cannot store it, even though the test succeeds.
+        auto scaled = config;
+        auto& transform = scaled.regression_target_transform;
+        transform.enabled = transform.resolved = true;
+        transform.target_columns.assign(width, "target");
+        transform.offsets.assign(width, 0.0);
+        transform.offsets.back() = 2.0 * (std::numeric_limits<float>::max)();
+        transform.scales.assign(width, 1.0);
+        cyxwiz::TestExecutor wide(scaled, source);
+        wide.SetModel(model);
+        wide.Test(static_cast<int>(rows));
+        const auto report = wide.GetMetrics();
+        Check(report.is_complete && report.total_samples == m.total_samples &&
+                  report.regression_note.find("Float32") != std::string::npos &&
+                  report.regression_truth.empty() && report.regression_predictions.empty() &&
+                  report.regression_width == 0,
+              name + ": skip the whole per-row table when restoring the last column exceeds Float32");
     } else {
         Check(m.predictions.size() == rows, name + ": a prediction per row");
         for (size_t r = 0; r < m.predictions.size() && r < rows; ++r) {
@@ -356,9 +379,76 @@ void CheckTestRunsGraphModel(const std::string& name, const cyxwiz::TrainingConf
     std::cout << "  " << name << ": Run Test runs the graph model (" << rows << " rows)\n";
 }
 
+// Execute the exported graph against the same PyTorch oracle as training.
+// One session must handle both one row and the entire asymmetric batch.
+void CheckBranchOnnx(const json& c, cyxwiz::IExecutableModel& model, const std::string& suffix = {}) {
+    const auto name = c.at("name").get<std::string>() + suffix;
+    const auto path = std::filesystem::temp_directory_path() / ("cyxwiz_branch_" + name + ".onnx");
+    cyxwiz::ModelExporter writer;
+    cyxwiz::ExportOptions options;
+    options.format = cyxwiz::ModelFormat::ONNX;
+    options.dynamic_axes = {"input:0", "output:0"};
+    std::string reason;
+    const bool valid = writer.ValidateForExport(model, options.format, reason, options);
+    const auto saved = writer.Export(model, nullptr, nullptr, "", path.string(), options);
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+    Check(valid, name + " ONNX validation: " + reason);
+    Check(saved.success && saved.num_layers == static_cast<int>(model.LayerCount()),
+          name + " ONNX export: " + saved.error_message);
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+    static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "cyxwiz-branches");
+    Ort::SessionOptions cpu;
+    cpu.SetIntraOpNumThreads(1);
+    cpu.SetInterOpNumThreads(1);
+    const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    Ort::Session session(env, path.c_str(), cpu);
+    const char* input[] = {"input"};
+    const char* output[] = {"output"};
+    auto shape = c.at("input").at("shape").get<std::vector<size_t>>();
+    auto values = c.at("input").at("values").get<std::vector<float>>();
+    auto expected = c.at("output").at("shape").get<std::vector<size_t>>();
+    const auto oracle = c.at("output").at("values").get<std::vector<float>>();
+    const float atol = c.at("tolerance").at("absolute").get<float>();
+    const float rtol = c.at("tolerance").at("relative").get<float>();
+    const size_t batch = shape.front();
+    model.SetTraining(false);
+    float max_error = 0;
+    for (size_t rows : {size_t{1}, batch}) {
+        shape.front() = rows;
+        expected.front() = rows;
+        const auto native = model.Forward(cyxwiz::Tensor(shape, values.data()));
+        const std::vector<int64_t> dims(shape.begin(), shape.end());
+        auto x = Ort::Value::CreateTensor<float>(memory, values.data(), values.size() / batch * rows,
+                                                 dims.data(), dims.size());
+        auto out = session.Run(Ort::RunOptions{nullptr}, input, &x, 1, output, 1);
+        const auto info = out.at(0).GetTensorTypeAndShapeInfo();
+        Check(info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+              info.GetShape() == std::vector<int64_t>(expected.begin(), expected.end()) &&
+              native.Shape() == expected && native.NumElements() == oracle.size() / batch * rows,
+              name + " ONNX and native shapes match PyTorch");
+        const auto* ort = out[0].GetTensorData<float>();
+        const auto* ref = native.ReadData<float>();
+        for (size_t i = 0; i < native.NumElements(); ++i) {
+            const float tolerance = atol + rtol * std::fabs(oracle[i]);
+            const float error = std::fabs(ort[i] - oracle[i]);
+            Check(error <= tolerance && std::fabs(ref[i] - oracle[i]) <= tolerance &&
+                  std::fabs(ort[i] - ref[i]) <= atol + rtol * std::fabs(ref[i]),
+                  name + " ONNX vs native vs PyTorch at " + std::to_string(i));
+            max_error = std::max(max_error, error);
+        }
+    }
+    std::cout << "  " << name << ": ONNX Runtime batch 1 and " << batch
+              << " vs PyTorch max abs " << max_error << "\n";
+#endif
+    std::filesystem::remove(path);
+#else
+    Check(!valid && !saved.success && !reason.empty() && !saved.error_message.empty(),
+          name + " ONNX unavailable in this build");
+#endif
+}
+
 // Save / Export a graph with branches (TOFIX157): the CyxWiz package holds its
-// weights and its graph, marked GraphModel; without the graph, or as ONNX, it
-// is refused.
+// weights and its graph, marked GraphModel. Omitting the graph is refused.
 void CheckGraphModelExports(const std::string& name, cyxwiz::IExecutableModel& model) {
     const auto dir = std::filesystem::temp_directory_path() / "cyxwiz_branch_graph_export";
     std::filesystem::create_directories(dir);
@@ -398,11 +488,6 @@ void CheckGraphModelExports(const std::string& name, cyxwiz::IExecutableModel& m
                                                  no_graph);
     Check(!refused.success && refused.error_message.find("needs its graph") != std::string::npos,
           name + ": without its graph the package is refused: " + refused.error_message);
-    auto onnx = options;
-    onnx.format = cyxwiz::ModelFormat::ONNX;
-    const auto onnx_refused = exporter.Export(model, nullptr, nullptr, graph_json, (dir / "model.onnx").string(), onnx);
-    Check(!onnx_refused.success && onnx_refused.error_message.find("graph with branches") != std::string::npos,
-          name + ": ONNX is refused for a graph with branches: " + onnx_refused.error_message);
     std::filesystem::remove_all(dir);
     std::cout << "  " << name << ": saved as a CyxWiz package with its graph\n";
 }
@@ -1085,6 +1170,59 @@ void RunCase(const json& c) {
     }
     std::cout << "  " << name << ": forward, input and layer gradients match PyTorch\n";
 
+    if (name == "split_concat") {
+        // B, A on the required pins, then A, B on one variadic pin.
+        // Read just the latter pair with the oracle's original Dense C.
+        // Dropping the fourth link formerly inferred width 9 instead of 12.
+        Graph extra = graph;
+        int node_id = 5, pin_id = 501;
+        auto concat = gui::CreateGraphNode(gui::NodeType::Concatenate, "Concat", node_id, pin_id);
+        Check(concat.inputs.size() == 3 && concat.inputs[2].is_variadic &&
+              !concat.inputs[2].is_required && concat.outputs.size() == 1, "Concatenate Input 3+ contract");
+        concat.id = 5;
+        for (int i = 0; i < 3; ++i) concat.inputs[i].id = 501 + i;
+        concat.outputs[0].id = 511;
+        concat.parameters["dim"] = "-1";
+        for (auto& node : extra.nodes)
+            if (node.id == 5) node = concat;
+        for (auto& link : extra.links)
+            if (link.to_node == 5) link.to_pin = link.from_node == 3 ? 502 : 501;
+        extra.links.push_back(Link(3, 0, 5, 2));
+        extra.links.push_back(Link(4, 0, 5, 2));
+        cyxwiz::GraphCompiler variadic_compiler;
+        auto cfg = variadic_compiler.Compile(extra.nodes, extra.links, true);
+        if (!cfg.is_valid) PrintIssues(cfg);
+        size_t index = 0;
+        Check(cfg.is_valid && LayerNamed(cfg, "Dense C", &index).input_shape == std::vector<size_t>{12},
+              "every link on Input 3+ contributes to Concatenate's width");
+        auto variadic = cyxwiz::BuildExecutableFromConfig(cfg);
+        Check(variadic.ok(), "variadic Concatenate builds: " + variadic.error_message);
+        auto expanded = parameters;
+        const auto key = "layer" + std::to_string(index) + ".weight";
+        const auto& source = parameters.at(key);
+        Check(source.Shape() == std::vector<size_t>{2, 6}, "Dense C oracle dimensions");
+        std::vector<float> weights(24, 0.f);
+        for (size_t row = 0; row < 2; ++row)
+            std::copy_n(source.ReadData<float>() + row * 6, 6, weights.data() + row * 12 + 6);
+        expanded[key] = cyxwiz::Tensor({2, 12}, weights.data());
+        variadic.model->SetParameters(expanded);
+        CheckClose(variadic.model->Forward(ReadTensor(c.at("input"))), c.at("output"), tolerance,
+                   "Input 3+ keeps link order");
+        CheckBranchOnnx(c, *variadic.model, "_variadic");
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+        // A duplicate on a required pin cannot stand in for the other input.
+        for (auto& edge : cfg.graph_plan.edges)
+            if (edge.to_node_id == 5 && edge.to_pin_id == 502) edge.to_pin_id = 501;
+        auto duplicate = cyxwiz::BuildExecutableFromConfig(cfg);
+        Check(duplicate.ok(), "duplicate pin export fixture builds");
+        std::string reason;
+        cyxwiz::ModelExporter writer;
+        const bool valid = writer.ValidateForExport(*duplicate.model, cyxwiz::ModelFormat::ONNX, reason, {});
+        Check(!valid && reason.find("merge input") != std::string::npos,
+              "ONNX rejects duplicate required merge inputs: " + reason);
+#endif
+    }
+
     // The same branches behind Data Split and Data Loader, as a graph built in
     // the Engine has them: the loader hands the batch to all three branches
     // (it stopped with "missing cached input tensor", 2026-10-15).
@@ -1151,6 +1289,7 @@ void RunCase(const json& c) {
             CheckClose(weight->second, layer.at("grad_weight"), tolerance,
                        name + " " + layer_name + " weight gradient through the loader");
         }
+        CheckBranchOnnx(c, *through_built.model, "_loader");
         std::cout << "  " << name << ": the same through a Data Loader\n";
     }
 
@@ -1177,11 +1316,13 @@ void RunCase(const json& c) {
                    name + " forward with the merge links made in reverse");
         CheckClose(rebuilt.model->Backward(ReadTensor(c.at("grad_output"))), c.at("grad_input"), tolerance,
                    name + " input gradient with the merge links made in reverse");
+        CheckBranchOnnx(c, *rebuilt.model, "_reversed");
         std::cout << "  " << name << ": reversed merge links give the same result\n";
     }
     std::shared_ptr<cyxwiz::IExecutableModel> trained(std::move(built.model));
     CheckTestRunsGraphModel(name, config, trained, ReadTensor(c.at("input")));
     CheckGraphModelExports(name, *trained);
+    CheckBranchOnnx(c, *trained);
 }
 
 // Several losses (TOFIX251 251.15): a trunk with a head per loss, both on the
@@ -1808,8 +1949,7 @@ std::filesystem::path FixturePath(const char* argv0) {
 
 // One table for the steps and the lengths (TOFIX251 251.10a R10a-1): through
 // every node type (and the settings that change what it gives), a layer that
-// passes a sequence's steps on passes the padded rows' lengths too, except
-// Cross Attention (its unmasked keys mix the padding into the real steps); no
+// passes a sequence's steps on passes the padded rows' lengths too. No
 // layer passes the lengths and not the steps; and a pool over steps that the
 // lengths do not reach in a run that has them gets a Compile warning naming
 // the layer where they stopped. The rule is read per layer in its model
@@ -2180,11 +2320,10 @@ void CheckLengthsReachEveryPool() {
     // Mask the samples of its sound.
     std::string steps_only_types;
     for (const int type : steps_only) steps_only_types += " " + std::to_string(type);
-    Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::CrossAttention),
-                                      static_cast<int>(gui::NodeType::LengthRegulator),
+    Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::LengthRegulator),
                                       static_cast<int>(gui::NodeType::DurationAverage),
                                       static_cast<int>(gui::NodeType::ApplyMask)},
-          "only Cross Attention, the Length Regulator, Duration Average and Apply Mask pass steps and stop their input's "
+          "only the Length Regulator, Duration Average and Apply Mask pass steps and stop their input's "
           "lengths (types" +
               steps_only_types + ")");
     Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +
@@ -2275,19 +2414,18 @@ void CheckLengthsReachEveryPool() {
             if (config.layers[i].name == "Pool") pool_index = i;
         const auto stop = cyxwiz::SequenceLengthsStop(config, pool_index);
         const std::string message = warning(config);
+        Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
+              "after " + name + " the pool reads the lengths, with no warning: " + message);
         if (cross) {
-            Check(stop.has_value() && config.layers.at(*stop).name == "Cross" &&
-                      message.find("they stop at 'Cross'") != std::string::npos,
-                  "after Cross Attention Compile warns that the pool reads the padding, naming it: " + message);
-        } else {
-            Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
-                  "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
+            const auto inputs = cyxwiz::CrossAttentionLengthInputs(config);
+            Check(inputs.size() == 1 && inputs[0].refusal.empty() &&
+                      cyxwiz::LayersReadingSequenceLengths(config).at(inputs[0].layer),
+                  "Cross Attention reads the padded tokens on both Key and Value");
         }
         // A Conv1D between them slides over the padding in the same place.
         const auto convolved = compiled(cross, "text", true);
         const std::string slides = warning(convolved, "Conv");
-        Check(convolved.is_valid && (cross ? slides.find("they stop at 'Cross'") != std::string::npos : slides.empty()),
-              "a Conv1D after " + name + (cross ? " is warned that it reads the padding: " : " is not warned: ") + slides);
+        Check(convolved.is_valid && slides.empty(), "a Conv1D after " + name + " keeps the Query lengths: " + slides);
     }
     // A table (JSON Lines, CSV, a SQL Query result) whose training path holds
     // the Text Tokenizer is a text graph: the tokenizer decides what the model
@@ -2417,6 +2555,14 @@ int main(int, char** argv) {
     refused({{"dim", "0"}}, "batch");
     refused({{"split_size", "6"}}, "must be less than");
     refused({{"dim", "3"}}, "outside the input");
+    {
+        auto graph = BuildGraph(first);
+        graph.nodes.front().parameters["shape"] = ShapeText({static_cast<size_t>((std::numeric_limits<int>::max)()) + 1});
+        cyxwiz::GraphCompiler compiler;
+        const auto config = compiler.Compile(graph.nodes, graph.links, true);
+        Check(!config.is_valid && config.error_message.find("Split dimension exceeds") != std::string::npos,
+              "Split rejects a sample dimension wider than native indices");
+    }
 
     // Add / Multiply / Average broadcast only a size-1 axis on inputs of one
     // rank: rows [5, 3] split 2 | 3 give [3, 3] and [2, 3], refused naming
@@ -2448,15 +2594,42 @@ int main(int, char** argv) {
                       "Add of [3, 3] and [3] refused: broadcasting needs one rank");
     }
 
-    // Concatenate inputs must agree outside dim: a mismatch is reported.
-    {
+    // Neither a batch axis nor a malformed integer can be a sample dimension.
+    for (const auto* dim : {"-2", "0", "1tail", "2147483648"}) {
         auto graph = BuildGraph(first);
         for (auto& node : graph.nodes) {
-            if (node.type == gui::NodeType::Concatenate) node.parameters["dim"] = "-2";
+            if (node.type == gui::NodeType::Concatenate) node.parameters["dim"] = dim;
         }
         cyxwiz::GraphCompiler compiler;
         const auto config = compiler.Compile(graph.nodes, graph.links, true);
-        Check(!config.is_valid, "Concatenate on a dim outside the rows is refused");
+        Check(!config.is_valid && config.error_message.find("Concatenate dim") != std::string::npos,
+              std::string("Concatenate refuses invalid dim ") + dim);
+    }
+
+    // No allocation: two copies of a sample individually fit size_t, but
+    // their joined axis or the full sample product would wrap to zero.
+    const size_t half = (std::numeric_limits<size_t>::max)() / 2 + 1;
+    const size_t int_half = static_cast<size_t>((std::numeric_limits<int>::max)()) / 2 + 1;
+    for (const auto& [shape, error] : std::vector<std::pair<std::vector<size_t>, std::string>>{
+             {{half}, "dimension overflow"}, {{1, half}, "sample element count overflow"},
+             {{int_half}, "gradient indexing range"}}) {
+        auto graph = BuildGraph(first);
+        std::erase_if(graph.nodes, [](const auto& node) { return node.id == 2; });
+        std::erase_if(graph.links, [](const auto& link) { return link.to_node == 2 || link.from_node == 2; });
+        graph.links.push_back(Link(1, 0, 3, 0));
+        graph.links.push_back(Link(1, 0, 4, 0));
+        for (auto& node : graph.nodes) {
+            if (node.id == 1) node.parameters["shape"] = ShapeText(shape);
+            if (node.type == gui::NodeType::Dense) node = Node(node.id, gui::NodeType::ReLU, node.name, 1, 1);
+        }
+        cyxwiz::GraphCompiler compiler;
+        const auto config = compiler.Compile(graph.nodes, graph.links, true);
+        const bool reported = std::any_of(config.issues.begin(), config.issues.end(), [&](const auto& issue) {
+            return issue.node_name == "Concat" && issue.level == cyxwiz::IssueLevel::Error &&
+                   issue.message.find(error) != std::string::npos;
+        });
+        if (!reported) PrintIssues(config);
+        Check(!config.is_valid && reported, std::string("Concatenate rejects ") + error);
     }
 
     // Dataset Input is retired (Data Input replaced it): a saved graph with one

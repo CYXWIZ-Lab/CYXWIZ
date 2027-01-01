@@ -310,6 +310,8 @@ enum class NodeExecutionState {
 class NodeEditor {
     // tests/test_saved_graph_unsaved.cpp: the unsaved check without a frame loop.
     friend struct SavedGraphTestAccess;
+    // tests/test_named_inputs.cpp: undo and a link drag without the whole window.
+    friend struct NamedInputsTestAccess;
 public:
     // The window's id. Its title ("CyxWiz Studio · mnist_mlp •") follows the
     // graph; everything that finds, docks or focuses the window uses this.
@@ -332,8 +334,8 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
-    // Pins that follow parameters (a SQL step's table inputs, a Data Loader's
-    // paired speech parts) brought in line, every frame and when a dialog
+    // Pins that follow parameters (named inputs, a Data Loader's paired speech
+    // parts) brought in line, every frame and when a dialog
     // applies; a link on a removed pin is removed, and each one is named in
     // the log and returned ("Removed the link ..."). `category_changed`: the
     // Data Input whose category the Data Input dialog just changed; the Data
@@ -342,6 +344,13 @@ public:
     // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
     // the graph as it is, with that node's parameters as they were before.
     void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);
+    // The inputs of a node that lets its user add, name and remove them
+    // (core/named_inputs.h). Each is one Undo step and says why it was refused,
+    // with nothing changed, or "". Removing an input takes its pin and the link
+    // on it; the links of the other inputs stay on their names.
+    std::string AddNamedInput(int node_id);
+    std::string RenameNamedInput(int node_id, size_t index, const std::string& name);
+    std::string RemoveNamedInput(int node_id, size_t index);
     // Data Studio's image recipe edits a step's settings with Properties' editor.
     Properties* GetPropertiesPanel() const { return properties_panel_; }
     // The background compile of this graph (TOFIX123): link tooltips show
@@ -1161,12 +1170,20 @@ private:
     int GetConnectionCount(int pin_id) const;
     std::vector<int> GetConnectedPins(int pin_id) const;
     bool IsPinFull(int pin_id) const;
+    bool IsPinFull(const NodePin& pin) const;
     bool IsPinConnected(int pin_id) const;
     bool CanAcceptConnection(int pin_id) const;
     std::vector<NodeLink> GetLinksToPin(int pin_id) const;
     std::vector<NodeLink> GetLinksFromPin(int pin_id) const;
     const NodePin* FindPinById(int pin_id) const;
+    // The pin and the node it is on; both null for an unknown id.
+    std::pair<const MLNode*, const NodePin*> FindPinAndNode(int pin_id) const;
+    // For a drop: also asks to insert a Flatten when that is what is missing.
     bool ValidateLink(int from_pin, int to_pin, std::string& error) const;
+    // Every rule a new link has to keep: why it may not be made, or "". Only
+    // looks, so a drag can ask it each frame. `to` can be a copy with an input
+    // the graph does not have yet.
+    std::string LinkRefusal(const MLNode& from, const NodePin& source, const MLNode& to, const NodePin& target) const;
     // The words when a link from output `from_pin` to input `to_pin` breaks
     // the State rules (fitted values reach only the State input of the same
     // kind of node, TOFIX253); "" when it keeps them.
@@ -1178,6 +1195,23 @@ private:
     int link_drag_pin_ = -1;            // the pin a link drag started at
     std::string link_refusal_text_;
     double link_refusal_until_ = 0.0;   // ImGui time the notice goes away
+
+    // The free pin after the last named input, while the node can take one
+    // more: drawn, never stored (its id: cyxwiz::FreeInputPinId).
+    static bool ShowsFreeInputPin(const MLNode& node);
+    static void RenderFreeInputPin(int node_id, float row_height);
+    // What a link dropped on it gives: the node with one more input, or why the
+    // link is refused. Only looks: a drag over the free pin shows the refusal.
+    struct NewNamedInput {
+        MLNode node;
+        int next_pin_id = 0;
+        std::string refusal;
+    };
+    NewNamedInput NewNamedInputFor(int from_pin, int to_node) const;
+    // A link dropped on it: one more input with this link on its pin, as one
+    // Undo step. Returns why it was refused, with nothing changed, or "".
+    std::string LinkToNewNamedInput(int from_node, int from_pin, int to_node);
+    void NamedInputsChanged();
 
     // Pin lookup optimization
     void RebuildPinLookup();

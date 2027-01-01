@@ -1,6 +1,6 @@
 // SQL step Properties (TOFIX146, mockup v5 board 1): what the step does,
-// its last run, the query with highlighting, the query part by part, its
-// inputs, a preview of its output, the checks after it, and Details with
+// its last run, the query with highlighting, its inputs, the query part by
+// part, a preview of its output, the checks after it, and Details with
 // every fact the generic sections show.
 #include "properties_sql_step.h"
 
@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gui {
@@ -42,19 +43,6 @@ const cyxwiz::PipelineNodeRunFacts* CurrentFacts(const NodeEditor* editor, int i
 std::string Param(const MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
     return it == node.parameters.end() ? std::string() : it->second;
-}
-
-// "DataInput" -> "Data Input".
-std::string SpacedType(const std::string& type) {
-    std::string out;
-    for (size_t i = 0; i < type.size(); ++i) {
-        if (i > 0 && std::isupper(static_cast<unsigned char>(type[i])) &&
-            std::islower(static_cast<unsigned char>(type[i - 1]))) {
-            out += ' ';
-        }
-        out += type[i];
-    }
-    return out;
 }
 
 // The count a Check found, from its outcome "passed: <n> ...".
@@ -163,13 +151,18 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         view.loaded_query = query;
     }
 
-    // Neighbours: refresh every 2 s and when a run ends.
+    // Neighbours: refresh every 2 s, when a run ends and when the step's links
+    // or inputs change (a link dropped on a pin shows at once).
     const bool running = node_editor_ && node_editor_->IsDataPipelineRunning();
     const double now = ImGui::GetTime();
-    if (node_editor_ && (view.context_time < 0.0 || now - view.context_time > 2.0 || (view.was_running && !running))) {
+    InputWiring wiring;
+    if (node_editor_) wiring = InputWiringOf(*node_editor_, node);
+    if (node_editor_ && (view.context_time < 0.0 || now - view.context_time > 2.0 || (view.was_running && !running) ||
+                         wiring != view.wiring)) {
         view.context = node_editor_->GetDataStepContext(node.id);
         view.context_time = now;
     }
+    view.wiring = std::move(wiring);
     view.was_running = running;
 
     const auto* previous = FactsFor(node_editor_, node.id);
@@ -314,11 +307,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         }
         if (mono) ImGui::PopFont();
 
-        // Input names the query reads, and their columns to insert.
-        const auto names = sqlstep::InputNames(node.parameters);
-        std::string joined;
-        for (const auto& name : names) joined += (joined.empty() ? "" : ", ") + name;
-        DimText("Input name in the query: " + (joined.empty() ? std::string("input") : joined), false);
+        // The inputs' columns, to insert.
         std::string columns_key;
         for (const auto& input : view.context.inputs) {
             const auto* input_facts = CurrentFacts(node_editor_, input.id);
@@ -334,8 +323,6 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
                 }
             }
         }
-        const float insert_w = ui::ButtonWidth("Insert column", ui::ButtonSize::Small);
-        AlignRight(insert_w);
         if (ui::SecondaryButton("Insert column", !view.input_columns.empty(),
                                 "Run the step once to list its input's columns")) {
             ImGui::OpenPopup("##sql_insert_column");
@@ -406,6 +393,15 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         if (!guided_step) EndCard();
     }
 
+    // ---- Inputs: the tables the query reads, beside the query that names them.
+    if (node_editor_ && metadata && metadata->named_inputs) {
+        const auto inputs = NamedInputsView(*node_editor_, node, *metadata->named_inputs, view.context);
+        SectionTitle("Inputs", inputs.count.c_str());
+        if (RenderNamedInputs(*node_editor_, node, inputs, view.context, open_table_, view.inputs)) {
+            view.context_time = -1.0;
+        }
+    }
+
     // ---- Part by part.
     SectionTitle("What it does, part by part", view.mode == 1 ? "click a part to mark it in the query" : nullptr);
     if (!outline.structured) {
@@ -465,39 +461,6 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_at, description_colour, description.c_str(), nullptr, text_w);
         dl->AddText(ImVec2(start.x + width - lines_w, start.y), ui::ToU32(t.text_dim), lines.c_str());
         ImGui::PopID();
-    }
-
-    // ---- Inputs.
-    SectionTitle(view.context.inputs.size() == 1 ? "Input" : "Inputs");
-    {
-        const auto names = sqlstep::InputNames(node.parameters);
-        if (view.context.inputs.empty()) {
-            DimText(view.context.error.empty() ? "Nothing is connected to this step's input yet."
-                                               : "The graph could not be read: " + view.context.error);
-        }
-        for (const auto& input : view.context.inputs) {
-            ImGui::PushID(input.id);
-            const auto* input_facts = CurrentFacts(node_editor_, input.id);
-            const std::string alias = input.pin < static_cast<int>(names.size()) ? names[static_cast<size_t>(input.pin)]
-                                                                                 : std::string("input");
-            ImGui::PushStyleColor(ImGuiCol_Text, t.accent_text);
-            ImGui::TextUnformatted(alias.c_str());
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            std::string from = "from " + SpacedType(input.type) + " \"" + input.name + "\"";
-            if (input_facts && input_facts->rows >= 0) from += "  " + sqlstep::FormatCount(input_facts->rows) + " rows";
-            DimText(from, false);
-            const bool open = input_facts && RegisteredTable(input_facts->output_dataset) != nullptr;
-            const float link_w = ImGui::CalcTextSize("Open in Table Viewer").x;
-            AlignRight(link_w);
-            if (ui::LinkButton("Open in Table Viewer", open && open_table_)) {
-                open_table_(input_facts->output_dataset, input.name);
-            }
-            if (!open && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("Run the step to load its input");
-            }
-            ImGui::PopID();
-        }
     }
 
     // ---- Output preview.

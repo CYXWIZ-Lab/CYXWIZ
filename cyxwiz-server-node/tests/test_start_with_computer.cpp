@@ -348,7 +348,8 @@ std::unique_ptr<cyxwiz::core::ChildProgram> StartNode(const fs::path& report, st
     auto node = cyxwiz::core::ChildProgram::Start(start, error);
     INFO(error);
     REQUIRE(node);
-    REQUIRE(Until([&] { return fs::exists(report); }));
+    // A virus scanner can hold a new file for a moment
+    REQUIRE(Until([&] { return !Line(Read(report), "pid").empty(); }));
     return node;
 }
 

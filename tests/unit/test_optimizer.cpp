@@ -435,6 +435,58 @@ TEST_CASE("Adam optimizer updates parameters", "[optimizer]") {
     REQUIRE(updated[1] < -1.998f);
 }
 
+TEST_CASE("Adam family preserves shaped moments on the first update", "[optimizer][adam-initialization]") {
+    // Use distinct coordinates, signs and trailing singleton dimensions.
+    // With these exact binary betas the first corrected moments are g and g^2.
+    const std::vector<float> initial{1.f, -2.f, 0.5f, 3.f, -0.25f, 2.f};
+    const std::vector<float> g{0.25f, -1.f, 2.f, -3.f, 0.03125f, 0.f};
+    const std::vector<std::vector<size_t>> shapes{{2, 3}, {1, 3, 2}, {2, 1, 3, 1}};
+    constexpr float lr = 0.125f, epsilon = 0.25f;
+    const auto check = [&](cyxwiz::Optimizer& optimizer, float decay, float direction = 1.f) {
+        std::map<std::string, cyxwiz::Tensor> params, grads;
+        for (const auto& shape : shapes) {
+            const auto name = std::to_string(shape.size());
+            params.emplace(name, cyxwiz::Tensor(shape, initial.data(), cyxwiz::DataType::Float32));
+            grads.emplace(name, cyxwiz::Tensor(shape, g.data(), cyxwiz::DataType::Float32));
+        }
+        optimizer.Step(params, grads);
+        cyxwiz::OptimizerState state;
+        std::string error;
+        REQUIRE(optimizer.ExportState(state, error));
+        REQUIRE(state.step_count == 1);
+        for (const auto& shape : shapes) {
+            const auto name = std::to_string(shape.size());
+            CAPTURE(name, decay);
+            const auto& value = params.at(name);
+            const auto& first = state.tensors.at("first_moment/" + name);
+            const auto& second = state.tensors.at("second_moment/" + name);
+            REQUIRE(value.Shape() == shape);
+            REQUIRE(first.Shape() == shape);
+            REQUIRE(second.Shape() == shape);
+            const float* updated = value.ReadData<float>();
+            const float* m = first.ReadData<float>();
+            const float* v = second.ReadData<float>();
+            for (size_t i = 0; i < g.size(); ++i) {
+                CAPTURE(i);
+                REQUIRE(m[i] == 0.5f * g[i]);
+                REQUIRE(v[i] == 0.25f * g[i] * g[i]);
+                const float wanted = initial[i] * (1.f - lr * decay) -
+                                     lr * direction * g[i] / (std::abs(g[i]) + epsilon);
+                REQUIRE(updated[i] == Catch::Approx(wanted).margin(2e-6f));
+            }
+        }
+    };
+    cyxwiz::AdamOptimizer adam(lr, 0.5, 0.75, epsilon);
+    check(adam, 0.f);
+    cyxwiz::AdamWOptimizer adamw(lr, 0.5, 0.75, epsilon, 0.5);
+    check(adamw, 0.5f);
+    // The first Nesterov direction adds the scheduled share of m1 = g/2.
+    const double mu1 = 0.5 * (1.0 - 0.5 * std::pow(0.96, 0.004));
+    const double mu2 = 0.5 * (1.0 - 0.5 * std::pow(0.96, 0.008));
+    cyxwiz::NAdamOptimizer nadam(lr, 0.5, 0.75, epsilon);
+    check(nadam, 0.f, static_cast<float>(1.0 + 0.5 * mu2 / (1.0 - mu1 * mu2)));
+}
+
 TEST_CASE("Adam optimizer state resumes the exact next step", "[optimizer][checkpoint]") {
     float param_data[] = {1.0f, -2.0f};
     float grad_data[] = {0.5f, -1.0f};

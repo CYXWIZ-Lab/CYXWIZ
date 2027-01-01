@@ -147,6 +147,27 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
     }).detach();
 }
 
+// The dialog can stay open while somebody signs out and another account signs in: nothing that
+// the first one could see stays. What the graph remembers is the graph's.
+void DataInputDialog::CheckCloudAccount() {
+    auto& auth = cyxwiz::auth::AuthClient::Instance();
+    std::string account = auth.IsAuthenticated() ? auth.GetUserInfo().id : std::string();
+    if (account == cloud_account_) return;
+    cloud_account_ = std::move(account);
+    cloud_datasets_task_.reset();  // an answer on its way is dropped
+    cloud_files_task_.reset();
+    cloud_listed_ = false;
+    cloud_datasets_.clear();
+    cloud_files_.clear();
+    for (std::string* text : {&cloud_left_out_, &cloud_files_of_, &cloud_datasets_error_, &cloud_missing_id_, &cloud_missing_,
+                              &cloud_files_error_, &cloud_selected_dataset_, &cloud_selected_file_}) {
+        text->clear();
+    }
+    const view::View v = view::Build(CloudInput());  // another tab may be open, and its Apply asks too
+    cloud_can_apply_ = v.can_apply;
+    cloud_apply_blocked_reason_ = v.apply_blocked_reason;
+}
+
 void DataInputDialog::PollCloudLists() {
     // A lock guard does not keep its mutex alive. Retain a task owner until
     // after unlocking, even when this is the worker's last remaining owner.
@@ -207,7 +228,7 @@ view::Input DataInputDialog::CloudInput() const {
     if (in.signed_in) in.account = auth.GetUserInfo().email;
     auto client = cyxwiz::cloud::Client();
     in.browser_opened = client != nullptr;
-    in.connected = client != nullptr && client->IsConnected();
+    in.connected = in.signed_in && client != nullptr && client->IsConnected() && client->HasAuthToken();
     in.gateway = cyxwiz::core::EngineConfig::Instance().GetCloudGatewayAddress();
     in.connect_error = cyxwiz::cloud::LastConnectError();
     in.loading_datasets = cloud_datasets_task_ != nullptr;
@@ -252,7 +273,7 @@ void DataInputDialog::RenderCloudSource() {
     }
     if (v.offer_open_browser) {
         ImGui::SameLine();
-        ImGui::TextColored(t.text_faint, "(uploads: Cloud Browser in the sidebar)");
+        ImGui::TextColored(t.text_faint, "(upload with the command: cyxcloud dataset put)");
     }
 
     if (input.connected) {

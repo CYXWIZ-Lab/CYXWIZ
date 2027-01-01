@@ -33,11 +33,6 @@ network:
   http_api_address: "127.0.0.1"
   http_api_port: 8082
 
-  # File holding the P2P secret (the central server's jwt.p2p_secret), which
-  # validates the Engine's tokens. Relative to this file's folder; keep the file
-  # to its owner (chmod 600). Never put the secret itself here.
-  p2p_secret_file: "p2p.secret"
-
 training:
   # false: the node refuses every training job
   enabled: true

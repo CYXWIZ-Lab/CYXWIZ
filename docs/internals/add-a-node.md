@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-31
 related:
   - architecture/overview.md
   - testing.md
@@ -71,6 +71,19 @@ You do not add the node to any of those surfaces by hand.
    still call `PopulateStaticNodeContractFromMetadata` in it. The factory
    is shared by the editor and headless hosts, so a saved graph loads into
    the same pins everywhere.
+
+   When the user decides how many inputs the node has and names them (an SQL
+   step's tables), declare that instead of writing it for the node: a
+   `NamedInputsDefinition` (`core/named_inputs.h`) that says which parameters
+   hold the names, the smallest and largest count and the pin type, set with
+   `WithNamedInputs` in the registry. The pins, the free pin on the canvas and
+   the edits with their undo steps then follow from it; `kSqlNamedInputs` in
+   `core/sql_step_contract.h` is the example. The **Inputs** list in
+   Properties is `RenderNamedInputs` (`gui/properties_named_inputs.h`); a
+   node's own panel calls it, and the generic panel does not yet. The panel
+   keeps the node's neighbours between frames and reads them again when
+   `InputWiringOf` gives a different answer. Plugins cannot declare named
+   inputs.
 4. **Give it an import name.** Patterns and other files that name node
    types by string resolve them through one table,
    `kNodeTypeImportNames` in

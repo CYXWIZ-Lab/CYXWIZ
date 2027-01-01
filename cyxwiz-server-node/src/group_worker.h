@@ -29,6 +29,7 @@ struct GroupWorkerOptions {
     std::string coordinator_address;  // host:port, or https://host:port
     std::string ticket;               // never logged
     std::string node_version;
+    std::string cloud_gateway;        // where data parts in CyxCloud are read from (CloudDatasetFetcher)
     // Selects this node's compute device for the training run that follows.
     // Called on the worker's thread before the model is built and before
     // every round. Empty: the node's own route (NodeJobRoute).

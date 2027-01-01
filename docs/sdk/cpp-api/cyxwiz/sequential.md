@@ -1122,6 +1122,10 @@ Focused token-feature fusion for sequence taggers. Input is [batch, seq_len, 2] 
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+- `size_t WordNumEmbeddings() const`
+
+- `size_t PosNumEmbeddings() const`
+
 ## PositionalEncodingModule
 
 `class cyxwiz::PositionalEncodingModule : public cyxwiz::Module`
@@ -1485,7 +1489,7 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
-- `size_t PassGradientElements() const`: The gradients of each pass of a looped block (repeat > 1), held beside their last sum until the backward pass has added them: elements whatever the batch; 0 for one pass.
+- `size_t PassGradientElements() const`: A looped block temporarily holds one pass's gradients alongside the running sum. Count elements independent of batch size, zero for one pass.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1572,15 +1576,37 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 
 - `void ResetIncrementalState() override`
 
+- `size_t EmbedDim() const`
+
+- `size_t NumHeads() const`
+
+- `const MultiHeadAttentionOptions& Options() const&`
+
+- `const MultiHeadAttentionOptions& Options() const && = delete`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const&`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete`
+
 ## CrossAttentionModule
 
-`class cyxwiz::CrossAttentionModule : public cyxwiz::Module`
+`class cyxwiz::CrossAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader`
 
 Cross attention over MultiHeadAttentionLayer.
 
 Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, tk, embed_dim] (torch nn.MultiheadAttention(q, k, v), batch_first). Returns [batch, tq, embed_dim]; BackwardInputs returns {dQ, dK, dV}. Only the graph runtime drives it (Forward with one tensor is refused).
 
 - `CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true)`
+
+- `static constexpr size_t kKeyLengthsSlot = 0`: Key and Value describe the same positions. Their per-row lengths must agree. The output still contains one row per Query position.
+
+- `static constexpr size_t kValueLengthsSlot = 1`
+
+- `size_t SequenceLengthSlots() const override`
+
+- `void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+- `void SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -1627,6 +1653,25 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 - `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
+- `TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const`
+
+- `size_t EmbedDim() const`
+
+- `size_t NumHeads() const`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const&`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete`
+
+## CrossAttentionModule::TrainingMemory
+
+`struct cyxwiz::CrossAttentionModule::TrainingMemory`
+
+Float elements per sample. The graph supplies both pin lengths.
+
+- `size_t cached`
+- `size_t working`
 
 ## LengthRegulatorModule
 
@@ -1990,6 +2035,8 @@ Softmax activation module.
 
 - `SoftmaxModule(int dim = -1)`
 
+- `int Dim() const`
+
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
   Parameters:
@@ -2047,6 +2094,8 @@ Dropout module for regularization.
 Flatten module - reshapes input to [batch, features].
 
 - `FlattenModule(int start_dim = 1)`
+
+- `int StartDim() const`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -2579,6 +2628,10 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `const std::vector<int>& NormalizedShape() const`
+
+- `float Epsilon() const`
 
 - `std::string GetName() const override`: Get module name for debugging.
 

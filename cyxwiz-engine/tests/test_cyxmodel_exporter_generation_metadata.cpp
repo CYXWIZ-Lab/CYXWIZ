@@ -85,6 +85,52 @@ int main() {
     Check(probe.sequence_create_causal_lm_targets,
           "probe should preserve causal LM target creation flag");
 
+    // An ordinary table classifier's loss also has an ignore_index. This is
+    // a label setting, not evidence of a sequence or its layout.
+    cyxwiz::ExportOptions plain;
+    plain.include_sequence_assets = true;
+    for (const auto type : {gui::NodeType::CrossEntropyLoss, gui::NodeType::NLLLoss,
+                            gui::NodeType::PreferencePairLoss}) {
+        nlohmann::json graph{{"nodes", nlohmann::json::array({
+            {{"type", static_cast<int>(type)}, {"parameters", {{"ignore_index", "-7"}}}}
+        })}};
+        const auto tabular = root / ("tabular" + std::to_string(static_cast<int>(type)) + ".cyxmodel");
+        const auto result = exporter.ExportCyxModel(model, nullptr, nullptr, graph.dump(), tabular.string(), plain);
+        Check(result.success, "table classifier export: " + result.error_message);
+        const auto table = format.Probe(tabular.string());
+        Check(table.valid && !table.has_sequence, "a loss ignore_index alone must not identify a sequence");
+    }
+    // A caller can supply a sequence directly, with no sequence builder on
+    // the canvas. Its layout and causal targets must not be reset by a loss.
+    auto direct = plain;
+    direct.sequence_create_causal_lm_targets = true;
+    direct.sequence_batch_first = false;
+    const nlohmann::json loss_only{{"nodes", nlohmann::json::array({
+        {{"type", static_cast<int>(gui::NodeType::CrossEntropyLoss)}, {"parameters", {{"ignore_index", "-7"}}}}
+    })}};
+    const auto explicit_path = root / "direct.cyxmodel";
+    const auto causal = exporter.ExportCyxModel(model, nullptr, nullptr, loss_only.dump(),
+                                               explicit_path.string(), direct);
+    Check(causal.success, "direct causal export: " + causal.error_message);
+    const auto metadata = format.Probe(explicit_path.string());
+    Check(metadata.valid && metadata.has_sequence && metadata.sequence_create_causal_lm_targets &&
+              !metadata.sequence_batch_first && metadata.sequence_target_ignore_index == -7,
+          "a loss preserves explicit sequence options and supplies the effective ignore index");
+
+    const auto sequence = root / "sequence.cyxmodel";
+    const nlohmann::json sequence_graph{{"nodes", nlohmann::json::array({
+        {{"type", static_cast<int>(gui::NodeType::CrossEntropyLoss)}, {"parameters", {{"ignore_index", "-7"}}}},
+        {{"type", static_cast<int>(gui::NodeType::DataLoader)},
+         {"parameters", {{"sequence_length", "8"}, {"ignore_index", "-3"}}}}
+    })}};
+    const auto sequential = exporter.ExportCyxModel(model, nullptr, nullptr, sequence_graph.dump(),
+                                                     sequence.string(), plain);
+    Check(sequential.success, "sequence classifier export: " + sequential.error_message);
+    const auto info = format.Probe(sequence.string());
+    Check(info.valid && info.has_sequence && info.sequence_tag_ignore_index == -7 &&
+              info.sequence_target_ignore_index == -7,
+          "the loss ignore_index wins for actual sequences regardless of node order");
+
     cyxwiz::Tokenizer tokenizer(cyxwiz::TokenizerType::ByteBPE);
     tokenizer.Train({"In the beginning", "And God said"}, 1, 260);
     std::ostringstream vocabulary;

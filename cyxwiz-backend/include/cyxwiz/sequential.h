@@ -909,6 +909,9 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
 
+    size_t WordNumEmbeddings() const { return word_embedding_.NumEmbeddings(); }
+    size_t PosNumEmbeddings() const { return pos_embedding_.NumEmbeddings(); }
+
 private:
     EmbeddingModule word_embedding_;
     EmbeddingModule pos_embedding_;
@@ -1219,9 +1222,8 @@ public:
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
-    // The gradients of each pass of a looped block (repeat > 1), held beside
-    // their last sum until the backward pass has added them: elements whatever
-    // the batch; 0 for one pass.
+    // A looped block temporarily holds one pass's gradients alongside the
+    // running sum. Count elements independent of batch size, zero for one pass.
     size_t PassGradientElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
@@ -1294,6 +1296,13 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
     void ResetIncrementalState() override;
 
+    size_t EmbedDim() const { return embed_dim_; }
+    size_t NumHeads() const { return num_heads_; }
+    const MultiHeadAttentionOptions& Options() const & { return options_; }
+    const MultiHeadAttentionOptions& Options() const && = delete;
+    MultiHeadAttentionLayer::ProjectionViews Projections() const & { return layer_->Projections(); }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete;
+
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
@@ -1311,9 +1320,17 @@ private:
  * Returns [batch, tq, embed_dim]; BackwardInputs returns {dQ, dK, dV}. Only
  * the graph runtime drives it (Forward with one tensor is refused).
  */
-class CYXWIZ_API CrossAttentionModule : public Module {
+class CYXWIZ_API CrossAttentionModule : public Module, public SequenceLengthsBySlotReader {
 public:
     CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true);
+
+    // Key and Value describe the same positions. Their per-row lengths must
+    // agree. The output still contains one row per Query position.
+    static constexpr size_t kKeyLengthsSlot = 0;
+    static constexpr size_t kValueLengthsSlot = 1;
+    size_t SequenceLengthSlots() const override { return 2; }
+    void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
+    void SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1329,10 +1346,23 @@ public:
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
 
+    // Float elements per sample. The graph supplies both pin lengths.
+    struct TrainingMemory {
+        size_t cached;
+        size_t working;
+    };
+    TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const;
+    size_t EmbedDim() const { return embed_dim_; }
+    size_t NumHeads() const { return num_heads_; }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const & { return layer_->Projections(); }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete;
+
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
     size_t num_heads_;
+    std::shared_ptr<const SequenceLengths> lengths_[2];
+    std::vector<SequenceWindow> windows_[2];
 };
 
 /**
@@ -1685,6 +1715,7 @@ private:
 class CYXWIZ_API SoftmaxModule : public Module {
 public:
     SoftmaxModule(int dim = -1);
+    int Dim() const { return dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1720,6 +1751,7 @@ private:
 class CYXWIZ_API FlattenModule : public Module {
 public:
     FlattenModule(int start_dim = 1);
+    int StartDim() const { return start_dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -2088,6 +2120,8 @@ public:
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
     bool HasParameters() const override { return elementwise_affine_; }
+    const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
+    float Epsilon() const { return eps_; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Position-wise only when it normalizes over the feature axis alone.

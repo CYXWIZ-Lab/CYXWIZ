@@ -31,6 +31,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::string GetName() const override`
 - `const Tensor* GetLastMeanReductionDenominator() const override`: Mean losses whose semantic divisor is not the observation count may expose the device-resident denominator produced by their last Forward. The pointer remains valid until the next non-const call on the loss.
 - `const std::vector<float>& GetClassWeights() const`
+- `int GetIgnoreIndex() const noexcept`
 - `float GetLabelSmoothing() const`
 
 ## NLLLoss

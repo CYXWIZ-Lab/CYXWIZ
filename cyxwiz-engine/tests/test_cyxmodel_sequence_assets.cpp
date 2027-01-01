@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -37,10 +38,74 @@ std::vector<int64_t> TensorToInt64Vector(const cyxwiz::Tensor& tensor) {
     return values;
 }
 
+template <class Run>
+void Refused(const std::string& reason, Run run) {
+    try {
+        run();
+    } catch (const std::invalid_argument& error) {
+        Check(std::string(error.what()).find(reason) != std::string::npos,
+              "unexpected sequence input diagnostic: " + std::string(error.what()));
+        return;
+    }
+    Check(false, "sequence request should have refused " + reason);
+}
+
+void CheckRequestRows() {
+    using cyxwiz::SequenceRequestInput;
+    const cyxwiz::SequenceInputLayout plain{};
+    const cyxwiz::SequenceInputLayout fused{true};
+    const std::vector<int64_t> words{2, 3, 4, 5, 6, 7};
+    const std::vector<int64_t> pos{8, 9, 10, 11, 12, 13};
+    const std::vector<int64_t> mask{1, 0, 0, 1, 1, 0};
+    Refused("word_ids", [&] { SequenceRequestInput(words, {}, {}, 1, 3, 0, 0, plain); });
+    Refused("word_ids", [&] { SequenceRequestInput({2}, {}, {}, 2, 3, 0, 0, plain); });
+    Refused("pos_ids", [&] { SequenceRequestInput(words, {8}, mask, 2, 3, 0, 0, fused); });
+    Refused("pos_ids", [&] { SequenceRequestInput(words, {8}, {}, 2, 3, 0, 0, plain); });
+    Refused("attention_mask", [&] { SequenceRequestInput(words, {}, {1}, 2, 3, 0, 0, plain); });
+    Refused("attention_mask", [&] { SequenceRequestInput({2}, {}, {1, 0}, 1, 1, 0, 0, plain); });
+    Refused("attention_mask", [&] { SequenceRequestInput({2}, {3}, {-1}, 1, 1, 0, 0, fused); });
+    Refused("attention_mask", [&] { SequenceRequestInput({2}, {}, {2}, 1, 1, 0, 0, plain); });
+    Refused("shape", [] { SequenceRequestInput({}, {}, {}, 0, 1, 0, 0, {}); });
+    Refused("shape", [] { SequenceRequestInput({}, {}, {}, 1, 0, 0, 0, {}); });
+    constexpr auto limit = (std::numeric_limits<size_t>::max)();
+    Refused("shape", [=] { SequenceRequestInput({2}, {}, {}, limit, 2, 0, 0, plain); });
+    Refused("shape", [=] { SequenceRequestInput({2}, {3}, {}, limit / (2 * sizeof(int64_t)) + 1, 1, 0, 0, fused); });
+    const auto pad = [](int64_t id) { return id == 99; };
+    Refused("width", [&] { cyxwiz::FirstRowPaddedInside(words, 0, pad); });
+    Refused("width", [&] { cyxwiz::FirstRowPaddedInside(words, 4, pad); });
+    Refused("width", [&] {
+        const size_t too_wide = static_cast<size_t>((std::numeric_limits<int32_t>::max)()) + 1;
+        cyxwiz::FirstRowPaddedInside(std::vector<int64_t>{}, too_wide, pad);
+    });
+    Refused("attention_mask", [&] { cyxwiz::FirstRowPaddedInside(words, 3, pad, {1, 2, 0, 1, 1, 1}); });
+
+    const auto packed = SequenceRequestInput(words, pos, mask, 2, 3, 99, 98, fused);
+    const auto changed = SequenceRequestInput({2, 0, 0, 5, 6, 0}, {8, 0, 0, 11, 12, 0}, mask, 2, 3, 99, 98, fused);
+    const auto expected = cyxwiz::PackWordPosIds({2, 99, 99, 5, 6, 99}, {8, 98, 98, 11, 12, 98});
+    Check(packed.Shape() == std::vector<size_t>({2, 3, 2}) && TensorToInt64Vector(packed) == expected &&
+              TensorToInt64Vector(changed) == expected,
+          "masked word and POS values cannot change the training-order tensor");
+    Check(TensorToInt64Vector(SequenceRequestInput({0}, {}, {1}, 1, 1, 99, 98, plain)) == std::vector<int64_t>({0}),
+          "a single visible token with ID zero survives");
+    Check(TensorToInt64Vector(SequenceRequestInput(words, pos, {}, 2, 3, 99, 98, plain)) == words,
+          "a later full request uses the original words without the previous mask");
+
+    cyxwiz::SequentialModel tagger;
+    tagger.Add<cyxwiz::SequenceFeatureFusionModule>(6, 2, 4, 3, 0, 0);
+    const auto layout = cyxwiz::SequenceInputLayoutOf(tagger);
+    Refused("word_ids", [&] { SequenceRequestInput({6}, {1}, {}, 1, 1, 0, 0, layout); });
+    Refused("pos_ids", [&] { SequenceRequestInput({5}, {4}, {}, 1, 1, 0, 0, layout); });
+    Refused("pos_ids", [&] { SequenceRequestInput({5}, {-1}, {}, 1, 1, 0, 0, layout); });
+    const auto last = SequenceRequestInput({5, 6}, {3, -1}, {1, 0}, 1, 2, 0, 0, layout);
+    Check(TensorToInt64Vector(last) == std::vector<int64_t>({5, 3, 0, 0}),
+          "validate visible ids against separate embedding tables after masking");
+}
+
 } // namespace
 
 int main() {
     Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested test device");
+    CheckRequestRows();
     namespace fs = std::filesystem;
 
     const fs::path root =
@@ -224,19 +289,21 @@ int main() {
 
     cyxwiz::SequentialModel fusion_model;
     fusion_model.Add<cyxwiz::SequenceFeatureFusionModule>(8, 3, 5, 2, 0, 0);
-    Check(cyxwiz::ModelUsesSequenceFeatureFusion(fusion_model),
+    const auto fusion_layout = cyxwiz::SequenceInputLayoutOf(fusion_model);
+    Check(fusion_layout.fusion && fusion_layout.word_count == 8 && fusion_layout.pos_count == 5,
           "fusion detector should recognize sequence feature fusion module");
 
     cyxwiz::SequentialModel word_only_model;
     word_only_model.Add<cyxwiz::EmbeddingModule>(8, 3, 0);
-    Check(!cyxwiz::ModelUsesSequenceFeatureFusion(word_only_model),
+    const auto word_layout = cyxwiz::SequenceInputLayoutOf(word_only_model);
+    Check(!word_layout.fusion && word_layout.word_count == 8,
           "fusion detector should leave word-only sequence models unchanged");
 
     const std::vector<int64_t> word_ids = {2, 3, 0, 4};
     const std::vector<int64_t> pos_ids = {1, 2, 0, 3};
     const std::vector<int64_t> no_mask;
     const cyxwiz::Tensor packed =
-        cyxwiz::SequenceRequestInput(word_ids, pos_ids, no_mask, 2, 2, 0, 0, true);
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, no_mask, 2, 2, 0, 0, fusion_layout);
     Check(packed.Shape() == std::vector<size_t>({2, 2, 2}),
           "packed sequence inference input should be [batch, seq, 2]");
     Check(TensorToInt64Vector(packed) == std::vector<int64_t>({2, 1, 3, 2, 0, 0, 4, 3}),
@@ -244,13 +311,13 @@ int main() {
 
     const std::vector<int64_t> mask_data = {1, 0, 0, 1};
     const cyxwiz::Tensor masked_words =
-        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 99, 0, false);
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 99, 0, {});
     Check(masked_words.Shape() == std::vector<size_t>({2, 2}) &&
               TensorToInt64Vector(masked_words) == std::vector<int64_t>({2, 99, 99, 4}),
           "sequence attention mask should normalize word-only padded tokens");
 
     const cyxwiz::Tensor masked_packed =
-        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 9, 7, true);
+        cyxwiz::SequenceRequestInput(word_ids, pos_ids, mask_data, 2, 2, 9, 7, {true});
     Check(masked_packed.Shape() == std::vector<size_t>({2, 2, 2}),
           "masked fused sequence input should keep [batch, seq, 2] shape");
     Check(TensorToInt64Vector(masked_packed) ==
@@ -273,7 +340,7 @@ int main() {
 
     bool missing_pos_failed = false;
     try {
-        (void)cyxwiz::SequenceRequestInput(word_ids, {}, no_mask, 2, 2, 0, 0, true);
+        (void)cyxwiz::SequenceRequestInput(word_ids, {}, no_mask, 2, 2, 0, 0, fusion_layout);
     } catch (const std::exception& e) {
         missing_pos_failed = std::string(e.what()).find("POS ids") != std::string::npos;
     }

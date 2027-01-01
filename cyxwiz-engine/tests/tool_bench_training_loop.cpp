@@ -207,6 +207,10 @@ int main(int argc, char** argv) try {
     executor.Train(
         epochs, batch, [&](int, int, int, float, float) { ++train_batches; },
         [&](int epoch, float loss, float, float, float val_acc, float epoch_time) {
+            // One-time compilation can dominate even a long run. Start a
+            // fresh set of stage totals after the final warmup epoch. Host
+            // reads and transfers still account for the complete run.
+            if (epoch == warmup) cyxwiz::TrainingTraceCollector::Instance().ResetTimings();
             const auto live = executor.GetLiveMetrics();
             const int steps = live.optimizer_step_count - previous_steps;
             const int64_t samples = live.samples_trained - previous_samples;
@@ -239,7 +243,7 @@ int main(int argc, char** argv) try {
     const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
     for (const auto& timing : trace.stage_timings)
         std::cout << nlohmann::json{{"stage", timing.stage}, {"count", timing.count}, {"total_ms", timing.total_ms},
-                                    {"max_ms", timing.max_ms}}
+                                    {"max_ms", timing.max_ms}, {"warmup_epochs_excluded", warmup}}
                          .dump()
                   << std::endl;
     for (const auto& group : trace.arrayfire_host_sync_groups)

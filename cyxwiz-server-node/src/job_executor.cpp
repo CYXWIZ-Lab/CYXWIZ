@@ -6,6 +6,8 @@
 #include "core/node_jobs.h"
 #include "core/path_text.h"
 #include "core/training_checkpoint.h"
+#include "core/model_builder.h"
+#include "core/model_memory_estimate.h"
 #include "core/training_progress_estimate.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -555,6 +557,20 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         state->current_metrics.total_epochs = epochs;
         run_batch_size = batch_size;
         spdlog::info("Beginning training: {} epochs, batch size {}", epochs, batch_size);
+    };
+    callbacks.admit = [this, &job_id](const cyxwiz::TrainingConfiguration& training) {
+        const cyxwiz::QuietModelBuildScope quiet;  // the log tells of the model once, when it is built to train
+        cyxwiz::AdmissionDecision decision;
+        const auto memory = cyxwiz::EstimateTrainingMemory(training);
+        if (memory.available) {
+            Call(&JobCallbacks::memory, job_id, memory.total_bytes, decision);
+            for (const auto& left_out : memory.not_counted) {
+                spdlog::info("Job {}: its memory is counted without {}", job_id, left_out);
+            }
+        } else {
+            spdlog::info("Job {}: its memory cannot be counted before it runs: {}", job_id, memory.unavailable_reason);
+        }
+        return decision;
     };
     // Live progress (TOFIX118 P4c): batch position, rate and ETA from the
     // shared estimator. So that short batches and epochs do not flood the stream,

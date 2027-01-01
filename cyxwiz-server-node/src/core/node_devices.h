@@ -6,6 +6,7 @@
 #include "core/lent_devices.h"
 #include "core/machine_capability.h"
 #include "core/node_memory.h"
+#include "core/system_metrics.h"
 
 #include <string>
 #include <vector>
@@ -33,6 +34,11 @@ struct NodeDevice {
 // The cards among what the compute libraries know, each once: CUDA and OpenCL both
 // list a card, and one library lists two cards of one name twice.
 std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known);
+
+// The card that jobs train on through `path`, as the counters of Windows call it
+// (GPUMetrics::counted_as); empty: it is the processor, or not known. `cards`: those of this
+// machine. By name, as below: of several with one name the first is taken for the first.
+std::string LentCard(const LentPath& path, const std::vector<ChosenDevice>& chosen, const std::vector<GPUMetrics>& cards);
 
 // `found`: the machine's devices, cards first; only name, kind, number and
 // memory count. `chosen`: the owner's last choice, matched by name.

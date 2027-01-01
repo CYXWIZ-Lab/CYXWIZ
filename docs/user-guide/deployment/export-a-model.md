@@ -150,12 +150,11 @@ package folder, is refused with a log line and nothing is written.
 
 ## ONNX and GGUF
 
-- **Export**: the released packages are built without the ONNX exporter.
-  **File > Export Model > ONNX model (.onnx)** is shown greyed with "ONNX
-  export is not compiled into this build.", and the dialog offers only the
-  package and weights only. **GGUF LLM package (.gguf)** is shown greyed
-  too: the Engine does not write GGUF. See
-  [ONNX](../../concepts/model-formats.md#onnx).
+- Released packages without the ONNX exporter offer the package and
+  weights only. In a build with the exporter, choose **ONNX (.onnx)** for
+  a supported Float32 model. Choose opset 13 or later for Cross Attention
+  and 17 or later for LayerNorm. Check the [input and graph requirements](../../concepts/model-formats.md#onnx).
+  The Engine does not write GGUF files.
 - **Open Model File**: the file picker lists `.onnx` and `.gguf` files,
   but the Engine cannot read them. The dialog says **This file could not
   be read**, with a reason saying that reading this format is not

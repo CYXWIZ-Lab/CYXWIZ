@@ -77,11 +77,18 @@ struct RemovedPin {
     bool is_input = false;
 };
 
-// A SQL step's named table inputs, from its parameters; returns the removed pins.
-std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id);
+// The input pins of a node that declares named inputs (core/named_inputs.h: a
+// SQL step's tables), one per name in its parameters; nothing for any other
+// node. A renamed input keeps its pin's id. Returns the removed pins.
+std::vector<RemovedPin> SyncNamedInputPins(MLNode& node, int& next_pin_id);
+// Takes the name of input `index` out of the parameters and that pin off the
+// node, whatever its place: the other pins keep their ids and names. The
+// caller drops the link on `removed` (its id is -1 when the input had no pin).
+// Returns why it cannot be removed, with nothing changed, or "".
+std::string RemoveNamedInput(MLNode& node, size_t index, RemovedPin& removed);
 
 // Every parameter-driven pin set brought in line, every frame in the editor:
-// a SQL step's inputs with its parameters; a dataset.v2 Data Loader's parts
+// named inputs with the node's parameters; a dataset.v2 Data Loader's parts
 // with the Data Input upstream (paired speech: the four parts; another Data
 // Input: Data and Labels; none: unchanged), only while none of its outputs
 // is linked: a wired Data Loader keeps its pins and Compile names a mismatch.

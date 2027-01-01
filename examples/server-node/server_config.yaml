@@ -11,11 +11,6 @@ network:
   # or a bare HOST (no front door). See docs/server-and-cloud/server-address.md.
   cyxwiz_server: <central-server-address>
 
-  # The file that holds the P2P secret, relative to this file's folder.
-  # Get the secret from whoever runs the server side. Never put the secret
-  # itself in this file: the daemon does not read it from here.
-  p2p_secret_file: p2p.secret
-
 logging:
   level: info
   # Relative to this file's folder

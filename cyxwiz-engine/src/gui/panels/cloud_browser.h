@@ -139,7 +139,7 @@ private:
     // search after a pause in the typing. One at a time, so an answer is never
     // older than the one before it.
     void AskPublic();
-    void Take(MineAnswer answer);
+    bool Take(MineAnswer answer);  // false: the rows stay as they were, and notice_ says so
     void Take(PublicAnswer answer);
 
     // The actions. Each starts from a copy.
@@ -159,6 +159,9 @@ private:
     void DialogClosed();  // ImGui has closed it
     bool AnyOpen() const { return dialog_.kind != DialogKind::None && !dialog_.close; }
     bool IsOpen(uint64_t serial) const { return dialog_.serial == serial && AnyOpen(); }
+    // Whether the answer to this question may still open its dialog: the panel was not closed,
+    // and nothing else was opened or asked meanwhile.
+    bool StillWanted(uint64_t ask) const { return visible_ && ask == asked_ && !AnyOpen(); }
     void Finish(uint64_t dialog, Outcome outcome);
     enum class List { None, Mine, Public };
     // `old`: the text says that this list could not be refreshed, and goes
@@ -210,6 +213,7 @@ private:
     network::CloudResult mine_result_, public_result_;
     bool mine_loaded_ = false, public_loaded_ = false;
     uint64_t mine_number_ = 0;
+    uint64_t asked_ = 0;  // the last action that opens a dialog with its answer
 
     // The search is the same text for both tabs; the gateway does it for
     // public_, which may be a part of all public datasets.

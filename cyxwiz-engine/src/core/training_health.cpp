@@ -1,6 +1,6 @@
 #include "training_health.h"
 
-#include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/arrayfire_host_materialization.h"
 #include "algorithms/optimizers/optimizer_norm.h"
 
 #include <cyxwiz/sequential.h>
@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,39 @@ af::array HealthNorm(const af::array& values, bool wide) {
     if (!wide) return optimizer_detail::DeviceL2(values, true);
     const af::array x = values.as(f64);
     return af::sqrt(af::sum(x * x));
+}
+
+// Merge only finished records. ArrayFire can join up to four at once.
+// A balanced merge avoids copying every prefix of a large model's report.
+template <typename T>
+std::vector<T> ReadRecords(std::vector<af::array>& rows, size_t width, af::dtype type,
+                           const char* operation, const char* layout) {
+    if (rows.empty()) return {};
+    if (rows.size() > std::vector<T>().max_size() / width)
+        throw std::overflow_error("TrainingHealth: report exceeds host capacity");
+    const size_t count = rows.size() * width;
+    while (rows.size() > 1) {
+        size_t out = 0;
+        for (size_t i = 0; i < rows.size(); i += 4) {
+            const auto* r = rows.data() + i;
+            switch (rows.size() - i) {
+                case 1: rows[out++] = r[0]; break;
+                case 2: rows[out++] = af::join(0, r[0], r[1]); break;
+                case 3: rows[out++] = af::join(0, r[0], r[1], r[2]); break;
+                default: rows[out++] = af::join(0, r[0], r[1], r[2], r[3]); break;
+            }
+        }
+        rows.resize(out);
+    }
+    const auto& packed = rows.front();
+    if (packed.type() != type || static_cast<size_t>(packed.elements()) != count ||
+        packed.bytes() != count * sizeof(T))
+        throw std::logic_error("TrainingHealth: inconsistent report shape or type");
+    std::vector<T> result(count);
+    MaterializeArrayFireToHost(packed, result.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
+                               operation, layout);
+    rows.clear();
+    return result;
 }
 
 // Per-unit maximum over everything but the unit axis: channels of an
@@ -124,15 +158,15 @@ void TrainingHealthRecorder::OnValidationOutput(size_t module_index, const Modul
     kept.eval();  // as the gradient sums: not one expression over the whole pass
 }
 
-// One device read per weight tensor (its norm, range, histogram and mean
-// gradient norm together) and one for every ReLU's dead units, each named in
-// the run's trace: the epoch report's reads (ORA-30 was these histograms,
-// read without a name, and the scalars beside them, not counted at all).
+// Read weight statistics, histograms and dead-unit counts once per type.
+// Counts stay unsigned throughout, including on devices without Float64.
 EpochHealth TrainingHealthRecorder::EndEpoch(int epoch, const std::map<std::string, Tensor>& parameters) {
     EpochHealth health;
     health.epoch = epoch;
     const bool wide = af::isDoubleAvailable(af::getDevice());
     const auto precision = wide ? f64 : f32;
+    std::vector<af::array> summaries, histograms;
+    std::vector<const DeviceState::GradientStats*> gradients;
     for (const auto& [name, tensor] : parameters) {
         if (tensor.Shape().size() < 2) continue;
         WeightHealth w;
@@ -152,47 +186,54 @@ EpochHealth TrainingHealthRecorder::EndEpoch(int epoch, const std::map<std::stri
         const af::array x = wide ? values.as(f64) : values * 0.5f;
         const af::array unit = af::select(af::tile(span, n) > 0.0f,
                                           (x - af::tile(left, n)) / af::tile(span, n), 0.0f);
-        const af::array bins = af::histogram(unit.as(f32), kHealthHistogramBins, 0.0, 1.0).as(precision);
+        histograms.push_back(af::flat(af::histogram(unit.as(f32), kHealthHistogramBins, 0.0, 1.0)));
         const auto found = state_->gradients.find(name);
-        const size_t samples = found == state_->gradients.end() ? 0 : found->second.samples;
-        const af::array gradient = samples ? af::flat(found->second.value) : af::constant(0.0, 1, precision);
-        const Tensor stats = Tensor::FromRowMajorFlatArray(
-            af::join(0, af::join(0, HealthNorm(values, wide), low, high), af::flat(bins), gradient),
-            {static_cast<size_t>(3 + kHealthHistogramBins + 1)});
-        const ScopedArrayFireHostSyncAttribution attribution(ArrayFireHostSyncCategory::MetricScalarReadback,
-                                                             "TrainingHealth::EpochWeights");
-        const auto unpack = [&](const auto* read) {
+        const auto* stats = found == state_->gradients.end() ? nullptr : &found->second;
+        const af::array gradient = stats ? af::flat(stats->value) : af::constant(0.0, 1, precision);
+        summaries.push_back(af::join(0, HealthNorm(values, wide), low, high, gradient));
+        // Keep the kernel parameter limit independent of the layer count.
+        summaries.back().eval();
+        histograms.back().eval();
+        gradients.push_back(stats);
+        health.weights.push_back(std::move(w));
+    }
+    const auto bins = ReadRecords<uint32_t>(histograms, kHealthHistogramBins, u32,
+                                            "TrainingHealth::EpochWeights", "histogram_counts");
+    const auto unpack = [&](const auto& values) {
+        for (size_t i = 0; i < health.weights.size(); ++i) {
+            auto& w = health.weights[i];
+            const auto* read = values.data() + 4 * i;
             w.norm = wide ? read[0] : read[0] * std::sqrt(static_cast<double>(w.count));
             w.low = read[1];
             w.high = read[2];
-            w.histogram.resize(kHealthHistogramBins);
-            for (int b = 0; b < kHealthHistogramBins; ++b) w.histogram[b] = std::llround(read[3 + b]);
-            if (samples > 0) {
-                w.mean_gradient_norm = read[3 + kHealthHistogramBins];
-                if (wide) w.mean_gradient_norm /= static_cast<double>(samples);
-                else w.mean_gradient_norm *= std::sqrt(static_cast<double>(found->second.elements));
+            const auto first = bins.begin() + i * kHealthHistogramBins;
+            w.histogram.assign(first, first + kHealthHistogramBins);
+            if (const auto* stats = gradients[i]; stats && stats->samples) {
+                w.mean_gradient_norm = read[3];
+                if (wide) w.mean_gradient_norm /= static_cast<double>(stats->samples);
+                else w.mean_gradient_norm *= std::sqrt(static_cast<double>(stats->elements));
             }
-        };
-        if (wide) unpack(stats.ReadData<double>());
-        else unpack(stats.ReadData<float>());
-        health.weights.push_back(std::move(w));
-    }
+        }
+    };
+    if (wide) unpack(ReadRecords<double>(summaries, 4, f64, "TrainingHealth::EpochWeights", "weight_stats"));
+    else unpack(ReadRecords<float>(summaries, 4, f32, "TrainingHealth::EpochWeights", "weight_stats"));
+
     if (!state_->relu_max.empty()) {
         std::vector<af::array> dead;
-        for (const auto& [index, unit_max] : state_->relu_max)
-            dead.push_back(af::flat(af::count(unit_max <= 0.0f)).as(f32));
-        af::array joined = dead.front();
-        for (size_t i = 1; i < dead.size(); ++i) joined = af::join(0, joined, dead[i]);
-        const Tensor counts = Tensor::FromRowMajorFlatArray(joined, {dead.size()});
-        const ScopedArrayFireHostSyncAttribution attribution(ArrayFireHostSyncCategory::MetricScalarReadback,
-                                                             "TrainingHealth::DeadUnits");
-        const float* read = counts.ReadData<float>();
+        dead.reserve(state_->relu_max.size());
+        for (const auto& [index, unit_max] : state_->relu_max) {
+            if (static_cast<uint64_t>(unit_max.elements()) > (std::numeric_limits<uint32_t>::max)())
+                throw std::overflow_error("TrainingHealth: unit count outside ArrayFire count range");
+            dead.push_back(af::flat(af::count(unit_max <= 0.0f)).as(u32));
+            dead.back().eval();
+        }
+        const auto counts = ReadRecords<uint32_t>(dead, 1, u32, "TrainingHealth::DeadUnits", "dead_unit_counts");
         size_t k = 0;
         for (const auto& [index, unit_max] : state_->relu_max) {
             ReluHealth relu;
             relu.layer = index;
             relu.units = static_cast<long long>(unit_max.elements());
-            relu.dead = static_cast<long long>(std::llround(read[k++]));
+            relu.dead = counts[k++];
             health.relus.push_back(relu);
         }
     }

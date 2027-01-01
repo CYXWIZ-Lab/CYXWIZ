@@ -3,6 +3,7 @@
 #include "run_execution_device.h"
 #include "sequence_length_readers.h"
 #include "class_part_counts.h"
+#include "table_feature_order.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
@@ -348,6 +349,10 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         spdlog::info("TestExecutor: stopped while the data was being prepared");
         if (complete_cb) complete_cb(GetMetrics());
         return;
+    }
+    if (role.rows) {
+        const auto& names = TrainedFeatureNames(trained_ ? trained_->config : config_);
+        if (!names.empty()) CheckTableFeatureOrder(names, role.rows->FeatureColumnNames(), "Test");
     }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);
@@ -758,7 +763,13 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     if (UsesContinuousTargetMetrics(config_)) {
         // MAE / RMSE are the pass's device sums; the rows are read only
         // while the per-row table keeps them.
-        const size_t value_count = batch.size * output_width;
+        if (output_width == 0) throw std::invalid_argument("Run Test needs a positive regression output width");
+        const auto skip_table = [](TestingMetrics& m, const char* reason) {
+            std::vector<float>().swap(m.regression_truth);
+            std::vector<float>().swap(m.regression_predictions);
+            m.regression_width = 0;
+            m.regression_note = reason;
+        };
         // Kept up to kMaxRegressionValues per side (about 80 MB each); past
         // that the per-row table is skipped.
         constexpr size_t kMaxRegressionValues = 20'000'000;
@@ -766,15 +777,15 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
         UpdateMetrics([&](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
             if (!m.regression_note.empty()) return;
-            if (m.regression_truth.size() + value_count > kMaxRegressionValues) {
-                m.regression_truth.clear();
-                m.regression_predictions.clear();
-                m.regression_note = "Per-row results skipped: the test set has too many values to keep";
+            if (m.regression_truth.size() > kMaxRegressionValues ||
+                batch.size > (kMaxRegressionValues - m.regression_truth.size()) / output_width) {
+                skip_table(m, "Per-row results skipped because the test set has too many values to keep");
                 return;
             }
             keep = true;
         });
         if (!keep) return;
+        const size_t value_count = batch.size * output_width;
         const float* pred_data = predictions.Data<float>();
         const float* target_data = batch.labels.Data<float>();
         UpdateMetrics([&](TestingMetrics& m) {
@@ -783,9 +794,16 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
             const RegressionTargetTransform& transform = config_.regression_target_transform;
             m.regression_width = static_cast<int>(output_width);
             for (size_t i = 0; i < value_count; ++i) {
-                m.regression_truth.push_back(static_cast<float>(transform.InverseValue(target_data[i], i % output_width)));
-                m.regression_predictions.push_back(
-                    static_cast<float>(transform.InverseValue(pred_data[i], i % output_width)));
+                const double truth = transform.InverseValue(target_data[i], i % output_width);
+                const double predicted = transform.InverseValue(pred_data[i], i % output_width);
+                constexpr double limit = (std::numeric_limits<float>::max)();
+                if (!(std::abs(truth) <= limit && std::abs(predicted) <= limit)) {
+                    skip_table(m, "Per-row results skipped because a value in the original units is not finite "
+                                  "or exceeds the Float32 range");
+                    return;
+                }
+                m.regression_truth.push_back(static_cast<float>(truth));
+                m.regression_predictions.push_back(static_cast<float>(predicted));
             }
         });
         return;
@@ -802,6 +820,9 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
 
     const auto decision_mode =
         ClassificationDecisionModeForLoss(config_.loss_type);
+    const auto score_form = ModelPredictionForm(config_);
+    std::vector<float> probabilities;
+    probabilities.reserve(std::max<size_t>(output_width, 2));
 
     // Inputs Explain can use: not token ids (an Embedding's input).
     const bool token_ids = !config_.layers.empty() && (config_.layers.front().type == gui::NodeType::Embedding ||
@@ -821,19 +842,13 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
             ? static_cast<int>(target_classes[b])
             : ClassificationTargetClass(target_data + b * output_width, output_width, decision_mode);
 
-        // Get confidence
-        float confidence = ClassificationConfidence(
-            sample_pred, output_width, pred_class, decision_mode);
-
-        // Class probabilities for the ROC / PR curves
-        std::vector<float> probabilities;
+        // Curves, thresholds and confidence all refer to the same distribution.
+        probabilities.clear();
         const size_t classes = ClassificationClassProbabilities(
-            sample_pred, output_width, decision_mode, probabilities);
-        // The model's kept threshold and calibration (Results > Test).
-        if (!config_.decision.Empty() && classes >= 2) {
+            sample_pred, output_width, decision_mode, probabilities, score_form);
+        if (!config_.decision.Empty() && classes >= 2)
             pred_class = ApplyModelDecision(config_.decision, probabilities);
-            confidence = probabilities[static_cast<size_t>(pred_class)];
-        }
+        const float confidence = probabilities.at(static_cast<size_t>(pred_class));
 
         // Update metrics
         UpdateMetrics([&, pred_class, true_class, confidence, classes](TestingMetrics& m) {

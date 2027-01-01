@@ -48,8 +48,10 @@ The user's side is in
 
 ## Network
 
-The node connects to the gateway address the job names: the gateway of the
-Engine's [server address](../server-address.md). An `https://` address is
+The node connects to the CyxCloud of its own [server address](../server-address.md),
+or to the one in `network.cloud_gateway` ([settings](settings.md)). It never calls
+another address that a job names: when the Engine uses a different CyxCloud, the
+fetch fails and the message names both. An `https://` address is
 dialled over TLS; a plain `host:port` (a LAN) is plain gRPC. The access
 token is scoped to one dataset and expires with the reservation plus a few
 minutes, so a leaked job does not open the account's other data.

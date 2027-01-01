@@ -1,6 +1,7 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
 #include "../measure_history_json.h"
+#include "../model_parameter_count.h"
 #include "../path_text.h"
 #include <set>
 #include <limits>
@@ -12,6 +13,15 @@
 
 namespace cyxwiz {
 namespace formats {
+
+namespace {
+template <typename T>
+T InventoryCount(uint64_t value, const char* key) {
+    if (value > static_cast<uint64_t>((std::numeric_limits<T>::max)()))
+        throw std::overflow_error(std::string(key) + " exceeds the model inventory range");
+    return static_cast<T>(value);
+}
+}  // namespace
 
 
 
@@ -130,8 +140,8 @@ ModelManifest CyxModelFormat::JsonToManifest(const nlohmann::json& j) {
             j["model"].value("bert_encoder_has_attention_mask", false);
         manifest.bert_encoder_requires_token_type_ids =
             j["model"].value("bert_encoder_requires_token_type_ids", false);
-        manifest.num_parameters = j["model"].value("num_parameters", 0);
-        manifest.num_layers = j["model"].value("num_layers", 0);
+        manifest.num_parameters = ReadParameterCount(j["model"], "num_parameters");
+        manifest.num_layers = InventoryCount<int>(ReadParameterCount(j["model"], "num_layers"), "num_layers");
     }
 
     if (j.contains("training")) {
@@ -353,18 +363,21 @@ WeightsManifest CyxModelFormat::JsonToWeightsManifest(const nlohmann::json& j) {
     WeightsManifest manifest;
 
     manifest.version = j.value("version", "1.0");
-    manifest.total_tensors = j.value("total_tensors", 0);
-    manifest.total_bytes = j.value("total_bytes", 0);
+    manifest.total_tensors = InventoryCount<int>(ReadParameterCount(j, "total_tensors"), "total_tensors");
+    manifest.total_bytes = InventoryCount<size_t>(ReadParameterCount(j, "total_bytes"), "total_bytes");
 
     if (j.contains("tensors")) {
         for (const auto& t : j["tensors"]) {
             TensorMeta meta;
             meta.name = t.value("name", "");
-            meta.shape = t["shape"].get<std::vector<int64_t>>();
-            meta.dtype = static_cast<TensorDType>(t.value("dtype", 0));
-            meta.offset = t.value("offset", 0);
-            meta.size_bytes = t.value("size_bytes", 0);
-            manifest.tensors.push_back(meta);
+            meta.shape = ReadParameterShape(t.at("shape"));
+            const auto dtype = ReadParameterCount(t, "dtype");
+            if (dtype > static_cast<uint64_t>(TensorDType::Int4))
+                throw std::invalid_argument("Unknown tensor dtype in weights inventory");
+            meta.dtype = static_cast<TensorDType>(dtype);
+            meta.offset = InventoryCount<size_t>(ReadParameterCount(t, "offset"), "offset");
+            meta.size_bytes = InventoryCount<size_t>(ReadParameterCount(t, "size_bytes"), "size_bytes");
+            manifest.tensors.push_back(std::move(meta));
         }
     }
 
@@ -382,10 +395,16 @@ size_t TensorPayloadBytes(const std::vector<int64_t>& shape, TensorDType dtype) 
         default: throw std::runtime_error("Unsupported native tensor dtype");
     }
     if (shape.size()>8) throw std::runtime_error("Unsupported tensor rank");
+    bool empty = false;
     for (const auto dim : shape) {
-        if (dim<0 || (dim>0 && bytes>std::numeric_limits<size_t>::max()/static_cast<size_t>(dim)))
+        if (dim < 0) throw std::runtime_error("Invalid tensor dimensions/byte overflow");
+        if (dim == 0) empty = true;
+    }
+    if (empty) return 0;
+    for (const auto dim : shape) {
+        if (static_cast<uint64_t>(dim) > (std::numeric_limits<size_t>::max)() / bytes)
             throw std::runtime_error("Invalid tensor dimensions/byte overflow");
-        bytes*=static_cast<size_t>(dim);
+        bytes *= static_cast<size_t>(dim);
     }
     return bytes;
 }
@@ -410,6 +429,8 @@ std::vector<uint8_t> CyxModelFormat::SerializeTensorWithHeader(
 
     // Calculate total size
     size_t header_size = 4 + (8 * ndims) + 4;
+    if (data.size() > result.max_size() - header_size)
+        throw std::overflow_error("Tensor payload and header exceed the supported size");
     result.resize(header_size + data.size());
 
     // Write ndims
@@ -427,7 +448,7 @@ std::vector<uint8_t> CyxModelFormat::SerializeTensorWithHeader(
     offset += 4;
 
     // Write data
-    std::memcpy(result.data() + offset, data.data(), data.size());
+    if (!data.empty()) std::memcpy(result.data() + offset, data.data(), data.size());
 
     return result;
 }
@@ -475,7 +496,7 @@ bool CyxModelFormat::DeserializeTensorWithHeader(
         if (TensorPayloadBytes(shape,dtype)!=tensor_size) { last_error_="Tensor byte count mismatch"; return false; }
     } catch(const std::exception& e) { last_error_=e.what(); return false; }
     tensor_data.resize(tensor_size);
-    std::memcpy(tensor_data.data(), data.data() + offset, tensor_size);
+    if (tensor_size) std::memcpy(tensor_data.data(), data.data() + offset, tensor_size);
 
     return true;
 }
@@ -519,7 +540,7 @@ bool CyxModelFormat::Create(
 
     // Create weights directory
     WeightsManifest weights_manifest;
-    weights_manifest.total_tensors = static_cast<int>(weights.size());
+    weights_manifest.total_tensors = InventoryCount<int>(weights.size(), "total_tensors");
     weights_manifest.tensors.reserve(weights.size());
     size_t total_bytes = 0;
 
@@ -532,7 +553,7 @@ bool CyxModelFormat::Create(
         meta.dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
         auto serialized = SerializeTensorWithHeader(data, meta.shape, meta.dtype);
         meta.size_bytes = serialized.size();
-        total_bytes += meta.size_bytes;
+        total_bytes = InventoryCount<size_t>(CheckedParameterSum(total_bytes, meta.size_bytes), "total_bytes");
 
         // Generate filename (replace . and / with _)
         std::string filename = name;
@@ -759,8 +780,12 @@ bool CyxModelFormat::Extract(
         last_error_ = "Missing manifest.json";
         return false;
     }
-    std::string manifest_str(manifest_it->second.begin(), manifest_it->second.end());
-    manifest = JsonToManifest(nlohmann::json::parse(manifest_str));
+    try {
+        manifest = JsonToManifest(nlohmann::json::parse(manifest_it->second.begin(), manifest_it->second.end()));
+    } catch (const std::exception& e) {
+        last_error_ = std::string("Error parsing manifest.json: ") + e.what();
+        return false;
+    }
 
     // Parse graph.cyxgraph
     auto graph_it = files.find("graph.cyxgraph");
@@ -798,8 +823,14 @@ bool CyxModelFormat::Extract(
     // Load weights manifest
     auto weights_manifest_it = files.find("weights/manifest.json");
     if (weights_manifest_it != files.end()) {
-        std::string wm_str(weights_manifest_it->second.begin(), weights_manifest_it->second.end());
-        WeightsManifest weights_manifest = JsonToWeightsManifest(nlohmann::json::parse(wm_str));
+        WeightsManifest weights_manifest;
+        try {
+            const auto& bytes = weights_manifest_it->second;
+            weights_manifest = JsonToWeightsManifest(nlohmann::json::parse(bytes.begin(), bytes.end()));
+        } catch (const std::exception& e) {
+            last_error_ = std::string("Error parsing weights/manifest.json: ") + e.what();
+            return false;
+        }
 
         std::set<std::string> tensor_names;
         std::set<std::string> tensor_files;
@@ -958,6 +989,7 @@ ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool bin
     } catch (const std::exception& e) {
         result.valid = false;
         result.error_message = "Error parsing manifest: " + std::string(e.what());
+        return result;
     }
     if (const auto config = files.find("config.json"); config != files.end()) {
         try {

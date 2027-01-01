@@ -381,12 +381,14 @@ private:
     void RefreshCloudDatasets();
     void RefreshCloudFiles(const std::string& dataset_id);
     void PollCloudLists();
+    void CheckCloudAccount();
     cyxwiz::cloud_source_view::Input CloudInput() const;
     void ApplyCloudSource();
     struct CloudListTask;
     std::shared_ptr<CloudListTask> cloud_datasets_task_;
     std::shared_ptr<CloudListTask> cloud_files_task_;
     bool cloud_listed_ = false;
+    std::string cloud_account_;  // whose lists these are; empty: nobody is signed in
     std::vector<cyxwiz::cloud_source_view::DatasetRow> cloud_datasets_;  // drawn as they are
     std::string cloud_left_out_;  // that the list does not hold all datasets
     std::vector<cyxwiz::cloud_source_view::FileIn> cloud_files_;

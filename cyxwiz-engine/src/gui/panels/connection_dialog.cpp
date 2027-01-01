@@ -222,7 +222,10 @@ void ConnectionDialog::RenderNodeDiscoveryPanel() {
         show_search_filters_ = !show_search_filters_;
     }
     ImGui::SameLine();
-    ImGui::Text("| %zu nodes available", discovered_nodes_.size());
+    const auto count = [this](bool network::NodeDisplayInfo::*is) {
+        return static_cast<std::size_t>(std::count_if(discovered_nodes_.begin(), discovered_nodes_.end(), [is](const auto& node) { return node.*is; }));
+    };
+    ImGui::Text("| %s", NodeCountText(count(&network::NodeDisplayInfo::is_online), count(&network::NodeDisplayInfo::used_by_owner)).c_str());
 
     // Search filters (collapsible)
     if (show_search_filters_) {
@@ -270,6 +273,8 @@ void ConnectionDialog::RenderNodeTable() {
             ImGui::TableNextColumn();
             if (node.is_online) {
                 ImGui::TextColored(t.success, ICON_FA_CIRCLE " On");
+            } else if (node.used_by_owner) {
+                ImGui::TextColored(t.warning, ICON_FA_CIRCLE " Busy");
             } else {
                 ImGui::TextColored(t.pending, ICON_FA_CIRCLE " Off");
             }
@@ -279,6 +284,10 @@ void ConnectionDialog::RenderNodeTable() {
             if (ImGui::Selectable(node.name.c_str(), is_selected, ImGuiSelectableFlags_SpanAllColumns)) {
                 selected_node_index_ = i;
                 selected_node_id_ = node.node_id;
+            }
+            if (node.used_by_owner) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("Busy with its owner's own work");
             }
 
             // Device type
@@ -450,7 +459,7 @@ void ConnectionDialog::RefreshNodeList() {
     }
 
     spdlog::debug("Refreshing node list...");
-    if (client_->ListNodes(discovered_nodes_, true, 50)) {
+    if (client_->ListNodes(discovered_nodes_, true, 50, true)) {
         spdlog::debug("Discovered {} nodes", discovered_nodes_.size());
         // Keep the selection on the same node after the list changes.
         selected_node_index_ = -1;
