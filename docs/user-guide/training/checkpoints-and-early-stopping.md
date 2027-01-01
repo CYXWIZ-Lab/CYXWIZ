@@ -259,6 +259,9 @@ continued run then writes its own checkpoints and ends on its own best.
   A changed setting is named first ("the learning rate is 0.02; the
   checkpoint's run trained with 0.05"); "the checkpoint belongs to a
   different graph" is the reason only when no named setting changed.
+- A table whose number columns were renamed, moved, added or removed is refused
+  by the first that differs, also when it has no file: a model knows them by
+  their place.
 - A folder of images or recordings is checked by the files the run read
   from it. A checkpoint saved before the Engine recorded them cannot
   continue a run that reads a folder: start the run again, or, for images,

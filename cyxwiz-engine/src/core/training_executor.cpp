@@ -1313,9 +1313,20 @@ void TrainingExecutor::Train(
 
     // A table's columns by name, in the order the model learns them by: kept
     // with it for Run Test. Pins with names keep their own (part_reader.h).
-    if (active_train_ibatcher && !batchers_.sequences && !config_.HasFields())
-        if (auto step = NumberColumnsStep(kDataPart, active_train_ibatcher->FeatureColumnNames()))
-            config_.fitted_steps.push_back(std::move(*step));
+    // A run that goes on does so with the columns it began with, also a table
+    // without a file (the resume plan compares files); a warm start may take
+    // another table on purpose, and the log says what differs.
+    if (active_train_ibatcher && !batchers_.sequences && !config_.HasFields()) {
+        const std::vector<std::string> names = active_train_ibatcher->FeatureColumnNames();
+        const FittedStep* learned = names.empty() ? nullptr : FindFittedStep(source_steps, kNumberColumns, kDataPart);
+        const std::string other = learned ? NumberColumnsRefusal("The run reads the number columns of its table", *learned, names) : std::string();
+        if (!other.empty() && !resume_from_.empty()) {
+            fail_run("resume_failed: " + other);
+            return;
+        }
+        if (!other.empty()) spdlog::warn("TrainingExecutor: the run starts from a checkpoint that learned other columns. {}", other);
+        if (auto step = NumberColumnsStep(kDataPart, names)) config_.fitted_steps.push_back(std::move(*step));
+    }
 
     // A BCE on the rows the model reads (TOFIX222): a value outside 0 to 1
     // stops the run here, not its loss on the way down past 0.

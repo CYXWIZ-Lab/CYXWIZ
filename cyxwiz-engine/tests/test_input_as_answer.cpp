@@ -946,6 +946,14 @@ void TestOtherColumns(const fs::path& work) {
                 Tested(compiled(), whole.model, session, first), Tested(compiled(), rest.model, resumed, second), Tested(compiled(), kept.model, opened, third);
                 Check(Has(first, change.says) && Has(first, where == "on disk" ? file_set : where == "in memory" ? set : own_test) && second == first && third == first, "    and a table with a column " + change.what + " is refused: " + first + (second == first ? "" : " | resumed: " + second) + (third == first ? "" : " | checkpoint: " + third));
                 if (!change.same_width) continue;
+                if (where != "a Test table of its own") {  // whose change leaves Train's as it was
+                    const Run on = Train(compiled(), 3, {}, checkpoint, 0, identity);
+                    Check(Has(on.error, "resume_failed") && Has(on.error, change.says) && on.losses.empty(), "    the stopped run does not go on with it: " + on.error);
+                    auto fresh = compiled();
+                    fresh.initialize_from_checkpoint = checkpoint.string();
+                    const Run started = Train(fresh, 1);
+                    Check(started.error.empty() && started.losses.size() == 1, "    a new run may start from its weights " + started.error);
+                }
                 auto older = *session;
                 std::erase_if(older.config.fitted_steps, [](const auto& step) { return step.kind == cyxwiz::kNumberColumns; });
                 const auto metrics = Tested(compiled(), whole.model, std::optional(older), failure);
