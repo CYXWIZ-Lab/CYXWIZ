@@ -109,7 +109,8 @@ answer, and the model would learn the noise too.
 ## Find the odd rows
 
 1. Train on rows that are all normal: put those first in the table and turn
-   **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own.
+   **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own
+   to **Test** of the Data Split. It has the same columns, and needs no label.
 2. Run **Test**. In **Results > Test > Predictions** select **Largest errors first**:
    the rows with the largest **Row error** come to the top.
 3. To work on them, use the table `test_predictions`: `row_id` is the row in the

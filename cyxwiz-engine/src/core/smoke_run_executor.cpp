@@ -113,6 +113,7 @@ TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vecto
     auto& roles = config.dataset_roles;
     if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
         LaunchBlock block;
+        NameSuppliedRoleLabels(nodes, roles);
         if (!ValidateSuppliedRolePreflight(roles, config, block))
             throw std::runtime_error(block.error_message.empty() ? block.detail : block.error_message);
         ResolvedTabularDatasets sets;

@@ -593,10 +593,12 @@ bool ValidateSuppliedRoleLeakage(
     return true;
 }
 
+// `label_read`: a loss reads the label, so both tables hold it in one type.
 bool ValidateSuppliedRoleSchema(
     const cyxwiz::ResolvedDatasetRole& train_role,
     const cyxwiz::ResolvedDatasetRole& role,
     const char* role_name,
+    bool label_read,
     LaunchBlock& launch_result) {
     if (!role.IsSupplied()) return true;
 
@@ -648,7 +650,7 @@ bool ValidateSuppliedRoleSchema(
     const std::string train_label_name = train_label ? train_label->name() : std::string();
     const std::string role_label_name = role_label ? role_label->name() : std::string();
 
-    if (train_label && role_label && !train_label->type()->Equals(role_label->type())) {
+    if (label_read && train_label && role_label && !train_label->type()->Equals(role_label->type())) {
         SetBlockedStatus(
             launch_result,
             std::string(role_name) + " dataset label mismatch",
@@ -710,6 +712,11 @@ bool ValidateSequenceLaunchColumns(
     const std::string& dataset_name,
     const cyxwiz::TrainingConfiguration& config, std::string& error_message);
 
+void NameSuppliedRoleLabels(const std::vector<MLNode>& nodes, cyxwiz::ResolvedDatasetRoles& roles) {
+    for (auto* role : {&roles.dev, &roles.test})
+        if (role->IsSupplied()) role->label_column = FindGraphLabelColumn(nodes, role->dataset_name, role->source_node_id);
+}
+
 void ResolveSuppliedRoleInputs(cyxwiz::ResolvedDatasetRoles& roles) {
     std::vector<int8_t> parts;
     if (auto arrow_ds = GraphArrowDataset(roles.train.dataset_name)) {
@@ -740,6 +747,11 @@ bool ValidateSuppliedRolePreflight(
     auto& pairs = roles.pair_audit;
     pairs = {};
     ResolveSuppliedRoleInputs(roles);
+    // A model that learns its own input asks no table for a label.
+    const bool label_read = config.target.origin != TargetOrigin::Input;
+    for (auto* role : {&roles.dev, &roles.test})
+        if (!label_read && role->IsSupplied() && !ResolveRoleLabelField(FindGraphDatasetSchema(role->dataset_name), role->label_column))
+            role->label_column.clear();
     auto& manifest = roles.manifest;
     if (config.sequence_batch.enabled) {
         // Sequence inputs own token/tag/POS contracts, not numeric feature/label
@@ -784,7 +796,7 @@ bool ValidateSuppliedRolePreflight(
     if (test_joined) pairs.test.kind = PairCheck::Joined;
     if (!dev_joined) {
         if (!ValidateSuppliedRoleSchema(
-                roles.train, roles.dev, "Dev", launch_result)) {
+                roles.train, roles.dev, "Dev", label_read, launch_result)) {
             manifest.dev_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.dev_status_reason = launch_result.error_message;
@@ -794,7 +806,7 @@ bool ValidateSuppliedRolePreflight(
     }
     if (!test_joined) {
         if (!ValidateSuppliedRoleSchema(
-                roles.train, roles.test, "Test", launch_result)) {
+                roles.train, roles.test, "Test", label_read, launch_result)) {
             manifest.test_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.test_status_reason = launch_result.error_message;

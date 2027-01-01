@@ -1335,8 +1335,10 @@ MainWindow::MainWindow()
                     return input;
                 }
                 cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
-                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
+                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
+                    cyxwiz::NameSuppliedRoleLabels(rebuild ? document.nodes : nodes, config.dataset_roles);
                     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+                }
                 const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
                 const auto canvas = feeder < 0 ? std::string{} : node_editor_->CurrentRunResult(feeder).value_or(std::string{});
                 const auto root = project.GetProjectRoot();
@@ -7156,6 +7158,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // As Train's preflight: supplied Test rows the pipeline run joined to the
     // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
     // input without its own Label column reads the training label.
+    cyxwiz::NameSuppliedRoleLabels(nodes, config.dataset_roles);
     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
     const bool own_test = config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training;
     tested_dataset_ = own_test ? config.dataset_roles.test.dataset_name : dataset_name;

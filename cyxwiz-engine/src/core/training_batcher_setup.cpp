@@ -857,11 +857,14 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
     const int num_workers = ClampNumWorkersToPlatform(config.num_workers);
     const RoleTransform train_transform = BuildRoleTransform(config, label_policy);
     const RowOrderSettings held_out_order = HeldOutOrder(TableLoaderOrder(config, batch_size));
+    const auto label_of = [&config](const DatasetSourceRef& role) {
+        return config.target.origin == TargetOrigin::Input ? std::string() : role.label_column;
+    };
     try {
         const auto make_arrow_role = [&](const std::shared_ptr<ArrowDataset>& dataset,
                                          const DatasetSourceRef& role, const char* role_name) {
             auto batcher = std::make_unique<ArrowDatasetBatcher>(
-                dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
+                dataset, label_of(role), batch_size, false, 1.0f, true, "", 0,
                 num_workers, BatcherPhase::Train, 0.0f,
                 held_out_order.seed, false, "none", "max", 42, label_policy);
             batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
@@ -871,7 +874,7 @@ ResolvedTabularBatcherBuildResult BuildResolvedTabularTrainingBatchers(
         const auto make_parquet_role = [&, batch_size](const std::shared_ptr<ParquetBackedDataset>& dataset,
                                                        const DatasetSourceRef& role, const char* role_name) {
             auto batcher = std::make_unique<ParquetArrowBatcher>(
-                dataset, role.label_column, batch_size, false, 1.0f, true, "", 0,
+                dataset, label_of(role), batch_size, false, 1.0f, true, "", 0,
                 num_workers, BatcherPhase::Train, 0.0f, held_out_order.seed, label_policy);
             batcher->SetRoleTransform(SuppliedRoleTransform(config, train_transform, role, role_name));
             batcher->SetLoader(held_out_order);

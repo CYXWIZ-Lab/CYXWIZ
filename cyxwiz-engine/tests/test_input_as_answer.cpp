@@ -794,6 +794,43 @@ void TestStepsBeforeSplit(const fs::path& work) {
     Check(divided(direct) && normalized == direct, "a label of words beside the rows divides them by its words, with a Normalize on the way to Targets too " + error);
 }
 
+// A Validation or Test table of its own may name another label, or have none.
+void TestTablesOfTheirOwn() {
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const auto six = [](int from, int rows, const std::string& more) {
+        const auto all = Rows(from + rows)->Slice(from);
+        std::vector<std::pair<std::string, Column>> columns;
+        for (const char* name : {"a", "b", "c", "d", "e", "f"}) columns.push_back({name, all->GetColumnByName(name)});
+        if (!more.empty()) columns.push_back({more, more == "w" ? all->GetColumnByName("label") : all->GetColumnByName("r")});
+        return TableOf(columns);
+    };
+    for (const std::string label : {"", "y", "z", "w"}) registry.RegisterArrowTable(six(0, 60, label), "own_answer_train_" + label), registry.RegisterArrowTable(six(60, 20, label), "own_answer_test_" + label);
+    float expected = -1.0f;
+    for (const auto& [train, test, answer] : std::vector<std::tuple<std::string, std::string, std::string>>{{"y", "y", "Data"}, {"y", "z", "Data"}, {"y", "", "Data"}, {"", "y", "Data"}, {"y", "w", "Data"}, {"y", "z", "Labels"}}) {
+        Model m = Squeezed("", "Data", answer, 2, T::MSELoss, answer == "Data" ? 6 : 1, {{"dataset_name", "own_answer_train_" + train}, {"label_column", train}});
+        const int other = m.Add(T::DataInput, "Test rows", {{"dataset_name", "own_answer_test_" + test}, {"label_column", test}, {"file_category", "tabular"}, {"data_loaded", "true"}});
+        m.g.Link(other, m.g.split, 0, 2);
+        auto config = Compiled(m);
+        config.dataset_roles.train.label_column = train;  // as Train sets them
+        cyxwiz::NameSuppliedRoleLabels(m.g.nodes, config.dataset_roles);
+        cyxwiz::LaunchBlock block;
+        const bool let_in = !config.HasErrors() && cyxwiz::ValidateSuppliedRolePreflight(config.dataset_roles, config, block);
+        const Run run = Train(config, 2);
+        if (expected < 0.0f || answer == "Labels") expected = run.metrics.test_loss;
+        Check(let_in && run.error.empty() && run.losses.size() == 2 && run.metrics.test_loss == expected,
+              "a loss on " + answer + ", Train with the label '" + train + "', a Test table with '" + test + "': tested on its rows, " + std::to_string(run.metrics.test_loss) + " " + Errors(config) + block.error_message + run.error);
+        auto again = Compiled(m);  // as Run Test reads them
+        again.dataset_roles.train.label_column = train;
+        cyxwiz::NameSuppliedRoleLabels(m.g.nodes, again.dataset_roles);
+        cyxwiz::ResolveSuppliedRoleInputs(again.dataset_roles);
+        std::string failure;
+        const auto metrics = run.error.empty() ? Tested(again, run.model, &run, failure) : cyxwiz::TestingMetrics{};
+        Check(failure.empty() && run.error.empty() && metrics.total_samples == 20 && Near(metrics.test_loss, expected), "    and so does Run Test, " + std::to_string(metrics.test_loss) + " " + failure);
+        const auto smoke = cyxwiz::SmokeRunExecutor{}.Run(Compiled(m), m.g.nodes, m.g.links, "own_answer", 10);
+        Check(smoke.success, "    and a Smoke Run lets it in, " + smoke.summary);
+    }
+}
+
 // --- The other ways to run it ----------------------------------------------
 
 void TestSmokeRun() {
@@ -876,6 +913,7 @@ int main() {
         TestWindows();
         TestUnreadLabel(work);
         TestStepsBeforeSplit(work);
+        TestTablesOfTheirOwn();
         TestSmokeRun();
         TestBalance();
         TestExport();

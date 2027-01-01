@@ -700,16 +700,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         config.dataset_roles.train.dataset_name = dataset_name;
     }
     config.dataset_roles.train.label_column = label_column;
-    if (config.dataset_roles.dev.IsSupplied()) {
-        config.dataset_roles.dev.label_column = FindLabelColumn(
-            nodes, config.dataset_roles.dev.dataset_name,
-            config.dataset_roles.dev.source_node_id);
-    }
-    if (config.dataset_roles.test.IsSupplied()) {
-        config.dataset_roles.test.label_column = FindLabelColumn(
-            nodes, config.dataset_roles.test.dataset_name,
-            config.dataset_roles.test.source_node_id);
-    }
+    cyxwiz::NameSuppliedRoleLabels(nodes, config.dataset_roles);
 
     auto validate_supplied_role = [&registry](const cyxwiz::ResolvedDatasetRole& role,
                                               const char* role_name,
