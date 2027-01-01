@@ -3,8 +3,14 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
+#include <arrayfire.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -26,7 +32,7 @@ void CheckShape(const cyxwiz::Tensor& tensor,
 }
 
 void CheckNear(float actual, float expected, float tolerance, const std::string& message) {
-    if (std::fabs(actual - expected) > tolerance) {
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > tolerance) {
         std::cerr << "FAIL: " << message
                   << " actual=" << actual
                   << " expected=" << expected
@@ -193,9 +199,146 @@ void CheckIndexSelection() {
     CheckShape(head.model->Forward(MakeRangeTensor({2, 6})), {2, 2}, "Dense reads just the two selected features");
 }
 
+void CheckSelectionGradients(const char* path) {
+    using namespace cyxwiz;
+    nlohmann::json trace = nlohmann::json::array();
+    auto check = [&](std::vector<size_t> shape, int dim, std::vector<int> indices) {
+        const size_t axis = static_cast<size_t>(dim < 0 ? static_cast<int>(shape.size()) + dim : dim + 1);
+        auto out_shape = shape;
+        out_shape[axis] = indices.size();
+        TensorShapeModule module(TensorShapeOp::IndexSelect, {}, dim, indices);
+        auto x = Tensor::FromRowMajorFlatArray(MakeRangeTensor(shape).GetRowMajorFlatArray(), shape);
+        auto dy = Tensor::FromRowMajorFlatArray(MakeRangeTensor(out_shape).GetRowMajorFlatArray() * 0.25f - 3.5f,
+                                                 out_shape);
+        const Tensor y = module.Forward(x);
+        const Tensor dx = module.Backward(dy);
+        CheckShape(y, out_shape, "selection output shape");
+        CheckShape(dx, shape, "selection gradient shape");
+        Check(!x.HasCurrentHostData() && !y.HasCurrentHostData() && !dy.HasCurrentHostData() &&
+              !dx.HasCurrentHostData(), "IndexSelect must keep data and gradients on ArrayFire");
+
+        size_t stride = 1;
+        for (size_t i = axis + 1; i < shape.size(); ++i) stride *= shape[i];
+        std::vector<float> expected(x.NumElements(), 0.f);
+        for (size_t i = 0; i < y.NumElements(); ++i) {
+            int index = indices[(i / stride) % indices.size()];
+            if (index < 0) index += static_cast<int>(shape[axis]);
+            const size_t at = (i / stride / indices.size() * shape[axis] + static_cast<size_t>(index)) * stride
+                              + i % stride;
+            Check(y.At(i) == x.At(at), "selection must preserve row-major slices");
+            expected[at] += dy.At(i);
+        }
+        for (size_t i = 0; i < expected.size(); ++i)
+            Check(dx.At(i) == expected[i], "gradient must sum every contribution at each selected position");
+        if (path) {
+            auto values = [](const Tensor& t) {
+                const auto* p = t.ReadData<float>();
+                return std::vector<float>(p, p + t.NumElements());
+            };
+            trace.push_back({{"shape", shape}, {"dim", dim}, {"indices", indices},
+                             {"x", values(x)}, {"y", values(y)}, {"dy", values(dy)}, {"dx", values(dx)}});
+        }
+    };
+    check({2, 8, 32}, 0, {0});
+    check({1, 3, 5}, -1, {3, 0, -2, -1});
+    check({2, 4, 3}, 0, {2, 0, -2, 1, 0});
+    check({3, 1}, 0, {0, -1, 0});
+    check({1, 4}, 0, {-1, 0, 1});
+    check({2, 3, 4, 5}, 1, {3, 1, -1});
+    check({2, 3, 4, 5}, 2, {4, 1, 2, 1});
+    check({2, 2, 3, 4, 2}, 1, {0, 1, -3});
+    if (path) {
+        std::ofstream out(path);
+        out << trace;
+        out.close();
+        Check(out.good(), "unable to write selection trace");
+    }
+
+    auto reject = [](auto attempt, const char* reason) {
+        try { attempt(); } catch (const std::exception&) { return; }
+        Check(false, reason);
+    };
+    TensorShapeModule select(TensorShapeOp::IndexSelect, {}, 0, {2, 0});
+    const auto input = MakeRangeTensor({2, 3});
+    const auto grad = MakeRangeTensor({2, 2});
+    reject([&] { select.Backward(grad); }, "selection backward requires a forward pass");
+    select.Forward(input);
+    reject([&] { select.Backward(MakeRangeTensor({1, 4})); }, "selection gradient axes must match");
+    reject([&] { select.Forward(grad); }, "an invalid index must fail");
+    reject([&] { select.Backward(grad); }, "a failed selection must clear the old gradient route");
+    select.Forward(input);
+    CheckShape(select.Backward(grad), {2, 3}, "selection should recover on a new valid batch");
+    reject([&] { select.Backward(Tensor::Ones({2, 2}, DataType::Int32)); },
+           "integer labels must not be treated as differentiable gradients");
+    const size_t too_large = static_cast<size_t>(std::numeric_limits<int>::max()) + 1;
+    reject([&] { select.Forward(Tensor(std::vector<size_t>{0, too_large})); },
+           "check the selected extent before narrowing");
+
+    if (af::isDoubleAvailable(af::getDevice())) {
+        // Scalar At/Set used to lose the low bit before adding the negative alias.
+        TensorShapeModule precise(TensorShapeOp::IndexSelect, {}, 0, {1, 0, -2});
+        const double values[] = {16777217., 0.5, -16777216.};
+        const Tensor data({1, 3}, values, DataType::Float64);
+        precise.Forward(data);
+        const auto dx = precise.Backward(data);
+        Check(dx.GetDataType() == DataType::Float64 && dx.ReadData<double>()[1] == 1.,
+              "Float64 selection gradients must not round through Float32");
+    }
+
+    ReshapeModule reshape({3});
+    reshape.Forward(input);
+    reject([&] { reshape.Backward(MakeRangeTensor({1, 6})); }, "reshape gradient must preserve the batch");
+    reject([&] { reshape.Forward(grad); }, "invalid reshape should fail");
+    reject([&] { reshape.Backward(grad); }, "a failed reshape must clear the old gradient route");
+}
+
+void BenchmarkSelection() {
+    using namespace cyxwiz;
+    using Clock = std::chrono::steady_clock;
+    const Tensor x = MakeRangeTensor({16, 64, 128});
+    x.GetSemanticArray().eval();
+    auto measure = [&](const char* mode, std::vector<int> indices) {
+        TensorShapeModule module(TensorShapeOp::IndexSelect, {}, 0, indices);
+        const std::vector<size_t> shape{16, indices.size(), 128};
+        const auto values = af::constant(1.f, 16, static_cast<dim_t>(indices.size()), 128);
+        values.eval();
+        double first = 0;
+        std::vector<double> timings;
+        Tensor dx;
+        for (int i = 0; i < 14; ++i) {
+            const Tensor dy = Tensor::FromSemanticArray(values, shape);
+            af::sync();
+            const auto start = Clock::now();
+            const auto y = module.Forward(x);
+            dx = module.Backward(dy);
+            af::sync();
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            CheckShape(y, shape, "benchmark selection shape");
+            if (i == 0) first = ms;
+            if (i >= 3) timings.push_back(ms);
+        }
+        std::sort(timings.begin(), timings.end());
+        std::cout << nlohmann::json{{"mode", mode}, {"shape", x.Shape()}, {"indices", indices},
+                                    {"first_ms", first}, {"median_ms", timings[timings.size() / 2]},
+                                    {"host_gradient", dx.HasCurrentHostData()}} << '\n';
+        Check(af::sum<float>(dx.GetSemanticArray()) == static_cast<float>(16 * indices.size() * 128),
+              "benchmark must preserve the total gradient");
+    };
+    measure("first", {0});
+    measure("unique", {4, 0, 8, 12, 3, 7, 11, 19});
+    measure("repeated", {4, 0, 8, 12, 4, 7, 8, 19});
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--bench-select") {
+        BenchmarkSelection();
+        return 0;
+    }
+    Check(argc == 1 || (argc == 3 && std::string(argv[1]) == "--dump-select"),
+          "usage: test_tensor_reshape_runtime_contract [--dump-select trace.json | --bench-select]");
+    CheckSelectionGradients(argc == 3 ? argv[2] : nullptr);
     CheckIndexSelection();
     {
         cyxwiz::Tensor input = MakeRangeTensor({2, 6});

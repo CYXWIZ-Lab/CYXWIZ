@@ -5,8 +5,6 @@ std::map<Route, size_t> length_routes;
 std::map<size_t, std::string> length_inputs;
 
 void Routes(const IExecutableModel& model) {
-    if (model.ReadsSequenceLengths() && model.TokenPadId())
-        throw std::invalid_argument("ONNX attention needs explicit lengths, not inferred token lengths");
     for (const auto& route : model.SequenceLengthRoutes()) {
         if (route.made_by || !length_routes.emplace(Route{route.module_index, route.slot}, route.field).second)
             throw std::invalid_argument("ONNX cannot export computed or duplicate length routes");
@@ -143,8 +141,18 @@ Value Attention(AttentionModule& module, size_t i, const Value& q, const Value& 
         if (key_lengths.empty() != value_lengths.empty())
             throw std::invalid_argument(prefix + "Cross Attention requires both Key and Value lengths");
     }
-    const int64_t width = ExportDimension(module.EmbedDim());
-    const int64_t heads = ExportDimension(module.NumHeads());
+    return ProjectAttention(prefix, q, k, v, options, key_lengths, value_lengths,
+                            module.EmbedDim(), module.NumHeads(), module.Projections());
+}
+
+// The encoder owns an attention layer directly. Share the projection,
+// scale and mask path with standalone attention, without constructing a module.
+Value ProjectAttention(const std::string& prefix, const Value& q, const Value& k, const Value& v,
+                       const MultiHeadAttentionOptions& options, const std::string& key_lengths,
+                       const std::string& value_lengths, size_t embed_dim, size_t num_heads,
+                       MultiHeadAttentionLayer::ProjectionViews projections) {
+    const int64_t width = ExportDimension(embed_dim);
+    const int64_t heads = ExportDimension(num_heads);
     if (!heads || !width || width % heads || q.shape.size() != 2 || k.shape.size() != 2 ||
         q.shape[1] != width || k.shape[1] != width || k.shape != v.shape)
         throw std::invalid_argument(prefix + "Attention needs Query [Q,E] and matching Key and Value [K,E]");
@@ -153,13 +161,12 @@ Value Attention(AttentionModule& module, size_t i, const Value& q, const Value& 
     if (kv <= 0 || heads % kv) throw std::invalid_argument(prefix + "invalid attention head groups");
     const int64_t groups = heads / kv;
     const bool grouped = groups != 1;
-    attention_dimensions::Elements({module.NumHeads(), static_cast<size_t>(q.shape[0]),
+    attention_dimensions::Elements({num_heads, static_cast<size_t>(q.shape[0]),
                                     static_cast<size_t>(k.shape[0])}, "ONNX attention scores");
-    const auto projections = module.Projections();
     const auto project = [&](const std::string& x, const std::string& suffix,
                              MultiHeadAttentionLayer::Projection p, int64_t out) {
         const auto& dims = p.weight.Shape();
-        if (dims.size() != 2 || dims[0] != static_cast<size_t>(out) || dims[1] != module.EmbedDim())
+        if (dims.size() != 2 || dims[0] != static_cast<size_t>(out) || dims[1] != embed_dim)
             throw std::invalid_argument(prefix + "attention projection has the wrong shape");
         auto* transpose = make_node("Transpose");
         parameter(transpose, prefix + "W_" + suffix, p.weight);

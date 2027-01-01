@@ -206,12 +206,14 @@ Sequential model container for building neural networks
 | `add_gru(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0) -> None` | Add a batch-first GRU |
 | `add_hardsigmoid(self: Sequential) -> None` | Add a Hardsigmoid activation |
 | `add_hardswish(self: Sequential) -> None` | Add a Hardswish activation |
+| `add_index_select(self: Sequential, dim: int, indices: Sequence[int]) -> None` | Select indices on a sample axis (0 is steps in [batch, steps, features]). Negative axes and indices count from the end. Backward sums gradients for repeated indices. |
 | `add_leaky_relu(self: Sequential, negative_slope: float = 0.009999999776482582) -> None` | Add a LeakyReLU activation |
 | `add_linear(self: Sequential, in_features: int, out_features: int, use_bias: bool = True) -> None` | Add a Linear layer |
 | `add_lstm(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0) -> None` | Add a batch-first LSTM |
 | `add_mish(self: Sequential) -> None` | Add a Mish activation |
 | `add_relu(self: Sequential) -> None` | Add a ReLU activation |
 | `add_relu6(self: Sequential) -> None` | Add a ReLU6 activation |
+| `add_reshape(self: Sequential, sample_shape: Sequence[int]) -> None` | Reshape each sample to positive dimensions while preserving the batch, including a batch of one. |
 | `add_rnn(self: Sequential, input_size: int, hidden_size: int, num_layers: int = 1, bidirectional: bool = False, return_sequences: bool = False, dropout: float = 0.0, nonlinearity: str = 'tanh') -> None` | Add a batch-first RNN with tanh or relu |
 | `add_sigmoid(self: Sequential) -> None` | Add a Sigmoid activation |
 | `add_softmax(self: Sequential, dim: int = -1) -> None` | Add a Softmax activation |

@@ -29,6 +29,12 @@ public:
     // empty) once their owner has used them; the next Backward makes new ones.
     void ReleaseGradients();
     std::string GetName() const override { return "Dense"; }
+    struct ParameterViews {
+        const Tensor& weight;
+        const Tensor* bias;
+    };
+    ParameterViews Parameters() const & { return {weights_, use_bias_ ? &bias_ : nullptr}; }
+    ParameterViews Parameters() const && = delete;
 
 private:
     int in_features_;

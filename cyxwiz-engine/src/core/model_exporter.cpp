@@ -1214,6 +1214,8 @@ struct OnnxWriter {
     int opset;
     ExportResult& result;
     bool write_weights;
+    // Sinusoidal position tables are constants, not trainable parameters.
+    size_t position_bytes = 0;
 
     static uint64_t Width(const Shape& sample) {
         if (sample.size() >= static_cast<size_t>((std::numeric_limits<int>::max)()))
@@ -1252,7 +1254,7 @@ struct OnnxWriter {
         if (tensor.GetDataType() != DataType::Float32)
             throw std::invalid_argument(name + " must be Float32 for ONNX export");
         const size_t bytes = CountExportTensor(result, tensor);
-        if (result.total_tensor_bytes > static_cast<size_t>((std::numeric_limits<int>::max)()))
+        if (result.total_tensor_bytes > static_cast<size_t>((std::numeric_limits<int>::max)()) - position_bytes)
             throw std::overflow_error("ONNX weights exceed the single protobuf size limit");
         node->add_input(name);
         auto* init = graph->add_initializer();
@@ -1292,6 +1294,21 @@ struct OnnxWriter {
         const std::string prefix = "layer" + std::to_string(i) + ".";
         if (!module) throw std::invalid_argument(prefix + "missing module");
         const auto& type = typeid(*module);
+        if (type == typeid(EmbeddingModule)) {
+            if (!inferred || i != 0)
+                throw std::invalid_argument(prefix + "Embedding requires an Int32 token input at the start of a stack");
+            return TokenEmbedding(prefix, *static_cast<EmbeddingModule*>(module), std::move(value));
+        }
+        if (type == typeid(PositionalEncodingModule))
+            return Positions(prefix, *static_cast<PositionalEncodingModule*>(module), std::move(value));
+        if (type == typeid(TransformerEncoderModule))
+            return Encoder(prefix, *static_cast<TransformerEncoderModule*>(module), i, std::move(value));
+        if (type == typeid(TimeDistributedDenseModule))
+            return TokenClassifier(prefix, *static_cast<TimeDistributedDenseModule*>(module), std::move(value));
+        if (type == typeid(TensorShapeModule))
+            return Select(prefix, *static_cast<TensorShapeModule*>(module), std::move(value));
+        if (type == typeid(ReshapeModule))
+            return ReshapeSample(prefix, *static_cast<ReshapeModule*>(module), std::move(value));
         if (type == typeid(MultiHeadAttentionModule))
             return Attention(*static_cast<MultiHeadAttentionModule*>(module), i, value, value, value);
         if (type == typeid(DropoutModule)) {
@@ -1448,6 +1465,7 @@ struct OnnxWriter {
     }
 
 #include "onnx_attention.inl"
+#include "onnx_bert.inl"
 #include "onnx_graph_merge.inl"
 
     // Preserve source pins through a split. The native executor uses two
@@ -1658,9 +1676,12 @@ void BuildOnnxModel(onnx::ModelProto& proto, SequentialModel* stack, IExecutable
     if (opset < 7 || opset > 20) throw std::invalid_argument("ONNX export supports opsets 7 through 20");
     if (options.quantization != Quantization::None)
         throw std::invalid_argument("ONNX export supports unquantized Float32 weights only");
-    if (options.token_pad_id || std::any_of(options.sequence_length_readers.begin(),
-                                             options.sequence_length_readers.end(), [](bool read) { return read; }))
-        throw std::invalid_argument("ONNX needs explicit sequence length routes, not token padding metadata");
+    const auto pad_id = executable && executable->ReadsSequenceLengths() ? executable->TokenPadId() : std::nullopt;
+    if (options.token_pad_id && options.token_pad_id != pad_id)
+        throw std::invalid_argument("ONNX token padding metadata does not match the trained model");
+    if (pad_id && (!stack || !stack->Size() || !dynamic_cast<EmbeddingModule*>(stack->GetModule(0)) ||
+                   *pad_id < (std::numeric_limits<int32_t>::min)() || *pad_id > (std::numeric_limits<int32_t>::max)()))
+        throw std::invalid_argument("ONNX inferred lengths require an Int32 token embedding stack");
     proto.set_ir_version(opset >= 19 ? 9 : 8);
     proto.set_producer_name("CyxWiz Engine");
     proto.set_producer_version("0.2.0");
@@ -1670,8 +1691,25 @@ void BuildOnnxModel(onnx::ModelProto& proto, SequentialModel* stack, IExecutable
     auto* graph = proto.mutable_graph();
     graph->set_name(options.model_name.empty() ? "cyxwiz_model" : options.model_name);
 
-    OnnxWriter writer{graph, opset, result, write_weights, {}, {}};
+    OnnxWriter writer{graph, opset, result, write_weights, 0, {}, {}};
     if (executable) writer.Routes(*executable);
+    // The package records one flag per reader module. The live executable
+    // supplies the actual routes. Never invent a route from an export flag.
+    if (!options.sequence_length_readers.empty()) {
+        size_t reader = 0;
+        if (pad_id) {
+            for (size_t i = 0; i < stack->Size(); ++i) {
+                if (!dynamic_cast<SequenceLengthReader*>(stack->GetModule(i))) continue;
+                if (reader == options.sequence_length_readers.size() ||
+                    options.sequence_length_readers[reader++] != writer.length_routes.contains({i, 0}))
+                    throw std::invalid_argument("ONNX length reader flags disagree with the trained token stack");
+            }
+        }
+        if ((pad_id && reader != options.sequence_length_readers.size()) ||
+            (!pad_id && std::any_of(options.sequence_length_readers.begin(), options.sequence_length_readers.end(),
+                                    [](bool read) { return read; })))
+            throw std::invalid_argument("ONNX needs compiled length routes for token padding metadata");
+    }
     OnnxWriter::Shape input;
     if (options.trained_config) input = options.trained_config->input_shape;
     OnnxWriter::Value output;
@@ -1679,16 +1717,21 @@ void BuildOnnxModel(onnx::ModelProto& proto, SequentialModel* stack, IExecutable
         result.num_layers = ExportLayerCount(stack->Size());
         output = {"input", input};
         if (!writer.length_routes.empty()) output.padded_field = 0;
-        if (output.padded_field) writer.LengthInput(0, "lengths");
+        if (pad_id) writer.TokenLengths(output.name, static_cast<int32_t>(*pad_id));
+        else if (output.padded_field) writer.LengthInput(0, "lengths");
         bool has_projection = false;
         for (size_t i = 0; i < stack->Size(); ++i) {
             auto* module = stack->GetModule(i);
             output = writer.Unary(module, i, std::move(output), &input);
-            if (typeid(*module) == typeid(LinearModule) || typeid(*module) == typeid(MultiHeadAttentionModule))
+            if (typeid(*module) == typeid(LinearModule) || typeid(*module) == typeid(MultiHeadAttentionModule) ||
+                typeid(*module) == typeid(TransformerEncoderModule) || typeid(*module) == typeid(TimeDistributedDenseModule))
                 has_projection = true;
         }
         if (!has_projection) throw std::invalid_argument("ONNX dense export requires a Linear layer or attention");
-        OnnxBatch(graph->add_input(), "input", input);
+        auto* source = graph->add_input();
+        OnnxBatch(source, "input", input);
+        if (typeid(*stack->GetModule(0)) == typeid(EmbeddingModule))
+            source->mutable_type()->mutable_tensor_type()->set_elem_type(onnx::TensorProto::INT32);
     } else {
         auto* model = dynamic_cast<GraphExecutableModel*>(executable);
         if (!model) throw std::invalid_argument("ONNX needs a layer stack or a compiled graph");
@@ -1729,19 +1772,36 @@ void BuildOnnxModel(onnx::ModelProto& proto, SequentialModel* stack, IExecutable
     const size_t limit = static_cast<size_t>((std::numeric_limits<int>::max)());
     const size_t encoded = proto.ByteSizeLong();
     // Validation omits raw initializer data. Account for its payload too.
-    if (encoded > limit || (!write_weights && result.total_tensor_bytes > limit - encoded))
+    if (encoded > limit || (!write_weights && result.total_tensor_bytes + writer.position_bytes > limit - encoded))
         throw std::overflow_error("ONNX model exceeds the single protobuf size limit");
 }
 
 }  // namespace
 #endif
 
+ModelExporter::OnnxInput ModelExporter::DescribeOnnxInput(IExecutableModel& model) {
+    OnnxInput input;
+    const bool stack = model.AsSequentialModel() != nullptr;
+    if (!stack) input.minimum_opset = 13;
+    for (size_t i = 0; i < model.LayerCount(); ++i) {
+        const auto* layer = model.LayerModule(i);
+        if (!layer) continue;
+        const auto& type = typeid(*layer);
+        if (i == 0 && stack && type == typeid(EmbeddingModule)) input.token_ids = true;
+        if (type == typeid(TransformerEncoderModule) || type == typeid(LayerNormModule))
+            input.minimum_opset = 17;
+        if (type == typeid(TransformerEncoderModule) || type == typeid(CrossAttentionModule) ||
+            type == typeid(MultiHeadAttentionModule))
+            input.attention = true;
+        if (input.token_ids || input.attention || type == typeid(TensorShapeModule) ||
+            type == typeid(TimeDistributedDenseModule))
+            input.minimum_opset = std::max(input.minimum_opset, 13);
+    }
+    return input;
+}
+
 bool ModelExporter::IsAttentionGraph(IExecutableModel& model) {
-    if (model.HeadCount() != 1) return false;
-    for (size_t i = 0; i < model.LayerCount(); ++i)
-        if (dynamic_cast<CrossAttentionModule*>(model.LayerModule(i)) ||
-            dynamic_cast<MultiHeadAttentionModule*>(model.LayerModule(i))) return true;
-    return false;
+    return model.HeadCount() == 1 && DescribeOnnxInput(model).attention;
 }
 
 ExportResult ModelExporter::ExportONNX(

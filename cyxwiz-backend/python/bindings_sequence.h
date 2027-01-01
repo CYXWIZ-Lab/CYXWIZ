@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace pycyxwiz_bindings {
@@ -67,6 +68,26 @@ inline cyxwiz::Tensor SequenceForward(cyxwiz::SequentialModel& model, const cyxw
 inline void BindSequenceModules(pybind11::class_<cyxwiz::SequentialModel>& model) {
     namespace py = pybind11;
     using cyxwiz::SequentialModel;
+    model.def("add_index_select", [](SequentialModel& self, int dim, std::vector<int> indices) {
+        if (indices.empty() || indices.size() > (std::numeric_limits<int>::max)())
+            throw std::invalid_argument("Index selection requires a nonempty, indexable list of indices");
+        self.Add<cyxwiz::TensorShapeModule>(cyxwiz::TensorShapeOp::IndexSelect,
+                                           std::vector<size_t>{}, dim, std::move(indices));
+    }, py::arg("dim"), py::arg("indices"),
+       "Select indices on a sample axis (0 is steps in [batch, steps, features]). Negative axes and "
+       "indices count from the end. Backward sums gradients for repeated indices.");
+    model.def("add_reshape", [](SequentialModel& self, std::vector<size_t> sample_shape) {
+        if (sample_shape.empty())
+            throw std::invalid_argument("Reshape requires a sample shape without the batch axis");
+        size_t count = 1;
+        for (size_t extent : sample_shape) {
+            if (!extent || extent > (std::numeric_limits<int>::max)() / count)
+                throw std::invalid_argument("Reshape requires positive dimensions and an indexable sample");
+            count *= extent;
+        }
+        self.Add<cyxwiz::ReshapeModule>(std::move(sample_shape));
+    }, py::arg("sample_shape"),
+       "Reshape each sample to positive dimensions while preserving the batch, including a batch of one.");
     model.def("add_time_distributed", [](SequentialModel& self, size_t width, size_t units, bool bias) {
         if (!width || !units || width > std::numeric_limits<int32_t>::max() / units)
             throw std::invalid_argument("Invalid Time Distributed dimensions");

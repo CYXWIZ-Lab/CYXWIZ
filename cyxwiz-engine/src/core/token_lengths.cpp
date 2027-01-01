@@ -71,7 +71,9 @@ std::shared_ptr<const SequenceLengths> SequenceLengthsFromTokenIds(const Tensor&
     if (shape.size() == 3) words = words(af::span, af::span, 0);
     const af::array real = (words != static_cast<double>(pad_id)).as(s32);
     af::array lengths = af::sum(af::scan(real, 1, AF_BINARY_MUL), 1);
-    lengths = af::max(lengths, 1).as(s32);
+    // An integer second argument selects the reduction axis. Use the
+    // scalar overload to clamp each row, including an entirely padded row.
+    lengths = af::max(lengths, 1.0).as(s32);
     return std::make_shared<const SequenceLengths>(
         Tensor::FromSemanticArray(af::moddims(lengths, static_cast<dim_t>(shape[0])), {shape[0]}), shape[1]);
 }

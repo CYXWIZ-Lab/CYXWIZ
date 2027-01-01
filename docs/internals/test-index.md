@@ -225,7 +225,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_archive_text_source` | Checks `core/archive_text_source.h` *(no description in the source yet)* | no |
-| `test_bert_encoder_contracts` | Checks `core/bert_encoder_contract.h` *(no description in the source yet)* | no |
+| `test_bert_encoder_contracts` | Checks BERT sequence and token classifiers, training gradients, padding and optional ONNX inference. | no |
 | `test_causal_lm_testing` | Checks `core/test_manager.h` *(no description in the source yet)* | no |
 | `test_checkpoint_tokenizer` | The tokenizer kept in every checkpoint. | yes |
 | `test_cross_attention_graph_training` | Cross Attention through the Engine's own path, against PyTorch. | yes |

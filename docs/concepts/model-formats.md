@@ -137,7 +137,7 @@ channels first. Importing and exporting weights convert between the two.
 
 ## ONNX
 
-Builds with the optional ONNX exporter can write Float32 inference models.
+Builds with the optional ONNX exporter can write models with Float32 predictions.
 Released packages without that exporter offer the CyxWiz package and
 weights only. The batch size can vary. Each sample has a fixed shape.
 
@@ -147,6 +147,17 @@ weights only. The batch size can vary. Each sample has a fixed shape.
 - Attention and branched graphs use opsets 13 through 20. Split, Add,
   Average, Multiply, Concatenate and Batch MatMul can feed a single
   prediction. Feed every input the same nonempty batch.
+- The BERT sequence classifier uses opset 17 through 20. Its initial
+  Embedding takes Int32 token IDs in `input` with shape `[batch, steps]`.
+  Use the trained number of steps and IDs in the vocabulary range.
+  The saved eight-step example adds sinusoidal positions, runs a Transformer
+  Encoder, selects the first token and returns two raw class scores per row.
+  The token classifier instead applies the same Dense head to every step,
+  returning five class scores per token in the saved example.
+  The batch size can be one. When the trained model derives lengths
+  from token IDs, right-pad shorter rows with its padding ID. Attention
+  reads the prefix before the first pad. An all-pad row reads one position.
+  The ONNX graph derives those lengths from `input` too.
 - Multi-Head Attention takes a sample shaped `[steps, embed_dim]`. The
   exporter preserves causal masks, causal sliding windows and grouped
   or shared Key and Value heads. Sliding windows with an explicit padding
@@ -189,6 +200,17 @@ the same node. Otherwise the line says that you have to put them there: a run
 measures them on the training rows, and the code has not seen those rows. For
 audio, the steps at the top of the file name the Normalize instead. Code
 that reads the graph's CSV file itself measures them as a run does.
+
+For a fixed input shape, PyCyxWiz can generate **Tensor Index Select**
+followed by an optional **Squeeze**. Call `model.forward(x, training=True)`
+then `model.backward(gradient)` once with a gradient matching the output.
+Axis 0 selects steps in `[batch, steps, features]`. Selecting the same step
+twice adds both gradient contributions. The batch axis stays in place.
+
+For a selected vector feeding a Dense head, the generated model also supports
+`train_batch` with constant Adam and unweighted mean Cross Entropy or MSE.
+For classification, supply one Int32 class label per sample. This path
+takes prepared samples with no separate length vector.
 
 ### What each framework writes
 
