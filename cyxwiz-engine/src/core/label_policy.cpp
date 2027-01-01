@@ -10,6 +10,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace cyxwiz {
@@ -24,6 +25,20 @@ struct LabelCell {
     std::string_view text;
 };
 
+// Numeric label policies key their vocabulary by double. Adjacent
+// 64-bit integers must never collapse into a single training class.
+template <class Integer>
+double ExactLabelKey(Integer id, const std::string& column) {
+    const double key = static_cast<double>(id);
+    // INT64_MAX and UINT64_MAX round to the upper exclusive bounds.
+    // Check that bound before attempting the round trip.
+    constexpr double end = std::is_signed_v<Integer> ? 0x1p63 : 0x1p64;
+    if (key >= end || static_cast<Integer>(key) != id)
+        throw std::runtime_error("Label column '" + column + "' contains " + std::to_string(id) +
+                                 ", which cannot be represented exactly as a numeric class. Use text labels.");
+    return key;
+}
+
 LabelCell ReadLabelCell(const arrow::Array& chunk, int64_t i, const std::string& column) {
     LabelCell cell;
     if (chunk.IsNull(i)) return cell;
@@ -37,11 +52,11 @@ LabelCell ReadLabelCell(const arrow::Array& chunk, int64_t i, const std::string&
         case arrow::Type::INT8: number(static_cast<const arrow::Int8Array&>(chunk).Value(i)); break;
         case arrow::Type::INT16: number(static_cast<const arrow::Int16Array&>(chunk).Value(i)); break;
         case arrow::Type::INT32: number(static_cast<const arrow::Int32Array&>(chunk).Value(i)); break;
-        case arrow::Type::INT64: number(static_cast<double>(static_cast<const arrow::Int64Array&>(chunk).Value(i))); break;
+        case arrow::Type::INT64: number(ExactLabelKey(static_cast<const arrow::Int64Array&>(chunk).Value(i), column)); break;
         case arrow::Type::UINT8: number(static_cast<const arrow::UInt8Array&>(chunk).Value(i)); break;
         case arrow::Type::UINT16: number(static_cast<const arrow::UInt16Array&>(chunk).Value(i)); break;
         case arrow::Type::UINT32: number(static_cast<const arrow::UInt32Array&>(chunk).Value(i)); break;
-        case arrow::Type::UINT64: number(static_cast<double>(static_cast<const arrow::UInt64Array&>(chunk).Value(i))); break;
+        case arrow::Type::UINT64: number(ExactLabelKey(static_cast<const arrow::UInt64Array&>(chunk).Value(i), column)); break;
         case arrow::Type::FLOAT: number(static_cast<const arrow::FloatArray&>(chunk).Value(i)); break;
         case arrow::Type::DOUBLE: number(static_cast<const arrow::DoubleArray&>(chunk).Value(i)); break;
         case arrow::Type::STRING:
@@ -68,8 +83,10 @@ bool IsWhole(double value) { return std::isfinite(value) && std::trunc(value) ==
 // value shortest as a float, not 1.899999976).
 std::string FormatLabelNumber(double value) {
     if (IsWhole(value) && std::fabs(value) < 9.0e18) return std::to_string(static_cast<int64_t>(value));
-    const float narrow = static_cast<float>(value);
-    if (static_cast<double>(narrow) == value) return fmt::format("{}", narrow);
+    if (std::fabs(value) <= (std::numeric_limits<float>::max)()) {
+        const float narrow = static_cast<float>(value);
+        if (static_cast<double>(narrow) == value) return fmt::format("{}", narrow);
+    }
     return fmt::format("{}", value);
 }
 
@@ -122,8 +139,8 @@ int32_t LabelPolicy::ClassOf(double value, std::string_view role, int64_t row) c
     if (!classes.empty()) {
         const auto it = number_classes.find(value);
         if (it != number_classes.end()) return it->second;
-    } else if (value >= 0.0 && (num_classes > 0 ? value < static_cast<double>(num_classes)
-                                                : value <= static_cast<double>(std::numeric_limits<int32_t>::max()))) {
+    } else if (value >= 0.0 && value <= (std::numeric_limits<int32_t>::max)() &&
+               (num_classes == 0 || value < static_cast<double>(num_classes))) {
         return static_cast<int32_t>(value);
     }
     throw std::runtime_error("label " + FormatLabelNumber(value) + " in column '" + column + "'" + Where(role, row) +
@@ -144,7 +161,11 @@ LabelPass::LabelPass(LabelMode mode, std::string column, size_t outputs, bool wh
       whole_classes_(whole_classes && mode == LabelMode::ClassIndex),
       // One more than the classes can hold is enough to refuse: the pass
       // never keeps a value per row of an id column (L11).
-      keep_(outputs_ > 0 ? outputs_ + 1 : std::numeric_limits<size_t>::max()) {}
+      keep_(outputs_ > 0 && outputs_ < (std::numeric_limits<size_t>::max)()
+                ? outputs_ + 1 : (std::numeric_limits<size_t>::max)()) {
+    if (outputs_ > static_cast<size_t>((std::numeric_limits<int32_t>::max)()) + 1)
+        throw std::invalid_argument("Class indices for column '" + column_ + "' exceed the Int32 range");
+}
 
 void LabelPass::AddCell(int8_t part, const arrow::Array& chunk, int64_t i) {
     if (part < 0 || part > 2) return;

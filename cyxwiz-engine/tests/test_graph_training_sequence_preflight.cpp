@@ -261,6 +261,47 @@ void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
             arrow::schema({arrow::field("feature", arrow::float64()), arrow::field("label", arrow::utf8())}),
             {feature, std::make_shared<arrow::ChunkedArray>(*label)});
     };
+    // A supplied table can omit the training-only ID. The comparison of
+    // rows must still see duplicates in the actual inputs and label.
+    auto with_id = rows(true)->AddColumn(0, arrow::field("ignored", arrow::float64()),
+                                         std::make_shared<arrow::ChunkedArray>(FinishDoubleArray({11, 22})));
+    Check(with_id.ok(), "add excluded numeric column");
+    add(train, *with_id);
+    const auto check_excluded = [&](bool duplicate) {
+        add(test, rows(duplicate)->Slice(1, 1));
+        auto config = MakeRoleConfig(train, test);
+        config.dataset_roles.train.label_column = "label";
+        config.excluded_feature_columns = {"ignored"};
+        cyxwiz::LaunchBlock block;
+        const bool allowed = cyxwiz::ValidateSuppliedRolePreflight(config.dataset_roles, config, block);
+        Check(allowed == !duplicate && config.dataset_roles.pair_audit.test.kind ==
+                  (duplicate ? Pair::ExactHit : Pair::ExactClear),
+              "supplied roles and the overlap scan ignore non-features: " + block.error_message);
+    };
+    check_excluded(false);
+    check_excluded(true);
+
+    // Target y_1 can move within a schema. It is read by name after y.
+    const auto numeric = [](double start) {
+        return arrow::Table::Make(
+            arrow::schema({arrow::field("feature", arrow::float64()), arrow::field("y", arrow::float64()),
+                           arrow::field("y_1", arrow::float64())}),
+            {FinishDoubleArray({start}), FinishDoubleArray({2}), FinishDoubleArray({3})});
+    };
+    add(train, numeric(1));
+    add(test, numeric(4)->SelectColumns({2, 0, 1}).ValueOrDie());
+    auto multiple = MakeRoleConfig(train, test);
+    multiple.dataset_roles.train.label_column = "y";
+    multiple.loss_type = gui::NodeType::MSELoss;
+    multiple.output_size = 2;
+    cyxwiz::LaunchBlock target_block;
+    Check(cyxwiz::ValidateSuppliedRolePreflight(multiple.dataset_roles, multiple, target_block),
+          "secondary targets are not positional features: " + target_block.error_message);
+    add(test, numeric(4)->SelectColumns({0, 1}).ValueOrDie());
+    Check(!cyxwiz::ValidateSuppliedRolePreflight(multiple.dataset_roles, multiple, target_block) &&
+              target_block.error_message.find("y_1") != std::string::npos,
+          "a missing secondary target is still refused");
+
     add(train, rows(true));
     add(test, rows(false)->Slice(1, 1));
     verify(Status::Passed, "no overlap", Pair::ExactClear);

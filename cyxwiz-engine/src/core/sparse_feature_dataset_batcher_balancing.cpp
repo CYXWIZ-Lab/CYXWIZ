@@ -1,12 +1,12 @@
 #include "sparse_feature_dataset_batcher.h"
+#include "class_balance.h"
 #include "cyxwiz/portable_random.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <map>
-#include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -34,49 +34,31 @@ void SparseFeatureDatasetBatcher::RebuildBalancedIndices() {
     for (const auto& entry : by_label) {
         class_counts.push_back(entry.second.size());
     }
-    const auto minmax = std::minmax_element(
-        class_counts.begin(), class_counts.end());
-    size_t target_count = *minmax.second;
-    if (balance_target_ == "min") {
-        target_count = *minmax.first;
-    } else if (balance_target_ == "median") {
-        auto sorted = class_counts;
-        std::sort(sorted.begin(), sorted.end());
-        target_count = sorted[sorted.size() / 2];
-    } else if (!balance_target_.empty() &&
-               std::all_of(balance_target_.begin(), balance_target_.end(),
-                   [](unsigned char value) {
-                       return std::isdigit(value) != 0;
-                   })) {
-        try {
-            target_count = std::max<size_t>(
-                1, static_cast<size_t>(std::stoull(balance_target_)));
-        } catch (...) {
-            target_count = *minmax.second;
-        }
-    }
+    const size_t target_count = BalanceTargetCount(std::move(class_counts), balance_target_);
 
     // balance_rng_: the epoch's (BeginEpoch) or the constructor's draw
     // continued, never a count of rebuilds (TAB-20)
-    std::vector<int64_t> balanced;
+    // Keep base_indices_ intact. The per-class buckets are local to this
+    // rebuild, and the current index allocation can hold the next order.
     if (balance_mode_ == "undersample") {
+        indices_.clear();
         for (auto& entry : by_label) {
-            auto rows = entry.second;
+            auto& rows = entry.second;
             cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
             const size_t keep = std::min(target_count, rows.size());
-            balanced.insert(
-                balanced.end(), rows.begin(), rows.begin() + keep);
+            indices_.insert(indices_.end(), rows.begin(), rows.begin() + keep);
         }
     } else if (balance_mode_ == "weighted_sampler") {
-        std::vector<int64_t> labels;
-        labels.reserve(by_label.size());
+        // Keep the map's sorted class order and the two draws per row.
+        std::vector<const std::vector<int64_t>*> choices;
+        choices.reserve(by_label.size());
         for (const auto& entry : by_label) {
-            labels.push_back(entry.first);
+            choices.push_back(&entry.second);
         }
-        balanced.reserve(base_indices_.size());
+        indices_.clear();
         for (size_t sample = 0; sample < base_indices_.size(); ++sample) {
-            auto& rows = by_label[labels[cyxwiz::portable::Below(balance_rng_, labels.size())]];
-            balanced.push_back(rows[cyxwiz::portable::Below(balance_rng_, rows.size())]);
+            const auto& rows = *choices[cyxwiz::portable::Below(balance_rng_, choices.size())];
+            indices_.push_back(rows[cyxwiz::portable::Below(balance_rng_, rows.size())]);
         }
     } else {
         if (balance_mode_ != "oversample") {
@@ -85,16 +67,15 @@ void SparseFeatureDatasetBatcher::RebuildBalancedIndices() {
                 "using oversample",
                 balance_mode_);
         }
+        indices_.reserve(OversampledRowCount(by_label.size(), target_count, indices_.max_size()));
+        indices_.clear();
         for (auto& entry : by_label) {
-            auto rows = entry.second;
+            auto& rows = entry.second;
             cyxwiz::portable::Shuffle(rows.begin(), rows.end(), balance_rng_);
             for (size_t sample = 0; sample < target_count; ++sample) {
-                balanced.push_back(rows[sample % rows.size()]);
+                indices_.push_back(rows[sample % rows.size()]);
             }
         }
-    }
-    if (!balanced.empty()) {
-        indices_ = std::move(balanced);
     }
 }
 

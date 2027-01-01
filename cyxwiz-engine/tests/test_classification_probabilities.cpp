@@ -70,6 +70,21 @@ int main() {
     ClassificationClassProbabilities(logits, 3, ClassificationDecisionMode::MulticlassScores, out);
     Check(out.size() == 6, "rows append");
 
+    // PyTorch float32 softmax along the class axis. Explicit head semantics
+    // must survive rows that look like distributions, including [0, 1].
+    const float unit_sum[] = {0.2f, 0.8f};
+    const float one_hot[] = {0.0f, 1.0f};
+    const float extreme[] = {-1000.0f, 1000.0f};
+    out.clear();
+    for (const float* row : {unit_sum, one_hot, extreme})
+        ClassificationClassProbabilities(row, 2, ClassificationDecisionMode::MulticlassScores, out,
+                                         cyxwiz::PredictionForm::Scores);
+    Near(out, {0.35434368f, 0.6456563f, 0.26894143f, 0.7310586f, 0.0f, 1.0f}, "explicit logits append");
+    out.clear();
+    ClassificationClassProbabilities(unit_sum, 2, ClassificationDecisionMode::MulticlassScores, out,
+                                     cyxwiz::PredictionForm::Softmax);
+    Near(out, {0.2f, 0.8f}, "explicit Softmax is preserved");
+
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

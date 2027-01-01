@@ -30,7 +30,7 @@ struct DebugArtifactExpectations {
     bool tokenizer_vocabulary_required = false;
     bool optimizer_state_expected = false;
     bool training_history_expected = false;
-    std::optional<size_t> parameter_count;
+    std::optional<uint64_t> parameter_count;
     std::optional<size_t> layer_count;
     std::string input_contract;
     std::string output_contract;
@@ -52,7 +52,7 @@ struct DebugArtifactObservation {
     bool training_history_present = false;
     bool sequence_assets_present = false;
     bool tree_model_artifact_present = false;
-    std::optional<size_t> parameter_count;
+    std::optional<uint64_t> parameter_count;
     std::optional<size_t> layer_count;
     std::string input_contract;
     std::string output_contract;

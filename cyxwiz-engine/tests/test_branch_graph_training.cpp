@@ -48,6 +48,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -344,6 +345,25 @@ void CheckTestRunsGraphModel(const std::string& name, const cyxwiz::TrainingConf
         Check(m.regression_predictions.size() == rows * width, name + ": a prediction per output value");
         for (size_t i = 0; i < m.regression_predictions.size() && i < rows * width; ++i)
             Check(std::abs(m.regression_predictions[i] - out[i]) < 1e-4f, name + ": the test's output is the model's");
+
+        // A large offset cancels in the error metrics. The optional
+        // Float32 table cannot store it, even though the test succeeds.
+        auto scaled = config;
+        auto& transform = scaled.regression_target_transform;
+        transform.enabled = transform.resolved = true;
+        transform.target_columns.assign(width, "target");
+        transform.offsets.assign(width, 0.0);
+        transform.offsets.back() = 2.0 * (std::numeric_limits<float>::max)();
+        transform.scales.assign(width, 1.0);
+        cyxwiz::TestExecutor wide(scaled, source);
+        wide.SetModel(model);
+        wide.Test(static_cast<int>(rows));
+        const auto report = wide.GetMetrics();
+        Check(report.is_complete && report.total_samples == m.total_samples &&
+                  report.regression_note.find("Float32") != std::string::npos &&
+                  report.regression_truth.empty() && report.regression_predictions.empty() &&
+                  report.regression_width == 0,
+              name + ": skip the whole per-row table when restoring the last column exceeds Float32");
     } else {
         Check(m.predictions.size() == rows, name + ": a prediction per row");
         for (size_t r = 0; r < m.predictions.size() && r < rows; ++r) {

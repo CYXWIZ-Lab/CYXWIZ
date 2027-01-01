@@ -1,4 +1,5 @@
 #include "model_exporter.h"
+#include "model_parameter_count.h"
 #include "error_codes.h"
 #include "training_executor.h"
 #include "node_executors/tree_model_artifact.h"
@@ -11,7 +12,9 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
 
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
@@ -21,6 +24,30 @@
 namespace cyxwiz {
 
 namespace {
+
+int ExportLayerCount(size_t layers) {
+    if (layers > static_cast<size_t>((std::numeric_limits<int>::max)()))
+        throw std::overflow_error("Model layer count exceeds the export format limit");
+    return static_cast<int>(layers);
+}
+
+int64_t ExportDimension(size_t dim) {
+    if (dim > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+        throw std::overflow_error("Tensor dimension exceeds the export shape limit");
+    return static_cast<int64_t>(dim);
+}
+
+// Tensor checks the individual shape and byte products. Check the running
+// sums separately because a model can fit one limit and exceed the other.
+size_t CountExportTensor(ExportResult& result, const Tensor& tensor) {
+    const uint64_t count = CheckedParameterSum(result.num_parameters, tensor.NumElements());
+    const size_t bytes = tensor.NumBytes();
+    if (bytes > (std::numeric_limits<size_t>::max)() - result.total_tensor_bytes)
+        throw std::overflow_error("Model tensor byte count exceeds the export limit");
+    result.num_parameters = count;
+    result.total_tensor_bytes += bytes;
+    return bytes;
+}
 
 struct InferredSequenceConfig {
     bool enabled = false;
@@ -905,7 +932,7 @@ ExportResult ModelExporter::WriteCyxModel(
             InferBertEncoderConfigFromGraph(graph_json, inferred_bert_config);
 
         // 1. Create manifest
-        ModelManifest manifest = CreateManifest(params, layer_count, layer_stack, training_metrics,
+        ModelManifest manifest = CreateManifest(layer_count, layer_stack, training_metrics,
                                                 resolved_options);
         if (resolved_options.sequence_create_causal_lm_targets) {
             manifest.model_family = "causal_lm";
@@ -997,12 +1024,10 @@ ExportResult ModelExporter::WriteCyxModel(
         std::map<std::string, std::vector<int64_t>> weight_shapes;
         std::map<std::string, TensorDType> weight_dtypes;
 
-        result.num_parameters = 0;
-        result.total_tensor_bytes = 0;
-
         for (const auto& [name, tensor] : params) {
-            weights[name] = TensorToBytes(tensor);
+            const size_t bytes = CountExportTensor(result, tensor);
             weight_shapes[name] = GetTensorShape(tensor);
+            weights[name] = TensorToBytes(tensor, bytes);
             switch(tensor.GetDataType()) {
                 case DataType::Float32: weight_dtypes[name]=TensorDType::Float32; break;
                 case DataType::Float64: weight_dtypes[name]=TensorDType::Float64; break;
@@ -1011,13 +1036,10 @@ ExportResult ModelExporter::WriteCyxModel(
                 case DataType::UInt8: weight_dtypes[name]=TensorDType::UInt8; break;
                 default: throw std::runtime_error("Unsupported native export dtype: "+name);
             }
-            result.num_parameters += static_cast<int>(tensor.NumElements());
-            result.total_tensor_bytes += tensor.NumBytes();
         }
 
-        result.num_layers = static_cast<int>(layer_count);
+        result.num_layers = manifest.num_layers;
         manifest.num_parameters = result.num_parameters;
-        manifest.num_layers = result.num_layers;
 
         if (progress_cb) progress_cb(2, 6, "Creating training config...");
 
@@ -1161,7 +1183,8 @@ ExportResult ModelExporter::ExportONNX(
     }
 
 #ifndef CYXWIZ_HAS_ONNX_EXPORT
-    result.num_layers = static_cast<int>(model.Size());
+    if (model.Size() <= static_cast<size_t>((std::numeric_limits<int>::max)()))
+        result.num_layers = static_cast<int>(model.Size());
     result.success = false;
     result.error_message = errors::FormatError(
         errors::Serialization::ExportFormatNotCompiled,
@@ -1198,8 +1221,6 @@ ExportResult ModelExporter::ExportONNX(
 
         // Get model parameters
         auto params = model.GetParameters();
-        result.num_parameters = 0;
-        result.total_tensor_bytes = 0;
 
         // Determine input shape from first Linear layer
         std::vector<int64_t> input_shape = {-1};  // -1 for dynamic batch size
@@ -1210,8 +1231,8 @@ ExportResult ModelExporter::ExportONNX(
             if (name.find("weight") != std::string::npos) {
                 auto shape = tensor.Shape();
                 if (shape.size() == 2) {
-                    input_shape.push_back(static_cast<int64_t>(shape[1]));  // in_features
-                    current_size = static_cast<int64_t>(shape[0]);  // out_features
+                    input_shape.push_back(ExportDimension(shape[1]));  // in_features
+                    current_size = ExportDimension(shape[0]);  // out_features
                     break;
                 }
             }
@@ -1236,29 +1257,26 @@ ExportResult ModelExporter::ExportONNX(
 
         // Add weights as initializers
         for (const auto& [name, tensor] : params) {
+            const size_t num_bytes = CountExportTensor(result, tensor);
             auto* initializer = graph->add_initializer();
             initializer->set_name(name);
             initializer->set_data_type(onnx::TensorProto::FLOAT);
 
             // Set shape
             for (size_t dim : tensor.Shape()) {
-                initializer->add_dims(static_cast<int64_t>(dim));
+                initializer->add_dims(ExportDimension(dim));
             }
 
             // Set raw data
-            size_t num_bytes = tensor.NumBytes();
             initializer->set_raw_data(tensor.ReadData(), num_bytes);
-
-            result.num_parameters += static_cast<int>(tensor.NumElements());
-            result.total_tensor_bytes += num_bytes;
         }
 
         if (progress_cb) progress_cb(3, 5, "Creating ONNX operators...");
 
         // Build ONNX nodes from model layers
         std::string current_input = "input";
-        int node_idx = 0;
-        int layer_idx = 0;
+        size_t node_idx = 0;
+        size_t layer_idx = 0;
 
         // Iterate through model modules and create corresponding ONNX nodes
         // Note: This requires knowledge of the layer types in SequentialModel
@@ -1320,14 +1338,14 @@ ExportResult ModelExporter::ExportONNX(
                     transB_attr->set_type(onnx::AttributeProto::INT);
 
                     current_input = output_name;
-                    current_size = static_cast<int64_t>(weight_shape[0]);
+                    current_size = ExportDimension(weight_shape[0]);
                     node_idx++;
                     layer_idx++;
 
                     // Check if next layer is an activation (based on layer count)
                     // For simplicity, add ReLU after each linear except the last
                     // This is a heuristic - ideally we'd have explicit layer type info
-                    if (idx < static_cast<int>(layer_params.size()) - 1) {
+                    if (idx >= 0 && static_cast<size_t>(idx) < layer_params.size() - 1) {
                         // Add ReLU activation
                         std::string relu_output = "relu_" + std::to_string(node_idx) + "_out";
                         auto* relu_node = graph->add_node();
@@ -1376,6 +1394,7 @@ ExportResult ModelExporter::ExportONNX(
             last_node->set_output(0, "output");
         }
 
+        result.num_layers = ExportLayerCount(layer_idx);
         if (progress_cb) progress_cb(4, 5, "Writing ONNX file...");
 
         // Serialize to file
@@ -1399,7 +1418,6 @@ ExportResult ModelExporter::ExportONNX(
         if (progress_cb) progress_cb(5, 5, "Export complete!");
 
         result.success = true;
-        result.num_layers = layer_idx;
         result.file_size_bytes = std::filesystem::file_size(output_path);
 
         spdlog::info("Exported model to ONNX: {} ({} layers, {} parameters, {} bytes)",
@@ -1437,8 +1455,7 @@ ExportResult ModelExporter::ExportSafetensors(
 
         // Build header JSON
         nlohmann::json header;
-        size_t data_offset = 0;
-        std::vector<std::pair<std::string, const Tensor*>> ordered_tensors;
+        result.num_layers = ExportLayerCount(model.LayerCount());
 
         for (const auto& [name, tensor] : params) {
             nlohmann::json tensor_info;
@@ -1455,22 +1472,16 @@ ExportResult ModelExporter::ExportSafetensors(
 
             tensor_info["dtype"] = dtype_str;
 
-            // Shape
-            std::vector<int64_t> shape;
-            for (size_t dim : tensor.Shape()) {
-                shape.push_back(static_cast<int64_t>(dim));
-            }
-            tensor_info["shape"] = shape;
+            tensor_info["shape"] = GetTensorShape(tensor);
 
-            // Offsets
-            size_t tensor_size = tensor.NumBytes();
-            tensor_info["data_offsets"] = std::vector<size_t>{data_offset, data_offset + tensor_size};
+            // Offsets in bytes relative to the beginning of tensor data.
+            const size_t start = result.total_tensor_bytes;
+            const size_t bytes = CountExportTensor(result, tensor);
+            if (bytes > static_cast<uintmax_t>((std::numeric_limits<std::streamsize>::max)()))
+                throw std::overflow_error("Tensor is too large to write to Safetensors");
+            tensor_info["data_offsets"] = {start, result.total_tensor_bytes};
 
             header[name] = tensor_info;
-            data_offset += tensor_size;
-
-            ordered_tensors.push_back({name, &tensor});
-            result.num_parameters += static_cast<int>(tensor.NumElements());
         }
 
         // Add metadata
@@ -1488,11 +1499,13 @@ ExportResult ModelExporter::ExportSafetensors(
         std::string header_str = header.dump();
 
         // Pad header to 8-byte alignment
-        while ((header_str.size() + 8) % 8 != 0) {
+        while (header_str.size() % 8 != 0) {
             header_str += ' ';
         }
 
-        uint64_t header_size = header_str.size();
+        if (header_str.size() > static_cast<uintmax_t>((std::numeric_limits<std::streamsize>::max)()))
+            throw std::overflow_error("Safetensors header is too large to write");
+        const uint64_t header_size = header_str.size();
 
         // Write file
         std::ofstream file(output_path, std::ios::binary);
@@ -1507,26 +1520,25 @@ ExportResult ModelExporter::ExportSafetensors(
         file.write(reinterpret_cast<const char*>(&header_size), 8);
 
         // Write header
-        file.write(header_str.c_str(), header_str.size());
+        file.write(header_str.c_str(), static_cast<std::streamsize>(header_size));
 
         if (progress_cb) progress_cb(2, 3, "Writing tensor data...");
 
-        // Write tensor data in order
-        for (const auto& [name, tensor] : ordered_tensors) {
-            file.write(static_cast<const char*>(tensor->ReadData()), tensor->NumBytes());
-            result.total_tensor_bytes += tensor->NumBytes();
+        // The same map order used for the offsets, without copying key names.
+        for (const auto& [name, tensor] : params) {
+            file.write(static_cast<const char*>(tensor.ReadData()), static_cast<std::streamsize>(tensor.NumBytes()));
         }
 
         file.close();
+        if (!file) throw std::runtime_error("Failed to write Safetensors file: " + output_path);
 
         if (progress_cb) progress_cb(3, 3, "Export complete!");
 
         result.success = true;
-        result.num_layers = static_cast<int>(model.LayerCount());
         result.file_size_bytes = std::filesystem::file_size(output_path);
 
         spdlog::info("Exported model to Safetensors: {} ({} tensors, {} bytes)",
-                     output_path, ordered_tensors.size(), result.file_size_bytes);
+                     output_path, params.size(), result.file_size_bytes);
 
     } catch (const std::exception& e) {
         result.success = false;
@@ -1651,8 +1663,7 @@ bool ModelExporter::ValidateForExport(
     return true;
 }
 
-std::vector<uint8_t> ModelExporter::TensorToBytes(const Tensor& tensor) {
-    size_t num_bytes = tensor.NumBytes();
+std::vector<uint8_t> ModelExporter::TensorToBytes(const Tensor& tensor, size_t num_bytes) {
     std::vector<uint8_t> bytes(num_bytes);
 
     const void* data = tensor.ReadData();
@@ -1669,14 +1680,13 @@ std::vector<int64_t> ModelExporter::GetTensorShape(const Tensor& tensor) {
     result.reserve(shape.size());
 
     for (size_t dim : shape) {
-        result.push_back(static_cast<int64_t>(dim));
+        result.push_back(ExportDimension(dim));
     }
 
     return result;
 }
 
 ModelManifest ModelExporter::CreateManifest(
-    const std::map<std::string, Tensor>& params,
     size_t layer_count,
     bool layer_stack,
     const TrainingMetrics* metrics,
@@ -1701,9 +1711,7 @@ ModelManifest ModelExporter::CreateManifest(
     manifest.model_family = "";
     manifest.supports_generation = false;
     manifest.generation_output_contract = "";
-    manifest.num_parameters = 0;
-    for (const auto& [name, tensor] : params) manifest.num_parameters += static_cast<int>(tensor.NumElements());
-    manifest.num_layers = static_cast<int>(layer_count);
+    manifest.num_layers = ExportLayerCount(layer_count);
 
     // Training summary (if available)
     if (metrics) {

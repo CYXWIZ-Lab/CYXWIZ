@@ -1,6 +1,7 @@
 #include "../src/core/formats/cyxmodel_archive.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/model_exporter.h"
+#include "../src/core/executable_model.h"
 #include "../src/core/model_importer.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -164,6 +165,101 @@ void WriteBinaryProbeFixture(const std::filesystem::path& path) {
                  sizeof(module_count));
 }
 
+// Metadata-only probes exercise shapes too large for a real allocation.
+// The corresponding full imports below use tiny, correctly sized buffers.
+void CheckCountProbes(const std::filesystem::path& root) {
+    using nlohmann::json;
+    cyxwiz::ModelImporter importer;
+    const auto binary = root / "count.cyxmodel";
+    const auto safe = root / "count.safetensors";
+    const auto write = [](std::ofstream& out, const auto& value) {
+        out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    };
+    const auto header = [&](const json& shapes, bool legacy) {
+        json record = json::object();
+        json params = json::array();
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            const std::string key = "p" + std::to_string(i);
+            record[key] = {{"shape", shapes[i]}, {"dtype", "F32"}};
+            params.push_back({{"name", key}, {"shape", shapes[i]}});
+        }
+        std::ofstream out(legacy ? binary : safe, std::ios::binary | std::ios::trunc);
+        if (legacy) {
+            write(out, uint32_t{0x43595857});
+            write(out, uint32_t{2});
+            record = {{"modules", json::array({{{"has_parameters", true}, {"parameters", params}}})}};
+        }
+        const std::string text = record.dump();
+        write(out, static_cast<uint64_t>(text.size()));
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (legacy) write(out, size_t{1});
+        Check(out.good(), "write probe count fixture");
+    };
+    for (bool legacy : {true, false}) {
+        const auto path = (legacy ? binary : safe).string();
+        header(json::parse("[[65536,65536],[],[9223372036854775807,3,0]]"), legacy);
+        const auto good = importer.ProbeFile(path);
+        Check(good.valid && good.num_parameters == 4294967297ULL,
+              "count matrix, scalar and empty axis exactly: " + good.error_message);
+        for (const auto* malformed : {"[[-1]]", "[[2.5]]", "[[true]]", "[[0,9223372036854775808]]",
+                                      "[[9223372036854775807,3]]", "[[9223372036854775807,2],[2]]"}) {
+            header(json::parse(malformed), legacy);
+            const auto bad = importer.ProbeFile(path);
+            Check(!bad.valid && !bad.error_message.empty(), std::string("expected refusal for ") + malformed);
+        }
+    }
+
+    // A three-element UInt8 tensor and a two-element Float64 tensor total
+    // five elements in 19 bytes. Neither payload is a Float32 tensor.
+    const auto payload = [&](int declared, size_t second_bytes) {
+        header(json::array({{declared}, {2}}), true);
+        std::ofstream out(binary, std::ios::binary | std::ios::app);
+        write(out, size_t{2});
+        for (size_t i = 0; i < 2; ++i) {
+            const std::string name = "p" + std::to_string(i);
+            write(out, name.size());
+            out << name;
+            write(out, size_t{1});
+            write(out, i == 0 ? size_t{3} : size_t{2});
+            write(out, i == 0 ? cyxwiz::DataType::UInt8 : cyxwiz::DataType::Float64);
+            const size_t bytes = i == 0 ? 3 : second_bytes;
+            write(out, bytes);
+            out << std::string(bytes, '\0');
+        }
+        out.close();
+        cyxwiz::SequentialModel target;
+        return importer.ImportCyxModel(binary.string(), target, {});
+    };
+    const auto loaded = payload(3, 16);
+    Check(loaded.success && loaded.num_parameters == 5, "count CYXW elements by dtype: " + loaded.error_message);
+    Check(!payload(3, 8).success, "inconsistent Float64 byte size");
+    Check(!payload(4, 16).success, "inventory and actual count disagree");
+}
+
+void CheckWriterTotals(const std::filesystem::path& root) {
+    auto stack = std::make_shared<cyxwiz::SequentialModel>();
+    stack->Add<cyxwiz::LinearModule>(4, 2, true);
+    cyxwiz::SequentialExecutableModel model(stack);
+    cyxwiz::ModelExporter writer;
+    cyxwiz::ModelImporter reader;
+    const auto file = (root / "linear.safetensors").string();
+    const auto saved = writer.ExportSafetensors(model, file, {});
+    Check(saved.success && saved.num_parameters == 10 && saved.total_tensor_bytes == 40,
+          "Safetensors count and size: " + saved.error_message);
+    const auto probe = reader.ProbeFile(file);
+    Check(probe.valid && probe.num_parameters == 10, "Safetensors probe: " + probe.error_message);
+    cyxwiz::SequentialModel target;
+    target.Add<cyxwiz::LinearModule>(4, 2, true);
+    const auto loaded = reader.ImportSafetensors(file, target, {});
+    Check(loaded.success && loaded.num_parameters == 10, "Safetensors import: " + loaded.error_message);
+    if (cyxwiz::ModelExporter::IsFormatSupported(cyxwiz::ModelFormat::ONNX)) {
+        const auto onnx = writer.ExportONNX(*stack, (root / "linear.onnx").string(), {});
+        Check(onnx.success && onnx.num_parameters == 10 && onnx.total_tensor_bytes == 40,
+              "ONNX export totals: " + onnx.error_message);
+        std::cout << "ONNX count and byte totals passed\n";
+    }
+}
+
 void CheckLegacyDenseStack(const std::filesystem::path& root) {
     // Layer 10 sorts before 2 as text. Both layers have the same shapes
     // and byte-identical biases, but different weights.
@@ -223,6 +319,8 @@ int main() {
     fs::remove_all(root);
     fs::create_directories(root);
     CheckLegacyDenseStack(root);
+    CheckCountProbes(root);
+    CheckWriterTotals(root);
 
     cyxwiz::SequentialModel source;
     source.Add<cyxwiz::LayerNormModule>(std::vector<int>{4}, 1e-5f, true);
@@ -290,6 +388,9 @@ int main() {
     Check(imported_result.success,
           "LayerNorm .cyxmodel import failed: " +
               imported_result.error_message);
+    Check(exported.num_parameters == 18 && exported.total_tensor_bytes == 72 &&
+              package_probe.num_parameters == 18 && imported_result.num_parameters == 18,
+          "LayerNorm(4) and Linear(4,2) keep all 18 Float32 parameters");
     Check(imported.Size() == 2,
           "LayerNorm .cyxmodel import should rebuild two modules from graph");
 

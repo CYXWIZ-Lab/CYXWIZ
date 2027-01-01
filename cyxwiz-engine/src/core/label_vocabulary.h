@@ -46,11 +46,15 @@ LabelVocabulary BuildLabelVocabulary(const std::vector<std::string>& values);
 std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table, const std::string& label_column,
                                       std::string* why_not = nullptr);
 
+// Preserve the stored double when converting a numeric table cell for analysis.
+std::string AnalysisNumberText(double value);
+
 // The class of each target cell for an analysis of a trained model (the
 // feature importance panel, Q-b2): through `policy` (the trained run's, when
 // the column is its label) for texts and renumbered numbers alike; without
-// one, texts in the policy's order and numbers as they are. `text`: the
-// column holds texts. A missing cell or one the policy does not know: NaN (no
+// one, texts in the policy's order and numbers as they are. The trained
+// policy takes precedence over the panel's `text` guess. Binary soft targets
+// use Run Test's 0.5 threshold. Missing, invalid or unknown cells give NaN (no
 // class: the analysis leaves the row out; -1 can be a class, as in -1 / +1
 // labels read as they are).
 std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy);

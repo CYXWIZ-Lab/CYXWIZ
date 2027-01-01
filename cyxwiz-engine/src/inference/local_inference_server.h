@@ -28,6 +28,7 @@ namespace cyxwiz {
 class SequentialModel;
 class Tokenizer;
 struct ExecutionDeviceContext;
+struct TableInputContract;
 
 /**
  * LocalInferenceServer - Embedded HTTP server for model inference
@@ -164,6 +165,9 @@ private:
     Tensor ForwardEmbeddings(const Tensor& input);
     // Height, width and channels of one sample, for a model that takes it like that; else empty.
     std::vector<size_t> picture_shape_;
+    // Parsed once, published alongside the loaded model until Stop joins.
+    std::unique_ptr<const TableInputContract> table_input_;
+    std::string table_input_problem_;
     // A request's rows as the first layer had them in training. Throws when they are no such samples.
     Tensor AsTrained(Tensor rows) const;
     // The tokens of the last text that the model's key/value cache still holds: a chat sends all

@@ -11,6 +11,7 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/graph_parameter_count.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_summary_presentation.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -22,7 +23,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -332,6 +335,50 @@ void CheckSpeechLayerCosts() {
           "Monotonic Alignment: not counted, the recordings' frames named: " + aligned.formula);
 }
 
+void CheckParameterBounds() {
+    // No weights are allocated. Shapes and per-layer counts are the metadata
+    // the live compiler supplies to the summary.
+    const size_t side = size_t{1} << 31;
+    const long long large = 1LL << 62;
+    Check(cyxwiz::GraphParameterCount({}) == 1 && cyxwiz::GraphParameterCount({side, side}) == large &&
+              cyxwiz::GraphParameterCount({side, side, 4, 0}) == 0,
+          "scalar, large and empty parameter tensors");
+    for (size_t factor : {2, 4}) {
+        bool refused = false;
+        try {
+            cyxwiz::GraphParameterCount({side, side, factor});
+        } catch (const std::overflow_error&) {
+            refused = true;
+        }
+        Check(refused, "an overflowing parameter shape cannot reach the signed graph count");
+    }
+
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.layers.resize(2);
+    for (auto& layer : config.layers) layer.type = gui::NodeType::Embedding;
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.parameters_counted = true;
+    inputs.layer_parameters = {{0, large - 1}, {1, 1}};
+    const auto bytes = cyxwiz::BuildModelSummary(inputs);
+    Check(bytes.parameters_known && bytes.parameters == large && bytes.weights_text == "-" &&
+              bytes.weights_note.find("out of range") != std::string::npos &&
+              bytes.weights_note.find(cyxwiz::FormatCompiledBytes(1ULL << 63)) != std::string::npos,
+          "the count and float16 estimate survive an overflowing float32 byte estimate");
+    inputs.layer_parameters = {{0, (std::numeric_limits<long long>::max)()}, {1, 1}};
+    const auto sum = cyxwiz::BuildModelSummary(inputs);
+    Check(!sum.parameters_known && sum.parameters_text == "-" && sum.weights_text == "-" &&
+              sum.rows.back().parameters_known && sum.rows.back().parameters == 1 &&
+              cyxwiz::ModelSummaryText(sum).find("Parameter count out of range") != std::string::npos,
+          "an overflowing total keeps valid rows and suppresses both aggregate tiles");
+    inputs.layer_parameters = {{0, 2}, {1, -1}};
+    const auto invalid = cyxwiz::BuildModelSummary(inputs);
+    Check(!invalid.parameters_known && !invalid.rows.back().parameters_known,
+          "an invalid layer count cannot be subtracted from another layer");
+}
+
 void CheckWords() {
     const Compiled compiled = CompileAndCount("mnist_cnn", MnistCnn());
     const auto summary = Summarize(compiled);
@@ -446,6 +493,7 @@ int main(int argc, char** argv) {
         CheckAgainstTorch(name, build, truth, print);
     }
     CheckWords();
+    CheckParameterBounds();
     CheckSpeechLayerCosts();
 
     if (failures > 0) {

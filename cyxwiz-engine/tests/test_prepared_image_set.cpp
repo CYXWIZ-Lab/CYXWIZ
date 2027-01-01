@@ -7,6 +7,7 @@
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/image_channel_stats.h"
 #include "role_transform_test_util.h"
+#include "computation_truth/test_device_selection.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
 #include "../src/core/normalize_from_training.h"
@@ -42,6 +43,22 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << "\n";
         std::exit(1);
     }
+}
+
+// Keep the all-backend sweep for the default switch. A named route
+// must stay on its exact device, including nonzero OpenCL device IDs.
+std::vector<af::Backend> ImageTestBackends() {
+    std::optional<cyxwiz::test::RequestedTestDevice> request;
+    Check(cyxwiz::test::ReadRequestedTestDevice(request), "read the test device");
+    if (request) {
+        Check(cyxwiz::test::ActivateTestDevice(*request), "activate the requested image test device");
+        return {af::getActiveBackend()};
+    }
+    std::vector<af::Backend> backends;
+    const int available = af::getAvailableBackends();
+    for (const auto backend : {AF_BACKEND_CPU, AF_BACKEND_CUDA, AF_BACKEND_OPENCL})
+        if (available & backend) backends.push_back(backend);
+    return backends;
 }
 
 // A BGR(A) image with a gradient so every pixel differs.
@@ -176,10 +193,8 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry, size_t expe
         }
     }
     const double n = static_cast<double>(images) * 24 * 16;
-    const int available = af::getAvailableBackends();
-    for (const af::Backend backend : {AF_BACKEND_CPU, AF_BACKEND_CUDA, AF_BACKEND_OPENCL}) {
-        if (!(available & backend)) continue;
-        af::setBackend(backend);
+    for (const af::Backend backend : ImageTestBackends()) {
+        if (af::getActiveBackend() != backend) af::setBackend(backend);
         size_t calls = 0;
         const ImageChannelStats stats = MeasureImageChannelStats(set, [&](size_t, size_t) { ++calls; });
         Check(stats.images == expected_images && images == expected_images && stats.mean.size() == 3 &&
@@ -309,10 +324,8 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
     const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
     Check(prepared.set != nullptr, "prepared for the batcher");
     const auto& set = *prepared.set;
-    const int available = af::getAvailableBackends();
-    for (const af::Backend backend : {AF_BACKEND_CPU, AF_BACKEND_CUDA, AF_BACKEND_OPENCL}) {
-        if (!(available & backend)) continue;
-        af::setBackend(backend);
+    for (const af::Backend backend : ImageTestBackends()) {
+        if (af::getActiveBackend() != backend) af::setBackend(backend);
         const std::string name = backend == AF_BACKEND_CPU ? "cpu" : backend == AF_BACKEND_CUDA ? "cuda" : "opencl";
         ImageDatasetBatcher batcher(prepared.set, 2, {1.0f, 0.0f, 0.0f, false, 5}, true, 5);
         batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
@@ -339,6 +352,46 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
             }
         }
         Check(seen.size() == 5, name + ": the epoch covers every readable image");
+        // Consecutive rows, a nonzero starting offset and repeated,
+        // reordered indices must all preserve the pixel and label order.
+        const auto check_rows = [&](const std::vector<size_t>& ids, bool normalized) {
+            const auto rows = batcher.GetSourceSamples(ids);
+            Check(rows && rows->size == ids.size(), name + ": requested image count");
+            const float* pixels = rows->data.ReadData<float>();
+            const int32_t* labels = rows->labels.ReadData<int32_t>();
+            for (size_t i = 0; i < ids.size(); ++i) {
+                Check(rows->row_ids.at(i) == static_cast<int64_t>(ids[i]) && labels[i] == set.Labels()[ids[i]],
+                      name + ": requested image IDs and labels");
+                const auto* source = set.Row(ids[i]);
+                for (size_t k = 0; k < set.RowBytes(); ++k) {
+                    float expected = source[k] / 255.0f;
+                    if (normalized) expected = (expected - 0.25f) / 0.5f;
+                    if (std::abs(pixels[i * set.RowBytes() + k] - expected) <= 1.e-6f) continue;
+                    Check(false, name + ": image row " + std::to_string(ids[i]) +
+                                     " differs after changing the role transform");
+                }
+            }
+        };
+        check_rows({3, 4, 5}, false);
+        auto role = cyxwiz::test::ClassIndexTargets();
+        role.normalize = true;
+        role.channel_mean = {0.25f, 0.25f, 0.25f};
+        role.channel_std = {0.5f, 0.5f, 0.5f};
+        batcher.SetRoleTransform(role);
+        check_rows({1, 0, 1}, true);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        check_rows({3, 4}, false);
+        check_rows({4}, false);
+        check_rows({4, 1, 4}, false);
+        for (int invalid : {0, -1}) {
+            bool refused = false;
+            try {
+                ImageDatasetBatcher invalid_batcher(prepared.set, invalid);
+            } catch (const std::invalid_argument&) {
+                refused = true;
+            }
+            Check(refused, "a non-positive batch size cannot make a valid image epoch");
+        }
         batcher.ExcludeFiles({set.Files()[0]});
         Check(batcher.GetNumSamples() == 4, name + ": an excluded file is left out too");
         std::cout << name << ": batches match the set (" << (batcher.ImagesOnDevice() ? "on the device" : "gathered per batch")
@@ -391,10 +444,8 @@ void CheckFixedTransforms(const DataRegistry::ImageDatasetEntry& entry) {
     image::ImageAugmentation steps;
     steps.ops = {crop, grey, erode, blur};
     const image::ImageShape input{16, 24, 3};
-    const int available = af::getAvailableBackends();
-    for (const af::Backend backend : {AF_BACKEND_CPU, AF_BACKEND_CUDA, AF_BACKEND_OPENCL}) {
-        if (!(available & backend)) continue;
-        af::setBackend(backend);
+    for (const af::Backend backend : ImageTestBackends()) {
+        if (af::getActiveBackend() != backend) af::setBackend(backend);
         std::vector<float> rows(base.set->Count() * input.Size());
         for (size_t k = 0; k < rows.size(); ++k) rows[k] = base.set->Row(0)[k] / 255.0f;
         std::mt19937 rng(0);

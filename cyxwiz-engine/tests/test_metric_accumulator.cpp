@@ -2,6 +2,8 @@
 // device and read once, against the same sums worked by hand.
 #include "../src/core/classification_decision.h"
 #include "../src/core/metric_accumulator.h"
+#include "../src/core/preprocessing_state.h"
+#include "../src/core/regression_target_transform.h"
 #include "../src/core/training_pass.h"
 #include "computation_truth/test_device_selection.h"
 
@@ -12,8 +14,10 @@
 
 #include "algorithms/arrayfire_backend_utils.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -63,6 +67,55 @@ void CountHostRead(const cyxwiz::ArrayFireHostSyncEvent& event) {
     g_last_read_bytes = event.bytes;
 }
 
+void CheckTargetTransform() {
+    cyxwiz::FittedPreprocessingState state;
+    state.operator_name = "StandardScaler";
+    state.fit_rows = 4;
+    state.input_schema_fingerprint = "regression";
+    state.features = {{"first", "float", {{"mean", 10.0}, {"scale", 2.0}}, {}},
+                      {"second", "float", {{"mean", -3.0}, {"scale", 4.0}}, {}}};
+    const auto path = std::filesystem::temp_directory_path() /
+        ("cyxwiz_metric_scaler_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+         ".cyxstate.json");
+    std::string error;
+    Check(cyxwiz::SaveFittedPreprocessingState(path.string(), state, error), "save fitted target scaler");
+    cyxwiz::RegressionTargetTransform transform;
+    transform.enabled = true;
+    transform.operator_name = state.operator_name;
+    transform.state_path = path.string();
+    transform.target_columns = {"first", "wrong"};
+    const bool failed_cleanly = !cyxwiz::ResolveRegressionTargetTransform(transform, error) &&
+                                !transform.resolved && transform.offsets.empty() && transform.scales.empty() &&
+                                error.find("wrong") != std::string::npos;
+    transform.target_columns[1] = "second";
+    const bool loaded = cyxwiz::ResolveRunTargetTransform(transform, 2, error);
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    Check(failed_cleanly, "a second-column mismatch publishes no partial scaler");
+    Check(loaded && transform.InverseValue(2.0, 0) == 14.0 && transform.InverseValue(0.5, 1) == -1.0,
+          "the corrected target order restores the original units");
+    Check(!cyxwiz::ResolveRunTargetTransform(transform, 1, error) &&
+              cyxwiz::ResolveRunTargetTransform(transform, 2, error) && error.empty(),
+          "a valid resolved scaler survives a width mismatch without reopening its artifact");
+    for (const double bad : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()}) {
+        auto invalid = transform;
+        invalid.scales[1] = bad;
+        Check(!cyxwiz::ResolveRunTargetTransform(invalid, 2, error) && !invalid.resolved &&
+                  error.find("second") != std::string::npos,
+              "an invalid in-memory target scale cannot enter regression metrics");
+    }
+    auto invalid = transform;
+    invalid.offsets[0] = std::numeric_limits<double>::infinity();
+    Check(!cyxwiz::ResolveRunTargetTransform(invalid, 2, error) && !invalid.resolved,
+          "a nonfinite target offset cannot enter inverse prediction");
+    invalid = transform;
+    invalid.offsets.pop_back();
+    Check(!cyxwiz::ResolveRunTargetTransform(invalid, 2, error) && !invalid.resolved &&
+              invalid.InverseValue(1.0, 1) == 1.0,
+          "a missing offset invalidates the scaler before inverse prediction");
+}
+
 }  // namespace
 
 int main() {
@@ -70,6 +123,7 @@ int main() {
     if (!cyxwiz::test::ReadRequestedTestDevice(request)) return 1;
     const cyxwiz::test::RequestedTestDevice cpu{cyxwiz::DeviceType::CPU, 0, "cpu"};
     if (!cyxwiz::test::ActivateTestDevice(request.value_or(cpu))) return 1;
+    CheckTargetTransform();
     const size_t sum_bytes = af::isDoubleAvailable(af::getDevice()) ? sizeof(double) : sizeof(float);
 
     // A Mean loss weighted by its device denominator: (2 * 1 + 4 * 3) / (1 + 3)

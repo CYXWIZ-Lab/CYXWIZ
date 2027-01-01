@@ -25,6 +25,7 @@
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include "noise_removal.h"
 #include "normalize_from_training.h"
+#include "table_feature_order.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
 #include "model_builder.h"
@@ -520,6 +521,12 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
             result.prepared.audio_preprocessing.clip_samples = preparation.audio->clip_samples;
     }
     // What the run fitted on its Train rows: Run Test scales by the model's.
+    try {
+        CheckedTableFeatureOrder(preparation.fitted_steps);
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+        return result;
+    }
     result.prepared.fitted_steps = preparation.fitted_steps;
     // Normalize's values measured on the Train part (TOFIX253 Part B), one of
     // those steps: Run Test uses them, never values measured again.

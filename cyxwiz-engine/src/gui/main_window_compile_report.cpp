@@ -12,6 +12,7 @@
 #include "ui_tokens.h"
 #include "ui_widgets.h"
 #include "../core/live_graph_compile.h"
+#include "../core/graph_parameter_count.h"
 #include "../core/rl_graph_compile.h"
 #include "data_studio/data_studio_panel.h"
 #include "panels/studio_debugger_panel.h"
@@ -102,9 +103,7 @@ void MainWindow::ShowCompileReport(cyxwiz::compile_report::Mode mode, std::strin
     // (the AS COMPILED cards' numbers), when it compiled the same layers.
     if (in.has_config && live_compile_ && live_compile_->ParametersCounted() && live_compile_->Config() &&
         live_compile_->Config()->layers.size() == in.config.layers) {
-        long long total = 0;
-        for (const auto& [layer, count] : live_compile_->LayerParameters()) total += count;
-        in.config.parameters = total;
+        in.config.parameters = cyxwiz::GraphParameterTotal(live_compile_->LayerParameters());
         in.config.memory = live_compile_->Memory();
     }
     // The missing-values cards come from the fix's state (empty for any other report).

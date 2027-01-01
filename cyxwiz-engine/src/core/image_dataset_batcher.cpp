@@ -59,6 +59,7 @@ ImageDatasetBatcher::ImageDatasetBatcher(
     : images_(std::move(images)), split_(split), batch_size_(batch_size),
       shuffle_(shuffle), augmentation_rng_(shuffle_seed ^ 0x9E3779B9u), rng_(shuffle_seed)
 {
+    if (batch_size_ <= 0) throw std::invalid_argument("ImageDatasetBatcher: batch size must be positive");
     if (!images_ || images_->Count() == 0) {
         spdlog::error("ImageDatasetBatcher: no prepared images");
         return;
@@ -132,13 +133,20 @@ void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
 
 Tensor ImageDatasetBatcher::GatherRows(const size_t* indices, size_t n) {
     const size_t row_bytes = images_->RowBytes();
+    constexpr auto max_pixels = (std::min)(static_cast<size_t>((std::numeric_limits<dim_t>::max)()),
+                                           (std::numeric_limits<size_t>::max)() / sizeof(float));
+    if (n == 0 || row_bytes == 0 || n > max_pixels / row_bytes)
+        throw std::overflow_error("ImageDatasetBatcher: invalid or oversized Float32 pixel batch");
     if (!resident_tried_) {
         resident_tried_ = true;
         // ArrayFire's CPU backend reads the mapped file directly; a GPU keeps
         // the whole set when it fits the device budget.
+        if (images_->Count() > (std::numeric_limits<uint64_t>::max)() / row_bytes)
+            throw std::overflow_error("ImageDatasetBatcher: prepared image byte count overflow");
         const uint64_t bytes = static_cast<uint64_t>(images_->Count()) * row_bytes;
         const uint64_t budget = ResidentDataBudgetBytes();
         if (af::getActiveBackend() != AF_BACKEND_CPU && bytes <= budget &&
+            bytes <= static_cast<uint64_t>((std::numeric_limits<dim_t>::max)()) &&
             images_->Count() <= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
             try {
                 auto resident = std::make_unique<Resident>();
@@ -162,16 +170,36 @@ Tensor ImageDatasetBatcher::GatherRows(const size_t* indices, size_t n) {
         }
     }
 
+    // In-order runs (including previews at a nonzero offset) are already
+    // contiguous in both the mapping and the resident column-major array.
+    bool contiguous = true;
+    for (size_t i = 1; i < n; ++i) {
+        if (indices[i] != indices[i - 1] + 1) {
+            contiguous = false;
+            break;
+        }
+    }
     af::array rows;
     if (resident_on_) {
-        std::vector<int32_t> ids(n);
-        for (size_t i = 0; i < n; ++i) ids[i] = static_cast<int32_t>(indices[i]);
-        RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {n}, DataType::Int32);
-        rows = af::lookup(resident_->images, af::array(static_cast<dim_t>(n), ids.data()), 1);
+        if (contiguous) {
+            rows = resident_->images(af::span, af::seq(static_cast<int>(indices[0]),
+                                                      static_cast<int>(indices[n - 1])));
+        } else {
+            std::vector<int32_t> ids(n);
+            for (size_t i = 0; i < n; ++i) ids[i] = static_cast<int32_t>(indices[i]);
+            RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {n}, DataType::Int32);
+            rows = af::lookup(resident_->images, af::array(static_cast<dim_t>(n), ids.data()), 1);
+        }
     } else {
-        std::vector<uint8_t> host(n * row_bytes);
-        for (size_t i = 0; i < n; ++i) std::memcpy(host.data() + i * row_bytes, images_->Row(indices[i]), row_bytes);
-        rows = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), host.data());
+        const uint8_t* pixels = images_->Row(indices[0]);
+        std::unique_ptr<uint8_t[]> gathered;
+        if (!contiguous) {
+            gathered = std::make_unique_for_overwrite<uint8_t[]>(n * row_bytes);
+            for (size_t i = 0; i < n; ++i)
+                std::memcpy(gathered.get() + i * row_bytes, images_->Row(indices[i]), row_bytes);
+            pixels = gathered.get();
+        }
+        rows = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), pixels);
         RecordBatchUpload(kUploader, "images", BatchUploadReason::Batch, {n, row_bytes}, DataType::UInt8);
     }
     // One column per image is the row-major [n, H * W * 3] order.
@@ -414,7 +442,8 @@ size_t ImageDatasetBatcher::GetNumBatches() const {
     if (drop_last_ && current_phase_ == BatcherPhase::Train) {
         return epoch_order_.size() / static_cast<size_t>(batch_size_);
     }
-    return (epoch_order_.size() + batch_size_ - 1) / batch_size_;
+    const auto width = static_cast<size_t>(batch_size_);
+    return epoch_order_.size() / width + (epoch_order_.size() % width != 0);
 }
 
 size_t ImageDatasetBatcher::GetNumSamples() const {
@@ -423,8 +452,12 @@ size_t ImageDatasetBatcher::GetNumSamples() const {
 
 void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     targets_ = transform;
-    if (!transform.normalize) return;
-    augmentation_.normalize = true;
+    augmentation_.normalize = transform.normalize;
+    if (!transform.normalize) {
+        augmentation_.channel_mean.clear();
+        augmentation_.channel_std.clear();
+        return;
+    }
     augmentation_.mean = transform.norm_mean;
     augmentation_.std_dev = NormalizeDivisor(transform.norm_std);
     // One pair per channel (TOFIX178 1.4), or none: the transform's alone.
@@ -434,6 +467,7 @@ void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
 }
 
 std::vector<std::string> ImageDatasetBatcher::ClassNames() const {
+    if (!images_) return {};
     return RunClassNames(targets_ ? targets_->labels.get() : nullptr, images_->ClassNames());
 }
 

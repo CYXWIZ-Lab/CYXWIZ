@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -307,6 +308,7 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
     }
 
     summary.parameters_known = inputs.parameters_counted;
+    bool parameters_out_of_range = false;
     // Layers and the graph ops between them (Add, Concatenate, Split), in
     // the compiler's order.
     std::map<int, size_t> plan_order;
@@ -363,6 +365,11 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
         const auto counted = inputs.layer_parameters.find(i);
         row.parameters_known = counted != inputs.layer_parameters.end() || inputs.parameters_counted;
         row.parameters = counted == inputs.layer_parameters.end() ? 0 : counted->second;
+        if (row.parameters < 0) {
+            row.parameters_known = false;
+            row.parameters = 0;
+            parameters_out_of_range = true;
+        }
         row.multiply_adds = CountLayerMultiplyAdds(layer);
         row.activation_bytes = static_cast<unsigned long long>(Elements(layer.output_shape)) * kBytesPerElement;
 
@@ -376,7 +383,9 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
             how += row.multiply_adds.formula;
         row.how = how;
 
-        summary.parameters += row.parameters;
+        if (row.parameters > (std::numeric_limits<long long>::max)() - summary.parameters)
+            parameters_out_of_range = true;
+        if (!parameters_out_of_range) summary.parameters += row.parameters;
         if (row.multiply_adds.counted) summary.multiply_adds += row.multiply_adds.value;
         else ++summary.uncounted_layers;
         summary.rows.push_back(std::move(row));
@@ -388,13 +397,20 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
     }
 
     // Tiles.
-    if (summary.parameters_known) {
+    if (parameters_out_of_range) {
+        summary.parameters = 0;
+        summary.parameters_known = false;
+        summary.parameters_text = summary.weights_text = "-";
+        summary.parameters_note = summary.weights_note = "Parameter count out of range";
+    } else if (summary.parameters_known) {
         summary.parameters_text = Count(summary.parameters);
         summary.parameters_note = "learnable, counted from the built model";
-        summary.weights_text = FormatCompiledBytes(static_cast<unsigned long long>(summary.parameters) * kBytesPerElement);
-        summary.weights_note = "float32; " +
-                               FormatCompiledBytes(static_cast<unsigned long long>(summary.parameters) * 2ULL) +
-                               " as float16";
+        const auto count = static_cast<unsigned long long>(summary.parameters);
+        const bool fits = count <= (std::numeric_limits<unsigned long long>::max)() / kBytesPerElement;
+        summary.weights_text = fits ? FormatCompiledBytes(count * kBytesPerElement) : "-";
+        // Every nonnegative signed count fits in half the unsigned range.
+        summary.weights_note = (fits ? "float32; " : "Float32 size out of range. ") +
+                               FormatCompiledBytes(count * 2ULL) + " as float16";
     } else {
         summary.parameters_text = inputs.parameters_counting ? "counting..." : "-";
         summary.parameters_note = inputs.parameters_counting ? "building the model to count them"
