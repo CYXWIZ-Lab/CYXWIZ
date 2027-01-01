@@ -145,25 +145,7 @@ PreparedImageSpec OwnSizePreviewSpec(int width, int height, int longest) {
 
 std::string ImageStepsKey(const PreparedImageSpec& spec, const image::ImageAugmentation& augmentation,
                           const std::vector<CvImageStep>& cv_steps) {
-    std::string key = std::to_string(spec.width) + "x" + std::to_string(spec.height) + ModeName(spec.mode);
-    for (const auto& op : augmentation.ops) {
-        key += "|" + std::to_string(static_cast<int>(op.kind));
-        for (float v : {static_cast<float>(op.height), static_cast<float>(op.width), static_cast<float>(op.padding),
-                        op.probability, op.max_angle, static_cast<float>(op.interpolation), op.brightness, op.contrast,
-                        op.saturation, op.hue, static_cast<float>(op.kernel_size), op.sigma,
-                        static_cast<float>(op.morphology), static_cast<float>(op.erase_method),
-                        static_cast<float>(op.cutout_size), op.scale_min, op.scale_max, op.ratio_min, op.ratio_max,
-                        op.value, static_cast<float>(op.num_ops), static_cast<float>(op.magnitude), op.translate_x,
-                        op.translate_y, op.zoom_min, op.zoom_max, op.shear_x_min, op.shear_x_max, op.shear_y_min,
-                        op.shear_y_max, op.fill, op.distortion, op.noise_mean, op.clip ? 1.0f : 0.0f,
-                        static_cast<float>(op.policy), static_cast<float>(op.magnitude_bins),
-                        static_cast<float>(op.severity), static_cast<float>(op.mixture_width),
-                        static_cast<float>(op.chain_depth), op.alpha})
-            key += "," + Number(v);
-    }
-    for (const auto& step : cv_steps)
-        key += "|cv" + std::to_string(step.position) + CvImageStepIdentity(step).dump();
-    return key;
+    return std::to_string(spec.width) + "x" + std::to_string(spec.height) + ModeName(spec.mode) + ImageChangesKey(augmentation, cv_steps);
 }
 
 ImagePipelinePreview PreviewImagePipeline(const std::string& path, const PreparedImageSpec& spec,

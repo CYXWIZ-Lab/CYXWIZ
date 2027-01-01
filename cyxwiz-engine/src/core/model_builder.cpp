@@ -1285,7 +1285,7 @@ bool BuildSequential(
                 const int slopes = prelu.slopes;
                 const float init = prelu.initial;
                 if (slopes > 1 && current_input_size != 0 && static_cast<size_t>(slopes) != current_input_size &&
-                    !(spatial_head && i < spatial_head->input_shapes.size())) {
+                    !(spatial_head && spatial_head->Inside(i))) {
                     throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) +
                                              ": PReLU has " + std::to_string(slopes) + " slopes but its input has " +
                                              std::to_string(current_input_size) + " features");
@@ -1385,12 +1385,12 @@ bool BuildSequential(
                     current_input_size = step_channels;
                     break;
                 }
-                if (!spatial_head || i >= spatial_head->input_shapes.size()) {
+                if (!spatial_head || !spatial_head->Inside(i)) {
                     throw std::runtime_error(
                         "spatial layer at index " + std::to_string(i) +
                         " is outside the spatial head (Flatten before Dense)");
                 }
-                const auto& in_shape = spatial_head->input_shapes[i];
+                const auto& in_shape = spatial_head->layers[i].sample;
                 if (in_shape.size() != 3) {
                     throw std::runtime_error(
                         "spatial layer at index " + std::to_string(i) +
@@ -1482,7 +1482,7 @@ bool BuildSequential(
             // the input rows or after an Embedding (sequence_conv_section.h).
             // Adaptive Avg Pool: [H,W,C,N] -> [s,s,C,N] (torch AdaptiveAvgPool2d).
             case gui::NodeType::AdaptiveAvgPool: {
-                if (!spatial_head || i >= spatial_head->input_shapes.size()) {
+                if (!spatial_head || !spatial_head->Inside(i)) {
                     throw std::runtime_error("Adaptive Avg Pool at index " + std::to_string(i) +
                                              " is outside the spatial section (Flatten before Dense)");
                 }
@@ -1572,9 +1572,9 @@ bool BuildSequential(
                     add_length_reader(i, std::make_unique<SequenceStepsFlattenModule>());
                     if (layer_cfg.output_shape.size() == 1) current_input_size = layer_cfg.output_shape[0];
                     CYXWIZ_BUILDER_INFO("  [{}] SequenceFlatten [N,L,C] -> [N,{}]", i, current_input_size);
-                } else if (spatial_head && spatial_head->flatten_index == i) {
-                    model.Add<SpatialFlattenModule>(spatial_head->sample_shape);
-                    current_input_size = spatial_head->features;
+                } else if (spatial_head && spatial_head->Ends(i)) {
+                    model.Add<SpatialFlattenModule>(spatial_head->layers[i].sample);
+                    current_input_size = spatial_head->layers[i].features;
                     CYXWIZ_BUILDER_INFO("  [{}] SpatialFlatten [H,W,C,N] -> [N,{}]",
                                  i, current_input_size);
                 } else {
@@ -1795,8 +1795,8 @@ bool BuildSequential(
                 }
                 // Before Flatten / a global pool it normalises each channel of
                 // [H,W,C,N] (torch BatchNorm2d); after it, each feature (BatchNorm1d).
-                if (spatial_head && i < spatial_head->input_shapes.size()) {
-                    const auto& in_shape = spatial_head->input_shapes[i];
+                if (spatial_head && spatial_head->Inside(i)) {
+                    const auto& in_shape = spatial_head->layers[i].sample;
                     if (in_shape.size() != 3) {
                         throw std::runtime_error(
                             "BatchNorm at index " + std::to_string(i) +
@@ -1919,13 +1919,13 @@ bool BuildSequential(
                                                                               kSequencePoolStdEpsilon));
                     current_input_size =
                         widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
-                } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {
+                } else if (spatial_head && spatial_head->Ends(i) && widths == 1) {
                     if (average) {
                         model.Add<GlobalAvgPool2DModule>();
                     } else {
                         model.Add<GlobalMaxPool2DModule>();
                     }
-                    current_input_size = spatial_head->features;
+                    current_input_size = spatial_head->layers[i].features;
                 } else {
                     throw std::runtime_error(
                         std::string(average ? "Global Avg Pool" : "Global Max Pool") + " at index " +

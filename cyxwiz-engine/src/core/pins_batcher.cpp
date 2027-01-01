@@ -15,49 +15,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kName = "PinsBatcher";
-
-// The normalized pin's reader: its rows scaled where they were written, before
-// they go to the device, with the table batchers' own arithmetic.
-class NormalizedReader final : public PartReader {
-public:
-    NormalizedReader(std::unique_ptr<PartReader> of, const TableNormalize& normalize)
-        : PartReader(PartSource{of->Pin()}), of_(std::move(of)), normalize_(normalize) {
-        format_ = of_->Format();
-    }
-
-    std::vector<std::string> Reads() const override { return of_->Reads(); }
-    void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
-        of_->CountMissing(preparation, missing);
-    }
-    bool Prepare(const PartPreparation& preparation) override {
-        const bool whole = of_->Prepare(preparation);
-        format_ = of_->Format();
-        return whole;
-    }
-    void Lengths(const BatchRows& batch, int32_t* lengths) const override { of_->Lengths(batch, lengths); }
-    void Write(const BatchRows& batch, std::span<const int32_t> lengths, size_t steps, std::byte* out,
-               PartScratch& scratch) const override {
-        of_->Write(batch, lengths, steps, out, scratch);
-        const size_t columns = format_.row.empty() ? 1 : format_.row.back();
-        normalize_.Apply(reinterpret_cast<float*>(out), batch.rows.size() * (format_.RowBytes() / sizeof(float)), columns);
-    }
-
-private:
-    const std::unique_ptr<PartReader> of_;
-    const TableNormalize& normalize_;
-};
-
-std::vector<std::unique_ptr<PartReader>> WithNormalize(std::vector<std::unique_ptr<PartReader>> readers,
-                                                       const std::string& pin, const TableNormalize& normalize) {
-    for (auto& reader : readers) {
-        if (pin.empty() || reader->Pin().name != pin) continue;
-        const PartFormat& format = reader->Format();
-        if (format.dtype != DataType::Float32 || format.steps)
-            throw std::runtime_error("Normalize scales columns of numbers, and the pin '" + pin + "' gives none.");
-        reader = std::make_unique<NormalizedReader>(std::move(reader), normalize);
-    }
-    return readers;
-}
+constexpr int8_t kNotRead = -2;  // of a part, and one of its pins could not give it
 
 std::vector<std::string> NamesOf(const std::vector<std::unique_ptr<PartReader>>& readers) {
     std::vector<std::string> names;
@@ -81,7 +39,7 @@ PinsBatcher::PinsBatcher(PinsSource source)
     : table_(std::move(source.table)),
       parts_(std::move(source.parts)),
       pins_(NamesOf(source.readers)),
-      readers_(WithNormalize(std::move(source.readers), source.normalized, normalize_), parts_.size()),
+      readers_(std::move(source.readers), parts_.size()),
       column_names_(std::move(source.column_names)),
       class_names_(std::move(source.class_names)),
       settings_(source.order),
@@ -123,10 +81,53 @@ bool PinsBatcher::AsksThePins() const { return settings_.ReadsClasses() || setti
 
 void PinsBatcher::SetRoleTransform(const RoleTransform& transform) {
     transform_ = transform;
-    normalize_ = {};
-    if (transform.normalize && !normalized_.empty())
-        normalize_.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
-                       transform.channel_std, column_names_.size(), transform.norm_columns, column_names_);
+    if (transform.normalize && !normalized_.empty()) readers_.SetNormalize(normalized_, transform, column_names_);
+}
+
+void PinsBatcher::SkipBatches(size_t batches) {
+    passed_ += batches;
+    PassOver(batches);
+}
+
+// What a row draws comes from the epoch and its place, and is made as the
+// batches are: a reader that draws is asked for what the skipped ones drew.
+void PinsBatcher::PassOver(size_t batches) {
+    if (order_.Phase() != BatcherPhase::Train || !readers_.AnyDraws()) return order_.Skip(batches);
+    for (; batches > 0 && !order_.Complete(); --batches) {
+        const std::span<const uint32_t> rows = order_.BatchRows();
+        readers_.PassOver({rows, true, round_, order_.Place()});
+        order_.Advance();
+    }
+}
+
+std::optional<TrainChannelMoments> PinsBatcher::MeasureTrainChannels() const {
+    const PartReader* reader = prepared_ && !normalized_.empty() ? readers_.Find(normalized_) : nullptr;
+    auto moments = reader ? reader->MeasureChannels(Part(BatcherPhase::Train)) : std::nullopt;
+    if (moments) moments->total = Part(BatcherPhase::Train).size() + Part(BatcherPhase::Val).size() + Part(BatcherPhase::Test).size();
+    return moments;
+}
+
+// The rows a pin could not read (a picture's file is missing or damaged) leave
+// their part after the split, so the others stay where it put them.
+bool PinsBatcher::LeaveOutRowsNotRead() {
+    size_t left = 0;
+    std::string first;
+    for (const auto& reader : readers_.All()) {
+        std::string why;
+        for (const uint32_t row : reader->RowsNotRead(why)) {
+            if (parts_[row] < 0 || parts_[row] > 2) continue;
+            parts_[row] = kNotRead;
+            if (left++ == 0) first = why;
+        }
+    }
+    if (left == 0) return false;
+    spdlog::warn("{}: {} of {} rows are left out of their part. {}", kName, left, parts_.size(), first);
+    const size_t before[] = {Part(BatcherPhase::Train).size(), Part(BatcherPhase::Val).size(), Part(BatcherPhase::Test).size()};
+    order_.SetParts(PartsOf(parts_));
+    for (const BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test})
+        if (before[static_cast<size_t>(phase)] > 0 && Part(phase).empty())
+            throw std::runtime_error(std::string("No row of the ") + BatcherPhaseName(phase) + " part can be read. " + first);
+    return true;
 }
 
 std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
@@ -148,6 +149,7 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
     };
     whole(readers_.Prepare(preparation));
     if (check_) check_(readers_);
+    const bool fewer = LeaveOutRowsNotRead();
     RefuseRowsWithoutSteps();
     // What only the order of the Train rows reads is no part of the model: a
     // run that goes on from another's checkpoint may number it itself, and a
@@ -160,10 +162,9 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
         preparation.may_fit = true;
         whole(classes_->Prepare(preparation));
     }
-    if (AsksThePins()) {
-        const size_t passed = passed_;
+    if (fewer || AsksThePins()) {
         ReadRowFacts();
-        order_.Skip(passed);
+        PassOver(passed_);
     }
     prepared_ = true;
     return steps_;
@@ -271,7 +272,8 @@ std::optional<Batch> PinsBatcher::GetSourceSamples(const std::vector<size_t>& in
         if (index >= parts_.size())
             throw std::out_of_range("row " + std::to_string(index) + " is outside the " + std::to_string(parts_.size()) + " rows");
         if (parts_[index] < 0 || parts_[index] > 2)
-            throw std::runtime_error("row " + std::to_string(index) + " is in no part of the Data Split: the run does not read it");
+            throw std::runtime_error("row " + std::to_string(index) + (parts_[index] == kNotRead ? " is left out: what it names cannot be read"
+                                                                                               : " is in no part of the Data Split: the run does not read it"));
     }
     const std::vector<uint32_t> rows(indices.begin(), indices.end());
     return Read({rows});
@@ -323,6 +325,13 @@ bool PinsBatcher::VisitPartColumns(const std::vector<std::string>& columns, cons
     return visit(read, {part.begin(), part.end()}, error);
 }
 
+std::string PinsBatcher::FilesRead() const {
+    std::string read;
+    for (const std::string& pin : pins_)
+        if (const std::string files = readers_.Find(pin)->FilesRead(); !files.empty()) read += (read.empty() ? "" : " ") + files;
+    return read;
+}
+
 bool PinsBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows,
                                     std::vector<int32_t>& items, std::string& error) const {
     const PartReader* reader = readers_.Find(part);
@@ -330,8 +339,9 @@ bool PinsBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<i
         error = "the batch has no part '" + part + "'";
         return false;
     }
+    const std::span<const uint32_t> own = reader->Items();
     std::vector<int32_t>& numbered = items_[part];
-    if (numbered.empty()) {
+    if (own.empty() && numbered.empty()) {
         numbered.reserve(parts_.size());
         std::unordered_map<std::string, int32_t> numbers;
         const PartFormat& format = reader->Format();
@@ -356,11 +366,11 @@ bool PinsBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<i
     items.clear();
     items.reserve(rows.size());
     for (const int64_t row : rows) {
-        if (row < 0 || static_cast<size_t>(row) >= numbered.size()) {
+        if (row < 0 || static_cast<size_t>(row) >= parts_.size()) {
             error = "row " + std::to_string(row) + " is outside the table";
             return false;
         }
-        items.push_back(numbered[static_cast<size_t>(row)]);
+        items.push_back(own.empty() ? numbered[static_cast<size_t>(row)] : static_cast<int32_t>(own[static_cast<size_t>(row)]));
     }
     return true;
 }

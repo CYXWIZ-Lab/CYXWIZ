@@ -13,6 +13,7 @@
 #include "loss_node_types.h"
 #include "matching_pairs.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "role_transform.h"
 #include "sequence_length_readers.h"
 #include "sequence_paths.h"
@@ -304,6 +305,9 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
     SavedPins saved;
     std::string error;
     LoaderPins& list = saved.loader;
+    list.set_name = config.dataset_name;
+    const std::string file = GraphDatasetSourcePath(config.dataset_name).value_or(Parameter(data_input, "file_path"));
+    if (!file.empty()) list.folder = PathText(PathFromText(file).parent_path());
     if (!ReadColumnTypes(Parameter(data_input, kColumnTypesParameter), list.column_types, error)) {
         Report(config, data_input, "The types chosen for the columns of " + Quoted(data_input.name) + " cannot be read: " + error,
                errors::Compiler::InvalidParameter);
@@ -434,9 +438,58 @@ std::vector<bool> NormalizedColumns(const TrainingConfiguration& config, const s
     return read;
 }
 
+namespace {
+
+// What the wires behind a pin of pictures do to them: one chain of picture
+// steps, then whoever reads the pin.
+void ReadPictureSteps(const DataPin& pin, int pin_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                      const gui::MLNode& loader, const GraphKinds& kinds, const PictureStepReader& read_step,
+                      TrainingConfiguration& config) {
+    TrainingConfiguration of_set;  // a set of pictures with these steps
+    of_set.preprocessing_domain = PreprocessingDomain::Image;
+    std::vector<int> steps;
+    for (std::unordered_set<int> seen{pin_id}; pin_id >= 0;) {
+        const gui::MLNode *step = nullptr, *beside = nullptr;
+        for (const gui::NodeLink& link : links) {
+            const gui::MLNode* node = link.from_pin == pin_id ? NodeById(nodes, link.to_node) : nullptr;
+            if (!node || (kinds.loss(*node) && LossComparesPairs(node->type))) continue;  // it reads which picture a row has
+            if (!step && IsPictureStepNode(node->type)) step = node;
+            else if (!beside || node->type == gui::NodeType::Normalize) beside = node;
+        }
+        if (step && beside) {
+            Report(config, *step, Quoted(step->name) + " changes the pictures of the pin " + Quoted(pin.name) + ", and " + Quoted(beside->name) +
+                                      " reads them before that. A pin's pictures are changed once, for all who read them: wire " +
+                                      Quoted(beside->name) + " after the last step, or give " + Quoted(loader.name) + " a second pin that reads " +
+                                      "the same column.");
+        }
+        pin_id = -1;
+        if (step) {
+            read_step(*step, of_set);
+            steps.push_back(step->id);
+        } else if (beside && beside->type == gui::NodeType::Normalize) {
+            of_set.preprocessing.has_normalization = true;  // the steps after it are refused
+            step = beside;
+        }
+        if (step && !step->outputs.empty() && seen.insert(step->outputs.front().id).second) pin_id = step->outputs.front().id;
+    }
+    for (ValidationIssue& issue : of_set.issues) config.issues.push_back(std::move(issue));
+    if (const gui::MLNode* mix = NodeById(nodes, of_set.image_mix_node_id))
+        Report(config, *mix, Quoted(mix->name) + " mixes the pictures of a batch and their classes, which only a set of pictures with classes "
+                             "has: choose another step.");
+    if (of_set.image_preprocessing.resize_mode == ResizeMode::None)
+        Report(config, loader, "The pin " + Quoted(pin.name) + " of " + Quoted(loader.name) + " gives pictures, and no Resize sets their size: "
+                               "pictures of different sizes cannot share a batch. Put a Resize after the pin (64 x 64 trains fast, 224 x 224 "
+                               "keeps more detail).", errors::Compiler::TensorShapeMismatch);
+    config.loader_pins.pictures[pin.name] = {of_set.image_preprocessing, std::move(of_set.image_augmentation), std::move(of_set.image_cv_steps),
+                                             std::move(steps)};
+}
+
+}  // namespace
+
 std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,
                                                const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
                                                const gui::MLNode& loader, const GraphKinds& kinds,
+                                               const PictureStepReader& read_picture_step,
                                                GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
     const auto& pins = saved.loader.pins;
     config.loader_pins = saved.loader;
@@ -469,21 +522,39 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     // What follows a pin: the model, a loss or a Normalize.
     std::vector<const gui::MLNode*> normalizes;
     const auto scales = [&](const gui::MLNode& node, size_t i) {
-        if (pins[i].type != kNumbersType || pins[i].from == DataPin::From::Label) {
-            Report(config, node, Quoted(node.name) + " scales columns of numbers, and the pin " + Quoted(pins[i].name) + " of " + quoted +
-                                     " gives none: take it off that pin.");
+        if ((pins[i].type != kNumbersType && pins[i].type != kPictureType) || pins[i].from == DataPin::From::Label) {
+            Report(config, node, Quoted(node.name) + " scales numbers and pictures, and the pin " + Quoted(pins[i].name) + " of " + quoted +
+                                     " gives neither: take it off that pin.");
         } else if (!config.preprocessing.norm_part.empty() && config.preprocessing.norm_part != pins[i].name) {
             Report(config, node, Quoted(node.name) + " scales the pin " + Quoted(pins[i].name) + ", and another Normalize scales " +
-                                     Quoted(config.preprocessing.norm_part) + ": a run keeps the values of one. Give both a single pin of numbers.");
+                                     Quoted(config.preprocessing.norm_part) + ": a run keeps the values of one. " +
+                                     (pins[i].type == kNumbersType ? "Give both a single pin of numbers." : "Remove one of them."));
         } else {
             config.preprocessing.norm_part = pins[i].name;
         }
     };
     for (size_t i = 0; i < parts.size(); ++i) {
-        for (const gui::MLNode* node : parts[i].second.steps) {
+        const PinReach& reach = parts[i].second;
+        const bool pictures = pins[i].type == kPictureType && pins[i].from != DataPin::From::Label;
+        // Only which picture a row has is asked of it: no pixel is read.
+        const bool only_which = pictures && !reach.input && reach.target &&
+                                std::all_of(reach.target_losses.begin(), reach.target_losses.end(),
+                                            [&](int loss) { return LossComparesPairs(NodeById(nodes, loss)->type); });
+        if (only_which)
+            Report(config, loader, "The pin " + Quoted(pins[i].name) + " of " + quoted + " only says which rows have the same picture, and nothing reads "
+                                   "its pictures: wire the pin whose pictures the model reads there instead, or set this one's type to Category.",
+                   errors::Data::ColumnTypeMismatch);
+        else if (pictures && config.fields[i].role != FieldRole::Unwired)
+            ReadPictureSteps(pins[i], saved.ids[i], nodes, links, loader, kinds, read_picture_step, config);
+        for (const gui::MLNode* node : reach.steps) {
             if (node->type == gui::NodeType::Normalize) {
                 scales(*node, i);
                 normalizes.push_back(node);
+            } else if (pictures && IsPictureStepNode(node->type)) {
+                continue;  // ReadPictureSteps
+            } else if (IsPictureStepNode(node->type)) {
+                Report(config, *node, Quoted(node->name) + " changes pictures, and the pin " + Quoted(pins[i].name) + " of " + quoted +
+                                          " gives none: take it off that pin, or set the pin's type to Picture.");
             } else {
                 Report(config, *node, Quoted(node->name) + " reads the pin " + Quoted(pins[i].name) + " of " + quoted +
                                           ", and a pin with a name goes straight to the model, to a loss or to a Normalize: remove it, or put "
@@ -559,11 +630,28 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     const std::shared_ptr<const PinFormats> formats = read ? PinFormatsOf(config, table, label) : nullptr;
     if (formats) config.field_rows = formats->rows;
     if (formats && !formats->problem.empty()) Report(config, loader, formats->problem, errors::Data::ColumnTypeMismatch);
+    if (formats)
+        for (const PinFormats::Shared& shared : formats->shared) {
+            if (shared.in_several_parts == 0) continue;
+            const gui::MLNode* split = NodeById(nodes, config.data_split_node_id);
+            config.issues.push_back({IssueLevel::Warning, split ? split->id : loader.id, split ? split->name : loader.name,
+                                     std::to_string(shared.in_several_parts) + " of the " + std::to_string(shared.things) + " pictures of the pin " +
+                                         Quoted(pins[shared.pin].name) + " are in more than one part of the split: Validation and Test then measure "
+                                         "the model on pictures it has learned. A table whose rows of one picture stand beside each other keeps them "
+                                         "together when Shuffle and Stratified of the Data Split are off.",
+                                     errors::Data::InvalidSplit});
+        }
     std::map<int, std::vector<size_t>> shapes;
     for (size_t i = 0; i < pins.size(); ++i) {
         CompiledFieldPin& field = config.fields[i];
         if (field.pin_id < 0) continue;
         std::vector<size_t>& shape = shapes[field.pin_id];
+        // What a picture is its steps say, before the data is there too.
+        if (const PictureSteps* pictures = config.loader_pins.PicturesOf(pins[i].name)) {
+            const image::ImageShape one = pictures->Shape();
+            shape = field.sample_shape = {one.height, one.width, one.channels};
+            continue;
+        }
         if (const auto format = formats ? formats->pins[i] : std::nullopt) {
             shape = field.sample_shape = RowShape(*format);
             field.lengths_padded = format->steps;
@@ -613,22 +701,6 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
             if (std::string refusal = CompileLabelRefusal(AsLossReads(config, loss), table, label); !refusal.empty())
                 config.issues.push_back({IssueLevel::Error, loss.node_id, loss.label, std::move(refusal), errors::Data::ClassLabelMismatch});
         }
-    }
-
-    // The layers over height and width take the model's one input in a layout of
-    // their own (SpatialBatchFromRows); the parts of a batch go in as their rows are.
-    for (const CompiledFieldPin& field : config.fields) {
-        if (field.role != FieldRole::Input || field.sample_shape.size() != 3) continue;
-        const auto over = std::find_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
-            return spatial::IsSpatialLayer(layer.type, layer.input_shape);
-        });
-        if (over == config.layers.end()) break;
-        config.issues.push_back({IssueLevel::Error, over->node_id, over->name,
-                                 Quoted(over->name) + " reads height and width, which it can do only for a model whose one input is a picture, and " +
-                                     Quoted(loader.name) + " gives the pin " + Quoted(field.name) + " beside others: put a Flatten after the "
-                                     "pin and Dense layers after it, or give " + Quoted(loader.name) + " the pins Data and Labels again.",
-                                 errors::Compiler::TensorShapeMismatch});
-        break;
     }
 
     // Rows filled up to the longest of their batch: a layer that reads them as

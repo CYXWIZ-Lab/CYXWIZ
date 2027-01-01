@@ -360,6 +360,11 @@ void TestTrains() {
     Learns(PictureWithText(), "a picture with its text");
     Learns(TwoSounds(), "two sounds of their own lengths");
     Learns(ListAsInput(), "a number list as an input");
+    Model conv = On("picture: tile(p); text: text(t); Labels: category(*label)");
+    const int slid = conv.After(conv.OnPin("picture", T::Conv2D, "Slide", {{"filters", "4"}, {"kernel_size", "1"}}), T::GlobalAvgPool, "Pool");
+    const int read = conv.After(conv.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    conv.Loss(T::CrossEntropyLoss, "Kind", conv.After(conv.Join({slid, read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Learns(conv, "a plugin's type of height, width and channels into a layer that slides over it, beside a text");
     Learns(ListAsAnswer(), "a number list as the answer, a number a character");
     Learns(TwoCategories(), "two categories in, and two out");
     const Run pairs = Train(Compiled(Pairs()), 8);
@@ -492,7 +497,7 @@ void TestNormalize() {
     Model wrong = On("text: text(t); Labels: category(*label)");
     const int scaled = wrong.OnPin("text", T::Normalize, "Scale");
     wrong.Loss(T::CrossEntropyLoss, "Kind", wrong.After(wrong.After(scaled, T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read"), "Labels");
-    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales columns of numbers"), "and is refused after a text:" + Errors(Compiled(wrong)));
+    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales numbers and pictures"), "and is refused after a text:" + Errors(Compiled(wrong)));
 }
 
 void TestResume(const fs::path& work) {
@@ -618,7 +623,8 @@ void TestRefusals() {
     Refused(with(PictureWithText(), "picture: tile(p); text: text(a); Labels: category(*label)"), "Loader", "Text reads texts", "a text read from numbers");
     Refused(with(PictureWithText(), "picture: numbers(t); text: text(t); Labels: category(*label)"), "Loader", "holds 'a", "numbers read from words");
     Refused(with(PictureWithText(), "picture: point_cloud(p); text: text(t); Labels: category(*label)"), "Loader", "plugin", "a type whose plugin is not there");
-    Refused(with(PictureWithText(), "picture: picture(p); text: text(t); Labels: category(*label)"), "Loader", "'picture'", "a type that has no reader yet");
+    const std::string unread = Errors(Compiled(with(PictureWithText(), "picture: sound(p); text: text(t); Labels: category(*label)")));
+    Check(Has(unread, "[Loader] Pin 'picture' is Sound, which this program has no reader for"), "a type this program has no reader for:" + unread);
     Refused(with(PictureWithText(), "picture: tile(p); text: text(t) as=float32; Labels: category(*label)"), "Loader", "float32", "a type stored as what it cannot be");
 
     // Rows that cannot join: a number a character, and there are not as many.
@@ -636,11 +642,6 @@ void TestRefusals() {
     Model flat = On("text: number_list(d); y: numbers(y)");
     flat.Loss(T::MSELoss, "Error", flat.OnPin("text", T::Dense, "Out", {{"units", "1"}}), "y");
     Refused(flat, "Out", "needs rows of one length", "rows of their own lengths into a Dense");
-    Model conv = On("picture: tile(p); text: text(t); Labels: category(*label)");
-    const int slid = conv.After(conv.OnPin("picture", T::Conv2D, "Slide", {{"filters", "4"}, {"kernel_size", "1"}}), T::GlobalAvgPool, "Pool");
-    const int read = conv.After(conv.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
-    conv.Loss(T::CrossEntropyLoss, "Kind", conv.After(conv.Join({slid, read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
-    Check(Has(Errors(Compiled(conv)), "[Slide] 'Slide' reads height and width"), "a picture beside other parts into a layer that slides over it:" + Errors(Compiled(conv)));
 
     // Shares of a label that is not there.
     Model shares = ListAsInput();

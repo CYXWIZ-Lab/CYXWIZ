@@ -30,11 +30,14 @@ std::shared_ptr<arrow::Schema> TableSchema(const std::string& dataset) {
 }
 
 bool DataStepsDraw(const TrainingConfiguration& config) {
-    const auto& pictures = config.image_augmentation;
+    const auto random = [](const image::ImageAugmentation& pictures) {
+        return std::any_of(pictures.ops.begin(), pictures.ops.end(),
+                           [](const image::ImageOp& op) { return image::IsRandomImageOp(op.kind); });
+    };
+    const auto& pins = config.loader_pins.pictures;
     const auto& sound = config.audio_preprocessing;
-    return pictures.mix != image::BatchMix::None ||
-           std::any_of(pictures.ops.begin(), pictures.ops.end(),
-                       [](const image::ImageOp& op) { return image::IsRandomImageOp(op.kind); }) ||
+    return config.image_augmentation.mix != image::BatchMix::None || random(config.image_augmentation) ||
+           std::any_of(pins.begin(), pins.end(), [&](const auto& pin) { return random(pin.second.changes); }) ||
            (sound.has_augmentation && (sound.augmentation.OnWaveforms() || sound.augmentation.OnFeatures()));
 }
 

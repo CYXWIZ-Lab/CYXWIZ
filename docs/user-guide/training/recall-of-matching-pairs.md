@@ -128,6 +128,11 @@ recording says which text: `matching_pairs_softmax.cyxgraph` and
 recordings come with the Engine: open a graph, select **Train**, then **Run
 Test**. Its `README.md` says what luck and length give there.
 
+`examples/cyxgraph/pictures_and_texts/` does the same for pictures and their
+captions: one table names a picture file and a caption in each row, and one Data
+Loader gives both
+([Pictures beside other columns](../../main-window/data-split-and-loader-dialogs.md#pictures-beside-other-columns)).
+
 ## Related
 
 - [Matching pairs](losses-and-optimizers.md#matching-pairs): the loss and its two

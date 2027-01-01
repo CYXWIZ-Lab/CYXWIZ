@@ -105,8 +105,7 @@ inline std::optional<std::vector<size_t>> SpatialInputShape(const TrainingConfig
     if (layer.input_shape.size() == 3) return layer.input_shape;
     try {
         const auto head = ResolveSpatialSequentialHead(config);
-        if (head && index < head->input_shapes.size() && head->input_shapes[index].size() == 3)
-            return head->input_shapes[index];
+        if (head && head->Inside(index) && head->layers[index].sample.size() == 3) return head->layers[index].sample;
     } catch (const std::invalid_argument&) {
     }
     return std::nullopt;

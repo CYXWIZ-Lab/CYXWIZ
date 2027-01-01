@@ -144,10 +144,17 @@ std::string PaddedTargetShapeRefusal(const std::string& head, std::vector<size_t
 }
 }  // namespace
 
-cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config) {
-    const auto& image = config.image_preprocessing;
+cyxwiz::image::ImageShape DecodedImageShape(const ImagePreprocessingConfig& image) {
     return {image.target_height > 0 ? static_cast<size_t>(image.target_height) : 224,
             image.target_width > 0 ? static_cast<size_t>(image.target_width) : 224, 3};
+}
+cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config) {
+    return DecodedImageShape(config.image_preprocessing);
+}
+
+image::ImageShape PictureSteps::Shape() const { return CompiledImageShape(changes, cv_steps, DecodedImageShape(size)); }
+std::vector<std::string> PictureSteps::ChannelNames() const {
+    return CompiledImageChannels(changes, cv_steps, DecodedImageShape(size)).names;
 }
 
 
@@ -6132,10 +6139,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          role_split->id, role_split->name,
                          errors::Compiler::InvalidConnectivity);
             } else if (train_has_connection && !topology_train) {
+                const gui::MLNode* picture_step = nullptr;
+                for (const int id : CollectAncestorNodeIds(role_split->id, links))
+                    if (const auto* before = FindNodeById(id, nodes); before && IsPictureStepNode(before->type)) picture_step = before;
                 AddIssue(config, IssueLevel::Error,
-                         "Training role must originate from one Data Input "
-                         "Dataset output",
-                         role_split->id, role_split->name,
+                         picture_step ? "'" + picture_step->name + "' changes pictures, and the Data Split before which it stands "
+                                            "divides the rows they belong to: put it after the Data Loader"
+                                      : std::string("Training role must originate from one Data Input Dataset output"),
+                         picture_step ? picture_step->id : role_split->id, picture_step ? picture_step->name : role_split->name,
                          errors::Compiler::InvalidConnectivity);
             } else if (topology_train && topology_train->id != dataset_node->id) {
                 AddIssue(config, IssueLevel::Error,
@@ -7018,7 +7029,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
             if (!shape.empty()) shape.front() = 0;
     if (saved_pins.named)
         field_start_shapes = CompilePins(saved_pins, nodes, links, *dataset_node, *run_loader,
-                                         KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); }), purpose, config);
+                                         KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); }),
+                                         [this](const gui::MLNode& step, TrainingConfiguration& into) { ExtractPreprocessing(step, into); },
+                                         purpose, config);
     // Or the sound itself beside a plain audio set's features (251.21d).
     field_start_shapes.merge(CompileSoundParts(nodes, links, config));
     CompilePitch(nodes, links, field_node, config);
@@ -7188,13 +7201,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             const int dim = spatial::ParseIntParam(node->parameters, "dim", 1);
             const int split_size = spatial::ParseIntParam(node->parameters, "split_size", 1);
             const auto axis = sample_axis(dim, current_shape.size());
-            if (spatial::IsSpatialLayer(config.layers.empty() ? gui::NodeType::Dense
-                                                              : config.layers.front().type) &&
-                current_shape.size() == 3) {
-                AddIssue(config, IssueLevel::Error,
-                         "Split runs on rows; in a CNN split after Flatten",
-                         node->id, node->name, errors::Compiler::TensorShapeMismatch);
-            } else if (!axis) {
+            if (!axis) {
                 AddIssue(config, IssueLevel::Error,
                          "Split dim " + std::to_string(dim) + " is outside the input [" +
                              ShapeListText(current_shape) + "]",
@@ -7251,7 +7258,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          node->id, node->name, errors::Compiler::InvalidConnectivity);
                 continue;
             }
-            ExtractPreprocessing(*node, config);
+            // The picture steps behind a pin are read with the pin (CompilePins).
+            if (!saved_pins.named || !IsPictureStepNode(node->type)) ExtractPreprocessing(*node, config);
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
             ApplyAudioFeatureShape(*node, purpose, config);
@@ -7825,6 +7833,22 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (head_node && head_path &&
             refuse_changed_steps(compiled_loss, head_node->name, *head_path, FindNodeById(head.loss_node_id, nodes)))
             continue;
+        // Pictures as the answer: the model ends on pictures of their size, and
+        // each of their values is one the loss compares.
+        if (!compiled_loss.target_part.empty() && compiled_loss.continuous && !compiled_loss.target_padded && predicted && wanted &&
+            wanted->size() == 3 && head_node) {
+            if (*predicted != *wanted) {
+                const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
+                AddIssue(config, IssueLevel::Error,
+                         LossDisplayName(compiled_loss.type) + " compares pictures of [" + ShapeListText(*wanted) + "], height, width and channels, and '" +
+                             head_node->name + "' gives [" + ShapeListText(*predicted) + "] a row: end the model on pictures of that size, such as a "
+                             "Conv2D with " + std::to_string(wanted->back()) + " filters and no Flatten after it",
+                         loss ? loss->id : head.loss_node_id, loss ? loss->name : std::string(), errors::Compiler::LabelOutputShapeMismatch);
+                continue;
+            }
+            compiled_loss.output_size = SpatialSampleElements(*wanted);
+            if (i == 0) config.output_size = compiled_loss.output_size;
+        }
         // A padded target into a loss that reads each row's length (TOFIX251
         // 251.14): the prediction gives the target's values a step.
         if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
@@ -8269,6 +8293,20 @@ TrainingConfiguration GraphCompiler::CompileRun(
             if (!node_domain ||
                 *node_domain == PreprocessingDomain::General ||
                 *node_domain == config.preprocessing_domain) {
+                continue;
+            }
+            if (saved_pins.named && IsPictureStepNode(node.type)) {
+                const auto is_read = [&](const auto& pin) {
+                    return std::find(pin.second.node_ids.begin(), pin.second.node_ids.end(), node.id) != pin.second.node_ids.end();
+                };
+                const bool said = std::any_of(config.issues.begin(), config.issues.end(), [&](const ValidationIssue& issue) {
+                    return issue.node_id == node.id && issue.level == IssueLevel::Error;
+                });
+                if (!said && std::none_of(config.loader_pins.pictures.begin(), config.loader_pins.pictures.end(), is_read))
+                    AddIssue(config, IssueLevel::Error,
+                             "'" + node.name + "' changes pictures before the model reads them: put it right after a pin of type "
+                             "Picture of '" + run_loader->name + "'",
+                             node.id, node.name, errors::Compiler::InvalidConnectivity);
                 continue;
             }
 
@@ -8745,6 +8783,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             break;
         }
     }
+    MarkPictureNodes(config);
     if (!config.HasErrors()) {
         // A global pool ends a spatial ([H,W,C]) or Conv1D ([L,C]) section,
         // or pools a sequence's steps (sequence_pool_layers.h).
@@ -8774,11 +8813,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 continue;
             }
             if (sequence_section && sequence_section->close_index == i) continue;
+            const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                           [&](const CompiledGraphNode& n) { return n.node_id == layer.node_id; });
             const bool after_spatial =
-                i == 0 ? UsesSpatialSequentialInput(config)
-                       : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
+                config.HasFields() ? node != config.graph_plan.nodes.end() && node->on_pictures
+                : i == 0           ? UsesSpatialSequentialInput(config)
+                                   : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
-            if (!UsesSpatialSequentialInput(config) || !after_spatial) {
+            if ((!config.HasFields() && !UsesSpatialSequentialInput(config)) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
                          layer.name + " pools each channel of an [H,W,C] or [L,C] sample, or each feature of a "
                          "sequence over its steps: place it after a convolution, pooling or normalisation layer "
@@ -8788,7 +8830,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             }
         }
     }
-    if (!config.HasErrors() && UsesSpatialSequentialInput(config)) {
+    if (!config.HasErrors()) {
         try {
             ResolveSpatialSequentialHead(config);
         } catch (const std::invalid_argument& error) {
@@ -9612,6 +9654,9 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     auto& pre = config.preprocessing;
     pre.has_normalization = true;
     pre.norm_node_id = node.id;
+    // The pictures of a pin are scaled as those of a set are.
+    const PictureSteps* const of_pin = config.loader_pins.PicturesOf(pre.norm_part);
+    const PreprocessingDomain domain = of_pin ? PreprocessingDomain::Image : config.preprocessing_domain;
     const auto issue = [&](IssueLevel level, const std::string& message) {
         AddIssue(config, level, message, node.id, node.name, errors::Compiler::TensorShapeMismatch);
     };
@@ -9632,10 +9677,10 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
         }
         return;
     }
-    const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
-                       : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
-                       : config.preprocessing_domain == PreprocessingDomain::Image ? "images"
-                       : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
+    const char* data = domain == PreprocessingDomain::Tabular ? "a table"
+                       : domain == PreprocessingDomain::Audio ? "audio"
+                       : domain == PreprocessingDomain::Image ? "images"
+                       : domain == PreprocessingDomain::Text  ? "text"
                                                                                     : "not audio or images";
     // Audio (TOFIX251 251.7): fitted on the Train clips, or each clip's own;
     // over each clip's real frames (or samples), the padding after them 0.
@@ -9643,7 +9688,7 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     // on the raw waveform, and a Normalize before the feature node, are
     // refused there.
     if (pre.norm_statistics == "per_bin" || pre.norm_statistics == "per_clip") {
-        if (config.preprocessing_domain != PreprocessingDomain::Audio)
+        if (domain != PreprocessingDomain::Audio)
             return issue(IssueLevel::Error,
                          std::string(pre.norm_statistics == "per_bin" ? "Per bin" : "Per clip") +
                              " is for audio: this graph's data is " + data + ". Use Same for every channel.");
@@ -9656,7 +9701,7 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
         // Measured at the start of the run on the Train part (TOFIX253 Part B).
         // Audio has its own statistics fitted on the Train clips' real frames
         // (Per bin, TOFIX251).
-        if (config.preprocessing_domain == PreprocessingDomain::Audio)
+        if (domain == PreprocessingDomain::Audio)
             return issue(IssueLevel::Error, kNormalizeTrainingNotForAudio);
         pre.norm_mean = 0.0f;
         pre.norm_std = 1.0f;
@@ -9669,29 +9714,29 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
         // table, measured with the rest at the run's start.
         pre.norm_per_column = per_value == "column";
         if (pre.norm_per_column) {
-            if (config.preprocessing_domain != PreprocessingDomain::Tabular)
+            if (domain != PreprocessingDomain::Tabular)
                 return issue(IssueLevel::Error,
                              NormalizeEachColumnNeedsTableWords(
-                                 config.preprocessing_domain == PreprocessingDomain::TimeSeries ? "a time series"
+                                 domain == PreprocessingDomain::TimeSeries ? "a time series"
                                                                                                 : data,
-                                 config.preprocessing_domain == PreprocessingDomain::Image));
+                                 domain == PreprocessingDomain::Image));
             return;
         }
         if (!pre.norm_per_channel) return;
-        if (config.preprocessing_domain != PreprocessingDomain::Image)
+        if (domain != PreprocessingDomain::Image)
             return issue(IssueLevel::Error, std::string("Per: Each channel needs images: this graph's data is ") +
                                                 data + ". Choose Per: One value.");
     }
-    if (config.preprocessing_domain != PreprocessingDomain::Image) {
+    if (domain != PreprocessingDomain::Image) {
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
-                                            (config.preprocessing_domain == PreprocessingDomain::Audio
+                                            (domain == PreprocessingDomain::Audio
                                                  ? ". Use Per clip or Same for every channel (or Per bin after a "
                                                    "feature node)."
                                                  : ". Use Same for every channel."));
     }
-    const size_t channels = CurrentImageShape(config).channels;
+    const size_t channels = (of_pin ? of_pin->Shape() : CurrentImageShape(config)).channels;
     pre.norm_channels = channels;
-    pre.norm_channel_names = CurrentImageChannelNames(config);
+    pre.norm_channel_names = of_pin ? of_pin->ChannelNames() : CurrentImageChannelNames(config);
     if (pre.norm_statistics == "training") return;  // one per channel, measured at the run's start
     if (pre.norm_statistics == "imagenet") {
         if (channels != 3)
@@ -10483,6 +10528,11 @@ std::optional<PreprocessingDomain> GraphCompiler::GetPreprocessingNodeDomain(gui
         }
     }
     return std::nullopt;
+}
+
+bool IsPictureStepNode(gui::NodeType type) {
+    // A Quality Analyzer leaves pictures out and changes none.
+    return type != gui::NodeType::QualityAnalyzer && GraphCompiler::GetPreprocessingNodeDomain(type) == PreprocessingDomain::Image;
 }
 
 CompiledLayer GraphCompiler::ExtractLayerConfig(const gui::MLNode& node) const {
