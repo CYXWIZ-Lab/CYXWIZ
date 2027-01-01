@@ -58,8 +58,12 @@ inline TensorIndexSelection ResolveTensorIndexSelection(const std::map<std::stri
     if (result.dim < 0 || result.dim >= rank)
         throw std::invalid_argument("TensorIndexSelect dimension is out of range");
     const size_t extent = input_shape[static_cast<size_t>(result.dim)];
-    if (!extent || extent > limit || result.indices.size() > limit)
+    // 0 on the first axis of a sequence: its number of steps is not known
+    // (ReadsAnyStepCount), and the batch's own decides.
+    const bool any_steps = extent == 0 && result.dim == 0 && rank > 1;
+    if ((!extent && !any_steps) || extent > limit || result.indices.size() > limit)
         throw std::invalid_argument("TensorIndexSelect requires a positive extent and count within the native int range");
+    if (any_steps) return result;
     const int length = static_cast<int>(extent);
     for (int index : result.indices) {
         if (index < -length || index >= length)
