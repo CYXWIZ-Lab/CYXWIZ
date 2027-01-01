@@ -18,7 +18,7 @@ related:
 Every training run reads its data through one interface, `IBatcher`
 (`cyxwiz-engine/src/core/dataset_batcher.h`), and one batch type, `Batch`.
 The training executor never branches on the kind of data: tabular rows,
-images, audio, sparse rows, token sequences and paired speech all arrive as
+images, audio, sparse rows, token sequences and sounds beside their texts all arrive as
 a `Batch`. This page explains what a batch holds and the rules every
 batcher follows, so a new batcher fits the run, the prefetch queue, the
 checkpoint and the tests.

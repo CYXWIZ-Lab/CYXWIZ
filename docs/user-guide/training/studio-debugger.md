@@ -122,7 +122,7 @@ the selected row. Its training, validation and test counts cover the
 prepared table before class balancing. Changing **Sample** and running
 again changes the row you inspect without changing the split.
 
-For a paired speech graph with one loss, Local Debug takes a real sample
+For a graph on sounds beside their texts with one loss, Local Debug takes a real sample
 and reads the parts wired to the model and the loss. It uses each part's
 recorded length to handle padding. If the named sample is unavailable,
 check the dataset and target connection before running again.

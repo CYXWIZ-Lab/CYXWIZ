@@ -92,7 +92,7 @@ clips. The settings that matter most:
 | BCE with Logits | **Pos Weight** | 1.0 | Weight of the positive class. |
 | BCE with Logits | **Label Smoothing** | 0 | Targets become `t x (1 - e) + e / 2`. |
 | Smooth L1, Huber | `beta` | 1.0 | Where the loss changes from squared to linear. |
-| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; for a paired speech set's durations only. See [Padded targets](#padded-targets). |
+| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; only for frames counted for each character. See [Padded targets](#padded-targets). |
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
 | Angular Margin Loss | **Margin**, **Grow over (epochs)** | 0.2, 10 | The angle (radians) the right class has to win by, and the epoch it has grown to that value by, from 0 in the first. Validation always reads the whole margin. The scale is the Cosine Dense's. |
 | Cox Loss | **Ties**, **Strata column** | Breslow, none | Breslow's approximation for tied times; the strata column scores the C-index inside each group (the loss is unchanged). |
@@ -132,7 +132,7 @@ such a run has no accuracy. It has its loss and its **mean recall**:
 
 ## Padded targets
 
-A paired speech set's **audio** or **durations** pin can be the target of
+A **Sound** or a **Number list** pin of the Data Loader can be the target of
 MSE, L1, Smooth L1 or Huber Loss. Its rows are padded after their own
 frames or characters; these four losses read each row's length and count
 its real steps only, as a masked mean in PyTorch. With **Reduction** mean,
@@ -166,7 +166,7 @@ optimizer's **Loss** input, which takes any number of links.
 - **Run Test** shows the total and each loss with its weight.
 - Once the graph compiles, each loss's Properties card shows its **Weight**
   and the **Prediction** it reads (the head and its shape a sample); a loss
-  on a paired speech set's part adds its **Reduction** and **Target**. One
+  on one of several pins adds its **Reduction** and **Target**. One
   loss at weight 1 shows the card as before.
 - The [Training Dashboard](../../main-window/training-dashboard.md#a-graph-with-several-losses)
   shows the total and each loss: a card each, the loss chart's lines
@@ -180,7 +180,7 @@ optimizer's **Loss** input, which takes any number of links.
   when both compare it with the clean clips of a [noise removal
   graph](remove-noise.md)), and two losses that read the labels in different
   ways.
-- On a [paired speech set](speech-data.md), a loss's **Targets** come from
+- On [recordings with their texts](speech-data.md), a loss's **Targets** come from
   the Data Loader's pins, a **Monotonic Alignment** node's **Durations** or a
   **Duration Average**. Compile refuses targets made by another node of the
   model, such as a second encoder's output.
