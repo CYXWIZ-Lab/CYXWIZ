@@ -102,6 +102,11 @@ struct Details {
     std::string license;  // its name, "" when the provider names none that is fit to show
     bool gated = false;   // the owner gives access on request
 };
+// `names` is a licence as somebody else wrote it, or several with ", " between
+// them. What is not fit to show, one line of at most 300 bytes, counts as no
+// licence named, and `license` stays as it is. So do all of them when one is
+// not: the rest would read as the whole.
+void TakeLicense(const std::string& names, std::string& license);
 // What the source says itself, before any answer
 Details KnownDetails(const Source& source);
 // One answer each, all read into the same Details. A competition needs none.

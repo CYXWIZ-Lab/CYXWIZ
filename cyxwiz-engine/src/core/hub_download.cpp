@@ -333,19 +333,23 @@ private:
     }
 
     void TakeAll(const DownloadOrder& order) {
-        auto noted = Clock::now();
-        Clock::duration wait = kNoteEvery;
         for (const size_t place : order.chosen) {
             ++now_.file_number;
             result_.stopped_at = place;
             if (!TakeFile(order, order.list->listing.files.at(place))) break;
             result_.stopped_at.reset();
-            const auto now = Clock::now();
-            if (now - noted < wait) continue;
-            if (!SaveNote()) break;
-            noted = Clock::now();
-            wait = (std::max<Clock::duration>)(kNoteEvery, (noted - now) * kNoteShare);
+            if (!SaveNoteNowAndThen()) break;
         }
+    }
+
+    // While the work goes on: as often as kNoteEvery and kNoteShare allow
+    bool SaveNoteNowAndThen() {
+        const auto start = Clock::now();
+        if (start - noted_at_ < note_wait_) return true;
+        if (!SaveNote()) return false;
+        noted_at_ = Clock::now();
+        note_wait_ = (std::max<Clock::duration>)(kNoteEvery, (noted_at_ - start) * kNoteShare);
+        return true;
     }
 
     bool SaveNote() {
@@ -365,12 +369,19 @@ private:
         if (!IsAsNoted(file, saved.place, saved.was_here)) return StopAsCancelled();
         if (!saved.was_here && !Fetch(order, file, saved.place)) return false;
         OriginFile& noted = origin_.files.at(file.path);
-        if (noted.packed) {
+        // Anybody can have written the note, so the file is asked too: any other
+        // ZIP, or no ZIP, is the file itself, as it is after Fetch
+        if (noted.packed && CameInZip(Disk(saved.place), file)) {
             if (!Unwrap(file, saved.place, noted)) return false;
             saved.was_here = false;
         }
         now_.bytes_done = AddBytes(before, file.bytes.value_or(noted.bytes));
-        if (IsZipName(file.Local()) && !Unpack(file, order.list->listing, noted, saved)) return false;
+        if (IsZipName(file.Local())) {
+            // Unpacking a large one takes long. When the Engine is stopped
+            // meanwhile, the next run finds the ZIP in the note and goes on here.
+            if (!SaveNoteNowAndThen()) return false;
+            if (!Unpack(file, order.list->listing, noted, saved)) return false;
+        }
         result_.files.push_back(std::move(saved));
         return true;
     }
@@ -495,7 +506,7 @@ private:
 
     // Takes the one file out of the ZIP that it came in and into the ZIP's
     // place. When that does not end well the ZIP is put back, and the next try
-    // begins here, unless it is of no use.
+    // begins here, unless it is of no use. Only for what CameInZip says yes to.
     bool Unwrap(const File& file, const fs::path& place, OriginFile& noted) {
         const auto zip = Beside(place, kWrapEnding);
         const auto folder = Beside(place, kUnwrapEnding);
@@ -508,6 +519,8 @@ private:
             StopAsCancelled();
         } else if (!answer.Ok()) {
             FailToUnpack(file, answer);
+        } else if (answer.files.size() != 1) {
+            Fail(kFault);  // CameInZip saw one: the ZIP is another one now
         } else {
             const auto one = folder / PathFromText(answer.files.front());
             if (!Hash(one, digest)) StopAsCancelled();
@@ -654,6 +667,8 @@ private:
     DownloadResult result_;
     Origin origin_;
     bool changed_ = false;  // origin_ is not on the disk yet
+    Clock::time_point noted_at_ = Clock::now();  // SaveNoteNowAndThen's own, and the next
+    Clock::duration note_wait_ = kNoteEvery;
     uint64_t fetched_bytes_ = 0;
     std::set<std::string> names_;  // the list's and the note's, in lower case, once FreeFolderName needs them
 };

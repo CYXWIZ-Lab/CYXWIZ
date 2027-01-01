@@ -129,7 +129,7 @@ std::optional<Origin> ReadOrigin(const fs::path& folder, uint64_t most_bytes) {
         origin.provider = note->at("provider").get<std::string>();
         origin.id = note->at("id").get<std::string>();
         origin.version = note->at("version").get<std::string>();
-        origin.license = note->at("license").get<std::string>();
+        TakeLicense(note->at("license").get<std::string>(), origin.license);
         for (const auto& entry : note->at("files")) {
             OriginFile file;
             file.bytes = entry.at("bytes").get<uint64_t>();

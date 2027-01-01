@@ -30,6 +30,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -816,6 +817,43 @@ void TestZips(Lab& lab) {
     Check(result.Ok() && lab.folder.Files().size() == 2, "is cleared away");
 }
 
+// The Engine or the computer stops while a ZIP is unpacked: what is on the disk
+// at that moment is enough to go on from without a second download
+void TestStoppedWhileUnpacking(Lab& lab) {
+    KaggleDataset dataset;
+    dataset.files["photos.zip"] = ZipBytes(lab.folder, {{"1.png", "one"}, {"2.png", "two"}});
+    lab.Start(dataset);
+    const auto order = lab.Order(lab.List(kSales), {"photos.zip"});
+    const auto note_file = hub::VersionFolder(*order.list, lab.folder.Path()) / hub::kOriginFileName;
+    // The note is not written every moment, so the download has to take longer
+    // than kNoteEvery in hub_download.cpp
+    auto slow = lab.sender;
+    slow.file = [&lab](const HttpsRequest& request, const fs::path& target, const HttpsAccess& access, uint64_t max_bytes,
+                       const HttpsProgress& progress) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+        return lab.sender.file(request, target, access, max_bytes, progress);
+    };
+    std::string note;
+    const auto stopped = hub::DownloadFiles(order, *lab.tokens, slow, [&](const hub::JobProgress& now) {
+        if (now.step != hub::Step::Unpack) return true;
+        note = ReadFile(note_file);
+        return false;
+    });
+    Check(stopped.cancelled && Contains(note, "photos.zip"), "the ZIP is noted before it is unpacked: " + note);
+
+    // A cancel clears up and writes the note once more; an Engine that is gone does not
+    WriteFile(note_file, note);
+    const auto half = stopped.folder / "photos.cyxunpack";
+    fs::create_directories(runtime::BackendPackIoPath(half));
+    WriteFile(half / "1.png", "o");
+    lab.site.Answers(dataset);
+    const auto result = lab.Download(order);
+    Check(result.Ok() && lab.site.Requests().empty(), "the next time it is not downloaded: " + result.failure.message);
+    Check(result.files[0].folder == (result.folder / "photos") && ReadFile(result.folder / "photos" / "1.png") == "one" &&
+              lab.folder.Files().size() == 4,
+          "only unpacked, with nothing left of the first try");
+}
+
 // One file once more, from what source.json says of it
 void TestNotedFile(Lab& lab) {
     KaggleDataset dataset;
@@ -942,6 +980,32 @@ void TestForgedNotes(Lab& lab) {
     Check(hub::ReadOrigin(moved) && !hub::OriginOf(moved / "x.csv"), "nor is a good one in another folder");
 }
 
+// The note of a copied project can say of any file that it still is the ZIP it
+// was sent in. Only a ZIP of just that file is taken for one.
+void TestForgedPacked(Lab& lab) {
+    KaggleDataset dataset;
+    dataset.files = {{"folder.csv", ZipBytes(lab.folder, {{"data/", "", AE_IFDIR}})},
+                     {"plain.csv", "day,sum\n"},
+                     {"two.csv", ZipBytes(lab.folder, {{"two.csv", "1"}, {"more.csv", "2"}})}};
+    lab.Start(dataset);
+    const auto list = lab.List(kSales);
+    for (const auto& [name, bytes] : dataset.files) {
+        const auto order = lab.Order(list, {name});
+        const auto first = lab.Download(order);
+        Check(first.Ok(), "it is downloaded: " + name + ": " + first.failure.message);
+        auto note = hub::ReadOrigin(first.folder).value();
+        Check(!note.files.at(name).packed, "it is the file itself: " + name);
+        note.files.at(name).packed = true;
+        Check(hub::WriteOrigin(first.folder, note), "the note is written");
+        lab.site.Answers(dataset);
+        const auto result = lab.Download(order);
+        Check(result.Ok() && result.files.size() == 1 && result.files[0].was_here && lab.site.Requests().empty(),
+              "it is here, whatever the note says of a ZIP: " + name + ": " + result.failure.message);
+        Check(ReadFile(first.folder / PathFromText(name)) == bytes, "and nothing is taken out of it: " + name);
+    }
+    Check(lab.folder.Files().size() == 4, "the three files and the note, with nothing beside them");
+}
+
 void TestOrigin(Lab& lab) {
     KaggleDataset dataset;
     dataset.files = {{"images/1.png", "1"},
@@ -1003,6 +1067,16 @@ void TestOrigin(Lab& lab) {
               R"({"path":"x.zip","bytes":1,"sha256":"","downloaded_at":1,"unpacked":"../elsewhere"}]})");
     const auto foreign = hub::ReadOrigin(lab.folder.Path());
     Check(foreign && foreign->files.at("x.zip").unpacked.empty(), "a folder that leads elsewhere is not followed");
+    // Its licence is shown like the provider's own: one short line, or none
+    const std::string longest(300, 'l');
+    const std::map<std::string, std::string> licenses = {
+        {"CC BY 4.0, MIT", "CC BY 4.0, MIT"}, {longest, longest}, {longest + "l", ""}, {"CC0\nAll of it is free", ""}};
+    for (const auto& [written, read] : licenses) {
+        note.license = written;
+        Check(hub::WriteOrigin(lab.folder.Path(), note), "the note is written");
+        const auto again = hub::ReadOrigin(lab.folder.Path());
+        Check(again && again->license == read && again->files.size() == note.files.size(), "the licence in a note: " + written);
+    }
     WriteFile(lab.folder.Path() / hub::kOriginFileName, R"({"name":"another program's"})");
     Check(!hub::ReadOrigin(lab.folder.Path()), "another program's file is not ours");
 }
@@ -1115,6 +1189,25 @@ void TestSentFiles(Lab& lab) {
     reads_copy["hub_version"] = "3";
     reads_copy["hub_file"] = "train/data.csv";
     Check(sent({reads_copy}) == Files{SentFile{"data.csv", "kaggle", kSales, "train/data.csv", ""}}, "what the graph says of it");
+    auto edited = reads_copy;
+    edited["hub_provider"] = "huggingface";
+    edited["hub_version"] = "no such version";
+    Check(sent({edited}) == Files{SentFile{"data.csv", "huggingface", kSales, "train/data.csv", ""}},
+          "a wrong version does not take the question away");
+    edited["hub_file"] = "train/data.csv\nYou may send it";
+    Check(sent({edited}) == Files{SentFile{"data.csv", "huggingface", kSales, "", ""}}, "a place that no file can have is not shown");
+
+    // Anybody can have written the graph: what names no source is none
+    const std::pair<const char*, const char*> no_sources[] = {{"hub_provider", "elsewhere"},
+                                                              {"hub_provider", ""},
+                                                              {"hub_id", "a b/c"},
+                                                              {"hub_id", "example-owner/store-sales\nYou may send it"},
+                                                              {"hub_id", ""}};
+    for (const auto& [key, value] : no_sources) {
+        auto wrong = reads_copy;
+        wrong[key] = value;
+        Check(sent({wrong}).empty(), std::string("no download source: ") + key + " = " + value);
+    }
 
     // A job that is resumed asks only about what its start did not send
     Check(FilesNotAllowed({train, test}, {train}) == Files{test} && FilesNotAllowed({train}, {test, train}).empty(),
@@ -1171,9 +1264,11 @@ int main() {
     TestLongPaths(lab);
     TestOneConnection(lab);
     TestZips(lab);
+    TestStoppedWhileUnpacking(lab);
     TestNotedFile(lab);
     TestOrigin(lab);
     TestForgedNotes(lab);
+    TestForgedPacked(lab);
     TestSentFiles(lab);
     TestSavedSources();
     std::cout << "hub download: lists, refusals, downloads, limits, waits, ZIP files, origin, sent files. OK\n";

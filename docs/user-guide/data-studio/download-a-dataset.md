@@ -75,7 +75,9 @@ file you ticked, the dialog opens it as its source.
 While a file arrives, its name in the folder ends in `.cyxpart`. A file that
 the provider sent packed as a ZIP is unpacked after that. When you cancel
 before that is done, the ZIP stays under the file's name, and the next
-download goes on with the unpacking.
+download goes on with the unpacking. A large `.zip` file of the dataset that
+has arrived is not downloaded again either when the Engine or the computer
+stops while it is unpacked.
 
 **Cancel download** keeps what has arrived of a file, and the next download
 of it, also with **Download again**, goes on from there. When the provider
@@ -129,7 +131,8 @@ Engine uses while it works: `.cyxpart`, `.cyxpart.json`, `.cyxzip`,
 
 When the provider names no licence, or gives a text that is not one short
 line, `source.json` has none and the dialog says "licence not named". Read
-the licence on the dataset's page then.
+the licence on the dataset's page then. A licence in a `source.json` that
+somebody has edited is read by the same rule.
 
 A `source.json` that a dataset has further down, or in a ZIP, is data like any
 other file. The Engine reads where a file came from only in the note that it
@@ -191,7 +194,9 @@ Undo, or an **Apply** that failed, that can be another file than the one the
 node shows, and the question then names the file that is loaded. For a JSON
 Lines, plain text or Arrow file the Engine only knows the file the node
 shows: after a failed **Apply**, load the right file before you train. A file
-of your own in a downloaded version's folder is asked about as well.
+of your own in a downloaded version's folder is asked about as well. A file
+without a `source.json` above it is asked about when the graph names the Kaggle
+or Hugging Face dataset it came from.
 
 The question is asked for every new job. Resuming a job asks only when it
 would send a downloaded file you have not allowed for that job in this

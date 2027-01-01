@@ -29,7 +29,8 @@ struct OriginFile {
     // its SHA-256 decides.
     int64_t written_at = 0;
     // It still is the ZIP that the provider sent it in: the download ended
-    // before it was out of it
+    // before it was out of it. As the note says: the file itself may be no such
+    // ZIP.
     bool packed = false;
     std::string unpacked;  // a ZIP's folder of files, beside it; "" when there is none
     // Of the names in that folder when it held all of the ZIP's files
@@ -39,7 +40,7 @@ struct Origin {
     std::string provider;  // ProviderId
     std::string id;
     std::string version;  // FileList::Version
-    std::string license;  // "" when the provider names none
+    std::string license;  // "" when the provider names none (TakeLicense)
     std::map<std::string, OriginFile> files;  // by the provider's path
 };
 

@@ -219,13 +219,6 @@ std::string ReasonOf(const std::string& error_body) {
     return reason;
 }
 
-// `names` is the licence, or several with ", " between them. What is not fit to
-// show counts as no licence named, and so do all of them when one is not: the
-// rest would read as the whole.
-void TakeLicense(const std::string& names, Details& details) {
-    if (!names.empty() && names.size() <= kMaxLicenseBytes && IsPlainLine(names)) details.license = names;
-}
-
 std::string Quoted(const Source& source) { return "\"" + source.id + "\""; }
 
 Failure ExplainKaggle(const Source& source, const HttpsAnswer& answer, bool with_token) {
@@ -517,6 +510,10 @@ Failure ExplainFailure(const Source& source, const HttpsAnswer& answer, bool wit
     return failure;
 }
 
+void TakeLicense(const std::string& names, std::string& license) {
+    if (!names.empty() && names.size() <= kMaxLicenseBytes && IsPlainLine(names)) license = names;
+}
+
 Details KnownDetails(const Source& source) {
     Details details;
     details.version = source.version;
@@ -555,7 +552,7 @@ Failure ReadDetails(const Source& source, const std::string& text, bool with_tok
             const auto name = TextOf(license, "name");
             if (!name.empty()) names += (names.empty() ? "" : ", ") + name;
         }
-        TakeLicense(names, details);
+        TakeLicense(names, details.license);
         return {};
     }
 
@@ -580,7 +577,7 @@ Failure ReadDetails(const Source& source, const std::string& text, bool with_tok
                 names = tag.get<std::string>().substr(kTag.size());
     }
     // The Parquet copy names none: what its dataset said stays
-    TakeLicense(names, details);
+    TakeLicense(names, details.license);
     return {};
 }
 

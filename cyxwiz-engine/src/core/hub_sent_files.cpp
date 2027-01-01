@@ -5,6 +5,7 @@
 #include "graph_training_job.h"
 #include "hub_origin.h"
 #include "path_text.h"
+#include "portable_name.h"
 #include "project_data_path.h"
 
 #include <algorithm>
@@ -55,12 +56,18 @@ std::vector<SentFile> DownloadedJobFiles(const std::string& graph_json, const st
             break;
         }
         if (file.provider.empty()) {
-            file.provider = setting(data_input_origin::kProviderKey);
-            file.id = setting(data_input_origin::kIdKey);
+            // Anybody can have written the graph: what names no source is none.
+            // The question does not show the version, so a wrong one does not
+            // take it away.
+            const auto source =
+                hub::SavedSource(setting(data_input_origin::kProviderKey), setting(data_input_origin::kIdKey), {});
+            if (!source) continue;
+            file.provider = hub::ProviderId(source->From());
+            file.id = source->id;
             file.path = setting(data_input_origin::kFileKey);
             if (file.path.ends_with('/')) file.path.pop_back();  // a folder's
+            if (MakeSafePath(file.path).problem != PathProblem::None) file.path.clear();  // the list had no such file
         }
-        if (file.provider.empty() || file.id.empty()) continue;
         if (std::find(files.begin(), files.end(), file) == files.end()) files.push_back(std::move(file));
     }
     return files;

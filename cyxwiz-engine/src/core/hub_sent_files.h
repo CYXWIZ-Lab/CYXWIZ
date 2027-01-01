@@ -36,8 +36,9 @@ using RegisteredSource = std::function<std::optional<std::string>(const std::str
 // Engine downloaded, as the note in its folder says (hub::OriginOf). What is
 // sent is the dataset loaded under the node's name, so `source_of` is asked
 // first; then the node's own path, and without a note for either the node's
-// settings. A supplied Test input stays here and is left out, and so is a file
-// that is in CyxCloud already. Nothing for a graph that cannot be sent at all.
+// settings, when they name a source (hub::SavedSource). A supplied Test input
+// stays here and is left out, and so is a file that is in CyxCloud already.
+// Nothing for a graph that cannot be sent at all.
 std::vector<SentFile> DownloadedJobFiles(const std::string& graph_json, const std::string& project_root,
                                          const RegisteredSource& source_of);
 
