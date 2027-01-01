@@ -22,6 +22,7 @@
 #include "../src/core/model_memory_estimate.h"
 #include "../src/core/optimizer_step.h"
 #include "../src/core/provider_placement.h"
+#include "../../cyxwiz-backend/src/algorithms/providers/neural_attention_contract.h"
 #include "../src/core/weight_start.h"
 
 #include <arrayfire.h>
@@ -808,8 +809,16 @@ void CheckProviderLayers() {
     Check(requests.size() == 2 && requests[0].op == NeuralOp::AttentionForward &&
               requests[1].op == NeuralOp::AttentionBackward && requests[0].seq == 64 &&
               requests[0].kv_seq == 96 && requests[1].kv_seq == 96 && requests[0].heads == 4 &&
-              requests[0].kv_heads == 4 && !requests[0].causal && !requests[0].key_lengths,
-          "cross attention requests the real key count without a padding mask");
+              requests[0].kv_heads == 4 && !requests[0].causal && requests[0].key_lengths && requests[1].key_lengths,
+          "cross attention passes the key mask requirement to both provider requests");
+    auto padded = requests.at(0);
+    padded.kv_seq = size_t{1} << 24;
+    Check(attention_contract::Error(padded).empty(), "the largest consecutive Float32 key count is exact");
+    ++padded.kv_seq;
+    Check(attention_contract::Error(padded).find("precision") != std::string::npos,
+          "fused attention declines a padded length it would round");
+    padded.key_lengths = false;
+    Check(attention_contract::Error(padded).empty(), "the precision limit applies only to a padded key count");
     const auto [cross_af, cross_fused] = both(cross);
     Check(cross_af.available && cross_fused.available &&
               cross_af.activation_elements_per_sample > cross_fused.activation_elements_per_sample,

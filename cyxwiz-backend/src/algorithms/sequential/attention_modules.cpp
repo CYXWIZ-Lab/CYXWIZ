@@ -145,12 +145,25 @@ CrossAttentionModule::CrossAttentionModule(size_t embed_dim, size_t num_heads, f
     layer_ = std::make_unique<MultiHeadAttentionLayer>(
         attention_configuration_detail::CheckedAttentionDimension(embed_dim_, "embed_dim"),
         attention_configuration_detail::CheckedAttentionDimension(num_heads_, "num_heads"), dropout, use_bias);
-    // Query, Key and Value are the graph's only inputs. The unmasked
-    // provider accepts distinct query and key lengths.
+    // The selected provider must also support any per-row key lengths
+    // supplied at forward time. ArrayFire handles the same mask.
     layer_->DeclareStandardMask(false);
 }
 
+void CrossAttentionModule::SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) {
+    if (slot >= SequenceLengthSlots()) throw std::out_of_range("CrossAttention expected a Key or Value lengths slot");
+    lengths_[slot] = std::move(lengths);
+}
+
+void CrossAttentionModule::SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows) {
+    if (slot >= SequenceLengthSlots()) throw std::out_of_range("CrossAttention expected a Key or Value lengths slot");
+    windows_[slot] = std::move(windows);
+}
+
 Tensor CrossAttentionModule::Forward(const Tensor& /*input*/) {
+    lengths_[kKeyLengthsSlot].reset();
+    lengths_[kValueLengthsSlot].reset();
+    layer_->ClearForwardState();
     throw std::invalid_argument("CrossAttention needs its Query, Key and Value inputs (ForwardInputs)");
 }
 
@@ -159,10 +172,27 @@ Tensor CrossAttentionModule::Backward(const Tensor& /*grad_output*/) {
 }
 
 Tensor CrossAttentionModule::ForwardInputs(const std::vector<Tensor>& inputs) {
-    if (inputs.size() != 3) {
-        throw std::invalid_argument("CrossAttention needs 3 inputs (query, key, value), got " +
-                                    std::to_string(inputs.size()));
+    auto keys = std::move(lengths_[kKeyLengthsSlot]);
+    auto values = std::move(lengths_[kValueLengthsSlot]);
+    try {
+        if (inputs.size() != 3) {
+            throw std::invalid_argument("CrossAttention needs 3 inputs (query, key, value), got " +
+                                        std::to_string(inputs.size()));
+        }
+        keys = SequenceLengthsAfterWindows(std::move(keys), windows_[kKeyLengthsSlot]);
+        values = SequenceLengthsAfterWindows(std::move(values), windows_[kValueLengthsSlot]);
+        // Sharing one sequence is common and needs no device synchronization.
+        // Independent fields must agree on every row, not just the padded width.
+        if (keys != values &&
+            (!keys || !values || keys->Batch() != values->Batch() || keys->MaxLength() != values->MaxLength() ||
+             !af::allTrue<bool>(keys->Lengths().GetSemanticArray() == values->Lengths().GetSemanticArray()))) {
+            throw std::invalid_argument("CrossAttention Key and Value need matching lengths for every row");
+        }
+    } catch (...) {
+        layer_->ClearForwardState();
+        throw;
     }
+    layer_->SetSequenceLengths(std::move(keys));
     // Distinct tensor objects: the layer takes the cross-attention path and
     // keeps dK and dV apart (it only folds them into dQ for self-attention).
     return layer_->Forward(inputs[0], inputs[1], inputs[2], nullptr);

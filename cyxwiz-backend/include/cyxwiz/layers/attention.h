@@ -169,6 +169,9 @@ private:
     std::shared_ptr<const SequenceLengths> forward_key_lengths_;
 
     void InitializeWeights();
+    // The module also rejects malformed input lists and incompatible
+    // length metadata before it can enter the three-tensor Forward.
+    friend class CrossAttentionModule;
     void ClearForwardState();
     Tensor ForwardArrayFire(const Tensor& query, const Tensor& key,
                             const Tensor& value, const Tensor* attn_mask);

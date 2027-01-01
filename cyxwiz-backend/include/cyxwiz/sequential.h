@@ -1296,6 +1296,13 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset) override;
     void ResetIncrementalState() override;
 
+    size_t EmbedDim() const { return embed_dim_; }
+    size_t NumHeads() const { return num_heads_; }
+    const MultiHeadAttentionOptions& Options() const & { return options_; }
+    const MultiHeadAttentionOptions& Options() const && = delete;
+    MultiHeadAttentionLayer::ProjectionViews Projections() const & { return layer_->Projections(); }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete;
+
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
@@ -1313,9 +1320,17 @@ private:
  * Returns [batch, tq, embed_dim]; BackwardInputs returns {dQ, dK, dV}. Only
  * the graph runtime drives it (Forward with one tensor is refused).
  */
-class CYXWIZ_API CrossAttentionModule : public Module {
+class CYXWIZ_API CrossAttentionModule : public Module, public SequenceLengthsBySlotReader {
 public:
     CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true);
+
+    // Key and Value describe the same positions. Their per-row lengths must
+    // agree. The output still contains one row per Query position.
+    static constexpr size_t kKeyLengthsSlot = 0;
+    static constexpr size_t kValueLengthsSlot = 1;
+    size_t SequenceLengthSlots() const override { return 2; }
+    void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
+    void SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1346,6 +1361,8 @@ private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
     size_t num_heads_;
+    std::shared_ptr<const SequenceLengths> lengths_[2];
+    std::vector<SequenceWindow> windows_[2];
 };
 
 /**

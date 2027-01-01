@@ -85,9 +85,10 @@ public:
      * Flatten. Without it the first Linear defines the input row width.
      * LayerNorm requires opset 17 or later and normalizes a trailing suffix
      * of the sample shape. The dynamic batch remains independent.
-     * For split or named-input Cross Attention graphs use Export with
-     * ModelFormat::ONNX. Opsets 13 through 20 support fixed, unpadded
-     * Float32 samples, a dynamic batch and one prediction.
+     * For padded attention or branches, use Export with the executable
+     * and ModelFormat::ONNX to preserve length routes. Opsets 13 through
+     * 20 support fixed Float32 samples, dynamic batch and one prediction.
+     * Each consumed input length is an Int64 vector of valid step counts.
      * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
