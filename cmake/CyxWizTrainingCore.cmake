@@ -254,6 +254,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/dataset_contract.cpp
     ${_cyxwiz_engine_src}/core/data_parts.cpp
     ${_cyxwiz_engine_src}/core/part_reader.cpp
+    ${_cyxwiz_engine_src}/core/counted_list_reader.cpp
     # The run that reads a table by them.
     ${_cyxwiz_engine_src}/core/pins_batcher.cpp
     ${_cyxwiz_engine_src}/core/pins_compile.cpp

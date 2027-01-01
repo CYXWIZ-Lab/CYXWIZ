@@ -31,10 +31,9 @@ std::string ClipSecondsText(int64_t samples, int rate, bool up) {
 // The 1-D windows the clips go through, each with its layer, in order: a
 // chain's Conv1D section on the model's input, or in a model on sequence paths
 // the path that needs the longest clip. Empty when no window reads the clips.
-std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config) {
+std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config, const CompiledFieldPin* sound) {
     std::vector<SequencePathWindow> windows;
     if (RunsOnSequencePaths(config)) {
-        const CompiledFieldPin* const sound = config.SoundField();
         const int clips = sound ? sound->pin_id : SequencePath::kModelInput;
         const SequencePaths paths = ResolveSequencePaths(config);
         int64_t needs = 1;
@@ -59,14 +58,14 @@ std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config)
 }  // namespace
 
 std::optional<ShortClipRefusal> RefuseShortestClip(const TrainingConfiguration& config, const AudioSetLengths& lengths,
-                                                   const std::string& set) {
-    if (config.preprocessing_domain != PreprocessingDomain::Audio ||
-        config.audio_preprocessing.clip_mode != AudioClipMode::Whole || lengths.shortest <= 0 ||
-        lengths.sample_rate <= 0)
+                                                   const std::string& set, const std::string& pin) {
+    const SoundSteps* const of_pin = config.loader_pins.SoundsOf(pin);
+    const AudioPreprocessingConfig& sound = of_pin ? of_pin->features : config.audio_preprocessing;
+    if ((!of_pin && config.preprocessing_domain != PreprocessingDomain::Audio) || sound.clip_mode != AudioClipMode::Whole ||
+        lengths.shortest <= 0 || lengths.sample_rate <= 0)
         return std::nullopt;
-    const std::vector<SequencePathWindow> windows = ClipWindows(config);
+    const std::vector<SequencePathWindow> windows = ClipWindows(config, of_pin ? config.FieldNamed(pin) : config.SoundField());
     if (windows.empty()) return std::nullopt;
-    const AudioPreprocessingConfig& sound = config.audio_preprocessing;
     const bool features = sound.has_feature_node;
     // The steps a recording of `samples` keeps after the first `count` windows.
     const auto steps_after = [&](int64_t samples, size_t count) {

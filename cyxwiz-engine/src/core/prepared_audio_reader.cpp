@@ -38,7 +38,8 @@ PreparedAudioReader::PreparedAudioReader(
     const DataRegistry::AudioDatasetEntry& entry,
     const AudioPreprocessingConfig& preprocess_config,
     int batch_size,
-    const char* name)
+    const char* name,
+    bool just_listed)
     : name_(name), entry_(entry), manifest_(entry.manifest), batch_size_(batch_size),
       sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
       clip_samples_(AudioSetClipSamples(entry)),
@@ -53,7 +54,7 @@ PreparedAudioReader::PreparedAudioReader(
                                     kAudioMasksNeedFeaturesMessage);
     // Labels, rows and the split are the manifest's: with other files in the
     // folder they would name other recordings.
-    if (const std::string change = AudioManifestChange(entry); !change.empty())
+    if (const std::string change = just_listed ? std::string() : AudioManifestChange(entry); !change.empty())
         throw std::runtime_error("the recordings in '" + PathText(entry.folder_path) + "' are not those that were loaded: " +
                                  change + ". Open the Data Input and select Apply to load them again");
 
@@ -132,13 +133,18 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
 
 std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
                                                                              const DataRegistry::AudioDatasetEntry& entry) {
-    if (!config.audio_preprocessing.voice_activity || entry.clip_mode != AudioClipMode::Whole) return {};
     const std::filesystem::path& from = entry.csv_path.empty() ? entry.folder_path : entry.csv_path;
-    return [run = std::make_shared<const TrainingConfiguration>(config),
-            name = "'" + PathText(from.filename()) + "' without its silence"](const PreparedAudioSet& set) {
+    return ShortestTrimmedClipCheck(config, entry.clip_mode, "'" + PathText(from.filename()) + "' without its silence");
+}
+
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config, AudioClipMode mode,
+                                                                             const std::string& clips, const std::string& pin) {
+    const SoundSteps* const of_pin = config.loader_pins.SoundsOf(pin);
+    if (!(of_pin ? of_pin->features : config.audio_preprocessing).voice_activity || mode != AudioClipMode::Whole) return {};
+    return [run = std::make_shared<const TrainingConfiguration>(config), name = clips, pin](const PreparedAudioSet& set) {
         const auto& activity = set.Activity();
         if (!activity) return std::string();
-        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name);
+        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name, pin);
         return refusal ? refusal->message : std::string();
     };
 }

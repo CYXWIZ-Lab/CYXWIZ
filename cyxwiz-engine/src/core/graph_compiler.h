@@ -96,7 +96,8 @@ struct CompiledLayer {
 
     // A Length Regulator (TOFIX251 251.16): the padded part whose frames its
     // output matches (the losses after it read it as their targets); its
-    // lengths give the frame count. Empty for every other layer.
+    // lengths give the frame count. A Monotonic Alignment: the sound its Frames
+    // come from. Empty for every other layer.
     std::string frames_part;
     // A Length Regulator that only trains a Monotonic Alignment (251.16a, the
     // aligner's prior): it repeats the Means the aligner reads, and another
@@ -690,13 +691,25 @@ struct PictureSteps {
     std::vector<std::string> ChannelNames() const;
 };
 
+// What is made of the sounds of one pin before the model or a loss reads them, by
+// the sound nodes its wires go through: what is done to every recording whole (a
+// Voice Activity, an Even Out the Level), the feature node, and a Pitch node
+// beside it.
+struct SoundSteps {
+    AudioPreprocessingConfig features;
+    std::vector<int> node_ids;  // the nodes, in the order of the wires
+    int64_t shortest = 0;       // of its sounds, in samples; 0: not known. The longest is features.clip_samples
+};
+
 // How a table's named parts are read: the pins of the run's Data Loader, the
 // whole list, because what a pin reads depends on the others (ColumnsOfPin).
 // Empty: the batch is Data and Labels.
 struct LoaderPins {
     std::vector<DataPin> pins;
     std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    ColumnReadings readings;                          // and how their cells are read, by column
     std::map<std::string, PictureSteps> pictures;     // of each wired pin of pictures, by its name
+    std::map<std::string, SoundSteps> sounds;         // of each pin of sounds that is read, by its name
     std::string folder;    // of the table's own file, where its cells' relative names lie; empty: not known
     std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
     // The rows are a loaded set of recordings with their texts, whose sound its
@@ -708,6 +721,10 @@ struct LoaderPins {
     const PictureSteps* PicturesOf(const std::string& pin) const {
         const auto found = pictures.find(pin);
         return found == pictures.end() ? nullptr : &found->second;
+    }
+    const SoundSteps* SoundsOf(const std::string& pin) const {
+        const auto found = sounds.find(pin);
+        return found == sounds.end() ? nullptr : &found->second;
     }
 };
 
@@ -1076,6 +1093,11 @@ struct TrainingConfiguration {
         const CompiledFieldPin* found = FieldOfType(kSoundType);
         if (!found) found = FieldNamed("audio");
         return found && (found->type.empty() || found->type == kSoundType) ? found : nullptr;
+    }
+    // The sound whose frames a Monotonic Alignment gives to the characters.
+    const CompiledFieldPin* AlignedSound(const CompiledLayer& aligner) const {
+        const CompiledFieldPin* found = aligner.frames_part.empty() ? nullptr : FieldNamed(aligner.frames_part);
+        return found ? found : SoundField();
     }
     // `loss` learns how many steps each step of a text lasts: a Number list's,
     // or those a Monotonic Alignment finds.
@@ -1602,9 +1624,9 @@ private:
     std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                                   const std::vector<gui::NodeLink>& links,
                                                   const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
-                                                  TrainingConfiguration& config) const;
+                                                  TrainingConfiguration& config, CompiledLayer& layer) const;
 
-    // The Pitch node of a graph on a paired speech set's parts (TOFIX251
+    // The Pitch node of a graph on a pin of sounds (TOFIX251
     // 251.20b): config.audio_preprocessing.pitch, its two outputs as parts
     // "pitch" and "voiced" on the node's own pins, and what a run cannot read
     // refused by name. Its outputs go to a Duration Average only: the one way

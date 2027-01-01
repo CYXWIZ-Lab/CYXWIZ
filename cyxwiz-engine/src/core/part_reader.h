@@ -7,22 +7,23 @@
 // lengths beside. Which rows make a batch is the row order's business, what a
 // pin is for is the wire's: a reader knows neither.
 //
-// How the other types fit, whose readers come from the image, audio and speech
-// batchers:
+// How the other types fit:
 // - Pictures (picture_reader.h): a row is {height, width, channels} of one size,
 //   gathered from the prepared files, and changed and scaled, in WriteOnDevice.
 //   Random changes are drawn, only when `training`, from the pin's own generator
 //   of the epoch (BatchRows::draws), begun from the epoch's seed alone: two pins
 //   of a row with the same steps are changed alike, and a run resumed inside an
 //   epoch passes over what the skipped batches drew.
-// - Sounds: rows have steps (frames) and {bands}. The features are the
-//   reader's: made once in Prepare and kept, or in WriteOnDevice for a clip
-//   whose window is drawn. Lengths gives each row's frames for the draw.
+// - Sounds (sound_reader.h): rows have steps (frames) and {bands}. The features
+//   are the reader's, made once in Prepare and kept; Lengths gives each row's
+//   frames, Time what a frame is, Seconds how long a row lasts.
 // - A value that depends on another pin (durations fitted to a sound's frames,
-//   its pitch on the same frames): the reader names that pin in Reads(), is
-//   prepared after it, and asks it for the Lengths of the rows it fits. Two
-//   pins of the same lengths are given the same number of steps when their
-//   formats have the same `longest`, `multiple` and `above`.
+//   counted_list_reader.h): the reader names that pin in Reads(), is prepared
+//   after it, and asks it for the Lengths of the rows it fits. Two pins of the
+//   same lengths are given the same number of steps when their formats have the
+//   same `longest`, `multiple` and `above`.
+// - A part that no pin gives, made of a pin's rows (a recording's pitch): the
+//   pin's reader makes its reader (MakePart).
 
 #include "batch_uploads.h"
 #include "data_parts.h"
@@ -92,6 +93,14 @@ struct PartSource {
     std::shared_ptr<arrow::Table> table;  // the set's rows; null when they are files alone
     std::vector<int> columns;             // the table's columns the pin reads, by position (ColumnsOfPin)
     std::string folder;                   // where the files its cells name are
+    std::map<std::string, std::string> reading;  // how the cells of its first column are read (ColumnReadings)
+    // Every pin of the Data Loader, for a reader whose values depend on another one's.
+    struct PinBeside {
+        DataPin pin;
+        std::vector<int> columns;
+        bool wired = false;
+    };
+    std::vector<PinBeside> beside;
     // The run's classes when the pin is the label (label_policy.h): the reader
     // uses them and fits none. Null: a Category's values are numbered from the
     // Train rows.
@@ -200,6 +209,22 @@ public:
     // The file `row`'s part is read from, once prepared. Empty: it lies in the table.
     virtual std::string FileOfRow(size_t /*row*/) const { return {}; }
 
+    // After Prepare, of rows that last: `rate` samples a second, `step` of them
+    // from one step to the next, and in samples the shortest and the longest
+    // there is. Zero: its rows are no time.
+    struct TimeOfRows {
+        int rate = 0, step = 0;
+        int64_t shortest = 0, longest = 0;
+    };
+    virtual TimeOfRows Time() const { return {}; }
+    // After Prepare, by row: how many seconds it lasts, which is its length for
+    // an order that reads the rows' lengths. Empty: its steps are.
+    virtual std::vector<float> Seconds() const { return {}; }
+    // Before Prepare: the reader of a part that is made of its rows and that no
+    // pin gives (CompiledFieldPin::made_of). It names this pin in Reads(). Null:
+    // it makes no such part.
+    virtual std::unique_ptr<PartReader> MakePart(const std::string& /*name*/) { return nullptr; }
+
     const PartFormat& Format() const { return format_; }
     const DataPin& Pin() const { return pin_; }
     const ShorterRows* Shorter() const { return shorter_ ? &*shorter_ : nullptr; }
@@ -234,7 +259,10 @@ BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory
 // The readers of the pins a run uses, over one set of `rows` rows.
 class PartReaders {
 public:
-    PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows);
+    // `asked`: readers of pins that are no part of a batch, which one of
+    // `readers` reads (PartReader::Reads): prepared, and found by name.
+    PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows,
+                std::vector<std::unique_ptr<PartReader>> asked = {});
 
     // Refuses missing values, all pins in one message (missing_values.h), then
     // prepares the readers, a pin that another one reads first. False: stopped.
@@ -249,13 +277,19 @@ public:
     void PassOver(const BatchRows& batch);
 
     const std::vector<std::unique_ptr<PartReader>>& All() const { return readers_; }
-    const PartReader* Find(const std::string& pin) const;
+    const PartReader* Find(const std::string& pin) const;  // of both
+    // f(reader) for each of both, the batch's first.
+    template <typename Function>
+    void ForEach(Function&& f) const {
+        for (const auto& reader : readers_) f(*reader);
+        for (const auto& reader : asked_) f(*reader);
+    }
 
 private:
     std::mt19937* DrawsOf(size_t reader, const BatchRows& batch);
 
-    std::vector<std::unique_ptr<PartReader>> readers_;
-    std::vector<PartMemory> memory_;  // one a reader
+    std::vector<std::unique_ptr<PartReader>> readers_, asked_;
+    std::vector<PartMemory> memory_;  // one a reader of `readers_`
     size_t rows_;
 };
 
@@ -277,7 +311,8 @@ std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source);
 // character of the vocabulary its Train rows give.
 std::unique_ptr<PartReader> MakeTextReader(const PartSource& source);
 // Number list: each row's numbers. Stored as whole numbers it refuses a
-// fraction instead of rounding it.
+// fraction instead of rounding it. Lists that count something in the sound of
+// their row are read by counted_list_reader.h.
 std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source);
 
 // The step a Category pin fits (fitted_step.h): its values by class number.

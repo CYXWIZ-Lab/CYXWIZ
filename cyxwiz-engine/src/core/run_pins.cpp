@@ -1,11 +1,13 @@
 #include "run_pins.h"
 
+#include "audio_features.h"
 #include "classification_decision.h"
 #include "data_types.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
 #include "matching_pairs.h"
 #include "missing_columns.h"
+#include "path_text.h"
 #include "role_transform.h"
 #include "sequence_paths.h"
 #include "sequence_pool_layers.h"
@@ -59,13 +61,45 @@ DataPin AsRead(const DataPin& pin, const LabelReading& reading) {
 
 PartSource SourceOf(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table,
                     const SetColumns& set, size_t pin, const LabelReading& reading) {
+    const auto& pins = config.loader_pins.pins;
     PartSource source;
-    source.pin = AsRead(config.loader_pins.pins[pin], reading);
+    source.pin = AsRead(pins[pin], reading);
     source.table = table;
-    source.columns = ColumnsOfPin(config.loader_pins.pins, pin, set);
+    source.columns = ColumnsOfPin(pins, pin, set);
     source.run = &config;
     source.folder = config.loader_pins.folder;
+    if (!source.columns.empty())
+        if (const auto read = config.loader_pins.readings.find(table->schema()->field(source.columns.front())->name()); read != config.loader_pins.readings.end()) {
+            source.reading = read->second;
+            if (const auto kept = read->second.find(kLowerCaseReading); kept != read->second.end()) source.lowercase = kept->second != "false";
+        }
+    const std::vector<bool> wired = WiredPins(config);
+    for (size_t i = 0; i < pins.size(); ++i)
+        if (i != pin) source.beside.push_back({pins[i], ColumnsOfPin(pins, i, set), wired[i]});
     return source;
+}
+
+// The readers of the unwired pins that `readers` read (PartReader::Reads), and
+// that those read in turn. `of`: the parts of no pin, and the pin each is made of.
+std::vector<std::unique_ptr<PartReader>> AskedOf(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table, const SetColumns& set,
+                                                 const std::vector<std::unique_ptr<PartReader>>& readers, std::vector<std::string> names,
+                                                 const PartReaderMaker& make) {
+    const auto& pins = config.loader_pins.pins;
+    std::vector<std::unique_ptr<PartReader>> asked;
+    for (const auto& reader : readers)
+        for (std::string& name : reader->Reads()) names.push_back(std::move(name));
+    const auto made = [&](const std::string& name) {
+        const auto is = [&name](const auto& reader) { return reader->Pin().name == name; };
+        return std::any_of(readers.begin(), readers.end(), is) || std::any_of(asked.begin(), asked.end(), is);
+    };
+    for (size_t at = 0; at < names.size(); ++at) {
+        if (made(names[at])) continue;
+        const auto pin = std::find_if(pins.begin(), pins.end(), [&](const DataPin& one) { return one.name == names[at]; });
+        if (pin == pins.end()) continue;  // PartReaders says that it is not there
+        asked.push_back(make(SourceOf(config, table, set, static_cast<size_t>(pin - pins.begin()), {})));
+        for (std::string& name : asked.back()->Reads()) names.push_back(std::move(name));
+    }
+    return asked;
 }
 
 // One id a row, as the classes of a set are.
@@ -116,6 +150,31 @@ std::vector<PinFormats::Apart> ApartOf(const std::vector<const PartReader*>& rea
     return apart;
 }
 
+// The pins of `readers` that hold texts, each with one of sounds, whose first
+// row with more characters than frames is found, over the rows a run reads.
+std::vector<PinFormats::TooFew> TooFewFrames(const std::vector<const PartReader*>& readers, std::span<const int8_t> parts) {
+    std::vector<PinFormats::TooFew> found;
+    const auto is = [&](size_t pin, const char* type) { return readers[pin] && readers[pin]->Pin().type == type; };
+    std::vector<int32_t> characters, frames;
+    for (size_t text = 0; text < readers.size(); ++text) {
+        for (size_t sound = 0; is(text, kTextType) && sound < readers.size(); ++sound) {
+            if (!is(sound, kSoundType)) continue;
+            std::optional<PinFormats::TooFew> first;
+            ForEveryRow(parts.size(), [&](size_t at, const BatchRows& rows) {
+                if (first) return;
+                characters.resize(rows.rows.size()), frames.resize(rows.rows.size());
+                readers[text]->Lengths(rows, characters.data());
+                readers[sound]->Lengths(rows, frames.data());
+                for (size_t i = 0; i < rows.rows.size() && !first; ++i)
+                    if (characters[i] > frames[i] && parts[at + i] >= 0 && parts[at + i] <= 2)
+                        first = PinFormats::TooFew{text, sound, at + i, characters[i], frames[i], PathText(PathFromText(readers[sound]->FileOfRow(at + i)).filename())};
+            });
+            if (first) found.push_back(std::move(*first));
+        }
+    }
+    return found;
+}
+
 // Two pins read step by step beside each other, and by which node.
 struct ReadTogether {
     size_t first, second;
@@ -162,7 +221,7 @@ std::vector<ReadTogether> PinsReadTogether(const TrainingConfiguration& config) 
 PinFormats::Shared SharedBetweenParts(size_t pin, std::span<const uint32_t> items, std::span<const int8_t> parts) {
     std::vector<uint8_t> held_by;  // a bit a part
     for (size_t row = 0; row < items.size(); ++row) {
-        if (parts[row] < 0 || parts[row] > 2) continue;
+        if (parts[row] < 0 || parts[row] > 2) continue;  // also one whose thing could not be read
         if (items[row] >= held_by.size()) held_by.resize(items[row] + size_t{1}, 0);
         held_by[items[row]] |= static_cast<uint8_t>(1 << parts[row]);
     }
@@ -264,10 +323,13 @@ LabelReading ReadsLabel(const TrainingConfiguration& config) {
 
 std::vector<int8_t> RunRowParts(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table,
                                 const std::string& label) {
-    if (table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) return PartitionValues(table);
+    if (table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
+        RequireMarksKeepGroups(config, *table);
+        return PartitionValues(table);
+    }
     SplitPartitionOptions options = SharedSplitOptions(config, label, "Data Loader");
     const std::string unmade = "the training, validation and test split could not be prepared: ";
-    if (options.stratified && options.stratify_column.empty() && !options.whole_classes) {
+    if (options.group_column.empty() && options.stratified && options.stratify_column.empty() && !options.whole_classes) {
         if (label.empty())
             throw std::runtime_error(unmade + "Stratified keeps the label's shares in every part, and no label is chosen. Choose one on the "
                                               "Data Input, or turn Stratified off on the Data Split");
@@ -324,8 +386,21 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         if (classes) source.classes_pin = classes->Pin().name;
         else source.classes = UnwiredClasses(config, table, set, wired);
     }
+    std::vector<std::string> made_of;
+    for (const CompiledFieldPin& field : config.fields)
+        if (field.role != FieldRole::Unwired && !field.made_of.empty()) made_of.push_back(field.made_of);
+    source.asked = AskedOf(config, table, set, source.readers, std::move(made_of), make);
+    for (const CompiledFieldPin& field : config.fields) {
+        if (field.role == FieldRole::Unwired || field.made_of.empty()) continue;
+        std::unique_ptr<PartReader> part;
+        for (const auto* of : {&source.readers, &source.asked})
+            for (const auto& reader : *of)
+                if (!part && reader->Pin().name == field.made_of) part = reader->MakePart(field.name);
+        if (!part) throw std::runtime_error("The pin '" + field.made_of + "' gives no '" + field.name + "': compile the graph again.");
+        source.readers.push_back(std::move(part));
+    }
     source.table = std::move(table);
-    source.check = [compiled = config, parts](const PartReaders& readers) {
+    source.check = [compiled = config](const PartReaders& readers, std::span<const int8_t> parts) {
         std::vector<const PartReader*> by_pin(compiled.loader_pins.pins.size(), nullptr);
         for (size_t i = 0; i < compiled.loader_pins.pins.size(); ++i) {
             const PartReader* reader = readers.Find(compiled.loader_pins.pins[i].name);
@@ -335,6 +410,8 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
             by_pin[i] = reader;
         }
         if (const auto refusals = ApartRefusals(compiled, ApartOf(by_pin, parts)); !refusals.empty())
+            throw std::runtime_error(refusals.front().words);
+        if (const auto refusals = AlignmentRefusals(compiled, TooFewFrames(by_pin, parts)); !refusals.empty())
             throw std::runtime_error(refusals.front().words);
     };
     source.parts = std::move(parts);
@@ -377,6 +454,10 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
     const std::vector<bool> wired = WiredPins(config);
     for (const bool one : wired) key += one ? '1' : '0';
     for (const std::string& column : config.excluded_feature_columns) key += "\n" + column;
+    key += "\n" + ColumnReadingText(config.loader_pins.readings) + "\n" + config.dataset_roles.policy.group_column;
+    for (const auto& [name, steps] : config.loader_pins.sounds)
+        key += "\n" + name + " " + AudioFeatureText(steps.features) + (steps.features.has_augmentation ? " changed" : "") +
+               (steps.features.voice_activity ? " trimmed" : "") + (steps.features.pitch ? " measured" : "");
     for (const CompiledLoss& loss : config.losses) key += "\n" + std::to_string(static_cast<int>(loss.type)) + " " + loss.extension_type_id + (loss.continuous ? " numbers " : " ") + loss.target_part;
 
     struct Kept {
@@ -399,6 +480,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
 
     auto formats = std::make_shared<PinFormats>();
     formats->pins.resize(wired.size());
+    formats->times.resize(wired.size());
     try {
         TrainingConfiguration as = config.losses.empty() ? config : AsLossReads(config, config.losses.front());
         as.losses = config.losses;
@@ -412,20 +494,29 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         }
         std::vector<const PartReader*> read;
         for (const auto& reader : readers) read.push_back(reader.get());
-        PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()));
+        // A pitch is measured on a pin that nothing else may read.
+        std::vector<std::string> measured;
+        for (const auto& [name, steps] : config.loader_pins.sounds)
+            if (steps.features.pitch) measured.push_back(name);
+        auto asked = AskedOf(config, table, set, readers, std::move(measured), MakePartReader);
+        PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()), std::move(asked));
         PartPreparation preparation;
         preparation.format_only = true;  // no value is kept and no picture read to compile a graph
-        const std::vector<int8_t> parts = RunRowParts(as, table, label);
-        for (const int8_t part : parts)
-            if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
+        std::vector<int8_t> parts = RunRowParts(as, table, label);
         preparation.parts = parts;
         if (!read.empty()) all.Prepare(preparation);
+        TakeOutRowsNotRead(all, parts, formats->left_out);
+        for (const int8_t part : parts)
+            if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
         std::vector<const PartReader*> by_pin(wired.size(), nullptr);
         for (size_t i = 0; i < read.size(); ++i) {
             by_pin[at[i]] = read[i];
             formats->pins[at[i]] = read[i]->Format();
         }
         formats->apart = ApartOf(by_pin, parts);
+        formats->too_few = TooFewFrames(by_pin, parts);
+        for (size_t i = 0; i < wired.size(); ++i)
+            if (const PartReader* reader = all.Find(config.loader_pins.pins[i].name)) formats->times[i] = reader->Time();
         for (size_t i = 0; i < read.size(); ++i)
             if (const std::span<const uint32_t> items = read[i]->Items(); !items.empty()) formats->shared.push_back(SharedBetweenParts(at[i], items, parts));
     } catch (const MissingValuesError&) {
@@ -534,6 +625,25 @@ std::vector<PinRefusal> ApartRefusals(const TrainingConfiguration& config, const
             words += "row " + std::to_string(found->row) + " has " + std::to_string(found->steps[0]) + " steps in " + first + " and " +
                      std::to_string(found->steps[1]) + " in " + second + ": every row needs as many in the one as in the other.";
         refusals.push_back({std::move(words), -1, {}});
+    }
+    return refusals;
+}
+
+std::vector<PinRefusal> AlignmentRefusals(const TrainingConfiguration& config, const std::vector<PinFormats::TooFew>& too_few) {
+    std::vector<PinRefusal> refusals;
+    if (too_few.empty()) return refusals;
+    const CompiledFieldPin* const text = config.FieldOfType(kTextType);
+    for (const CompiledLayer& layer : config.layers) {
+        if (layer.type != gui::NodeType::MonotonicAlignment) continue;
+        const CompiledFieldPin* const sound = config.AlignedSound(layer);
+        for (const PinFormats::TooFew& row : too_few) {
+            if (FieldAt(config, row.text) != text || FieldAt(config, row.sound) != sound) continue;
+            refusals.push_back({"row " + std::to_string(row.row) + (row.file.empty() ? "" : " ('" + row.file + "')") + " has " +
+                                    std::to_string(row.characters) + " characters and " + std::to_string(row.frames) + " Mel frames, and '" + layer.name +
+                                    "' gives every character at least one frame, so a recording needs at least as many frames as characters. Use a "
+                                    "smaller hop length on the Mel node, or leave the row out.",
+                                layer.node_id, layer.name});
+        }
     }
     return refusals;
 }

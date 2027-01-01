@@ -14,6 +14,7 @@
 #include "parquet_backed_dataset.h"
 #include "annotation_manager.h"
 #include "picture_reader.h"
+#include "sound_reader.h"
 #include "prepared_image_set.h"
 #include "sha256_digest.h"
 #include <spdlog/spdlog.h>
@@ -713,6 +714,7 @@ const bool kGraphDatasetCatalogInstalled = [] {
     catalog.row_filter = FilterMediaRows;
     SetGraphDatasetCatalog(std::move(catalog));
     TypesOfData::Instance().SetReader(kPictureType, MakePictureReader);
+    TypesOfData::Instance().SetReader(kSoundType, MakeSoundReader);
     return true;
 }();
 

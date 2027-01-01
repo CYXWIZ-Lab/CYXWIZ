@@ -81,6 +81,8 @@ struct CompiledFieldPin {
     // Rows of ids: the one that fills up a shorter row, so a row's own steps
     // can be counted from its ids.
     std::optional<int64_t> pad_id{};
+    // Of a part no pin gives: the pin it is made of (PartReader::MakePart).
+    std::string made_of{};
 
     bool operator==(const CompiledFieldPin&) const = default;
 };

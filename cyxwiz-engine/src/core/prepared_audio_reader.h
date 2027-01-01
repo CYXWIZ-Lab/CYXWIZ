@@ -40,6 +40,10 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
 // the clips are cut to a length.
 std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
                                                                              const DataRegistry::AudioDatasetEntry& entry);
+// The same of clips in this mode that no entry of the registry holds, named
+// `clips`; of a pin of sounds when `pin` names one.
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config, AudioClipMode mode,
+                                                                             const std::string& clips, const std::string& pin = {});
 
 class AugmentationRecordings;
 struct AudioClipWaves;  // audio_clip_waves.h
@@ -68,10 +72,11 @@ public:
     // and a feature node's settings that give no features on clips of the
     // set's length.
     // `name`: the batcher it reads for, in the log and the copy budget's
-    // uploads (batch_uploads.h); a literal, kept as a pointer.
+    // uploads (batch_uploads.h); a literal, kept as a pointer. `just_listed`:
+    // the caller has just seen that the files are the same.
     PreparedAudioReader(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
-                        int batch_size, const char* name);
+                        int batch_size, const char* name, bool just_listed = false);
     ~PreparedAudioReader();
 
     // The prepared audio set, made (each recording decoded once, progress in

@@ -406,7 +406,7 @@ int64_t MelFrameOf(double sum, const AudioDurationsCount& count, int hop, int ra
 
 }  // namespace
 
-std::vector<int32_t> SpeechDurationsToMelFrames(const std::vector<double>& durations, const AudioDurationsCount& count,
+std::vector<int32_t> SpeechDurationsToMelFrames(std::span<const double> durations, const AudioDurationsCount& count,
                                                 int hop, int rate) {
     if (hop < 1 || rate < 1 || (count.unit == AudioDurationsUnit::Frames && (count.hop < 1 || count.rate < 1)))
         throw std::invalid_argument("durations are converted between hops and sample rates of 1 or more");
@@ -459,26 +459,39 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
     return durations;  // excess is 0: the sum was larger than frames
 }
 
+namespace {
+
+CountedLists ListsOf(const AudioManifest& manifest, const std::vector<size_t>& rows, const std::vector<int64_t>& frames) {
+    if (frames.size() != rows.size())
+        throw std::invalid_argument(std::to_string(frames.size()) + " frame counts for the durations of " + std::to_string(rows.size()) + " rows");
+    CountedLists lists;
+    for (size_t i = 0; i < rows.size(); ++i) lists.Add(rows[i], manifest.rows.at(rows[i]).durations, frames[i]);
+    return lists;
+}
+
+}  // namespace
+
 SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                           const std::vector<int64_t>& frames, const AudioDurationsCount& count,
                                           int hop, int rate) {
-    if (frames.size() != rows.size())
-        throw std::invalid_argument("CheckSpeechDurations: " + std::to_string(frames.size()) + " frame counts for " +
-                                    std::to_string(rows.size()) + " rows");
+    return CheckSpeechDurations(ListsOf(manifest, rows, frames), count, hop, rate);
+}
+
+SpeechDurationsCheck CheckSpeechDurations(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate) {
     SpeechDurationsCheck check;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        const std::vector<double>& given = manifest.rows.at(rows[i]).durations;
+    for (size_t i = 0; i < lists.rows.size(); ++i) {
+        const std::span<const double> given = lists.Of(i);
         if (given.empty()) continue;
         ++check.checked;
         const std::vector<int32_t> durations = SpeechDurationsToMelFrames(given, count, hop, rate);
         int64_t sum = 0;
         for (const int32_t d : durations) sum += d;
-        const auto fitted = FitSpeechDurations(durations, frames[i]);
+        const auto fitted = FitSpeechDurations(durations, lists.frames[i]);
         if (!fitted) {
-            check.off.push_back({rows[i], sum, frames[i]});
+            check.off.push_back({lists.rows[i], sum, lists.frames[i]});
             continue;
         }
-        if (sum != frames[i]) ++check.moved;
+        if (sum != lists.frames[i]) ++check.moved;
         for (size_t c = 0; c < given.size(); ++c)
             if (given[c] > 0.0 && (*fitted)[c] == 0) ++check.emptied;
     }
@@ -488,15 +501,21 @@ SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const s
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const AudioDurationsCount& count,
                                    int hop, int rate) {
-    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, count, hop, rate);
+    return SpeechDurationsRefusal(ListsOf(manifest, rows, frames), count, hop, rate, [&manifest](size_t row) {
+        return "line " + std::to_string(manifest.rows[row].line) + " ('" + manifest.rows[row].path + "')";
+    });
+}
+
+std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate,
+                                   const RowName& name) {
+    const SpeechDurationsCheck check = CheckSpeechDurations(lists, count, hop, rate);
     const size_t off = check.off.size();
     if (off == 0) return {};
     std::string examples;
     for (size_t i = 0; i < off && i < 3; ++i) {
         const auto& at = check.off[i];
-        const AudioManifestRow& row = manifest.rows[at.row];
-        examples += (examples.empty() ? "" : "; ") + std::string("line ") + std::to_string(row.line) + " ('" + row.path +
-                    "'): " + std::to_string(at.sum) + " frames of durations for " + std::to_string(at.frames);
+        examples += (examples.empty() ? "" : "; ") + name(at.row) + ": " + std::to_string(at.sum) + " frames of durations for " +
+                    std::to_string(at.frames);
     }
     const bool mel = count.unit == AudioDurationsUnit::MelFrames;
     return std::to_string(off) + (off == 1 ? " recording has" : " recordings have") + " durations" +
@@ -504,29 +523,30 @@ std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vec
            std::to_string(kSpeechDurationsTolerance) + " frames from their Mel frames (hop " +
            std::to_string(hop) + " samples at " + std::to_string(rate) + " Hz), e.g. " + examples +
            (mel ? ". The durations were made with another hop, sample rate or centring: on the Data Input, say what "
-                  "they are counted in, or let the Engine align them"
+                  "they are counted in, or turn their column off and let a Monotonic Alignment node find them"
                 : ". They are counted in something else, or were made from other recordings: on the Data Input, "
-                  "change what they are counted in, or let the Engine align them");
+                  "change what they are counted in, or turn their column off and let a Monotonic Alignment node find them");
 }
 
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
                                                                const std::vector<size_t>& rows,
                                                                const std::vector<int64_t>& frames,
                                                                int hop, int rate) {
-    if (frames.size() != rows.size())
-        throw std::invalid_argument("SuggestSpeechDurationsCount: " + std::to_string(frames.size()) +
-                                    " frame counts for " + std::to_string(rows.size()) + " rows");
+    return SuggestSpeechDurationsCount(ListsOf(manifest, rows, frames), hop, rate);
+}
+
+std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const CountedLists& lists, int hop, int rate) {
     // Only a row's sum says whether it adds up: its last character ends there.
     std::vector<std::pair<double, int64_t>> sums;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        const std::vector<double>& given = manifest.rows.at(rows[i]).durations;
+    for (size_t i = 0; i < lists.rows.size(); ++i) {
+        const std::span<const double> given = lists.Of(i);
         if (given.empty()) continue;
         double sum = 0.0;
         for (const double d : given) {
             if (d != std::floor(d)) return std::nullopt;
             sum += d;
         }
-        sums.emplace_back(sum, frames[i]);
+        sums.emplace_back(sum, lists.frames[i]);
     }
     if (sums.empty()) return std::nullopt;
     // The usual speech settings first: of two that fit alike (256 at 22050 is

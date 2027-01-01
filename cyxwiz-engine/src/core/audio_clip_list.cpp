@@ -151,46 +151,6 @@ size_t FindColumn(const std::vector<std::string>& header, const std::string& wan
     return fallback;
 }
 
-// The files a CSV name can mean, best rule first: the path relative to the
-// audio folder, that path without its extension, the bare name or stem.
-class ClipResolver {
-public:
-    explicit ClipResolver(const fs::path& folder) : folder_(folder) {
-        for (const auto& file : AudioFilesUnder(folder)) {
-            by_name_[PathText(file.filename())].push_back(file);
-            by_name_[PathText(file.stem())].push_back(file);
-        }
-    }
-
-    std::vector<fs::path> Find(const std::string& name) const {
-        std::vector<fs::path> fits = Candidates(name);
-        // a.wav beside a.m4a: the row means the one that is read.
-        const auto read = [](const fs::path& file) { return audio_formats::IsReadExtension(PathText(file.extension())); };
-        if (fits.size() > 1 && std::any_of(fits.begin(), fits.end(), read))
-            fits.erase(std::remove_if(fits.begin(), fits.end(), [&](const fs::path& f) { return !read(f); }), fits.end());
-        return fits;
-    }
-
-private:
-    std::vector<fs::path> Candidates(const std::string& name) const {
-        const fs::path direct = folder_ / PathFromText(name);
-        std::error_code ec;
-        if (fs::is_regular_file(direct, ec)) return {direct};
-        std::vector<fs::path> fits;
-        for (const auto& format : audio_formats::kFormats) {
-            fs::path with_extension = direct;
-            with_extension += std::string(format.extension);
-            if (fs::is_regular_file(with_extension, ec)) fits.push_back(with_extension);
-        }
-        if (!fits.empty()) return fits;
-        const auto it = by_name_.find(name);
-        return it == by_name_.end() ? std::vector<fs::path>{} : it->second;
-    }
-
-    fs::path folder_;
-    std::map<std::string, std::vector<fs::path>> by_name_;
-};
-
 // A paired speech row's reasons (after "line N: "), read back by
 // PairedSpeechProblemOf: one text each, so the two never part.
 const char* const kRowNotUtf8 = "the row is not UTF-8 text";
@@ -288,7 +248,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         entry.group_col.empty() ? header.size() : FindColumn(header, entry.group_col, "group", {}, 0, source);
     list.group_column = entry.group_col;
 
-    const ClipResolver resolver(folder);
+    AudioFileFinder finder(folder);
     std::vector<std::string> label_of;  // each clip's label text
     size_t ambiguous = 0;
     std::string ambiguous_examples;
@@ -315,7 +275,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         Trim(label);
         if (name.empty() || label.empty()) {
             if (name.empty()) unusable("line " + std::to_string(line_number) + " of the labels CSV", "the row gives no file name");
-            else unusable(name, "the row gives no label", resolver.Find(name));
+            else unusable(name, "the row gives no label", finder.Find(name));
             continue;
         }
         std::string group;
@@ -325,19 +285,15 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
             // Left in, it would be in no group and could share a speaker
             // with rows in another part.
             if (group.empty()) {
-                unusable(name, "the row gives no " + entry.group_col + " (the group column)", resolver.Find(name));
+                unusable(name, "the row gives no " + entry.group_col + " (the group column)", finder.Find(name));
                 continue;
             }
         }
-        const std::vector<fs::path> fits = resolver.Find(name);
+        const std::vector<fs::path> fits = finder.Find(name);
         if (fits.size() > 1) {
             // Picking one would attach the label to another recording.
-            if (++ambiguous <= 3) {
-                ambiguous_examples += (ambiguous_examples.empty() ? "'" : "; '") + name + "' (";
-                for (size_t i = 0; i < fits.size() && i < 3; ++i)
-                    ambiguous_examples += (i ? ", " : "") + GenericPathText(fits[i].lexically_relative(folder));
-                ambiguous_examples += fits.size() > 3 ? ", ...)" : ")";
-            }
+            if (++ambiguous <= 3)
+                ambiguous_examples += (ambiguous_examples.empty() ? "" : "; ") + finder.Several(name, fits);
             continue;
         }
         if (fits.empty()) {
@@ -451,7 +407,7 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
     for (const size_t column : {speaker_column, group_column, durations_column})
         if (column != none) cell_names.push_back(header[column]);
     FirstRows first_rows(cell_names);
-    const ClipResolver resolver(folder);
+    AudioFileFinder finder(folder);
     size_t ambiguous = 0;
     std::string ambiguous_examples;
     const std::string fields_of = entry.has_header ? "the header " : "the first line ";
@@ -460,7 +416,7 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         const auto unusable = [&](std::string name, const std::string& why) {
             AudioClip clip;
             if (!name.empty() && why != kRowFileMissing)
-                if (const auto fits = resolver.Find(name); fits.size() == 1)
+                if (const auto fits = finder.Find(name); fits.size() == 1)
                     list.file_of.emplace(list.clips.size(), NameIn(folder, fits.front()));
             clip.name = name.empty() ? "line " + std::to_string(line_number) + " of the paired speech file" : std::move(name);
             clip.unusable = at + why;
@@ -502,14 +458,10 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
                                           " characters");
             durations = *parsed;
         }
-        const std::vector<fs::path> fits = resolver.Find(name);
+        const std::vector<fs::path> fits = finder.Find(name);
         if (fits.size() > 1) {
-            if (++ambiguous <= 3) {
-                ambiguous_examples += (ambiguous_examples.empty() ? "'" : "; '") + name + "' (";
-                for (size_t i = 0; i < fits.size() && i < 3; ++i)
-                    ambiguous_examples += (i ? ", " : "") + GenericPathText(fits[i].lexically_relative(folder));
-                ambiguous_examples += fits.size() > 3 ? ", ...)" : ")";
-            }
+            if (++ambiguous <= 3)
+                ambiguous_examples += (ambiguous_examples.empty() ? "" : "; ") + finder.Several(name, fits);
             return;
         }
         if (fits.empty()) return unusable(name, kRowFileMissing);
@@ -626,15 +578,56 @@ PairedSpeechHead ReadPairedSpeechHead(const std::filesystem::path& path, char de
     return head;
 }
 
+std::vector<fs::path> AudioFileFinder::Find(const std::string& name) {
+    std::vector<fs::path> fits = Candidates(name);
+    // a.wav beside a.m4a: the row means the one that is read.
+    const auto read = [](const fs::path& file) { return audio_formats::IsReadExtension(PathText(file.extension())); };
+    if (fits.size() > 1 && std::any_of(fits.begin(), fits.end(), read))
+        fits.erase(std::remove_if(fits.begin(), fits.end(), [&](const fs::path& f) { return !read(f); }), fits.end());
+    return fits;
+}
+
+std::vector<fs::path> AudioFileFinder::Candidates(const std::string& name) {
+    const fs::path direct = folder_ / PathFromText(name);
+    std::error_code ec;
+    if (fs::is_regular_file(direct, ec)) return {direct};
+    std::vector<fs::path> fits;
+    for (const auto& format : audio_formats::kFormats) {
+        fs::path with_extension = direct;
+        with_extension += std::string(format.extension);
+        if (fs::is_regular_file(with_extension, ec)) fits.push_back(with_extension);
+    }
+    if (!fits.empty()) return fits;
+    if (!by_name_) {
+        by_name_.emplace();
+        if (fs::is_directory(folder_, ec))
+            for (const auto& file : AudioFilesUnder(folder_)) {
+                (*by_name_)[PathText(file.filename())].push_back(file);
+                (*by_name_)[PathText(file.stem())].push_back(file);
+            }
+    }
+    const auto it = by_name_->find(name);
+    return it == by_name_->end() ? std::vector<fs::path>{} : it->second;
+}
+
+std::string AudioFileFinder::Several(const std::string& name, const std::vector<fs::path>& fits) const {
+    std::string text = "'" + name + "' (";
+    for (size_t i = 0; i < fits.size() && i < 3; ++i)
+        text += (i ? ", " : "") + GenericPathText(fits[i].lexically_relative(folder_));
+    return text + (fits.size() > 3 ? ", ...)" : ")");
+}
+
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry) {
     AudioClipList list;
     if (!entry.files.empty()) {
         list.class_names = {"audio"};
+        // Named inside the folder, when they have one: a project that moved is the same set.
+        const fs::path folder = entry.folder_path.empty() ? fs::path() : fs::absolute(entry.folder_path);
         for (const fs::path& file : entry.files) {
             std::error_code missing;
             if (!fs::is_regular_file(file, missing))
                 throw std::runtime_error("no recording at '" + PathText(file) + "'");
-            list.clips.push_back(ClipOf({}, fs::absolute(file), 0));
+            list.clips.push_back(ClipOf(folder, fs::absolute(file), 0));
         }
         return list;
     }

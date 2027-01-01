@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -43,7 +44,7 @@ inline constexpr const char* kTextCharacters = "text_characters";
 // Why Normalize Per clip and speech do not meet: refused for the batches, and
 // for a checkpoint asked to speak.
 inline constexpr const char* kSpeechPerClipRefusal =
-    "Normalize Per clip is not read for paired speech: a generated clip has no statistics of its own to undo it with. "
+    "Normalize Per clip is not read behind a pin of sounds: a generated clip has no statistics of its own to undo it with. "
     "Use Per bin or Same";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
@@ -178,7 +179,7 @@ std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmenta
 // column (TOFIX251 251.21b): Compile's words and the batcher's.
 inline constexpr char kSpeechSilenceDurationsRefusal[] =
     "the durations are read from a column, and they count the frames of whole recordings: with the silence left out they "
-    "would no longer fit. Choose Align on the Data Input, or remove the Voice Activity node";
+    "would no longer fit. Turn their column off and let a Monotonic Alignment node find them, or remove the Voice Activity node";
 
 // --- Durations against the Mel frames -----------------------------------
 
@@ -188,39 +189,64 @@ inline constexpr char kSpeechSilenceDurationsRefusal[] =
 // even, and lasts from the end before it to its own, so rounding does not add
 // up over a long row (TOFIX251 251.16b; FastSpeech 2's preparation rounds
 // interval ends the same way). Mel frames are taken as they are.
-std::vector<int32_t> SpeechDurationsToMelFrames(const std::vector<double>& durations, const AudioDurationsCount& count,
+std::vector<int32_t> SpeechDurationsToMelFrames(std::span<const double> durations, const AudioDurationsCount& count,
                                                 int hop, int rate);
+inline std::vector<int32_t> SpeechDurationsToMelFrames(const std::vector<double>& durations,
+                                                       const AudioDurationsCount& count, int hop, int rate) {
+    return SpeechDurationsToMelFrames(std::span<const double>(durations), count, hop, rate);
+}
 // "256-sample frames at 22050 Hz", "seconds", "milliseconds", "Mel frames".
 std::string AudioDurationsCountText(const AudioDurationsCount& count);
 // The durations made to add up to `frames`: within kSpeechDurationsTolerance,
 // the difference goes to the last token, and what it cannot give (a token is
 // never below 0) is taken from the ones before it. nullopt when further off.
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
-// The durations of `rows`, counted as `count` says, against their Mel frames
-// (`frames`, one per row: a batcher passes its prepared set's, where the
-// batch's frames come from), `hop` samples apart at `rate` (AudioFeatureHop).
-// Rows without durations are not checked.
+// The lists of numbers of some rows one after another, each beside the frames
+// of its row's sound that it is counted for.
+struct CountedLists {
+    std::vector<uint32_t> rows;     // in the set, ascending
+    std::vector<int64_t> frames;    // one a row: a run's prepared set's, where the batch's frames come from
+    std::vector<size_t> starts{0};  // list i is [starts[i], starts[i + 1]) of `numbers`
+    std::vector<double> numbers;
+
+    std::span<const double> Of(size_t i) const { return std::span(numbers).subspan(starts[i], starts[i + 1] - starts[i]); }
+    void Add(size_t row, std::span<const double> list, int64_t of_frames) {
+        rows.push_back(static_cast<uint32_t>(row));
+        frames.push_back(of_frames);
+        numbers.insert(numbers.end(), list.begin(), list.end());
+        starts.push_back(numbers.size());
+    }
+};
+// How a message names row `row`: "row 12 ('wavs/u012.wav')".
+using RowName = std::function<std::string(size_t row)>;
+
+// The lists, counted as `count` says, against their rows' frames, `hop`
+// samples apart at `rate` (AudioFeatureHop). Empty lists are not checked.
 struct SpeechDurationsCheck {
     struct Off {
-        size_t row = 0;  // in the manifest
+        size_t row = 0;  // in the set
         int64_t sum = 0, frames = 0;
     };
     size_t checked = 0;     // rows with durations
     size_t moved = 0;       // of them, 1 or 2 frames off: fitted
     size_t emptied = 0;     // characters the file gives a length and the fitted rows give 0 frames
-    std::vector<Off> off;   // further off than kSpeechDurationsTolerance, in the order of `rows`
+    std::vector<Off> off;   // further off than kSpeechDurationsTolerance, in the lists' order
 };
+SpeechDurationsCheck CheckSpeechDurations(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate);
 SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                           const std::vector<int64_t>& frames, const AudioDurationsCount& count,
                                           int hop, int rate);
 // Why they cannot be read: how many rows are further off, the first three by
-// line with both numbers, `hop` and `rate`; empty when they can.
+// name with both numbers, `hop` and `rate`; empty when they can.
+std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate,
+                                   const RowName& name);
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const AudioDurationsCount& count,
                                    int hop, int rate);
 // A common hop and sample rate at which the whole numbers of every row add up
 // to its Mel frames, the closest one in all; nullopt when there is none, or a
 // number is not whole. A guess to offer, never to use unasked.
+std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const CountedLists& lists, int hop, int rate);
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
                                                                const std::vector<size_t>& rows,
                                                                const std::vector<int64_t>& frames,

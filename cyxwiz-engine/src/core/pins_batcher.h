@@ -41,7 +41,10 @@ void ForEveryRow(size_t rows, Function&& f) {
 struct PinsSource {
     std::shared_ptr<arrow::Table> table;
     std::vector<int8_t> parts;  // each row's part of the split: 0 Train, 1 Validation, 2 Test
-    std::vector<std::unique_ptr<PartReader>> readers;  // one a wired pin, in the pins' order
+    // One a wired pin, in the pins' order, then the parts that are made of one
+    // (PartReader::MakePart).
+    std::vector<std::unique_ptr<PartReader>> readers;
+    std::vector<std::unique_ptr<PartReader>> asked;  // of unwired pins, which a reader above reads
     std::string normalized;                 // the pin Normalize scales; empty: none
     std::vector<std::string> column_names;  // that pin's columns, in order
     std::vector<std::string> class_names;   // of the label
@@ -61,10 +64,16 @@ struct PinsSource {
     std::function<std::vector<float>()> row_lengths;
     // What takes long and is not fitted, for PrepareData. May be empty.
     std::function<void(const std::function<bool()>& stopped)> prepare;
-    // Asked once, when the readers are prepared: throws for rows the model
-    // cannot read. May be empty.
-    std::function<void(const PartReaders&)> check;
+    // Asked once, when the readers are prepared: throws for rows, of these
+    // parts, that the model cannot read. May be empty.
+    std::function<void(const PartReaders&, std::span<const int8_t> parts)> check;
 };
+
+inline constexpr int8_t kNotRead = -2;  // of a part, and one of its pins could not give it
+// The rows a pin cannot give (PartReader::RowsNotRead) leave their part: how
+// many they are, in `first` what keeps the first of them from being read, and in
+// `train` those of the Train part.
+size_t TakeOutRowsNotRead(const PartReaders& readers, std::vector<int8_t>& parts, std::string& first, std::vector<uint32_t>* train = nullptr);
 
 class PinsBatcher : public IBatcher {
 public:
@@ -146,7 +155,7 @@ private:
     std::function<std::vector<int>()> row_classes_of_;
     std::function<std::vector<float>()> row_lengths_of_;
     std::function<void(const std::function<bool()>&)> prepare_data_;
-    std::function<void(const PartReaders&)> check_;
+    std::function<void(const PartReaders&, std::span<const int8_t>)> check_;
     std::string classes_pin_, label_pin_, normalized_;
     SplitRowOrder order_;
     uint64_t round_ = 0;  // the epoch's seed, or the number of the pass

@@ -104,7 +104,8 @@ using AudioFileCheck = std::function<AudioFileFacts(const std::string& path, con
 // Lists the entry's recordings (ListAudioClips), decodes each once on every
 // core (a block at a time: no recording is held in memory), or takes what an
 // earlier Apply found for the same files from cache/audio, and fills the
-// entry's manifest, counts and class names. Throws with the reason when the
+// entry's manifest, counts and class names. An entry that says no sample rate
+// (0) gets the one most of its files have. Throws with the reason when the
 // folder or CSV cannot be listed, not one recording is usable, or `progress`
 // stopped it. `check`: for a caller that finds out more in that one decode;
 // AudioProcessing::CheckAudio when there is none.

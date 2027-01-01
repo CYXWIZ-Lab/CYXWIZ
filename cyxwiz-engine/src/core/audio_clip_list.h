@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -61,6 +63,26 @@ struct AudioClipList {
 // ones in frames) or not one per character. Also thrown: a UTF-16 file, no text column, one
 // file given another text, speaker, group or durations on a later line.
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry);
+
+// The sound file a cell names: the path relative to `folder`, that path without
+// its extension, or the bare name or stem of a file anywhere under it. The
+// folder is listed only when a name needs the last of these.
+class AudioFileFinder {
+public:
+    explicit AudioFileFinder(std::filesystem::path folder) : folder_(std::move(folder)) {}
+
+    // The files the name can mean, best rule first; of several the ones the
+    // Engine reads. None: no such file.
+    std::vector<std::filesystem::path> Find(const std::string& name);
+    // "'a' (x/a.wav, y/a.wav)", for a name that means several.
+    std::string Several(const std::string& name, const std::vector<std::filesystem::path>& fits) const;
+
+private:
+    std::vector<std::filesystem::path> Candidates(const std::string& name);
+
+    std::filesystem::path folder_;
+    std::optional<std::map<std::string, std::vector<std::filesystem::path>>> by_name_;
+};
 
 // What a paired speech file's column gives, and the header names it is found
 // by when none is picked (lower case): Audio (filename, file, path, ...; the

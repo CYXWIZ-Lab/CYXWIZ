@@ -18,8 +18,11 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <compare>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -111,7 +114,8 @@ bool Fits(Number value, DataType dtype) {
                              " cannot keep as it is. Set the pin's Stored as to float32.");
 }
 
-// A column of names as texts; any other one as it is.
+}  // namespace
+
 std::shared_ptr<arrow::ChunkedArray> WithoutDictionary(const std::shared_ptr<arrow::ChunkedArray>& column) {
     if (column->type()->id() != arrow::Type::DICTIONARY) return column;
     arrow::ArrayVector chunks;
@@ -134,6 +138,37 @@ std::shared_ptr<arrow::ChunkedArray> WithoutDictionary(const std::shared_ptr<arr
     }
     return std::make_shared<arrow::ChunkedArray>(std::move(chunks), arrow::large_utf8());
 }
+
+bool ForEachNumberList(const arrow::ChunkedArray& column, const PartPreparation& preparation,
+                       const std::function<void(size_t row, const std::vector<double>* numbers, std::string_view text)>& f) {
+    std::vector<double> numbers;
+    if (IsText(column))
+        return ForEachText(column, preparation, [&](int64_t row, std::string_view cell) {
+            if (preparation.Uses(static_cast<size_t>(row))) f(static_cast<size_t>(row), ParseNumberList(cell, numbers) ? &numbers : nullptr, cell);
+        });
+    int64_t row = 0;
+    for (const auto& chunk : column.chunks()) {
+        for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
+            if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
+            if (!preparation.Uses(static_cast<size_t>(row))) continue;
+            numbers.clear();
+            if (!chunk->IsNull(i)) {
+                const auto values = static_cast<const arrow::BaseListType&>(*chunk->type()).value_type();
+                if (!IsNumericBatchFeatureType(values)) throw std::runtime_error("a list of " + values->ToString() + " holds no numbers");
+                const auto read = [&](const auto& lists) {
+                    for (int64_t k = 0; k < lists.value_length(i); ++k) numbers.push_back(ArrowNumberAt(*lists.values(), lists.value_offset(i) + k));
+                };
+                if (chunk->type_id() == arrow::Type::LIST) read(static_cast<const arrow::ListArray&>(*chunk));
+                else if (chunk->type_id() == arrow::Type::LARGE_LIST) read(static_cast<const arrow::LargeListArray&>(*chunk));
+                else read(static_cast<const arrow::FixedSizeListArray&>(*chunk));
+            }
+            f(static_cast<size_t>(row), &numbers, {});
+        }
+    }
+    return true;
+}
+
+namespace {
 
 // `column` without the rows that are in no part of the split.
 std::shared_ptr<arrow::ChunkedArray> RowsTheRunReads(const std::shared_ptr<arrow::ChunkedArray>& column, const PartPreparation& preparation) {
@@ -665,6 +700,62 @@ PartReader::PartReader(const PartSource& source) : pin_(source.pin) {
 
 std::string PartReader::Where(const std::string& column) const { return "Pin '" + pin_.name + "', column '" + column + "': "; }
 
+std::optional<int> WholeNumberReading(const std::map<std::string, std::string>& reading, const char* setting) {
+    const auto found = reading.find(setting);
+    if (found == reading.end() || found->second.empty()) return std::nullopt;
+    const std::string& text = found->second;
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc() || end != text.data() + text.size() || value < 1)
+        throw std::runtime_error(std::string("the setting ") + setting + " of how it is read is '" + text + "': set a whole number of 1 or more on the Data Input");
+    return value;
+}
+
+std::vector<std::string_view> DifferentNames(const arrow::ChunkedArray& column, const PartPreparation& preparation, std::vector<uint32_t>& of_row) {
+    std::unordered_map<std::string_view, uint32_t> numbers;
+    std::vector<std::string_view> names;
+    of_row.assign(static_cast<size_t>(column.length()), kNoName);
+    ForEachText(column, preparation, [&](int64_t row, std::string_view cell) {
+        if (!preparation.Uses(static_cast<size_t>(row))) return;
+        const std::string_view name = TrimmedCell(cell);
+        if (name.empty()) return;
+        const auto [at, added] = numbers.try_emplace(name, static_cast<uint32_t>(names.size()));
+        if (added) names.push_back(at->first);
+        of_row[static_cast<size_t>(row)] = at->second;
+    });
+    return names;
+}
+
+std::vector<std::string> DifferentFiles(std::vector<std::string> paths, std::vector<uint32_t>& of) {
+    // In the order of their letters, large and small alike.
+    struct Named {
+        std::string letters, file;
+        uint32_t place = 0;
+        auto operator<=>(const Named&) const = default;
+    };
+    // "A.png" and "a.png" are one file where the disk says so, which only such names ask.
+    const auto same = [](const Named& a, const Named& b) {
+        std::error_code unknown;
+        return a.file == b.file || (a.letters == b.letters && std::filesystem::equivalent(PathFromText(a.file), PathFromText(b.file), unknown));
+    };
+    std::vector<Named> named(paths.size());
+    for (size_t i = 0; i < named.size(); ++i) {
+        named[i].letters = paths[i];
+        for (char& c : named[i].letters) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        named[i].file = std::move(paths[i]);
+        named[i].place = static_cast<uint32_t>(i);
+    }
+    std::sort(named.begin(), named.end());
+    std::vector<std::string> files;
+    of.resize(named.size());
+    const Named* last = nullptr;
+    for (Named& one : named) {
+        if (!last || !same(*last, one)) files.push_back(one.file), last = &one;
+        of[one.place] = static_cast<uint32_t>(files.size() - 1);
+    }
+    return files;
+}
+
 TableReader::TableReader(const PartSource& source) : PartReader(source), label_(source.pin.from == DataPin::From::Label) {
     if (!source.table || source.columns.empty()) throw std::runtime_error("Pin '" + pin_.name + "' reads no column. Choose its column, or remove its wires.");
     rows_ = static_cast<size_t>(source.table->num_rows());
@@ -745,8 +836,8 @@ BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory
     return field;
 }
 
-PartReaders::PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows)
-    : readers_(std::move(readers)), memory_(readers_.size()), rows_(rows) {
+PartReaders::PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows, std::vector<std::unique_ptr<PartReader>> asked)
+    : readers_(std::move(readers)), asked_(std::move(asked)), memory_(readers_.size()), rows_(rows) {
     if (rows > std::numeric_limits<uint32_t>::max())
         throw std::runtime_error("The data has more than 4,294,967,295 rows, the most the Data Loader reads.");
 }
@@ -755,7 +846,7 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     if (!preparation.parts.empty() && preparation.parts.size() != rows_)
         throw std::logic_error("the split names " + std::to_string(preparation.parts.size()) + " rows, and the set has " + std::to_string(rows_));
     std::vector<MissingColumn> missing, all;
-    for (const auto& reader : readers_) reader->CountMissing(preparation, all);
+    ForEach([&](const PartReader& reader) { reader.CountMissing(preparation, all); });
     for (MissingColumn& column : all)  // a column two pins read is named once
         if (column.rows > 0 && std::none_of(missing.begin(), missing.end(), [&](const MissingColumn& m) { return m.name == column.name; })) missing.push_back(std::move(column));
     ThrowIfMissingValues(kLoader, missing, static_cast<int64_t>(rows_));
@@ -763,7 +854,8 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     std::map<std::string, const PartReader*> prepared;
     preparation.prepared = &prepared;
     std::vector<PartReader*> left;
-    for (const auto& reader : readers_) left.push_back(reader.get());
+    for (const auto* of : {&readers_, &asked_})
+        for (const auto& reader : *of) left.push_back(reader.get());
     while (!left.empty()) {
         const size_t before = left.size();
         for (auto next = left.begin(); next != left.end();) {
@@ -789,13 +881,13 @@ bool PartReaders::Prepare(PartPreparation preparation) {
 void PartReaders::SetNormalize(const std::string& pin, const RoleTransform& transform, const std::vector<std::string>& columns) {
     for (size_t i = 0; i < readers_.size(); ++i) {
         if (readers_[i]->Pin().name != pin) continue;
+        memory_[i].normalize = {};
+        if (readers_[i]->SetNormalize(transform)) continue;
         const PartFormat& format = readers_[i]->Format();
         if (format.dtype != DataType::Float32 || format.steps)
             throw std::runtime_error("Normalize scales numbers, and the pin '" + pin + "' gives none.");
-        memory_[i].normalize = {};
-        if (!readers_[i]->SetNormalize(transform))
-            memory_[i].normalize.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean, transform.channel_std,
-                                     columns.size(), transform.norm_columns, columns);
+        memory_[i].normalize.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean, transform.channel_std,
+                                 columns.size(), transform.norm_columns, columns);
     }
 }
 
@@ -834,8 +926,10 @@ std::vector<BatchField> PartReaders::Read(const BatchRows& batch) {
 }
 
 const PartReader* PartReaders::Find(const std::string& pin) const {
-    const auto found = std::find_if(readers_.begin(), readers_.end(), [&](const auto& reader) { return reader->Pin().name == pin; });
-    return found == readers_.end() ? nullptr : found->get();
+    for (const auto* of : {&readers_, &asked_})
+        for (const auto& reader : *of)
+            if (reader->Pin().name == pin) return reader.get();
+    return nullptr;
 }
 
 std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) {

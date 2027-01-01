@@ -91,7 +91,17 @@ struct PinFormats {
         size_t pin = 0, things = 0, in_several_parts = 0;
     };
     std::vector<Shared> shared;
+    std::vector<PartReader::TimeOfRows> times;  // how long the rows of each pin last, also of one that only another pin reads
+    // The first row whose sound has fewer steps than its text, of two pins.
+    struct TooFew {
+        size_t text = 0, sound = 0;
+        size_t row = 0;
+        int32_t characters = 0, frames = 0;
+        std::string file;
+    };
+    std::vector<TooFew> too_few;
     std::array<size_t, 3> rows{};  // in Train, Validation and Test
+    std::string left_out;          // why the first row that leaves its part cannot be read; empty: none does
     std::string problem;           // why the rows cannot be read
 };
 std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& config,
@@ -118,5 +128,8 @@ std::vector<PinRefusal> PinFormatRefusals(const TrainingConfiguration& config, s
 // between the text's steps and its answers, an Add of two sequences): rows whose
 // steps do not agree cannot be joined.
 std::vector<PinRefusal> ApartRefusals(const TrainingConfiguration& config, const std::vector<PinFormats::Apart>& apart);
+// A Monotonic Alignment gives every character at least one frame (TOFIX251
+// 251.16a): a row of the two pins it aligns with fewer frames than characters.
+std::vector<PinRefusal> AlignmentRefusals(const TrainingConfiguration& config, const std::vector<PinFormats::TooFew>& too_few);
 
 }  // namespace cyxwiz

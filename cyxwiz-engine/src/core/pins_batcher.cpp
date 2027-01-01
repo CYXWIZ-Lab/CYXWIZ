@@ -17,7 +17,6 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kName = "PinsBatcher";
-constexpr int8_t kNotRead = -2;  // of a part, and one of its pins could not give it
 
 std::vector<std::string> NamesOf(const std::vector<std::unique_ptr<PartReader>>& readers) {
     std::vector<std::string> names;
@@ -111,11 +110,25 @@ SampleSplitParts PartsOf(const std::vector<int8_t>& parts) {
 
 }  // namespace
 
+size_t TakeOutRowsNotRead(const PartReaders& readers, std::vector<int8_t>& parts, std::string& first, std::vector<uint32_t>* train) {
+    size_t left = 0;
+    readers.ForEach([&](const PartReader& reader) {
+        std::string why;
+        for (const uint32_t row : reader.RowsNotRead(why)) {
+            if (parts[row] < 0 || parts[row] > 2) continue;
+            if (train && parts[row] == 0) train->push_back(row);
+            parts[row] = kNotRead;
+            if (left++ == 0) first = why;
+        }
+    });
+    return left;
+}
+
 PinsBatcher::PinsBatcher(PinsSource source)
     : table_(std::move(source.table)),
       parts_(std::move(source.parts)),
       pins_(NamesOf(source.readers)),
-      readers_(std::move(source.readers), parts_.size()),
+      readers_(std::move(source.readers), parts_.size(), std::move(source.asked)),
       column_names_(std::move(source.column_names)),
       class_names_(std::move(source.class_names)),
       labels_(std::move(source.labels)),
@@ -188,18 +201,9 @@ std::optional<TrainChannelMoments> PinsBatcher::MeasureTrainChannels() const {
 // The rows a pin could not read (a picture's file is missing or damaged) leave
 // their part after the split, so the others stay where it put them.
 bool PinsBatcher::LeaveOutRowsNotRead() {
-    size_t left = 0;
     std::string first;
     std::vector<uint32_t> train;
-    for (const auto& reader : readers_.All()) {
-        std::string why;
-        for (const uint32_t row : reader->RowsNotRead(why)) {
-            if (parts_[row] < 0 || parts_[row] > 2) continue;
-            if (parts_[row] == 0) train.push_back(row);
-            parts_[row] = kNotRead;
-            if (left++ == 0) first = why;
-        }
-    }
+    const size_t left = TakeOutRowsNotRead(readers_, parts_, first, &train);
     if (left == 0) return false;
     spdlog::warn("{}: {} of {} rows are left out of their part. {}", kName, left, parts_.size(), first);
     const size_t before[] = {Part(BatcherPhase::Train).size(), Part(BatcherPhase::Val).size(), Part(BatcherPhase::Test).size()};
@@ -235,8 +239,8 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
         if (!read) throw std::runtime_error("stopped before the data was read");
     };
     whole(readers_.Prepare(preparation));
-    if (check_) check_(readers_);
     const bool fewer = LeaveOutRowsNotRead();
+    if (check_) check_(readers_, parts_);
     RefuseRowsWithoutSteps();
     // What only the order of the Train rows reads is no part of the model: a
     // run that goes on from another's checkpoint may number it itself, and a
@@ -297,12 +301,19 @@ void PinsBatcher::ReadRowFacts() {
         row_lengths_ = row_lengths_of_();
         facts.lengths = row_lengths_;
     } else if (settings_.ReadsLengths()) {
-        // A row is as long as the longest of its parts.
+        // A row is as long as the longest of its parts: in seconds, where one
+        // says them, else in steps.
         row_lengths_.clear();
         std::vector<int32_t> lengths;
+        for (const auto& reader : readers_.All()) {
+            const std::vector<float> seconds = reader->Seconds();
+            if (row_lengths_.empty()) row_lengths_.assign(seconds.begin(), seconds.end());
+            for (size_t i = 0; i < seconds.size(); ++i) row_lengths_[i] = std::max(row_lengths_[i], seconds[i]);
+        }
+        const bool in_seconds = !row_lengths_.empty();
         for (const std::string& pin : pins_) {
             const PartReader& reader = *readers_.Find(pin);
-            if (!reader.Format().steps) continue;
+            if (in_seconds || !reader.Format().steps) continue;
             row_lengths_.resize(parts_.size(), 0.0f);
             ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
                 lengths.resize(rows.rows.size());
@@ -405,8 +416,9 @@ bool PinsBatcher::VisitPartColumns(const std::vector<std::string>& columns, cons
 
 std::string PinsBatcher::FilesRead() const {
     std::string read;
-    for (const std::string& pin : pins_)
-        if (const std::string files = readers_.Find(pin)->FilesRead(); !files.empty()) read += (read.empty() ? "" : " ") + files;
+    readers_.ForEach([&](const PartReader& reader) {
+        if (const std::string files = reader.FilesRead(); !files.empty()) read += (read.empty() ? "" : " ") + files;
+    });
     return read;
 }
 
