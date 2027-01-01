@@ -3,6 +3,7 @@
 // Before, both left the graph cut (a layer with no links / a broken chain).
 
 #include "core/nas_evaluator.h"
+#include "cross_attention_graph_test_util.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -211,6 +212,15 @@ int main() {
     res_links.push_back({6, 4, 41, 6, 60});  // Dense 2 -> Add
     const auto residual = NASEvaluator::ScoreArchitecture(Trainable(res_nodes, res_links).first, Trainable(res_nodes, res_links).second, config);
     Check(residual.connectivity_score > 0.0, "an Add joining two paths counts as a skip connection");
+
+    {
+        const auto graph = test::cross_attention_graph::CrossAttentionGraph({8, 4}, {2, 3}, 4, 2, 3, true);
+        const auto cross_score = NASEvaluator::ScoreArchitecture(graph.nodes, graph.links, config);
+        Check(cross_score.trainable_layer_count == 2 && cross_score.layer_type_counts.count(NodeType::CrossAttention) &&
+                  cross_score.layer_type_counts.count(NodeType::Dense), "score both the three-input block and its head");
+        Check(cross_score.total_flops == 2 * (208 + 24),
+              "cross-attention and dense head FLOPs, got " + std::to_string(cross_score.total_flops));
+    }
 
     // Parameters: each layer sized by what reaches it, not by the input.
     // 784 -> 128 -> 64 -> 10: 100,480 + 8,256 + 650 (what the compiled model

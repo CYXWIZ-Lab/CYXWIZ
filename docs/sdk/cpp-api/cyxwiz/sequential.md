@@ -1632,6 +1632,17 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
+- `TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const`
+
+## CrossAttentionModule::TrainingMemory
+
+`struct cyxwiz::CrossAttentionModule::TrainingMemory`
+
+Float elements per sample. The graph supplies both pin lengths.
+
+- `size_t cached`
+- `size_t working`
+
 ## LengthRegulatorModule
 
 `class cyxwiz::LengthRegulatorModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader, public cyxwiz::SequenceLengthsMaker`
@@ -2587,6 +2598,10 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `const std::vector<int>& NormalizedShape() const`
+
+- `float Epsilon() const`
 
 - `std::string GetName() const override`: Get module name for debugging.
 

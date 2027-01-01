@@ -142,14 +142,12 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
                 if (provider_placement_detail::BoolParam(config.layers[module.compiled_layer_index], "bidirectional"))
                     held.unknown.push_back("what '" + module.node_name + "' keeps around its two directions");
             } else {
-                // Without the weights all it holds grows with the steps
-                const uint64_t steps = config.layers[module.compiled_layer_index].input_shape.front();
-                // The smaller bound is exact even when the other overflows.
-                uint64_t bound;
-                if (CheckedMulU64(module.kept_a_step, steps, bound)) kept = (std::min)(kept, bound);
-                if (CheckedMulU64(module.working_a_step, steps, bound)) working = (std::min)(working, bound);
+                kept = module.fused_kept;
+                working = module.fused_working;
             }
             if (workspace == 0) held.unknown.push_back("what the device's neural provider holds for '" + module.node_name + "'");
+        } else if (module.unfused_overflow) {
+            throw std::overflow_error("Cross Attention score storage out of range for '" + module.node_name + "'");
         }
         held.kept = MemorySum(held.kept, kept);
         held.gradient_sums = (std::max)(held.gradient_sums, gradient_sums);
@@ -171,38 +169,6 @@ uint64_t LargestBackward(const ModelLayers& layers, const Held& held) {
         largest = (std::max)(largest, MemorySum(gradients, working == held.working.end() ? 0 : working->second));
     }
     return largest;
-}
-
-// The steps of what a pin of `node` reads; 0 when they are not known.
-size_t StepsInto(const TrainingConfiguration& config, const ModelLayers& layers, const CompiledGraphNode& node, int pin) {
-    for (const CompiledGraphEdge& edge : config.graph_plan.edges) {
-        if (edge.to_node_id != node.node_id || edge.to_pin_id != pin) continue;
-        std::vector<size_t> shape;
-        if (edge.from_node_id == config.graph_plan.data_node_id) shape = config.input_shape;
-        for (const auto& entry : layers.provenance)
-            if (entry.node_id == edge.from_node_id) shape = entry.output_shape;
-        if (const auto op = config.graph_op_output_shapes.find(edge.from_node_id); op != config.graph_op_output_shapes.end())
-            for (const CompiledGraphNode& from : config.graph_plan.nodes) {
-                if (from.node_id != edge.from_node_id) continue;
-                const auto at = std::find(from.output_pin_ids.begin(), from.output_pin_ids.end(), edge.from_pin_id);
-                const size_t output = static_cast<size_t>(at - from.output_pin_ids.begin());
-                if (output < op->second.size()) shape = op->second[output];
-            }
-        return shape.size() == 2 ? shape[0] : 0;
-    }
-    return 0;
-}
-
-// Cross attention is counted with as many keys as queries, all its module is
-// told: the names of those with another number.
-std::vector<std::string> OtherKeyCounts(const TrainingConfiguration& config, const ModelLayers& layers) {
-    std::vector<std::string> names;
-    for (const CompiledGraphNode& node : config.graph_plan.nodes) {
-        if (node.type != gui::NodeType::CrossAttention || node.input_pin_ids.size() < 2) continue;
-        const size_t queries = StepsInto(config, layers, node, node.input_pin_ids[0]);
-        if (queries == 0 || StepsInto(config, layers, node, node.input_pin_ids[1]) != queries) names.push_back(node.name);
-    }
-    return names;
 }
 
 }  // namespace
@@ -253,17 +219,41 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 ModuleMemory memory;
                 memory.compiled_layer_index = entry.compiled_layer_index;
                 memory.node_name = entry.node_name;
-                memory.kept = module->CachedElementsPerSample(entry.input_shape);
-                memory.working = module->BackwardWorkingElementsPerSample(entry.input_shape);
-                const bool attention = entry.node_type == gui::NodeType::MultiHeadAttention ||
-                                       entry.node_type == gui::NodeType::TransformerEncoder ||
-                                       entry.node_type == gui::NodeType::CrossAttention ||
-                                       entry.node_type == gui::NodeType::TransformerDecoder ||
-                                       entry.node_type == gui::NodeType::CyxTransformerDecoder;
-                if (attention && entry.input_shape.size() == 2) {
-                    const std::vector<size_t> one_step{1, entry.input_shape[1]};
-                    memory.kept_a_step = module->CachedElementsPerSample(one_step);
-                    memory.working_a_step = module->BackwardWorkingElementsPerSample(one_step);
+                if (const auto* cross = dynamic_cast<const CrossAttentionModule*>(module)) {
+                    const auto& compiled = config.layers.at(entry.compiled_layer_index);
+                    const size_t keys = CrossAttentionKeyLength(config, compiled);
+                    if (!keys)
+                        throw std::invalid_argument("Cross Attention '" + entry.node_name +
+                                                    "' needs matching Key and Value shapes for a memory estimate");
+                    const size_t queries = compiled.input_shape[0];
+                    const auto fused = cross->MemoryPerSample(queries, keys, true);
+                    memory.fused_kept = fused.cached;
+                    memory.fused_working = fused.working;
+                    try {
+                        const auto regular = cross->MemoryPerSample(queries, keys, false);
+                        memory.kept = regular.cached;
+                        memory.working = regular.working;
+                    } catch (const std::overflow_error&) {
+                        // Only the unfused path materializes [heads, queries, keys].
+                        memory.unfused_overflow = true;
+                    }
+                } else {
+                    memory.kept = module->CachedElementsPerSample(entry.input_shape);
+                    memory.working = module->BackwardWorkingElementsPerSample(entry.input_shape);
+                    const bool attention = entry.node_type == gui::NodeType::MultiHeadAttention ||
+                                           entry.node_type == gui::NodeType::TransformerEncoder ||
+                                           entry.node_type == gui::NodeType::TransformerDecoder ||
+                                           entry.node_type == gui::NodeType::CyxTransformerDecoder;
+                    if (attention && entry.input_shape.size() == 2) {
+                        // For self-attention the linear part scales with the one sequence.
+                        const std::vector<size_t> one_step{1, entry.input_shape[1]};
+                        const auto linear = [&](size_t per_step, uint64_t full) {
+                            uint64_t bound;
+                            return CheckedMulU64(per_step, entry.input_shape[0], bound) ? (std::min)(bound, full) : full;
+                        };
+                        memory.fused_kept = linear(module->CachedElementsPerSample(one_step), memory.kept);
+                        memory.fused_working = linear(module->BackwardWorkingElementsPerSample(one_step), memory.working);
+                    }
                 }
                 if (const auto* decoder = dynamic_cast<const TransformerDecoderModule*>(module))
                     memory.pass_gradients = decoder->PassGradientElements();
@@ -272,7 +262,8 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 if (const auto* rnn = dynamic_cast<const RNNModule*>(module)) memory.gradient_sums = rnn->GradientSumElements();
                 if (entry.node_type == gui::NodeType::PluginCustom && memory.kept == 0 && memory.working == 0)
                     layers.silent_extensions.push_back(entry.node_name);
-                if (memory.kept || memory.working || memory.pass_gradients || memory.gradient_sums) layers.memory.push_back(std::move(memory));
+                if (memory.kept || memory.working || memory.pass_gradients || memory.gradient_sums || memory.unfused_overflow)
+                    layers.memory.push_back(std::move(memory));
             }
         },
         error);
@@ -440,8 +431,6 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         if (loss.needs_reference_model)
             out.not_counted.push_back("the frozen reference model and the extra forward passes of '" + loss.label + "'");
     out.not_counted.insert(out.not_counted.end(), held.unknown.begin(), held.unknown.end());
-    for (const std::string& name : OtherKeyCounts(config, layers))
-        out.not_counted.push_back("the number of keys '" + name + "' reads (counted as many as its queries)");
     out.available = true;
     return out;
 } catch (const std::overflow_error& error) {
