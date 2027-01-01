@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -19,8 +19,8 @@ redirect_from: []
 **Data Input** is the one way data enters a graph. It reads a file or a
 folder: a table (CSV, TSV, JSON Lines, Parquet, Feather, Arrow / IPC, a ZIP
 of text documents, a dataset in an HDF5 file), text, one long text file cut
-into documents, a token-tagging table, a time series, recordings with their
-text (paired speech), a folder of images or a folder of audio. Databases come in
+into documents, a token-tagging table, a time series, a folder of images or a
+folder of audio. A table can name recordings or pictures in its cells. Databases come in
 through Data Studio's [SQL Workbench](../user-guide/data-studio/sql-workbench.md),
 not through Data Input. Open the dialog by double-clicking the node; the
 buttons every dialog shares are in [Node dialogs](node-dialogs.md).
@@ -65,7 +65,9 @@ and **Browse folder...**. Under it, **Detected** says what it is:
   (unnamed), statement, status*), with **Format options** (format,
   delimiter, header row, decimal separator, quote character, missing
   values; a ZIP's member list). Change the format only when the extension
-  is wrong.
+  is wrong. When the first line of a CSV or TSV file does not fit the
+  delimiter, the header or the quotes, a line says so and **Use these
+  settings** sets those that do.
 - a text file: a `.txt`, a file of plain UTF-8 text whose name has no known
   extension (such as `enwik8`), or a ZIP holding one file (*Text file, in a
   ZIP, 34.8 MB, enwik8*). Its **Format options** are the file in the ZIP
@@ -83,7 +85,6 @@ and **Browse folder...**. Under it, **Detected** says what it is:
 | **Text** | A table file or a folder of text files | A text column and a label column |
 | **Token tagging** | A table file | Token, tag, POS and sentence columns |
 | **Time series** | A table file | A **Time column**; the rest on the **Columns** tab |
-| **Paired speech** | A table file of recordings and their text | Audio, text, speaker, group and durations columns |
 | Images | A folder of images | **Labels from**: class folders, or a flat folder and a labels CSV |
 | Audio | A folder of audio | Labels, sample rate, length |
 
@@ -129,34 +130,6 @@ When the file has columns with the usual names (`tokens`, `pos_tags`,
 in the file is marked in red. The vocabularies for words, POS and tags are
 built from the data when training reads it.
 
-### Paired speech
-
-With **Paired speech**, each row of the table file is a recording and the
-text spoken in it. The Source tab shows, in order: **Reading the file**
-(**Delimiter**: **From the file**, **Comma**, **Tab**, **Semicolon**,
-**Pipe**; **First row is the header**; quotes), **Columns** (**Audio**,
-**Text**, **Speaker**, **Group**, each a picker of the file's own
-columns), **Durations** (**Align in the Engine** or **From a column**, which
-shows **Counted in**: **This Mel's frames**, **Other frames**, **Seconds** or
-**Milliseconds**),
-**Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
-**Mel targets** with **Sample rate**, and after Apply **Checked**,
-**Speakers**, **Output pins** and, with a Data Split after the input,
-**Parts**. **First rows** ends it, and with durations from a column a second
-table shows them as the model reads them. **Output pins** lists the pins a
-Data Loader after the input starts with, with their types: *text · Int64
-[batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
-[batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
-nothing in Align mode (greyed: a Monotonic Alignment node in the graph finds
-the durations while training) or from the column; before Apply it follows
-**Mel targets**. Its last line names
-that Data Loader, or says that none is linked yet. A file shaped as
-LJSpeech's `metadata.csv` gets a line naming it and **Use these
-settings**. While Apply reads the rows, **Stop** ends it. Every field's
-hover gives its meaning. A graph on the node's pins compiles, trains and
-runs Run Test. See [Load recordings with their
-text](../user-guide/training/speech-data.md).
-
 ### Class names of an image folder
 
 Once an image folder is loaded, its Source tab has **Class names**: a row
@@ -182,6 +155,9 @@ every tab:
   in 1.79 s as sentiment_mental_health (text)*, or a red *Not loaded* with
   the reason and what to do;
 - the counts (*52,681 samples, 7 classes, 30.0 MB on disk*);
+- for a table whose cells were read (see
+  [What Apply finds](#what-apply-finds-in-the-cells)), how many rows can be used
+  (*358 of 360 rows usable*);
 - how the data is held: *30.4 MB in memory*, *kept on disk (Parquet
   ...)*, or *decoded once at the Resize size into cache/images when
   training starts*.
@@ -262,8 +238,41 @@ memory, and no step of the graph can read it. Its row stays, so that you can
 turn it on again; **Read every column** does it for all.
 
 For the uses that name their columns on the Source tab (**Text**, **Token
-tagging**, **Paired speech**, a folder of files), the page shows the columns
-and their types, and they are chosen on Source.
+tagging**, a folder of files), the page shows the columns and their types, and
+they are chosen on Source.
+
+### The settings of a type
+
+Under **Used as**, the card of the selected column has the settings of its
+type. Only what you change is saved with the node (`column_reading`).
+
+| Type | Setting | What it does |
+| --- | --- | --- |
+| **Sound** | **Sample rate** | Every recording is read at this rate, as one channel. Empty, the rate is the files' own, and all of them need the same one |
+| **Text** | **Read as** | Each character is one token. **Lower case**, on until you turn it off, reads *A* and *a* as one |
+| **Number list** | **Counted in** | What the numbers count in a sound: **Only numbers** (nothing, until you choose), **This Mel's frames**, **Other frames** with their hop and sample rate, **Seconds** or **Milliseconds** |
+| **Number list** | **In the sound**, **For the text** | The columns the numbers are about, when more than one Sound or Text column is in use |
+
+The other types have none. A Sound column also says what the graph makes of
+it, under **Becomes**: the settings of the feature node after its pin with
+**Show on canvas**, or **Add a Mel Spectrogram** when there is none.
+
+Choosing another type for a column drops the settings that type does not have.
+
+### What Apply finds in the cells
+
+When a **Sound** column, or a **Number list** that counts in one, is in use,
+Apply reads every row after the load and opens the files the cells name. The
+window can be used meanwhile; **Stop** ends the reading and keeps the table.
+Other tables are not read for it.
+
+Each column's card then says what was found in it. Hover over a line for the
+first row that fails and why. When other settings fit the cells, a button
+under the line takes them; **Apply** then reads the rows again. A line above
+the columns says when the rows are not read yet, or when a setting differs
+from those they were read with.
+
+Under the columns, **Rows** gives the rows each part of the Data Split gets.
 
 ## Memory and Audit
 

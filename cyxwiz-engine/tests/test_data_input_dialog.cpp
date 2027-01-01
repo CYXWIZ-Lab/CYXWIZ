@@ -1,8 +1,10 @@
 // The Data Input's window drawn without one: the Columns page shows a file's
 // columns before it is loaded, an old graph keeps its parameters to the byte,
 // and what is chosen there is the node's own parameters (label_column,
-// event_column, column_roles, selected_columns, column_types), written at
-// Apply, in one Undo step, and read by the Data Loader as they are.
+// event_column, column_roles, selected_columns, column_types, column_reading),
+// written at Apply, in one Undo step, and read by the Data Loader as they are.
+// What Apply finds in the cells comes from a stand-in for the check
+// (core/column_check.h), which says what it was asked.
 
 #include "data_column_test_util.h"
 #include "example_graph_test_util.h"
@@ -10,6 +12,7 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
+#include "../src/core/column_check.h"
 #include "../src/core/column_role_store.h"
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_registry.h"
@@ -36,8 +39,53 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <thread>
+
+namespace {
+
+struct {
+    std::mutex mutex;
+    int asked = 0;
+    cyxwiz::ColumnCheckRequest last;
+    std::atomic<bool> waits{false};  // until it is stopped
+} stand_in;
+
+}  // namespace
+
+// Every row of a list that counts in the Mel's frames is off, and adds up with
+// one frame every 200 samples at 16000 Hz; everything else can be read.
+cyxwiz::TableCheck cyxwiz::CheckColumns(const ColumnCheckRequest& request) {
+    {
+        std::lock_guard lock(stand_in.mutex);
+        ++stand_in.asked;
+        stand_in.last = request;
+        stand_in.last.stopped = nullptr;
+    }
+    TableCheck found;
+    while (stand_in.waits && !(request.stopped && request.stopped())) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    found.stopped = request.stopped && request.stopped();
+    found.rows = found.usable = static_cast<size_t>(request.table->num_rows());
+    const std::string rows = std::to_string(found.rows);
+    for (const SetColumn& column : request.columns) {
+        if (!column.in_use) continue;
+        ColumnCheck& check = found.columns[column.name];
+        check.rows = check.usable = found.rows;
+        if (column.type == kSoundType) check.facts.push_back({"Checked", rows + " of " + rows + " files can be read", "", CheckTone::Ok});
+        const auto reading = request.readings.find(column.name);
+        if (column.type != kNumberListType || reading == request.readings.end() || !reading->second.count(kCountedInReading)) continue;
+        if (reading->second.at(kCountedInReading) == "mel_frames") {
+            check.usable = found.usable = 0;
+            check.facts.push_back({"Checked", "0 of " + rows + " rows add up to their recording", "row 1 'wavs/u0.wav': 11 frames and 14 in the recording", CheckTone::Error});
+            check.hints.push_back({{{kCountedInReading, "frames"}, {kCountedHopReading, "200"}, {kCountedRateReading, "16000"}},
+                                   "They add up with one frame every 200 samples at 16000 Hz.", "Use these frames"});
+        } else {
+            check.facts.push_back({"Checked", rows + " of " + rows + " rows add up to their recording", "", CheckTone::Ok});
+        }
+    }
+    return found;
+}
 
 namespace gui {
 struct SavedGraphTestAccess {
@@ -156,6 +204,9 @@ public:
         std::snprintf(name, sizeof(name), "/##card_%08X", Id(Id(tab_, "##picker"), "##card"));
         Press(Id(Inside(name)->ID, label));
     }
+    // A button of the tab itself.
+    void Choice(const char* label) { Press(Id(tab_, label)); }
+    std::string Pins() { return editor.GetNodeForConfiguration(loader_)->parameters["pins"]; }
     // Apply, and the load it may start.
     std::string Apply() {
         dialog->Apply();
@@ -237,7 +288,7 @@ Params Settings(const std::string& file, const Params& more = {}) {
     return settings;
 }
 
-const char* const kColumnKeys[] = {"label_column", "event_column", "selected_columns", "column_roles", "column_types"};
+const char* const kColumnKeys[] = {"label_column", "event_column", "selected_columns", "column_roles", "column_types", "column_reading"};
 
 Params ColumnsOf(const Params& all) {
     Params columns;
@@ -268,9 +319,10 @@ void TestOldGraph(const std::string& people) {
     Check(Has(again, "Already loaded") && s.Saved() == applied && !s.CanUndo(), "a second Apply without a change leaves every parameter as it is: " + again);
     s.Tab("Source");
     std::string missing;
-    for (const char* word : {"Skip first rows", "Limit rows", "Open Columns", "Format options", "Browse file...", "A table file can be used these five ways"})
+    for (const char* word : {"Skip first rows", "Limit rows", "Open Columns", "Format options", "Browse file...", "A table file can be used these four ways"})
         if (!Has(s.text, word)) missing += std::string(" ") + word;
     Check(missing.empty(), "Source keeps the rest, the rows to skip and to load with it" + (missing.empty() ? std::string() : ", but lacks" + missing));
+    Check(stand_in.asked == 0 && !Has(s.text, "usable"), "a table without sounds or counted numbers pays for no reading of its cells");
 }
 
 void TestRolesAndTypes(const std::string& people) {
@@ -638,7 +690,7 @@ void TestSavedGraphs() {
     std::printf("The Data Inputs of the committed graphs\n");
     const fs::path repo = CYXWIZ_SOURCE_ROOT;
     std::set<Params> seen;
-    int graphs = 0, loaded = 0, changed_back = 0;
+    int graphs = 0, loaded = 0, changed_back = 0, old_form = 0;
     for (const fs::path& place : {repo / "examples", repo / "cyxwiz-engine" / "resources", repo / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures"})
         for (const auto& entry : fs::recursive_directory_iterator(place)) {
             if (entry.path().extension() != ".cyxgraph") continue;
@@ -667,7 +719,7 @@ void TestSavedGraphs() {
                 std::string before = settings().dump(), fingerprint = run();
                 const auto choices = [&] {
                     std::string all;
-                    for (const char* key : {"label_column", "text_label_column", "event_column", "selected_columns", "column_roles", "column_types"}) {
+                    for (const char* key : {"label_column", "text_label_column", "event_column", "selected_columns", "column_roles", "column_types", "column_reading"}) {
                         const auto value = s.Saved().find(key);
                         all += std::string(key) + " '" + (value == s.Saved().end() ? "" : value->second) + "' ";
                     }
@@ -683,6 +735,13 @@ void TestSavedGraphs() {
                 s.Tab("Columns");
                 if (!s.Until([&] { return !Has(s.text, "Reading the columns"); })) Check(false, name + ": the look does not end");
                 same("a look");
+                if (s.Saved("file_category") == "paired_speech") {
+                    Check(Has(s.text, "saved by an older version") && Has(s.text, " Sound"), name + " is shown as a table: " + OnOneLine(s.text));
+                    const std::string said = s.Apply();
+                    Check(s.Saved("file_category") == "tabular" && s.Saved("data_loaded") == "true" && s.Saved("audio_text_col") == "(not there)", name + " is applied as one: " + said);
+                    ++old_form;
+                    continue;
+                }
                 const std::string message = s.Apply();
                 loaded += s.Saved("data_loaded") == "true";
                 Check(choices() == chosen, name + " after Apply (" + message + "): " + chosen + "became " + choices());
@@ -702,12 +761,12 @@ void TestSavedGraphs() {
                 ++changed_back;
             }
         }
-    std::printf("%d graphs, %zu Data Inputs, %d of them loaded, %d changed and put back\n", graphs, seen.size(), loaded, changed_back);
+    std::printf("%d graphs, %zu Data Inputs, %d of them loaded, %d changed and put back, %d of the old form\n", graphs, seen.size(), loaded, changed_back, old_form);
     Check(graphs >= 20 && loaded >= 8 && changed_back >= 3, "the committed graphs were found");
 }
 
-void TestOtherSources() {
-    std::printf("Other sources\n");
+// A table of 40 recordings with their texts.
+std::string Utterances() {
     fs::create_directories(folder / "wavs");
     std::ofstream list(folder / "utterances.csv", std::ios::binary);
     list << "file,text,speaker,durations\n";
@@ -716,19 +775,121 @@ void TestOtherSources() {
         std::ofstream(folder / name) << "x";
         list << name << ",mu naf " << i << "," << (i % 2 ? "low" : "high") << ",5 6 " << i % 9 << "\n";
     }
-    list.close();
+    return (folder / "utterances.csv").string();
+}
+
+// A graph saved when recordings with their texts were one use of a file.
+void TestOldRecordings(const std::string& utterances) {
+    std::printf("A graph of recordings with their texts, saved before they were columns\n");
+    Graph g = TableGraph({{"file_category", "paired_speech"}, {"file_path", utterances}, {"file_type", "csv"}, {"sample_rate", "8000"}, {"audio_durations", "column"},
+                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"label_column", ""}});
+    g.Node(g.loader).parameters["pins"] = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
+    Screen s(g);
+    const Params before = s.Saved();
+    const std::string pins = s.Pins();
+    s.Frame();
+    Check(Has(s.text, "saved by an older version") && !Has(s.text, "Paired speech"), "Source says what it is and what to do: " + OnOneLine(s.text));
+    s.Columns();
+    Check(Has(s.text, "file Sound") && Has(s.text, "text Text") && Has(s.text, "speaker Category") && Has(s.text, "durations Number list") && Has(s.text, "4 of 4 columns in use, 4 pins"),
+          "its columns are shown with the types they had: " + OnOneLine(s.text));
+    s.OpenRow(1);
+    Check(Has(s.text, "Settings of a Text column") && Has(s.text, "are two texts"), "and their settings: " + OnOneLine(s.text));
+    Check(s.Saved() == before && !s.CanUndo(), "nothing is changed before it is applied");
+    const std::string message = s.Apply();
+    Check(s.Saved("file_category") == "tabular" && s.Saved("data_loaded") == "true" && s.InMemory() == "file,text,speaker,durations", "Apply loads it as a table: " + message);
+    Check(s.Saved("column_types") == "{\"durations\":\"number_list\",\"file\":\"sound\",\"speaker\":\"category\",\"text\":\"text\"}" &&
+              s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"seconds\"},\"file\":{\"sample_rate\":\"8000\"},\"text\":{\"lower_case\":\"false\"}}",
+          "and saves its types and how each is read: " + s.Saved("column_types") + " " + s.Saved("column_reading"));
+    std::string left;
+    for (const auto& [key, value] : s.Saved())
+        if (key.rfind("audio_", 0) == 0 || value == "paired_speech") left += " " + key;
+    Check(left.empty(), "nothing of the old form stays" + (left.empty() ? std::string() : ":" + left));
+    Check(s.Pins() == pins && !Has(s.text, "older version"), "the Data Loader keeps its pins: " + s.Pins());
+    s.Undo();
+    Check(s.Saved("file_category") == "paired_speech" && s.Saved("audio_durations_unit") == "seconds" && s.Saved("column_reading") == "(not there)" && !s.CanUndo(),
+          "one Undo gives the old graph back");
+    Check(Has(s.text, "saved by an older version"), "and the window shows it: " + OnOneLine(s.text));
+
+    Screen gone(TableGraph({{"file_category", "paired_speech"}, {"file_path", (folder / "gone.csv").string()}, {"file_type", "csv"}}));
+    const Params unread = gone.Saved();
+    const std::string refused = gone.Apply();
+    Check(Has(refused, "gone.csv") && gone.Saved() == unread, "a file that is gone is named, and the graph stays as it is: " + refused);
+}
+
+// A table with sounds and numbers counted in them: what Apply finds.
+void TestWhatApplyFinds(const std::string& utterances, const std::string& people) {
+    std::printf("What Apply finds in the cells\n");
+    Screen s(TableGraph(Settings(utterances, {{"column_types", "{\"durations\":\"number_list\",\"speaker\":\"category\",\"text\":\"text\"}"}})));
+    s.Columns();
+    Check(Has(s.text, "Not read yet") && !Has(s.text, "rows usable"), "before Apply the page says the cells are not read: " + OnOneLine(s.text));
+    s.OpenRow(3);
+    Check(Has(s.text, "Only numbers") && Has(s.text, "given to the graph as they are"), "a number list begins as only numbers: " + OnOneLine(s.text));
+    s.Choose("This Mel's frames##set_counted_in");
+    Check(s.Saved("column_reading") == "(not there)", "a setting is the page's until Apply");
+    s.Apply();
+    Check(s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"mel_frames\"}}", "then the node's: " + s.Saved("column_reading"));
+    Check(s.Until([&] { return Has(s.text, "0 of 40 rows usable"); }), "the rows that can be used are counted: " + OnOneLine(s.text));
     {
-        Screen s(TableGraph({{"file_category", "paired_speech"}, {"file_path", (folder / "utterances.csv").string()}, {"file_type", "csv"},
-                             {"audio_durations", "column"}}));
-        const Params before = s.Saved();
-        s.Columns();
-        Check(Has(s.text, "file Sound") && Has(s.text, "text Text") && Has(s.text, "speaker Category") && Has(s.text, "durations Number list") &&
-                  Has(s.text, "4 of 4 columns in use, 4 pins"),
-              "a list of recordings with their texts is shown by its columns: " + OnOneLine(s.text));
-        s.Use(1);
-        s.OpenRow(1);
-        Check(Has(s.text, "chosen on the Source tab") && s.Saved() == before, "which are chosen on Source");
+        std::lock_guard lock(stand_in.mutex);
+        const auto& asked = stand_in.last;
+        Check(asked.table && asked.table->num_rows() == 40 && fs::equivalent(asked.folder, folder) && asked.readings.at("durations").at("counted_in") == "mel_frames" &&
+                  Find(asked.columns, "file") && Find(asked.columns, "file")->type == cyxwiz::kSoundType,
+              "every row was read, with the columns and settings of the page, the files beside the table");
     }
+    Check(Has(s.text, "0 of 40 rows add up to their recording") && Has(s.text, "Use these frames"), "the card of the column says what is wrong, and offers what fits: " + OnOneLine(s.text));
+    const Params applied = s.Saved();
+    s.Choose("Use these frames##hint_0");
+    Check(Has(s.text, "Settings changed since these rows were read") && Has(s.text, "select Apply") && s.Saved() == applied, "taken, the rows are to be read again: " + OnOneLine(s.text));
+    const std::string again = s.Apply();
+    Check(Has(again, "Already loaded") && s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"frames\",\"hop\":\"200\",\"rate\":\"16000\"}}",
+          "Apply saves it and keeps the table that is loaded: " + again + ", " + s.Saved("column_reading"));
+    Check(s.Until([&] { return Has(s.text, "40 of 40 rows usable"); }) && !Has(s.text, "Settings changed"), "and reads the rows with it: " + OnOneLine(s.text));
+    const int asked = stand_in.asked;
+    s.Apply();
+    s.Until([&, frames = 0]() mutable { return ++frames > 40; });
+    Check(stand_in.asked == asked && Has(s.text, "40 of 40 rows usable"), "a second Apply does not read them again");
+    s.Undo();
+    Check(s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"mel_frames\"}}" && Has(s.text, "Settings changed since"), "an Undo of the setting says the same: " + OnOneLine(s.text));
+
+    stand_in.waits = true;
+    s.Apply();
+    Check(s.Until([&] { return Has(s.text, "Reading the rows and opening the files"); }) && !s.dialog->IsBusy(), "while the rows are read the window can be used");
+    s.Choice("Stop##check");
+    Check(s.Until([&] { return Has(s.text, "was stopped"); }) && !Has(s.text, "rows usable"), "Stop ends it, and nothing is counted: " + OnOneLine(s.text));
+    stand_in.waits = false;
+    s.Apply();
+    Check(s.Until([&] { return Has(s.text, "0 of 40 rows usable"); }), "the next Apply reads them");
+
+    const int before = stand_in.asked;
+    Screen table(TableGraph(Settings(people, {{"label_column", "y"}})));
+    table.Columns();
+    table.Apply();
+    table.Until([&, frames = 0]() mutable { return ++frames > 40; });
+    Check(stand_in.asked == before && !Has(table.text, "usable"), "a table of numbers and texts is not read for it");
+}
+
+// A file without a header whose quotes are text, as LJ Speech writes them.
+void TestFormatHint() {
+    std::printf("A file the format options do not fit\n");
+    {
+        std::ofstream out(folder / "metadata.csv", std::ios::binary);
+        for (int i = 0; i < 30; ++i) out << "LJ001-" << 1000 + i << "|Printing, in \"the only sense " << i << "|Printing, in the only sense\n";
+    }
+    Screen s(TableGraph(Settings((folder / "metadata.csv").string())));
+    const Params before = s.Saved();
+    s.Frame();
+    s.Tab("Source");
+    Check(Has(s.text, "Use these settings"), "the settings that fit are offered: " + OnOneLine(s.text));
+    s.Choice("Use these settings");
+    Check(!Has(s.text, "Use these settings") && s.Saved() == before, "taken, they are the window's until Apply");
+    s.Columns();
+    Check(Has(s.text, "of 3 columns in use"), "and the file has its three columns: " + OnOneLine(s.text));
+    const std::string message = s.Apply();
+    Check(s.Saved("delimiter") == "|" && s.Saved("has_header") == "false" && s.InMemory() == "f0,f1,f2", "Apply loads it so: " + s.InMemory() + " (" + message + ")");
+}
+
+void TestOtherSources() {
+    std::printf("Other sources\n");
     {
         // The same file as a table: nothing says what it is for.
         Screen s(TableGraph(Settings((folder / "utterances.csv").string())));
@@ -818,6 +979,10 @@ int main() {
         TestStoppedLook(people);
         TestGoneWhileLooking();
         TestProfile(people);
+        TestFormatHint();
+        const std::string utterances = Utterances();
+        TestOldRecordings(utterances);
+        TestWhatApplyFinds(utterances, people);
         TestSavedGraphs();
         TestOtherSources();
         TestManyColumns();

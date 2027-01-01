@@ -18,9 +18,8 @@ related:
 
 **Explore > Samples** in Data Studio shows an audio dataset as a **Grid**, a
 **List** or one recording at a time in the **Viewer** (the first buttons of
-its toolbar). It appears when you pick a set that has recordings: a folder of
-recordings, or a file of recordings with their text. Every fact it shows comes
-from the set's [index table](bring-in-data.md#the-index-of-recordings), so the
+its toolbar). It appears when you pick a folder of recordings. Every fact it
+shows comes from the set's [index table](bring-in-data.md#the-index-of-recordings), so the
 files are read once. Until the index is ready, the page says how many files
 are read.
 
@@ -35,7 +34,7 @@ close the project. When the computer has no sound output, the page says so under
 | **Class**, **Speaker**, ... | One choice for each column that groups the recordings: the class, the group column, and any other column of the labels file with at most 200 values that repeat |
 | **Part** | *train*, *validation* or *test*, as this graph's Data Split divides the set. Shown when the graph on the canvas reads the set. |
 | **Sort** | Dataset order, quietest, loudest, shortest, longest, by file name, or a random order that stays the same |
-| **Search** | Part of a file name, of a class or another column's value, or of the text |
+| **Search** | Part of a file name, of a class or another column's value |
 | The chips | The recordings a check found, with their number (see [the checks](#what-is-checked)) |
 
 All of them hold together, in all three views. The arrows at the right turn
@@ -73,7 +72,7 @@ recording longer than a minute, the first 60 seconds are shown and played.
 ## Look at one recording
 
 Click a recording: the panel at the right shows its wave, its Mel picture, a
-sentence about what was found, and its facts (class and other columns, text,
+sentence about what was found, and its facts (class and other columns,
 length, level, peak, silence, format, size on disk and path). The wave is
 drawn at its true level, so a quiet recording looks quiet.
 

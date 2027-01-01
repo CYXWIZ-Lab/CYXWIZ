@@ -22,6 +22,8 @@
 #include "../core/image_index.h"
 #include "../core/normalize_statistics.h"
 #include "../core/path_text.h"
+#include "../core/project_data_path.h"
+#include "../core/project_manager.h"
 
 #include <arrow/api.h>
 #include <imgui_stdlib.h>
@@ -32,6 +34,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 
@@ -104,7 +107,10 @@ void DataInputDialog::SetSource(const std::string& path) {
         file_size_ = 0;
         RescanFolder();
         sequence_tagging_ = false;
-        paired_speech_ = false;
+        if (old_recordings_) {  // not the table it was
+            old_recordings_.emplace();
+            columns_page_->Restore(node_->parameters);
+        }
         switch (folder_scan_.kind) {
             case data_input::FolderKind::Images:
                 file_category_ = FileCategory::Image;
@@ -136,8 +142,7 @@ void DataInputDialog::SetSource(const std::string& path) {
         DetectFileType();
         if (file_category_ == FileCategory::Image || file_category_ == FileCategory::Audio)
             file_category_ = FileCategory::Tabular;
-        // Another table file keeps paired speech, read by the audio loader.
-        if (paired_speech_ && file_category_ == FileCategory::Tabular) file_category_ = FileCategory::Audio;
+        if (old_recordings_) ReadOldRecordings();
         if (file_category_ == FileCategory::Text) text_layout_ = TextLayout::SingleFile;
         if (data_input::FileTypeParam(detected_type_) == std::string("zip_text")) format_options_open_ = true;
         if (IsTextFileSource()) {
@@ -192,6 +197,7 @@ void DataInputDialog::RenderFileSource() {
 
     const bool is_folder = folder_path_[0] != '\0' && file_path_[0] == '\0';
     const bool is_file = file_path_[0] != '\0';
+    RenderOldRecordings();
     FieldLabel("Detected");
     if (is_file && IsTextFileSource()) {
         // One text, not a table: where it is, and its size on disk.
@@ -207,20 +213,6 @@ void DataInputDialog::RenderFileSource() {
         ImGui::SameLine();
         if (cyxwiz::ui::LinkButton(format_options_open_ ? "Hide format options" : "Format options"))
             format_options_open_ = !format_options_open_;
-    } else if (is_file && paired_speech_) {
-        // Its delimiter, header and quotes are set under Paired speech.
-        ImGui::Text("%s table", GetFileTypeName());
-        const auto& head = PairedHead();
-        std::string facts = file_size_ > 0 ? FormatBytes(file_size_) : std::string();
-        if (!head.columns.empty())
-            facts += (facts.empty() ? "" : " \xC2\xB7 ") + std::to_string(head.columns.size()) + " columns: " +
-                     JoinFirst(head.columns, 6);
-        if (!facts.empty()) {
-            ImGui::SameLine();
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(t.text_dim, "%s", facts.c_str());
-            ImGui::PopTextWrapPos();
-        }
     } else if (is_file) {
         ImGui::Text("%s table", GetFileTypeName());
         std::string facts = file_size_ > 0 ? FormatBytes(file_size_) : std::string();
@@ -258,8 +250,9 @@ void DataInputDialog::RenderFileSource() {
     } else {
         ImGui::TextColored(t.text_faint, "Choose a file (a table) or a folder (images, audio or text).");
     }
-    if (is_file && format_options_open_ && !paired_speech_) RenderFormatOptions();
-    if (is_file && !paired_speech_ && !IsHdf5Source()) RenderRowLimits();
+    if (is_file && format_options_open_) RenderFormatOptions();
+    if (is_file) RenderFormatHint();
+    if (is_file && !IsHdf5Source()) RenderRowLimits();
     if (is_file && IsHdf5Source()) {
         SyncHdf5InspectorSource();
         hdf5_inspector_.RenderSettings();
@@ -273,35 +266,28 @@ void DataInputDialog::RenderFileSource() {
         RenderTextCut();
     } else if (is_file) {
         SectionTitle("2. Use the rows as");
-        static const char* kUses[] = {"Table", "Text", "Token tagging", "Time series", "Paired speech"};
-        int use = paired_speech_ ? 4
-                  : sequence_tagging_ ? 2
+        static const char* kUses[] = {"Table", "Text", "Token tagging", "Time series"};
+        int use = sequence_tagging_ ? 2
                   : file_category_ == FileCategory::Text ? 1
                   : file_category_ == FileCategory::TimeSeries ? 3
                                                                : 0;
-        if (cyxwiz::ui::SegmentedControl("##use_rows_as", kUses, 5, &use)) {
+        if (cyxwiz::ui::SegmentedControl("##use_rows_as", kUses, 4, &use)) {
             sequence_tagging_ = use == 2;
-            paired_speech_ = use == 4;
-            // Paired speech is read by the audio loader: recordings with their text.
             file_category_ = use == 1   ? FileCategory::Text
                              : use == 3 ? FileCategory::TimeSeries
-                             : use == 4 ? FileCategory::Audio
                                         : FileCategory::Tabular;
             if (use == 1) text_layout_ = TextLayout::SingleFile;
-            if (!paired_speech_) RefreshColumnList();
+            RefreshColumnList();
             SyncHdf5InspectorSource();
             has_changes_ = true;
         }
-        cyxwiz::ui::Tooltip(paired_speech_ ? cyxwiz::audio_input_view::PairedHover(
-                                                 cyxwiz::audio_input_view::PairedField::Use)
-                                           : nullptr);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.text_faint, "A table file can be used these five ways; a folder of images, audio or "
-                                         "text gives its one use.");
+        ImGui::TextColored(t.text_faint, "A table file can be used these four ways; a folder of images, audio or "
+                                         "text gives its one use. A file that lists recordings or pictures is a "
+                                         "table too: each column has its type on the Columns tab.");
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
-        if (paired_speech_) RenderPairedSpeech();
-        else if (sequence_tagging_) RenderSequenceColumns();
+        if (sequence_tagging_) RenderSequenceColumns();
         else if (file_category_ == FileCategory::Text) RenderTextColumns();
         else RenderColumnsLine();
         if (file_category_ == FileCategory::TimeSeries) RenderTimeColumn();
@@ -318,12 +304,70 @@ void DataInputDialog::RenderFileSource() {
     }
     if (is_file || (is_folder && folder_scan_.kind != data_input::FolderKind::Unknown)) {
         ImGui::Spacing();
-        // Paired speech shows its Mel targets in its own section.
         if (file_category_ == FileCategory::Text || file_category_ == FileCategory::Image ||
-            (file_category_ == FileCategory::Audio && !paired_speech_))
+            file_category_ == FileCategory::Audio)
             RenderPreprocessingNodes();
         RenderDatasetRoleNote();
     }
+}
+
+namespace {
+
+// The first line the load reads; empty: there is none near the file's start.
+std::string FirstLineOf(const std::string& path, int skip) {
+    std::ifstream in(cyxwiz::PathFromText(path), std::ios::binary);
+    std::string start(64 * 1024, '\0');
+    in.read(start.data(), static_cast<std::streamsize>(start.size()));
+    start.resize(static_cast<size_t>(in.gcount()));
+    if (start.rfind("\xEF\xBB\xBF", 0) == 0) start.erase(0, 3);
+    size_t from = 0;
+    for (; skip > 0; --skip) {
+        const size_t end = start.find('\n', from);
+        if (end == std::string::npos) return {};
+        from = end + 1;
+    }
+    std::string line = start.substr(from, start.find('\n', from) - from);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
+}  // namespace
+
+void DataInputDialog::RenderFormatHint() {
+    namespace view = cyxwiz::data_input_view;
+    const std::string format = cyxwiz::data_input::ResolveFormat(data_input::FileTypeParam(detected_type_), file_path_);
+    if (format != "csv" && format != "tsv") return;
+    const view::TableFormat chosen{format == "tsv" ? '\t' : custom_delimiter_[0], has_header_, quote_char_[0]};
+    const std::string line_of = std::string(file_path_) + '\n' + std::to_string(file_size_) + '\n' + std::to_string(skip_rows_);
+    if (line_of != first_line_of_ || chosen != format_hint_of_) {
+        if (line_of != first_line_of_)
+            first_line_ = FirstLineOf(cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot()), skip_rows_);
+        first_line_of_ = line_of;
+        format_hint_of_ = chosen;
+        format_hint_ = view::HintOfFormat(first_line_, chosen);
+    }
+    if (!format_hint_) return;
+    ImGui::SetCursorPosX(kLabelWidth);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(cyxwiz::ui::CurrentTokens().warning, "%s", format_hint_->words.c_str());
+    ImGui::PopTextWrapPos();
+    const view::TableFormat& fits = format_hint_->format;
+    if (cyxwiz::ui::SecondaryButton("Use these settings")) {
+        detected_type_ = data_input::FileTypeFromParam(fits.delimiter == '\t' ? "tsv" : "csv", detected_type_);
+        std::snprintf(custom_delimiter_, sizeof(custom_delimiter_), "%c", fits.delimiter);
+        has_header_ = fits.has_header;
+        quote_char_[0] = fits.quote;
+        quote_char_[1] = '\0';
+        RefreshColumnList();
+        has_changes_ = true;
+        preview_loaded_ = false;
+    }
+    const auto& delimiter = fits.delimiter == '\t' ? std::string("a tab") : std::string("'") + fits.delimiter + "'";
+    cyxwiz::ui::Tooltip(("Delimiter " + delimiter + (fits.has_header ? ", the first row is the header" : ", no header row") +
+                         (fits.quote ? std::string(", quotes are '") + fits.quote + "'." : std::string(", quotes are ordinary text.")))
+                            .c_str());
+    ImGui::EndGroup();
 }
 
 void DataInputDialog::RenderFormatOptions() {

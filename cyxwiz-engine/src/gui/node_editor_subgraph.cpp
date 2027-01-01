@@ -1,6 +1,7 @@
 #include "node_editor.h"
 #include "subgraph_presentation.h"
 #include "subgraph_document.h"
+#include "../core/data_parts.h"
 #include "../core/fitted_state_link.h"
 #include "../core/graph_node_factory.h"
 #include "../core/guided_sql.h"
@@ -996,7 +997,7 @@ void NodeEditor::ReplaceStep(const PendingReplacement& request) {
     spdlog::info("Replaced node {} with {} node {}", old_id, kind, step_id);
 }
 
-void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type) {
+void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type, const std::string& column) {
     if (!FindNodeById(input_id)) return;
     int after = input_id;
     std::set<int> seen{input_id};
@@ -1017,6 +1018,14 @@ void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type) {
     }
     PendingStepAfter request{after, type, false, {}, {}, {}};
     request.open_dialog = true;
+    if (const MLNode* loader = FindNodeById(after); !column.empty() && HasSavedPins(*loader)) {
+        const auto pins = cyxwiz::ReadablePins(loader->parameters.at(cyxwiz::kPinsParameter));
+        for (size_t p = 0; p < pins.size() && p < loader->outputs.size(); ++p)
+            if (std::find(pins[p].columns.begin(), pins[p].columns.end(), column) != pins[p].columns.end()) {
+                request.output = loader->outputs[p].id;
+                break;
+            }
+    }
     pending_steps_after_.push_back(std::move(request));
 }
 

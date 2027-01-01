@@ -294,9 +294,9 @@ model's Conv1D or pool, the run says so before its first batch.
 The example `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph` trains
 on whole spoken digits without the quiet at their ends.
 
-A paired speech set can use the node when its durations are found by a
-**Monotonic Alignment**; durations read from a column count the whole
-recordings, so they refuse it.
+Recordings beside their texts can use the node when a **Monotonic Alignment**
+finds the durations. Durations from a column count the whole recordings, so
+they refuse it.
 
 ## Even out the level
 

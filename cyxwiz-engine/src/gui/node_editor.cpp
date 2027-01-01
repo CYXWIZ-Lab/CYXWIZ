@@ -25,7 +25,6 @@
 #include "properties_parameter_rules.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "icons.h"
-#include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
 #include "../core/training_input_graph.h"
 #include "../core/training_input_preparation.h"
@@ -298,8 +297,8 @@ NodeEditor::~NodeEditor() {
     }
 }
 
-std::vector<std::string> NodeEditor::SyncParameterDrivenPins(int category_changed) {
-    PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_, category_changed);
+std::vector<std::string> NodeEditor::SyncParameterDrivenPins() {
+    PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_);
     if (result.pins_changed) DropGoneBoundaryPins(result.removed_links);
     for (const auto& removed : result.removed_links) spdlog::warn("{}", removed);
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
@@ -1881,7 +1880,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     namespace layout = cyxwiz::studio_canvas;
     struct Body {
         std::optional<task_node_canvas::Body> task;
-        std::vector<cyxwiz::audio_input_view::CanvasPinLabel> labels;
+        std::vector<std::string> labels;
         int ordinal = 0;
     };
     std::vector<Body> bodies;
@@ -1902,8 +1901,8 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         const float x = origin.x * zoom_, y = origin.y * zoom_;
         if (TaskNodeGroup(node.type) >= 0)
             body.task = task_node_canvas::Measure(nodes_, links_, node, zoom_);
-        else
-            body.labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
+        else if (node.type == NodeType::DataLoader)  // its pins follow its data, so it names each
+            for (const auto& output : node.outputs) body.labels.push_back(output.name);
         if (!body.task) {
             bounds.push_back(layout::Card(x, y, zoom_, level));
             continue;

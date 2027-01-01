@@ -1,10 +1,14 @@
 #include "data_input_presentation.h"
 
+#include "audio_formats.h"
+#include "image_formats.h"
 #include "path_text.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
+#include <sstream>
 
 namespace cyxwiz::data_input_view {
 
@@ -40,7 +44,6 @@ namespace {
 
 // What one row of each kind of data is called.
 const char* RowWord(const StripInput& in) {
-    if (in.paired_speech) return "recordings with text";
     switch (in.backend) {
         case Backend::ImageFolder: return "images";
         case Backend::AudioFolder: return "clips";
@@ -50,7 +53,6 @@ const char* RowWord(const StripInput& in) {
 }
 
 std::string KindWord(const StripInput& in) {
-    if (in.paired_speech) return "paired speech";
     switch (in.backend) {
         case Backend::ImageFolder: return "images";
         case Backend::AudioFolder: return "audio";
@@ -61,10 +63,6 @@ std::string KindWord(const StripInput& in) {
 
 // How the loaded data is held.
 std::string Holding(const StripInput& in) {
-    // Its features are prepared as an audio set's are; its parts leave by its
-    // Data Loader's pins.
-    if (in.paired_speech)
-        return "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins";
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";
@@ -80,7 +78,6 @@ std::string Holding(const StripInput& in) {
 
 Strip BuildStrip(const StripInput& in) {
     Strip s;
-    s.removed_links = in.removed_links;
     s.title = in.source.empty() ? "No file or folder chosen"
               : in.cloud        ? in.source
                                 : PathText(PathFromText(in.source).filename());
@@ -131,14 +128,16 @@ Strip BuildStrip(const StripInput& in) {
     }
     s.facts.push_back({FormatCount(in.rows), RowWord(in)});
     if (in.left_out > 0) s.facts.push_back({FormatCount(in.left_out), "left out (see Audit)"});
-    if (in.classes >= 0 && !in.paired_speech) s.facts.push_back({FormatCount(in.classes), in.classes == 1 ? "class" : "classes"});
+    if (in.classes >= 0) s.facts.push_back({FormatCount(in.classes), in.classes == 1 ? "class" : "classes"});
     if (in.cols > 1) s.facts.push_back({FormatCount(in.cols), "columns"});
     if (in.file_size > 0) s.facts.push_back({FormatSize(in.file_size), "on disk"});
     if (in.audit_errors > 0 || in.audit_warnings > 0)
         s.facts.push_back({std::to_string((std::max)(0, in.audit_errors)) + " / " +
                                std::to_string((std::max)(0, in.audit_warnings)),
                            "audit errors / warnings"});
-    s.note = Holding(in);
+    s.usable = in.checking ? std::string() : in.usable;
+    s.all_usable = in.all_usable;
+    s.note = in.checking ? "Loaded. Its rows are read now, and the files their cells name: the Columns tab shows what is found." : Holding(in);
     // An Apply that failed while an earlier load stays registered.
     if (in.failed) {
         s.note = "The last Apply failed: " + in.failure;
@@ -151,6 +150,76 @@ std::string WithKeptSet(std::string failure) {
     while (!failure.empty() && (failure.back() == ' ' || failure.back() == '\n')) failure.pop_back();
     if (!failure.empty() && failure.back() != '.' && failure.back() != '!' && failure.back() != '?') failure += '.';
     return failure + (failure.empty() ? "" : " ") + "The set loaded before stays in use.";
+}
+
+namespace {
+
+struct Delimiter {
+    char mark;
+    const char* one;
+    const char* many;
+};
+constexpr Delimiter kDelimiters[] = {{',', "comma", "commas"}, {';', "semicolon", "semicolons"}, {'\t', "tab", "tabs"}, {'|', "pipe", "pipes"}};
+
+std::vector<std::string> Split(const std::string& line, char at) {
+    std::vector<std::string> cells(1);
+    for (const char c : line) {
+        if (c == at) cells.emplace_back();
+        else cells.back() += c;
+    }
+    return cells;
+}
+
+// A cell no one would call a column: some words that end as a sentence does,
+// or many of them, or a quotation.
+bool IsSentence(const std::string& cell) {
+    std::istringstream words(cell);
+    int count = 0;
+    std::string word, last;
+    while (words >> word) {
+        ++count;
+        last = word;
+    }
+    const bool ends = !last.empty() && std::string_view(".!?").find(last.back()) != std::string_view::npos;
+    return count >= 5 || (count >= 2 && (ends || cell.find('"') != std::string::npos));
+}
+
+}  // namespace
+
+std::optional<FormatHint> HintOfFormat(const std::string& first_line, const TableFormat& chosen) {
+    FormatHint hint;
+    hint.format = chosen;
+    // Lines of an id and a text, without names for them: the text has commas
+    // and quotes of its own, so neither of them says anything.
+    if (const auto cells = Split(first_line, '|'); cells.size() > 1 && !cells.front().empty() &&
+                                                   cells.front().find_first_of(" \t,;\"") == std::string::npos &&
+                                                   std::any_of(cells.begin() + 1, cells.end(), IsSentence)) {
+        hint.format = {'|', false, '\0'};
+        hint.words = "Each line looks like a name and a text with a pipe between them, the first line too, and the quotes belong to the text.";
+    } else {
+        const auto count = [&](char mark) { return std::count(first_line.begin(), first_line.end(), mark); };
+        if (count(chosen.delimiter) == 0) {
+            const Delimiter* best = std::max_element(std::begin(kDelimiters), std::end(kDelimiters),
+                                                     [&](const Delimiter& a, const Delimiter& b) { return count(a.mark) < count(b.mark); });
+            if (const auto marks = count(best->mark); marks > 0) {
+                hint.format.delimiter = best->mark;
+                const auto now = std::find_if(std::begin(kDelimiters), std::end(kDelimiters), [&](const Delimiter& d) { return d.mark == chosen.delimiter; });
+                hint.words = std::string("The first line has no ") + (now == std::end(kDelimiters) ? "such delimiter" : now->one) + " but " + std::to_string(marks) +
+                             " " + (marks == 1 ? best->one : best->many) + ", so the whole line is read as one column.";
+            }
+        }
+        if (chosen.has_header) {
+            for (std::string cell : Split(first_line, hint.format.delimiter)) {
+                if (cell.size() > 1 && cell.front() == '"' && cell.back() == '"') cell = cell.substr(1, cell.size() - 2);
+                if (!audio_formats::IsAudioPath(cell) && !image_formats::IsImagePath(cell)) continue;
+                hint.format.has_header = false;
+                hint.words += (hint.words.empty() ? "" : " ") + std::string("The first line names a file ('") + cell + "'), so it is a row and not the names of the columns.";
+                break;
+            }
+        }
+    }
+    if (hint.words.empty() || hint.format == chosen) return std::nullopt;
+    return hint;
 }
 
 }  // namespace cyxwiz::data_input_view

@@ -4,8 +4,10 @@
 // core/data_columns_presentation.h. It holds what the user chose until Apply,
 // and looks at the cells once for each state of the data, on a worker: in the
 // table when it is loaded as the window is set, else in the start of its file.
+// What Apply finds in the cells is read by data_input_table_check.h.
 
 #include "../core/data_columns_presentation.h"
+#include "../core/graph_compiler.h"  // AudioPreprocessingConfig
 #include "../core/table_head.h"
 
 #include <chrono>
@@ -20,6 +22,7 @@
 namespace gui {
 
 struct MLNode;
+struct TableCheckPlan;
 class NodeEditor;
 
 class DataInputColumnsPage {
@@ -30,14 +33,12 @@ public:
     struct Source {
         std::string dataset;           // the loaded table; empty: the data is not loaded as the window is set
         cyxwiz::TableHeadSource file;  // its path empty: the file has no rows to read before it is loaded
-        bool recordings = false;       // the file is read as a list of recordings, its delimiter '\0' its own
         std::string unread;            // what to do when there is neither
         // A folder of files: what each of its columns holds, by name.
         std::vector<std::pair<std::string, std::string>> folder;
         std::optional<cyxwiz::SetColumns> fixed;  // the columns a use on the Source tab reads
         std::string fixed_note;
-        cyxwiz::RecordingColumns recording_columns;  // a Data Loader's four pins
-        std::string label_note;                      // why the label is not chosen here
+        std::string label_note;  // why the label is not chosen here
         std::string time_column;
         bool can_leave = true;  // the load can leave columns in the file
         std::shared_ptr<const cyxwiz::DatasetProfile> profile;
@@ -50,6 +51,8 @@ public:
 
     // The node's choices again; what was not applied is dropped.
     void Restore(const Parameters& parameters);
+    // The same, with `saved` as what was changed since.
+    void Show(const Parameters& parameters, cyxwiz::data_columns_view::SavedColumns saved);
 
     // As the page has them, applied or not.
     const cyxwiz::data_columns_view::SavedColumns& Saved() const { return facts_.saved; }
@@ -61,9 +64,16 @@ public:
     // Writes what was changed on the page, and nothing else.
     void Write(Parameters& parameters);
 
+    // What Apply checks the loaded table with (data_input_table_check.h); null
+    // when no column needs it. With `again`, also when the last check holds.
+    std::shared_ptr<const TableCheckPlan> CheckPlan(bool again) const;
+    // What it found in all, for the strip above the tabs.
+    const cyxwiz::data_columns_view::ColumnsView& View() const { return view_; }
+    bool Checking() const { return facts_.checking; }
+
     // Whether the data, the graph or the node are to be read again.
     bool Due() const;
-    void Follow(const Source& source, const MLNode& node, const NodeEditor* editor);
+    void Follow(const Source& source, const MLNode& node, NodeEditor* editor);
     // The names of the data's columns, once after each look that found some.
     std::vector<std::string> TakeNames() { return std::exchange(new_names_, {}); }
 
@@ -80,7 +90,10 @@ private:
     bool TakeLook();
     // What of the facts comes from the graph, in one text.
     std::string ReadGraph(const MLNode& node, const NodeEditor* editor);
+    // And what it makes of the Sound columns.
+    std::string ReadSounds(const MLNode& node, const NodeEditor* editor);
     void BuildView();
+    void BuildCard();
     void Edited();
     void FilterRows();
 
@@ -88,6 +101,8 @@ private:
     void RenderRows(float height);
     void RenderRow(const cyxwiz::data_columns_view::ColumnRow& row, float width, float height);
     void RenderPicker();
+    bool RenderSettings(const cyxwiz::data_columns_view::ColumnCard& card, const cyxwiz::data_columns_view::ColumnRow& row, float labels);
+    bool RenderFound(const cyxwiz::data_columns_view::ColumnCard& card, const cyxwiz::data_columns_view::ColumnRow& row, float labels);
     void RenderEvent();
 
     Source source_;
@@ -100,10 +115,16 @@ private:
     std::string how_found_;
     char search_[128] = {};
     std::optional<size_t> open_;  // the look of the row whose type is being chosen
+    cyxwiz::data_columns_view::ColumnCard card_;  // of that row
     bool turned_ = false;         // a Use box was clicked in this frame
     float below_ = 0.0f;          // the height of what is under the rows, as last drawn
 
     std::string graph_;      // what the view was built from of the graph
+    int loader_ = -1;        // the Data Loader that reads its columns as they are; -1: none
+    std::optional<cyxwiz::AudioPreprocessingConfig> feature_;  // of facts_.feature
+    // A link of the card was pressed: the next Follow has the canvas.
+    int show_node_ = -1;
+    std::string add_for_;  // the Sound column that gets a Mel Spectrogram; empty: none
     std::string looked_at_;  // the state of the data the look is of
     std::shared_ptr<Look> look_;
     std::optional<std::string> file_stamp_;  // the file's size and time when it was looked at

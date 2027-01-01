@@ -53,8 +53,8 @@ flowchart LR
 2. **A model trained against its own PyTorch export.** `test_oracle_train`
    trains small zoo models (an MLP with batch norm, a GRU regressor, a
    transformer encoder classifier, a residual block on image rows, a
-   bidirectional LSTM on token ids, a model on a paired speech set's named
-   pins with a padded durations target, 1-D layers in branches and beside
+   bidirectional LSTM on token ids, a model on the pins of recordings with
+   their texts with a padded durations target, 1-D layers in branches and beside
    recurrent and attention layers on rows shorter than a kernel, recurrent
    layers on window rows, a voice model) for a few steps and compares every
    step with PyTorch running the Engine's own generated PyTorch code for the

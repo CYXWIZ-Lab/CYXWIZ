@@ -687,10 +687,10 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_helpers.cpp
     src/gui/data_input_dialog_columns.cpp
     src/gui/data_input_columns_page.cpp
+    src/gui/data_input_table_check.cpp
     src/gui/data_input_dialog_status_tabs.cpp
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
-    src/gui/data_input_dialog_paired_speech.cpp
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp

@@ -1,5 +1,6 @@
 #include "data_input_columns_page.h"
 
+#include "data_input_table_check.h"
 #include "data_loader_widgets.h"
 #include "icons.h"
 #include "node_editor.h"
@@ -9,7 +10,7 @@
 
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
-#include "../core/audio_clip_list.h"
+#include "../core/audio_input_presentation.h"
 #include "../core/data_loader_facts.h"
 #include "../core/data_registry.h"
 #include "../core/graph_node_factory.h"
@@ -21,14 +22,17 @@
 #include "../core/time_to_event_target.h"
 
 #include <arrow/api.h>
+#include <fmt/format.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <thread>
 #include <unordered_map>
 
@@ -41,10 +45,9 @@ namespace {
 
 constexpr auto kFollowEvery = std::chrono::milliseconds(400);
 constexpr size_t kSearchFrom = 20;  // rows
-constexpr size_t kRecordingRows = 1000;
 constexpr const char* kStopped = "Reading the columns was stopped. Close this window and open it again to read them.";
 constexpr const char* kNodeKeys[] = {view::kLabelParameter, view::kEventParameter, view::kLoadedParameter, view::kRolesParameter,
-                                     cyxwiz::kColumnTypesParameter};
+                                     cyxwiz::kColumnTypesParameter, cyxwiz::kColumnReadingParameter};
 
 DataInputColumnsPage::Parameters KeysOf(const DataInputColumnsPage::Parameters& parameters) {
     DataInputColumnsPage::Parameters keys;
@@ -74,7 +77,8 @@ bool HasText(std::string_view text, std::string_view part) {
 
 // One line, its end cut when it is wider than its place, whole on hover.
 void Fitted(const std::string& text, const ImVec4& colour, float width) {
-    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    at.y += ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset;  // AlignTextToFramePadding's
     const float line = ImGui::GetTextLineHeight();
     ImGui::PushStyleColor(ImGuiCol_Text, colour);
     const float room = std::max(1.0f, width);
@@ -82,26 +86,6 @@ void Fitted(const std::string& text, const ImVec4& colour, float width) {
                               text.c_str() + std::min(text.find_first_of("\r\n"), text.size()), nullptr);
     ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(room, line));
-}
-
-// The cells of a list of recordings, read as the list is.
-std::shared_ptr<arrow::Table> RecordingsTable(const cyxwiz::TableHeadSource& file, std::string& problem) {
-    const cyxwiz::PairedSpeechHead head =
-        cyxwiz::ReadPairedSpeechHead(cyxwiz::PathFromText(file.path), file.delimiter, file.has_header, file.quote_char, kRecordingRows);
-    problem = head.error;
-    if (!head.error.empty() || head.columns.empty()) return nullptr;
-    arrow::FieldVector fields;
-    arrow::ArrayVector columns;
-    for (size_t c = 0; c < head.columns.size(); ++c) {
-        arrow::StringBuilder cells;
-        std::shared_ptr<arrow::Array> column;
-        for (const auto& row : head.rows)
-            if (!(c < row.size() ? cells.Append(row[c]) : cells.AppendNull()).ok()) return nullptr;
-        if (!cells.Finish(&column).ok()) return nullptr;
-        fields.push_back(arrow::field(head.columns[c], arrow::utf8()));
-        columns.push_back(std::move(column));
-    }
-    return arrow::Table::Make(arrow::schema(std::move(fields)), std::move(columns));
 }
 
 }  // namespace
@@ -136,6 +120,12 @@ void DataInputColumnsPage::Restore(const Parameters& parameters) {
     BuildView();
 }
 
+void DataInputColumnsPage::Show(const Parameters& parameters, view::SavedColumns saved) {
+    Restore(parameters);
+    facts_.saved = std::move(saved);
+    BuildView();
+}
+
 bool DataInputColumnsPage::ChangesLoad() const {
     return facts_.saved.label != node_.label || facts_.saved.event != node_.event || facts_.saved.loaded != node_.loaded;
 }
@@ -155,14 +145,34 @@ void DataInputColumnsPage::Write(Parameters& parameters) {
     problems_.clear();
 }
 
+std::shared_ptr<const TableCheckPlan> DataInputColumnsPage::CheckPlan(bool again) const {
+    if (facts_.fixed || !source_.folder.empty() || source_.file.path.empty()) return nullptr;
+    // Without a look yet the check makes its own, of the loaded table.
+    if (!facts_.looks.empty() && !view::NeedsCheck(view::SetOf(facts_), facts_.saved.readings)) return nullptr;
+    // Files that were missing or broken may be there now.
+    const auto& last = facts_.check;
+    if (!again && last && last->problem.empty() && !last->found.stopped && last->found.usable == last->found.rows && last->read_with == view::ReadWith(facts_))
+        return nullptr;
+    auto plan = std::make_shared<TableCheckPlan>();
+    plan->facts = facts_;
+    plan->facts.looks.clear();
+    plan->facts.profile = nullptr;
+    plan->facts.check.reset();
+    plan->folder = cyxwiz::PathText(cyxwiz::PathFromText(source_.file.path).parent_path());
+    plan->feature = feature_;
+    return plan;
+}
+
 // --- What the page is of ---------------------------------------------------
 
 bool DataInputColumnsPage::Due() const {
-    return (look_ && look_->done) || Clock::now() - followed_ >= kFollowEvery;
+    return (look_ && look_->done) || show_node_ >= 0 || !add_for_.empty() || Clock::now() - followed_ >= kFollowEvery;
 }
 
-void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, const NodeEditor* editor) {
+void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, NodeEditor* editor) {
     followed_ = Clock::now();
+    if (const int show = std::exchange(show_node_, -1); show >= 0 && editor) editor->FocusNode(show);
+    if (const std::string column = std::exchange(add_for_, {}); !column.empty() && editor) editor->AddModelInputStepAfter(node.id, NodeType::MelSpectrogram, column);
     // Data Studio or the loader wrote the node: the page shows it, and keeps
     // what was changed here.
     bool changed = !(source == source_);
@@ -180,6 +190,7 @@ void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, cons
     facts_.time_column = source_.time_column;
     facts_.can_leave = source_.can_leave;
     std::string graph = ReadGraph(node, editor);
+    graph += ReadSounds(node, editor);
     changed = changed || graph != graph_;
     graph_ = std::move(graph);
 
@@ -188,26 +199,36 @@ void DataInputColumnsPage::Follow(const Source& source, const MLNode& node, cons
     bool of_file = false;
     if (!source_.folder.empty()) {
         for (const auto& [name, holds] : source_.folder) state += name + "\n" + holds + "\n";
+        facts_.check.reset();
+        facts_.checking = false;
+        facts_.rows = 0;
     } else {
         auto& registry = cyxwiz::DataRegistry::Instance();
         const auto memory = source_.dataset.empty() ? nullptr : registry.GetArrowDataset(source_.dataset);
         const auto disk = source_.dataset.empty() || memory ? nullptr : registry.GetParquetBackedDataset(source_.dataset);
         const void* held = memory ? static_cast<const void*>(memory->GetArrowTable().get()) : static_cast<const void*>(disk.get());
-        state += source_.dataset + "\n" + std::to_string(reinterpret_cast<std::uintptr_t>(held)) + "\n" +
-                 std::to_string(memory ? memory->GetNumRows() : disk ? disk->GetNumRows() : 0);
+        const int64_t rows = memory ? memory->GetNumRows() : disk ? disk->GetNumRows() : 0;
+        state += source_.dataset + "\n" + std::to_string(reinterpret_cast<std::uintptr_t>(held)) + "\n" + std::to_string(rows);
+        auto checked = TableChecks::Instance().Of(source_.dataset);
+        changed = changed || checked.check != facts_.check || checked.running != facts_.checking || static_cast<size_t>(rows) != facts_.rows;
+        facts_.check = std::move(checked.check);
+        facts_.checking = checked.running;
+        facts_.rows = static_cast<size_t>(rows);
         const auto& file = source_.file;
         // The whole table is there: how its file is read does not matter.
         of_file = !file.path.empty() && (!held || !node_.loaded.empty());
         if (of_file)
             state += "\n" + file.path + "\n" + file.format + "\n" + file.delimiter + file.decimal_point + file.quote_char +
-                     (file.has_header ? "header" : "") + (file.json_lines ? "lines" : "") + (source_.recordings ? "recordings" : "") + "\n" +
+                     (file.has_header ? "header" : "") + (file.json_lines ? "lines" : "") + "\n" +
                      file.missing_value_tokens + "\n" + std::to_string(file.skip_rows) + "\n" + std::to_string(file.max_rows);
     }
     if (state != looked_at_ || (of_file && FileChanged())) {
         StartLook(state);
         changed = true;
     }
-    if (TakeLook() || changed) BuildView();
+    const bool looked = TakeLook();
+    if (looked || changed) BuildView();
+    if (looked) followed_ = {};  // what the graph makes of the columns it found
 }
 
 // A file is told by its size and time, asked on a worker: a disk that is busy
@@ -267,7 +288,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
         look->done = true;
     });
     look->task = cyxwiz::AsyncTaskManager::Instance().RunAsync(
-        "Finding the types of the columns", [look, ends, memory, disk, part, file = source_.file, recordings = source_.recordings](cyxwiz::LambdaTask& task) {
+        "Finding the types of the columns", [look, ends, memory, disk, part, file = source_.file](cyxwiz::LambdaTask& task) {
             try {
                 cyxwiz::ColumnSampleOptions options;
                 options.folder = cyxwiz::PathText(cyxwiz::PathFromText(file.path).parent_path());
@@ -279,7 +300,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
                     if (table) look->looks = view::LookAtColumns(*table, options);
                     else look->problem = "The loaded table cannot be read again. Apply the Data Input once more.";
                 }
-                if (!task.ShouldStop() && !recordings && (part || !(memory || disk))) {
+                if (!task.ShouldStop() && (part || !(memory || disk))) {
                     const cyxwiz::TableHead head = cyxwiz::ReadTableHead(file);
                     if (head.table) {
                         const auto rows = static_cast<size_t>(head.table->num_rows());
@@ -298,11 +319,6 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
                         look->whole = true;
                     } else if (look->looks.empty()) {
                         look->problem = head.problem;
-                    }
-                } else if (recordings) {
-                    if (const auto table = RecordingsTable(file, look->problem)) {
-                        options.rows_in_all = static_cast<size_t>(table->num_rows()) + (table->num_rows() == static_cast<int64_t>(kRecordingRows) ? 1 : 0);
-                        look->looks = view::LookAtColumns(*table, options);
                     }
                 }
             } catch (const std::exception& e) {
@@ -335,7 +351,8 @@ std::string DataInputColumnsPage::ReadGraph(const MLNode& node, const NodeEditor
     facts_.split_label.clear();
     facts_.label_type.clear();
     facts_.more_targets.reset();
-    if (!source_.recording_columns.audio.empty()) facts_.pins = cyxwiz::RecordingPins(source_.recording_columns);
+    facts_.shares.reset();
+    loader_ = -1;
     if (!editor) return {};
     const auto& nodes = editor->GetNodes();
     const auto& links = editor->GetLinks();
@@ -354,6 +371,7 @@ std::string DataInputColumnsPage::ReadGraph(const MLNode& node, const NodeEditor
         return value == of.parameters.end() ? std::string() : value->second;
     };
     if (!facts_.steps_between) {
+        loader_ = loader.id;
         // As on the canvas: the Data Loader says what is wrong with its list.
         if (HasSavedPins(loader)) facts_.pins = cyxwiz::ReadablePins(parameter(loader, cyxwiz::kPinsParameter));
         facts_.weight_column = parameter(loader, cyxwiz::loader_keys::kWeightColumn);
@@ -363,13 +381,20 @@ std::string DataInputColumnsPage::ReadGraph(const MLNode& node, const NodeEditor
         for (const NodeLink& link : links) {
             if (loader.inputs.empty() || link.to_pin != loader.inputs.front().id) continue;
             const auto split = std::find_if(nodes.begin(), nodes.end(), [&](const MLNode& n) { return n.id == link.from_node; });
-            if (split != nodes.end() && split->type == NodeType::DataSplit) facts_.split_label = parameter(*split, view::kLabelParameter);
+            if (split == nodes.end() || split->type != NodeType::DataSplit) continue;
+            facts_.split_label = parameter(*split, view::kLabelParameter);
+            cyxwiz::TrainingConfiguration read;
+            cyxwiz::ReadDataSplitParameters(*split, read);
+            const bool by_class = read.stratified && !(facts_.split_label.empty() && facts_.saved.label.empty());
+            facts_.shares = {split->name, read.train_ratio, read.val_ratio, read.test_ratio, by_class || read.dataset_roles.policy.whole_classes};
         }
     }
     const cyxwiz::LiveGraphCompile* live = editor->GetLiveCompile();
     const auto* config = !live ? nullptr : live->CleanConfig() ? live->CleanConfig() : live->Config();
     std::string text = "loader " + std::to_string(loader.id) + (facts_.steps_between ? " after a step\n" : "\n") + cyxwiz::PinsText(facts_.pins) + "\n" +
                        facts_.weight_column + "\n" + facts_.split_label + "\n";
+    if (facts_.shares)
+        text += fmt::format("{}\n{} {} {} {}\n", facts_.shares->split, facts_.shares->train, facts_.shares->validation, facts_.shares->test, facts_.shares->about);
     for (const bool wired : facts_.wired) text += wired ? '1' : '0';
     if (source_.fixed) return text;
     if (auto loss = cyxwiz::LossColumnsOf(config, facts_.saved.label)) {
@@ -384,15 +409,66 @@ std::string DataInputColumnsPage::ReadGraph(const MLNode& node, const NodeEditor
     return text;
 }
 
+std::string DataInputColumnsPage::ReadSounds(const MLNode& node, const NodeEditor* editor) {
+    facts_.made_of.clear();
+    facts_.feature.clear();
+    feature_.reset();
+    if (!editor || facts_.fixed) return {};
+    if (std::none_of(view_.rows.begin(), view_.rows.end(), [](const auto& row) { return row.in_use && row.type.id == cyxwiz::kSoundType; })) return {};
+    const cyxwiz::SetColumns set = view::SetOf(facts_);
+    namespace sounds = cyxwiz::audio_input_view;
+    const auto& nodes = editor->GetNodes();
+    const auto& links = editor->GetLinks();
+    const auto loader = std::find_if(nodes.begin(), nodes.end(), [&](const MLNode& n) { return n.id == loader_; });
+
+    // The list that counts in a sound: a check reads it with that sound's frames.
+    const auto counted = std::find_if(set.begin(), set.end(), [&](const auto& column) {
+        const auto reading = facts_.saved.readings.find(column.name);
+        return column.in_use && column.type == cyxwiz::kNumberListType && reading != facts_.saved.readings.end() && reading->second.count(cyxwiz::kCountedInReading);
+    });
+    std::string counts_in;
+    if (counted != set.end()) {
+        const auto& reading = facts_.saved.readings.at(counted->name);
+        if (const auto chosen = reading.find(cyxwiz::kCountedSoundReading); chosen != reading.end()) counts_in = chosen->second;
+    }
+    std::string text;
+    for (size_t c = 0; c < set.size(); ++c) {
+        if (!set[c].in_use || set[c].type != cyxwiz::kSoundType) continue;
+        cyxwiz::AudioPreprocessingConfig feature;
+        int made_by = -1;
+        auto found = sounds::FeatureAfterInput::None;
+        bool has_pin = false;
+        for (size_t p = 0; loader != nodes.end() && p < facts_.pins.size() && p < loader->outputs.size() && !has_pin; ++p) {
+            const auto columns = cyxwiz::ColumnsOfPin(facts_.pins, p, set);
+            has_pin = std::find(columns.begin(), columns.end(), static_cast<int>(c)) != columns.end();
+            if (has_pin) found = sounds::FindFeatureAfterPin(nodes, links, loader->id, loader->outputs[p].id, feature, &made_by);
+        }
+        if (!has_pin) found = sounds::FindFeatureAfterInput(nodes, links, node.id, feature, &made_by);
+        const auto& made = facts_.made_of[set[c].name] = sounds::SoundBecomes(found, feature, made_by);
+        text += fmt::format("\n{}\n{}\n{}\n{}", set[c].name, made.words, made.warning, made.node);
+        if (counted == set.end() || (!counts_in.empty() ? counts_in != set[c].name : !facts_.feature.empty())) continue;
+        facts_.feature = sounds::FeatureNodeKey(nodes, found, made_by);
+        if (found == sounds::FeatureAfterInput::Feature) feature_ = feature;
+    }
+    return text + "\n" + facts_.feature;
+}
+
 void DataInputColumnsPage::BuildView() {
     view_ = view::BuildColumnsView(facts_);
+    BuildCard();
     FilterRows();
+}
+
+void DataInputColumnsPage::BuildCard() {
+    const auto row = std::find_if(view_.rows.begin(), view_.rows.end(), [&](const view::ColumnRow& r) { return open_ == r.look; });
+    card_ = row == view_.rows.end() ? view::ColumnCard() : view::CardOf(facts_, view_, *row);
 }
 
 void DataInputColumnsPage::Edited() {
     // What the loss reads was compiled with the node's label and event.
     if (facts_.saved.event != node_.event || facts_.saved.label != node_.label) facts_.more_targets.reset();
     BuildView();
+    followed_ = {};  // what the graph makes of the columns in use
 }
 
 void DataInputColumnsPage::FilterRows() {
@@ -459,6 +535,16 @@ void DataInputColumnsPage::RenderAbove() {
         }
     }
     for (const std::string& warning : view_.warnings) ui::NoticeLine(warning, t.warning);
+    if (facts_.checking) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.running, "%s", view_.check_line.c_str());
+        ui::NextInRow("Stop", ui::ButtonSize::Small);
+        if (ui::SecondaryButton("Stop##check")) TableChecks::Instance().Stop(source_.dataset);
+        ui::Tooltip("Stops reading the rows. The table stays loaded.");
+    } else if (!view_.check_line.empty()) {
+        if (view_.check_warns) ui::NoticeLine(view_.check_line, t.warning);
+        else Wrapped(t.text_dim, view_.check_line);
+    }
 }
 
 void DataInputColumnsPage::RenderRow(const view::ColumnRow& row, float width, float height) {
@@ -511,7 +597,10 @@ void DataInputColumnsPage::RenderRow(const view::ColumnRow& row, float width, fl
     middle(at.type, ImGui::GetFrameHeight());
     const std::string type = row.type.id.empty() ? "None" : row.type.word;
     const ImU32 dot = ui::ToU32(row.type.id.empty() ? t.text_faint : data_loader_ui::TypeColour(row.type.place));
-    if (ui::PickerButton("##type", type.c_str(), dot, open, at.holds - at.type - 26.0f)) open_ = open ? std::nullopt : std::optional(row.look);
+    if (ui::PickerButton("##type", type.c_str(), dot, open, at.holds - at.type - 26.0f)) {
+        open_ = open ? std::nullopt : std::optional(row.look);
+        BuildCard();
+    }
     ui::Tooltip(row.type.reason.empty() ? "Change its type or what it is used for" : Sentence(row.type.reason).c_str());
 
     middle(at.holds, line);
@@ -567,47 +656,174 @@ void DataInputColumnsPage::RenderRows(float height) {
     if (turned_) Edited();
 }
 
+namespace {
+
+const ImVec4& ToneColour(cyxwiz::CheckTone tone) {
+    const auto& t = ui::CurrentTokens();
+    switch (tone) {
+        case cyxwiz::CheckTone::Ok: return t.success;
+        case cyxwiz::CheckTone::Warning: return t.warning;
+        case cyxwiz::CheckTone::Error: return t.error;
+        case cyxwiz::CheckTone::Plain: break;
+    }
+    return t.text;
+}
+
+// A line of the card: its label in a column of its own, and what is drawn until
+// the end beside it. A narrow card has the label above.
+struct LabelledLine {
+    LabelledLine(const std::string& label, float labels) {
+        const float left = ImGui::GetCursorPosX();
+        if (!label.empty() || labels > 0.0f) {
+            ImGui::AlignTextToFramePadding();
+            Fitted(label, ui::CurrentTokens().text_dim, labels > 0.0f ? labels - 12.0f : ImGui::GetContentRegionAvail().x);
+            if (labels > 0.0f) {
+                if (ImGui::CalcTextSize(label.c_str()).x > labels - 12.0f) ui::Tooltip(label.c_str());
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(left + labels);
+            }
+        }
+        ImGui::BeginGroup();
+    }
+    ~LabelledLine() { ImGui::EndGroup(); }
+    LabelledLine(const LabelledLine&) = delete;
+    LabelledLine& operator=(const LabelledLine&) = delete;
+};
+
+// One of some choices: the chosen one is filled, one that cannot be pressed says why.
+bool Choice(const std::string& label, bool chosen, const std::string& problem, const std::string& help, ui::FlowRow& line) {
+    line.Next(ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small));
+    const bool pressed = chosen ? ui::PrimaryButton(label.c_str(), true, nullptr, ui::ButtonSize::Small)
+                                : ui::SecondaryButton(label.c_str(), problem.empty(), problem.c_str());
+    if (problem.empty()) ui::Tooltip(help.c_str());
+    return pressed;
+}
+
+}  // namespace
+
+// The settings of its type; true when one was changed.
+bool DataInputColumnsPage::RenderSettings(const view::ColumnCard& card, const view::ColumnRow& row, float labels) {
+    const auto& t = ui::CurrentTokens();
+    std::optional<std::pair<std::string, std::string>> write;
+    for (size_t at = 0; at < card.settings.size();) {
+        const LabelledLine line(card.settings[at].label, labels);
+        size_t end = at;
+        for (; end < card.settings.size() && (end == at || card.settings[end].label.empty()); ++end) {
+            const view::CardSetting& setting = card.settings[end];
+            if (setting.buttons.empty()) continue;
+            ui::FlowRow buttons;
+            for (const auto& button : setting.buttons)
+                if (Choice(button.word + "##set_" + setting.key, button.chosen, "", button.help, buttons) && button.can_press) write = {setting.key, button.press};
+        }
+        ui::FlowRow numbers;
+        for (size_t i = at; i < end; ++i) {
+            const view::CardSetting& setting = card.settings[i];
+            if (!setting.buttons.empty()) continue;
+            const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+            const float before = setting.before.empty() ? 0.0f : ImGui::CalcTextSize(setting.before.c_str()).x + gap;
+            numbers.Next(before + 80.0f + gap + ImGui::CalcTextSize(setting.after.c_str()).x);
+            ImGui::BeginGroup();
+            if (before > 0.0f) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(setting.before.c_str());
+                ImGui::SameLine(0.0f, gap);
+            }
+            double number = setting.number ? *setting.number : std::numeric_limits<double>::quiet_NaN();
+            ui::NumberFieldOptions field;
+            field.min = setting.least;
+            field.max = setting.most;
+            field.format = "%.0f";
+            field.hint = setting.help.c_str();
+            if (ui::NumberField(("##set_" + setting.key).c_str(), &number, field)) write = {setting.key, std::to_string(std::lround(number))};
+            ImGui::SameLine(0.0f, gap);
+            ImGui::TextColored(t.text_dim, "%s", setting.after.c_str());
+            ImGui::EndGroup();
+            if (setting.clear.empty()) continue;
+            numbers.Next(ImGui::CalcTextSize(setting.clear.c_str()).x);
+            if (ui::LinkButton((setting.clear + "##clear_" + setting.key).c_str())) write = {setting.key, ""};
+        }
+        for (; at < end; ++at)
+            if (!card.settings[at].note.empty()) Wrapped(card.settings[at].note_warns ? t.warning : t.text_dim, card.settings[at].note);
+    }
+    if (write) view::SetReading(facts_, row, write->first, write->second);
+    return write.has_value();
+}
+
+// What becomes of it and what Apply found; true when a hint was taken.
+bool DataInputColumnsPage::RenderFound(const view::ColumnCard& card, const view::ColumnRow& row, float labels) {
+    const auto& t = ui::CurrentTokens();
+    for (const view::CardLine& found : card.lines) {
+        const LabelledLine line(found.label, labels);
+        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        if (found.values.size() == 1) {
+            Wrapped(ToneColour(found.tone), found.values.front());
+            if (!found.hover.empty()) ui::Tooltip(found.hover.c_str());
+        } else {
+            ui::FlowRow chips;
+            for (const std::string& value : found.values) {
+                chips.Next(ui::ChipWidth(value.c_str()));
+                ui::Chip(value.c_str(), ToneColour(found.tone));
+                if (!found.hover.empty()) ui::Tooltip(found.hover.c_str());
+            }
+        }
+        if (found.link.empty()) continue;
+        if (ImGui::GetItemRectMax().x + ImGui::CalcTextSize(found.link.c_str()).x + 24.0f < right) ImGui::SameLine();
+        if (ui::LinkButton((found.link + "##" + found.label).c_str())) {
+            if (found.show_node >= 0) show_node_ = found.show_node;
+            else add_for_ = row.name;
+        }
+    }
+    bool taken = false;
+    for (size_t h = 0; h < card.hints.size(); ++h) {
+        const view::CardHint& hint = card.hints[h];
+        const LabelledLine line("", labels);
+        Wrapped(t.warning, hint.hint.words);
+        if (hint.taken) {
+            Wrapped(t.text_dim, view::kHintTaken);
+        } else if (ui::SecondaryButton((hint.hint.button + "##hint_" + std::to_string(h)).c_str())) {
+            view::TakeHint(facts_, row, hint.hint);
+            taken = true;
+        }
+    }
+    if (!card.closing.empty()) {
+        const LabelledLine line(card.closing_label, labels);
+        Wrapped(t.text_dim, card.closing);
+    }
+    return taken;
+}
+
 void DataInputColumnsPage::RenderPicker() {
     const auto at = std::find_if(view_.rows.begin(), view_.rows.end(), [&](const view::ColumnRow& row) { return open_ == row.look; });
     if (at == view_.rows.end()) return;
     const auto& t = ui::CurrentTokens();
     const view::ColumnRow row = *at;
     bool edited = false;
-    // The chosen one is filled; one that cannot be chosen says why.
-    const auto choice = [&](const std::string& word, const std::string& id, bool chosen, const std::string& problem, const std::string& words, ui::FlowRow& line) {
-        const std::string label = word + "##" + id;
-        line.Next(ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small));
-        const bool pressed = chosen ? ui::PrimaryButton(label.c_str(), true, nullptr, ui::ButtonSize::Small)
-                                    : ui::SecondaryButton(label.c_str(), problem.empty(), problem.c_str());
-        if (problem.empty()) ui::Tooltip(words.c_str());
-        return pressed && !chosen;
-    };
     ui::BeginCard("##picker", true);
+    const float labels = ImGui::GetContentRegionAvail().x >= 480.0f ? 150.0f : 0.0f;
     if (facts_.fixed) {
         ImGui::TextUnformatted((row.name + (row.type.id.empty() ? "" : ": " + row.type.word)).c_str());
         Wrapped(t.text_dim, Sentence(facts_.fixed_note));
     } else {
-        ui::FlowRow types;
-        types.Next(0.0f);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(t.text_dim, "Type of %s", row.name.c_str());
-        for (const auto& type : view::TypeChoicesOf(facts_, row)) {
-            const std::string problem = !row.type_note.empty() ? Sentence(row.type_note) : type.can_read ? std::string() : type.words;
-            if (choice(type.word, "type_" + type.id, type.id == row.type.id, problem, Sentence(type.words), types)) {
-                view::SetType(facts_, row, type.id);
-                edited = true;
+        {
+            const LabelledLine line("Type of " + row.name, labels);
+            ui::FlowRow types;
+            for (const auto& type : view::TypeChoicesOf(facts_, row)) {
+                const std::string problem = !row.type_note.empty() ? Sentence(row.type_note) : type.can_read ? std::string() : type.words;
+                const bool chosen = type.id == row.type.id;
+                if (Choice(type.word + "##type_" + type.id, chosen, problem, Sentence(type.words), types) && !chosen) {
+                    view::SetType(facts_, row, type.id);
+                    edited = true;
+                }
             }
+            if (!row.type.reason.empty())
+                Wrapped(t.text_dim, (row.type.word.empty() ? "" : row.type.word + ": ") + Sentence(row.type.reason) + (row.type_note.empty() ? "" : " " + row.type_note));
         }
-        if (!row.type.reason.empty())
-            Wrapped(t.text_dim, (row.type.word.empty() ? "" : row.type.word + ": ") + Sentence(row.type.reason) + (row.type_note.empty() ? "" : " " + row.type_note));
+        const LabelledLine line("Used as", labels);
         ui::FlowRow uses;
-        uses.Next(0.0f);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(t.text_dim, "Used as");
         for (const auto& use : view::UseChoicesOf(facts_, row)) {
             // An input that is off for its type is turned on by the same choice.
             const bool chosen = use.use == row.use && (use.use != view::ColumnUse::Input || row.in_use);
-            if (choice(use.word, "use_" + use.word, chosen, use.problem, use.help, uses)) {
+            if (Choice(use.word + "##use_" + use.word, chosen, use.problem, use.help, uses) && !chosen) {
                 view::SetUse(facts_, row, use.use);
                 edited = true;
             }
@@ -617,6 +833,7 @@ void DataInputColumnsPage::RenderPicker() {
     if (facts_.can_leave) {
         const std::string why = view::WhyLoaded(facts_, row);
         bool loaded = facts_.saved.Loads(row.name) || (!why.empty() && row.in_use);
+        const LabelledLine line("", labels);
         ImGui::BeginDisabled(!why.empty() && loaded);
         if (ImGui::Checkbox("Read it from the file", &loaded)) {
             view::SetLoaded(facts_, row, loaded);
@@ -628,6 +845,13 @@ void DataInputColumnsPage::RenderPicker() {
     }
     for (const std::string& warning : row.warnings) Wrapped(t.warning, Sentence(warning));
     if (row.use == view::ColumnUse::Event || (row.use == view::ColumnUse::Label && !facts_.saved.event.empty())) RenderEvent();
+    if (!card_.title.empty()) {
+        ImGui::Spacing();
+        ImGui::TextUnformatted(card_.title.c_str());
+        // Of the row as it was drawn; what it writes shows in the next frame.
+        edited = RenderSettings(card_, row, labels) || edited;
+        edited = RenderFound(card_, row, labels) || edited;
+    }
     ui::EndCard();
     if (edited) Edited();
 }
@@ -683,6 +907,10 @@ void DataInputColumnsPage::Render() {
     RenderRows(std::min(all, std::max(room, 3.0f * row)));
     const float under = ImGui::GetCursorPosY();
     RenderPicker();
+    if (!view_.parts.empty()) {
+        Wrapped(t.text_dim, view_.parts);
+        ui::Tooltip("The rows each part of the Data Split gets. Rows that cannot be used are in none of them.");
+    }
     ui::BeginCard("##how_found");
     ImGui::TextUnformatted("How a type is found");
     Wrapped(t.text_dim, how_found_);

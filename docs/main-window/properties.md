@@ -104,13 +104,10 @@ classes than the label's is marked **Conflicting** (training refuses it);
 more trains, and the row notes that an output no row has is never chosen.
 The count is read once per loaded table, not on every look.
 
-A paired speech Data Input lists its columns, durations (with **Counted in**
-when they come from a column) and **Lower case**
-(the Durations row in Align mode is marked unsupported only while the
-**durations** pin of its Data Loader is wired), and under **What it does**
-a **Parts** row that names the Data Loader its parts leave by, or says how
-to link one. See [Load recordings with their
-text](../user-guide/training/speech-data.md).
+A Data Input saved by an older version, with recordings and their texts as a
+use of their own, has a **Columns** row that says to open its dialog and
+**Apply**. See [Load recordings with their
+text](../user-guide/training/speech-data.md#open-a-graph-saved-by-an-older-version).
 
 A Data Loader lists its **Pins** above its settings: a tick to use or remove
 each one, its name, the type of data and what it is wired to (*nothing yet* in

@@ -68,7 +68,7 @@ void CheckCanvasCatalog() {
                 const auto box = canvas::Card(0, 0, zoom, level);
                 const auto footer = canvas::FooterHeight(box, level);
                 const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), box.height - footer, 14 * zoom);
-                const auto drawn = [&](const std::vector<cyxwiz::audio_input_view::CanvasPinLabel>& names) {
+                const auto drawn = [&](const std::vector<std::string>& names) {
                     const auto before = draw->VtxBuffer.Size;
                     studio_cards::Draw(*draw, node, {50, 50}, {50 + box.width, 50 + box.height - footer},
                                        zoom, level, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer,
@@ -79,7 +79,7 @@ void CheckCanvasCatalog() {
                 const int plain = drawn({});
                 Check(plain > 0, "Card produced draw geometry");
                 if (node.outputs.size() == 4)  // a card with a symbol shows the names, one without does not
-                    Check((drawn({{"text"}, {"speaker"}, {"audio"}, {"durations"}}) > plain) ==
+                    Check((drawn({"text", "speaker", "audio", "durations"}) > plain) ==
                               (level != canvas::Detail::Overview),
                           "The names of the pins are drawn where the card shows its symbol");
             }

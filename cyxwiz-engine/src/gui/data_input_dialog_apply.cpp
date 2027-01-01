@@ -2,6 +2,7 @@
 
 #include "node_config_dialog.h"
 #include "data_input_columns_page.h"
+#include "data_input_table_check.h"
 #include "node_editor.h"
 #include "loaders/data_loader.h"
 #include "../core/data_input_parameters.h"
@@ -20,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -29,24 +31,36 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
-    // One Undo step puts back what the user changed. Into or out of paired
-    // speech the pins of the Data Loaders it reaches change as well (the parts,
-    // or Data and Labels; wired or not): the same step puts back pins and links,
-    // and each link removed is named under the strip and in the log.
-    removed_links_.clear();
-    if (columns_page_->ChangesLoad()) has_changes_ = true;
+    // One Undo step puts back what the user changed.
+    const auto old = std::exchange(old_recordings_, std::nullopt);
+    if (old && !old->problem.empty()) {
+        apply_success_ = false;
+        apply_status_message_ = "The file of the recordings cannot be read: " + old->problem;
+        old_recordings_ = old;
+        return;
+    }
+    if (old || columns_page_->ChangesLoad()) has_changes_ = true;
     const bool edited = has_changes_ || columns_page_->Changed();
-    const bool was_paired = IsPairedSpeechDataInput(*node_);
     auto parameters_before = node_->parameters;
+    if (old) {
+        cyxwiz::audio_input_view::EraseRecordingKeys(node_->parameters);
+        node_->parameters["file_category"] = data_input::FileCategoryParam(file_category_);
+        audio_filename_col_[0] = audio_group_col_[0] = '\0';
+    }
     ApplyToNode();
     if (!node_ || !node_editor_) return;
-    const bool pins_change = IsPairedSpeechDataInput(*node_) != was_paired;
-    if (!pins_change && (!edited || node_->parameters == parameters_before)) return;
+    if (!edited || node_->parameters == parameters_before) return;
     // What is loaded now was read with the new settings: Train loads it again
     // after an Undo.
     if (is_loading_async_ || hdf5_apply_.Busy()) parameters_before["data_loaded"] = "false";
     node_editor_->SaveUndoStateWithParameters(node_->id, parameters_before);
-    if (pins_change) removed_links_ = node_editor_->SyncParameterDrivenPins(node_->id);
+    if (old) FollowOldRecordings(*old);
+}
+
+// Which columns need it is the Columns page's to say. Train loads a table
+// unseen: it reads the cells itself.
+void DataInputDialog::CheckLoadedTable() {
+    if (is_open_) TableChecks::Instance().Start(loaded_dataset_name_, columns_page_->CheckPlan(false));
 }
 
 void DataInputDialog::ApplyToNode() {
@@ -69,9 +83,8 @@ void DataInputDialog::ApplyToNode() {
         class_names_changed_ = false;
     }
 
-    // The file may have another size, and a paired file another header, than
-    // when the dialog last read them (an Apply of unchanged data included: a
-    // file put back after a failed Apply).
+    // The file may have another size than when the dialog last read it (an Apply
+    // of unchanged data included: a file put back after a failed Apply).
     if (file_path_[0] != '\0') {
         std::error_code ec;
         const auto size = fs::file_size(
@@ -79,7 +92,7 @@ void DataInputDialog::ApplyToNode() {
                 file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot())),
             ec);
         if (!ec) file_size_ = size;
-        paired_head_for_ = kFactsNotWorkedOut;
+        first_line_of_.clear();
     }
 
     // Apply also acts as confirmation. Reuse a valid registration when neither
@@ -115,6 +128,7 @@ void DataInputDialog::ApplyToNode() {
                 apply_in_progress_ = false;
                 CommitApplied();
                 KeepRolesInProject();
+                CheckLoadedTable();
                 spdlog::info(
                     "DataInputDialog: unchanged Apply reused registered dataset '{}'",
                     existing->second);
@@ -255,7 +269,7 @@ void DataInputDialog::ApplyToNode() {
         // The label and the columns to read, as far as the data has them.
         // Without its names (a file read only when it is loaded) they stay as
         // saved.
-        if (!available_columns_.empty() && !paired_speech_ && !IsHdf5Source() &&
+        if (!available_columns_.empty() && !IsHdf5Source() &&
             !columns_page_->KeepColumnsThere(available_columns_, ColumnsOfUse())) {
             apply_status_message_ = "None of the columns to read is in this data. Choose them on the Columns tab, or read every column.";
             apply_success_ = false;
@@ -264,18 +278,9 @@ void DataInputDialog::ApplyToNode() {
         }
         WriteColumns();
         // The event column is read with the label of a table.
-        if (columns_page_->Saved().label.empty() || paired_speech_ || sequence_tagging_ || file_category_ == FileCategory::Text)
+        if (columns_page_->Saved().label.empty() || sequence_tagging_ || file_category_ == FileCategory::Text)
             node_->parameters.erase("event_column");
         ApplySequenceSettings();
-        // Paired speech writes its own columns, durations, case and reading
-        // (after the table's delimiter, header and quote, which it replaces);
-        // used another way, the node drops them.
-        if (paired_speech_) {
-            cyxwiz::audio_input_view::WritePairedSpeechSettings(paired_, node_->parameters);
-            node_->parameters["label_column"].clear();
-        } else {
-            for (const auto& key : cyxwiz::audio_input_view::PairedSpeechOnlyKeys()) node_->parameters.erase(key);
-        }
 
         // Description under the node: the source it names, not a status
         // ("Reading helix.csv" read like a load still running).
@@ -503,6 +508,9 @@ void DataInputDialog::ApplyToNode() {
         ctx.excel_sheet_idx    = sheet_idx_;
         ctx.label_column       = node_->parameters["label_column"];
         ctx.time_column        = file_category_ == FileCategory::TimeSeries ? time_column_ : "";
+        if (is_open_)
+            if (auto plan = columns_page_->CheckPlan(true))
+                ctx.loaded = [name = loaded_dataset_name_, plan = std::move(plan)] { TableChecks::Instance().Start(name, plan); };
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {
@@ -539,12 +547,9 @@ void DataInputDialog::ApplyToNode() {
         apply_in_progress_ = false;
         has_changes_ = false;
         return;
-    } else if ((strlen(folder_path_) > 0 || (paired_speech_ && strlen(file_path_) > 0)) &&
-               file_category_ == FileCategory::Audio) {
+    } else if (strlen(folder_path_) > 0 && file_category_ == FileCategory::Audio) {
         // Apply validates the manifest. Training prepares or reopens a
         // cached set of features or recordings before the first batch.
-        // Paired speech: the table file of recordings with their text, read
-        // and checked on the worker as a folder is.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;
@@ -584,27 +589,6 @@ void DataInputDialog::ApplyToNode() {
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
         ctx.audio_clip_mode        = clip_mode_;
-        if (paired_speech_) {
-            // '\0' lets the file choose its delimiter, as the listing does.
-            ctx.source_path          = cyxwiz::ResolveProjectDataPath(
-                file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
-            ctx.audio_paired         = true;
-            ctx.audio_labeled_subdirs = false;
-            ctx.audio_labels_csv.clear();
-            ctx.audio_label_col.clear();
-            ctx.audio_filename_col   = paired_.audio_column;
-            ctx.audio_text_col       = paired_.text_column;
-            ctx.audio_speaker_col    = paired_.speaker_column;
-            ctx.audio_group_col      = paired_.group_column;
-            ctx.audio_durations_col  = paired_.durations_column;
-            ctx.audio_durations_mode = paired_.durations;
-            ctx.audio_durations_count = paired_.durations_count;
-            ctx.audio_lowercase      = paired_.lowercase;
-            ctx.delimiter            = paired_.delimiter;
-            ctx.has_header           = paired_.has_header;
-            ctx.quote_char           = paired_.quote;
-            ctx.audio_clip_mode      = cyxwiz::AudioClipMode::Whole;
-        }
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {
@@ -626,8 +610,8 @@ void DataInputDialog::ApplyToNode() {
         node_->parameters["dataset_name"] = loaded_dataset_name_;
         node_->parameters["data_loaded"]  = "false";
 
-        apply_status_message_ = std::string(paired_speech_ ? "Checking " : "Scanning ") +
-            cyxwiz::PathText(cyxwiz::PathFromText(paired_speech_ ? file_path_ : folder_path_).filename()) + "...";
+        apply_status_message_ = std::string("Scanning ") +
+            cyxwiz::PathText(cyxwiz::PathFromText(folder_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -734,9 +718,6 @@ void DataInputDialog::PollAsyncLoadResult() {
     async_load_state_.reset();
     is_loading_async_ = false;
     loading_task_id_ = 0;
-    // Loaded, failed or stopped: what the paired view shows is read again (a
-    // second Apply can finish before a frame shows the node unloaded).
-    ForgetPairedView();
 
     if (!node_) return;
 

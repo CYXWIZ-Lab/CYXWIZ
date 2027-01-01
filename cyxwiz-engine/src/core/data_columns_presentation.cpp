@@ -1,14 +1,18 @@
 #include "data_columns_presentation.h"
 
+#include "audio_clip_mode.h"
 #include "count_text.h"
 #include "dataset_profiler.h"
 #include "label_column_resolver.h"
+#include "split_partitioning.h"
 
 #include <arrow/api.h>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -173,6 +177,7 @@ SavedColumns ReadSavedColumns(const std::map<std::string, std::string>& paramete
     saved.label = text(kLabelParameter);
     saved.event = text(kEventParameter);
     if (std::string error; !ReadColumnTypes(text(kColumnTypesParameter), saved.types, error)) problems.push_back(error);
+    if (std::string error; !ReadColumnReading(text(kColumnReadingParameter), saved.readings, error)) problems.push_back(error);
     if (const std::string loaded = text(kLoadedParameter); !loaded.empty()) {
         const auto names = nlohmann::json::parse(loaded, nullptr, false);
         bool readable = names.is_array();
@@ -212,6 +217,7 @@ void WriteSavedColumns(const SavedColumns& before, const SavedColumns& now, std:
     if (now.loaded != before.loaded) parameters[kLoadedParameter] = json(now.loaded);
     if (now.types != before.types) write(kColumnTypesParameter, ColumnTypesText(now.types));
     if (now.roles != before.roles) write(kRolesParameter, now.roles.empty() ? std::string() : json(now.roles));
+    if (now.readings != before.readings) write(kColumnReadingParameter, ColumnReadingText(now.readings));
 }
 
 SavedColumns EditsOn(const SavedColumns& before, const SavedColumns& edited, SavedColumns now) {
@@ -226,6 +232,7 @@ SavedColumns EditsOn(const SavedColumns& before, const SavedColumns& edited, Sav
     };
     each(before.types, edited.types, now.types);
     each(before.roles, edited.roles, now.roles);
+    each(before.readings, edited.readings, now.readings);
     return now;
 }
 
@@ -275,6 +282,46 @@ SetColumns SetOf(const ColumnsFacts& facts) {
         if (column.label && !facts.label_type.empty()) column.type = facts.label_type;
     return set;
 }
+
+namespace {
+
+std::string PartsLine(const RowShares& shares, size_t rows) {
+    const auto normalized = split_partition_detail::Normalize(static_cast<float>(shares.train), static_cast<float>(shares.validation), static_cast<float>(shares.test));
+    const auto counts = split_partition_detail::CountsPerClass({rows}, normalized).front();
+    const std::string about = shares.about ? "about " : "";
+    return "Rows: Train " + about + CountText(counts[0]) + ", Validation " + about + CountText(counts[1]) + ", Test " + about + CountText(counts[2]) + " (" +
+           shares.split + ")";
+}
+
+// What the last check of the cells says of all the rows, and whether it still
+// holds. Of columns that need none any more it says nothing.
+void SayWhatWasRead(const ColumnsFacts& facts, const SetColumns& set, ColumnsView& view) {
+    const bool needed = !facts.fixed && NeedsCheck(set, facts.saved.readings);
+    const CheckedTable* check = needed ? facts.check.get() : nullptr;
+    size_t rows = facts.rows;
+    if (check && check->problem.empty() && !check->found.stopped) {
+        view.usable = CountText(check->found.usable) + " of " + CountText(check->found.rows) + (check->found.rows == 1 ? " row usable" : " rows usable");
+        view.all_usable = check->found.usable == check->found.rows;
+        rows = check->found.usable;
+    }
+    if (facts.checking) {
+        view.check_line = kReadingRows;
+    } else if (check && !check->problem.empty()) {
+        view.check_line = check->problem;
+        view.check_warns = true;
+    } else if (check && check->found.stopped) {
+        view.check_line = kReadingStopped;
+        view.check_warns = true;
+    } else if (check && check->read_with != ReadWith(facts)) {
+        view.check_line = kReadAgain;
+        view.check_warns = true;
+    } else if (!check && needed) {
+        view.check_line = kNotReadYet;
+    }
+    if (facts.shares && rows > 0) view.parts = PartsLine(*facts.shares, rows);
+}
+
+}  // namespace
 
 ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     ColumnsView view;
@@ -388,6 +435,7 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
         view.summary += ", " + CountText(view.pins.size()) + (view.pins.size() == 1 ? " pin" : " pins");
     }
 
+    SayWhatWasRead(facts, set, view);
     if (view.rows.empty()) return view;
     const auto label = std::find_if(view.rows.begin(), view.rows.end(), [](const ColumnRow& row) { return row.use == ColumnUse::Label; });
     if (label != view.rows.end()) view.label_line = "The label is '" + label->name + "'.";
@@ -454,6 +502,323 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
     return choices;
 }
 
+// --- The card of a column --------------------------------------------------
+
+namespace {
+
+using Values = std::map<std::string, std::string>;
+
+std::string ValueOf(const Values& values, const char* key) {
+    const auto value = values.find(key);
+    return value == values.end() ? std::string() : value->second;
+}
+
+const Values& ReadingOf(const SavedColumns& saved, const std::string& column) {
+    static const Values none;
+    const auto reading = saved.readings.find(column);
+    return reading == saved.readings.end() ? none : reading->second;
+}
+
+struct Way {
+    const char* value;  // what it writes; "": the setting is not there
+    const char* word;
+    const char* help;
+    // The only way there is; or on by itself, and a press turns it off.
+    enum class Kind { One, Fixed, OnByItself } kind = Kind::One;
+};
+
+// A setting a type has.
+struct SettingRule {
+    const char* type;
+    const char* key;
+    const char* label;
+    const char* help;
+    std::vector<Way> ways;  // none: a whole number, or a column of `choose_from`
+    int least = 0, most = 0;
+    int first = 0;  // the number it begins with; 0: not set
+    const char* clear = "";
+    const char* before = "";
+    std::string (*after)(const Values&) = nullptr;
+    std::string (*note)(const ColumnsView&, const ColumnRow&, const Values&, bool& warns) = nullptr;
+    // It is there only with a value of another setting; `with_value` "": any.
+    const char* with = nullptr;
+    const char* with_value = "";
+    const char* choose_from = nullptr;  // columns of this type, when more than one is in use
+};
+
+std::string FrameText(const Values& values) {
+    const int hop = std::atoi(ValueOf(values, kCountedHopReading).c_str()), rate = std::atoi(ValueOf(values, kCountedRateReading).c_str());
+    return hop > 0 && rate > 0 ? fmt::format("Hz = {:.2f} ms a frame", 1000.0 * hop / rate) : "Hz";
+}
+
+// "'Mu Naf' and 'mu naf' are the same text", of the column's own first text.
+std::string CaseNote(const ColumnsView&, const ColumnRow& row, const Values& values, bool&) {
+    std::string lower, upper;
+    size_t words = 0;
+    for (const char c : row.in_the_file.substr(0, row.in_the_file.find(':'))) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == ' ' && ++words == 2) break;
+        if (c != ' ' && (byte >= 0x80 || !std::isalpha(byte))) {
+            lower.clear();
+            break;
+        }
+        const bool first = upper.empty() || upper.back() == ' ';
+        lower += static_cast<char>(std::tolower(byte));
+        upper += static_cast<char>(first ? std::toupper(byte) : std::tolower(byte));
+    }
+    if (lower.empty()) lower = "yes", upper = "Yes";
+    return "\"" + upper + "\" and \"" + lower + "\" are " + (ValueOf(values, kLowerCaseReading) == "false" ? "two texts" : "the same text");
+}
+
+std::vector<std::string> InUse(const ColumnsView& view, std::string_view type) {
+    std::vector<std::string> names;
+    for (const ColumnRow& row : view.rows)
+        if (row.in_use && row.type.id == type) names.push_back(row.name);
+    return names;
+}
+
+// The column a list counts in or for: the chosen one, or the only one there is.
+std::string Counted(const ColumnsView& view, const Values& values, const char* key, const char* type) {
+    const std::vector<std::string> names = InUse(view, type);
+    const std::string chosen = ValueOf(values, key);
+    if (std::find(names.begin(), names.end(), chosen) != names.end()) return chosen;
+    return names.size() == 1 ? names.front() : std::string();
+}
+
+std::string CountedNote(const ColumnsView& view, const ColumnRow&, const Values& values, bool& warns) {
+    const std::string in = ValueOf(values, kCountedInReading);
+    if (in.empty()) return "Its numbers are given to the graph as they are.";
+    const auto missing = [&](const char* key, const char* type, const char* word) -> std::string {
+        if (!Counted(view, values, key, type).empty()) return {};
+        warns = true;
+        return InUse(view, type).empty() ? std::string("No ") + word + " column is in use: turn on the one its numbers are about."
+                                         : std::string("More than one ") + word + " column is in use: choose the one its numbers are about.";
+    };
+    if (const std::string sound = missing(kCountedSoundReading, kSoundType, "Sound"); !sound.empty()) return sound;
+    if (const std::string text = missing(kCountedTextReading, kTextType, "Text"); !text.empty()) return text;
+    const std::string what = in == "seconds" ? "seconds" : in == "milliseconds" ? "milliseconds" : "frames";
+    return "Each number says how many " + what + " a character of '" + Counted(view, values, kCountedTextReading, kTextType) + "' lasts in '" +
+           Counted(view, values, kCountedSoundReading, kSoundType) + "'. A row's numbers must add up to its recording.";
+}
+
+// Every setting of every type, in the order of the card.
+const std::vector<SettingRule>& SettingRules() {
+    static const std::vector<SettingRule> rules = [] {
+        std::vector<SettingRule> all;
+        SettingRule rate;
+        rate.type = kSoundType;
+        rate.key = kSampleRateReading;
+        rate.label = "Sample rate";
+        rate.help = "The samples a second every recording is read at: one with another rate is changed to it. Empty: the files' own, and then all of "
+                    "them need the same one.";
+        rate.least = 1;
+        rate.most = 384000;
+        rate.clear = "As in the files";
+        rate.after = [](const Values& values) {
+            return std::string(ValueOf(values, kSampleRateReading).empty() ? "Hz, the files' own" : "Hz") + ", one channel; each recording is read whole";
+        };
+        all.push_back(rate);
+
+        SettingRule text;
+        text.type = kTextType;
+        text.key = kLowerCaseReading;
+        text.label = "Read as";
+        text.help = "";
+        text.ways = {{"", "Characters", "Each character of the text is one token.", Way::Kind::Fixed},
+                     {"false", "Lower case", "Read every text in lower case, so 'A' and 'a' are one token.", Way::Kind::OnByItself}};
+        text.note = CaseNote;
+        all.push_back(text);
+
+        SettingRule counted;
+        counted.type = kNumberListType;
+        counted.key = kCountedInReading;
+        counted.label = "Counted in";
+        counted.help = "";
+        counted.ways = {{"", "Only numbers", "The numbers count nothing: the graph reads them as they are."},
+                        {"mel_frames", "This Mel's frames", "Frames of the Mel Spectrogram that reads the sounds: whole numbers, one for each character."},
+                        {"frames", "Other frames", "Frames made at another hop or sample rate: whole numbers, one for each character. They are converted to "
+                                                   "this Mel's frames; the file is not changed."},
+                        {"seconds", "Seconds", "One number for each character, such as 0.081. Use 3 decimals or more: with 2, long recordings add up too far "
+                                               "off. They are converted to this Mel's frames; the file is not changed."},
+                        {"milliseconds", "Milliseconds", "One number for each character, such as 81. They are converted to this Mel's frames; the file is not "
+                                                         "changed."}};
+        counted.note = CountedNote;
+        all.push_back(counted);
+
+        const AudioDurationsCount usual;
+        SettingRule hop;
+        hop.type = kNumberListType;
+        hop.key = kCountedHopReading;
+        hop.label = "";
+        hop.help = "Samples from one frame to the next where the numbers were made";
+        hop.least = 1;
+        hop.most = 1000000;
+        hop.first = usual.hop;
+        hop.before = "One frame every";
+        hop.after = [](const Values&) { return std::string("samples at"); };
+        hop.with = kCountedInReading;
+        hop.with_value = "frames";
+        all.push_back(hop);
+        SettingRule at = hop;
+        at.key = kCountedRateReading;
+        at.help = "The sample rate the numbers were made at";
+        at.most = 384000;
+        at.first = usual.rate;
+        at.before = "";
+        at.after = FrameText;
+        all.push_back(at);
+
+        SettingRule sound;
+        sound.type = kNumberListType;
+        sound.key = kCountedSoundReading;
+        sound.label = "In the sound";
+        sound.help = "The column of recordings its numbers count in";
+        sound.with = kCountedInReading;
+        sound.choose_from = kSoundType;
+        all.push_back(sound);
+        SettingRule of = sound;
+        of.key = kCountedTextReading;
+        of.label = "For the text";
+        of.help = "The column of texts it has a number for each character of";
+        of.choose_from = kTextType;
+        all.push_back(of);
+        return all;
+    }();
+    return rules;
+}
+
+// Whether the setting is there beside the others of its column.
+bool IsThere(const SettingRule& rule, const Values& values) {
+    if (!rule.with) return true;
+    const std::string with = ValueOf(values, rule.with);
+    return !with.empty() && (!*rule.with_value || with == rule.with_value);
+}
+
+// A type's line that says what Apply does not: where it is not a setting.
+struct TypeNote {
+    const char* type;
+    const char* title;
+    const char* key;  // said when this setting is there
+    const char* label;
+    const char* text;
+};
+constexpr TypeNote kTypeNotes[] = {
+    {kCategoryType, "Values of a Category column", "", "", ""},
+    {kNumberListType, "", kCountedInReading, "Not used?",
+     "Turn the column off when a Monotonic Alignment node finds the durations while training."},
+};
+
+std::vector<CardSetting> SettingsOfRow(const ColumnsView& view, const ColumnRow& row, const Values& values) {
+    std::vector<CardSetting> settings;
+    for (const SettingRule& rule : SettingRules()) {
+        if (row.type.id != rule.type || !IsThere(rule, values)) continue;
+        const std::string value = ValueOf(values, rule.key);
+        CardSetting setting;
+        setting.key = rule.key;
+        setting.label = rule.label;
+        setting.help = rule.help;
+        setting.before = rule.before;
+        if (rule.after) setting.after = rule.after(values);
+        if (rule.note) setting.note = rule.note(view, row, values, setting.note_warns);
+        for (const Way& way : rule.ways) {
+            if (way.kind == Way::Kind::Fixed) setting.buttons.push_back({way.word, way.help, true, false, ""});
+            else if (way.kind == Way::Kind::OnByItself) setting.buttons.push_back({way.word, way.help, value != way.value, true, value != way.value ? way.value : ""});
+            else setting.buttons.push_back({way.word, way.help, value == way.value, value != way.value, way.value});
+        }
+        if (rule.choose_from) {
+            const std::vector<std::string> names = InUse(view, rule.choose_from);
+            if (names.size() < 2) continue;
+            for (const std::string& name : names) setting.buttons.push_back({name, rule.help, name == value, name != value, name});
+        }
+        if (setting.buttons.empty()) {
+            setting.least = rule.least;
+            setting.most = rule.most;
+            if (const int number = std::atoi(value.c_str()); number > 0) setting.number = number;
+            if (setting.number) setting.clear = rule.clear;
+        }
+        settings.push_back(std::move(setting));
+    }
+    return settings;
+}
+
+CardLine MadeLine(const MadeOfSound& made) {
+    CardLine line;
+    line.label = "Becomes";
+    line.values = {made.warning.empty() ? made.words : made.words.empty() ? made.warning : made.words + ". " + made.warning};
+    line.hover = made.frames;
+    line.tone = made.warning.empty() ? CheckTone::Plain : CheckTone::Warning;
+    line.show_node = made.node;
+    line.link = made.node >= 0 ? "Show on canvas" : "Add a Mel Spectrogram";
+    return line;
+}
+
+std::vector<std::string> LinesOf(const std::string& text) {
+    std::vector<std::string> lines;
+    for (size_t from = 0; from < text.size();) {
+        const size_t to = std::min(text.find('\n', from), text.size());
+        if (to > from) lines.push_back(text.substr(from, to - from));
+        from = to + 1;
+    }
+    return lines;
+}
+
+}  // namespace
+
+bool NeedsCheck(const SetColumns& set, const ColumnReadings& readings) {
+    return std::any_of(set.begin(), set.end(), [&](const SetColumn& column) {
+        if (!column.in_use) return false;
+        if (column.type == kSoundType) return true;
+        const auto reading = column.type == kNumberListType ? readings.find(column.name) : readings.end();
+        return reading != readings.end() && reading->second.count(kCountedInReading) > 0;
+    });
+}
+
+std::string ReadWith(const ColumnsFacts& facts) {
+    std::map<std::string, std::string> parameters;
+    WriteSavedColumns({}, facts.saved, parameters);
+    std::string text;
+    for (const auto& [key, value] : parameters) text += key + "=" + value + "\n";
+    return text + facts.weight_column + "\n" + facts.feature;
+}
+
+ColumnCard CardOf(const ColumnsFacts& facts, const ColumnsView& view, const ColumnRow& row) {
+    ColumnCard card;
+    if (facts.fixed || row.type.id.empty()) return card;
+    const Values& values = ReadingOf(facts.saved, row.name);
+    card.settings = SettingsOfRow(view, row, values);
+    if (!card.settings.empty()) card.title = "Settings of a " + row.type.word + " column";
+    if (const auto made = facts.made_of.find(row.name); made != facts.made_of.end() && row.in_use && row.type.id == kSoundType)
+        card.lines.push_back(MadeLine(made->second));
+
+    const ColumnCheck* found = nullptr;
+    if (facts.check && NeedsCheck(SetOf(facts), facts.saved.readings))
+        if (const auto at = facts.check->found.columns.find(row.name); at != facts.check->found.columns.end()) found = &at->second;
+    if (found && row.in_use) {
+        for (const ColumnFact& fact : found->facts) {
+            CardLine line;
+            if (&fact == found->facts.data() || (&fact)[-1].name != fact.name) line.label = fact.name;
+            line.values = LinesOf(fact.value);
+            line.hover = fact.example.empty() ? "" : "The first: " + fact.example;
+            line.tone = fact.tone;
+            card.lines.push_back(std::move(line));
+        }
+        for (const ReadingHint& hint : found->hints) {
+            const bool taken = std::all_of(hint.settings.begin(), hint.settings.end(), [&](const auto& setting) { return ValueOf(values, setting.first.c_str()) == setting.second; });
+            card.hints.push_back({hint, taken});
+        }
+    }
+    for (const TypeNote& note : kTypeNotes) {
+        if (row.type.id != note.type) continue;
+        if (*note.title && !card.lines.empty()) card.title = note.title;
+        if (*note.key && values.count(note.key)) {
+            card.closing_label = note.label;
+            card.closing = note.text;
+        }
+    }
+    if (card.title.empty() && !card.lines.empty()) card.title = "What its cells hold";
+    return card;
+}
+
 // --- Edits -----------------------------------------------------------------
 
 void SetLoaded(ColumnsFacts& facts, const ColumnRow& row, bool loaded) {
@@ -507,6 +872,31 @@ void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type)
     facts.saved.types.erase(row.name);
     const SetColumn found = ColumnOf(facts, row);
     if (found.type != type || (found.in_use && !found.type.empty()) != row.in_use) facts.saved.types[row.name] = type;
+    if (const auto reading = facts.saved.readings.find(row.name); reading != facts.saved.readings.end()) {
+        const auto& rules = SettingRules();
+        std::erase_if(reading->second, [&](const auto& setting) {
+            return std::none_of(rules.begin(), rules.end(), [&](const SettingRule& rule) { return type == rule.type && setting.first == rule.key; });
+        });
+        if (reading->second.empty()) facts.saved.readings.erase(reading);
+    }
+}
+
+void SetReading(ColumnsFacts& facts, const ColumnRow& row, const std::string& key, const std::string& value) {
+    Values& values = facts.saved.readings[row.name];
+    if (value.empty()) values.erase(key);
+    else values[key] = value;
+    for (const SettingRule& rule : SettingRules()) {
+        if (row.type.id != rule.type || !rule.with) continue;
+        if (!IsThere(rule, values)) values.erase(rule.key);
+        else if (rule.first > 0) values.try_emplace(rule.key, std::to_string(rule.first));
+    }
+    if (values.empty()) facts.saved.readings.erase(row.name);
+}
+
+void TakeHint(ColumnsFacts& facts, const ColumnRow& row, const ReadingHint& hint) {
+    // First those that others hang on, then these: what one brings with it is the hint's own.
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto& [key, value] : hint.settings) SetReading(facts, row, key, value);
 }
 
 }  // namespace cyxwiz::data_columns_view

@@ -285,7 +285,8 @@ void TestPins(const Graph& graph) {
     Check(s.Node()->parameters == before, "and leaves the pins when told to");
 }
 
-// The Data Input becomes one of recordings while a pin was being added.
+// The node gets another list while a pin was being added, as Undo or the Apply of
+// its Data Input gives it one.
 void TestPinsOfOtherData(const Graph& graph) {
     std::cout << "The node takes other pins while the dialog is open\n";
     Screen s(graph, graph.loader);
@@ -293,17 +294,13 @@ void TestPinsOfOtherData(const Graph& graph) {
     const ImGuiID tab = s.Tab("Pins");
     s.Until([&] { return !Has(s.text, "Finding the types"); });
     s.Press(Id(Id(Id(tab, "##pins"), 1000000), "##use"));
-    const gui::MLNode* input = nullptr;
-    for (const auto& node : s.editor.GetNodes())
-        if (node.type == T::DataInput) input = &node;
-    s.editor.GetNodeForConfiguration(input->id)->parameters["file_category"] = "paired_speech";
-    s.editor.SyncParameterDrivenPins(input->id);
-    const auto outputs = s.Node()->outputs;
-    const std::string pins = s.Node()->parameters.at("pins");
-    Check(outputs.size() == 4 && s.Until([&] { return Has(s.text, "durations"); }), "the recordings' pins are shown");
+    const std::string pins = "Data: numbers(*); Labels: category(*label); remark: text(note); copy: numbers(*)";
+    s.editor.GetNodeForConfiguration(s.Node()->id)->parameters["pins"] = pins;
+    s.editor.SyncParameterDrivenPins();
+    Check(s.Node()->outputs.size() == 4 && s.Until([&] { return Has(s.text, "remark"); }), "the other list's pins are shown");
     s.dialog->Apply();
     s.Frame();
-    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == outputs[2].name && s.Node()->parameters.at("pins") == pins,
+    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == "remark" && s.Node()->parameters.at("pins") == pins,
           "and Apply does not put the older edit over them: " + s.Node()->parameters.at("pins"));
 }
 

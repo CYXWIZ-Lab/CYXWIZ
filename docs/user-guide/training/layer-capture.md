@@ -161,7 +161,7 @@ parameter gradients.
 
 ## Limits
 
-- Paired speech captures use the named sample and its lengths. Local Debug
+- Captures of sounds beside their texts use the named sample and its lengths. Local Debug
   supports one loss. Training snapshots with multiple losses omit gradients.
 
 - Data that cannot hand over an item by number (token tagging sequences,

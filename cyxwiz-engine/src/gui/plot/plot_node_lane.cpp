@@ -148,13 +148,11 @@ NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std
 namespace {
 
 // The table that lists a loaded set of files (pictures, recordings) that has no
-// table of its own; empty: `name` is no such set. Recordings listed in a file
-// with their text are read as that file, loaded or not.
+// table of its own; empty: `name` is no such set.
 std::string ListOfFiles(const std::string& name) {
     const auto& registry = DataRegistry::Instance();
     if (registry.IsArrowDataset(name) || registry.IsParquetBackedDataset(name)) return {};
-    const auto recordings = registry.CopyAudioDatasetEntry(name);
-    return registry.IsImageDataset(name) || (recordings && !recordings->paired) ? DataRegistry::ImageIndexName(name) : std::string();
+    return registry.IsImageDataset(name) || registry.IsAudioDataset(name) ? DataRegistry::ImageIndexName(name) : std::string();
 }
 
 // A loaded Data Input's table, as PlotTable reads it: in memory or kept on

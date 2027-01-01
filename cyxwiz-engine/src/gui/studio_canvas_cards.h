@@ -1,11 +1,12 @@
 #pragma once
 
-#include "../core/audio_input_presentation.h"
 #include "../core/graph_model.h"
 #include "../core/studio_canvas_detail.h"
 #include <array>
 #include <imgui.h>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace gui::studio_cards {
 
@@ -18,7 +19,7 @@ Samples CollectSamples(const std::vector<MLNode>& nodes, const std::vector<NodeL
 
 // The names of a node's output pins (none: empty) and their rows, from the card's top
 struct PinNames {
-    const std::vector<cyxwiz::audio_input_view::CanvasPinLabel>& labels;
+    const std::vector<std::string>& labels;
     float offset, pitch;
 };
 
