@@ -16,6 +16,8 @@
 
 namespace cyxwiz {
 
+struct GraphPreprocessingConfig;
+
 enum class CodeFramework {
     PyTorch,
     TensorFlow,
@@ -100,6 +102,9 @@ struct CodeExportOptions {
     // none), from a compile the caller already ran. Unset: the export
     // compiles the graph once to find it.
     std::optional<int> output_activation_left_out_node_id;
+    // What the trained model in use reads its data by, null without one: where
+    // it measured this graph's Normalize, the code has the mean and std it keeps.
+    const GraphPreprocessingConfig* trained_preprocessing = nullptr;
 };
 
 // A PyTorch module of the exported GeneratedModel and the node it comes

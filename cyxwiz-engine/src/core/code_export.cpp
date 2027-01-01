@@ -24,6 +24,7 @@
 #include "model_builder.h"
 #include "node_metadata_registry.h"
 #include "noise_removal.h"
+#include "normalize_divisor.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
 #include "rl/engine_terms.h"
@@ -39,6 +40,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -918,6 +920,12 @@ private:
     std::string PyTorchOptimizerSetup() const;
     std::string PyTorchPenaltyLines() const;
     std::string PyTorchStepLines() const;
+    // The example code's line that scales the data as the graph's Normalize
+    // does: by its numbers where they are set or a trained model keeps them,
+    // else a line that asks for them. `unpacked`: what the code has read, as the
+    // loop unpacks it, the data first. Empty without a Normalize, and for audio,
+    // whose steps the header names.
+    std::string NormalizeLine(const std::string& indent, std::string unpacked, bool torch) const;
     std::string GenerateTensorFlowCode(const std::vector<int>& sorted_ids);
     std::string GenerateKerasCode(const std::vector<int>& sorted_ids);
     std::string GeneratePyCyxWizCode(const std::vector<int>& sorted_ids);
@@ -1094,6 +1102,8 @@ private:
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
     csv_export::Recipe csv_;
+    std::optional<GraphPreprocessingConfig> normalize_;  // the graph's Normalize, which the example code scales by
+    bool normalizes_pictures_ = false;
     std::optional<csv_export::OptimizerSettings> selected_optimizer_;
     float warmup_ratio_ = 0.0f;
     float min_lr_ratio_ = 0.0f;
@@ -1484,6 +1494,23 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
                 return out;
             }
         }
+    }
+    // A script that reads the file scales by itself (csv_classifier_export.h).
+    normalize_.reset();
+    for (const MLNode& node : nodes_) {
+        if (node.type != NodeType::Normalize || !csv_.settings.empty() || !AudioStepsNote(nodes_, links_).empty() ||
+            std::none_of(links_.begin(), links_.end(), [&](const NodeLink& link) { return link.from_node == node.id; }))
+            continue;
+        normalize_ = compiled().preprocessing;
+        if (!normalize_->has_normalization) normalize_->norm_node_name = node.name;
+        normalizes_pictures_ = compiled().preprocessing_domain == PreprocessingDomain::Image ||
+                               compiled().loader_pins.PicturesOf(normalize_->norm_part) != nullptr;
+        const GraphPreprocessingConfig* kept = options_.trained_preprocessing;
+        if (kept && kept->norm_measured && normalize_->NormalizeMeasuresAtRunStart() && kept->norm_statistics == "training" &&
+            kept->norm_node_id == normalize_->norm_node_id && kept->norm_part == normalize_->norm_part &&
+            kept->norm_per_channel == normalize_->norm_per_channel && kept->norm_per_column == normalize_->norm_per_column)
+            normalize_ = *kept;
+        break;
     }
     if (selected_optimizer_ && framework == CodeFramework::PyCyxWiz && csv_.settings.empty()) {
         out.code = BlockedCodegenConfiguration("PyCyxWiz", selected_optimizer_->name +
@@ -3727,6 +3754,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     const std::string unpacked = batch + (!given ? ", " + target : ArgumentNames(batch).size() == 1 ? "," : "") +
                                  (masked ? ", " + target + "_lengths" : std::string());
     code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
+    code += NormalizeLine("    #         ", unpacked, true);
     code += "    #         optimizer.zero_grad()\n";
     code += "    #         output = model(" + batch + ")\n";
     if (masked && LossTargetsLog1p(loss_node->parameters))
@@ -3866,6 +3894,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     code += "    # Example training loop:\n";
     code += "    # for epoch in range(num_epochs):\n" + each_epoch;
     code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
+    code += NormalizeLine("    #         ", unpacked, true);
     code += "    #         optimizer.zero_grad()\n";
     code += "    #         " + outputs + " = model(" + batch + ")\n";
     // A made target's lengths: the text's, counted as the forward counts them.
@@ -3890,6 +3919,47 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     code += "    #         loss.backward()\n";
     code += PyTorchStepLines();
     return code;
+}
+
+std::string GraphCodeExporter::NormalizeLine(const std::string& indent, std::string unpacked, bool torch) const {
+    if (!normalize_) return {};
+    if (unpacked.ends_with(',')) unpacked.pop_back();  // a batch of one part
+    const GraphPreprocessingConfig& scale = *normalize_;
+    const std::string node = "# Normalize '" + OnOneLine(scale.norm_node_name) + "'";
+    std::string values = unpacked.substr(0, unpacked.find(','));
+    if (named_source_) {
+        std::vector<std::string> pins;
+        for (const auto& pin : named_source_->outputs) pins.push_back(pin.name);
+        const size_t at = static_cast<size_t>(std::find(pins.begin(), pins.end(), scale.norm_part) - pins.begin());
+        values = at < pins.size() ? ExportPartNames(pins)[at] : std::string();
+        if (!values.empty() && !ArgumentNames(unpacked).count(values)) return {};  // nothing in the code reads the part
+    }
+    if (!scale.has_normalization || values.empty())
+        return indent + node + " is not in this code: compile the graph to see what it scales\n";
+    const bool channels = scale.norm_per_channel || (!scale.norm_per_column && !scale.norm_channel_mean.empty());
+    const auto number = [](float value) {  // the shortest text that reads back as it
+        char text[32];
+        return std::string(text, std::to_chars(text, text + sizeof(text), value).ptr);
+    };
+    std::string mean = "mean", std_dev = "std", note = node + (normalizes_pictures_ ? " on pixels of 0 to 1" : "");
+    if (!scale.norm_channel_mean.empty() && scale.norm_channel_mean.size() == scale.norm_channel_std.size()) {
+        mean.clear(), std_dev.clear();
+        for (size_t i = 0; i < scale.norm_channel_mean.size(); ++i) {
+            mean += (i ? ", " : "") + number(scale.norm_channel_mean[i]);
+            std_dev += (i ? ", " : "") + number(NormalizeDivisor(scale.norm_channel_std[i]));
+        }
+        for (std::string* list : {&mean, &std_dev})
+            *list = torch ? "torch.tensor([" + *list + "])" + (channels ? ".view(-1, 1, 1)" : "") : "[" + *list + "]";
+    } else if (scale.norm_statistics == "same" || (scale.norm_statistics == "training" && scale.norm_measured)) {
+        mean = number(scale.norm_mean);
+        std_dev = number(NormalizeDivisor(scale.norm_std));
+    } else {
+        note += std::string(": put its mean and std here") +
+                (channels ? ", a pair for each channel" : scale.norm_per_column ? ", a pair for each column" : "") +
+                "; a run measures them on the training rows";
+    }
+    if (scale.norm_measured) note += ": as the trained model measured them";
+    return indent + values + " = (" + values + " - " + mean + ") / " + std_dev + "  " + note + "\n";
 }
 
 const MLNode* GraphCodeExporter::FindExportOptimizerNode() const {
@@ -4298,6 +4368,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
 
     code += "    # TODO: Add your training data here\n";
     code += "    # Example training:\n";
+    code += NormalizeLine("    # ", "x_train", false);
     code += std::string("    # model.fit(x_train, ") + (LearnsData() ? "x_train" : "y_train") +
             ", epochs=10, batch_size=32, validation_split=0.2)\n";
 
@@ -4417,6 +4488,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
 
     code += "# TODO: Add your training data here\n";
     code += "# Example training:\n";
+    code += NormalizeLine("# ", "x_train", false);
     code += "# history = model.fit(\n";
     code += LearnsData() ? "#     x_train, x_train,\n" : "#     x_train, y_train,\n";
     code += "#     epochs=10,\n";
@@ -4937,6 +5009,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "    print('Using device', cx.Device.get_current_device().get_info().name)\n\n";
 
     code += "    # TODO: Load your training data here\n";
+    code += NormalizeLine("    # ", "your_data", false);
     code += "    # x_train = cx.Tensor(your_data)\n";
     code += LearnsData() ? "    # y_train = x_train  # the loss compares the model with its own input\n"
                          : "    # y_train = cx.Tensor(your_labels)\n";

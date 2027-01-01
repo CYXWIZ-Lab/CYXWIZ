@@ -1100,6 +1100,92 @@ void TestExport() {
     Check(Has(without, "def load_csv(") && Has(without, "\"c\",\n            \"type\"") && Compiled(chosen).input_shape == std::vector<size_t>{7}, "    nor does it, as the Engine, read a column that was chosen as another type " + error);
 }
 
+// The example loop scales the data as the graph's Normalize does, before the
+// model and its loss read it, or asks for the numbers.
+void TestExportNormalize() {
+    using cyxwiz::CodeFramework;
+    std::string error;
+    const auto code = [&error](const Model& m, CodeFramework framework = CodeFramework::PyTorch, const cyxwiz::GraphPreprocessingConfig* trained = nullptr) {
+        cyxwiz::CodeExportOptions options;
+        options.trained_preprocessing = trained;
+        return cyxwiz::ExportGraphCodeChecked(m.g.nodes, m.g.links, framework, error, options);
+    };
+    // `pin` through a Normalize to the model; its answer is `answer`, empty: what the Normalize gives.
+    const auto scaled = [](Model m, const std::string& pin, const std::string& answer, int last, const Params& settings, T loss = T::MSELoss) {
+        const int scale = m.OnPin(pin, T::Normalize, "Scale", settings);
+        const int error_of = m.Loss(loss, "Error", m.After(m.After(scale, T::Dense, "Narrow", Units(2)), T::Dense, "Out", Units(last)), answer);
+        if (answer.empty()) m.g.Link(scale, error_of, 0, 1);
+        return m;
+    };
+    const Params same = {{"statistics", "same"}, {"mean", "0.5"}, {"std", "0.25"}}, one = {{"statistics", "training"}}, each = {{"statistics", "training"}, {"per", "column"}};
+    const Params labelled = {{"label_column", "label"}};
+    const auto pictures = [](const Params& settings) { return OfPictures([&settings](Model& m, int from) { return m.After(m.After(m.After(from, T::Normalize, "Scale", settings), T::Conv2D, "Draw", Filters(3)), T::Flatten, "Flat"); }); };
+    const std::string by_hand = "data = (data - 0.5) / 0.25  # Normalize 'Scale'\n";
+    Model two = scaled(On("values: numbers(a, b, c, d, e, f); more: numbers(s, t)"), "values", "values", 6, same);
+    two.Loss(T::MSELoss, "More", two.OnPin("values", T::Dense, "Out of more", Units(2)), "more");
+    for (const auto& [what, m, line] : std::vector<std::tuple<std::string, Model, std::string>>{
+             {"a table that learns itself", scaled(On(kData), "Data", "Data", 6, same), by_hand},
+             {"    its answer through the Normalize too", scaled(On(kData), "Data", "", 6, same), by_hand},
+             {"a table with classes", scaled(On("", labelled), "Data", "Labels", 2, same, T::CrossEntropyLoss), by_hand},
+             {"a pin with a name", scaled(On("values: numbers(a, b, c); more: numbers(r)"), "values", "more", 1, same), "values = (values - 0.5) / 0.25  # Normalize 'Scale'\n"},
+             {"several losses", two, "values = (values - 0.5) / 0.25  # Normalize 'Scale'\n"},
+             {"pictures", pictures(same), "data = (data - 0.5) / 0.25  # Normalize 'Scale' on pixels of 0 to 1\n"},
+             {"pictures by ImageNet", pictures({{"statistics", "imagenet"}}), "data = (data - torch.tensor([0.485, 0.456, 0.406]).view(-1, 1, 1)) / torch.tensor([0.229, 0.224, 0.225]).view(-1, 1, 1)  # Normalize 'Scale' on pixels of 0 to 1\n"},
+             {"the training rows, not measured yet", scaled(On(kData), "Data", "Data", 6, one), "data = (data - mean) / std  # Normalize 'Scale': put its mean and std here; a run measures them on the training rows\n"},
+             {"    for each column", scaled(On(kData), "Data", "Data", 6, each), "put its mean and std here, a pair for each column; a run measures"},
+             {"    for each channel", pictures({{"statistics", "training"}, {"per", "channel"}}), "put its mean and std here, a pair for each channel; a run measures"}}) {
+        const std::string script = code(m);
+        const size_t at = script.find(line), unpacked = script.find("for batch_idx"), read = script.find(" = model(", unpacked);
+        Check(at != std::string::npos && at > unpacked && at < read, "the script scales " + what + " before the model reads it " + error + Loop(script) + Errors(Compiled(m)));
+    }
+
+    // Measured by the model in use: its numbers, and only for this Normalize as it is set now.
+    for (const Params& settings : {one, each}) {
+        const Model m = scaled(On(kData), "Data", "Data", 6, settings);
+        const Run run = Train(Compiled(m), 1);
+        const auto& kept = run.executor->GetConfig().preprocessing;
+        const std::string script = code(m, CodeFramework::PyTorch, &kept);
+        std::string numbers;
+        const size_t from = script.find("data = (data - "), to = script.find('\n', from);
+        if (from != std::string::npos) numbers = script.substr(from, to - from);
+        std::vector<float> read;
+        for (size_t i = 15; i < numbers.size() && numbers[i] != '#'; ++i)
+            if (std::isdigit(static_cast<unsigned char>(numbers[i])) || (numbers[i] == '-' && i + 1 < numbers.size() && std::isdigit(static_cast<unsigned char>(numbers[i + 1])))) {
+                size_t used = 0;
+                read.push_back(std::stof(numbers.substr(i), &used));
+                i += used;
+            }
+        std::vector<float> expected = kept.norm_per_column ? kept.norm_channel_mean : std::vector<float>{kept.norm_mean};
+        const auto& divisors = kept.norm_channel_std;
+        if (kept.norm_per_column) expected.insert(expected.end(), divisors.begin(), divisors.end());
+        else expected.push_back(kept.norm_std);
+        Check(run.error.empty() && kept.norm_measured && read == expected && Has(numbers, "torch.tensor") == kept.norm_per_column && !Has(numbers, "view") && Has(numbers, "as the trained model measured them"), "the script has the numbers the trained model keeps: " + numbers + run.error);
+        const std::string other = code(scaled(On(kData), "Data", "Data", 6, settings == one ? each : one), CodeFramework::PyTorch, &kept);
+        Check(Has(other, "put its mean and std here"), "    and not those of a Normalize that is set another way");
+        Model moved = m;
+        for (auto& node : moved.g.nodes)
+            if (node.name == "Scale") node.id += 500;
+        for (auto& link : moved.g.links) {
+            const int scale = [&m] { for (const auto& node : m.g.nodes) if (node.name == "Scale") return node.id; return -1; }();
+            if (link.from_node == scale) link.from_node += 500;
+            if (link.to_node == scale) link.to_node += 500;
+        }
+        Check(Has(code(moved, CodeFramework::PyTorch, &kept), "put its mean and std here"), "    nor those of another Normalize");
+        Check(Has(code(scaled(On(kData), "Data", "Data", 6, same), CodeFramework::PyTorch, &kept), by_hand), "    nor in place of numbers set by hand");
+    }
+
+    // The other frameworks, and a script that reads the file, scale it once.
+    const Model plain = scaled(On(kData), "Data", "Data", 6, same);
+    Check(Has(code(plain, CodeFramework::TensorFlow), "# x_train = (x_train - 0.5) / 0.25  # Normalize 'Scale'\n"), "TensorFlow's example scales it too " + error);
+    Check(Has(code(plain, CodeFramework::Keras), "# x_train = (x_train - 0.5) / 0.25  # Normalize 'Scale'\n"), "and Keras's " + error);
+    Check(Has(code(plain, CodeFramework::PyCyxWiz), "# your_data = (your_data - 0.5) / 0.25  # Normalize 'Scale'\n"), "and PyCyxWiz's " + error);
+    Model file = plain;
+    file.Set("Rows", "source_type", "file"), file.Set("Rows", "file_type", "csv");
+    const std::string reads = code(file);
+    Check(Has(reads, "def load_csv(") && !Has(reads, "# Normalize 'Scale'"), "a script that reads the file scales it itself, once " + error);
+    Check(!Has(code(Squeezed(std::string("in: numbers(") + kSix + "); said: text(words)", "in", "in")), "Normalize"), "a graph without a Normalize says nothing of one");
+}
+
 }  // namespace
 
 int main() {
@@ -1133,6 +1219,7 @@ int main() {
         TestBalance();
         TestKeptRows();
         TestExport();
+        TestExportNormalize();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());
     }

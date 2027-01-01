@@ -167,6 +167,14 @@ definition, loss and optimizer, not the trained weights. PyTorch writes the
 training loop as comments, PyCyxWiz writes a `train` method, and TensorFlow
 and Keras compile the model and leave `fit` commented out.
 
+The example code scales the data as the graph's **Normalize** node does, before
+the model and the loss read it. It has the mean and std that are set on the
+node, or those of the trained model in use, when that model measured them for
+the same node. Otherwise the line says that you have to put them there: a run
+measures them on the training rows, and the code has not seen those rows. For
+audio, the steps at the top of the file name the Normalize instead. Code
+that reads the graph's CSV file itself measures them as a run does.
+
 ### What each framework writes
 
 | Framework | The model | Branches and merges | Loss and optimizer |
