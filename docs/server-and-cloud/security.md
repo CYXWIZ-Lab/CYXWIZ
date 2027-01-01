@@ -56,7 +56,7 @@ machines and networks you control, for people you trust.
 | Gap | What it means for you |
 | --- | --- |
 | **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. The HTTP API refuses requests that a web page makes. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
-| **No sandbox.** A job runs inside the daemon process, with its user's rights and network. The Docker sandbox code is not used. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
+| **No sandbox.** A job runs inside the daemon process, with its user's rights and network. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
 | **No TLS on the node's own ports.** The P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
 | **No limits on what a job asks for** beyond the admission check (memory, verified device). | A large or malformed graph can tie up the node until the reservation ends. |
 | **CyxCloud storage nodes**: their shard port is plain on the network; the shared secret that guards it travels in clear. | Keep storage nodes and the gateway on a private network. See [CyxCloud architecture](cyxcloud/architecture.md#who-a-node-is). |

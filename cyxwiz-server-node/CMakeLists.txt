@@ -147,8 +147,6 @@ set(DAEMON_SOURCES
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
     src/api/rate_limiter.cpp
-    # Security
-    src/security/docker_manager.cpp
     # P2P Authentication
     src/auth/p2p_jwt_validator.cpp
 )
@@ -977,7 +975,6 @@ if(CYXWIZ_BUILD_TESTS)
         tests/test_security.cpp
         src/api/api_key_manager.cpp
         src/api/rate_limiter.cpp
-        src/security/docker_manager.cpp
     )
 
     # api_key_manager.cpp draws through the header-only cyxwiz/portable_random.h;
