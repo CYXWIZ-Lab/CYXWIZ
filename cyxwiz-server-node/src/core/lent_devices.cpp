@@ -55,6 +55,7 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
 std::mutex g_mutex;
 std::optional<std::vector<LentPath>> g_paths;
 std::string g_problem;
+std::filesystem::path g_job_program;
 std::vector<NodeDeviceMemory> g_memory;
 
 }  // namespace
@@ -188,6 +189,22 @@ void SetLentProblem(std::string problem) {
 std::string LentProblem() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_problem;
+}
+
+void SetJobProgram(std::filesystem::path program) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_job_program = std::move(program);
+}
+
+std::string JobProgramProblem() {
+    std::filesystem::path program;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        program = g_job_program;
+    }
+    std::error_code ec;
+    if (program.empty() || std::filesystem::is_regular_file(program, ec)) return {};
+    return "the program that trains jobs, cyxwiz-node-job, is missing";
 }
 
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices) {

@@ -226,6 +226,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     }
     if (memory_.Get().takes_part) {  // else nobody wants it lent
         facts.devices_problem = core::LentProblem();
+        facts.program_problem = core::JobProgramProblem();
         facts.disk_problem = DiskKeepsItOffOffer();
     }
     facts.jobs = static_cast<int>(core::JobsOfThisNode().NotEnded());

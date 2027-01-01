@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -82,6 +83,11 @@ std::optional<std::vector<LentPath>> GetLentPaths();
 // way. SetLentPaths clears it.
 void SetLentProblem(std::string problem);
 std::string LentProblem();
+
+// The program that trains jobs, by its full path. Without it (a virus scanner can take it
+// away at any time) every job would fail, so no job gets in and nobody is offered this node.
+void SetJobProgram(std::filesystem::path program);
+std::string JobProgramProblem();  // empty: it is there
 
 // The memory of this machine's devices, read once at start: reading it again
 // could switch the backend under a running job.

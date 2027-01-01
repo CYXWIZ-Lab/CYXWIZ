@@ -219,6 +219,12 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
         status.since = 0;
         return status;
     }
+    if (!facts.program_problem.empty()) {
+        status.text = "Nobody can reserve this machine: " + Sentence(facts.program_problem);
+        status.next_step = "Install the node again. If it goes missing once more, a virus scanner may have taken it away.";
+        status.since = 0;
+        return status;
+    }
     if (!facts.disk_problem.empty()) {
         status.text = "Nobody can reserve this machine: " + Sentence(facts.disk_problem);
         status.next_step = "Make room on the disk with the jobs' data, connect it again if it is away, or name another folder "

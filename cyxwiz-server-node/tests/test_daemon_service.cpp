@@ -618,6 +618,29 @@ TEST_CASE("A node that its owner took offline is offered to nobody, also after a
     CHECK(JobLimits().offline_since == 0);
 }
 
+TEST_CASE("A node without the program that trains jobs is offered to nobody", "[daemon_service]") {
+    Checked machine(true);
+    Central central;
+    core::NodeMemoryFile memory;
+    Daemon daemon(central.Address(), memory);
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
+    daemon.server.StartHeartbeat(1);
+    REQUIRE(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
+
+    TempDir dir;
+    std::filesystem::create_directories(dir.path);
+    const auto program = dir.path / "cyxwiz-node-job";
+    core::SetJobProgram(program);  // as when a virus scanner took it away
+    CHECK(Within(std::chrono::seconds(60), [&] { return !central.offered; }));
+    const auto status = daemon.Status().node();
+    CHECK(status.state() == wire::NODE_STATE_NEEDS_ATTENTION);
+    CHECK(status.text().find("cyxwiz-node-job, is missing") != std::string::npos);
+
+    std::ofstream(program) << "it is back";
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
+    core::SetJobProgram({});
+}
+
 TEST_CASE("A card that its owner keeps busy is offered to nobody", "[daemon_service][own_work]") {
     Log log;
     Checked machine(true);

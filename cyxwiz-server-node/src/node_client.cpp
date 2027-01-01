@@ -68,7 +68,7 @@ namespace {
 bool LendsItself() {
     const auto& limits = JobLimits();
     return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty() &&
-           DiskKeepsItOffOffer().empty();
+           core::JobProgramProblem().empty() && DiskKeepsItOffOffer().empty();
 }
 
 const char* const kServerTooOld = "It is older than this node and signs no tickets that the node can check. It has to be updated";

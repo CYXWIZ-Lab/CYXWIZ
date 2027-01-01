@@ -594,8 +594,9 @@ int main(int argc, char** argv) {
 #else
         const auto job_program = program.parent_path() / "cyxwiz-node-job";
 #endif
-        if (std::error_code ec; !std::filesystem::is_regular_file(job_program, ec)) {
-            spdlog::error("The program that trains jobs is not there: {}. Every job will fail; install the node again",
+        cyxwiz::servernode::core::SetJobProgram(job_program);
+        if (!cyxwiz::servernode::core::JobProgramProblem().empty()) {
+            spdlog::error("The program that trains jobs is not there: {}. This node takes no jobs; install it again",
                           cyxwiz::PathText(job_program));
         }
         auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id, job_program);

@@ -2138,6 +2138,14 @@ TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][
     REQUIRE(end_of("next_job_2"));
     REQUIRE(update.has_error());
     CHECK(update.error().error_message() == "This node cannot train now: The card has not passed its check.");
+    core::SetLentProblem({});
+    core::SetJobProgram(std::filesystem::path(CYXWIZ_NODE_JOB).parent_path() / "not-there");
+    REQUIRE(send_next());
+    REQUIRE(end_of("next_job_2"));
+    REQUIRE(update.has_error());
+    CHECK(update.error().error_message() ==
+          "This node cannot train now: the program that trains jobs, cyxwiz-node-job, is missing.");
+    core::SetJobProgram(CYXWIZ_NODE_JOB);
     const auto route = cyxwiz::servernode::NodeJobRoute();
     REQUIRE(route);
     core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull * 1024 * 1024 * 1024}});

@@ -415,6 +415,9 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem);
         }
+        if (const auto problem = cyxwiz::servernode::core::JobProgramProblem(); !problem.empty()) {
+            return refuse("This node cannot train now: " + problem + ".");
+        }
         // What fills the disk can be this reservation's own data, which goes with its earlier job
         if (const auto problem = has_its_place ? "" : cyxwiz::servernode::DiskProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem + ".");
@@ -987,6 +990,12 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         std::queue<cyxwiz::protocol::TrainingUpdate> update_queue;
         std::mutex queue_mutex;
         std::condition_variable queue_cv;
+        const auto to_engine = [&](cyxwiz::protocol::TrainingUpdate&& update) {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            if (update_queue.size() >= 1000) return;  // its Engine does not listen
+            update_queue.push(std::move(update));
+            queue_cv.notify_one();
+        };
 
     // remote://: fetch the graph's dataset files from the Engine, then train
     // like a local job (TOFIX118 P2, whole-file shipping). Supplied Test
@@ -1116,12 +1125,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     (*prog->mutable_metrics())[key] = value;
                 }
 
-                // Queue update for streaming
-                {
-                    std::lock_guard<std::mutex> lock(queue_mutex);
-                    update_queue.push(std::move(update));
-                }
-                queue_cv.notify_one();
+                to_engine(std::move(update));
             };
 
         // Resume checkpoints (TOFIX118 P4e-3): tell the Engine each one the
@@ -1138,10 +1142,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 ckpt->set_weights_size(0);
                 ckpt->set_checkpoint_hash(model_sha256);
                 (*ckpt->mutable_metrics_at_checkpoint())["next_batch"] = next_batch;
-                std::lock_guard<std::mutex> lock(queue_mutex);
-                if (update_queue.size() >= 1000) return;  // its Engine does not listen
-                update_queue.push(std::move(update));
-                queue_cv.notify_one();
+                to_engine(std::move(update));
             };
 
         job_callbacks.memory = [this, session](const std::string& job_id, std::uint64_t bytes,

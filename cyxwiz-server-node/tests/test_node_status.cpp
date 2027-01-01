@@ -140,6 +140,13 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Check the devices, or choose again what you lend.";
         kind = NodeStep::CheckOrChoose;
     }
+    SECTION("the program that trains jobs is gone") {
+        facts.program_problem = "the program that trains jobs, cyxwiz-node-job, is missing";
+        title = "Needs attention";
+        text = "Nobody can reserve this machine: the program that trains jobs, cyxwiz-node-job, is missing.";
+        step = "Install the node again. If it goes missing once more, a virus scanner may have taken it away.";
+        kind = NodeStep::None;
+    }
     SECTION("the disk has no room for a job") {
         facts.disk_problem = "the disk of this node is full, up to what it keeps free for its owner";
         title = "Needs attention";
