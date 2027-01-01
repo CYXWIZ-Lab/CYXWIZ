@@ -2,6 +2,7 @@
 
 #include "code_export.h"
 #include "column_role_exclusions.h"
+#include "data_parts.h"
 #include "loader_settings_export.h"
 #include "loss_node_types.h"
 #include "pycyxwiz_device_export.h"
@@ -141,8 +142,15 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     if (regression && ((!own_rows && param(*order[end - 3], "units", "64") != "1") || LossTargetsLog1p(loss.parameters)))
         return {{}, "CSV regression requires a single Dense output and untransformed numeric targets."};
     bool readable = true;
-    const auto excluded = RoleKeptOutColumns(input, label, &readable);
+    auto excluded = RoleKeptOutColumns(input, label, &readable);
     if (!readable) return {{}, "Cannot export CSV training with unreadable Data Input column_roles. Check column roles."};
+    // The Data pin of a saved list: the columns it names, or those that no
+    // other pin does.
+    const std::vector<DataPin> pins = ReadablePins(param(loader, kPinsParameter, ""));
+    const std::vector<std::string> columns = pins.empty() ? std::vector<std::string>{} : pins.front().columns;
+    for (const DataPin& pin : pins)
+        for (const std::string& column : pin.columns)
+            if (columns.empty() && column != label) excluded.emplace_back(column, "pin");
     float beta = 1.0f;
     if (loss.type == NodeType::SmoothL1Loss || loss.type == NodeType::HuberLoss) {
         const auto value = param(loss, "beta", "1.0");
@@ -204,6 +212,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")}
     };
     if (own_rows) settings["answer"] = "input";  // the loss compares the model with the row it read
+    if (!columns.empty()) settings["columns"] = columns;
     if (selected) {
         settings["optimizer"] = selected->name;
         settings["lr"] = selected->rate;
@@ -225,6 +234,7 @@ inline constexpr char kLoader[] = R"PY(
 OBJECTIVE = CONFIG["objective"]
 BETA = CONFIG["beta"]
 OWN_ROWS = CONFIG.get("answer") == "input"
+COLUMNS = CONFIG.get("columns")  # of the Data Loader's pin. None: every one
 def load_csv(path, *, include_names=False):
     from array import array
     features, labels = array("f"), array("d" if REGRESSION else "q")
@@ -236,7 +246,10 @@ def load_csv(path, *, include_names=False):
             raise ValueError(f"Expected distinct feature columns and label {CONFIG['label']!r}")
         label = header.index(CONFIG["label"]) if CONFIG["label"] in header else -1
         excluded = dict(CONFIG["excluded"])
-        indices = [i for i, name in enumerate(header) if i != label and name not in excluded]
+        if COLUMNS and not set(COLUMNS) <= set(header):
+            raise ValueError(f"The CSV has no column {sorted(set(COLUMNS) - set(header))}")
+        indices = [i for i, name in enumerate(header)
+                   if i != label and name not in excluded and (not COLUMNS or name in COLUMNS)]
         if not indices:
             raise ValueError("No CSV features remain after applying Data Input column roles")
         if OWN_ROWS and classes != len(indices):
@@ -251,7 +264,7 @@ def load_csv(path, *, include_names=False):
                 raise ValueError(f"CSV line {rows.line_num}: wrong column count")
             try:
                 target = 0 if OWN_ROWS else (float if REGRESSION else int)(row[label])
-                if excluded or OWN_ROWS:
+                if excluded or OWN_ROWS or COLUMNS:
                     features.extend(float(row[i]) for i in indices)
                 else:
                     row.pop(label)
@@ -348,6 +361,8 @@ def _contract():
     contract = ["csv-v1", _FRAMEWORK, CONFIG["task"], CONFIG["label"], CONFIG["scale"], CONFIG["layers"]]
     if CONFIG["excluded"]:
         contract.append(CONFIG["excluded"])
+    if COLUMNS:
+        contract.append(COLUMNS)
     return json.dumps(contract)
 
 

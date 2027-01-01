@@ -934,6 +934,11 @@ void TestExport() {
         const std::string script = code(graph);
         Check(Has(script, "for batch_idx, " + batch) && Has(script, compared), "a script compares " + batch + " with what the model makes of it " + error + Loop(script));
     }
+    // A script that reads the CSV file itself takes the columns of the pin.
+    Model file = Squeezed(kData, "Data", "Data");
+    file.Set("Rows", "source_type", "file"), file.Set("Rows", "file_type", "csv");
+    const std::string whole = code(file);
+    Check(Has(whole, "def load_csv(") && Has(whole, "\"columns\": [\n        \"a\",\n        \"b\",") && Has(whole, "\"f\"\n    ]"), "a script that reads the file takes the columns the pin names, and no other " + error);
 }
 
 }  // namespace
