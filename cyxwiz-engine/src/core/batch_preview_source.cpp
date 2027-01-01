@@ -222,6 +222,7 @@ private:
         std::shared_ptr<const LabelPolicy> labels;
         const auto pins = MakePinsBatcher(config, table->GetArrowTable(), label, config.batch_size, labels);
         (void)pins->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), stopped);
+        pins->TellRun(config);
         if (config.preprocessing.NormalizeMeasuresAtRunStart()) {
             if (!MeasureNormalizationOnTrain(*pins, config.preprocessing, why)) {
                 why = "Normalize could not measure the training rows: " + why;

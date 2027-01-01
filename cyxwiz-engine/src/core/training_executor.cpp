@@ -1228,6 +1228,7 @@ void TrainingExecutor::Train(
             config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(
                 checkpoint ? checkpoint->Preparation().fitted_steps : no_steps, source.empty(),
                 [this] { return stop_requested_.load(); });
+            active_train_ibatcher->TellRun(config_);
             if (checkpoint) source_steps = checkpoint->Preparation().fitted_steps;
             from_checkpoint = !source.empty();
             // Compare the columns the batchers actually emit, after removing

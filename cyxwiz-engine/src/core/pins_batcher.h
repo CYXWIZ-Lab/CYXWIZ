@@ -98,6 +98,7 @@ public:
     // or fitted here, then the order of the rows is known.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                const std::function<bool()>& stopped = {}) override;
+    void TellRun(TrainingConfiguration& config) const override;
 
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     std::optional<std::vector<size_t>> PhaseItems() const override { return Part(order_.Phase()); }

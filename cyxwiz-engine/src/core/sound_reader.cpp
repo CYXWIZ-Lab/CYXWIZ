@@ -17,13 +17,18 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
 #include <filesystem>
 #include <list>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -63,10 +68,11 @@ std::shared_ptr<const ColumnSounds> FindSounds(const arrow::ChunkedArray& column
                                  ". Write each file's path inside the folder of the table's file.");
     std::vector<uint32_t> file_of;
     std::vector<std::string> files = DifferentFiles(std::move(paths), file_of);
-    for (uint32_t& of : sounds->of_row) {
-        if (of != kNoName) of = path_of[of];
+    for (uint32_t& of : path_of)
         if (of != kNoName) of = file_of[of];
-    }
+    for (uint32_t& of : sounds->of_row)
+        if (of != kNoName) of = path_of[of];
+    for (size_t i = 0; i < names.size(); ++i) sounds->of_name.emplace_back(names[i], path_of[i]);
 
     DataRegistry::AudioDatasetEntry& entry = sounds->entry;
     entry.folder_path = folder;
@@ -78,6 +84,153 @@ std::shared_ptr<const ColumnSounds> FindSounds(const arrow::ChunkedArray& column
     if (!entry.files.empty()) LoadAudioManifest(entry, progress);
     return sounds;
 }
+
+// The sounds of `column` out of those of another one; null when that one does
+// not name them all, or `rate` is the usual one and would be another for these.
+std::shared_ptr<const ColumnSounds> AmongThose(const ColumnSounds& known, const arrow::ChunkedArray& column, int rate) {
+    if (!known.entry.manifest) return nullptr;
+    std::unordered_map<std::string_view, uint32_t> file_of;
+    for (const auto& [name, file] : known.of_name) file_of.emplace(name, file);
+    auto sounds = std::make_shared<ColumnSounds>();
+    auto manifest = std::make_shared<AudioManifest>();
+    sounds->entry.folder_path = known.entry.folder_path;
+    sounds->entry.target_sr = known.entry.target_sr;
+    sounds->entry.clip_mode = known.entry.clip_mode;
+    std::vector<uint32_t> place(known.entry.files.size(), kNoName), of_name;
+    for (const std::string_view name : DifferentNames(column, {}, sounds->of_row)) {
+        const auto found = file_of.find(name);
+        if (found == file_of.end()) return nullptr;
+        uint32_t file = found->second;
+        if (file != kNoName && place[file] == kNoName) {
+            place[file] = static_cast<uint32_t>(manifest->rows.size());
+            manifest->rows.push_back(known.entry.manifest->rows[file]);
+            sounds->entry.files.push_back(known.entry.files[file]);
+        }
+        of_name.push_back(file == kNoName ? kNoName : place[file]);
+    }
+    for (uint32_t& of : sounds->of_row)
+        if (of != kNoName) of = of_name[of];
+    if (rate <= 0 && UsualRate(*manifest) != known.entry.target_sr) return nullptr;
+    if (!manifest->rows.empty()) sounds->entry.manifest = std::move(manifest);
+    return sounds;
+}
+
+// The last few columns whose sounds were asked for. The lock is held to look at
+// the list, never while files are: who needs sounds that another caller is
+// reading waits for that caller, and who may not wait does not.
+class KeptColumns {
+public:
+    static KeptColumns& Instance() {
+        static KeptColumns kept;
+        return kept;
+    }
+
+    std::shared_ptr<const ColumnSounds> Known(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate) {
+        std::vector<std::shared_ptr<const ColumnSounds>> others;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto one = Find(column, folder, rate); one != kept_.end()) {
+                if (!one->problem.empty()) throw std::runtime_error(one->problem);
+                if (one->sounds) kept_.splice(kept_.begin(), kept_, one);
+                return one->sounds;
+            }
+            for (const Kept& one : kept_)
+                if (one.sounds && one.folder == folder && one.rate == rate) others.push_back(one.sounds);
+        }
+        const auto names = others.empty() ? nullptr : WithoutDictionary(column);
+        for (const auto& known : others)
+            if (auto sounds = AmongThose(*known, *names, rate)) return sounds;
+        return nullptr;
+    }
+
+    std::shared_ptr<const ColumnSounds> Get(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate,
+                                            const AudioManifestProgress& progress, bool look_again) {
+        std::shared_ptr<const ColumnSounds> before;
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (auto one = Find(column, folder, rate); one != kept_.end(); one = Find(column, folder, rate)) {
+            if (const std::shared_ptr<Reading> reading = one->reading) {  // by another caller
+                done_.wait_for(lock, std::chrono::milliseconds(50));
+                lock.unlock();
+                if (progress && !progress(reading->done, reading->total)) throw std::runtime_error("stopped");
+                lock.lock();
+                continue;
+            }
+            const std::shared_ptr<const ColumnSounds> sounds = one->sounds;
+            if (sounds && !look_again) {
+                kept_.splice(kept_.begin(), kept_, one);
+                return sounds;
+            }
+            before = sounds;
+            if (sounds) {
+                lock.unlock();
+                // A file that was not there may be now.
+                const bool all_there = std::find(sounds->of_row.begin(), sounds->of_row.end(), kNoName) == sounds->of_row.end();
+                if (all_there && AudioManifestChange(sounds->entry).empty()) return sounds;
+                lock.lock();
+                one = Find(column, folder, rate);
+                if (one == kept_.end() || one->reading || one->sounds != sounds) continue;  // another caller looked too
+            }
+            kept_.erase(one);
+            break;
+        }
+
+        const auto reading = std::make_shared<Reading>();
+        kept_.push_front({column, folder, rate, before, {}, reading});
+        const auto one = kept_.begin();  // nobody else takes one out that is being read
+        lock.unlock();
+        std::shared_ptr<const ColumnSounds> sounds;
+        std::string problem;
+        std::exception_ptr failed;
+        std::atomic<bool> stopped{false};
+        try {
+            sounds = FindSounds(*WithoutDictionary(column), folder, rate, [&](size_t done, size_t total) {
+                reading->done = done, reading->total = total;
+                if (progress && !progress(done, total)) stopped = true;
+                return !stopped;
+            });
+        } catch (const std::exception& e) {
+            failed = std::current_exception();
+            problem = e.what();
+        } catch (...) {
+            failed = std::current_exception();
+            stopped = true;
+        }
+        lock.lock();
+        one->reading = nullptr;
+        if (!failed || !stopped) one->sounds = sounds, one->problem = problem;
+        else if (!before) kept_.erase(one);
+        size_t kept = 0;
+        kept_.remove_if([&kept](const Kept& each) { return !each.reading && (each.column.expired() || ++kept > kMost); });
+        CountFilesRead();
+        lock.unlock();
+        done_.notify_all();
+        if (failed) std::rethrow_exception(failed);
+        return sounds;
+    }
+
+private:
+    struct Reading {
+        std::atomic<size_t> done{0}, total{0};
+    };
+    struct Kept {
+        std::weak_ptr<arrow::ChunkedArray> column;
+        std::string folder;
+        int rate = 0;
+        std::shared_ptr<const ColumnSounds> sounds;  // null: not read yet
+        std::string problem;                         // why they could not be
+        std::shared_ptr<Reading> reading;            // not null: they are being read, or looked at again
+    };
+    static constexpr size_t kMost = 4;
+
+    std::list<Kept>::iterator Find(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate) {
+        return std::find_if(kept_.begin(), kept_.end(),
+                            [&](const Kept& one) { return one.column.lock() == column && one.folder == folder && one.rate == rate; });
+    }
+
+    std::mutex mutex_;
+    std::condition_variable done_;
+    std::list<Kept> kept_;  // the last asked for first
+};
 
 // A column as texts, whatever it is stored as.
 std::shared_ptr<arrow::ChunkedArray> AsTexts(std::shared_ptr<arrow::ChunkedArray> column) {
@@ -267,7 +420,9 @@ public:
     bool Prepare(const PartPreparation& preparation) override {
         const auto stop = [&] { return preparation.stopped && preparation.stopped(); };
         try {
-            sounds_ = SoundsOfColumn(named_, folder_, rate_, [&](size_t, size_t) { return !stop(); }, !preparation.format_only);
+            sounds_ = preparation.format_only ? KnownSoundsOfColumn(named_, folder_, rate_)
+                                              : SoundsOfColumn(named_, folder_, rate_, [&](size_t, size_t) { return !stop(); }, true);
+            if (!sounds_) return true;  // Known
             read_.assign(rows_, false);
             bool any = false;
             for (size_t row = 0; row < rows_; ++row)
@@ -283,6 +438,8 @@ public:
         for (const int32_t steps : steps_) format_.longest = std::max(format_.longest, static_cast<size_t>(steps));
         return !stop();
     }
+
+    bool Known() const override { return sounds_ != nullptr; }
 
     bool SetNormalize(const RoleTransform& transform) override {
         if (transform.normalize && transform.statistics == "per_clip") throw std::runtime_error("Pin '" + pin_.name + "': " + kSpeechPerClipRefusal);
@@ -315,7 +472,7 @@ public:
     std::span<const uint32_t> Items() const override { return sounds_ ? std::span<const uint32_t>(sounds_->of_row) : std::span<const uint32_t>(); }
     std::vector<uint32_t> RowsNotRead(std::string& why) const override {
         std::vector<uint32_t> rows;
-        for (size_t row = 0; row < rows_; ++row)
+        for (size_t row = 0; sounds_ && row < rows_; ++row)
             if (read_[row] && !sounds_->Of(row)) rows.push_back(static_cast<uint32_t>(row));
         if (!rows.empty())
             why = Here() + std::to_string(rows.size()) + (rows.size() == 1 ? " row has" : " rows have") + " no sound that can be read: " +
@@ -328,8 +485,9 @@ public:
     }
 
     TimeOfRows Time() const override {
-        if (!sounds_ || !sounds_->entry.manifest || sounds_->entry.target_sr <= 0) return {};
         TimeOfRows time;
+        if (!sounds_ && rate_ > 0) time.rate = rate_, time.step = AudioFeatureHop(features_, rate_);
+        if (!sounds_ || !sounds_->entry.manifest || sounds_->entry.target_sr <= 0) return time;
         time.rate = sounds_->entry.target_sr;
         time.step = AudioFeatureHop(features_, time.rate);
         for (const AudioManifestRow& file : sounds_->entry.manifest->rows) {
@@ -441,33 +599,11 @@ std::unique_ptr<PartReader> SoundReader::MakePart(const std::string& name) {
 
 std::shared_ptr<const ColumnSounds> SoundsOfColumn(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate,
                                                    const AudioManifestProgress& progress, bool look_again) {
-    struct Kept {
-        std::weak_ptr<arrow::ChunkedArray> column;
-        std::string folder;
-        int rate = 0;
-        std::shared_ptr<const ColumnSounds> sounds;
-    };
-    constexpr size_t kMost = 4;
-    static std::mutex mutex;  // held while the files are decoded: who asks for the same ones waits for them
-    static std::list<Kept> kept;  // the last asked for first
-    std::lock_guard<std::mutex> lock(mutex);
-    kept.remove_if([](const Kept& one) { return one.column.expired(); });
-    for (auto one = kept.begin(); one != kept.end(); ++one) {
-        if (one->column.lock() != column || one->folder != folder || one->rate != rate) continue;
-        const ColumnSounds& sounds = *one->sounds;
-        // A file that was not there may be now.
-        const bool all_there = std::find(sounds.of_row.begin(), sounds.of_row.end(), kNoName) == sounds.of_row.end();
-        if (look_again && (!all_there || !AudioManifestChange(sounds.entry).empty())) {
-            kept.erase(one);
-            break;
-        }
-        kept.splice(kept.begin(), kept, one);
-        return kept.front().sounds;
-    }
-    auto sounds = FindSounds(*WithoutDictionary(column), folder, rate, progress);
-    kept.push_front({column, folder, rate, sounds});
-    if (kept.size() > kMost) kept.pop_back();
-    return sounds;
+    return KeptColumns::Instance().Get(column, folder, rate, progress, look_again);
+}
+
+std::shared_ptr<const ColumnSounds> KnownSoundsOfColumn(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate) {
+    return KeptColumns::Instance().Known(column, folder, rate);
 }
 
 std::string WhyNoSound(const ColumnSounds& sounds, const arrow::ChunkedArray& column, size_t row) {

@@ -548,9 +548,7 @@ void BindSounds(const PinFormats* formats, const std::vector<gui::MLNode>& nodes
         AudioPreprocessingConfig& sound = found->second.features;
         if (formats && i < formats->times.size() && formats->times[i].rate > 0) {
             const PartReader::TimeOfRows& time = formats->times[i];
-            sound.spec.sample_rate = time.rate;
-            sound.clip_samples = time.longest;
-            found->second.shortest = time.shortest;
+            found->second.SetTime(time.rate, time.shortest, time.longest);
             const gui::MLNode* node = NodeById(nodes, sound.feature_node_id);
             const gui::MLNode& on = node ? *node : loader;
             if (std::string warning = EmptyMelBandsWarning(sound, time.rate); !warning.empty())
@@ -734,6 +732,18 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     if (formats) config.field_rows = formats->rows;
     if (formats && !formats->problem.empty()) Report(config, loader, formats->problem, errors::Data::ColumnTypeMismatch);
     BindSounds(formats.get(), nodes, loader, config);
+    if (formats && !formats->unread.empty() && purpose == GraphCompiler::Purpose::Training) {
+        const std::vector<size_t>& unread = formats->unread;
+        std::string names;
+        for (size_t i = 0; i < unread.size(); ++i) names += (i == 0 ? "" : i + 1 < unread.size() ? ", " : " and ") + Quoted(pins[unread[i]].name);
+        const bool sounds = std::any_of(unread.begin(), unread.end(), [&](size_t pin) { return pins[pin].type == kSoundType; });
+        config.issues.push_back({IssueLevel::Info, data_input.id, data_input.name,
+                                 "How long the rows of the pin" + std::string(unread.size() == 1 ? " " : "s ") + names +
+                                     " are is not known yet: the files that the table names have not been read" +
+                                     (sounds ? ", and the shapes here are those of " + std::to_string(kSecondsNotKnown) + " seconds of sound" : "") + ". Apply on " +
+                                     Quoted(data_input.name) + " reads them, and a run reads them before its first batch.",
+                                 errors::Compiler::GenericIssue});
+    }
     if (formats)
         for (const PinFormats::Shared& shared : formats->shared) {
             if (shared.in_several_parts == 0) continue;
@@ -764,7 +774,10 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         }
         if (const SoundSteps* sounds = config.loader_pins.SoundsOf(pins[i].name)) {
             // How long the sounds are is not known, how wide a step is their node says.
-            shape = field.sample_shape = {purpose == GraphCompiler::Purpose::Training ? size_t{1} : size_t{0}, AudioFeatureBins(sounds->features)};
+            // A run reads them first, and refuses the ones that are too short for a layer.
+            const int rate = sounds->features.spec.sample_rate;
+            const size_t steps = static_cast<size_t>(AudioFeatureFrames(sounds->features, rate, int64_t{kSecondsNotKnown} * rate));
+            shape = field.sample_shape = {purpose == GraphCompiler::Purpose::Training ? steps : size_t{0}, AudioFeatureBins(sounds->features)};
             // The files are named by rows that the steps still make: whether they
             // can be read, and how long they are, is said before a run, not in it.
             if (field.role != FieldRole::Unwired && config.training_data_needs_pipeline_run && !table && purpose == GraphCompiler::Purpose::Training)
@@ -784,6 +797,10 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
             purpose == GraphCompiler::Purpose::Training)
             Report(config, loader, "The pin " + Quoted(pins[i].name) + " is as wide as the data, which the steps before the Data Split still have to "
                                    "make: run the pipeline once, then train.");
+        if (field.role != FieldRole::Unwired && as_wide_as_the_data && formats && purpose == GraphCompiler::Purpose::Training &&
+            std::find(formats->unread.begin(), formats->unread.end(), i) != formats->unread.end())
+            Report(config, loader, "The pin " + Quoted(pins[i].name) + " is as wide as the longest row of the data, which is not known before the files "
+                                   "that the table names are read: select Apply on " + Quoted(data_input.name) + ", then train.");
     }
     // Number lists that are all of one length are rows of one size: they may be
     // their own answer.

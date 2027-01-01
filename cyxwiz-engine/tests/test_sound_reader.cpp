@@ -5,7 +5,8 @@
 // texts and another column of sounds; numbers that count something in a sound
 // (core/counted_list_reader.h) become its frames whatever they were counted in;
 // the pitch of a pin is on the same frames; what cannot be read leaves its rows
-// out of their part; and how long the rows are is known without the features.
+// out of their part; how long the rows are is known without the features; and
+// who asks for no more than that opens no file and waits for no one who does.
 
 #include "data_column_test_util.h"
 #include "media_set_test_util.h"
@@ -23,9 +24,13 @@
 #include <arrayfire.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <future>
 #include <numeric>
+#include <thread>
 
 using namespace cyxwiz;
 using namespace data_columns_test;
@@ -113,6 +118,7 @@ void TestSameAsASet() {
     run.shuffle = run.dataset_roles.policy.shuffle = true;
     TrainingConfiguration of_set = run;
     of_set.preprocessing_domain = PreprocessingDomain::Audio;
+    of_set.fields.clear(), of_set.loader_pins = {};
     SampleSplitSettings split = AudioTrainingSplit(run);
     split.stratified = false;
     const auto clips = MakeAudioTrainingBatcher(entry, of_set, 4, split);
@@ -307,7 +313,8 @@ void TestPitch() {
     const auto later = Batcher(run, table);
     (void)later->PrepareFittedSteps(steps, false);
     Check(Floats(Part(later->GetNextBatch(), "pitch").values) == z, "a trained model's scale gives the same pitch");
-    Check(Has(Refusal([&] { (void)Batcher(run, table)->PrepareFittedSteps({}, false); }), "train again"), "and a model without one is refused");
+    const std::string untold = Refusal([&] { (void)Batcher(run, table)->PrepareFittedSteps({}, false); });
+    Check(Has(untold, "rain it again") || Has(untold, "rain again"), "and a model without one is refused: " + untold);
     // Only the pitch is wired: the pin of the sounds is read for it and is no part.
     run.fields[0].role = FieldRole::Unwired;
     const Batch alone = Batcher(run, table)->GetNextBatch();
@@ -374,11 +381,12 @@ void TestFormatAlone() {
     WriteTones(folder, 5);
     const auto table = TableOf({{"file", Texts({"r0.wav", "r4.wav", "r1.wav", "r2.wav", "none.wav"})}});
     TrainingConfiguration run = Run("sound: sound(file)", folder);
+    (void)SoundsOfColumn(table->column(0), PathText(folder), 0);
     const auto formats = PinFormatsOf(run, table, "");
     Check(formats->problem.empty() && formats->pins[0] && formats->pins[0]->steps && formats->pins[0]->longest == static_cast<size_t>(Frames(Samples(4))) &&
               formats->pins[0]->row == std::vector<size_t>({8}),
           "the longest row and the bands are known before the features are made " + formats->problem);
-    Check(formats->rows[0] == 4 && Has(formats->left_out, "none.wav"), "the row whose file is not there is not counted");
+    Check(formats->rows[0] == 4 && formats->unread.empty(), "the row whose file is not there is not counted");
     Check(!fs::exists(folder / "cache"), "nothing is written beside the files");
     run.loader_pins.sounds["sound"].features.spec.hop_length = 2 * kHop;
     Check(PinFormatsOf(run, table, "")->pins[0]->longest == Samples(4) / (2 * kHop) + 1, "another hop gives another length");
@@ -386,6 +394,99 @@ void TestFormatAlone() {
     const auto own = SoundsOfColumn(table->column(0), PathText(folder), 0), half = SoundsOfColumn(table->column(0), PathText(folder), kMediaRate / 2);
     Check(own->entry.target_sr == kMediaRate && half->entry.target_sr == kMediaRate / 2 && SoundFrames(*half, SmallMel())[0] < SoundFrames(*own, SmallMel())[0],
           "sounds are read at their own rate unless another is set");
+}
+
+// What is kept of the files an earlier reading decoded.
+size_t KeptManifests() {
+    size_t kept = 0;
+    std::error_code none;
+    for (const auto& file : fs::directory_iterator(root / "project" / "cache" / "audio", none)) kept += file.is_regular_file() ? 1 : 0;
+    return kept;
+}
+
+// Compile asks before anybody has read the files, and while somebody does.
+void TestNotReadYet() {
+    const fs::path folder = root / "unread";
+    WriteTones(folder, 5);
+    const auto table = TableOf({{"file", Texts({"r0.wav", "r4.wav", "r1.wav", "r2.wav", "none.wav"})}, {"lasts", Texts({"10 6", "12 12", "9 9", "15 5", "1 1"})}});
+    TrainingConfiguration run = Run("sound: sound(file); lasts: number_list(lasts) as=int32", folder, {{"lasts", {{"counted_in", "mel_frames"}}}});
+    const uint64_t read = FilesReadSoFar();
+    const size_t manifests = KeptManifests();
+    auto formats = PinFormatsOf(run, table, "");
+    Check(formats->problem.empty() && formats->unread == std::vector<size_t>({0}) && !formats->pins[0] && formats->times[0].rate == 0 && formats->rows[0] == 5,
+          "before the files are read the rows of the sounds are not known " + formats->problem);
+    Check(formats->pins[1] && formats->pins[1]->OneLength() && formats->pins[1]->longest == 2, "how many numbers count their steps is");
+    Check(FilesReadSoFar() == read && KeptManifests() == manifests && !KnownSoundsOfColumn(table->column(0), PathText(folder), 0), "and asking reads none of them");
+    run.loader_pins.readings["file"][kSampleRateReading] = std::to_string(kMediaRate);
+    formats = PinFormatsOf(run, table, "");
+    Check(formats->times[0].rate == kMediaRate && formats->times[0].step > 0.0 && formats->times[0].longest == 0, "a rate that was set is known before the lengths");
+    run.loader_pins.readings["file"].clear();
+
+    // One reads, and is held where it says how far it is.
+    std::promise<void> started, go_on;
+    std::shared_future<void> may_go_on = go_on.get_future().share();
+    std::atomic<bool> stop_first{false};
+    std::string first_said;
+    std::thread first([&] {
+        bool told = false;
+        first_said = Refusal([&] {
+            (void)SoundsOfColumn(table->column(0), PathText(folder), 0, [&](size_t, size_t) {
+                if (!told) started.set_value();
+                told = true;
+                may_go_on.wait();
+                return !stop_first;
+            });
+        });
+    });
+    started.get_future().wait();
+    Check(PinFormatsOf(run, table, "")->unread.size() == 1 && !KnownSoundsOfColumn(table->column(0), PathText(folder), 0), "while another reads them, they are not known, and nobody waits");
+    const std::string gave_up = Refusal([&] { (void)SoundsOfColumn(table->column(0), PathText(folder), 0, [](size_t, size_t) { return false; }); });
+    Check(gave_up == "stopped", "who waits for them leaves when it is stopped: " + gave_up);
+    std::shared_ptr<const ColumnSounds> of_second;
+    std::thread second([&] { of_second = SoundsOfColumn(table->column(0), PathText(folder), 0); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    stop_first = true;
+    go_on.set_value();
+    first.join();
+    second.join();
+    Check(first_said == "stopped" && of_second && of_second->entry.files.size() == 4, "when the first is stopped, the next one reads them: " + first_said);
+    Check(KeptManifests() == manifests + 1, "what the first had decoded is kept");
+
+    formats = PinFormatsOf(run, table, "");
+    Check(formats->problem.empty() && formats->unread.empty() && formats->pins[0] && formats->pins[1] && formats->pins[1]->OneLength(),
+          "once they are read the same question has an answer " + formats->problem);
+    run = Run("sound: sound(file)", folder);
+    formats = PinFormatsOf(run, table, "");
+    Check(formats->pins[0] && formats->pins[0]->longest == static_cast<size_t>(Frames(Samples(4))) && formats->times[0].rate == kMediaRate, "how long the longest is");
+
+    // The rows that a step left, and rows that name another file.
+    const uint64_t now = FilesReadSoFar();
+    const auto some = TableOf({{"file", Texts({"r1.wav", "none.wav", "r0.wav", "r1.wav"})}});
+    formats = PinFormatsOf(run, some, "");
+    Check(formats->pins[0] && formats->pins[0]->longest == static_cast<size_t>(Frames(Samples(1))) && formats->rows[0] == 3 && FilesReadSoFar() == now,
+          "some of the same files are known without reading them again");
+    Check(PinFormatsOf(run, TableOf({{"file", Texts({"r1.wav", "r3.wav"})}}), "")->unread.size() == 1, "one more file is not");
+
+    // Several that look again at once: a file that is not there makes each of them read.
+    std::atomic<int> alike{0};
+    std::vector<std::thread> lookers;
+    for (int i = 0; i < 4; ++i)
+        lookers.emplace_back([&] {
+            (void)Refusal([&] {
+                for (int look = 0; look < 25; ++look) {
+                    const auto sounds = SoundsOfColumn(table->column(0), PathText(folder), 0, {}, true);
+                    if (sounds->entry.files.size() == 4 && sounds->Of(3) && !sounds->Of(4)) ++alike;
+                }
+            });
+        });
+    for (std::thread& looker : lookers) looker.join();
+    Check(alike == 100, "several that look again at once find the same: " + std::to_string(alike));
+
+    // What could not be read is said again, not read again.
+    const auto fits_two = TableOf({{"file", Texts({"r0"})}});
+    const std::string why = Refusal([&] { (void)SoundsOfColumn(fits_two->column(0), PathText(folder / ".."), 0); });
+    TrainingConfiguration above = Run("sound: sound(file)", folder / "..");
+    Check(!why.empty() && Has(PinFormatsOf(above, fits_two, "")->problem, why), "why they cannot be read is said without a new look: " + why);
 }
 
 // Rows of one value of the Group column stay in one part of the split.
@@ -432,6 +533,7 @@ int main() {
         TestNotRead();
         TestNames();
         TestFormatAlone();
+        TestNotReadYet();
         TestGroups();
     } catch (const std::exception& e) {
         Check(false, std::string("no exception: ") + e.what());

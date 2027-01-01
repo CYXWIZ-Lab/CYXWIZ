@@ -193,8 +193,11 @@ speaker or numbers. Give that column a pin of type **Sound**.
   refuses a pin without one: the samples themselves are not read from a pin.
 - Each row has a length of its own. A batch is filled up to its longest row, and
   the layers behind the pin read the lengths.
-- Each file is opened once, however many rows name it. Its features are made when
-  the run starts, and kept in the project's `cache/audio`.
+- **Apply** on the Data Input reads the files, and a run reads the ones that
+  nobody has read yet before its first batch. Until then Compile says that the
+  lengths of the sounds are not known.
+- A file that many rows name is prepared once. Its features are made when the run
+  starts, and kept in the project's `cache/audio`.
 - All files are read at one sample rate: the one set for the column on the Data
   Input, or the one that most of them have.
 - A **Number list** can count something in the sound of its row, such as how long
@@ -323,7 +326,7 @@ node where the fix is, when:
 | Of a wired pin | What to do |
 | --- | --- |
 | Its column is gone, or it has none | Choose another column, or **Match to the data again** |
-| Its type cannot read a cell, or nothing here reads the type: a plugin is missing, or the type is a sound in a table | Choose another type |
+| Its type cannot read a cell, or nothing here reads the type: a plugin is missing | Choose another type |
 | It gives pictures, and no Resize sets their size | Put a **Resize** after the pin |
 | A step for pictures is behind a pin that gives none | Take the step off that pin, or set the pin's type to **Picture** |
 | A Dense gets its pictures as they are, height x width x channels | Put a **Flatten** or a global pool before it |

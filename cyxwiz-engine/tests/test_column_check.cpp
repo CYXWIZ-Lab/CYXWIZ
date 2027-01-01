@@ -253,6 +253,14 @@ void TestStoppedAndOthers() {
     Check(check.rows == 0 && check.usable == 0 && !check.stopped, "a table without rows has no usable one");
     Check(CheckColumns({}).columns.empty(), "no table, no columns");
 
+    // A file that is put there after the first check.
+    Cells late;
+    late.files[0] = "late.wav";
+    request = Request(late.Table(), &mel);
+    const size_t before = CheckColumns(request).usable;
+    test::WriteAudio(root / "wavs" / "late.wav", test::kWav, kMediaRate, test::Tone(Samples(0), 180.0, kMediaRate));
+    Check(before == kRows - 1 && CheckColumns(request).usable == kRows, "each check looks at the files as they are then");
+
     // A type that the Engine does not know.
     TypeOfData even;
     even.id = "even";

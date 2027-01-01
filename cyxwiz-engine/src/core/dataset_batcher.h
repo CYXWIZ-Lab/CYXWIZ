@@ -23,6 +23,7 @@
 #include <string>
 
 namespace cyxwiz {
+struct TrainingConfiguration;
 namespace sample_trace { struct Facts; }
 namespace backward_history { struct BatchReceipt; }
 
@@ -319,6 +320,10 @@ public:
     // exception. A batcher whose first batch comes first makes it then. The
     // default has nothing to make.
     virtual void PrepareData(const std::function<bool()>& /*stopped*/ = {}) {}
+    // After PrepareFittedSteps: into `config`, whose record a checkpoint keeps,
+    // what a run finds in its data and Compile may not have known (the rate and
+    // the lengths of sounds that were not read yet). The default finds nothing.
+    virtual void TellRun(TrainingConfiguration& /*config*/) const {}
     virtual void SetFlatten(bool flatten) = 0;
     virtual void SetBatchInspectionEnabled(bool /*enable*/) {}
     virtual void SetDropLast(bool /*drop_last*/) {}

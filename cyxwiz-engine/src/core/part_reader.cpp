@@ -18,6 +18,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <compare>
@@ -836,6 +837,12 @@ BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory
     return field;
 }
 
+namespace {
+std::atomic<uint64_t> files_read{0};
+}
+uint64_t FilesReadSoFar() { return files_read; }
+void CountFilesRead() { ++files_read; }
+
 PartReaders::PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows, std::vector<std::unique_ptr<PartReader>> asked)
     : readers_(std::move(readers)), asked_(std::move(asked)), memory_(readers_.size()), rows_(rows) {
     if (rows > std::numeric_limits<uint32_t>::max())
@@ -853,6 +860,7 @@ bool PartReaders::Prepare(PartPreparation preparation) {
 
     std::map<std::string, const PartReader*> prepared;
     preparation.prepared = &prepared;
+    unread_.clear();
     std::vector<PartReader*> left;
     for (const auto* of : {&readers_, &asked_})
         for (const auto& reader : *of) left.push_back(reader.get());
@@ -865,7 +873,9 @@ bool PartReaders::Prepare(PartPreparation preparation) {
                 continue;
             }
             if (!(*next)->Prepare(preparation)) return false;
-            prepared.emplace((*next)->Pin().name, *next);
+            const bool known = (*next)->Known();
+            if (!known) unread_.push_back((*next)->Pin().name);
+            prepared.emplace((*next)->Pin().name, known ? *next : nullptr);
             next = left.erase(next);
         }
         if (left.size() == before) {

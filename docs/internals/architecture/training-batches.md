@@ -141,6 +141,15 @@ checks the same things again before its first batch: an Embedding with fewer row
 than there are ids, a target wider than the model's output, two pins read step by
 step beside each other whose rows do not agree.
 
+Compile runs on the screen's thread, so it opens no file that a cell names and
+waits for no one who does. It takes what is known of the files
+(`KnownSoundsOfColumn`): the check after Apply or an earlier run has read them, and
+the rows that a Row Filter left are known from the table they came from. When
+nobody has read them yet, the reader says so (`PartReader::Known`), Compile adds an
+Info issue on the Data Input, and the shapes are those of 10 seconds of sound until
+the run reads the files on its worker. The run then refuses what Compile would have refused, and
+writes the rate and the lengths it found into its own record (`IBatcher::TellRun`).
+
 ## The fields of a table of recordings
 
 A table that names recordings, what is said in them, who speaks and how long each

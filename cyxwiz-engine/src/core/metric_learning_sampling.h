@@ -68,6 +68,7 @@ public:
         return source_->PrepareFittedSteps(given, may_fit, stopped);
     }
     void PrepareData(const std::function<bool()>& stopped = {}) override { source_->PrepareData(stopped); }
+    void TellRun(TrainingConfiguration& config) const override { source_->TellRun(config); }
     void SetFlatten(bool flatten) override { source_->SetFlatten(flatten); }
     void SetBatchInspectionEnabled(bool enable) override { source_->SetBatchInspectionEnabled(enable); }
     void SetDropLast(bool drop_last) override { source_->SetDropLast(drop_last); }

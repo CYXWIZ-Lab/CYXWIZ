@@ -151,18 +151,6 @@ void Keep(const fs::path& path, const AudioManifest& manifest) {
     PruneAudioCache(path.parent_path());
 }
 
-// The rate most recordings have, of two as common the higher; 0: none can be used.
-int UsualRate(const AudioManifest& manifest) {
-    std::map<int, size_t> files;
-    for (const auto& row : manifest.rows)
-        if (row.Usable()) ++files[row.sample_rate];
-    int usual = 0;
-    size_t most = 0;
-    for (const auto& [rate, count] : files)
-        if (count >= most) usual = rate, most = count;
-    return usual;
-}
-
 // Decodes every listed file that is not known yet once (a file several rows
 // name, once) and fills what each holds. Whether one of them can be used.
 bool CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
@@ -200,6 +188,17 @@ bool CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
 
 }  // namespace
 
+int UsualRate(const AudioManifest& manifest) {
+    std::map<int, size_t> files;
+    for (const auto& row : manifest.rows)
+        if (row.Usable()) ++files[row.sample_rate];
+    int usual = 0;
+    size_t most = 0;
+    for (const auto& [rate, count] : files)
+        if (count >= most) usual = rate, most = count;
+    return usual;
+}
+
 void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress, const AudioFileCheck& check) {
     const auto started = std::chrono::steady_clock::now();
     const fs::path folder = ProjectCacheDir("audio");
@@ -211,7 +210,14 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     const bool kept = ReadKept(path, list, *manifest);
     if (!kept)
         for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
-    if (CheckFiles(list, manifest->rows, progress, check) || !kept) Keep(path, *manifest);
+    bool learned = false;
+    try {
+        learned = CheckFiles(list, manifest->rows, progress, check);
+    } catch (...) {
+        Keep(path, *manifest);  // what was decoded until it was stopped
+        throw;
+    }
+    if (learned || !kept) Keep(path, *manifest);
     manifest->class_names = std::move(list.class_names);
     manifest->paired = list.paired;
     manifest->columns = std::move(list.columns);

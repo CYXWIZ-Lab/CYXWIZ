@@ -95,6 +95,9 @@ struct AudioManifest {
     }
 };
 
+// The rate most of its recordings have, of two as common the higher; 0: none can be used.
+int UsualRate(const AudioManifest& manifest);
+
 // Recordings checked of total; return false to stop.
 using AudioManifestProgress = std::function<bool(size_t done, size_t total)>;
 

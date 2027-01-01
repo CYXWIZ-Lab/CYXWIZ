@@ -131,10 +131,12 @@ struct PartPreparation {
     // a pin keeps what it learned under its own name. A reader that uses one
     // adds it to `fitted`. Null: none.
     const std::vector<FittedStep>* given = nullptr;
-    // The readers that were prepared before, by pin name.
+    // The readers that were prepared before, by pin name; null, with format_only:
+    // what its rows are is not known yet (PartReader::Known).
     const std::map<std::string, const PartReader*>* prepared = nullptr;
-    // Compile asks only what the rows are: a reader that knows it from the run
-    // leaves the files its cells name unread.
+    // Compile asks only what the rows are, and the screen waits for it: no file a
+    // cell names is opened, and nobody who reads one is waited for. A reader that
+    // has to read them for its answer says so (PartReader::Known).
     bool format_only = false;
 
     int PartOf(size_t row) const { return parts.empty() ? 0 : parts[row]; }
@@ -165,6 +167,10 @@ public:
     // Everything that is done once for the run. False: it was stopped. Throws,
     // naming the pin, the column and the row, for data that cannot be read.
     virtual bool Prepare(const PartPreparation& preparation) = 0;
+
+    // After a Prepare with format_only: false when its rows take files that were
+    // not read yet (FilesReadSoFar). Nothing else is asked of it then but Time.
+    virtual bool Known() const { return true; }
 
     // Each row's steps (Format().steps), one per row of the batch.
     virtual void Lengths(const BatchRows& /*batch*/, int32_t* /*lengths*/) const {}
@@ -211,7 +217,7 @@ public:
 
     // After Prepare, of rows that last: `rate` samples a second, `step` of them
     // from one step to the next, and in samples the shortest and the longest
-    // there is. Zero: its rows are no time.
+    // there is. Zero: its rows are no time, or how long they are is not known.
     struct TimeOfRows {
         int rate = 0, step = 0;
         int64_t shortest = 0, longest = 0;
@@ -244,6 +250,11 @@ private:
 // the type is not registered or has no reader.
 std::unique_ptr<PartReader> MakePartReader(const PartSource& source);
 
+// How many times the files that cells name were read, by any reader or check: a
+// format that was not known may be known since it last changed.
+uint64_t FilesReadSoFar();
+void CountFilesRead();
+
 // One pin's part of a batch. `memory` is the caller's, kept from batch to
 // batch: its buffers grow to the largest batch and stay.
 struct PartMemory {
@@ -267,6 +278,8 @@ public:
     // Refuses missing values, all pins in one message (missing_values.h), then
     // prepares the readers, a pin that another one reads first. False: stopped.
     bool Prepare(PartPreparation preparation);
+    // The pins whose rows are not known after a Prepare with format_only.
+    const std::vector<std::string>& Unread() const { return unread_; }
     // Normalize's numbers for the rows of `pin`, whose columns are `columns`.
     void SetNormalize(const std::string& pin, const RoleTransform& transform, const std::vector<std::string>& columns);
     // A field a pin, in the pins' order. One caller at a time, its Train batches
@@ -290,6 +303,7 @@ private:
 
     std::vector<std::unique_ptr<PartReader>> readers_, asked_;
     std::vector<PartMemory> memory_;  // one a reader of `readers_`
+    std::vector<std::string> unread_;
     size_t rows_;
 };
 

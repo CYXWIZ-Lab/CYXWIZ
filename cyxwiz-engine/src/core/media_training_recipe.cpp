@@ -185,16 +185,6 @@ void CheckTestGroups(const TrainingConfiguration& config, const TrainedRun* trai
         throw std::runtime_error(change);
 }
 
-// The recordings as they are loaded now, against the trained run's: the
-// graph's own settings were compared before (TrainedGraphChange).
-void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfiguration& config) {
-    if (!trained) return;
-    const std::string changed = TrainedGraphChange(trained->config, config);
-    if (!changed.empty())
-        throw std::runtime_error("the recordings are not read as the model's were (" + changed +
-                                 "); load them as they were, or train again");
-}
-
 }  // namespace
 
 TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, const TrainingConfiguration* run_config) {

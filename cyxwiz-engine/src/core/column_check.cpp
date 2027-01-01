@@ -89,12 +89,12 @@ const std::map<std::string, std::string>& ReadingOf(const ColumnCheckRequest& re
 }
 
 // The sounds of the column `name`: decoded once, however many columns ask.
-std::shared_ptr<const ColumnSounds> SoundsNamed(const ColumnCheckRequest& request, const std::string& name) {
+std::shared_ptr<const ColumnSounds> SoundsNamed(const ColumnCheckRequest& request, const std::string& name, bool look_again = false) {
     const auto column = ColumnNamed(*request.table, name);
     if (!IsText(*WithoutDictionary(column)))
         throw std::runtime_error("'" + name + "' is stored as " + column->type()->ToString() + ", and Sound reads the names of sound files. Choose another type.");
     return SoundsOfColumn(column, request.folder, WholeNumberReading(ReadingOf(request, name), kSampleRateReading).value_or(0),
-                          [&](size_t, size_t) { return !(request.stopped && request.stopped()); });
+                          [&](size_t, size_t) { return !(request.stopped && request.stopped()); }, look_again);
 }
 
 // The table's one Sound column in use; none when there is another, or its
@@ -348,6 +348,14 @@ TableCheck CheckColumns(const ColumnCheckRequest& request) {
     table.rows = static_cast<size_t>(request.table->num_rows());
     const auto stopped = [&] { return request.stopped && request.stopped(); };
     std::vector<bool> usable(table.rows, true), of_column;
+    // The files may be others than when they were read. Once, for every column that asks.
+    for (const SetColumn& column : request.columns) {
+        if (!column.in_use || column.type != kSoundType || !ColumnNamed(*request.table, column.name)) continue;
+        try {
+            (void)SoundsNamed(request, column.name, true);
+        } catch (const std::exception&) {  // the column's own check says it
+        }
+    }
     for (const SetColumn& column : request.columns) {
         const auto cells = column.in_use ? ColumnNamed(*request.table, column.name) : nullptr;
         const auto type = cells ? TypesOfData::Instance().Find(column.type) : nullptr;
