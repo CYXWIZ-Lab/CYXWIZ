@@ -102,6 +102,7 @@ private:
     int source_pin_ = -1;          // the output they leave it by
     int feature_ = -1;             // the feature node
     bool batch_features_ = false;  // they are computed with each batch
+    bool behind_a_pin_ = false;    // the recordings are those of a table's column
 };
 
 SoundSteps::SoundSteps(const Input& in) {
@@ -109,7 +110,8 @@ SoundSteps::SoundSteps(const Input& in) {
     const auto& nodes = *in.nodes;
     const auto& links = *in.links;
     const TrainingConfiguration* config = in.config;
-    if (!config || config->preprocessing_domain != PreprocessingDomain::Audio) {
+    behind_a_pin_ = config && !config->loader_pins.sounds.empty();
+    if (!config || (!behind_a_pin_ && config->preprocessing_domain != PreprocessingDomain::Audio)) {
         reason_ = "The graph is compiling; its steps show here once it has.";
         return;
     }
@@ -252,7 +254,8 @@ std::vector<Addition> SoundSteps::Additions(Group group) const {
             out[at].heading = "Features";
         }
     } else if (group == Group::PerBatch) {
-        offer(NodeType::AudioAugmentation, LastOnRecordings(), HasOne(NodeType::AudioAugmentation));
+        offer(NodeType::AudioAugmentation, LastOnRecordings(),
+              behind_a_pin_ ? std::string("An Audio Augmentation is not read behind a pin of sounds") : HasOne(NodeType::AudioAugmentation));
     } else if (group == Group::Last) {
         const size_t at = offer(NodeType::Normalize, feature_, HasOne(NodeType::Normalize));
         out[at].parameters = {{"statistics", "per_bin"}};
