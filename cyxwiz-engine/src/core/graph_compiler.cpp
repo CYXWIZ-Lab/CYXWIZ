@@ -3681,14 +3681,12 @@ std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vecto
                                          FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
 }
 
-// Adds the column the Data Loader draws the rows by, in the order of the roles'
-// own: how much a row counts, not something to learn from.
+// Adds the column the Data Loader draws the rows by: how much a row counts, not
+// something to learn from.
 void KeepOutWeightColumn(const gui::MLNode* loader, const std::string& label, std::vector<std::string>& kept_out) {
     if (!loader) return;
     const auto drawn = loader->parameters.find(loader_keys::kWeightColumn);
-    if (drawn == loader->parameters.end() || drawn->second.empty() || drawn->second == label) return;
-    const auto at = std::lower_bound(kept_out.begin(), kept_out.end(), drawn->second);
-    if (at == kept_out.end() || *at != drawn->second) kept_out.insert(at, drawn->second);
+    if (drawn != loader->parameters.end() && !drawn->second.empty() && drawn->second != label) KeepOutColumn(drawn->second, kept_out);
 }
 
 const gui::MLNode* FindFirstOptimizerNodeInSet(
@@ -8831,8 +8829,16 @@ TrainingConfiguration GraphCompiler::CompileRun(
     if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series) {
         const auto sample = TableColumnSampleOf(nodes, links, *dataset_node, read_table_files_);
         if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
-            const std::string note =
-                NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
+            // Of a Data Loader with pins, the columns of the pin it scales.
+            const std::vector<bool> read = NormalizedColumns(config, sample->names);
+            std::vector<ColumnSpread> columns;
+            std::vector<std::string> names;
+            for (size_t i = 0; i < read.size(); ++i) {
+                if (!read[i]) continue;
+                columns.push_back(sample->columns[i]);
+                names.push_back(sample->names[i]);
+            }
+            const std::string note = NormalizeColumnsNote(columns, names, config.preprocessing.norm_per_column);
             if (!note.empty()) {
                 const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
                 AddIssue(config, IssueLevel::Warning, note, config.preprocessing.norm_node_id,

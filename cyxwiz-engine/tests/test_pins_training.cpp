@@ -410,6 +410,12 @@ void TestDataAndLabels() {
     // Another name, and only some of the columns.
     const auto some = Compiled(graph("Values: numbers(a, b); Kind: category(*label)"));
     Check(!some.HasErrors() && !some.HasFields() && some.input_shape == std::vector<size_t>{2} && before.input_shape == std::vector<size_t>{4}, "one pin with some of the number columns is Data without the others" + Errors(some));
+    // A trained model is refused with other columns kept out: the same ones are one
+    // list, turned off on the Data Input or left out by the pins.
+    Model roles = graph("Data: numbers(*); Labels: category(*label)");
+    roles.g.Node(roles.data).parameters["column_roles"] = R"({"often": "ignore", "y": "ignore"})";
+    const auto turned_off = Compiled(roles);
+    Check(some.excluded_feature_columns.size() == 2 && some.excluded_feature_columns == turned_off.excluded_feature_columns, "and those others are kept out as columns turned off are");
     const Run two = Train(some, 3);
     Check(two.error.empty() && two.losses.size() == 3, "and trains:" + Shown(two.losses) + two.error);
 
@@ -464,6 +470,25 @@ void TestNormalize() {
     Check(!config.HasErrors() && config.preprocessing.norm_part == "Values", "Normalize scales the pin it follows" + Errors(config));
     const Run run = Train(config, 3);
     Check(run.error.empty() && run.losses.size() == 3, "with what it measured on the Train rows:" + Shown(run.losses) + run.error);
+    // What is said of the columns' spreads is of the columns that pin reads.
+    std::vector<std::optional<double>> wide;
+    for (int i = 0; i < kRows; ++i) wide.push_back(1000.0 * i);
+    const auto rows = Rows();
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        rows->AddColumn(rows->num_columns(), arrow::field("wide", arrow::float64()), Reals(wide)).ValueOrDie(), "wide rows");
+    const auto spreads = [](const std::string& pins) {
+        Model of = On(pins, {}, {{"dataset_name", "wide rows"}});
+        const int values = of.OnPin("Values", T::Normalize, "Scale", {{"statistics", "training"}});
+        const int text = of.After(of.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        of.Loss(T::CrossEntropyLoss, "Kind", of.After(of.Join({of.After(values, T::Dense, "Seen", {{"units", "6"}}), text}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+        std::string words = Errors(Compiled(of));
+        for (const auto& issue : Compiled(of).issues)
+            if (Has(issue.message, "spreads differ")) words += issue.message;
+        return words;
+    };
+    Check(Has(spreads("Values: numbers(a, wide); text: text(t); Labels: category(*label)"), "'wide'"), "a pin of columns of unlike spreads is told so");
+    const std::string alike = spreads("Values: numbers(a, b); text: text(t); Labels: category(*label)");
+    Check(alike.empty(), "and one of like columns is not, whatever the others of the table are: " + alike);
     Model wrong = On("text: text(t); Labels: category(*label)");
     const int scaled = wrong.OnPin("text", T::Normalize, "Scale");
     wrong.Loss(T::CrossEntropyLoss, "Kind", wrong.After(wrong.After(scaled, T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read"), "Labels");

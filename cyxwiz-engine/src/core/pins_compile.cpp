@@ -2,9 +2,11 @@
 
 #include "arrow_dataset.h"
 #include "classification_decision.h"
+#include "column_role_exclusions.h"
 #include "data_types.h"
 #include "error_codes.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "held_training_input.h"
 #include "label_column_resolver.h"
@@ -68,11 +70,6 @@ std::vector<int> DataColumns(const std::vector<int>& columns, const arrow::Schem
     for (size_t i = 0; i < columns.size(); ++i)
         if ((i > 0 && columns[i] <= columns[i - 1]) || !IsNumericBatchFeatureType(schema.field(columns[i])->type())) return {};
     return columns;
-}
-
-void KeepOut(const std::string& column, TrainingConfiguration& config) {
-    auto& out = config.excluded_feature_columns;
-    if (std::find(out.begin(), out.end(), column) == out.end()) out.push_back(column);
 }
 
 // Every row ready to be read for the pins' formats: the source itself, or what
@@ -243,10 +240,10 @@ namespace {
 // `problem` says why.
 bool BindPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader, SavedPins& saved, std::string& problem) {
     std::vector<DataPin>& pins = saved.loader.pins;
+    saved.wired = gui::WiredOutputs(loader, links);
+    saved.wired.resize(pins.size(), false);
     for (size_t i = 0; i < pins.size(); ++i) {
         saved.ids.push_back(i < loader.outputs.size() ? loader.outputs[i].id : -1);
-        saved.wired.push_back(std::any_of(links.begin(), links.end(),
-                                          [id = saved.ids[i]](const gui::NodeLink& l) { return id >= 0 && l.from_pin == id; }));
         // Nothing reads an unwired pin: one whose plugin is not there only keeps its place.
         if (saved.wired[i] || TypesOfData::Instance().Find(pins[i].type)) continue;
         DataPin place;
@@ -398,15 +395,15 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
                 const auto& field = schema->field(at);
                 if (IsNumericBatchFeatureType(field->type()) && !set[static_cast<size_t>(at)].label && set[static_cast<size_t>(at)].target == 0 &&
                     std::find(columns.begin(), columns.end(), at) == columns.end())
-                    KeepOut(field->name(), config);
+                    KeepOutColumn(field->name(), config.excluded_feature_columns);
             }
         } else if (pin.from != DataPin::From::Together) {
             plain = false;
         } else {
             for (const DataPin& other : pins)
-                for (const std::string& column : other.columns) KeepOut(column, config);
+                for (const std::string& column : other.columns) KeepOutColumn(column, config.excluded_feature_columns);
             for (const auto& [column, type] : list.column_types)
-                if (type != kNumbersType && column != label) KeepOut(column, config);
+                if (type != kNumbersType && column != label) KeepOutColumn(column, config.excluded_feature_columns);
         }
     }
     saved.named = !plain;
@@ -417,6 +414,24 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
         saved.answers_are_labels = label_pin >= 0 && ComesFrom(targets, saved.ids[static_cast<size_t>(label_pin)], links);
     }
     return saved;
+}
+
+std::vector<bool> NormalizedColumns(const TrainingConfiguration& config, const std::vector<std::string>& numbers) {
+    const LoaderPins& loader = config.loader_pins;
+    const std::vector<std::string>& kept_out = config.excluded_feature_columns;
+    std::vector<bool> read(numbers.size());
+    for (size_t i = 0; i < read.size(); ++i) read[i] = std::find(kept_out.begin(), kept_out.end(), numbers[i]) == kept_out.end();
+    for (size_t pin = 0; pin < loader.pins.size(); ++pin) {
+        if (loader.pins[pin].name != config.preprocessing.norm_part) continue;
+        SetColumns set;
+        for (size_t i = 0; i < read.size(); ++i) {
+            const auto chosen = loader.column_types.find(numbers[i]);
+            set.push_back({numbers[i], chosen == loader.column_types.end() ? kNumbersType : chosen->second, SetColumn::Known::Stored, read[i]});
+        }
+        read.assign(read.size(), false);
+        for (const int at : ColumnsOfPin(loader.pins, pin, set)) read[static_cast<size_t>(at)] = true;
+    }
+    return read;
 }
 
 std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,
