@@ -1122,6 +1122,10 @@ Focused token-feature fusion for sequence taggers. Input is [batch, seq_len, 2] 
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+- `size_t WordNumEmbeddings() const`
+
+- `size_t PosNumEmbeddings() const`
+
 ## PositionalEncodingModule
 
 `class cyxwiz::PositionalEncodingModule : public cyxwiz::Module`
