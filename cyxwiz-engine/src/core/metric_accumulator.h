@@ -71,8 +71,8 @@ public:
     Totals Read(std::string_view sums_operation, std::string_view counts_operation);
 
 private:
-    af::array sums_;    // [loss_sum, device_weight_sum], followed by [|e| sum, e^2 sum] for regression
-    af::array counts_;  // s64 prefix of length 1, 2 or 4: [correct, total, outside, non-finite]
+    af::array sums_;    // prefix of length 1, 2 or 4: [loss, device weight, |e|, e^2] sums
+    af::array counts_;  // [correct, total, outside, non-finite], exact f32 singleton or s64 prefix
     af::array regression_count_;  // s64 [1]: the real elements of masked regression batches
     bool has_sums_ = false;
     bool has_counts_ = false;
@@ -83,7 +83,7 @@ private:
     uint64_t regression_values_ = 0;
     uint64_t batches_ = 0;
 
-    void AddSums(const af::array& values);  // 2 or 4 values in sums_'s order
+    void AddSums(const af::array& values);  // 1, 2 or 4 values in sums_'s order
     void AccumulateCounts(const af::array& counts, uint64_t known_total);
 };
 

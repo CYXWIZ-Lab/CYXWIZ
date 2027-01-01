@@ -48,6 +48,7 @@
 #include "model_builder.h"
 #include "run_execution_device.h"
 #include "normalize_from_training.h"
+#include "table_feature_order.h"
 #include "normalize_statistics.h"
 #include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
@@ -1155,6 +1156,29 @@ void TrainingExecutor::Train(
                 [this] { return stop_requested_.load(); });
             if (checkpoint) source_steps = checkpoint->Preparation().fitted_steps;
             from_checkpoint = !source.empty();
+            // Compare the columns the batchers actually emit, after removing
+            // targets and excluded roles. Width alone cannot detect a swap.
+            auto names = active_train_ibatcher->FeatureColumnNames();
+            if (const auto* saved = CheckedTableFeatureOrder(source_steps))
+                CheckTableFeatureOrder(*saved, names, "Training");
+            if (!names.empty()) {
+                ValidateTableFeatureNames(names);
+                // IBatcher returns an empty list when feature names are unavailable.
+                // Compare named roles only. A saved order still binds Training above.
+                const auto check_role = [&](const IBatcher* batcher, const char* role) {
+                    if (!batcher || batcher == active_train_ibatcher) return;
+                    const auto actual = batcher->FeatureColumnNames();
+                    if (!actual.empty()) CheckTableFeatureOrder(names, actual, role);
+                };
+                check_role(active_val_ibatcher, "Validation");
+                if (active_test_ibatcher != active_val_ibatcher) check_role(active_test_ibatcher, "Test");
+                std::erase_if(config_.fitted_steps, [](const FittedStep& s) { return s.kind == kTableFeatureOrder; });
+                FittedStep& order = config_.fitted_steps.emplace_back();
+                order.kind = kTableFeatureOrder;
+                order.node = "Data Input";
+                order.fitted_on = active_train_ibatcher->GetNumSamples();
+                order.text["columns"] = std::move(names);
+            }
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})

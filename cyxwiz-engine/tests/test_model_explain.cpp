@@ -17,6 +17,7 @@
 #include "computation_truth/test_device_selection.h"
 
 #include <cyxwiz/model_interpretability.h>
+#include <cyxwiz/sequential.h>
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
@@ -274,6 +275,26 @@ void CheckResidual(const json& c) {
           "residual: explains the score of another class");
 }
 
+void CheckBinaryTie() {
+    auto layers = std::make_shared<cyxwiz::SequentialModel>();
+    layers->Add<cyxwiz::LinearModule>(2, 1, true);
+    auto parameters = layers->GetModule(0)->GetParameters();
+    for (auto& [key, value] : parameters) std::fill_n(value.MutableData<float>(), value.NumElements(), 0.0f);
+    layers->GetModule(0)->SetParameters(parameters);
+    cyxwiz::SequentialExecutableModel model(layers);
+    cyxwiz::TrainingConfiguration config;
+    config.input_shape = {2};
+    config.input_size = 2;
+    config.output_size = 1;
+    config.loss_type = gui::NodeType::BCEWithLogits;
+    cyxwiz::ExplainRequest request;
+    request.sample = {1.0f, 2.0f};
+    request.ig_steps = 2;
+    const auto out = cyxwiz::ExplainSample(model, config, request);
+    Check(out.ok && out.predicted == 1 && out.predicted_probability == 0.5f,
+          "Explain uses Run Test's positive class at a zero binary logit: " + out.error);
+}
+
 void CheckBaseline() {
     cyxwiz::TrainingConfiguration config;
     config.input_shape = {2, 2, 3};
@@ -348,6 +369,7 @@ int main(int, char** argv) {
         CheckCnn(fixture.at("cases").at("cnn"));
         CheckResidual(fixture.at("cases").at("residual"));
     }
+    CheckBinaryTie();
     CheckBaseline();
     CheckProjector();
     if (failures > 0) {

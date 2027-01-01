@@ -281,6 +281,148 @@ void TestSplitsDropLastShuffleAndBalancing() {
           "stratified split must preserve per-class proportions");
 }
 
+void TestFileOrderSplitRatios() {
+    auto dataset = MakeDataset();
+    const auto refuses = [&](float train, float val) {
+        try {
+            cyxwiz::SparseFeatureDatasetBatcher batcher(dataset, 2, false, train, true,
+                cyxwiz::BatcherPhase::Train, val);
+        } catch (const std::invalid_argument& error) {
+            return std::string(error.what()).find("split ratios") != std::string::npos;
+        }
+        return false;
+    };
+    for (const float invalid : {std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity()}) {
+        Check(refuses(invalid, 0.25f) && refuses(0.5f, invalid), "reject non-finite file-order split ratios");
+    }
+    cyxwiz::SparseFeatureDatasetBatcher full(dataset, 2, false, 2.0f, true);
+    Check(full.PartRows() == std::vector<int64_t>({0, 1, 2, 3, 4, 5}),
+          "finite file-order shares still clamp to the dataset");
+}
+
+void TestSparseBalanceRangeAndReplay() {
+    auto dataset = MakeDataset();
+    const auto make = [&](const std::string& mode, const std::string& target) {
+        return cyxwiz::SparseFeatureDatasetBatcher(dataset, 8, false, 1.0f, true,
+            cyxwiz::BatcherPhase::Train, 0.0f, 42, true, mode, target, 91);
+    };
+    const std::string limit = std::to_string((std::numeric_limits<size_t>::max)());
+    for (const auto& target : {limit + "0", limit}) {
+        bool overflow = false;
+        try {
+            (void)make("oversample", target);
+        } catch (const std::overflow_error&) {
+            overflow = true;
+        }
+        Check(overflow, "reject an unrepresentable balance target or epoch before drawing rows");
+    }
+
+    const auto draw = [&](const std::string& mode, const std::string& target, size_t count) {
+        auto batcher = make(mode, target);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        batcher.BeginEpoch(707);
+        auto rows = batcher.GetNextBatch().row_ids;
+        Check(rows.size() == count && batcher.IsEpochComplete(), "balanced epoch length");
+        batcher.BeginEpoch(708);
+        (void)batcher.GetNextBatch();
+        batcher.BeginEpoch(707);
+        Check(batcher.GetNextBatch().row_ids == rows &&
+                  batcher.PartRows() == std::vector<int64_t>({0, 1, 2, 3, 4, 5}),
+              "seeded balancing replays the row order without changing the source partition");
+        return rows;
+    };
+    const auto over = draw("oversample", "4", 8);
+    const auto under = draw("undersample", "min", 4);
+    Check(under == std::vector<int64_t>({over[0], over[1], over[4], over[5]}) &&
+              over[4] == over[6] && over[5] == over[7],
+          "under- and oversampling use the same ordered draws within each class");
+    (void)draw("weighted_sampler", "max", 6);
+}
+
+void TestSparseRoleReplacement() {
+    using namespace cyxwiz;
+    SparseFeatureDatasetBatcher batcher(MakeDataset(), 4, false, 1.0f, true);
+    batcher.SetSparseFeatureOutput(true);
+    auto transformed = test::Normalized(test::FloatTargets(1), 1.0f, 2.0f);
+    transformed.target_offsets = {-2.0};
+    transformed.target_scales = {4.0};
+    batcher.SetRoleTransform(transformed);
+    auto batch = batcher.GetNextBatch();
+    Check(!batch.HasSparseFeatures(), "centering requires a dense batch");
+    CheckNear(batch.data.ReadData<float>()[1], -0.5f, "centered implicit zero");
+    CheckNear(batch.labels.ReadData<float>()[0], 0.5f, "scaled target");
+
+    batcher.SetRoleTransform(test::ClassIndexTargets());
+    batcher.Reset();
+    batch = batcher.GetNextBatch();
+    Check(batch.HasSparseFeatures() && batch.sparse_features->values == std::vector<float>({1, 2, 3}),
+          "clearing normalization restores the requested CSR features");
+    Check(batch.labels.Shape() == std::vector<size_t>({4}) &&
+              batch.labels.ReadData<int32_t>()[0] == 0, "changing roles removes the target transform");
+
+    const auto reject = [&](const RoleTransform& bad) {
+        try {
+            batcher.SetRoleTransform(bad);
+            Check(false, "invalid sparse role was accepted");
+        } catch (const std::invalid_argument&) {
+            Check(batcher.GetRoleTransform() && batcher.GetRoleTransform()->form == TargetForm::ClassIndex,
+                  "a refused replacement must not publish the invalid role");
+        }
+    };
+    reject(test::OneHotTargets(0));
+    reject(test::Normalized(test::FloatTargets(), std::numeric_limits<float>::infinity(), 2.f));
+    transformed.target_scales = {0.0};
+    reject(transformed);
+    transformed.target_scales.clear();
+    reject(transformed);
+    batch = batcher.GetNextBatch();
+    Check(batch.last && batch.size == 2 && batch.HasSparseFeatures() &&
+              batch.labels.ReadData<int32_t>()[1] == 1, "failed replacements preserve the partial batch");
+
+    batcher.SetSparseFeatureOutput(false);
+    batcher.SetRoleTransform(test::Normalized(test::FloatTargets(), 1.0f, 2.0f));
+    batcher.SetRoleTransform(test::OneHotTargets(2));
+    batcher.Reset();
+    batch = batcher.GetNextBatch();
+    Check(!batch.HasSparseFeatures() && batch.data.ReadData<float>()[0] == 1.0f &&
+              batch.data.ReadData<float>()[1] == 0.0f, "an explicitly dense route returns raw values again");
+    batch = batcher.GetNextBatch();
+    const float* labels = batch.labels.ReadData<float>();
+    Check(batch.last && batch.labels.Shape() == std::vector<size_t>({2, 2}) &&
+              labels[0] == 0 && labels[1] == 1 && labels[2] == 0 && labels[3] == 1,
+          "one-hot targets have zeroed inactive entries in a partial batch");
+}
+
+void TestSparseTargetRanges() {
+    cyxwiz::SparseFeatureDatasetBatcher batcher(MakeDataset(), 2, false, 1.0f, true);
+    for (const double offset : {(std::numeric_limits<double>::max)(), (std::numeric_limits<double>::min)()}) {
+        auto transformed = cyxwiz::test::FloatTargets(1);
+        transformed.target_offsets = {offset};
+        transformed.target_scales = {1.0};
+        batcher.SetRoleTransform(transformed);
+        bool refused = false;
+        try {
+            (void)batcher.GetNextBatch();
+        } catch (const std::runtime_error& e) {
+            refused = std::string(e.what()).find("Float32") != std::string::npos;
+        }
+        Check(refused, "a finite scaled target must not narrow to infinity or vanish");
+    }
+    batcher.SetRoleTransform(cyxwiz::test::OneHotTargets((std::numeric_limits<size_t>::max)() / sizeof(float)));
+    bool overflow = false;
+    try {
+        (void)batcher.GetNextBatch();
+    } catch (const std::overflow_error&) {
+        overflow = true;
+    }
+    Check(overflow, "one-hot byte count checked before allocating its output");
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    Check(batcher.GetNextBatch().row_ids == std::vector<int64_t>({0, 1}),
+          "refused target conversions do not advance the batch cursor");
+}
+
 void TestMemoryAndFailurePropagation() {
     auto dataset = MakeDataset();
     cyxwiz::MaterializationMemoryContext context;
@@ -306,6 +448,14 @@ void TestMemoryAndFailurePropagation() {
         false, "none", "max", 42, context, false, false, true);
 
     direct_sparse.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    bool refused = false;
+    try {
+        direct_sparse.SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::FloatTargets(), 1.f, 1.f));
+    } catch (const std::length_error&) {
+        refused = true;
+    }
+    Check(refused && direct_sparse.GetRoleTransform()->form == cyxwiz::TargetForm::ClassIndex,
+          "refused dense conversion preserves the active role");
     Check(direct_sparse.GetNextBatch().HasSparseFeatures(),
           "direct sparse batches must not be blocked by dense memory limits");
 
@@ -423,6 +573,10 @@ int main() {
     if (!cyxwiz::test::BeginOracleTest("test_sparse_feature_dataset_batcher")) return 1;
     TestDenseBatchAndLabelModes();
     TestSplitsDropLastShuffleAndBalancing();
+    TestFileOrderSplitRatios();
+    TestSparseBalanceRangeAndReplay();
+    TestSparseRoleReplacement();
+    TestSparseTargetRanges();
     TestMemoryAndFailurePropagation();
     TestOneSplitForEveryPhase();
     TestPickedRows();

@@ -48,7 +48,7 @@ std::vector<std::pair<std::string, std::string>> ResultRows(const ExportResult& 
     std::vector<std::pair<std::string, std::string>> rows;
     rows.emplace_back("File", r.output_path);
     rows.emplace_back("Size", FormatCompiledBytes(r.file_size_bytes));
-    rows.emplace_back("Parameters", FormatCompiledCount(r.num_parameters) + " in " +
+    rows.emplace_back("Parameters", FormatParameterCount(r.num_parameters) + " in " +
                                         FormatCompiledCount(r.num_layers) + (r.num_layers == 1 ? " layer" : " layers"));
     rows.emplace_back("Time", std::to_string(r.export_time_ms) + " ms");
     return rows;

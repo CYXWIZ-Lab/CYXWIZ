@@ -607,17 +607,28 @@ LossAggregationWeightValue ObjectivePass::Add(const std::vector<Tensor>& batch_l
     if (parts_.size() == 1) {
         const auto& loss = objective_.LossAt(0);
         auto weight = StepLossWeight(loss, step);
-        parts_.front()->AddLoss(batch_losses.front(), weight);
-        const auto valid = parts_.front()->Add(step, predictions.front(), counts);
-        // Only plain index CE uses the same denominator as row accuracy.
-        // Keep the device tensor available for mixed-residency windows.
-        if (valid && weight.device && objective_.ViewOf(0).grad_accum_steps > 1) {
+        auto& part = *parts_.front();
+        const auto valid = part.Add(step, predictions.front(), counts);
+        // Only plain index CE with the very same ignore policy uses the
+        // accuracy denominator. A caller can supply its own first loss.
+        if (valid && weight.device) {
             const auto* ce = dynamic_cast<const CrossEntropyLoss*>(&loss);
-            if (ce && ce->GetClassWeights().empty() && ce->GetLabelSmoothing() == 0.f) {
-                weight.host = static_cast<float>(*valid);
-                weight.known_on_host = true;
+            if (ce && ce->GetClassWeights().empty() && ce->GetLabelSmoothing() == 0.f &&
+                part.UsesIgnoreIndex(ce->GetIgnoreIndex())) {
+                const float rows = static_cast<float>(*valid);
+                // Preserve the loss tensor for mixed-residency windows.
+                if (objective_.ViewOf(0).grad_accum_steps > 1) {
+                    weight.host = rows;
+                    weight.known_on_host = true;
+                }
+                // Empty means still need the device's 0/0 guard.
+                if (*valid != 0) {
+                    part.AddLoss(batch_losses.front(), {rows, nullptr});
+                    return weight;
+                }
             }
         }
+        part.AddLoss(batch_losses.front(), weight);
         return weight;
     }
     LossAggregationWeightValue first;

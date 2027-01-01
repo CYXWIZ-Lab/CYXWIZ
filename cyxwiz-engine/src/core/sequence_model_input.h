@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -34,9 +35,29 @@ inline bool UsesSequenceFeatureFusion(const TrainingConfiguration& config) {
     return std::any_of(config.layers.begin(), config.layers.end(), IsSequenceFeatureFusionLayer);
 }
 
-inline bool ModelUsesSequenceFeatureFusion(const SequentialModel& model) {
-    return dynamic_cast<const SequenceFeatureFusionModule*>(
-               model.GetModule(0)) != nullptr;
+// Only the first module can tell us what the incoming ids index. Do not
+// copy embedding weights or guess from a tokenizer's special-token count.
+struct SequenceInputLayout {
+    bool fusion = false;
+    size_t word_count = 0;  // zero means the embedding limit is unknown
+    size_t pos_count = 0;
+};
+
+inline SequenceInputLayout SequenceInputLayoutOf(const SequentialModel& model) {
+    const auto* first = model.GetModule(0);
+    if (const auto* fused = dynamic_cast<const SequenceFeatureFusionModule*>(first))
+        return {true, fused->WordNumEmbeddings(), fused->PosNumEmbeddings()};
+    if (const auto* words = dynamic_cast<const EmbeddingModule*>(first))
+        return {false, words->NumEmbeddings(), 0};
+    return {};
+}
+
+inline void CheckSequenceRequestMask(const std::vector<int64_t>& mask, size_t count) {
+    if (mask.empty()) return;
+    if (mask.size() != count)
+        throw std::invalid_argument("attention_mask must match the token count");
+    if (std::any_of(mask.begin(), mask.end(), [](int64_t id) { return id != 0 && id != 1; }))
+        throw std::invalid_argument("attention_mask values must be 0 or 1");
 }
 
 // A served request's model input (the inference server): the word ids
@@ -46,16 +67,48 @@ inline bool ModelUsesSequenceFeatureFusion(const SequentialModel& model) {
 // are the request's, already on the host.
 inline Tensor SequenceRequestInput(std::vector<int64_t> words, std::vector<int64_t> pos,
                                    const std::vector<int64_t>& mask, size_t batch, size_t length,
-                                   int64_t word_pad_id, int64_t pos_pad_id, bool fusion) {
-    for (size_t i = 0; i < mask.size(); ++i) {
-        if (mask[i] != 0) continue;
-        words[i] = word_pad_id;
-        if (!pos.empty()) pos[i] = pos_pad_id;
+                                   int64_t word_pad_id, int64_t pos_pad_id, SequenceInputLayout layout) {
+    const bool fusion = layout.fusion;
+    const size_t max_tokens = (std::numeric_limits<size_t>::max)() / sizeof(int64_t) / (fusion ? 2 : 1);
+    if (batch == 0 || length == 0 || batch > max_tokens / length)
+        throw std::invalid_argument("sequence shape must have positive dimensions and fit an Int64 tensor");
+    const size_t count = batch * length;
+    if (words.size() != count)
+        throw std::invalid_argument("word_ids count must match the sequence shape");
+    if (fusion && pos.empty())
+        throw std::invalid_argument("sequence feature fusion requires POS ids");
+    if (!pos.empty() && pos.size() != count)
+        throw std::invalid_argument("pos_ids count must match word_ids");
+    CheckSequenceRequestMask(mask, count);
+    const auto check_id = [](int64_t id, size_t limit, const char* field, size_t index) {
+        if (limit && (id < 0 || static_cast<uint64_t>(id) >= limit))
+            throw std::invalid_argument(std::string(field) + " at position " + std::to_string(index) +
+                                        " must be in [0, " + std::to_string(limit) + ")");
+    };
+    if (!fusion) {
+        if (!mask.empty() || layout.word_count) {
+            for (size_t i = 0; i < count; ++i) {
+                if (!mask.empty() && mask[i] == 0) words[i] = word_pad_id;
+                else check_id(words[i], layout.word_count, "word_ids", i);
+            }
+        }
+        return Tensor({batch, length}, words.data(), DataType::Int64);
     }
-    if (!fusion) return Tensor({batch, length}, words.data(), DataType::Int64);
-    if (pos.empty()) throw std::runtime_error("sequence feature fusion requires POS ids");
-    const std::vector<int64_t> packed = PackWordPosIds(words, pos);
-    return Tensor({batch, length, 2}, packed.data(), DataType::Int64);
+
+    // Write directly in training's PackWordPosIds order. No temporary
+    // interleaved copy of the complete batch is needed.
+    Tensor input({batch, length, 2}, DataType::Int64);
+    auto* out = input.MutableData<int64_t>();
+    for (size_t i = 0; i < count; ++i) {
+        const bool padded = !mask.empty() && mask[i] == 0;
+        if (!padded) {
+            check_id(words[i], layout.word_count, "word_ids", i);
+            check_id(pos[i], layout.pos_count, "pos_ids", i);
+        }
+        *out++ = padded ? word_pad_id : words[i];
+        *out++ = padded ? pos_pad_id : pos[i];
+    }
+    return input;
 }
 
 // A saved model's lengths contract, served (TOFIX242 2.5i): the modules that
@@ -109,13 +162,15 @@ inline ServedSequenceLengths ServedSequenceLengthsOf(SequentialModel& model, std
 template <class T, class IsPad>
 std::string FirstRowPaddedInside(const std::vector<T>& values, size_t width, IsPad is_pad,
                                  const std::vector<int64_t>& mask = {}) {
-    if (!mask.empty() && mask.size() != values.size())
-        throw std::invalid_argument("attention_mask must match the token count");
-    if (width == 0) return {};
-    for (size_t row = 0; row * width < values.size(); ++row) {
+    if (width == 0 || width > static_cast<size_t>((std::numeric_limits<int32_t>::max)()) ||
+        values.size() % width != 0)
+        throw std::invalid_argument("token rows need an equal positive width within the Int32 length limit");
+    CheckSequenceRequestMask(mask, values.size());
+    const size_t rows = values.size() / width;
+    for (size_t row = 0; row < rows; ++row) {
         bool padded = false;
         bool masked = false;
-        for (size_t i = 0; i < width && row * width + i < values.size(); ++i) {
+        for (size_t i = 0; i < width; ++i) {
             const size_t index = row * width + i;
             if (!mask.empty() && mask[index] == 0) {
                 masked = true;

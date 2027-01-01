@@ -746,7 +746,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
 | `tests/unit/test_linear_algebra_tensor.cpp` | Tensor linear algebra (LinearAlgebra::*(const Tensor&)) on the ArrayFire device. |
-| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer rejects mismatched gradients and stale inputs" and 4 more |
+| `tests/unit/test_linear_layer.cpp` | Cases "LinearLayer matches PyTorch forward and backward fixtures", "LinearLayer checks Dense products across the small OpenCL size limit", "LinearLayer initializes on device and supplies zero gradients on demand" and 5 more |
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
 | `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
@@ -758,7 +758,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_nvidia_provider_rnn_parity.cpp` | The provider's pilot op (rnn_forward) must match the CPU reference RNNLayer exactly — same weights, same input. |
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
-| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
+| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 18 more |
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 9 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |

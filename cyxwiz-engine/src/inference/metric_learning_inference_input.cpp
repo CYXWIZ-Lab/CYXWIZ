@@ -4,9 +4,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace cyxwiz {
 namespace {
@@ -28,15 +28,21 @@ Tensor ParseIdVector(const json& value,
         throw std::invalid_argument(path + " length must match batch size");
     }
 
-    std::vector<int64_t> ids;
-    ids.reserve(value.size());
-    for (const auto& item : value) {
+    Tensor ids({expected_batch}, DataType::Int64);
+    auto* destination = ids.MutableData<int64_t>();
+    for (const auto& item : value.get_ref<const json::array_t&>()) {
         if (!item.is_number_integer()) {
             throw std::invalid_argument(path + " values must be integers");
         }
-        ids.push_back(item.get<int64_t>());
+        // is_number_integer() includes unsigned values. Check them before
+        // narrowing, or different sample/class IDs can become identical.
+        if (item.is_number_unsigned() &&
+            item.get<uint64_t>() > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) {
+            throw std::invalid_argument(path + " values must fit in Int64");
+        }
+        *destination++ = item.get<int64_t>();
     }
-    return Tensor({expected_batch}, ids.data(), DataType::Int64);
+    return ids;
 }
 
 Tensor ParseOptionalIdVector(const json& request_body,

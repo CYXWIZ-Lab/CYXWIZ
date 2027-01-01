@@ -22,6 +22,13 @@ enum class PredictionForm {
     LogSoftmax,    // Softmax then Tensor Log: log-probabilities (0 or less)
 };
 
+struct TrainingConfiguration;
+
+// The output the trained classifier actually produces. The canvas can
+// contain a final activation that Compile omitted from the executable.
+PredictionForm ModelPredictionForm(const TrainingConfiguration& config);
+std::string DecisionScoresForModel(const TrainingConfiguration& config);
+
 // The last op found by walking back from a loss's prediction pin (`head`, one
 // of plan.heads) over the shape-only nodes (Output, Identity, Dropout,
 // Flatten, Reshape, View, Squeeze, Unsqueeze).

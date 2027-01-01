@@ -38,6 +38,10 @@ def run(args, *, invalid=False, env=None, accum=4, dropout=0.3):
         if f"ModelForward {position} Dropout(p={dropout:.6f})" not in stages:
             raise RuntimeError(f"wrong effective dropout at layer {position}: {stages}")
     updates = 1 + 32 // accum
+    measured = {row["stage"]: row for row in rows if "stage" in row}
+    if (not all(row["warmup_epochs_excluded"] == 1 for row in measured.values()) or
+            measured["UpdateParameters"]["count"] != updates or measured["Forward"]["count"] != 33):
+        raise RuntimeError(f"stage timings must cover only the measured epoch: {measured}")
     for number, row in enumerate(epochs, 1):
         if (row["epoch"] != number or row["warmup"] != (number == 1) or
                 row["backend"] != backend or row["device"] != index or

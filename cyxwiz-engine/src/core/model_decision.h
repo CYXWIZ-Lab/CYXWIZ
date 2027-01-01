@@ -16,9 +16,9 @@ namespace cyxwiz {
 
 struct ModelDecision {
     enum class Calibration { None, Temperature, Platt, Isotonic };
-    // How the model's outputs become probabilities (its loss): "softmax",
-    // "sigmoid" (one logit per class, or one for a yes / no model) or
-    // "probabilities" (already).
+    // The trained head chooses "logits" (apply softmax), "log_probabilities"
+    // (exponentiate), "sigmoid" (binary logits) or "probabilities" (ready).
+    // Legacy "softmax" inferred the form from each row and stays readable.
     std::string scores = "softmax";
 
     bool has_threshold = false;
@@ -45,7 +45,7 @@ std::string ModelDecisionToJson(const ModelDecision& decision);
 // False (and `decision` unchanged) when `text` is not a decision.
 bool ModelDecisionFromJson(const std::string& text, ModelDecision& decision);
 
-// The `scores` word for a model trained with this loss.
+// Default when only a loss is known. Use DecisionScoresForModel for trained graphs.
 std::string DecisionScoresForLoss(gui::NodeType loss_type);
 
 // "threshold 0.30 for MALE; temperature 0.776"; "" when empty.

@@ -1,9 +1,12 @@
 #include "../src/core/bert_encoder_contract.h"
+#include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/provider_placement.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <cyxwiz/tensor.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -99,6 +102,32 @@ const cyxwiz::BackendPlacementEntry* FindPlacement(
         }
     }
     return nullptr;
+}
+
+void CheckEncoderPlacement(const cyxwiz::TrainingConfiguration& config) {
+    const auto* placement = FindPlacement(config, 4);
+    Check(placement && placement->node_type == "TransformerEncoder" &&
+              placement->status == cyxwiz::BackendPlacementStatus::Gpu &&
+              placement->compute_family == "fused_attention",
+          "BERT should report a device-capable TransformerEncoder with fused attention");
+    const auto layer = std::find_if(config.layers.begin(), config.layers.end(),
+                                    [](const auto& l) { return l.node_id == 4; });
+    Check(layer != config.layers.end(), "BERT should compile the encoder layer");
+    const auto requests = cyxwiz::ProviderRequestsForLayer(
+        config, static_cast<size_t>(layer - config.layers.begin()), cyxwiz::RequestedRouteNeuralTarget());
+    Check(requests.size() == 2 && requests[0].op == cyxwiz::NeuralOp::AttentionForward &&
+              requests[1].op == cyxwiz::NeuralOp::AttentionBackward && requests[0].heads == 2 &&
+              requests[0].head_dim == 2 && requests[0].seq == 4 && requests[0].kv_seq == 4,
+          "BERT should ask for training attention with two heads over four tokens");
+    if (const auto provider = cyxwiz::SelectLayerProvider(requests).provider) {
+        Check(placement->reason_code == cyxwiz::BackendPlacementReason::NativeProviderSelected &&
+                  placement->planned_path == provider->ProviderId() && placement->fallback_backend == "ArrayFire",
+              "BERT should name the selected provider and its ArrayFire fallback");
+    } else {
+        Check(placement->reason_code == cyxwiz::BackendPlacementReason::ArrayFireTensorOpCapable &&
+                  placement->planned_path == "arrayfire" && placement->fallback_backend == "none",
+              "BERT should report direct ArrayFire when no provider takes its training attention");
+    }
 }
 
 gui::MLNode DataNode() {
@@ -252,19 +281,7 @@ void TestBertSequenceClassificationGraphContract() {
                   cyxwiz::BackendPlacementReason::ArrayFireTensorOpCapable,
           "BERT positional encoding should report the ArrayFire tensor placement "
           "for rank-2 input");
-    const auto* encoder_placement = FindPlacement(config, 4);
-    Check(encoder_placement != nullptr,
-          "BERT sequence graph should report TransformerEncoder placement");
-    Check(encoder_placement->node_type == "TransformerEncoder",
-          "BERT sequence placement should name TransformerEncoder");
-    // Same ce76ea05 rule: a rank-2 TransformerEncoder with explicit dropout
-    // probabilities is ArrayFire tensor capable.
-    Check(encoder_placement->status == cyxwiz::BackendPlacementStatus::Gpu,
-          "BERT sequence TransformerEncoder should report the ArrayFire tensor "
-          "placement");
-    Check(encoder_placement->reason_code ==
-              cyxwiz::BackendPlacementReason::ArrayFireTensorOpCapable,
-          "BERT sequence TransformerEncoder should use the ArrayFire tensor reason");
+    CheckEncoderPlacement(config);
 }
 
 void TestBertTokenClassificationGraphContract() {
@@ -317,12 +334,7 @@ void TestBertTokenClassificationGraphContract() {
     Check(config.bert_encoder_graph.output_contract ==
               "Float32[batch,seq,classes]",
           "BERT token graph should expose token-classifier output contract");
-    const auto* encoder_placement = FindPlacement(config, 4);
-    Check(encoder_placement != nullptr,
-          "BERT token graph should report TransformerEncoder placement");
-    Check(encoder_placement->status == cyxwiz::BackendPlacementStatus::Gpu,
-          "BERT token TransformerEncoder should report the ArrayFire tensor "
-          "placement");
+    CheckEncoderPlacement(config);
     const auto* head_placement = FindPlacement(config, 5);
     Check(head_placement != nullptr,
           "BERT token graph should report TimeDistributed placement");

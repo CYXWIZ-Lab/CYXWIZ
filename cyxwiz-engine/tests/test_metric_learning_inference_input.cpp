@@ -2,8 +2,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -108,6 +110,30 @@ void TestPairNestedInputParser() {
           "pair parser should accept distance aliases");
 }
 
+void TestIdRange() {
+    constexpr auto low = (std::numeric_limits<int64_t>::min)();
+    constexpr auto high = (std::numeric_limits<int64_t>::max)();
+    constexpr auto too_large = static_cast<uint64_t>(high) + 1;
+    const auto parsed = cyxwiz::ParseMetricEmbeddingInferenceInput(
+        json{{"input", {{1, 2}, {3, 4}}}, {"sample_ids", {low, static_cast<uint64_t>(high)}}});
+    Check(parsed.sample_ids.AtAs<int64_t>(0) == low && parsed.sample_ids.AtAs<int64_t>(1) == high,
+          "signed and unsigned metadata at the Int64 boundaries should be preserved");
+
+    CheckThrows([&] {
+        (void)cyxwiz::ParseMetricEmbeddingInferenceInput(
+            json{{"input", {1, 2}}, {"sample_ids", {too_large}}});
+    }, "unsigned metadata above INT64_MAX must not wrap to INT64_MIN");
+    CheckThrows([] {
+        (void)cyxwiz::ParseMetricPairScoreInferenceInput(
+            json{{"input_a", {1, 2}}, {"input_b", {3, 4}},
+                 {"class_id_a", {-1}}, {"class_id_b", {(std::numeric_limits<uint64_t>::max)()}}});
+    }, "paired class IDs must not alias a negative ID when converted to Int64");
+    CheckThrows([] {
+        (void)cyxwiz::ParseMetricEmbeddingInferenceInput(
+            json{{"input", {1, 2}}, {"class_ids", {2.5}}});
+    }, "fractional metadata must stay invalid");
+}
+
 void TestInputValidation() {
     CheckThrows([] {
         (void)cyxwiz::ParseMetricEmbeddingInferenceInput(
@@ -148,6 +174,7 @@ int main() {
     TestEmbeddingOneDimensionalInput();
     TestPairScoreInputParser();
     TestPairNestedInputParser();
+    TestIdRange();
     TestInputValidation();
     std::cout << "Metric-learning inference input parsing passed\n";
     return 0;

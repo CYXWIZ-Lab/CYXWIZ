@@ -13,6 +13,7 @@
 #include <cyxwiz/window_geometry.h>
 
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -222,6 +223,8 @@ inline Geometry ResolveGeometry(gui::NodeType type, const Params& params, size_t
             // torch Conv2d(C, C x M, k, groups=C): C x M output channels
             g.depth_multiplier = ParseIntParam(params, "depth_multiplier", 1);
             if (g.depth_multiplier <= 0) throw std::invalid_argument("depth_multiplier must be positive");
+            if (channels_in > static_cast<size_t>((std::numeric_limits<int>::max)() / g.depth_multiplier))
+                throw std::invalid_argument("depthwise output channels exceed int32");
             g.channels_out = static_cast<int>(channels_in) * g.depth_multiplier;
             g.kernel = ParseIntParam(params, "kernel_size", 3);
             g.stride = ParseIntParam(params, "stride", 1);

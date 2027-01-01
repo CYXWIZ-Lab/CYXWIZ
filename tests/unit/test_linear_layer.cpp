@@ -165,6 +165,44 @@ TEST_CASE("LinearLayer checks Dense products across the small OpenCL size limit"
     }
 }
 
+TEST_CASE("LinearLayer initializes on device and supplies zero gradients on demand", "[linear][route]") {
+    using cyxwiz::DataType;
+    using cyxwiz::MemoryManager;
+    using cyxwiz::Tensor;
+    for (bool use_bias : {true, false}) {
+        CAPTURE(use_bias);
+        const size_t before = MemoryManager::GetAllocatedBytes();
+        cyxwiz::LinearLayer layer(5, 3, use_bias);
+        const auto parameters = layer.GetParameters();
+        REQUIRE(MemoryManager::GetAllocatedBytes() == before);
+        REQUIRE(parameters.at("weight").Shape() == std::vector<size_t>{3, 5});
+        REQUIRE(parameters.count("bias") == static_cast<size_t>(use_bias));
+        {
+            const auto gradients = layer.GetGradients();
+            REQUIRE(gradients.size() == parameters.size());
+            for (const auto& [name, parameter] : parameters) {
+                const Tensor& gradient = gradients.at(name);
+                REQUIRE(gradient.Shape() == parameter.Shape());
+                REQUIRE(gradient.GetDataType() == DataType::Float32);
+                const float* data = gradient.ReadData<float>();
+                REQUIRE(data != nullptr);
+                REQUIRE(std::vector<float>(data, data + gradient.NumElements()) ==
+                        std::vector<float>(gradient.NumElements(), 0.f));
+            }
+        }
+        REQUIRE(MemoryManager::GetAllocatedBytes() == before);
+        layer.SetGradients(Tensor::Ones({3, 5}), use_bias ? Tensor::Ones({3}) : Tensor());
+        const auto gradients = layer.GetGradients();
+        REQUIRE(gradients.at("weight").ReadData<float>()[14] == 1.f);
+        if (use_bias) REQUIRE(gradients.at("bias").ReadData<float>()[2] == 1.f);
+    }
+    REQUIRE_THROWS_AS(cyxwiz::LinearLayer(0, 3), std::invalid_argument);
+    REQUIRE_THROWS_AS(cyxwiz::LinearLayer(5, 0, false), std::invalid_argument);
+    constexpr size_t limit = (std::numeric_limits<size_t>::max)();
+    REQUIRE_THROWS_AS(cyxwiz::LinearLayer(limit, 2), std::overflow_error);
+    REQUIRE_THROWS_AS(cyxwiz::LinearLayer(2, limit / sizeof(float)), std::overflow_error);
+}
+
 TEST_CASE("LinearLayer rejects mismatched gradients and stale inputs", "[linear][contract]") {
     using cyxwiz::Tensor;
     const cyxwiz::ScopedLinearExecution short_run(true);

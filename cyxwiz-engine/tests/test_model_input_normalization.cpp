@@ -14,15 +14,20 @@
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/training_batcher_setup.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
+#include <nlohmann/json.hpp>
 #include <parquet/arrow/writer.h>
 
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -207,6 +212,188 @@ void CheckRules() {
           "a flat input takes the one pair");
 }
 
+void CheckChannelGroups() {
+    GraphPreprocessingConfig image;
+    image.has_normalization = true;
+    image.norm_mean = 8.f;
+    image.norm_std = 4.f;
+    image.norm_channel_mean = {1.f, -2.f, 500.f};
+    image.norm_channel_std = {2.f, 0.f};  // no complete pair for blue, so use the global pair
+    for (const size_t width : {6u, 5u}) {
+        std::vector<float> pixels(2 * width);
+        for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = static_cast<float>(i + 10);
+        const Tensor raw({2, width}, pixels.data());
+        const Tensor result = NormalizeModelInput(raw, image, {1, 2, 3});
+        Check(result.Shape() == raw.Shape(), "channel grouping keeps the original row shape");
+        const float* got = result.ReadData<float>();
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            const size_t channel = (i % width) % 3;
+            const float expected = channel == 0 ? (pixels[i] - 1.f) / 2.f
+                                 : channel == 1 ? pixels[i] + 2.f
+                                                : (pixels[i] - 8.f) / 4.f;
+            Check(got[i] == expected, "per-channel values restart on every row, including a partial final group");
+        }
+    }
+    if constexpr (sizeof(size_t) > sizeof(unsigned)) {
+        // A null data pointer constructs only the shape. Reject before touching the device.
+        const size_t oversized = static_cast<size_t>((std::numeric_limits<unsigned>::max)()) + 1;
+        for (const auto& shape : std::vector<std::vector<size_t>>{{oversized, 3}, {1, 3 * oversized}}) {
+            const Tensor raw(shape, nullptr, DataType::Float32);
+            bool refused = false;
+            try {
+                (void)NormalizeModelInput(raw, image, {1, 1, 3});
+            } catch (const std::overflow_error&) {
+                refused = true;
+            }
+            Check(refused, "row and channel repeats cannot narrow to the ArrayFire tile count");
+        }
+    }
+}
+
+void CheckSavedOrder() {
+    GraphPreprocessingConfig trained;
+    trained.has_normalization = trained.norm_measured = trained.norm_per_column = true;
+    trained.norm_statistics = "training";
+    trained.norm_channel_names = {"x1", "x2"};
+    trained.norm_channel_mean = {1.f, 2.f};
+    trained.norm_channel_std = {2.f, 4.f};
+    trained.norm_measured_samples = 3;
+    trained.norm_measured_total = 5;
+    GraphPreprocessingConfig now;
+    now.norm_channel_names = {"x2", "x1"};
+    const auto reason = TakeTrainedNormalization(trained, now);
+    Check(reason.find("x1") != std::string::npos && reason.find("x2") != std::string::npos && !now.norm_measured,
+          "Run Test cannot relabel saved column statistics with the current graph's reordered names");
+    now.norm_channel_names.clear();
+    Check(TakeTrainedNormalization(trained, now).empty() && now.norm_channel_names == trained.norm_channel_names,
+          "Run Test keeps the measured feature names on a graph without names");
+
+    const auto before = NormalizationJson(now);
+    for (const char* bad : {
+             R"({"statistics":"training","mean":[1],"std":[2],"per_channel":true,"per":"column"})",
+             R"({"statistics":"training","mean":[1],"std":[2],"per":"unknown"})",
+             R"({"statistics":"training","mean":[1],"std":[2],"per_channel":"false"})",
+             R"({"statistics":"training","mean":[1e-50],"std":[2]})",
+             R"({"statistics":"training","mean":[1e100],"std":[2]})",
+             R"({"statistics":"training","mean":[1],"std":[2],"measured_on":-1})",
+             R"({"statistics":"training","mean":[1],"std":[2],"of":1.75})",
+             R"({"statistics":"training","mean":[1],"std":[2],"unit":false})",
+             R"({"statistics":1,"mean":[1],"std":[2]})"}) {
+        std::string error;
+        Check(!RestoreNormalization(bad, now, &error) && !error.empty() && NormalizationJson(now) == before,
+              std::string("invalid saved values must leave the previous model intact: ") + bad);
+    }
+    const auto step = NormalizationStep(trained);
+    Check(step.has_value(), "the model keeps a Normalize step");
+    auto saved = FittedStepsToJson({*step});
+    for (const auto& count : nlohmann::json::array({-1, 1.25, 0x1p64, false})) {
+        saved[0]["fitted_on"] = count;
+        bool rejected = false;
+        try {
+            (void)FittedStepsFromJson(saved);
+        } catch (const std::invalid_argument& e) {
+            rejected = std::string(e.what()).find("fitted_on") != std::string::npos;
+        }
+        Check(rejected, "a malformed fitted_on count cannot narrow before Normalize sees it");
+    }
+    saved[0]["fitted_on"] = (std::numeric_limits<size_t>::max)();
+    Check(FittedStepsFromJson(saved).at(0).fitted_on == (std::numeric_limits<size_t>::max)(),
+          "a full-width unsigned fitted_on count does not pass through a double");
+    const auto bins = AudioBinStatisticsStep({{2.0}, {1.5}, 4}, "Normalize", 2);
+    Check(AudioBinStatisticsOf(bins).frames == 4, "real frame count round-trips");
+    for (const double count : {-1.0, 1.25, 0x1p64, (std::numeric_limits<double>::infinity)()}) {
+        auto bad = *step;
+        bad.state["of"] = {count};
+        Check(!RestoreNormalization(bad, now) && NormalizationJson(now) == before,
+              "checkpoint count must be an integer in range");
+        auto audio = bins;
+        audio.state["frames"] = {count};
+        bool rejected = false;
+        try {
+            (void)AudioBinStatisticsOf(audio);
+        } catch (const std::runtime_error& e) {
+            rejected = std::string(e.what()).find("frames") != std::string::npos;
+        }
+        Check(rejected, "per-bin frame count must be an integer in range");
+    }
+    for (const auto* field : {"mean", "std"}) {
+        auto audio = bins;
+        audio.state[field] = {(std::numeric_limits<double>::infinity)()};
+        bool rejected = false;
+        try {
+            (void)AudioBinStatisticsOf(audio);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        Check(rejected, "per-bin parameters must be finite");
+    }
+    auto bad = *step;
+    bad.state["per_column"] = {0.5};
+    Check(!RestoreNormalization(bad, now) && NormalizationJson(now) == before,
+          "a fitted axis flag must be exactly zero or one");
+    Check(RestoreNormalization(R"({"statistics":"training","mean":[0],"std":[1]})", now) &&
+              !now.norm_per_column && now.norm_channel_names.empty() && now.norm_measured_samples == 0,
+          "legacy scalar statistics without optional fields replace a named table cleanly");
+}
+
+void CheckInputContract() {
+    auto refused = [](const Tensor& raw, const GraphPreprocessingConfig& pre, const std::vector<size_t>& shape) {
+        try {
+            (void)NormalizeModelInput(raw, pre, shape);
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    GraphPreprocessingConfig pre;
+    pre.has_normalization = true;
+    const int32_t ids[] = {1, 2};
+    Check(refused(Tensor({1, 2}, ids, DataType::Int32), pre, {2}), "raw model rows require Float32 features");
+    const Tensor rows = RawRows({0, 1});
+    pre.norm_mean = (std::numeric_limits<float>::infinity)();
+    Check(refused(rows, pre, {2}), "a nonfinite mean cannot normalize a row");
+    pre.norm_mean = 0;
+    pre.norm_per_column = true;
+    pre.norm_channel_mean = {1, 2};
+    pre.norm_channel_std = {1, 2};
+    const float values[] = {1, 2, 3, 4};
+    Check(refused(Tensor({2, 1, 2}, values), pre, {2}), "each column requires matrix-shaped table rows");
+    pre.norm_per_column = false;
+    pre.norm_per_channel = pre.norm_measured = true;
+    pre.norm_statistics = "training";
+    Check(refused(rows, pre, {2}) && refused(rows, pre, {1, 1, 3}),
+          "a saved channel layout cannot silently fall back to scalar normalization");
+}
+
+void CheckColumnOrder() {
+    GraphPreprocessingConfig table;
+    table.has_normalization = table.norm_per_column = true;
+    table.norm_channel_mean = {1.f, 2.f};
+    table.norm_channel_std = {2.f, 4.f};
+    table.norm_channel_names = {"x1", "x2"};
+    const std::vector<float> input{3.f, 10.f, 7.f, 18.f};
+    const Tensor rows({2, 2}, input.data());
+    const auto check_values = [&](const std::vector<std::string>& names) {
+        const Tensor scaled = NormalizeModelInput(rows, table, {2}, names);
+        const float* values = scaled.ReadData<float>();
+        for (size_t i = 0; i < input.size(); ++i)
+            Check(values[i] == static_cast<float>(i + 1), "column statistics follow the feature order");
+    };
+    check_values(table.norm_channel_names);
+    check_values({});  // rows built directly in the model's own order
+    for (const auto& names : std::vector<std::vector<std::string>>{{"x2"}, {"x2", "x1"}}) {
+        bool refused = false;
+        try {
+            (void)NormalizeModelInput(rows, table, {2}, names);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, "partial and reordered column names cannot bypass the trained order");
+    }
+    table.norm_channel_names.clear();
+    check_values({"x1", "x2"});  // a saved model without names
+}
+
 // The model's inputs by name, in training order: the columns the Arrow and
 // Parquet batchers read (label, text, "__" and role-excluded columns out).
 void CheckFeatureNames() {
@@ -260,9 +447,17 @@ void CheckFeatureNames() {
 
 int main() {
     try {
+        std::optional<cyxwiz::test::RequestedTestDevice> request;
+        if (!cyxwiz::test::ReadRequestedTestDevice(request)) return 1;
+        const cyxwiz::test::RequestedTestDevice cpu{cyxwiz::DeviceType::CPU, 0, "cpu"};
+        if (!cyxwiz::test::ActivateTestDevice(request.value_or(cpu))) return 1;
         CheckTyped();
         CheckMeasuredAndKept();
         CheckRules();
+        CheckChannelGroups();
+        CheckColumnOrder();
+        CheckSavedOrder();
+        CheckInputContract();
         CheckStdZero();
         CheckFeatureNames();
     } catch (const std::exception& e) {

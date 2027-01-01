@@ -249,6 +249,7 @@ public:
     // the pass's SI-SDR gain is ObjectivePass's.
     bool Sound() const { return sound_; }
     bool Sequences() const { return sequences_; }
+    bool UsesIgnoreIndex(int index) const { return ignore_index_ == index; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
 

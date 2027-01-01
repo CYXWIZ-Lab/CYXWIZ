@@ -1,9 +1,12 @@
 #include "feature_importance_panel.h"
 #include "../../core/label_vocabulary.h"
+#include "../../core/label_policy.h"
+#include "../../core/classification_decision.h"
 #include "../../data/data_table.h"
 #include "../../core/data_analyzer.h"
 #include "../../core/feature_importance_inputs.h"
 #include "../../core/graph_training_prep.h"
+#include "../../core/table_feature_order.h"
 #include <cyxwiz/sequential.h>
 #include "../icons.h"
 #include "../ui_buttons.h"
@@ -19,6 +22,8 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <cmath>
 #include <filesystem>
 
@@ -424,7 +429,10 @@ void FeatureImportancePanel::SuggestTarget(const std::string& label_column) {
 }
 
 void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, const ActiveModelInfo& info) {
-    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(info.effective_dataset_name);
+    // Prefer the fitted order. A different table can now occupy the training name.
+    const auto* saved = model && info.evaluation_config ? &TrainedFeatureNames(*info.evaluation_config) : nullptr;
+    const bool known = saved && !saved->empty();
+    const auto schema = known ? nullptr : TabularDatasetSchema(info.effective_dataset_name);
     const ModelInputsSource now{info.serial, info.effective_dataset_name, schema.get()};
     if (!ModelInputsOutOfDate({inputs_serial_, inputs_dataset_, inputs_schema_}, now, !model_inputs_.empty())) return;
     const bool another_model = now.serial != inputs_serial_;
@@ -434,7 +442,7 @@ void FeatureImportancePanel::RefreshModelInputs(const IExecutableModel* model, c
     std::vector<std::string> names;
     if (model && info.evaluation_config) {
         const TrainingConfiguration& trained = *info.evaluation_config;
-        names = TabularModelInputNames(info.effective_dataset_name, info.effective_label_column, trained);
+        names = known ? *saved : TabularModelInputNames(info.effective_dataset_name, info.effective_label_column, trained);
         // Not this model's inputs when the width differs (a reshaped input).
         if (names.size() != trained.input_size) names.clear();
     }
@@ -465,6 +473,8 @@ FeatureImportancePanel::Inputs FeatureImportancePanel::PrepareData(const ActiveM
     std::vector<int> picked = selected_features_;
     std::sort(picked.begin(), picked.end());
     for (const int i : picked) {
+        if (i < 0 || static_cast<size_t>(i) >= model_inputs_.size())
+            throw std::invalid_argument("The selected feature is no longer present. Select the features again.");
         input.scored.push_back(static_cast<size_t>(i));
         input.names.push_back(model_inputs_[static_cast<size_t>(i)]);
     }
@@ -486,19 +496,42 @@ FeatureImportancePanel::Inputs FeatureImportancePanel::PrepareData(const ActiveM
     // Otherwise texts in the policy's order and numbers as they are.
     const size_t n_rows = current_table_->GetRowCount();
     const size_t target = static_cast<size_t>(target_column_);
-    const bool trained_label =
-        info.label_policy && target < headers.size() && headers[target] == info.effective_label_column;
+    if (target >= headers.size())
+        throw std::invalid_argument("The target column is no longer present. Select the target again.");
+    const bool trained_label = headers[target] == info.effective_label_column;
     std::vector<double> classes;
-    {
+    if (scoring_method_ != 0) {
+        // MSE needs the actual measurement, never a vocabulary index.
+        classes.reserve(n_rows);
+        for (size_t row = 0; row < n_rows; ++row)
+            classes.push_back(DataAnalyzer::ToDouble(current_table_->GetCell(row, target))
+                                  .value_or(std::numeric_limits<double>::quiet_NaN()));
+    } else {
+        // RunLabelPolicy returns no mapping for raw BCE probabilities.
+        // Apply the same threshold as Test even when that policy was omitted.
+        LabelPolicy binary;
+        const LabelPolicy* policy = trained_label ? info.label_policy.get() : nullptr;
+        if (trained_label && !policy && info.evaluation_config &&
+            UsesScalarBinaryTargets(info.evaluation_config->loss_type)) {
+            binary.mode = LabelMode::Binary;
+            policy = &binary;
+        }
         // Drop the string column before allocating the input rows.
         std::vector<std::string> cells(n_rows);
         bool text_target = false;
         for (size_t row = 0; row < n_rows; ++row) {
-            cells[row] = current_table_->GetCellAsString(row, target);
-            if (!text_target && !cells[row].empty())
-                text_target = !DataAnalyzer::ToDouble(current_table_->GetCell(row, target)).has_value();
+            const auto cell = current_table_->GetCell(row, target);
+            if (const auto* text = std::get_if<std::string>(&cell)) {
+                cells[row] = *text;
+                if (!policy && !text_target && !text->empty())
+                    text_target = !DataAnalyzer::ToDouble(cell).has_value();
+            } else if (const auto* value = std::get_if<double>(&cell)) {
+                cells[row] = AnalysisNumberText(*value);
+            } else if (const auto* id = std::get_if<int64_t>(&cell)) {
+                cells[row] = std::to_string(*id);
+            }
         }
-        classes = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
+        classes = AnalysisClassTargets(cells, text_target, policy);
     }
 
     // Rows with a missing input, or with no class (an empty cell, or a value
@@ -507,7 +540,10 @@ FeatureImportancePanel::Inputs FeatureImportancePanel::PrepareData(const ActiveM
     input.rows.reserve(n_rows);
     for (size_t row = 0; row < n_rows; row++) {
         std::vector<double> values(columns.size(), 0.0);
-        bool complete = row < classes.size() && !std::isnan(classes[row]);
+        bool complete = row < classes.size() && std::isfinite(classes[row]);
+        if (complete && scoring_method_ == 0)
+            complete = classes[row] >= 0 && classes[row] <= (std::numeric_limits<int>::max)() &&
+                       classes[row] == std::trunc(classes[row]);
         for (size_t j = 0; j < columns.size() && complete; j++) {
             const auto value = DataAnalyzer::ToDouble(current_table_->GetCell(row, columns[j]));
             complete = value.has_value();

@@ -1,6 +1,8 @@
 #include "model_summary_presentation.h"
 
+#include "attention_node_configuration.h"
 #include "noise_removal.h"
+#include "sequence_layer_dimensions.h"
 #include "spatial_layer_shapes.h"
 #include "speaker_layers.h"
 #include "transformer_configuration_policy.h"
@@ -8,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -15,26 +18,28 @@ namespace {
 
 constexpr unsigned long long kBytesPerElement = 4;  // float32
 
-long long Elements(const std::vector<size_t>& shape) {
-    if (shape.empty()) return 0;
-    long long count = 1;
-    for (size_t d : shape) count *= static_cast<long long>(d);
-    return count;
+constexpr auto kMaxBytes = ModelSummaryRow::kBytesOutOfRange;
+constexpr auto kMaxCost = (std::numeric_limits<long long>::max)();
+
+unsigned long long ActivationBytes(const std::vector<size_t>& shape) {
+    // A trailing zero makes the whole output empty, including when the
+    // product of the preceding axes alone would exceed the byte range.
+    if (shape.empty() || std::find(shape.begin(), shape.end(), 0) != shape.end()) return 0;
+    auto bytes = kBytesPerElement;
+    for (size_t d : shape) {
+        if (d > kMaxBytes / bytes) return kMaxBytes;
+        bytes *= d;
+    }
+    return bytes;
+}
+
+void AddActivationBytes(unsigned long long& total, unsigned long long bytes) {
+    total = bytes > kMaxBytes - total ? kMaxBytes : total + bytes;
 }
 
 std::string Param(const std::map<std::string, std::string>& params, const char* key) {
     const auto it = params.find(key);
     return it == params.end() ? std::string{} : it->second;
-}
-
-long long IntParam(const std::map<std::string, std::string>& params, const char* key, long long fallback) {
-    const std::string text = Param(params, key);
-    if (text.empty()) return fallback;
-    try {
-        return std::stoll(text);
-    } catch (...) {
-        return fallback;
-    }
 }
 
 bool BoolParam(const std::map<std::string, std::string>& params, const char* key) {
@@ -158,18 +163,19 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 cost.kind = layer.type == gui::NodeType::LSTM  ? LayerCostKind::LSTM
                             : layer.type == gui::NodeType::GRU ? LayerCostKind::GRU
                                                                : LayerCostKind::RNN;
-                cost.hidden = std::max<long long>(1, IntParam(layer.parameters, "hidden_size", 128));
-                cost.stacked = std::max<long long>(1, IntParam(layer.parameters, "num_layers", 1));
+                if (const auto error = InvalidRecurrentDimensions(layer.type, layer.parameters))
+                    return NotCounted(*error);
+                cost.hidden = spatial::ParseIntParam(layer.parameters, "hidden_size", kDefaultRecurrentWidth);
+                cost.stacked = spatial::ParseIntParam(layer.parameters, "num_layers", 1);
                 cost.bidirectional = BoolParam(layer.parameters, "bidirectional");
                 break;
             case gui::NodeType::MultiHeadAttention:
             case gui::NodeType::TransformerEncoder:
             case gui::NodeType::CyxTransformerDecoder:
             case gui::NodeType::TransformerDecoder: {
-                const long long width = layer.input_shape.empty() ? 0 : static_cast<long long>(layer.input_shape.back());
-                if (width <= 0) return NotCounted("its input has no sequence shape yet");
+                if (layer.input_shape.empty() || !layer.input_shape.back())
+                    return NotCounted("its input has no sequence shape yet");
                 TransformerConfiguration configuration;
-                configuration.model_width = static_cast<size_t>(width);
                 if (const auto error = ResolveTransformerConfiguration(layer.type, layer.parameters, configuration))
                     return NotCounted(*error);
                 cost.kind = layer.type == gui::NodeType::MultiHeadAttention ? LayerCostKind::Attention
@@ -183,7 +189,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
             }
             case gui::NodeType::LinearAttention:
                 cost.kind = LayerCostKind::LinearAttention;
-                cost.heads = std::max<long long>(1, IntParam(layer.parameters, "num_heads", 8));
+                cost.heads = ReadAttentionNodeConfiguration(layer.type, layer.parameters).heads;
                 break;
             case gui::NodeType::CrossAttention:
                 return NotCounted("Depends on the Key length, which the compile does not record.");
@@ -193,12 +199,20 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 // brings its own).
                 if (layer.input_shape.size() != 2 || layer.output_shape.size() != 2)
                     return NotCounted("its Encodings have no characters yet");
-                const long long frames = static_cast<long long>(layer.output_shape[0]);
-                const long long characters = static_cast<long long>(layer.input_shape[0]);
-                const long long width = static_cast<long long>(layer.input_shape[1]);
-                const long long value = frames * characters * width;
-                return {true, value, Count(frames) + "\xC2\xB7" + Count(characters) + "\xC2\xB7" + Count(width) + " = " +
-                                         Count(value)};
+                const size_t frames = layer.output_shape[0];
+                const size_t characters = layer.input_shape[0];
+                const size_t width = layer.input_shape[1];
+                long long value = 0;
+                if (frames && characters && width) {
+                    value = 1;
+                    for (size_t axis : {frames, characters, width}) {
+                        if (axis > static_cast<unsigned long long>(kMaxCost / value))
+                            return NotCounted(kMultiplyAddsOutOfRange);
+                        value *= static_cast<long long>(axis);
+                    }
+                }
+                return {true, value, FormatParameterCount(frames) + "\xC2\xB7" + FormatParameterCount(characters) +
+                                         "\xC2\xB7" + FormatParameterCount(width) + " = " + Count(value)};
             }
             case gui::NodeType::MonotonicAlignment:
                 // The score is one matmul per row, frames x characters x Mel
@@ -214,7 +228,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 if (!ReadApplyMask(layer.parameters, settings).empty() || layer.input_shape.size() != 2)
                     return NotCounted("its frames are not known yet");
                 return NotCounted("Fourier transforms, which are no multiply-adds of weights: " +
-                                  Count(static_cast<long long>(layer.input_shape[0])) + " frames of " +
+                                  FormatParameterCount(layer.input_shape[0]) + " frames of " +
                                   std::to_string(settings.frames.n_fft) + " samples, there and back.");
             }
             case gui::NodeType::PluginCustom:
@@ -222,6 +236,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
             case gui::NodeType::SqueezeExcitation: {
                 const size_t channels = layer.input_shape.empty() ? 0 : layer.input_shape.back();
                 if (channels == 0) return NotCounted("its input has no channels yet");
+                if (!std::in_range<long long>(channels)) return NotCounted(kMultiplyAddsOutOfRange);
                 cost.kind = LayerCostKind::SqueezeExcitation;
                 cost.hidden = static_cast<long long>(spatial::ResolveSqueezeExcitation(channels, layer.parameters).squeeze);
                 break;
@@ -242,14 +257,20 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
     return CountMultiplyAdds(cost);
 }
 
-std::string FormatModelCount(long long value) {
+// A nonnegative signed MAC count doubled for FLOPs always fits the
+// corresponding unsigned range, even at the largest valid signed count.
+static std::string FormatPositiveCount(unsigned long long value) {
     char buffer[32];
     const double v = static_cast<double>(value);
     if (value >= 1000000000LL) std::snprintf(buffer, sizeof(buffer), "%.2f G", v / 1e9);
     else if (value >= 1000000LL) std::snprintf(buffer, sizeof(buffer), "%.2f M", v / 1e6);
     else if (value >= 10000LL) std::snprintf(buffer, sizeof(buffer), "%.1f K", v / 1e3);
-    else return FormatCompiledCount(value);
+    else return FormatParameterCount(value);
     return buffer;
+}
+
+std::string FormatModelCount(long long value) {
+    return value < 0 ? FormatCompiledCount(value) : FormatPositiveCount(static_cast<unsigned long long>(value));
 }
 
 ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
@@ -300,13 +321,15 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
         row.output = FormatCompiledShape(config->input_shape);
         row.parameters_known = true;
         row.multiply_adds = {true, 0, ""};
-        row.activation_bytes = static_cast<unsigned long long>(Elements(config->input_shape)) * kBytesPerElement;
-        row.how = "One sample as the model reads it: " + row.output + ", " +
-                  Count(Elements(config->input_shape)) + " values.";
+        row.activation_bytes = ActivationBytes(config->input_shape);
+        row.how = "One sample as the model reads it: " + row.output;
+        if (row.HasActivationBytes()) row.how += ", " + FormatParameterCount(row.activation_bytes / kBytesPerElement) + " values";
+        row.how += ".";
         summary.rows.push_back(std::move(row));
     }
 
     summary.parameters_known = inputs.parameters_counted;
+    bool parameters_out_of_range = false;
     // Layers and the graph ops between them (Add, Concatenate, Split), in
     // the compiler's order.
     std::map<int, size_t> plan_order;
@@ -345,8 +368,7 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
                 row.output += (s ? " + " : "") + FormatCompiledShape(shapes[s]);
             row.parameters_known = true;
             row.multiply_adds = {true, 0, "Joins or splits branches: no multiply-adds counted."};
-            for (const auto& shape : shapes)
-                row.activation_bytes += static_cast<unsigned long long>(Elements(shape)) * kBytesPerElement;
+            for (const auto& shape : shapes) AddActivationBytes(row.activation_bytes, ActivationBytes(shape));
             row.how = row.output + " out. " + row.multiply_adds.formula;
             summary.rows.push_back(std::move(row));
             continue;
@@ -363,8 +385,13 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
         const auto counted = inputs.layer_parameters.find(i);
         row.parameters_known = counted != inputs.layer_parameters.end() || inputs.parameters_counted;
         row.parameters = counted == inputs.layer_parameters.end() ? 0 : counted->second;
+        if (row.parameters < 0) {
+            row.parameters_known = false;
+            row.parameters = 0;
+            parameters_out_of_range = true;
+        }
         row.multiply_adds = CountLayerMultiplyAdds(layer);
-        row.activation_bytes = static_cast<unsigned long long>(Elements(layer.output_shape)) * kBytesPerElement;
+        row.activation_bytes = ActivationBytes(layer.output_shape);
 
         std::string how;
         if (!layer.input_shape.empty() && !layer.output_shape.empty())
@@ -376,25 +403,41 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
             how += row.multiply_adds.formula;
         row.how = how;
 
-        summary.parameters += row.parameters;
-        if (row.multiply_adds.counted) summary.multiply_adds += row.multiply_adds.value;
-        else ++summary.uncounted_layers;
+        if (row.parameters > (std::numeric_limits<long long>::max)() - summary.parameters)
+            parameters_out_of_range = true;
+        if (!parameters_out_of_range) summary.parameters += row.parameters;
+        if (!row.multiply_adds.counted) {
+            ++summary.uncounted_layers;
+            if (row.multiply_adds.formula == kMultiplyAddsOutOfRange) summary.multiply_adds = -1;
+        } else if (summary.HasMultiplyAdds()) {
+            const long long cost = row.multiply_adds.value;
+            if (cost < 0 || cost > kMaxCost - summary.multiply_adds) summary.multiply_adds = -1;
+            else summary.multiply_adds += cost;
+        }
         summary.rows.push_back(std::move(row));
     }
     for (auto& row : summary.rows) {
-        summary.activation_bytes_per_sample += row.activation_bytes;
+        AddActivationBytes(summary.activation_bytes_per_sample, row.activation_bytes);
+        if (!row.HasActivationBytes()) row.how += " Activation size out of range.";
         if (summary.multiply_adds > 0 && row.multiply_adds.counted)
             row.share = static_cast<double>(row.multiply_adds.value) / static_cast<double>(summary.multiply_adds);
     }
 
     // Tiles.
-    if (summary.parameters_known) {
+    if (parameters_out_of_range) {
+        summary.parameters = 0;
+        summary.parameters_known = false;
+        summary.parameters_text = summary.weights_text = "-";
+        summary.parameters_note = summary.weights_note = "Parameter count out of range";
+    } else if (summary.parameters_known) {
         summary.parameters_text = Count(summary.parameters);
         summary.parameters_note = "learnable, counted from the built model";
-        summary.weights_text = FormatCompiledBytes(static_cast<unsigned long long>(summary.parameters) * kBytesPerElement);
-        summary.weights_note = "float32; " +
-                               FormatCompiledBytes(static_cast<unsigned long long>(summary.parameters) * 2ULL) +
-                               " as float16";
+        const auto count = static_cast<unsigned long long>(summary.parameters);
+        const bool fits = count <= (std::numeric_limits<unsigned long long>::max)() / kBytesPerElement;
+        summary.weights_text = fits ? FormatCompiledBytes(count * kBytesPerElement) : "-";
+        // Every nonnegative signed count fits in half the unsigned range.
+        summary.weights_note = (fits ? "float32; " : "Float32 size out of range. ") +
+                               FormatCompiledBytes(count * 2ULL) + " as float16";
     } else {
         summary.parameters_text = inputs.parameters_counting ? "counting..." : "-";
         summary.parameters_note = inputs.parameters_counting ? "building the model to count them"
@@ -402,18 +445,30 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
         summary.weights_text = "-";
         summary.weights_note = summary.parameters_note;
     }
-    summary.multiply_adds_text = FormatModelCount(summary.multiply_adds);
-    char flops[64];
-    std::snprintf(flops, sizeof(flops), "%s FLOPs (2 per multiply-add)",
-                  FormatModelCount(2 * summary.multiply_adds).c_str());
-    summary.multiply_adds_note = flops;
-    if (summary.uncounted_layers > 0)
-        summary.multiply_adds_note = "without " + std::to_string(summary.uncounted_layers) + " layer" +
-                                     (summary.uncounted_layers == 1 ? "" : "s") + " not counted";
-    summary.activations_text =
-        FormatCompiledBytes(summary.activation_bytes_per_sample * static_cast<unsigned long long>(summary.batch));
-    summary.activations_note = FormatCompiledBytes(summary.activation_bytes_per_sample) +
-                               " a sample, kept for the backward pass (batch " + std::to_string(summary.batch) + ")";
+    if (!summary.HasMultiplyAdds()) {
+        summary.multiply_adds_text = "-";
+        summary.multiply_adds_note = "Multiply-add count out of range";
+    } else {
+        summary.multiply_adds_text = FormatModelCount(summary.multiply_adds);
+        if (summary.uncounted_layers > 0)
+            summary.multiply_adds_note = "without " + std::to_string(summary.uncounted_layers) + " layer" +
+                                         (summary.uncounted_layers == 1 ? "" : "s") + " not counted";
+        else
+            summary.multiply_adds_note = FormatPositiveCount(2ULL * static_cast<unsigned long long>(summary.multiply_adds)) +
+                                         " FLOPs (2 per multiply-add)";
+    }
+    if (!summary.HasActivationBytesPerSample()) {
+        summary.activations_text = "-";
+        summary.activations_note = "Activation size per sample out of range";
+    } else if (summary.activation_bytes_per_sample > kMaxBytes / summary.batch) {
+        summary.activations_text = "-";
+        summary.activations_note = "Batch size in bytes out of range. " +
+                                   FormatCompiledBytes(summary.activation_bytes_per_sample) + " per sample";
+    } else {
+        summary.activations_text = FormatCompiledBytes(summary.activation_bytes_per_sample * summary.batch);
+        summary.activations_note = FormatCompiledBytes(summary.activation_bytes_per_sample) +
+                                   " a sample, kept for the backward pass (batch " + std::to_string(summary.batch) + ")";
+    }
 
     // Advice: where the work and the weights are.
     const ModelSummaryRow* busiest = nullptr;
@@ -464,7 +519,8 @@ std::string ModelSummaryText(const ModelSummary& summary) {
         }
     }
     text += "Parameters: " + summary.parameters_text + " (" + summary.parameters_note + ")\n";
-    text += "Multiply-adds a sample: " + Count(summary.multiply_adds) + " (" + summary.multiply_adds_note + ")\n";
+    const auto macs = summary.HasMultiplyAdds() ? Count(summary.multiply_adds) : "-";
+    text += "Multiply-adds a sample: " + macs + " (" + summary.multiply_adds_note + ")\n";
     text += "Weights: " + summary.weights_text + " (" + summary.weights_note + ")\n";
     text += "Activations: " + summary.activations_text + " (" + summary.activations_note + ")\n";
     return text;
@@ -482,7 +538,7 @@ std::string ModelSummaryCsv(const ModelSummary& summary) {
         csv += std::to_string(i + 1) + "," + quote(row.name) + "," + quote(row.kind) + "," + quote(row.output) + "," +
                (row.parameters_known ? std::to_string(row.parameters) : "") + "," +
                (row.multiply_adds.counted ? std::to_string(row.multiply_adds.value) : "") + "," +
-               std::to_string(row.activation_bytes) + "\n";
+               (row.HasActivationBytes() ? std::to_string(row.activation_bytes) : "") + "\n";
     }
     return csv;
 }

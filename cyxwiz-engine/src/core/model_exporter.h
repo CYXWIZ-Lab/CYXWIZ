@@ -80,7 +80,10 @@ public:
     );
 
     /**
-     * Export model to ONNX format (.onnx)
+     * Export a dense Float32 stack in inference mode with a dynamic batch.
+     * Supply trained_config.input_shape for multidimensional samples before
+     * Flatten. Without it the first Linear defines the input row width.
+     * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
     ExportResult ExportONNX(
@@ -153,7 +156,7 @@ private:
     std::string last_error_;
 
     // Helper to extract tensor data to byte vector
-    std::vector<uint8_t> TensorToBytes(const Tensor& tensor);
+    std::vector<uint8_t> TensorToBytes(const Tensor& tensor, size_t num_bytes);
 
     // Helper to get tensor shape as int64 vector
     std::vector<int64_t> GetTensorShape(const Tensor& tensor);
@@ -173,9 +176,8 @@ private:
         ProgressCallback progress_cb
     );
 
-    // Create ModelManifest from the model's figures and options
+    // The weight pass fills in the manifest's parameter total.
     ModelManifest CreateManifest(
-        const std::map<std::string, Tensor>& params,
         size_t layer_count,
         bool layer_stack,
         const TrainingMetrics* metrics,

@@ -33,6 +33,7 @@ public:
             : nullptr;
     }
     const std::vector<float>& GetClassWeights() const { return class_weights_; }
+    int GetIgnoreIndex() const noexcept { return ignore_index_; }
     float GetLabelSmoothing() const { return label_smoothing_; }
 
 private:
