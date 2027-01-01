@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -94,6 +95,14 @@ PinsSource Source(const std::shared_ptr<arrow::Table>& table, const std::string&
 }
 
 std::vector<float> Floats(const Tensor& tensor) { return {tensor.Data<float>(), tensor.Data<float>() + tensor.NumElements()}; }
+
+// A byte of a file as the model reads it, whichever way the device rounds k / 255.
+bool SameByte(float value, uint8_t byte) { return std::abs(value * 255.0f - static_cast<float>(byte)) < 1e-3f; }
+bool SamePixels(const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& one, const auto& other) {
+        return std::equal(one.begin(), one.end(), other.begin(), other.end(), [](float x, float y) { return SameByte(x, static_cast<uint8_t>(std::lround(y * 255.0f))); });
+    });
+}
 
 struct Read {
     std::vector<std::vector<int64_t>> rows;
@@ -504,7 +513,7 @@ void TestKindsOfFiles() {
     bool same = batch.size == 9;
     for (size_t i = 0; same && i < batch.size; ++i) {
         const auto at = std::find(listing.files.begin(), listing.files.end(), *names[static_cast<size_t>(batch.row_ids[i])]) - listing.files.begin();
-        for (size_t k = 0; k < set->RowBytes(); ++k) same = same && pixels[i * set->RowBytes() + k] == static_cast<float>(set->Row(static_cast<size_t>(at))[k]) / 255.0f;
+        for (size_t k = 0; k < set->RowBytes(); ++k) same = same && SameByte(pixels[i * set->RowBytes() + k], set->Row(static_cast<size_t>(at))[k]);
     }
     Check(same, "a column that names those files gives the same pixels, and leaves the same three out");
 }
@@ -541,7 +550,7 @@ void TestTwoRuns() {
     for (size_t i = 0; i < 2; ++i) runs[i] = std::thread([&, i] { refused[i] = Refusal([&] { read[i] = PicturesOf(names, folder, run); }); });
     for (std::thread& other : runs) other.join();
     read[2] = PicturesOf(names, folder, run);
-    Check(refused[0].empty() && refused[1].empty() && read[0].size() == 200 && read[0] == read[1] && read[0] == read[2] && PreparedSets(200) == 1,
+    Check(refused[0].empty() && refused[1].empty() && read[0].size() == 200 && SamePixels(read[0], read[2]) && SamePixels(read[1], read[2]) && PreparedSets(200) == 1,
           "two runs at once read the same pictures and leave one set " + refused[0] + refused[1]);
 }
 

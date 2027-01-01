@@ -34,6 +34,8 @@
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
 
+#include <arrayfire.h>
+
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -489,6 +491,8 @@ struct OnBatch {
     explicit OnBatch(const Model& m) : config(Compiled(m)) {
         error = Errors(config);
         if (!error.empty()) return;
+        // The same weights whatever ran before.
+        af::setSeed(3);
         auto built = cyxwiz::BuildExecutableFromConfig(config);
         error = built.error_message;
         if (!built.ok()) return;
@@ -533,8 +537,13 @@ void Differentiates(const Model& m, const std::string& what) {
                 on.model->SetParameters({{name, cyxwiz::Tensor(tensor.Shape(), moved.data())}});
                 return score();
             };
-            const double measured = (with(0.02f) - with(-0.02f)) / 0.04;
-            if (std::abs(measured - made[i]) > 0.02 * (1.0 + std::abs(measured)))
+            double measured = 0.0;
+            const auto as_measured = [&](float step) {
+                measured = (with(step) - with(-step)) / (2.0 * step);
+                return std::abs(measured - made[i]) <= 0.02 * (1.0 + std::abs(measured));
+            };
+            // A ReLU that turns on within the step bends the measure, not the gradient: a smaller step leaves it out.
+            if (!as_measured(0.02f) && !as_measured(0.004f))
                 wrong += " " + name + "[" + std::to_string(i) + "] " + std::to_string(made[i]) + " measured " + std::to_string(measured);
             ++checked;
         }
