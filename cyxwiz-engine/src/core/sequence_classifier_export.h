@@ -355,7 +355,7 @@ class GeneratedModel:
 
 inline constexpr char kTrain[] = R"PY(
     def train_batch(self, x, targets, lengths=None, *, epoch=1):
-        """Use Int32 [batch, steps] for token labels or one target per sequence otherwise."""
+        """Use Float32 targets shaped like the output for MSE. Supply Int32 class IDs per token or sequence for classification."""
         self._check_input(x, lengths)
         if "selection" in CONFIG and CONFIG["objective"] == "cross_entropy":
             if tuple(targets.shape()) != (x.shape()[0],):

@@ -1041,12 +1041,12 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
-void CheckIndexSelectExport(bool dump, bool training = false) {
+void CheckIndexSelectExport(bool dump, gui::NodeType objective = gui::NodeType::Output) {
     using T = gui::NodeType;
     const auto generate = [](const std::string& axis, const std::string& index, const std::string& squeeze,
                              std::string& error, bool classifier = false,
                              cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyCyxWiz,
-                             const std::string& shape = "[3,5]") {
+                             const std::string& shape = "[3,5]", T loss_type = T::CrossEntropyLoss) {
         Graph g;
         const int data = g.Add(T::DataInput, "Steps", {{"shape", shape}});
         const int pick = g.Add(T::TensorIndexSelect, "Pick step", {{"dim", axis}, {"indices", index}});
@@ -1055,7 +1055,7 @@ void CheckIndexSelectExport(bool dump, bool training = false) {
         g.Connect(pick, vector);
         if (classifier) {
             const int head = g.Add(T::Dense, "Classes", {{"units", "2"}});
-            const int loss = g.Add(T::CrossEntropyLoss, "Loss");
+            const int loss = g.Add(loss_type, "Loss");
             g.Connect(vector, head);
             g.Connect(head, loss);
             g.Connect(loss, g.Add(T::Adam, "Adam", {{"learning_rate", "0.003"}}));
@@ -1067,7 +1067,8 @@ void CheckIndexSelectExport(bool dump, bool training = false) {
         return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, options);
     };
     std::string error;
-    const auto code = generate("0", " [ +01 ] ", "0", error, training);
+    const auto code = generate("0", " [ +01 ] ", "0", error, objective != T::Output,
+                               cyxwiz::CodeFramework::PyCyxWiz, "[3,5]", objective);
     if (dump) {
         if (code.empty()) {
             std::cerr << error << "\n";
@@ -1103,6 +1104,10 @@ void CheckIndexSelectExport(bool dump, bool training = false) {
               settings["objective"] == "cross_entropy" && Contains(train, "self.network.train_batch(") &&
               Contains(train, "one class label per sample") && !Contains(train, "loss.backward()"),
           "the selected token trains through native Dense, Cross Entropy and Adam: " + error);
+    const auto regression = generate("0", "1", "0", error, true, cyxwiz::CodeFramework::PyCyxWiz, "[3,5]", T::MSELoss);
+    Check(error.empty() && config(regression)["objective"] == "mse" && Contains(regression, "cx.MSELoss()") &&
+              Contains(regression, "self.network.train_batch("),
+          "selected vectors support regression with MSE and Adam: " + error);
     Check(generate("0", "1,2", "0", error, true).empty() && Contains(error, "Vector"),
           "Squeeze cannot remove a two-step axis");
     Check(generate("0", "3", "0", error).empty() && Contains(error, "Pick step"),
@@ -3324,10 +3329,12 @@ void CheckSpeakerExport(bool dump = false) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2 && (std::string(argv[1]) == "--dump-index-select" ||
-                      std::string(argv[1]) == "--dump-index-select-training")) {
+    const std::string mode = argc == 2 ? argv[1] : "";
+    if (mode == "--dump-index-select" || mode == "--dump-index-select-training" || mode == "--dump-index-select-mse") {
         spdlog::set_level(spdlog::level::off);
-        CheckIndexSelectExport(true, std::string(argv[1]) == "--dump-index-select-training");
+        using T = gui::NodeType;
+        CheckIndexSelectExport(true, mode == "--dump-index-select-mse" ? T::MSELoss :
+                                     mode == "--dump-index-select-training" ? T::CrossEntropyLoss : T::Output);
         return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-attention-masks") {
