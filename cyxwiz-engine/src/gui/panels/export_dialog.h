@@ -18,6 +18,7 @@ namespace cyxwiz {
 
 // Forward declarations
 class IExecutableModel;
+struct ModelExportGraph;
 class Optimizer;
 struct TrainingMetrics;
 
@@ -36,6 +37,8 @@ public:
     void Open(ModelFormat initial_format = ModelFormat::CyxModel);
     void Close();
     bool IsOpen() const { return is_open_; }
+    // The UI owns the snapshot until it has dispatched the worker's result.
+    bool IsExporting() const { return is_exporting_; }
 
     // Set model data for export (a layer stack or a graph with branches; the
     // dialog shares its ownership while it may export it).
@@ -43,15 +46,10 @@ public:
         std::shared_ptr<IExecutableModel> model,
         std::shared_ptr<const Optimizer> optimizer,
         std::shared_ptr<const TrainingMetrics> metrics,
-        std::string graph_json,
-        uint64_t graph_hash,
-        const ExportOptions& trained_metadata = {},
+        std::shared_ptr<const ModelExportGraph> graph,
+        ExportOptions trained_metadata = {},
         std::optional<ProcessDeviceSelection> model_device = std::nullopt
     );
-
-    // The graph the model was trained from (its name prefills the file and the
-    // model name).
-    void SetSourceGraph(const std::string& graph_path) { graph_path_ = graph_path; }
 
     // Callbacks
     using ExportCompleteCallback = std::function<void(
@@ -88,9 +86,8 @@ private:
     std::optional<ProcessDeviceSelection> model_device_;
     std::shared_ptr<const Optimizer> optimizer_;
     std::shared_ptr<const TrainingMetrics> metrics_;
-    std::string graph_json_;
-    uint64_t graph_hash_ = 0;
-    std::string graph_path_;
+    std::shared_ptr<const ModelExportGraph> graph_;
+    std::string unavailable_;
 
     // Export settings
     ModelFormat selected_format_ = ModelFormat::CyxModel;
@@ -98,10 +95,10 @@ private:
     ExportOptions trained_metadata_;
 
     // UI buffers
-    char output_path_[512] = "";
-    char model_name_[256] = "";
-    char author_[256] = "";
-    char description_[1024] = "";
+    std::string output_path_;
+    std::string model_name_;
+    std::string author_;
+    std::string description_;
 
     // Options
     bool include_training_history_ = true;
@@ -109,7 +106,7 @@ private:
     int opset_version_ = 17;
 
     // Export state
-    std::atomic<bool> is_exporting_{false};
+    bool is_exporting_ = false;
     std::atomic<int> export_progress_{0};
     std::atomic<int> export_total_{0};
     std::string export_status_;
@@ -118,13 +115,8 @@ private:
 
     ExportResult last_result_;
     bool show_result_ = false;
+    bool inspection_failed_ = false;
     std::atomic<bool> completion_pending_{false};
-    ExportOptions completed_export_options_;
-    uint64_t completed_graph_hash_ = 0;
-    std::string completed_graph_json_;
-    bool completed_optimizer_available_ = false;
-    bool completed_metrics_available_ = false;
-
     // Callbacks
     ExportCompleteCallback export_complete_callback_;
 };

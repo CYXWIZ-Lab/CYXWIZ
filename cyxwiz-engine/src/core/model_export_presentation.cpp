@@ -20,9 +20,17 @@ std::vector<FormatChoice> AvailableFormats(bool onnx_built, bool onnx_writable) 
 }
 
 bool IsAvailable(ModelFormat format, bool onnx_built, bool onnx_writable) {
-    for (const auto& choice : AvailableFormats(onnx_built, onnx_writable))
-        if (choice.format == format) return true;
-    return false;
+    return UnavailableReason(format, onnx_built, onnx_writable).empty();
+}
+
+std::string UnavailableReason(ModelFormat format, bool onnx_built, bool onnx_writable) {
+    if (format == ModelFormat::CyxModel || format == ModelFormat::Safetensors) return {};
+    if (format == ModelFormat::ONNX) {
+        if (!onnx_built) return "This build does not include ONNX export.";
+        if (!onnx_writable) return "ONNX export requires built-in layers and a single prediction.";
+        return {};
+    }
+    return "This export format is unavailable.";
 }
 
 std::string DefaultPath(const std::string& project_root, const std::string& graph_path, ModelFormat format) {
