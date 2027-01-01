@@ -146,6 +146,7 @@ NodeMetadata - Complete metadata for a node type Used by NodeBrowserPanel for di
 - `std::vector<SupportAxisDefinition> support_axes`
 - `NodePropertiesEditor properties_editor = NodePropertiesEditor::Automatic`
 - `std::string made_by`: Non-empty: the node is made another way, never added from the palette (a Subgraph comes from grouping nodes); says how to make it.
+- `const NamedInputsDefinition* named_inputs = nullptr`: Set by the Engine for a built-in node whose user adds, names and removes its inputs; null when its inputs are fixed. Not for plugins.
 
 **Helper methods**
 

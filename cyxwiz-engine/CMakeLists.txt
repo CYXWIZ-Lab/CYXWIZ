@@ -201,6 +201,7 @@ set(ENGINE_SOURCES
     src/core/runtime_log_presentation.cpp
     src/core/console_commands_presentation.cpp
     src/core/sql_step_presentation.cpp
+    src/core/named_inputs_presentation.cpp
     src/core/sql_plan.cpp
     src/core/sql_editing.cpp
     src/core/guided_sql.cpp
@@ -520,6 +521,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_clipboard.cpp
     src/gui/node_editor_codegen.cpp
     src/gui/node_editor_connection.cpp
+    src/gui/node_editor_named_inputs.cpp
     src/gui/node_editor_context_menu.cpp
     src/gui/node_editor_freeze.cpp
     src/gui/node_editor_io.cpp
@@ -559,6 +561,7 @@ set(ENGINE_SOURCES
     src/gui/properties.cpp
     src/gui/properties_sequence_fusion.cpp
     src/gui/properties_sql_step.cpp
+    src/gui/properties_named_inputs.cpp
     src/gui/properties_subgraph.cpp
     src/gui/sql_workbench.cpp
     src/gui/sql_workbench_plan.cpp
@@ -10086,6 +10089,14 @@ target_compile_definitions(test_sql_step_presentation PRIVATE
     CYXWIZ_SQL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sql/tier1_paragraphs.sql")
 set_target_properties(test_sql_step_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME SqlStepPresentation COMMAND test_sql_step_presentation)
+
+# Inputs a user adds, names and removes: names, pins, Properties rows and the
+# canvas's own edits and link drag, with headless ImGui input.
+add_executable(test_named_inputs tests/test_named_inputs.cpp)
+target_link_libraries(test_named_inputs PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_named_inputs PRIVATE src)
+set_target_properties(test_named_inputs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME NamedInputs COMMAND test_named_inputs)
 
 # SQL Workbench plan model (TOFIX146 board 4): DuckDB plan JSON of the real tier1 query.
 add_executable(test_sql_plan tests/test_sql_plan.cpp)

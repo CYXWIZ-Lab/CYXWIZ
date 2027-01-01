@@ -1634,6 +1634,14 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 
 - `TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const`
 
+- `size_t EmbedDim() const`
+
+- `size_t NumHeads() const`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const&`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete`
+
 ## CrossAttentionModule::TrainingMemory
 
 `struct cyxwiz::CrossAttentionModule::TrainingMemory`

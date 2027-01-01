@@ -114,6 +114,21 @@ public:
     float GetQKNormEps() const { return qk_norm_eps_; }
     bool UsesBias() const { return use_bias_; }
 
+    // Borrowed for read-only inspection while the layer is alive and idle.
+    // Export never needs to snapshot gradients or copy the projection tables.
+    struct Projection {
+        const Tensor& weight;
+        const Tensor* bias;
+    };
+    struct ProjectionViews {
+        Projection query, key, value, output;
+    };
+    ProjectionViews Projections() const & {
+        return {{W_q_, use_bias_ ? &b_q_ : nullptr}, {W_k_, use_bias_ ? &b_k_ : nullptr},
+                {W_v_, use_bias_ ? &b_v_ : nullptr}, {W_o_, use_bias_ ? &b_o_ : nullptr}};
+    }
+    ProjectionViews Projections() const && = delete;
+
     int GetEmbedDim() const { return embed_dim_; }
     int GetNumHeads() const { return num_heads_; }
     int GetHeadDim() const { return head_dim_; }
