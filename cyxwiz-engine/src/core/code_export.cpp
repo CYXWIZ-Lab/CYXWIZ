@@ -100,6 +100,7 @@ std::string CsvToPythonListLiteral(const std::string& csv, const std::string& fa
     std::vector<std::string> values;
 
     while (std::getline(ss, item, ',')) {
+        std::erase_if(item, [](char c) { return c == '[' || c == ']'; });  // the Engine reads "[64, 3]" too
         item = TrimCopy(item);
         if (!item.empty()) {
             values.push_back(item);
@@ -3003,7 +3004,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         for (const auto& input : named_inputs_)
             if (input.type == kPictureType) pictures += (pictures.empty() ? "" : ", ") + input.name;
         if (!pictures.empty())
-            code += "        # " + pictures + ": [batch, channels, height, width], as torch's layers hold pictures (the Engine's batches keep the channels last)\n";
+            code += "        # " + pictures + ": [batch, channels, height, width], as torch's layers hold pictures (the Engine's batches keep the channels last), and so a target of pictures\n";
         // Pitch's: this script does not measure them (TOFIX251 251.20b).
         std::string measured;
         for (const int id : graph.order) {
@@ -3363,9 +3364,17 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                         ", training=self.training)\n";
                 break;
 
-            case NodeType::Flatten:
-                code += "        x = torch.flatten(x, 1)\n";
+            // A Reshape cuts a picture's numbers in the Engine's order: height,
+            // width, channel. Other layers learn any order.
+            case NodeType::Flatten: {
+                const auto& readers = graph.readers[node->id];
+                const bool cut = ReadsFeatureMap(*node) && std::any_of(readers.begin(), readers.end(), [&](int reader) {
+                    const MLNode* next = FindNodeById(reader);
+                    return next && (next->type == NodeType::Reshape || next->type == NodeType::View);
+                });
+                code += std::string("        x = torch.flatten(x") + (cut ? ".movedim(1, -1)" : "") + ", 1)\n";
                 break;
+            }
 
             // The node's shape is per sample: the batch stays first. Rows the
             // Engine reads as an image are height, width, channel; torch's
@@ -3382,7 +3391,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                             image = true;
                     }
                 }
-                code += "        x = x.reshape(x.size(0), *" + shape + ")" +
+                const MLNode* source = FindNodeById(first_source(*node).node);
+                const bool cut = source && (source->type == NodeType::Reshape || source->type == NodeType::View);
+                code += std::string("        x = x") + (!cut && ReadsFeatureMap(*node) ? ".movedim(1, -1)" : "") + ".reshape(x.size(0), *" + shape + ")" +
                         (image ? ".permute(0, 3, 1, 2)  # rows are height, width, channel" : "") + "\n";
                 break;
             }

@@ -739,7 +739,7 @@ void TestScript() {
     Check(Has(pools, ", " + pin + "], dim=1)"), "pictures join a layer's maps by channel: " + pin);
     Check(Has(pools, "nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())"), "a pool right on the pin is one over height and width");
 
-    // A Reshape right on the pin reads its rows, beside a convolution.
+    // A Reshape cuts the numbers as the Engine holds them, channels last.
     Model steps = On(kPins);
     const int seen = steps.OnPin("picture", T::Resize, "Resize", kResize);
     const int walk = steps.After(steps.After(seen, T::Reshape, "Wide", {{"shape", "4,16,3"}}), T::Reshape, "Pixel by pixel", {{"shape", "[64, 3]"}});
@@ -748,6 +748,9 @@ void TestScript() {
     const Params last = {{"hidden_size", "4"}, {"return_sequences", "false"}};
     steps.Loss(T::CrossEntropyLoss, "Kind", steps.After(steps.Join({steps.After(walk, T::LSTM, "Walk", last), steps.After(lines, T::LSTM, "Read", last), Read(steps)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
     Differentiates(steps, "a pin read by a convolution and, pixel by pixel, by a recurrent layer");
+    const std::string cut = script(steps);
+    Check(Has(cut, "x = x.movedim(1, -1).reshape(x.size(0), *[4, 16, 3])") && Has(cut, "x = x.reshape(x.size(0), *[64, 3])") && Has(cut, "x = torch.flatten(x.movedim(1, -1), 1)") && Has(cut, "x = x.reshape(x.size(0), *[8, 16])"),
+          "a Reshape of a picture, and one after its Flatten, read height, width, channel");
 }
 
 void TestSamePicture() {
