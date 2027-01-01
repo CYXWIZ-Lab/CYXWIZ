@@ -33,37 +33,23 @@ std::string Name(int index, const std::vector<std::string>& names) {
 }  // namespace
 
 std::vector<float> DecisionProbabilities(const ModelDecision& decision, const float* outputs, size_t width) {
-    std::vector<float> p(width);
+    std::vector<float> p;
     if (width == 0) return p;
-    if (decision.scores == "probabilities" && width == 1) {
-        const float positive = std::clamp(outputs[0], 0.0f, 1.0f);
-        return {1.0f - positive, positive};
+    p.reserve(width == 1 ? 2 : width);
+    if (decision.scores == "sigmoid" && width > 1) {
+        for (size_t c = 0; c < width; ++c) p.push_back(static_cast<float>(Sigmoid(outputs[c])));
+        return p;
     }
+    auto mode = ClassificationDecisionMode::MulticlassScores;
+    auto form = PredictionForm::Unknown;  // Legacy "softmax" or absent score metadata.
+    if (decision.scores == "logits") form = PredictionForm::Scores;
+    if (decision.scores == "log_probabilities") form = PredictionForm::LogSoftmax;
     if (decision.scores == "probabilities") {
-        std::copy(outputs, outputs + width, p.begin());
-    } else if (decision.scores == "sigmoid" && width == 1) {
-        const float positive = static_cast<float>(Sigmoid(outputs[0]));
-        return {1.0f - positive, positive};
-    } else if (decision.scores == "sigmoid") {
-        for (size_t c = 0; c < width; ++c) p[c] = static_cast<float>(Sigmoid(outputs[c]));
-    } else {
-        // Scores that already form a distribution (a Softmax output layer)
-        // are used as they are, as Test does (ClassificationClassProbabilities).
-        float sum = 0.0f;
-        bool distribution = true;
-        for (size_t c = 0; c < width; ++c) {
-            distribution = distribution && outputs[c] >= 0.0f && outputs[c] <= 1.0f;
-            sum += outputs[c];
-        }
-        if (distribution && std::abs(sum - 1.0f) <= 1e-3f) {
-            std::copy(outputs, outputs + width, p.begin());
-            return p;
-        }
-        const float top = *std::max_element(outputs, outputs + width);
-        double total = 0.0;
-        for (size_t c = 0; c < width; ++c) total += std::exp(static_cast<double>(outputs[c] - top));
-        for (size_t c = 0; c < width; ++c) p[c] = static_cast<float>(std::exp(static_cast<double>(outputs[c] - top)) / total);
+        form = PredictionForm::Probability;
+        if (width == 1) mode = ClassificationDecisionMode::BinaryProbability;
     }
+    if (decision.scores == "sigmoid") mode = ClassificationDecisionMode::BinaryLogit;
+    ClassificationClassProbabilities(outputs, width, mode, p, form);
     return p;
 }
 
@@ -185,6 +171,9 @@ std::string DescribeModelDecision(const ModelDecision& d, const std::vector<std:
 }
 
 std::string DecisionScoresForLoss(gui::NodeType loss_type) {
+    if (loss_type == gui::NodeType::NLLLoss) return "log_probabilities";
+    if (loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
+        loss_type == gui::NodeType::PreferencePairLoss) return "logits";
     switch (ClassificationDecisionModeForLoss(loss_type)) {
         case ClassificationDecisionMode::BinaryLogit: return "sigmoid";
         case ClassificationDecisionMode::BinaryProbability: return "probabilities";

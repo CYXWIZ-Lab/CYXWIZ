@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+from fnmatch import fnmatch
+import os
 import re
 import sys
 from pathlib import Path
@@ -101,14 +103,15 @@ REF_PAREN = re.compile(r"\s*\((?:\s*(?:[A-Z]{1,5}-?\d+[\w.]*|[A-Z]\d+(?:\.\d+)*[
 # ---------------------------------------------------------------- CMake reading
 
 def cmake_files() -> list[Path]:
-    files = list(ROOT.glob("CMakeLists.txt"))
-    for pattern in ("**/CMakeLists.txt", "**/*.cmake"):
-        for p in ROOT.glob(pattern):
-            rel = p.relative_to(ROOT).parts
-            if any(part in SKIP_PARTS or part.startswith("build") for part in rel[:-1]):
-                continue
-            files.append(p)
-    return sorted(set(files))
+    # Prune dependencies and build trees before descending. A developer
+    # checkout can contain many more generated files than source files.
+    files = []
+    for root, dirs, names in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in SKIP_PARTS and not d.startswith("build")]
+        for name in names:
+            if fnmatch(name, "CMakeLists.txt") or fnmatch(name, "*.cmake"):
+                files.append(Path(root) / name)
+    return sorted(files)
 
 
 def strip_comments(text: str) -> str:

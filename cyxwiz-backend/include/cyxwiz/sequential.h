@@ -909,6 +909,9 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
 
+    size_t WordNumEmbeddings() const { return word_embedding_.NumEmbeddings(); }
+    size_t PosNumEmbeddings() const { return pos_embedding_.NumEmbeddings(); }
+
 private:
     EmbeddingModule word_embedding_;
     EmbeddingModule pos_embedding_;
@@ -1219,9 +1222,8 @@ public:
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
-    // The gradients of each pass of a looped block (repeat > 1), held beside
-    // their last sum until the backward pass has added them: elements whatever
-    // the batch; 0 for one pass.
+    // A looped block temporarily holds one pass's gradients alongside the
+    // running sum. Count elements independent of batch size, zero for one pass.
     size_t PassGradientElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
@@ -1328,6 +1330,13 @@ public:
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+
+    // Float elements per sample. The graph supplies both pin lengths.
+    struct TrainingMemory {
+        size_t cached;
+        size_t working;
+    };
+    TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const;
 
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
@@ -1685,6 +1694,7 @@ private:
 class CYXWIZ_API SoftmaxModule : public Module {
 public:
     SoftmaxModule(int dim = -1);
+    int Dim() const { return dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1720,6 +1730,7 @@ private:
 class CYXWIZ_API FlattenModule : public Module {
 public:
     FlattenModule(int start_dim = 1);
+    int StartDim() const { return start_dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -2088,6 +2099,8 @@ public:
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
     bool HasParameters() const override { return elementwise_affine_; }
+    const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
+    float Epsilon() const { return eps_; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Position-wise only when it normalizes over the feature axis alone.

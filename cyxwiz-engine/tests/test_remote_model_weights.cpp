@@ -128,7 +128,8 @@ void CheckMalformed(const fs::path& raw, const fs::path& package) {
     reject(Header(1) + Tensor("x", {0}, ""), "zero extent");
     reject(Header(1) + Tensor("x", {1, 1, 1, 1, 1, 1, 1, 1, 1}, value), "invalid rank");
     reject(Header(1) + Tensor("x", {std::numeric_limits<uint64_t>::max()}, value), "dimension range");
-    reject(Header(1) + Tensor("x", {65536, 65536}, value), "element count exceeds manifest");
+    reject(Header(1) + Tensor("x", {65536, 65536}, value), "element count exceeds package capacity");
+    reject(Header(1) + Tensor("x", {uint64_t{1} << 62, 4}, value), "overflowing shape product");
     reject(Header(1) + Tensor("x", {2}, value), "byte count mismatch");
     reject(valid.substr(0, valid.size() - 1), "truncated payload");
     reject(valid + "x", "trailing data");

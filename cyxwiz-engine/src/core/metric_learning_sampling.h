@@ -58,6 +58,8 @@ public:
     bool IsEpochComplete() const override { return source_->IsEpochComplete(); }
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
+    // Pair and triplet sampling changes row order only.
+    std::vector<std::string> FeatureColumnNames() const override { return source_->FeatureColumnNames(); }
 
     void SetRoleTransform(const RoleTransform& transform) override { source_->SetRoleTransform(transform); }
     const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }

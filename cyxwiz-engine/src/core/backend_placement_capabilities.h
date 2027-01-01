@@ -136,6 +136,8 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::Conv2D:
             return F::Convolution2d;
         case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::CrossAttention:
+        case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::CyxTransformerDecoder:
             return ask == LayerProviderAsk::Never ? F::AttentionNormalization : F::FusedAttention;
@@ -153,9 +155,7 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::LayerNorm:
         case gui::NodeType::GroupNorm:
         case gui::NodeType::InstanceNorm:
-        case gui::NodeType::CrossAttention:
         case gui::NodeType::LinearAttention:
-        case gui::NodeType::TransformerEncoder:
         case gui::NodeType::PositionalEncoding:
             return F::AttentionNormalization;
         case gui::NodeType::Conv1D:
@@ -334,7 +334,8 @@ inline BackendPlacementEntry BuildArrayFireTensorPlacement(
     placement.expected_backend = "ArrayFire active backend";
     placement.status = BackendPlacementStatus::Gpu;
     placement.reason_code = BackendPlacementReason::ArrayFireTensorOpCapable;
-    // Model layers and the Tensor* primitives run on ArrayFire only (TOFIX140).
+    // Base placement. ApplyProviderPlacement refines it when a provider
+    // serves the layer's forward and backward requests on this device.
     placement.fallback_backend = "none";
     placement.explanation =
         std::string(placement.node_type) +

@@ -102,6 +102,14 @@ check([r["multiply_adds"] for r in s["rows"]] == c["summary"]["multiply_adds"],
 check(s["parameters"] == 163 and s["multiply_adds"] == 144 and s["all_counted"] and s["parameter_bytes"] == 652, "mlp totals")
 check(s["rows"][0]["output"] == [16] and s["rows"][2]["output"] == [3] and s["rows"][0]["formula"] == "6 · 16 = 96",
       "mlp shapes and formula: %s" % s["rows"][0]["formula"])
+# Synthetic shapes must fail before making the dummy Float32 tensor.
+check(raises(lambda: mt.summary(model, [sys.maxsize, 3]), "shape product out of range"),
+      "summary refuses an overflowing sample product")
+check(raises(lambda: mt.summary(model, [6], batch=sys.maxsize), "byte count out of range"),
+      "summary refuses an overflowing batch byte count")
+check(raises(lambda: mt.summary(model, [sys.maxsize, 3, 0]), "input_shape"),
+      "a zero-sized shape remains empty even after huge axes")
+check(mt.summary(model, [6])["multiply_adds"] == 144, "summary still works after failed shape validation")
 a = torch_truth["attention"]
 attention = cyx.Sequential()
 attention.add(cyx.AttentionModule(a["width"], a["heads"]))

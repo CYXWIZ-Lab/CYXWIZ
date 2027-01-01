@@ -4,14 +4,22 @@
 #include "label_policy.h"
 
 #include <algorithm>
-#include <cstdlib>
+#include <charconv>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <tuple>
+
+#ifdef __APPLE__
+#include <cerrno>
+#include <cstdlib>
+#include <xlocale.h>
+#endif
 
 namespace cyxwiz {
 
@@ -81,8 +89,46 @@ std::optional<size_t> LabelClassCount(const std::shared_ptr<arrow::Table>& table
     return result.count;
 }
 
+namespace {
+
+// A decimal class id must still denote the same integer after parsing.
+// For example, 9007199254740993 and 1.00000000000000001 both round to
+// other valid classes. Compare the significant digits of the parsed
+// integer and the source (including decimal and scientific spellings).
+bool ExactClassNumber(std::string_view cell, double value) {
+    if (std::trunc(value) != value) return false;
+    if (std::abs(value) < 0x1p53 && cell.find_first_of(".eE") == std::string_view::npos) return true;
+    char digits[std::numeric_limits<double>::max_exponent10 + 2];
+    const auto result = std::to_chars(digits, digits + sizeof(digits), std::abs(value), std::chars_format::fixed, 0);
+    if (result.ec != std::errc{}) return false;
+    // The parsed finite value already fixes the sign and order of magnitude.
+    // Ignore leading zeros, decimal point and trailing zero padding.
+    const auto mantissa = cell.substr(0, cell.find_first_of("eE"));
+    const char* next = digits;
+    for (const char c : mantissa) {
+        if (c == '-' || c == '.' || (c == '0' && (next == digits || next == result.ptr))) continue;
+        if (next == result.ptr || c != *next++) return false;
+    }
+    while (next != result.ptr && *next == '0') ++next;
+    return next == result.ptr;
+}
+
+}  // namespace
+
+std::string AnalysisNumberText(double value) {
+    if (!std::isfinite(value)) return {};
+    // Shortest decimal can change an integer's last digits above 2^53.
+    char digits[std::numeric_limits<double>::max_exponent10 + 3];
+    const auto result = std::abs(value) >= 0x1p53
+        ? std::to_chars(digits, digits + sizeof(digits), value, std::chars_format::fixed, 0)
+        : std::to_chars(digits, digits + sizeof(digits), value);
+    if (result.ec != std::errc{}) return {};
+    return std::string(digits, result.ptr);
+}
+
 std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, bool text, const LabelPolicy* policy) {
     std::vector<double> targets(cells.size(), std::numeric_limits<double>::quiet_NaN());
+    if (policy) text = !policy->text_classes.empty();
     const LabelVocabulary vocabulary = text && !policy ? BuildLabelVocabulary(cells) : LabelVocabulary{};
     for (size_t row = 0; row < cells.size(); ++row) {
         const std::string& cell = cells[row];
@@ -93,10 +139,44 @@ std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, 
                 if (index >= 0) targets[row] = index;
                 continue;
             }
+            std::string_view number(cell);
+            if (number.front() == '+') {
+                number.remove_prefix(1);
+                if (number.empty() || number.front() == '-') continue;
+            }
+#ifdef __APPLE__
+            // Floating from_chars requires macOS 26. Keep the same decimal-only
+            // grammar and parse the NUL-terminated suffix of the original cell.
+            if (number.front() == '+' || number.find_first_not_of("0123456789.eE+-") != std::string_view::npos)
+                continue;
+            // Decimal points in saved data do not follow the user's locale.
+            struct NumericLocale {
+                locale_t handle = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+                ~NumericLocale() { if (handle) freelocale(handle); }
+            };
+            static const NumericLocale classic;
+            if (!classic.handle) throw std::runtime_error("Cannot create numeric locale for label parsing");
             char* end = nullptr;
-            const double value = std::strtod(cell.c_str(), &end);
-            if (end == cell.c_str()) continue;
-            targets[row] = policy && !policy->number_classes.empty() ? policy->ClassOf(value) : value;
+            errno = 0;
+            const double value = strtod_l(number.data(), &end, classic.handle);
+            // Some libraries also set ERANGE for representable subnormals.
+            if (end != number.data() + number.size() || !std::isfinite(value) || (errno == ERANGE && value == 0))
+                continue;
+#else
+            double value = 0;
+            const char* end = number.data() + number.size();
+            const auto parsed = std::from_chars(number.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value)) continue;
+#endif
+            if (!policy) {
+                targets[row] = value;
+            } else if (policy->mode == LabelMode::Binary && policy->classes.empty()) {
+                // The batcher stores a Float32 soft target. Run Test compares
+                // that value with 0.5 when computing classification accuracy.
+                if (value >= 0.0 && value <= 1.0) targets[row] = static_cast<float>(value) >= 0.5f ? 1 : 0;
+            } else if (ExactClassNumber(number, value)) {
+                targets[row] = policy->ClassOf(value);
+            }
         } catch (const std::exception&) {
             // not one of the trained classes: stays NaN
         }

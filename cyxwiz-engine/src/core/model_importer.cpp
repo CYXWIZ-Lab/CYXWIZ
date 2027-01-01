@@ -3,6 +3,7 @@
 #include "node_metadata_registry.h"
 #include "error_codes.h"
 #include "model_graph_compile.h"
+#include "model_parameter_count.h"
 #include "path_text.h"
 #include "spatial_sequential_head.h"
 #include "model_builder.h"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include <cstring>
 
@@ -31,7 +33,20 @@ struct CyxwHeader {
     uint32_t version = 0;
     nlohmann::json metadata;
     size_t num_modules = 0;
+    uint64_t num_parameters = 0;
+    uint64_t payload_bytes = 0;
+    bool complete_inventory = false;
 };
+
+// The metadata readers validate each dimension before this product. A scalar
+// contains one element. Any empty axis makes the whole tensor empty.
+template <typename Dim>
+static uint64_t ShapeElements(const std::vector<Dim>& shape) {
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end()) return 0;
+    uint64_t count = 1;
+    for (const auto dim : shape) count = CheckedParameterProduct(count, static_cast<uint64_t>(dim));
+    return count;
+}
 
 static bool ReadCyxwHeader(std::ifstream& file,
                            CyxwHeader& header,
@@ -82,6 +97,7 @@ static bool ReadCyxwHeader(std::ifstream& file,
         return false;
     }
 
+    header.payload_bytes = static_cast<uint64_t>(file_end - metadata_position) - json_length - sizeof(size_t);
     std::string json_text(static_cast<size_t>(json_length), '\0');
     if (!file.read(json_text.data(), static_cast<std::streamsize>(json_length))) {
         error = "Failed to read CYXW metadata";
@@ -90,6 +106,25 @@ static bool ReadCyxwHeader(std::ifstream& file,
 
     try {
         header.metadata = nlohmann::json::parse(json_text);
+        if (header.metadata.contains("modules")) {
+            const auto& modules = header.metadata.at("modules");
+            if (!modules.is_array()) throw std::invalid_argument("Expected a CYXW module list");
+            header.complete_inventory = true;
+            for (const auto& module : modules) {
+                if (!module.contains("parameters")) {
+                    // Older writers may omit the inventory. A module explicitly
+                    // marked parameterless needs no list.
+                    if (module.value("has_parameters", true)) header.complete_inventory = false;
+                    continue;
+                }
+                const auto& parameters = module.at("parameters");
+                if (!parameters.is_array()) throw std::invalid_argument("Expected a CYXW parameter list");
+                for (const auto& parameter : parameters) {
+                    const auto shape = ReadParameterShape(parameter.at("shape"));
+                    header.num_parameters = CheckedParameterSum(header.num_parameters, ShapeElements(shape));
+                }
+            }
+        }
     } catch (const std::exception& exception) {
         error = std::string("Invalid CYXW metadata JSON: ") + exception.what();
         return false;
@@ -100,6 +135,12 @@ static bool ReadCyxwHeader(std::ifstream& file,
         error = "Truncated CYXW module count";
         return false;
     }
+    if (header.num_modules > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+        error = "CYXW module count exceeds int range";
+        return false;
+    }
+    if (header.complete_inventory && header.metadata.at("modules").size() != header.num_modules)
+        header.complete_inventory = false;
     return true;
 }
 
@@ -220,9 +261,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
                 result.file_size = std::filesystem::file_size(PathFromText(input_path));
                 result.format_version =
                     "CYXW v" + std::to_string(header.version);
-                result.num_layers = static_cast<int>(std::min<size_t>(
-                    header.num_modules,
-                    static_cast<size_t>(std::numeric_limits<int>::max())));
+                result.num_layers = static_cast<int>(header.num_modules);
 
                 try {
                     if (header.metadata.contains("metadata")) {
@@ -232,43 +271,13 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
                         result.description = metadata.value("description", "");
                     }
 
-                    int64_t parameter_count = 0;
-                    if (header.metadata.contains("modules") &&
-                        header.metadata["modules"].is_array()) {
+                    if (header.metadata.contains("modules")) {
                         for (const auto& module : header.metadata["modules"]) {
                             result.layer_names.push_back(
                                 module.value("name", "Unnamed module"));
-                            if (!module.contains("parameters") ||
-                                !module["parameters"].is_array()) {
-                                continue;
-                            }
-                            for (const auto& parameter : module["parameters"]) {
-                                if (!parameter.contains("shape") ||
-                                    !parameter["shape"].is_array()) {
-                                    continue;
-                                }
-                                int64_t tensor_parameters = 1;
-                                for (const auto& dimension : parameter["shape"]) {
-                                    const int64_t value = dimension.get<int64_t>();
-                                    if (value < 0 ||
-                                        (value != 0 && tensor_parameters >
-                                            std::numeric_limits<int64_t>::max() / value)) {
-                                        tensor_parameters = 0;
-                                        break;
-                                    }
-                                    tensor_parameters *= value;
-                                }
-                                if (parameter_count <=
-                                    std::numeric_limits<int64_t>::max() -
-                                        tensor_parameters) {
-                                    parameter_count += tensor_parameters;
-                                }
-                            }
                         }
                     }
-                    result.num_parameters = static_cast<int>(std::min<int64_t>(
-                        parameter_count,
-                        std::numeric_limits<int>::max()));
+                    result.num_parameters = header.num_parameters;
                 } catch (const std::exception& exception) {
                     result.valid = false;
                     result.error_message = errors::FormatError(
@@ -315,6 +324,8 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
 
             try {
                 auto header = nlohmann::json::parse(header_str);
+                if (!header.is_object()) throw std::invalid_argument("Expected a safetensors header object");
+                uint64_t count = 0;
 
                 for (auto& [key, value] : header.items()) {
                     if (key == "__metadata__") {
@@ -331,21 +342,13 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string*
                         // Tensor entry
                         result.layer_names.push_back(key);
 
-                        if (value.contains("shape")) {
-                            std::vector<int64_t> shape;
-                            for (const auto& dim : value["shape"]) {
-                                shape.push_back(dim.get<int64_t>());
-                            }
-                            result.layer_shapes[key] = shape;
-
-                            // Count parameters
-                            int64_t params = 1;
-                            for (int64_t dim : shape) params *= dim;
-                            result.num_parameters += static_cast<int>(params);
-                        }
+                        auto shape = ReadParameterShape(value.at("shape"));
+                        count = CheckedParameterSum(count, ShapeElements(shape));
+                        result.layer_shapes[key] = std::move(shape);
                     }
                 }
 
+                result.num_parameters = count;
                 result.num_layers = static_cast<int>(result.layer_names.size());
                 result.format_version = "safetensors";
                 result.valid = true;
@@ -457,6 +460,17 @@ ImportResult ModelImporter::ImportCyxModelBinary(
         result.format_version = "CYXW v2";
 
         const size_t num_modules = header.num_modules;
+        uint64_t remaining = header.payload_bytes;
+        // At least one byte per element, even for UInt8. Avoid building a
+        // layer from a large header that has no corresponding stored data.
+        if (header.num_parameters > remaining)
+            throw std::runtime_error("CYXW parameter count exceeds available data");
+        const auto read = [&](void* destination, uint64_t bytes) {
+            if (!bytes) return;
+            if (bytes > remaining || !file.read(static_cast<char*>(destination), static_cast<std::streamsize>(bytes)))
+                throw std::runtime_error("Truncated CYXW parameter data");
+            remaining -= bytes;
+        };
 
         if (progress_cb) progress_cb(2, 5, "Building model from metadata...");
 
@@ -482,11 +496,15 @@ ImportResult ModelImporter::ImportCyxModelBinary(
                     auto& params = mod_json["parameters"];
                     for (const auto& p : params) {
                         if (p["name"] == "weight" && p.contains("shape")) {
-                            auto shape = p["shape"];
+                            const auto& shape = p["shape"];
                             if (shape.size() == 2) {
-                                size_t out_features = shape[0].get<size_t>();
-                                size_t in_features = shape[1].get<size_t>();
-                                model.Add<LinearModule>(in_features, out_features, true);
+                                // ReadCyxwHeader checked the signed dimensions and their product.
+                                const auto out = shape[0].get<uint64_t>();
+                                const auto in = shape[1].get<uint64_t>();
+                                if (!in || !out || in > (std::numeric_limits<size_t>::max)() ||
+                                    out > (std::numeric_limits<size_t>::max)())
+                                    throw std::runtime_error("Invalid CYXW Linear dimensions");
+                                model.Add<LinearModule>(static_cast<size_t>(in), static_cast<size_t>(out), true);
                                 break;
                             }
                         }
@@ -507,36 +525,48 @@ ImportResult ModelImporter::ImportCyxModelBinary(
         // Load weights into model
         for (size_t i = 0; i < num_modules; ++i) {
             size_t num_params;
-            file.read(reinterpret_cast<char*>(&num_params), sizeof(num_params));
+            read(&num_params, sizeof(num_params));
 
             std::map<std::string, Tensor> params;
             for (size_t j = 0; j < num_params; ++j) {
                 // Read parameter name
                 size_t name_len;
-                file.read(reinterpret_cast<char*>(&name_len), sizeof(name_len));
+                read(&name_len, sizeof(name_len));
+                if (name_len > remaining) throw std::runtime_error("Truncated CYXW parameter name");
                 std::string name(name_len, '\0');
-                file.read(name.data(), name_len);
+                read(name.data(), name_len);
 
                 // Read tensor shape
                 size_t ndims;
-                file.read(reinterpret_cast<char*>(&ndims), sizeof(ndims));
+                read(&ndims, sizeof(ndims));
+                if (ndims > remaining / sizeof(size_t)) throw std::runtime_error("Truncated CYXW parameter shape");
                 std::vector<size_t> shape(ndims);
-                file.read(reinterpret_cast<char*>(shape.data()), ndims * sizeof(size_t));
+                read(shape.data(), ndims * sizeof(size_t));
 
                 // Read dtype
                 DataType dtype;
-                file.read(reinterpret_cast<char*>(&dtype), sizeof(dtype));
+                read(&dtype, sizeof(dtype));
 
                 // Read data
                 size_t num_bytes;
-                file.read(reinterpret_cast<char*>(&num_bytes), sizeof(num_bytes));
+                read(&num_bytes, sizeof(num_bytes));
+                size_t element_bytes;
+                switch (dtype) {
+                    case DataType::Float32: case DataType::Int32: element_bytes = 4; break;
+                    case DataType::Float64: case DataType::Int64: element_bytes = 8; break;
+                    case DataType::UInt8: element_bytes = 1; break;
+                    default: throw std::runtime_error("Unknown CYXW parameter dtype");
+                }
+                const uint64_t elements = ShapeElements(shape);
+                if (num_bytes > remaining || CheckedParameterProduct(elements, element_bytes) != num_bytes)
+                    throw std::runtime_error("CYXW tensor byte count mismatch for " + name);
 
                 Tensor tensor(shape, dtype);
-                file.read(reinterpret_cast<char*>(tensor.MutableData()), num_bytes);
+                if (num_bytes) read(tensor.MutableData(), num_bytes);
 
                 params[name] = std::move(tensor);
                 result.layer_names.push_back("layer_" + std::to_string(i) + "." + name);
-                result.num_parameters += static_cast<int>(num_bytes / 4);  // Assume float32
+                result.num_parameters = CheckedParameterSum(result.num_parameters, elements);
             }
 
             // Set parameters on model module
@@ -548,6 +578,10 @@ ImportResult ModelImporter::ImportCyxModelBinary(
             }
         }
 
+        if (header.complete_inventory && header.num_parameters != result.num_parameters)
+            throw std::runtime_error("CYXW parameter count mismatch between metadata and tensor data");
+        if (model.Size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+            throw std::overflow_error("CYXW layer count exceeds int range");
         if (progress_cb) progress_cb(4, 5, "Finalizing...");
 
         result.success = true;
@@ -882,12 +916,20 @@ ImportResult ModelImporter::ImportSafetensors(
 
         std::map<std::string, std::vector<uint8_t>> weights;
         std::map<std::string, std::vector<int64_t>> weight_shapes;
+        uint64_t count = 0;
         for (const auto& entry : file.entries) {
+            // A zero axis can leave a valid empty buffer even when another
+            // dimension does not fit the signed model shape.
+            for (const auto dim : entry.shape) {
+                if (!std::in_range<int64_t>(dim))
+                    throw std::invalid_argument("Tensor dimension exceeds int64 range for " + entry.name);
+            }
             if (!entry.is_float) {
                 result.warnings.push_back("Tensor '" + entry.name + "' is " + entry.dtype +
                                           ", not a float tensor; it was not loaded");
                 continue;
             }
+            count = CheckedParameterSum(count, entry.values.size());
             std::vector<uint8_t> bytes(entry.values.size() * sizeof(float));
             if (!bytes.empty()) std::memcpy(bytes.data(), entry.values.data(), bytes.size());
             weights[entry.name] = std::move(bytes);
@@ -915,12 +957,7 @@ ImportResult ModelImporter::ImportSafetensors(
         result.format_version = "safetensors";
         result.num_layers = static_cast<int>(weights.size());
 
-        // Count parameters
-        for (const auto& [name, shape] : weight_shapes) {
-            int64_t params = 1;
-            for (int64_t dim : shape) params *= dim;
-            result.num_parameters += static_cast<int>(params);
-        }
+        result.num_parameters = count;
 
         spdlog::info("Imported model from safetensors: {} ({} tensors)",
                      input_path, weights.size());

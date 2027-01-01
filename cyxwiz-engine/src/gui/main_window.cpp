@@ -365,8 +365,7 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
     }
 
     if (probe.valid) {
-        observed.parameter_count =
-            static_cast<size_t>(std::max(0, probe.num_parameters));
+        observed.parameter_count = probe.num_parameters;
         observed.layer_count =
             static_cast<size_t>(std::max(0, probe.num_layers));
         observed.optimizer_state_present = probe.has_optimizer_state;
@@ -1628,7 +1627,7 @@ MainWindow::MainWindow()
             const auto info = training.GetActiveModelSnapshot().info;
             if (!info->evaluation_config) return "There is no trained model in use.";
             cyxwiz::ModelDecision decision = info->evaluation_config->decision;
-            decision.scores = cyxwiz::DecisionScoresForLoss(info->evaluation_config->loss_type);
+            decision.scores = cyxwiz::DecisionScoresForModel(*info->evaluation_config);
             if (!threshold && !calibration) decision = cyxwiz::ModelDecision{};
             if (threshold) {
                 // Platt and isotonic calibrate one class's score: a threshold
@@ -1824,8 +1823,7 @@ MainWindow::MainWindow()
                 is_cyxmodel && options.include_training_history &&
                 metrics_available;
             if (result.success) {
-                input.expected.parameter_count = static_cast<size_t>(
-                    std::max(0, result.num_parameters));
+                input.expected.parameter_count = result.num_parameters;
                 if (is_cyxmodel) {
                     input.expected.layer_count = static_cast<size_t>(
                         std::max(0, result.num_layers));

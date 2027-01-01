@@ -4763,6 +4763,10 @@ add_executable(test_cyxmodel_layernorm_roundtrip
 )
 target_link_libraries(test_cyxmodel_layernorm_roundtrip PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_cyxmodel_layernorm_roundtrip PRIVATE cyxwiz-training-core)
+if(CYXWIZ_HAS_ONNX_EXPORT AND CYXWIZ_HAS_ONNX AND TARGET onnxruntime::onnxruntime)
+    target_link_libraries(test_cyxmodel_layernorm_roundtrip PRIVATE onnxruntime::onnxruntime)
+    target_compile_definitions(test_cyxmodel_layernorm_roundtrip PRIVATE CYXWIZ_TEST_ONNX_RUNTIME)
+endif()
 
 target_include_directories(test_cyxmodel_layernorm_roundtrip PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

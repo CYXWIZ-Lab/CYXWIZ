@@ -21,6 +21,10 @@ struct RowPredictions {
     std::vector<std::vector<float>> probabilities;  // [rows][classes], each class's probability
 };
 
+// Table and boundary values are doubles. Conversion must not quietly turn a
+// nonzero feature into zero or feed a nonfinite number to the model.
+float ModelInputFloat(double value);
+
 // The model's outputs for `raw` rows [N, features] (the model's feature
 // order; `feature_names` the table columns they were read from, empty when
 // the caller built them): Normalize, then Forward in evaluation mode.
@@ -32,5 +36,7 @@ Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration&
 // Each row's class and class probabilities from the model's outputs
 // [N, outputs], as TestExecutor reads them.
 RowPredictions ClassesFromOutputs(const TrainingConfiguration& trained, const Tensor& outputs);
+// When only decisions are needed, reuse one probability buffer for calibration.
+std::vector<int> ClassIndicesFromOutputs(const TrainingConfiguration& trained, const Tensor& outputs);
 
 }  // namespace cyxwiz
