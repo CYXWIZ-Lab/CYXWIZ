@@ -83,7 +83,7 @@ public:
     void SkipBatches(size_t batches) override { order_.Rows().Skip(batches); }
     bool IsEpochComplete() const override { return order_.Rows().Complete(); }
     size_t GetNumBatches() const override { return order_.Rows().Batches(); }
-    size_t GetNumSamples() const override { return Part(order_.Rows().Phase()).size(); }
+    size_t GetNumSamples() const override { return order_.Rows().RowsRead(order_.Rows().Phase()); }
     void SetPhase(BatcherPhase phase) override { order_.Rows().SetPhase(phase); }
     void SetDropLast(bool drop_last) override { order_.Rows().SetDropLast(drop_last); }
     // The run's Data Loader (AudioEpochOrder::SetLoader): a row's class is its
