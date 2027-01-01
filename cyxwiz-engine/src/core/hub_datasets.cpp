@@ -31,6 +31,7 @@ constexpr int kKagglePageSize = 200;
 constexpr size_t kMaxTypedBytes = 2048;
 constexpr size_t kMaxReasonBytes = 300;
 constexpr size_t kMaxAccountBytes = 80;
+constexpr size_t kMaxLicenseBytes = 300;
 constexpr size_t kMaxFolderNameBytes = 80;
 constexpr size_t kFolderDigestLetters = 8;
 
@@ -218,6 +219,13 @@ std::string ReasonOf(const std::string& error_body) {
     return reason;
 }
 
+// `names` is the licence, or several with ", " between them. What is not fit to
+// show counts as no licence named, and so do all of them when one is not: the
+// rest would read as the whole.
+void TakeLicense(const std::string& names, Details& details) {
+    if (!names.empty() && names.size() <= kMaxLicenseBytes && IsPlainLine(names)) details.license = names;
+}
+
 std::string Quoted(const Source& source) { return "\"" + source.id + "\""; }
 
 Failure ExplainKaggle(const Source& source, const HttpsAnswer& answer, bool with_token) {
@@ -374,10 +382,7 @@ bool IsCommit(std::string_view version) {
 std::string FolderName(const std::string& text, const std::string& original, bool unclear) {
     const auto name = PortableName(text);
     if (name == text && name.size() <= kMaxFolderNameBytes && !unclear) return name;
-    auto length = (std::min)(name.size(), kMaxFolderNameBytes - kFolderDigestLetters - 1);
-    // Not in the middle of a UTF-8 letter
-    while (length > 0 && length < name.size() && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) --length;
-    return name.substr(0, length) + "-" +
+    return std::string(CutAtLetter(name, kMaxFolderNameBytes - kFolderDigestLetters - 1)) + "-" +
            Utilities::HashText(original, "sha256").sha256_hash.substr(0, kFolderDigestLetters);
 }
 
@@ -550,7 +555,7 @@ Failure ReadDetails(const Source& source, const std::string& text, bool with_tok
             const auto name = TextOf(license, "name");
             if (!name.empty()) names += (names.empty() ? "" : ", ") + name;
         }
-        if (!names.empty()) details.license = names;
+        TakeLicense(names, details);
         return {};
     }
 
@@ -575,7 +580,7 @@ Failure ReadDetails(const Source& source, const std::string& text, bool with_tok
                 names = tag.get<std::string>().substr(kTag.size());
     }
     // The Parquet copy names none: what its dataset said stays
-    if (!names.empty()) details.license = names;
+    TakeLicense(names, details);
     return {};
 }
 

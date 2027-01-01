@@ -426,6 +426,14 @@ void TestDamagedPart(Site& site, const TestFolder& folder) {
         std::ofstream(NoteOf(target), std::ios::trunc) << "{\"request\":";
         return uint64_t{0};
     });
+    // The version goes back to the server in a header
+    goes_on("a note with a line break in its version", [&](uint64_t) {
+        auto note = nlohmann::json::parse(ReadFile(NoteOf(target)));
+        note["validator"] = "\"v1\"\r\nX-Planted: yes";
+        std::ofstream(NoteOf(target), std::ios::trunc) << note;
+        return uint64_t{0};
+    });
+    for (const auto& request : site.Requests()) Check(!request.has_header("X-Planted"), "no header comes out of a note");
 }
 
 // The bytes cannot be written: what was sure to be on the disk before stays,

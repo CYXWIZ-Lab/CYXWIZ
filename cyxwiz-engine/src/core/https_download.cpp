@@ -465,14 +465,19 @@ std::optional<ByteRange> ParseContentRange(std::string_view text) {
     return range;
 }
 
+// What goes into a header is written there as it is: a line break would begin
+// another header
+bool FitsHeader(const std::string& value) {
+    return std::all_of(value.begin(), value.end(), [](char c) { return c >= ' ' && c <= '~'; });
+}
+
 // What names this version of the file, for If-Range: the ETag unless it is a
 // weak one, else the time of the last change. It goes back into a header, so
 // only plain letters count (httplib unescapes what it reads).
 std::string Validator(const httplib::Response& response) {
     const auto tag = response.get_header_value("ETag");
     const auto validator = !tag.empty() && !tag.starts_with("W/") ? tag : response.get_header_value("Last-Modified");
-    const bool plain = std::all_of(validator.begin(), validator.end(), [](char c) { return c >= ' ' && c <= '~'; });
-    return plain ? validator : std::string();
+    return FitsHeader(validator) ? validator : std::string();
 }
 
 fs::path PartOf(const fs::path& target) { return fs::path(target) += kPartEnding; }
@@ -738,7 +743,8 @@ private:
         } catch (const nlohmann::json::exception&) {
             return true;  // a damaged note: start from nothing
         }
-        if (validator_.empty() || kept == 0 || kept > size) return true;
+        // Anyone can have changed the note
+        if (validator_.empty() || !FitsHeader(validator_) || kept == 0 || kept > size) return true;
         // Only what was noted is sure to be on the disk
         if (size > kept) fs::resize_file(part_, kept, error);
         if (error) return true;

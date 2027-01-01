@@ -127,6 +127,10 @@ above the list says so. The same goes for names with an ending that the
 Engine uses while it works: `.cyxpart`, `.cyxpart.json`, `.cyxzip`,
 `.cyxone`, `.cyxagain` and `.cyxunpack`.
 
+When the provider names no licence, or gives a text that is not one short
+line, `source.json` has none and the dialog says "licence not named". Read
+the licence on the dataset's page then.
+
 A `source.json` that a dataset has further down, or in a ZIP, is data like any
 other file. The Engine reads where a file came from only in the note that it
 wrote itself, in the version's folder. A file of your own that you put into
@@ -159,7 +163,7 @@ computer shows that the file is missing until you click the button.
 | The owner of this dataset gives access on request. | Click **Open the dataset page**, ask for access, and save a token of that account |
 | Kaggle shows no public dataset named "..." | Check the name. A private dataset needs your token |
 | Kaggle has had too many requests from you. | The Engine has waited once already, or the wait is too long. Try again after the time it names |
-| Nothing was unpacked from ... | The ZIP is damaged, or it holds a name or a size that is not safe. Nothing of it stays in the project |
+| Nothing was unpacked from ... | The ZIP is damaged, or it holds a name or a size that is not safe, or the same name twice. Upper and lower case count as the same, also in the name of a folder (`Data` and `data`). Nothing of it stays in the project |
 | From ... this file could not be put back: ... | The disk is full, the file is in use, or a file has the name of one of the ZIP's folders. Rename or move that file, then click the button again |
 | The path to ... would be too long for a Data Input to open on this computer. | Move the project to a folder with a shorter path, then try again. Windows opens paths of up to 259 characters; on every system a Data Input takes up to 511 bytes |
 | The files ... have the same name on this disk, so only one of them can be here. | This disk does not tell the two names apart. Untick the file it names, or delete the one that is here first |

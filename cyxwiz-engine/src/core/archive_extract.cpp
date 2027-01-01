@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string_view>
@@ -182,11 +183,13 @@ private:
         const auto type = archive_entry_filetype(entry);
         if (archive_entry_symlink(entry) || archive_entry_hardlink(entry) || (type != AE_IFREG && type != AE_IFDIR))
             return Stop(ExtractOutcome::Refused,
-                        "The ZIP file holds a link or another special file, which the Engine does not unpack: " + given);
+                        "The ZIP file holds a link or another special file, which the Engine does not unpack: " +
+                            NameForMessage(given));
         if (type == AE_IFDIR && given.ends_with('/')) given.pop_back();
         auto [name, problem] = MakeSafePath(given);
         if (problem == PathProblem::Unsafe)
-            return Stop(ExtractOutcome::Refused, "The ZIP file holds a name that is not safe on this computer: " + given);
+            return Stop(ExtractOutcome::Refused,
+                        "The ZIP file holds a name that is not safe on this computer: " + NameForMessage(given));
         if (problem == PathProblem::TooLong)
             return Stop(ExtractOutcome::Refused, "The ZIP file holds a name that is too long to save on this computer.");
         if (static_cast<size_t>(std::count(name.begin(), name.end(), '/')) >= kMaxArchiveDepth)
@@ -226,11 +229,15 @@ private:
             const auto folder = name.substr(0, end);
             const auto folded = AsciiLower(folder);
             if (files_.contains(folded)) return StopAtDoubledName(folder);
-            if (folders_.insert(folded).second) {
+            const auto [known, added] = folders_.try_emplace(folded, folder);
+            // Another spelling: one folder on Windows, two on Linux
+            if (known->second != folder) return StopAtDoubledName(folder);
+            if (added) {
                 if (!IsWithinEntries()) return false;
                 std::error_code error;
-                fs::create_directory(PlaceOf(folder), error);
-                if (error == std::errc::file_exists) return StopAtDoubledName(folder);  // a file, to the disk
+                const bool made = fs::create_directory(PlaceOf(folder), error);
+                // To the disk it is a file or a folder that is there already
+                if (error == std::errc::file_exists || (!error && !made)) return StopAtDoubledName(folder);
                 if (error) return Stop(ExtractOutcome::FileError, kWriteFailed);
             }
             if (end == std::string::npos) return true;
@@ -295,7 +302,7 @@ private:
     std::unique_ptr<archive, ReaderCloser> reader_;
     // As compared: two names that differ only in case are one file on Windows
     std::set<std::string> files_;
-    std::set<std::string> folders_;
+    std::map<std::string, std::string> folders_;  // and each as the ZIP spells it
 };
 
 }  // namespace

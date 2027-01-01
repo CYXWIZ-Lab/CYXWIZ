@@ -214,6 +214,31 @@ void TestDetails() {
     Check(!ReadDetails(kHubDataset, R"({"cardData":{"license":["mit","apache-2.0"]}})", true, details).Failed() && details.license == "mit, apache-2.0",
           "two licences");
 
+    // A licence that is no short line counts as none
+    struct Place {
+        Source source;
+        std::string before;
+        std::string after;
+    };
+    const Place places[] = {
+        {kDataset, R"({"info":{"licenses":[{"name":")", R"("}]}})"},
+        {kDataset, R"({"info":{"licenses":[{"name":"mit"},{"name":")", R"("}]}})"},
+        {kHubDataset, R"({"cardData":{"license":")", R"("}})"},
+        {kHubDataset, R"({"cardData":{"license":["mit",")", R"("]}})"},
+        {kHubDataset, R"({"tags":["license:)", R"("]})"},
+    };
+    for (const auto& place : places) {
+        const auto license_of = [&place](const std::string& name) {
+            Details read;
+            Check(!ReadDetails(place.source, place.before + name + place.after, true, read).Failed(), "a licence is read: " + name);
+            return read.license;
+        };
+        const std::string longest(300 - license_of("x").size() + 1, 'l');
+        Check(license_of(longest).size() == 300 && license_of(longest).ends_with(longest), "a long licence after " + place.before);
+        for (const std::string& bad : {longest + "l", std::string("one\\nand more"), std::string("one\\u001b[2J")})
+            Check(license_of(bad).empty(), "no licence, and no part of a list: " + place.before + bad);
+    }
+
     for (const std::string text : {"", "<html></html>", "12", "\"text\""}) {
         const auto failure = ReadDetails(kDataset, text, true, details);
         Check(failure.problem == Problem::Other && !failure.message.empty(), "not an answer: " + text);

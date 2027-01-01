@@ -31,6 +31,25 @@ inline std::string AsciiLower(std::string_view text) {
 // "c.png" of "a/b/c.png"; it points into `path`
 inline std::string_view LastPathPart(std::string_view path) { return path.substr(path.rfind('/') + 1); }
 
+// The start of `text` in at most `most` bytes, not cut in the middle of a UTF-8
+// letter; it points into `text`
+inline std::string_view CutAtLetter(std::string_view text, size_t most) {
+    auto length = (std::min)(text.size(), most);
+    while (length > 0 && length < text.size() && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80) --length;
+    return text.substr(0, length);
+}
+
+// A name that somebody else gave, as a message shows it: on one line, with "?"
+// for each control character and "..." where a long one is cut
+inline constexpr size_t kMaxShownNameBytes = 100;
+inline std::string NameForMessage(std::string_view name) {
+    std::string shown(CutAtLetter(name, kMaxShownNameBytes));
+    const bool cut = shown.size() < name.size();
+    std::replace_if(shown.begin(), shown.end(), IsControlCharacter, '?');
+    if (cut) shown += "...";
+    return shown;
+}
+
 // Windows opens a device for these, whatever the ending and also with spaces
 // before it: aux, nul.txt, "con .csv", COM1, and COM or LPT with a small raised
 // 1, 2 or 3.

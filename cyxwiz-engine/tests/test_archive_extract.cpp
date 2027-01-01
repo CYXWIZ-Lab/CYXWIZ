@@ -144,6 +144,56 @@ void TestUnsafeNames(const ZipFolder& folder) {
     CheckRefused(folder, kPlenty, ExtractOutcome::Refused, "a folder that is also a file");
 }
 
+// Two spellings of one folder: one on a disk that ignores case, two on another.
+// Refused on both, and not for a fault of the disk.
+void TestFolderNamesTwice(const ZipFolder& folder) {
+    folder.Empty();
+    const auto refused = [&folder](const std::vector<download_test::Entry>& entries, const std::string& named, const std::string& what) {
+        WriteZip(folder.Zip(), entries);
+        CheckRefused(folder, kPlenty, ExtractOutcome::Refused, what);
+        const auto message = ExtractZip(folder.Zip(), folder.Out(), kPlenty).message;
+        Check(message.ends_with("the same name twice: " + named), what + " says why: " + message);
+    };
+    refused({{"Data/a.csv", "1"}, {"data/b.csv", "2"}}, "data", "a folder twice but for its case");
+    refused({{"Data/", "", AE_IFDIR}, {"data/b.csv", "2"}}, "data", "a folder of the ZIP, and another spelling in a file's name");
+    refused({{"data/b.csv", "2"}, {"Data/", "", AE_IFDIR}}, "Data", "the same the other way round");
+    refused({{"x/Data/a.csv", "1"}, {"x/data/b.csv", "2"}}, "x/data", "a folder in a folder");
+
+    WriteZip(folder.Zip(), {{"Data/", "", AE_IFDIR}, {"Data/a.csv", "1"}, {"Data/b.csv", "2"}, {"Data/", "", AE_IFDIR}});
+    const auto answer = ExtractZip(folder.Zip(), folder.Out(), kPlenty);
+    Check(answer.Ok() && answer.files == std::vector<std::string>{"Data/a.csv", "Data/b.csv"}, "one spelling, however often: " + answer.message);
+    Check(ReadFile(folder.Out() / "Data" / "a.csv") == "1" && ReadFile(folder.Out() / "Data" / "b.csv") == "2", "both files are in it");
+}
+
+// The one who made the ZIP chose its names: a refusal shows one in a short line
+void TestNamesInMessages(const ZipFolder& folder) {
+    const std::string tail(5000, 'x');
+    struct Case {
+        std::string name;
+        unsigned type;
+        std::string shown;
+    };
+    const Case cases[] = {
+        {"line\r\nend.txt", AE_IFREG, "line??end.txt"},
+        {"../" + tail, AE_IFREG, "../" + tail.substr(0, kMaxShownNameBytes - 3) + "..."},
+        {"li\nnk", AE_IFLNK, "li?nk"},
+        {"link" + tail, AE_IFLNK, "link" + tail.substr(0, kMaxShownNameBytes - 4) + "..."},
+    };
+    folder.Empty();
+    for (const auto& item : cases) {
+        WriteZip(folder.Zip(), {{item.name, "text", item.type}});
+        CheckRefused(folder, kPlenty, ExtractOutcome::Refused, "the entry " + item.shown);
+        const auto message = ExtractZip(folder.Zip(), folder.Out(), kPlenty).message;
+        Check(message.starts_with("The ZIP file holds ") && message.ends_with(": " + item.shown), "it is named in one short line: " + message);
+    }
+
+    const std::string longest(kMaxShownNameBytes, 'a');
+    Check(NameForMessage(longest) == longest && NameForMessage(longest + "b") == longest + "...", "as long as a name is shown");
+    const auto before = longest.substr(1);
+    Check(NameForMessage(before + "\xc3\xa9") == before + "...", "no letter is cut in two");
+    Check(NameForMessage("caf\xc3\xa9\t\x7f") == "caf\xc3\xa9??", "only control characters are replaced");
+}
+
 // Names that Windows cannot hold are changed, on every system alike
 void TestChangedNames(const ZipFolder& folder) {
     folder.Empty();
@@ -228,8 +278,8 @@ void TestNamesOneToTheDisk(const ZipFolder& folder) {
         std::cout << "skipped: this disk keeps the two names apart\n";
         return;
     }
-    const auto check = [&](const std::string& end, const std::string& what) {
-        WriteZip(folder.Zip(), {{"caf!!", "1"}, {"caf$$" + end, "2"}});
+    const auto check = [&](const std::string& lower_end, const std::string& upper_end, const std::string& what) {
+        WriteZip(folder.Zip(), {{"caf!!" + lower_end, "1"}, {"caf$$" + upper_end, "2"}});
         Replace(folder.Zip(), "caf!!", lower);
         Replace(folder.Zip(), "caf$$", upper);
         MarkNamesAsUtf8(folder.Zip());
@@ -237,8 +287,9 @@ void TestNamesOneToTheDisk(const ZipFolder& folder) {
         const auto message = ExtractZip(folder.Zip(), folder.Out(), kPlenty).message;
         Check(Contains(message, "twice"), what + " says why: " + message);
     };
-    check("", "two files that are one to the disk");
-    check("/b.txt", "a file and a folder that are one to the disk");
+    check("", "", "two files that are one to the disk");
+    check("", "/b.txt", "a file and a folder that are one to the disk");
+    check("/a.txt", "/b.txt", "two folders that are one to the disk");
 }
 
 void TestLinksAndPasswords(const ZipFolder& folder) {
@@ -329,6 +380,8 @@ int main() {
     const ZipFolder folder;
     TestGoodZip(folder);
     TestUnsafeNames(folder);
+    TestFolderNamesTwice(folder);
+    TestNamesInMessages(folder);
     TestChangedNames(folder);
     TestLongAndDeepNames(folder);
     TestNamesOutsideAscii(folder);

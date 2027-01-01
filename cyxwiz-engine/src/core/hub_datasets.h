@@ -99,7 +99,7 @@ inline constexpr uint64_t kMaxAnswerBytes = 32 * 1024 * 1024;
 
 struct Details {
     std::string version;  // the one that is served now: a number, or a commit
-    std::string license;  // its name, "" when the provider names none
+    std::string license;  // its name, "" when the provider names none that is fit to show
     bool gated = false;   // the owner gives access on request
 };
 // What the source says itself, before any answer
