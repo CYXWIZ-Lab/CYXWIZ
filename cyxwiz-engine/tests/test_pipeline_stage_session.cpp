@@ -88,6 +88,20 @@ void SelectTestDevice() {
     cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
 }
 
+// Whether a stage's cap counts the test device's memory alone: it has its own
+bool CapCountsDeviceAlone() {
+    const cyxwiz::DeviceInfo info = cyxwiz::Device(cyxwiz::test::ProcessTestDevice().type, cyxwiz::test::ProcessTestDevice().id).GetInfo();
+    return info.shares_host_memory_known && !info.shares_host_memory;
+}
+
+// Memory that something else on the node takes, where the cap counts it
+cyxwiz::Tensor TakeMemory(uint64_t bytes) {
+    cyxwiz::Tensor taken(std::vector<size_t>{bytes / sizeof(float)});
+    Check(taken.ReadData<float>() != nullptr, "the other memory is taken");
+    if (CapCountsDeviceAlone()) taken.MoveToDevice();
+    return taken;
+}
+
 cyxwiz::GraphTrainingJobRequest Request(const std::string& graph, const fs::path& file) {
     cyxwiz::GraphTrainingJobRequest request;
     request.graph_json = graph;
@@ -559,8 +573,7 @@ void CheckLoadMemory(const fs::path& file, uint64_t seed, Place place) {
     Check(anew->PeakMemoryBytes() < stored.values.size() + stored.optimizer.size() + (5ull << 20),
           "a state on its way in is not held beside itself");
 
-    const cyxwiz::Tensor other = cyxwiz::Tensor(std::vector<size_t>{kCap / sizeof(float)});
-    Check(other.ReadData<float>() != nullptr, "the other memory is taken");
+    const cyxwiz::Tensor other = TakeMemory(kCap);
     Check(anew->LoadState(stored.Source(), failure) == cyxwiz::StageLoad::Failed &&
               failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
           "a state over the cap stops (" + failure.text + ")");
@@ -612,7 +625,9 @@ void CheckMemoryCap(const std::string& graph, const fs::path& file, size_t layer
     const uint64_t values = whole->Layout().total_count;
     Check(estimate > values * 4 * 5 && estimate < values * 4 * 20, "the estimate counts weights, gradients, moments and the step");
     auto free_stage = open({0, layers}, 0, failure);
-    Check(free_stage && free_stage->EstimatedMemoryBytes() == 0, "without a cap nothing is estimated");
+    // A device with memory of its own: estimated to choose the optimizer state's place
+    Check(free_stage && free_stage->EstimatedMemoryBytes() == (CapCountsDeviceAlone() ? estimate : 0),
+          "without a cap only the choice of the optimizer state's place is estimated");
     std::vector<double> capped_losses, free_losses;
     std::vector<float> capped_values, free_values;
     std::string capped_optimizer, free_optimizer, error;
@@ -638,8 +653,7 @@ void CheckMemoryCap(const std::string& graph, const fs::path& file, size_t layer
     // takes it. The next phase of a step sees it and stops.
     if (auto stage = open({0, layers}, kEnough, failure)) {
         Check(stage->AddRows(Rows(file, 0, 1), failure), "rows: " + failure.text);
-        const cyxwiz::Tensor other = cyxwiz::Tensor(std::vector<size_t>{kEnough / sizeof(float)});
-        Check(other.ReadData<float>() != nullptr, "the other memory is taken");
+        const cyxwiz::Tensor other = TakeMemory(kEnough);
         cyxwiz::StageTensorBytes output, targets;
         Check(!stage->ForwardNext(output, targets, failure) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
               "a stage over its cap while training stops");

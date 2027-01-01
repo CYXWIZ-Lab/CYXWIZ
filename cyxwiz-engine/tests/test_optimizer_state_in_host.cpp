@@ -20,6 +20,8 @@
 #include <arrayfire.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -306,7 +308,19 @@ void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, const
         ApplyOptimizerStep(model, *optimizer, own, {});
         af::sync();
     };
+    // The middle one of five steps: printed, not checked, the PC may be busy
+    const auto step_ms = [&] {
+        std::array<double, 5> times;
+        for (double& time : times) {
+            const auto start = std::chrono::steady_clock::now();
+            step();
+            time = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+        std::sort(times.begin(), times.end());
+        return times[2];
+    };
     step();
+    const double ms_on_device = step_ms();
     af::deviceGC();
     const size_t on_device = Held().in_use, host_before = MemoryManager::GetAllocatedBytes();
     PlaceState(*optimizer, true, name);
@@ -319,13 +333,15 @@ void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, const
         const ScopedArrayFireHostSyncObserver observer(Note);
         step();
     }
+    const double ms_in_host = step_ms();
     const double rise = (static_cast<double>(highest) - static_cast<double>(between.in_use)) / kMiB;
     const bool in_turn = name != "NAdam";
     const double estimate = static_cast<double>(LayerByLayerStepBytes(trained, 2, in_turn, true, true)) / kMiB;
     std::cout << name << ": " << trained.size() << " tensors up to " << largest / kMiB << " MiB, state " << state / kMiB
               << " MiB; the device holds " << on_device / kMiB << " MiB with it, " << between.in_use / kMiB
               << " without (" << between.total / kMiB << " with what it keeps for reuse); a step rises by " << rise
-              << " MiB, estimated " << estimate << "\n";
+              << " MiB, estimated " << estimate << "; the optimizer's step takes " << ms_on_device << " ms with it, "
+              << ms_in_host << " without\n";
     Check(on_device - between.in_use == state, name + ": the device holds less by the state's bytes");
     Check(in_host == state, name + ": the host's memory holds them once");
     Check(between.total - between.in_use < Optimizer::kStepInTurnBytes, name + ": what the step freed is not kept on the device");
