@@ -37,7 +37,8 @@ void Optimizer::ParameterStepped(const std::string& name, Tensor& parameter) {
     }
 }
 
-bool Optimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const {
+bool Optimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                           bool /*with_values*/) const {
     if (!ExportState(state, error)) return false;
     auto tensors = std::move(state.tensors);
     state.tensors.clear();

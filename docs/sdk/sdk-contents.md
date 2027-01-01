@@ -144,7 +144,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/losses/metric_learning.h` |  | `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType` |
 | `cyxwiz/losses/probability.h` |  | `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss` |
 | `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
-| `cyxwiz/optimizers/adam.h` |  | `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer` |
+| `cyxwiz/optimizers/adam.h` |  | `AdamMoment`, `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer` |
 | `cyxwiz/optimizers/adaptive.h` |  | `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer` |
 | `cyxwiz/optimizers/dense.h` |  | `DenseOptimizerField`, `DenseOptimizerSpec`, `DenseOptimizer`, `History` |
 | `cyxwiz/optimizers/gradient_clipping.h` |  |  |

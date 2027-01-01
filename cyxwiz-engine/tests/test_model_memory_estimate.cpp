@@ -477,6 +477,8 @@ void CheckStepSettings() {
     Check(LayerByLayerStepBytes(small, 2, true, true, true) == 5 * kSmall && LayerByLayerStepBytes(large, 2, true, true, true) == 3 * kLarge &&
               LayerByLayerStepBytes(large, 2, false, true, true) == 5 * kLarge,
           "state in the host's memory: one tensor's on the device at a time, and its new values");
+    Check(LayerByLayerStepBytes({{"layer0.a", kLarge}, {"layer0.b", kSmall}}, 2, true, true, true) == 3 * kLarge,
+          "state in the host's memory: it goes back with no copy beside a new weight that waits for its layer's last");
     Check(LayerByLayerStepBytes(small, 2, true, false) == 3 * kSmall && LayerByLayerStepBytes(large, 2, true, false) == kLarge,
           "a device that gives old values back at once: the largest layer's new ones");
     Check(LayerByLayerStepBytes({{"layer0.a", 100}, {"layer0.b", 10}, {"layer1.a", 50}}, 2, true, false) == 300 &&

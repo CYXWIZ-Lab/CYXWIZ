@@ -314,14 +314,9 @@ uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, s
             replaced = MemorySum(replaced, layer_new);
             layer_new = 0;
         }
-        if (from_host) {
-            // Waited for again, then a copy laid out for the host each
-            replaced = unwaited = 0;
-            peak = (std::max)(peak, MemorySum(layer_new, MemoryProduct(state_tensors + 1, bytes)));
-            continue;
-        }
         unwaited = MemorySum(unwaited, bytes);
-        if (!keeps_replaced || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
+        // Its state goes back once its update has run
+        if (!keeps_replaced || from_host || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
     }
     return peak;
 }

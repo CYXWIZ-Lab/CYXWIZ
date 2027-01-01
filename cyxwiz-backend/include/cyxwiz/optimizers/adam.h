@@ -12,6 +12,18 @@
 
 namespace cyxwiz {
 
+namespace detail {
+
+// One moment of one parameter between steps. In the host's memory
+// (SetStateInHostMemory) it stays in the order the device holds it, and is not
+// laid out anew on the way there or back: its axes are the parameter's in reverse.
+struct AdamMoment {
+    Tensor values;
+    bool in_host = false;
+};
+
+} // namespace detail
+
 class CYXWIZ_API AdamOptimizer : public Optimizer {
 public:
     AdamOptimizer(double learning_rate = 0.001,
@@ -27,7 +39,8 @@ public:
 
     bool ExportState(OptimizerState& state, std::string& error) const override;
     bool ImportState(const OptimizerState& state, std::string& error) override;
-    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                    bool with_values = true) const override;
     bool TakeState(OptimizerState&& state, std::string& error) override;
     bool SetStateInHostMemory(bool in_host, std::string& why) override;
 
@@ -71,8 +84,8 @@ private:
     double beta1_;
     double beta2_;
     double epsilon_;
-    std::map<std::string, Tensor> m_;
-    std::map<std::string, Tensor> v_;
+    std::map<std::string, detail::AdamMoment> m_;
+    std::map<std::string, detail::AdamMoment> v_;
     std::map<std::string, int> parameter_steps_;
 };
 
@@ -87,7 +100,8 @@ public:
     void Step(std::map<std::string, Tensor>& parameters,
               const std::map<std::string, Tensor>& gradients) override;
 
-    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                    bool with_values = true) const override;
     bool TakeState(OptimizerState&& state, std::string& error) override;
 
 private:
@@ -108,7 +122,8 @@ public:
     size_t StateTensorsPerParameter() const override { return 2; }  // m, v
     bool ExportState(OptimizerState& state, std::string& error) const override;
     bool ImportState(const OptimizerState& state, std::string& error) override;
-    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                    bool with_values = true) const override;
     bool TakeState(OptimizerState&& state, std::string& error) override;
     bool SetStateInHostMemory(bool in_host, std::string& why) override;
 
@@ -116,8 +131,8 @@ private:
     double beta1_;
     double beta2_;
     double epsilon_;
-    std::map<std::string, Tensor> m_;
-    std::map<std::string, Tensor> v_;
+    std::map<std::string, detail::AdamMoment> m_;
+    std::map<std::string, detail::AdamMoment> v_;
     std::map<std::string, int> parameter_steps_;
     std::map<std::string, float> mu_products_;
 };

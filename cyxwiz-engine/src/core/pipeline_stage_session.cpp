@@ -601,7 +601,7 @@ StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundF
         Optimizer& optimizer = stage_->StageOptimizer();
         {
             OptimizerState empty;
-            const bool known = optimizer.VisitState(empty, [](const std::string&, const Tensor&) { return true; }, error);
+            const bool known = optimizer.VisitState(empty, [](const std::string&, const Tensor&) { return true; }, error, false);
             empty.step_count = 0;
             if (!known || !optimizer.TakeState(std::move(empty), error)) {
                 failure = Failure(TrainingFailureKind::Internal, "the optimizer's state cannot be replaced: " + error);

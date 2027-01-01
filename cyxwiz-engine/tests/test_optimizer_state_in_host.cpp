@@ -1,10 +1,10 @@
 // An optimizer that keeps its state in the host's memory (Adam, AdamW, NAdam:
 // SetStateInHostMemory) steps to the same values, bit for bit, as one that keeps
-// it on the device: clipped and penalised, for tensors of every size, switched in
-// mid-run, saved by one and loaded by the other. Between steps the device holds
-// less by the state's bytes, a step holds a few tensors of its largest
-// parameter's size, and saving or loading never holds the state twice. An
-// optimizer that cannot says so by name.
+// it on the device: clipped and penalised, for tensors of every size and number of
+// axes, switched in mid-run, saved by one and loaded by the other. Between steps
+// the device holds less by the state's bytes, a step holds a few tensors of its
+// largest parameter's size there and no new memory of the host's, and saving or
+// loading never holds the state twice. An optimizer that cannot says so by name.
 #include "../src/core/checkpoint_payload_io.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_memory_estimate.h"
@@ -241,6 +241,67 @@ void CheckSameValues(const std::string& sizes, const std::vector<size_t>& widths
     }
 }
 
+// Parameters of one to four axes, no two of one length: in the host's memory the
+// state has another order than a checkpoint's, and it must not show anywhere.
+void CheckEveryShape() {
+    constexpr int kSteps = 3;
+    const std::vector<std::vector<size_t>> shapes = {{300007}, {517, 1031}, {1031, 517}, {37, 101, 129}, {3, 1000, 97},
+                                                     {67, 33, 5, 41}, {2, 3, 200, 301}};
+    for (const auto& [name, make] : Supported()) {
+        Tensors on_device, in_host;
+        std::vector<Tensors> gradients(kSteps + 1);
+        unsigned seed = 1;
+        for (size_t i = 0; i < shapes.size(); ++i) {
+            const std::string parameter = "p" + std::to_string(i);
+            on_device[parameter] = in_host[parameter] = Random(shapes[i], seed++, 0.5f);
+            for (Tensors& of_step : gradients) of_step[parameter] = Random(shapes[i], seed++, 0.3f);
+        }
+        const std::string what = name + ", parameters of every shape";
+        const auto check = [&](const Optimizer& device, const Optimizer& host, int steps, const std::string& when) {
+            const std::string weight = FirstDifference(on_device, in_host);
+            Check(weight.empty(), what + when + ": the weights differ in " + weight);
+            OptimizerState x, y;
+            std::string error;
+            Check(device.ExportState(x, error) && host.ExportState(y, error) && x.step_count == steps, what + when + ": " + error);
+            const std::string moment = FirstDifference(x.tensors, y.tensors);
+            Check(moment.empty(), what + when + ": the exported states differ in " + moment);
+            Check(Save(device, what) == Save(host, what), what + when + ": both save the same bytes");
+            OptimizerState header;
+            const size_t held = MemoryManager::GetAllocatedBytes();
+            size_t described = 0;
+            const bool all = host.VisitState(header, [&](const std::string& moment_name, const Tensor& tensor) {
+                const Tensor& exported = y.tensors.at(moment_name);
+                described += tensor.Shape() == exported.Shape() && tensor.GetDataType() == exported.GetDataType() &&
+                             (!host.StateInHostMemory() || exported.NumElements() == 1 || !tensor.ReadData());
+                return true;
+            }, error, false);
+            Check(all && described == y.tensors.size() && MemoryManager::GetAllocatedBytes() == held,
+                  what + when + ": described without its values " + error);
+        };
+        const auto device = make(), host = make();
+        PlaceState(*host, true, what);
+        for (int step = 0; step < kSteps; ++step) {
+            device->Step(on_device, gradients[step]);
+            host->Step(in_host, gradients[step]);
+            CheckWhere(*host, true, 2 * shapes.size(), what);
+        }
+        check(*device, *host, kSteps, "");
+
+        // Each goes on with what the other saved, then with its own state moved
+        const std::string of_device = Save(*device, what), of_host = Save(*host, what);
+        Load(of_device, *host, what);
+        Load(of_host, *device, what);
+        check(*device, *host, kSteps, ", loaded across");
+        PlaceState(*host, false, what);
+        PlaceState(*device, true, what);
+        check(*device, *host, kSteps, ", moved across");
+        device->Step(on_device, gradients[kSteps]);
+        host->Step(in_host, gradients[kSteps]);
+        CheckWhere(*device, true, 2 * shapes.size(), what + ", moved across");
+        check(*device, *host, kSteps + 1, ", moved across and stepped");
+    }
+}
+
 void CheckUnsupported() {
     const std::vector<std::pair<std::string, MakeOptimizer>> optimizers = {
         {"SGD", [] { return std::make_unique<SGDOptimizer>(0.05, 0.9); }},
@@ -278,29 +339,44 @@ DeviceBytes Held() {
     return held;
 }
 
-// The most the device held at any time a moment went back to the host's memory:
-// ArrayFire keeps what an update freed until the next one starts, so the reading
-// after an update is the most of it.
-size_t highest = 0;
-void Note(const ArrayFireHostSyncEvent&) { highest = (std::max)(highest, Held().total); }
+// What is held each time a moment goes back to the host's memory: the most on the
+// device (ArrayFire keeps what an update freed until the next one starts, so the
+// reading after an update is the most of it) and the least in the host's.
+struct {
+    size_t device = 0, host = 0, moments = 0, laid_out_anew = 0;
+} noted;
+void Note(const ArrayFireHostSyncEvent& event) {
+    noted.device = (std::max)(noted.device, Held().total);
+    noted.host = (std::min)(noted.host, MemoryManager::GetAllocatedBytes());
+    ++noted.moments;
+    noted.laid_out_anew += event.tensor_layout != "arrayfire_column_major";
+}
 
-// A step with the state in the host's memory over layers of the given widths,
-// each of another size: what the device holds between steps and during one.
-void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, const std::vector<std::pair<size_t, size_t>>& layers,
+// Linear layers of the given widths
+std::unique_ptr<SequentialModel> Layers(const std::vector<std::pair<size_t, size_t>>& widths) {
+    auto model = std::make_unique<SequentialModel>();
+    for (const auto& [rows, columns] : widths) model->Add<LinearModule>(rows, columns, false);
+    return model;
+}
+
+// A step with the state in the host's memory: what the device holds between
+// steps and during one.
+void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, std::unique_ptr<SequentialModel> layers,
                        size_t tensors_a_step) {
-    auto sequential = std::make_unique<SequentialModel>();
-    for (const auto& [rows, columns] : layers) sequential->Add<LinearModule>(rows, columns, false);
-    SequentialExecutableModel model(std::move(sequential));
+    SequentialExecutableModel model(std::move(layers));
     Tensors gradients;
     std::map<std::string, uint64_t> trained;
-    size_t state = 0, largest = 0;
+    size_t state = 0, largest = 0, moments = 0;
     for (const auto& [parameter, param] : model.GetTrainableParameters()) {
-        af::array values = af::randu(static_cast<dim_t>(param.Shape()[0]), static_cast<dim_t>(param.Shape()[1])) - 0.5f;
+        af::array values = af::randu(static_cast<dim_t>(param.NumElements())) - 0.5f;
         values.eval();
-        gradients[parameter] = Tensor::FromSemanticArray(values, param.Shape());
+        gradients[parameter] = Tensor::FromRowMajorFlatArray(values, param.Shape());
+        gradients[parameter].MoveToDevice();  // laid out now, not in the first step
         trained[parameter] = param.NumBytes();
-        state += 2 * param.NumBytes();
         largest = (std::max)(largest, param.NumBytes());
+        if (param.NumBytes() < Optimizer::kHostStateBytes) continue;
+        state += 2 * param.NumBytes();
+        moments += 2;
     }
     const auto optimizer = make();
     const auto step = [&] {
@@ -328,13 +404,17 @@ void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, const
     const DeviceBytes between = Held();
     const size_t in_host = MemoryManager::GetAllocatedBytes() - host_before;
     af::deviceGC();
-    highest = 0;
+    const size_t host_then = MemoryManager::GetAllocatedBytes();
+    noted = {};
+    noted.host = host_then;
+    MemoryManager::ResetPeak();
     {
         const ScopedArrayFireHostSyncObserver observer(Note);
         step();
     }
+    const size_t host_peak = MemoryManager::GetPeakBytes();
     const double ms_in_host = step_ms();
-    const double rise = (static_cast<double>(highest) - static_cast<double>(between.in_use)) / kMiB;
+    const double rise = (static_cast<double>(noted.device) - static_cast<double>(between.in_use)) / kMiB;
     const bool in_turn = name != "NAdam";
     const double estimate = static_cast<double>(LayerByLayerStepBytes(trained, 2, in_turn, true, true)) / kMiB;
     std::cout << name << ": " << trained.size() << " tensors up to " << largest / kMiB << " MiB, state " << state / kMiB
@@ -344,11 +424,15 @@ void CheckDeviceMemory(const std::string& name, const MakeOptimizer& make, const
               << ms_in_host << " without\n";
     Check(on_device - between.in_use == state, name + ": the device holds less by the state's bytes");
     Check(in_host == state, name + ": the host's memory holds them once");
+    Check(noted.host == host_then && host_peak == host_then && MemoryManager::GetAllocatedBytes() == host_then,
+          name + ": a step writes them where they were, with no memory let go or taken");
+    Check(noted.moments == moments && noted.laid_out_anew == 0, name + ": " + std::to_string(noted.moments) + " go back, " +
+                                                                   std::to_string(noted.laid_out_anew) + " of them laid out anew");
     Check(between.total - between.in_use < Optimizer::kStepInTurnBytes, name + ": what the step freed is not kept on the device");
     const double most = static_cast<double>(tensors_a_step * largest) / kMiB;
     Check(rise <= most + 1.0, name + ": a step rises by " + std::to_string(rise) + " MiB, more than " +
                                   std::to_string(tensors_a_step) + " of its largest tensor");
-    Check(rise <= estimate + 1.0 && rise >= estimate * 0.75, name + ": the estimate of the step is not what it takes");
+    Check(rise <= estimate + 1.0 && rise >= estimate * 0.9, name + ": the estimate of the step is not what it takes");
 }
 
 // Saving and loading hold the state once, and one more tensor at most.
@@ -375,7 +459,7 @@ void CheckOneCopy() {
             };
             std::string bytes;
             const double saving = extra([&] { bytes = Save(*optimizer, name); });
-            Check(saving <= (in_host ? 0.01 : 1.01), name + ", " + what + ": saving holds " + std::to_string(saving) + " more tensors");
+            Check(saving <= 1.01, name + ", " + what + ": saving holds " + std::to_string(saving) + " more tensors");
             const auto other = make();
             PlaceState(*other, in_host, name);
             const double loading = extra([&] { Load(bytes, *other, name); });
@@ -401,7 +485,7 @@ void CheckOneCopy() {
     }
 }
 
-// The tensor's own moves: the values, and which side holds them.
+// The tensor's own move: the values, and which side holds them.
 void CheckTensorMoves() {
     const std::vector<std::vector<size_t>> shapes = {{700}, {300, 500}, {6, 70, 90}, {3, 5, 40, 60}, {2, 3, 4, 5, 6}};
     for (const auto& shape : shapes) {
@@ -415,16 +499,10 @@ void CheckTensorMoves() {
         Check(!tensor.HasCurrentHostData() && MemoryManager::GetAllocatedBytes() == host - tensor.NumBytes() &&
                   Held().in_use >= device + tensor.NumBytes(),
               what + " moves to the device");
-        tensor.MoveToHost();
-        af::sync();
-        Check(tensor.HasCurrentHostData() && MemoryManager::GetAllocatedBytes() == host && Held().in_use == device,
-              what + " moves back");
-        tensor.MoveToHost();
         Check(FirstDifference({{"t", tensor}}, {{"t", original}}).empty(), what + " keeps its values");
     }
     for (Tensor none : {Tensor(), Tensor({0, 4}, DataType::Float32)}) {
         none.MoveToDevice();
-        none.MoveToHost();
         Check(none.NumBytes() == (none.Shape().empty() ? sizeof(float) : size_t{0}), "a tensor without values has nothing to move");
     }
 }
@@ -435,6 +513,7 @@ int main() try {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return 1;
     CheckTensorMoves();
     CheckUnsupported();
+    CheckEveryShape();
     for (const bool clip_and_penalty : {false, true}) {
         CheckSameValues("small tensors", {7, 11, 3}, 0, clip_and_penalty, 4);
         // 511 x 512 is below 1 MiB, 512 x 512 is 1 MiB, 512 x 900 above it
@@ -445,11 +524,16 @@ int main() try {
     CheckOneCopy();
     const MakeOptimizer adam = Supported()[0].second, nadam = Supported()[2].second;
     // Every size another one: what ArrayFire keeps for reuse serves no other
-    const std::vector<std::pair<size_t, size_t>> large = {{4096, 4096}, {4096, 4224}, {4096, 4352}};
     const std::vector<std::pair<size_t, size_t>> middle = {{2048, 2048}, {2048, 3072}, {2048, 4096}, {2048, 5120}, {2048, 6144}};
-    CheckDeviceMemory("Adam", adam, large, 3);
-    CheckDeviceMemory("Adam, one kernel", adam, middle, 5);
-    CheckDeviceMemory("NAdam", nadam, middle, 5);
+    CheckDeviceMemory("Adam", adam, Layers({{4096, 4096}, {4096, 4224}, {4096, 4352}}), 3);
+    CheckDeviceMemory("Adam, one kernel", adam, Layers(middle), 5);
+    CheckDeviceMemory("NAdam", nadam, Layers(middle), 5);
+    // One size: what it keeps serves the next, and no more of it is taken
+    CheckDeviceMemory("Adam, layers of one size", adam, Layers({{2048, 4096}, {2048, 4096}, {2048, 4096}, {2048, 4096}}), 5);
+    // Its largest weight is not the last of its layer, so the new one waits there
+    auto recurrent = std::make_unique<SequentialModel>();
+    recurrent->Add<RNNModule>(256, 4096);
+    CheckDeviceMemory("Adam, a layer of several weights", adam, std::move(recurrent), 3);
     std::cout << (failures ? "FAILED: " + std::to_string(failures) : std::string("State in the host's memory passed")) << "\n";
     return failures ? 1 : 0;
 } catch (const std::exception& e) {

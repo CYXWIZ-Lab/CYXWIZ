@@ -787,13 +787,6 @@ void Tensor::MarkHostModified() const {
     device_layout_ = TensorDeviceLayout::None;
 }
 
-void Tensor::MoveToHost() {
-    EnsureHostCurrent();
-    af_array_.reset();
-    device_current_ = false;
-    device_layout_ = TensorDeviceLayout::None;
-}
-
 void Tensor::MoveToDevice() {
     if (!device_current_ || !af_array_) {
         if (!HostData(host_buffer_)) return;  // no values to move

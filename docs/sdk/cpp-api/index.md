@@ -144,7 +144,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/losses/metric_learning.h`](cyxwiz/losses/metric_learning.md) | Declares `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType`. |
 | [`cyxwiz/losses/probability.h`](cyxwiz/losses/probability.md) | Declares `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss`. |
 | [`cyxwiz/losses/regression.h`](cyxwiz/losses/regression.md) | Declares `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss`. |
-| [`cyxwiz/optimizers/adam.h`](cyxwiz/optimizers/adam.md) | Declares `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer`. |
+| [`cyxwiz/optimizers/adam.h`](cyxwiz/optimizers/adam.md) | Declares `AdamMoment`, `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer`. |
 | [`cyxwiz/optimizers/adaptive.h`](cyxwiz/optimizers/adaptive.md) | Declares `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer`. |
 | [`cyxwiz/optimizers/dense.h`](cyxwiz/optimizers/dense.md) | Declares `DenseOptimizerField`, `DenseOptimizerSpec`, `DenseOptimizer`, `History`, `DenseOptions`, `GetDenseOptimizerSpec`, `ResolveDenseOptions`. |
 | [`cyxwiz/optimizers/gradient_clipping.h`](cyxwiz/optimizers/gradient_clipping.md) | Declares `ClipGradientsByGlobalNorm`, `ClipGradientsByGlobalNormOnDevice`. |

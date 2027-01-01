@@ -110,10 +110,13 @@ public:
     /**
      * ExportState for a caller that takes one tensor at a time: `state` gets
      * everything but the tensors, and `visit` sees each of them, in the order
-     * of their names, where the optimizer holds it. False with an empty error
+     * of their names, where the optimizer holds it. One kept in the host's memory
+     * has another order there, so `visit` gets a copy of it, or without with_values
+     * its type and shape alone (the values are null). False with an empty error
      * when `visit` stopped it.
      */
-    virtual bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const;
+    virtual bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                            bool with_values = true) const;
 
     /**
      * ImportState that takes the tensors out of `state` where the optimizer
@@ -130,7 +133,8 @@ public:
      * values, for the time of moving it there and back. Beside the gradients
      * and the old and new weights a step then holds four tensors of its
      * parameter's size on the device, or three where it steps one tensor at a
-     * time (kStepInTurnBytes). False, with the reason in `why`, when this
+     * time (kStepInTurnBytes). If the device fails on the state's way back, start
+     * again from a checkpoint. False, with the reason in `why`, when this
      * optimizer cannot (Adam, AdamW and NAdam can) or the device fails.
      */
     virtual bool SetStateInHostMemory(bool in_host, std::string& why);

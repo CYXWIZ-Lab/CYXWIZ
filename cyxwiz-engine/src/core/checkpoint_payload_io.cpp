@@ -669,7 +669,7 @@ bool DescribeOptimizerArchive(const Optimizer& optimizer, std::string& head, std
     OptimizerState state;
     ArchiveInventory inventory;
     const auto add = [&](const std::string& name, const Tensor& tensor) { return inventory.Add(name, tensor, error); };
-    return optimizer.VisitState(state, add, error) &&
+    return optimizer.VisitState(state, add, error, false) &&
            DescribeArchive("optimizer_state", OptimizerMetadata(state), std::move(inventory), head, bytes, error);
 }
 
