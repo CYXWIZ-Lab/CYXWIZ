@@ -16,9 +16,15 @@
 #include "core/pins_batcher.h"
 #include "core/project_cache_dir.h"
 
+#include <arrayfire.h>
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 using namespace cyxwiz;
 using namespace data_columns_test;
@@ -234,6 +240,18 @@ void TestSameAsASet() {
     }
 }
 
+// The picture of each row of a column with these names, as the pin gives it.
+std::vector<std::vector<float>> PicturesOf(const std::vector<std::optional<std::string>>& names, const fs::path& folder, const TrainingConfiguration& run) {
+    PinsSource source = Source(TableOf({{"file", Texts(names)}}), "photo: picture(file)", run, folder);
+    source.order.batch_size = static_cast<int>(names.size());
+    const Batch batch = PinsBatcher(std::move(source)).GetNextBatch();
+    const std::vector<float> pixels = Floats(batch.fields.at(0).values);
+    const size_t one = pixels.size() / batch.size;
+    std::vector<std::vector<float>> pictures;
+    for (size_t i = 0; i < batch.size; ++i) pictures.emplace_back(pixels.begin() + static_cast<std::ptrdiff_t>(i * one), pixels.begin() + static_cast<std::ptrdiff_t>((i + 1) * one));
+    return pictures;
+}
+
 size_t PreparedSets(size_t count) {
     size_t found = 0;
     for (const auto& file : fs::directory_iterator(ProjectCacheDir("images")))
@@ -285,22 +303,40 @@ void TestTwoPins() {
     const Set set = WriteSet(root / "two");
     const TrainingConfiguration run = Run(8, {Op(ImageOpKind::RandomCrop, [](ImageOp& op) { op.height = op.width = 5; }), Op(ImageOpKind::HorizontalFlip), Op(ImageOpKind::Rotate)});
     const auto table = TableOf({{"before", set.table->column(0)}, {"after", set.table->column(0)}, {"text", set.table->column(1)}});
-    PinsSource source = Source(table, "a: picture(before); t: text(text); b: picture(after)", run, root / "two");
-    source.order.shuffle = true;
-    PinsBatcher pins(std::move(source));
     bool same = true, moved = false;
-    std::vector<std::vector<float>> first;
-    for (const uint64_t seed : {3, 4}) {
-        pins.BeginEpoch(seed);
-        for (size_t at = 0; !pins.IsEpochComplete(); ++at) {
-            const Batch batch = pins.GetNextBatch();
-            const auto a = Floats(batch.fields[0].values);
-            same = same && a == Floats(batch.fields[2].values);
-            if (seed == 3) first.push_back(a);
-            else moved = moved || a != first[at];
+    {
+        PinsSource source = Source(table, "a: picture(before); t: text(text); b: picture(after)", run, root / "two");
+        source.order.shuffle = true;
+        PinsBatcher pins(std::move(source));
+        std::vector<std::vector<float>> first;
+        for (const uint64_t seed : {3, 4}) {
+            pins.BeginEpoch(seed);
+            for (size_t at = 0; !pins.IsEpochComplete(); ++at) {
+                const Batch batch = pins.GetNextBatch();
+                const auto a = Floats(batch.fields[0].values);
+                same = same && a == Floats(batch.fields[2].values);
+                if (seed == 3) first.push_back(a);
+                else moved = moved || a != first[at];
+            }
         }
     }
     Check(same && moved, "two pictures of a row are cut, turned and flipped alike, and differently in the next epoch");
+
+    // On a GPU the pictures stay on the device: once, however many pins read them.
+    if (af::getActiveBackend() == AF_BACKEND_CPU) return;
+    const auto kept = [&](const std::string& list) {
+        const auto held = [] {
+            size_t bytes = 0, buffers = 0, locked = 0, locked_buffers = 0;
+            af::deviceMemInfo(&bytes, &buffers, &locked, &locked_buffers);
+            return locked;
+        };
+        const size_t before = held();
+        PinsBatcher reads(Source(table, list, run, root / "two"));
+        reads.PrepareFittedSteps({}, true);
+        return held() - before;
+    };
+    const size_t one = kept("a: picture(before)"), two = kept("a: picture(before); b: picture(after)");
+    Check(one >= 23 * 8 * 8 * 3 && two == one, "two pins that read the same pictures keep them on the device once: " + std::to_string(one) + " and " + std::to_string(two) + " bytes");
 }
 
 void TestNotRead() {
@@ -371,8 +407,142 @@ void TestFilesRead() {
     };
     const std::string before = files("p: picture(file)");
     Check(!before.empty() && before == files("p: picture(file)") && files("x: numbers(x)").empty(), "the files a pin reads are told by what a resume compares, and a table alone by nothing");
-    WritePicture(folder / "1.ppm", 7, 6, 9);
-    Check(files("p: picture(file)") != before, "and a picture that changed is seen");
+    const auto pixels = PicturesOf({"1.ppm"}, folder, run);
+    WritePicture(folder / "1.ppm", 6, 6, 9);
+    Check(files("p: picture(file)") != before && PicturesOf({"1.ppm"}, folder, run) != pixels, "and a picture that changed is seen, and read again");
+}
+
+// The same files named by other rows, and in other words.
+void TestSameFiles() {
+    const fs::path folder = root / "same";
+    for (int i = 0; i < 5; ++i) WritePicture(folder / (std::to_string(i) + ".ppm"), 6, 6, 70 + i);
+    const TrainingConfiguration run = Run(6);
+    const auto first = PicturesOf({"0.ppm", "1.ppm", "2.ppm", "3.ppm", "4.ppm"}, folder, run);
+    const auto turned = PicturesOf({"4.ppm", "3.ppm", "2.ppm", "1.ppm", "0.ppm"}, folder, run);
+    Check(first[0] != first[1] && std::equal(first.begin(), first.end(), turned.rbegin()), "a table that names the same files in another order has its own picture in every row");
+    Check(PreparedSets(5) == 1, "and reads the files no second time");
+
+    std::vector<std::optional<std::string>> names = {"1.ppm", "./1.ppm", "x/../1.ppm", PathText(folder / "1.ppm"), "2.ppm"};
+    const bool one_case = fs::exists(folder / "1.PPM");
+    if (one_case) names.push_back("1.PPM");
+    PinsSource source = Source(TableOf({{"file", Texts(names)}}), "photo: picture(file)", run, folder);
+    PartPreparation preparation;
+    preparation.format_only = true;
+    PartReader& reader = *source.readers[0];
+    reader.Prepare(preparation);
+    bool one = true;
+    for (size_t i = 0; i < names.size(); ++i) one = one && (reader.Items()[i] == reader.Items()[0]) == (i != 4);
+    Check(one, "a file is one picture however its name is written");
+    const size_t sets = PreparedSets(2);
+    preparation.format_only = false;
+    reader.Prepare(preparation);
+    Check(PreparedSets(2) == sets + 1, "and its pixels are kept once");
+    if (one_case) return;
+    WritePicture(folder / "1.PPM", 6, 6, 80);
+    const auto both = PicturesOf({"1.ppm", "1.PPM"}, folder, run);
+    Check(both[0] != both[1], "and large and small letters tell two files where the disk does");
+}
+
+// Files of every kind, as the set of pictures reads them.
+void TestKindsOfFiles() {
+    const fs::path folder = root / "kinds" / "a";
+    const auto write = [&](const std::string& name, const std::vector<unsigned char>& bytes) {
+        fs::create_directories(folder);
+        std::ofstream(folder / name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto encode = [&](const std::string& name, int type) {
+        cv::Mat picture(20, 30, type);
+        cv::randu(picture, cv::Scalar::all(0), cv::Scalar::all(picture.depth() == CV_8U ? 256 : picture.depth() == CV_16U ? 65536 : 1));
+        std::vector<unsigned char> bytes;
+        cv::imencode(fs::path(name).extension().string(), picture, bytes);
+        write(name, bytes);
+        return bytes;
+    };
+    encode("grey.png", CV_8UC1);
+    encode("alpha.png", CV_8UC4);
+    encode("deep.png", CV_16UC3);
+    encode("deep_grey.png", CV_16UC1);
+    encode("plain.bmp", CV_8UC3);
+    write("palette.png", {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x04, 0x02, 0x03, 0x00, 0x00, 0x00, 0xd4, 0x9f, 0x76, 0xed, 0x00, 0x00, 0x00, 0x0c, 0x50,
+        0x4c, 0x54, 0x45, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0xf0, 0xc8, 0x14, 0x57, 0x83, 0xbc, 0x0f,
+        0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x90, 0x66, 0xc8, 0x61, 0xd8, 0xc8, 0x70, 0x0c,
+        0x00, 0x05, 0xba, 0x01, 0xff, 0x51, 0x9c, 0xd7, 0xcc, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82});
+    // "Turn me by a quarter": the rest of the file is the same.
+    std::vector<unsigned char> turned = encode("plain.jpg", CV_8UC3);
+    const std::vector<unsigned char> mark = {0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0};
+    turned.insert(turned.begin() + 2, mark.begin(), mark.end());
+    write("turned.jpg", turned);
+    // What no picture comes of: nothing, half a file, and more pixels than can be read.
+    write("empty.png", {});
+    std::vector<unsigned char> half = encode("plain.png", CV_8UC3);
+    half.resize(40);
+    write("half.png", half);
+    std::vector<unsigned char> vast(54, 0);
+    vast[0] = 'B', vast[1] = 'M', vast[10] = 54, vast[14] = 40, vast[18] = vast[22] = 0x50, vast[19] = vast[23] = 0xC3, vast[26] = 1, vast[28] = 24;
+    write("vast.bmp", vast);
+
+    DataRegistry::ImageDatasetEntry entry;
+    entry.folder_path = folder.parent_path().string();
+    const ImageSetListing listing = ListImageSet(entry);
+    const auto set = PrepareImageSet(entry, {12, 10, ResizeMode::Exact}).set;
+    if (!set) throw std::runtime_error("the set was not prepared");
+    const std::vector<std::string>& lost = set->Unreadable();
+    Check(listing.files.size() == 12 && lost.size() == 3, "a set of pictures of every kind reads all but the three that are none: " + std::to_string(listing.files.size()) + ", " + std::to_string(lost.size()));
+    std::vector<std::optional<std::string>> names(listing.files.begin(), listing.files.end());
+    std::reverse(names.begin(), names.end());
+    TrainingConfiguration run = Run(0);
+    PictureSteps& steps = run.loader_pins.pictures["photo"];
+    steps.size.target_width = 12, steps.size.target_height = 10;
+    PinsSource source = Source(TableOf({{"file", Texts(names)}}), "photo: picture(file)", run, {});
+    source.order.batch_size = 20;
+    PinsBatcher pins(std::move(source));
+    const Batch batch = pins.GetNextBatch();
+    const std::vector<float> pixels = Floats(batch.fields.at(0).values);
+    bool same = batch.size == 9;
+    for (size_t i = 0; same && i < batch.size; ++i) {
+        const auto at = std::find(listing.files.begin(), listing.files.end(), *names[static_cast<size_t>(batch.row_ids[i])]) - listing.files.begin();
+        for (size_t k = 0; k < set->RowBytes(); ++k) same = same && pixels[i * set->RowBytes() + k] == static_cast<float>(set->Row(static_cast<size_t>(at))[k]) / 255.0f;
+    }
+    Check(same, "a column that names those files gives the same pixels, and leaves the same three out");
+}
+
+// An epoch gone on with before anything is read.
+void TestSkippedFirst() {
+    const Set set = WriteSet(root / "skipped");
+    const TrainingConfiguration run = Run(10, {Op(ImageOpKind::CenterCrop, [](ImageOp& op) { op.height = op.width = 8; }),
+                                               Op(ImageOpKind::RandomCrop, [](ImageOp& op) { op.height = op.width = 5; }), Op(ImageOpKind::HorizontalFlip)});
+    const auto pass = [&](size_t skipped) {
+        PinsSource source = Source(set.table, "photo: picture(file)", run, root / "skipped");
+        source.order.shuffle = true;
+        PinsBatcher pins(std::move(source));
+        pins.BeginEpoch(7);
+        pins.SkipBatches(skipped);
+        return Pass(pins, [](const Batch& batch) -> const Tensor& { return batch.fields[0].values; }).pixels;
+    };
+    const auto whole = pass(0);
+    Check(whole.size() == 6 && pass(2) == std::vector(whole.begin() + 2, whole.end()), "batches skipped before the pictures are read leave the others as they would have been");
+}
+
+// Two runs of one project that begin together.
+void TestTwoRuns() {
+    const fs::path folder = root / "together";
+    std::vector<std::optional<std::string>> names;
+    for (int i = 0; i < 200; ++i) {
+        WritePicture(folder / (std::to_string(i) + ".ppm"), 20, 20, 200 + i);
+        names.push_back(std::to_string(i) + ".ppm");
+    }
+    const TrainingConfiguration run = Run(16);
+    std::array<std::vector<std::vector<float>>, 3> read;
+    std::array<std::string, 2> refused;
+    std::array<std::thread, 2> runs;
+    for (size_t i = 0; i < 2; ++i) runs[i] = std::thread([&, i] { refused[i] = Refusal([&] { read[i] = PicturesOf(names, folder, run); }); });
+    for (std::thread& other : runs) other.join();
+    read[2] = PicturesOf(names, folder, run);
+    Check(refused[0].empty() && refused[1].empty() && read[0].size() == 200 && read[0] == read[1] && read[0] == read[2] && PreparedSets(200) == 1,
+          "two runs at once read the same pictures and leave one set " + refused[0] + refused[1]);
 }
 
 }  // namespace
@@ -390,6 +560,10 @@ int main() {
         TestNotRead();
         TestFormatAlone();
         TestFilesRead();
+        TestSameFiles();
+        TestKindsOfFiles();
+        TestSkippedFirst();
+        TestTwoRuns();
     } catch (const std::exception& e) {
         Check(false, std::string("no exception: ") + e.what());
     }

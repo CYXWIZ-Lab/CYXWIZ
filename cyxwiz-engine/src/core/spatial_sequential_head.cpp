@@ -74,9 +74,28 @@ Layer OnPictures(const CompiledLayer &layer, size_t i, std::vector<size_t> &shap
 
 bool EndsPictures(gui::NodeType type) { return type == gui::NodeType::Flatten || spatial::IsGlobalPoolLayer(type); }
 
+// A merge holds pictures, [H,W,C,N], or rows, [N,...], and not one beside the other.
+void RefuseRowsAmongPictures(const TrainingConfiguration &config) {
+  const CompiledGraphPlan &plan = config.graph_plan;
+  const auto node_of = [&](int id) {
+    return std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const CompiledGraphNode &node) { return node.node_id == id; });
+  };
+  for (const CompiledGraphEdge &edge : plan.edges) {
+    const auto from = node_of(edge.from_node_id), to = node_of(edge.to_node_id);
+    if (from == plan.nodes.end() || to == plan.nodes.end() || from->on_pictures || !to->on_pictures) continue;
+    const auto layer = std::find_if(config.layers.begin(), config.layers.end(), [&](const CompiledLayer &one) { return one.node_id == from->node_id; });
+    const auto &ops = config.graph_op_node_ids;
+    if (layer == config.layers.end() && std::find(ops.begin(), ops.end(), from->node_id) == ops.end()) continue;  // the data
+    throw std::invalid_argument("'" + from->name + "' gives '" + to->name + "' rows of numbers, and its other inputs are pictures: "
+                                "numbers and pictures can be joined only after a Flatten or a global pool has made rows of the pictures" +
+                                (layer != config.layers.end() ? " (index " + std::to_string(layer - config.layers.begin()) + ")" : ""));
+  }
+}
+
 } // namespace
 
 std::optional<SpatialSequentialHead> ResolveSpatialSequentialHead(const TrainingConfiguration &config) {
+  RefuseRowsAmongPictures(config);
   SpatialSequentialHead head;
   head.layers.resize(config.layers.size());
   if (config.HasFields()) {
@@ -86,7 +105,7 @@ std::optional<SpatialSequentialHead> ResolveSpatialSequentialHead(const Training
     for (size_t i = 0; i < config.layers.size(); ++i) {
       const CompiledLayer &layer = config.layers[i];
       if (!nodes.count(layer.node_id)) {
-        if (!spatial::IsSpatialLayer(layer.type, layer.input_shape)) continue;
+        if (!spatial::IsSpatialLayer(layer.type, layer.input_shape) && !(spatial::IsGlobalPoolLayer(layer.type) && layer.input_shape.size() == 3)) continue;
         throw std::invalid_argument(
             layer.name + " reads height and width, and no picture reaches it: put it on a pin of pictures, before the "
             "Flatten or global pool that makes a row of them (index " + std::to_string(i) + ")");
@@ -185,8 +204,10 @@ void MarkPictureNodes(TrainingConfiguration &config) {
           if (edge.from_node_id == node.node_id) rows_at.emplace(std::pair{edge.from_node_id, edge.from_pin_id}, *rows);
       continue;
     }
-    node_group.emplace(node.node_id, *group);
     const gui::NodeType type = node.type;
+    // Right on the pin it reads the rows, whoever else reads them as pictures.
+    if (rows && (type == gui::NodeType::Reshape || type == gui::NodeType::View)) continue;
+    node_group.emplace(node.node_id, *group);
     if (layer != layers.end() && (spatial::IsSpatialLayer(type, layer->second->input_shape) || spatial::IsGlobalPoolLayer(type)))
       pictures[root(*group)] = true;
     const auto out = config.graph_op_output_shapes.find(node.node_id);

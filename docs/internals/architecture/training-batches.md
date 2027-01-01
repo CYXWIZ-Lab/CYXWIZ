@@ -102,8 +102,10 @@ given back through `PrepareFittedSteps`.
 A Picture pin's reader (`src/core/picture_reader.h`) is the Engine's own: the
 Engine puts it in the registry at start (`TypesOfData::SetReader`), so a program
 without OpenCV refuses the pin at Compile. It finds the different files of the
-column once, reads them through the prepared set that a folder of pictures uses
-(`PreparedImageSet`), and keeps a 32-bit number a row. `PreparedImageRows`
+column once, however their names are written, numbers them in the order of their
+names, reads them through the prepared set that a folder of pictures uses
+(`PreparedImageSet`), and keeps a 32-bit number a row. Tables and pins that name
+the same files so share one set on the disk, and on a graphics card one copy. `PreparedImageRows`
 (`src/core/prepared_image_rows.h`) makes the rows of a batch of it, for the folder's
 batcher and for the pin alike, so both give the same values for the same rows.
 The steps behind the pin are its `PictureSteps` (`LoaderPins`). The fixed ones
@@ -301,7 +303,7 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | Tables in memory, on disk and sparse, token sequences, time series: rows as recorded before the settings, and each setting or its refusal | `test_table_loader` |
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
-| A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; files that are missing or damaged | `test_picture_reader` |
+| A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; the same files in another order or by other names; files of every kind, missing or damaged; two runs at once | `test_picture_reader` |
 | Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
 | A pin that is the model's input and its answer: compile, train, resume, test, a model that hands a picture on has no error, two pins of one column | `test_input_as_answer` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
