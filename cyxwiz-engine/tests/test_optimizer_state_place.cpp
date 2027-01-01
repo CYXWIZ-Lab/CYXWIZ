@@ -37,7 +37,8 @@ ModelMemoryEstimate Estimate() {
 
 constexpr uint64_t kAsItIs = 510 * kMiB, kMoved = 410 * kMiB, kInHost = 210 * kMiB;
 
-// A GPU with memory of its own, a cap, and room for the state in the host's memory
+// A GPU with memory of its own, a cap, and room for the state in the host's memory.
+// `device` is what it has free, the margin in it.
 OptimizerStateLimits Gpu(uint64_t cap, std::optional<uint64_t> device = std::nullopt) {
     OptimizerStateLimits limits;
     limits.memory_cap_bytes = cap;
@@ -87,19 +88,29 @@ int main() {
     tiny.host_state_bytes = 0;
     Expect("nothing large enough", tiny, Gpu(kAsItIs - 1), Where::DoesNotFit, kAsItIs, "large enough");
 
-    // No cap: the device's own memory chooses and never refuses
-    Expect("the device holds it", estimate, Gpu(0, kAsItIs), Where::OnDevice, kAsItIs, "fits");
-    Expect("the device is a byte short", estimate, Gpu(0, kAsItIs - 1), Where::InHostMemory, kMoved, "510 MB");
-    Expect("the device is short either way", estimate, Gpu(0, kMoved - 1), Where::InHostMemory, kMoved, "510 MB");
+    // No cap: the device's own memory, less a margin, chooses and never refuses
+    constexpr uint64_t kMargin = kDeviceMarginBytes;
+    Expect("the device holds it and the margin", estimate, Gpu(0, kAsItIs + kMargin), Where::OnDevice, kAsItIs, "fits");
+    Expect("a byte of the margin is missing", estimate, Gpu(0, kAsItIs + kMargin - 1), Where::InHostMemory, kMoved,
+           "has 510 MB beside a margin of");
+    Expect("the device is short either way", estimate, Gpu(0, kMoved + kMargin - 1), Where::InHostMemory, kMoved, "510 MB");
+    Expect("the device has less than the margin", estimate, Gpu(0, kMargin - 1), Where::InHostMemory, kMoved, "has 0 KB");
+    Expect("less than the margin, and the optimizer cannot", unsupported, Gpu(0, kMargin - 1), Where::OnDevice, kAsItIs, "SGD cannot");
     Expect("short, and the optimizer cannot", unsupported, Gpu(0, kMoved), Where::OnDevice, kAsItIs, "SGD cannot");
     limits = Gpu(0, kMoved);
     limits.host_free_bytes = kInHost;
     Expect("short, and so is the host's memory", estimate, limits, Where::OnDevice, kAsItIs, "free there");
     Expect("a device of unknown size", estimate, Gpu(0), Where::OnDevice, kAsItIs, "not known");
 
-    // A cap above what the device has: the smaller of the two chooses, the cap refuses
-    Expect("the cap is over the device's memory", estimate, Gpu(600 * kMiB, 500 * kMiB), Where::InHostMemory, kMoved, "has 500 MB");
-    Expect("the device's memory is over the cap", estimate, Gpu(500 * kMiB, 600 * kMiB), Where::InHostMemory, kMoved, "has 500 MB");
+    // A cap above what the device has: the smaller of the two chooses, the cap
+    // refuses. The margin is the device's: a cap is used to the byte.
+    Expect("the cap is over the device's memory", estimate, Gpu(600 * kMiB, 500 * kMiB + kMargin), Where::InHostMemory, kMoved,
+           "has 500 MB beside a margin of");
+    Expect("the device's memory is over the cap", estimate, Gpu(500 * kMiB, 600 * kMiB + kMargin), Where::InHostMemory, kMoved,
+           "has 500 MB");
+    Expect("a cap the run fits to the byte", estimate, Gpu(kAsItIs, kAsItIs + kMargin), Where::OnDevice, kAsItIs, "fits");
+    Expect("the same cap, and a byte of the margin is missing", estimate, Gpu(kAsItIs, kAsItIs + kMargin - 1), Where::InHostMemory,
+           kMoved, "beside a margin of");
     Expect("the optimizer cannot, under the cap", unsupported, Gpu(600 * kMiB, 500 * kMiB), Where::OnDevice, kAsItIs, "SGD cannot");
 
     // A device in the host's memory, or one nobody knows: both sides count

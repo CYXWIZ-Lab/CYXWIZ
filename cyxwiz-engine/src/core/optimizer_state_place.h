@@ -39,6 +39,14 @@ struct OptimizerStateLimits {
 // of the machine, which would stall on a disk once it swaps.
 inline constexpr uint64_t kHostStateMarginBytes = uint64_t{1} << 30;
 
+// The device's free memory that a run's estimate may not count on. The estimate
+// counts tensors; the driver also takes memory for compiled kernels, for the math
+// libraries and for rounding each allocation up. That is some tens of megabytes
+// (more with convolutions), and being short of it ends the run, where keeping the
+// state in the host's memory without need only slows it. A cap counts the run's
+// own buffers, so it has no such margin.
+inline constexpr uint64_t kDeviceMarginBytes = uint64_t{128} << 20;
+
 struct OptimizerStatePlace {
     enum class Where { OnDevice, InHostMemory, DoesNotFit };
     Where where = Where::OnDevice;

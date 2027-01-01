@@ -48,14 +48,17 @@ OptimizerStatePlace ChooseOptimizerStatePlace(const ModelMemoryEstimate& estimat
     if (!device_alone) return placed(Where::OnDevice, on_device, "the device uses the host's memory");
 
     std::optional<uint64_t> room = limits.device_bytes;
-    if (limits.memory_cap_bytes > 0) room = (std::min)(room.value_or(limits.memory_cap_bytes), limits.memory_cap_bytes);
+    if (room) *room -= (std::min)(*room, kDeviceMarginBytes);
+    const bool capped = limits.memory_cap_bytes > 0 && limits.memory_cap_bytes <= room.value_or(limits.memory_cap_bytes);
+    if (capped) room = limits.memory_cap_bytes;
     if (!room) return placed(Where::OnDevice, on_device, "how much memory the device has is not known");
     if (on_device <= *room) return placed(Where::OnDevice, on_device, "it fits there");
 
     const std::string refusal = HostRefusal(estimate, limits, in_host);
     if (!refusal.empty()) return placed(Where::OnDevice, on_device, refusal);
     return placed(Where::InHostMemory, in_host,
-                  "with it on the device the run needs about " + MemoryText(on_device) + " there, and it has " + MemoryText(*room));
+                  "with it on the device the run needs about " + MemoryText(on_device) + " there, and it has " + MemoryText(*room) +
+                      (capped ? "" : " beside a margin of " + MemoryText(kDeviceMarginBytes)));
 }
 
 std::string MemoryText(uint64_t bytes) {
