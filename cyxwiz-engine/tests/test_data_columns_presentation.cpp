@@ -1,5 +1,6 @@
 // The Data Input's Columns page as data (core/data_columns_presentation.h):
-// what each row says of its column, what a click writes to the node, that a
+// what each row says of its column, what a click writes to the node, the
+// settings of each type and what Apply found in the cells, that a
 // node nothing was changed on keeps its parameters to the byte, and that a type
 // registered only here gets its row, its pin and its place in the saved list
 // without another file knowing it.
@@ -84,6 +85,205 @@ void TestTheDrawing() {
     Check(!sound.can_read && Has(sound.words, "cannot read this column") && Has(sound.words, "sound files"), "another is shown with the reason: " + sound.words);
     Check(Has(HowFoundText(), "Number list: several numbers in one cell.") && Has(HowFoundText(), "share one pin") && Has(HowFoundText(), "A plugin can add a type."),
           "the help says how each type is found: " + HowFoundText());
+}
+
+// The settings as the card draws them: "Sample rate: [100] Hz", "Read as: (Characters) Lower case".
+std::string Drawn(const ColumnCard& card) {
+    std::string text = card.title;
+    for (const CardSetting& setting : card.settings) {
+        text += (setting.label.empty() ? " " : " | " + setting.label + ": ") + setting.before;
+        if (setting.buttons.empty()) text += "[" + (setting.number ? std::to_string(*setting.number) : std::string()) + "]";
+        for (const auto& button : setting.buttons) text += (&button == setting.buttons.data() ? "" : " ") + (button.chosen ? "(" + button.word + ")" : button.word);
+        text += (setting.after.empty() ? "" : " ") + setting.after;
+    }
+    return text;
+}
+
+ColumnCard Card(const ColumnsFacts& facts, const std::string& column) {
+    const ColumnsView view = BuildColumnsView(facts);
+    return CardOf(facts, view, Row(view, column));
+}
+
+const CardSetting& Setting(const ColumnCard& card, const std::string& key) {
+    for (const CardSetting& setting : card.settings)
+        if (setting.key == key) return setting;
+    throw std::runtime_error("no setting " + key);
+}
+
+std::string Reading(const ColumnsFacts& facts) {
+    Parameters parameters;
+    WriteSavedColumns({}, facts.saved, parameters);
+    return parameters.count(kColumnReadingParameter) ? parameters.at(kColumnReadingParameter) : std::string("(not there)");
+}
+
+// What a press of this button does, as the page does it.
+void Press(ColumnsFacts& facts, const std::string& column, const std::string& key, const std::string& word) {
+    const ColumnCard card = Card(facts, column);
+    for (const auto& button : Setting(card, key).buttons)
+        if (button.word == word && button.can_press) return SetReading(facts, RowOf(facts, column), key, button.press);
+    throw std::runtime_error("no button " + word);
+}
+
+void TestSettings() {
+    ColumnsFacts facts = FactsOf(Recordings());
+    Check(Drawn(Card(facts, "file")) == "Settings of a Sound column | Sample rate: [] Hz, the files' own, one channel; each recording is read whole", Drawn(Card(facts, "file")));
+    Check(Drawn(Card(facts, "text")) == "Settings of a Text column | Read as: (Characters) (Lower case)" &&
+              Setting(Card(facts, "text"), kLowerCaseReading).note == "\"Yes\" and \"yes\" are the same text",
+          Drawn(Card(facts, "text")) + "; " + Setting(Card(facts, "text"), kLowerCaseReading).note);
+    Check(Drawn(Card(facts, "durations")) ==
+              "Settings of a Number list column | Counted in: (Only numbers) This Mel's frames Other frames Seconds Milliseconds",
+          Drawn(Card(facts, "durations")));
+    Check(Card(facts, "speaker").settings.empty() && Card(facts, "speaker").title.empty(), "a Category has no settings, and its card no heading for them");
+    std::vector<std::optional<std::string>> said;
+    for (char c = 'a'; c <= 'z'; ++c) said.push_back(std::string("Mu naf ") + c);
+    ColumnsFacts words = FactsOf({{"t", Texts(said)}});
+    Check(Setting(Card(words, "t"), kLowerCaseReading).note == "\"Mu Naf\" and \"mu naf\" are the same text", "the example is of the column's own texts: " + Setting(Card(words, "t"), kLowerCaseReading).note);
+    for (const char* type : {kPictureType, kNumbersType}) {
+        ColumnsFacts other = FactsOf({{"p", type == std::string(kPictureType) ? Texts(Repeat({"a.png", "b.png"}, 20)) : Reals({1.5, 2.5, 3.5})}});
+        Check(RowOf(other, "p").type.id == type && Card(other, "p").settings.empty(), std::string("nor has ") + RowOf(other, "p").type.word);
+    }
+    Check(Reading(facts) == "(not there)", "looking at them writes nothing");
+
+    SetReading(facts, RowOf(facts, "file"), kSampleRateReading, "8000");
+    const CardSetting rate = Setting(Card(facts, "file"), kSampleRateReading);
+    Check(rate.number == 8000 && rate.after == "Hz, one channel; each recording is read whole" && !rate.clear.empty(), "a rate that is set is shown, with a way back to the files' own");
+    Press(facts, "text", kLowerCaseReading, "Lower case");
+    Check(Drawn(Card(facts, "text")) == "Settings of a Text column | Read as: (Characters) Lower case" && Has(Setting(Card(facts, "text"), kLowerCaseReading).note, "are two texts"),
+          "lower case turned off: " + Drawn(Card(facts, "text")));
+    Check(Reading(facts) == "{\"file\":{\"sample_rate\":\"8000\"},\"text\":{\"lower_case\":\"false\"}}", "only what was changed is saved: " + Reading(facts));
+    Press(facts, "text", kLowerCaseReading, "Lower case");
+    SetReading(facts, RowOf(facts, "file"), kSampleRateReading, "");
+    Check(Reading(facts) == "(not there)", "and put back, nothing is: " + Reading(facts));
+
+    Press(facts, "durations", kCountedInReading, "Other frames");
+    Check(Reading(facts) == "{\"durations\":{\"counted_in\":\"frames\",\"hop\":\"256\",\"rate\":\"22050\"}}", "other frames begin with a hop and a rate: " + Reading(facts));
+    const ColumnCard frames = Card(facts, "durations");
+    Check(Has(Drawn(frames), "One frame every[256] samples at [22050] Hz = 11.61 ms a frame"), Drawn(frames));
+    Check(Has(Setting(frames, kCountedInReading).note, "a character of 'text' lasts in 'file'") && frames.closing_label == "Not used?",
+          "it says what the numbers mean: " + Setting(frames, kCountedInReading).note);
+    Press(facts, "durations", kCountedInReading, "Seconds");
+    Check(Reading(facts) == "{\"durations\":{\"counted_in\":\"seconds\"}}", "seconds have neither: " + Reading(facts));
+    SetType(facts, RowOf(facts, "durations"), kTextType);
+    Check(Reading(facts) == "(not there)" && Card(facts, "durations").settings.size() == 1, "a column read as another type has that type's settings, and loses the others");
+}
+
+// More than one column of sounds or of texts: the list says which it is about.
+void TestCountedAmongSeveral() {
+    auto columns = Recordings();
+    columns.push_back({"second", columns[0].second});
+    ColumnsFacts facts = FactsOf(columns);
+    Press(facts, "durations", kCountedInReading, "This Mel's frames");
+    ColumnCard card = Card(facts, "durations");
+    Check(Has(Drawn(card), "In the sound: file second") && !Has(Drawn(card), "For the text"), "the sounds are offered, the only text is not asked for: " + Drawn(card));
+    Check(Setting(card, kCountedInReading).note_warns && Has(Setting(card, kCountedInReading).note, "More than one Sound column"), Setting(card, kCountedInReading).note);
+    Press(facts, "durations", kCountedSoundReading, "second");
+    card = Card(facts, "durations");
+    Check(Has(Drawn(card), "In the sound: file (second)") && Has(Setting(card, kCountedInReading).note, "lasts in 'second'"), Setting(card, kCountedInReading).note);
+    Press(facts, "durations", kCountedInReading, "Only numbers");
+    Check(Reading(facts) == "(not there)", "numbers that count nothing name no sound: " + Reading(facts));
+    Press(facts, "durations", kCountedInReading, "Seconds");
+    for (const char* sound : {"file", "second"}) SetUse(facts, RowOf(facts, sound), ColumnUse::Off);
+    Check(Has(Setting(Card(facts, "durations"), kCountedInReading).note, "No Sound column is in use"), Setting(Card(facts, "durations"), kCountedInReading).note);
+}
+
+void TestReadingSaved() {
+    const std::string typed = "{ \"text\": {\"lower_case\": \"false\"}, \"durations\":{\"counted_in\":\"frames\",\"hop\":\"200\",\"rate\":\"16000\"} }";
+    const Parameters before = {{"label_column", "speaker"}, {"column_types", "{ \"speaker\": \"category\" }"}, {"column_reading", typed}};
+    std::vector<std::string> problems;
+    const SavedColumns saved = ReadSavedColumns(before, problems);
+    Check(problems.empty() && saved.readings.at("text").at("lower_case") == "false" && saved.readings.at("durations").at("hop") == "200", "what the node says of the readings is read");
+    Parameters after = before;
+    WriteSavedColumns(saved, saved, after);
+    Check(after == before, "an untouched node keeps it to the byte, spaces and all");
+    Parameters none;
+    WriteSavedColumns({}, {}, none);
+    Check(none.empty(), "and a node without it gets none");
+    SavedColumns changed = saved;
+    changed.readings["file"]["sample_rate"] = "8000";
+    WriteSavedColumns(saved, changed, after);
+    const SavedColumns again = ReadSavedColumns(after, problems);
+    Check(problems.empty() && again == changed && after.at("column_types") == before.at("column_types"), "a change is written and read again, and nothing else is touched: " + after.at("column_reading"));
+
+    SavedColumns elsewhere = saved;
+    elsewhere.readings["text"].clear();
+    elsewhere.readings.erase("text");
+    Check(EditsOn(saved, changed, elsewhere).readings == ColumnReadings{{"durations", saved.readings.at("durations")}, {"file", {{"sample_rate", "8000"}}}},
+          "an edit here and one in another window both stay");
+
+    Parameters broken = {{"column_reading", "lower case"}};
+    const SavedColumns unread = ReadSavedColumns(broken, problems);
+    Check(unread.readings.empty() && problems.size() == 1 && Has(problems.front(), "column_reading"), "one that cannot be read is said: " + First(problems));
+    WriteSavedColumns(unread, unread, broken);
+    Check(broken.at("column_reading") == "lower case", "and stays until the user changes it");
+}
+
+ColumnFact Fact(const std::string& name, const std::string& value, CheckTone tone = CheckTone::Plain, const std::string& example = "") {
+    ColumnFact fact;
+    fact.name = name;
+    fact.value = value;
+    fact.tone = tone;
+    fact.example = example;
+    return fact;
+}
+
+void TestWhatApplyFound() {
+    ColumnsFacts facts = FactsOf(Recordings());
+    facts.rows = 360;
+    facts.shares = RowShares{"Data Split", 0.8, 0.1, 0.1, false};
+    facts.made_of["file"] = {"Mel Spectrogram: 40 bands, n_fft 256, hop 128", "about 62 frames a second", "", 7};
+    Check(BuildColumnsView(facts).check_line == kNotReadYet && BuildColumnsView(facts).usable.empty(), "before Apply the cells are not read yet");
+    Check(BuildColumnsView(facts).parts == "Rows: Train 288, Validation 36, Test 36 (Data Split)", "the parts are under the table: " + BuildColumnsView(facts).parts);
+    Press(facts, "durations", kCountedInReading, "This Mel's frames");
+
+    CheckedTable check;
+    check.read_with = ReadWith(facts);
+    check.found.rows = 360;
+    check.found.usable = 358;
+    check.found.columns["file"] = {360, 358, {Fact("Checked", "358 of 360 files can be read", CheckTone::Warning, "row 12 'wavs/u12.wav': the file is not there"), Fact("", "164.4 seconds in all")}, {}};
+    ReadingHint hint;
+    hint.settings = {{kCountedInReading, "frames"}, {kCountedHopReading, "200"}, {kCountedRateReading, "16000"}};
+    hint.words = "They add up at a hop of 200 samples and 16000 Hz.";
+    hint.button = "Use these frames";
+    check.found.columns["durations"] = {360, 0, {Fact("Checked", "0 of 358 rows add up to their recording", CheckTone::Error)}, {hint}};
+    check.found.columns["speaker"] = {360, 360, {Fact("3 values", "low 120 rows, 67.8 s\nmid 120 rows, 52.0 s\nhigh 120 rows, 44.6 s")}, {}};
+    facts.check = std::make_shared<const CheckedTable>(check);
+
+    ColumnsView view = BuildColumnsView(facts);
+    Check(view.usable == "358 of 360 rows usable" && !view.all_usable && view.check_line.empty(), "the rows that can be used are counted: " + view.usable);
+    Check(Has(view.parts, "Train 286") || Has(view.parts, "Train 287"), "and the parts are of those: " + view.parts);
+    const ColumnCard sound = Card(facts, "file");
+    Check(sound.lines.size() == 3 && sound.lines[0].label == "Becomes" && sound.lines[0].link == "Show on canvas" && sound.lines[0].show_node == 7, "a Sound column says what it becomes, and shows the node");
+    Check(sound.lines[1].label == "Checked" && sound.lines[1].tone == CheckTone::Warning && Has(sound.lines[1].hover, "row 12 'wavs/u12.wav'"), "how many files can be read, the first that cannot on hover");
+    const ColumnCard speaker = Card(facts, "speaker");
+    Check(speaker.title == "Values of a Category column" && speaker.lines.size() == 1 && speaker.lines[0].values.size() == 3 && speaker.lines[0].values[0] == "low 120 rows, 67.8 s",
+          "a Category column has its values, each with its rows");
+    Check(Card(facts, "text").lines.empty(), "a column nothing was found in says nothing");
+
+    ColumnCard card = Card(facts, "durations");
+    Check(card.hints.size() == 1 && !card.hints[0].taken && card.hints[0].hint.button == "Use these frames", "lengths that do not add up offer the frames that do");
+    TakeHint(facts, RowOf(facts, "durations"), card.hints[0].hint);
+    Check(Reading(facts) == "{\"durations\":{\"counted_in\":\"frames\",\"hop\":\"200\",\"rate\":\"16000\"}}", "taken, they are the column's settings: " + Reading(facts));
+    Check(Card(facts, "durations").hints[0].taken && BuildColumnsView(facts).check_line == kReadAgain && BuildColumnsView(facts).check_warns, "and the rows are to be read again with them");
+
+    facts.checking = true;
+    Check(BuildColumnsView(facts).check_line == kReadingRows && !BuildColumnsView(facts).check_warns, "while Apply reads them the page says so");
+    facts.checking = false;
+    check.found.stopped = true;
+    facts.check = std::make_shared<const CheckedTable>(check);
+    Check(BuildColumnsView(facts).check_line == kReadingStopped && BuildColumnsView(facts).usable.empty(), "a reading that was stopped counts nothing");
+    check.problem = "The folder cannot be read.";
+    facts.check = std::make_shared<const CheckedTable>(check);
+    Check(BuildColumnsView(facts).check_line == check.problem && BuildColumnsView(facts).check_warns, "one that failed says why");
+
+    facts.made_of["file"] = {"", "", "No node makes frames of it.", -1};
+    Check(Card(facts, "file").lines[0].link == "Add a Mel Spectrogram" && Card(facts, "file").lines[0].tone == CheckTone::Warning, "sounds nothing makes frames of offer the node that does");
+
+    // Without a sound or a counted list in use nothing is read, and nothing said.
+    SetUse(facts, RowOf(facts, "file"), ColumnUse::Off);
+    SetReading(facts, RowOf(facts, "durations"), kCountedInReading, "");
+    view = BuildColumnsView(facts);
+    Check(!NeedsCheck(SetOf(facts), facts.saved.readings) && view.check_line.empty() && view.usable.empty() && Card(facts, "speaker").lines.empty(),
+          "a table with neither pays for no reading and shows none: " + view.check_line);
 }
 
 void TestUse() {
@@ -554,6 +754,10 @@ void TestCost() {
 int main() {
     try {
         TestTheDrawing();
+        TestSettings();
+        TestCountedAmongSeveral();
+        TestReadingSaved();
+        TestWhatApplyFound();
         TestUse();
         TestNoName();
         TestLabel();

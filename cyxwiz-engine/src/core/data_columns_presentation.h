@@ -2,12 +2,14 @@
 
 // The Columns page of the Data Input as data (TOFIX222): a row for each column
 // with its type, why it was chosen, what its cells hold, what the column is
-// used for and the pin it becomes. A look at the table's cells is made once, on
-// a worker (LookAtColumns), and keeps no cell; the rows are built again from it
-// at every edit. What the user chose is held by the node's parameters alone
-// (SavedColumns), the same ones Data Studio and Compile read. Pure: the page
-// draws it.
+// used for and the pin it becomes, and the card of the chosen one: the settings
+// its type has, and what Apply found in its cells. A look at the table's cells is
+// made once, on a worker (LookAtColumns), and keeps no cell; the rows are built
+// again from it at every edit. What the user chose is held by the node's
+// parameters alone (SavedColumns), the same ones Data Studio and Compile read.
+// Pure: the page draws it.
 
+#include "column_check.h"
 #include "data_parts.h"
 #include "data_types.h"
 
@@ -65,6 +67,7 @@ struct SavedColumns {
     std::vector<std::string> loaded;           // the columns read from the file; empty: all
     std::map<std::string, std::string> types;  // column -> type of data, chosen by the user
     std::map<std::string, std::string> roles;  // column -> role id, every one as saved
+    ColumnReadings readings;                   // how a column's cells are read, where the user changed it
 
     bool Loads(const std::string& column) const;
     bool operator==(const SavedColumns&) const = default;
@@ -84,7 +87,32 @@ SavedColumns EditsOn(const SavedColumns& before, const SavedColumns& edited, Sav
 // columns to read is there (the list is then left as it was).
 bool KeepColumnsThere(SavedColumns& saved, const std::vector<std::string>& there, const std::vector<std::string>& needed = {});
 
+// --- What Apply found -----------------------------------------------------
+
+struct CheckedTable {
+    TableCheck found;
+    std::string read_with;  // ReadWith, when it was made
+    std::string problem;    // why it could not be made; empty: it was
+};
+
 // --- The page -------------------------------------------------------------
+
+// What the graph makes of the sounds of a column. Found by the page, as
+// audio_input_view::SoundBecomes says it.
+struct MadeOfSound {
+    std::string words;    // "Mel Spectrogram: 40 bands, n_fft 256, hop 128"
+    std::string frames;   // what a recording gives of it, for the hover
+    std::string warning;  // what is wrong, or missing
+    int node = -1;        // the node that makes it; -1: none does yet
+    bool operator==(const MadeOfSound&) const = default;
+};
+// The shares of the Data Split the rows go to.
+struct RowShares {
+    std::string split;  // its name
+    double train = 0.0, validation = 0.0, test = 0.0;
+    bool about = false;  // it splits class by class, or whole classes: the counts are near these shares
+    bool operator==(const RowShares&) const = default;
+};
 
 struct ColumnsFacts {
     std::vector<ColumnLook> looks;
@@ -109,6 +137,12 @@ struct ColumnsFacts {
     std::string fixed_note;
     bool can_leave = true;    // the load can leave columns in the file
     std::string time_column;  // the rows are sorted by it, so it is always read
+    std::map<std::string, MadeOfSound> made_of;  // by Sound column
+    std::string feature;      // the node whose frames a list counts in, with its settings, as one text: a check reads with them
+    size_t rows = 0;          // of the loaded table; 0: it is not loaded
+    std::optional<RowShares> shares;
+    std::shared_ptr<const CheckedTable> check;  // of the loaded table; null: it was not checked
+    bool checking = false;    // Apply's check is being made
 };
 
 // What a column is for. Off, Id, Group and Weight are roles that keep it out of
@@ -134,6 +168,11 @@ struct ColumnRow {
 
 struct ColumnsView {
     std::vector<ColumnRow> rows;
+    std::string usable;      // "358 of 360 rows usable", as the cells were read last; empty: not checked
+    bool all_usable = true;
+    std::string check_line;  // that the cells are being read, are not read yet, or are to be read again
+    bool check_warns = false;
+    std::string parts;       // "Rows: Train 288, Validation 36, Test 36 (Data Split)"
     std::vector<std::string> warnings;  // of the page: equal names, wired pins without a column
     std::vector<DataPin> pins;          // the Data Loader's, else those the columns give
     std::string summary;                // "3 of 5 columns in use, 2 pins": those a pin reads
@@ -145,6 +184,13 @@ struct ColumnsView {
 
 SetColumns SetOf(const ColumnsFacts& facts);
 ColumnsView BuildColumnsView(const ColumnsFacts& facts);
+
+// Whether Apply reads the cells of these columns: a Sound column in use, or a
+// Number list that counts in one. No other table pays for it.
+bool NeedsCheck(const SetColumns& set, const ColumnReadings& readings);
+// What a check reads the cells with, as one text: another one means that the
+// cells are to be read again.
+std::string ReadWith(const ColumnsFacts& facts);
 
 // The help under the rows: how each type is found.
 std::string HowFoundText();
@@ -166,6 +212,55 @@ struct UseChoice {
 };
 std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& row);
 
+// --- The card of a column -------------------------------------------------
+
+// A setting of its type, drawn by its kind alone: which settings a type has,
+// and every word of them, is one table in the .cpp.
+struct CardSetting {
+    struct Button {
+        std::string word, help;
+        bool chosen = false;
+        bool can_press = true;  // false: it is chosen, or the only way there is
+        std::string press;      // what a press writes; empty: the setting goes
+    };
+    std::string key;            // of ColumnReadings
+    std::string label;          // empty: it follows the setting before it on its line
+    std::string before, after;  // the words around a number
+    std::string help;
+    std::vector<Button> buttons;  // none: it is a whole number
+    std::optional<int> number;    // empty: not set
+    int least = 0, most = 0;
+    std::string clear;            // the words of what takes the number away; empty: nothing does
+    std::string note;             // under it: what the chosen way means
+    bool note_warns = false;
+};
+struct CardLine {
+    std::string label;
+    std::vector<std::string> values;  // more than one: a chip each
+    std::string hover;
+    CheckTone tone = CheckTone::Plain;
+    std::string link;    // the words of a link beside it; empty: none
+    int show_node = -1;  // the link shows this node; -1: it adds the node that is missing
+};
+struct CardHint {
+    ReadingHint hint;
+    bool taken = false;  // the settings are these, and the cells are still to be read with them
+};
+struct ColumnCard {
+    std::string title;  // empty: nothing more to say of this column
+    std::vector<CardSetting> settings;
+    std::vector<CardLine> lines;  // what becomes of it, and what Apply found
+    std::vector<CardHint> hints;
+    std::string closing_label, closing;
+};
+ColumnCard CardOf(const ColumnsFacts& facts, const ColumnsView& view, const ColumnRow& row);
+
+inline constexpr const char* kNotReadYet = "Not read yet: Apply reads every row and opens the files its cells name.";
+inline constexpr const char* kReadAgain = "Settings changed since these rows were read: Apply reads them again.";
+inline constexpr const char* kReadingRows = "Reading the rows and opening the files their cells name...";
+inline constexpr const char* kReadingStopped = "Reading the rows was stopped. Apply reads them again.";
+inline constexpr const char* kHintTaken = "Chosen: select Apply to read the rows again.";
+
 // --- Edits, on the facts the row was drawn from ---------------------------
 
 // The label and the event column are one column each: choosing another gives the
@@ -174,7 +269,12 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
 void SetUse(ColumnsFacts& facts, const ColumnRow& row, ColumnUse use);
 // The best guess chosen again takes the choice away, unless the column is in
 // use only because it was chosen.
+// Settings the new type does not have go.
 void SetType(ColumnsFacts& facts, const ColumnRow& row, const std::string& type);
+// An empty value takes the setting away. Those that hang on it come and go with
+// it: other frames have a hop and a rate, seconds have none.
+void SetReading(ColumnsFacts& facts, const ColumnRow& row, const std::string& key, const std::string& value);
+void TakeHint(ColumnsFacts& facts, const ColumnRow& row, const ReadingHint& hint);
 // Whether the column is read from the file at all. WhyLoaded: why it must be;
 // empty: it can be left there.
 void SetLoaded(ColumnsFacts& facts, const ColumnRow& row, bool loaded);
