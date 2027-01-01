@@ -4,7 +4,8 @@
 // no class, trains on the rows as the model sees them, goes on inside an epoch,
 // is tested with an error for each row; a model that can copy is warned of, and
 // what cannot be its own answer is refused at Compile, on the node, with what
-// to do.
+// to do. A label nobody reads never stops it: not its empty cells, not the steps
+// before the Data Split, not a Test table that names another one or none.
 
 #include "data_column_test_util.h"
 #include "oracle/training_oracle_test.h"
@@ -15,23 +16,32 @@
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_run_identity.h"
+#include "../src/core/graph_training_prep.h"
 #include "../src/core/input_as_answer.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/path_text.h"
 #include "../src/core/pins_batcher.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/run_pins.h"
 #include "../src/core/run_resolver.h"
+#include "../src/core/smoke_run_executor.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/test_predictions_metrics.h"
 #include "../src/core/test_results_presentation.h"
+#include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_input_graph.h"
+#include "../src/core/training_input_preparation.h"
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
+
+#include <arrow/io/api.h>
+#include <parquet/arrow/writer.h>
 
 #include <algorithm>
 #include <chrono>
@@ -692,6 +702,98 @@ void TestWindows() {
     Check(!config.HasErrors() && config.target.origin == TargetOrigin::Input && config.output_size == 6 && config.input_shape == std::vector<size_t>{6}, "a window is its own answer" + Errors(config));
 }
 
+// --- A label nobody reads --------------------------------------------------
+
+fs::path OnDisk(const fs::path& path, const std::shared_ptr<arrow::Table>& rows) {
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    Must(parquet::arrow::WriteTable(*rows, arrow::default_memory_pool(), out, 50));
+    Must(out->Close());
+    return path;
+}
+// The part of each row, and how many a part has.
+std::pair<std::vector<int>, std::string> PartsOf(const cyxwiz::TrainingBatcherSet& set) {
+    std::vector<int> part;
+    std::string counts;
+    int role = 0;
+    for (cyxwiz::IBatcher* batcher : {set.train, set.val, set.test}) {
+        size_t rows = 0;
+        if (batcher) batcher->Reset();
+        for (size_t i = 0; batcher && i < batcher->GetNumBatches(); ++i)
+            for (const int64_t row : batcher->GetNextBatch().row_ids) {
+                if (part.size() <= static_cast<size_t>(row)) part.resize(static_cast<size_t>(row) + 1, -1);
+                part[static_cast<size_t>(row)] = role, ++rows;
+            }
+        counts += (role++ ? "/" : "") + std::to_string(rows);
+    }
+    return {part, counts};
+}
+
+// Stratified by a label no loss reads, empty here and there or everywhere: a
+// file kept on disk gives each row the part it has in memory.
+void TestUnreadLabel(const fs::path& work) {
+    for (const std::string kind : {"whole", "with gaps", "empty"}) {
+        std::vector<std::optional<double>> cells;
+        for (int i = 0; i < 120; ++i) cells.push_back(kind == "empty" || (kind == "with gaps" && i % 7 == 3) ? std::nullopt : std::optional<double>(std::sin(0.37 * i)));
+        auto rows = Rows(120);
+        rows = rows->AddColumn(rows->num_columns(), arrow::field("y", arrow::float64()), Reals(cells)).ValueOrDie();
+        const std::string name = "own_answer_unread_" + std::to_string(kind.size());
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(rows, name);
+        Model m = Squeezed(kData, "Data", "Data", 2, T::MSELoss, 6, {{"label_column", "y"}, {"dataset_name", name}});
+        m.Set("Split", "stratified", "true");
+        auto config = Compiled(m);
+        std::pair<std::vector<int>, std::string> memory, disk;
+        std::string error;
+        try {
+            memory = PartsOf(cyxwiz::BuildArrowTrainingBatchers(config, cyxwiz::DataRegistry::Instance().GetArrowDataset(name), "y", 9));
+            disk = PartsOf(cyxwiz::BuildParquetTrainingBatchers(config, cyxwiz::ParquetBackedDataset::Open(OnDisk(work / (name + ".parquet"), rows).string(), name), "y", 9));
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        Check(error.empty() && memory.second == "72/24/24" && disk == memory, "a label column of numbers that nobody reads, " + kind + ", divides a file as it does the table in memory: " + memory.second + ", on disk " + disk.second + " " + error);
+    }
+}
+
+// Steps before the Data Split mark its parts first. With no label there are no
+// shares to keep, and one that only stands beside the rows is no number to learn.
+void TestStepsBeforeSplit(const fs::path& work) {
+    const std::string file = OnDisk(work / "steps.parquet", Rows()).string();
+    const auto scaled_first = [&file](Model m, const std::string& columns) {
+        const int scaler = m.Add(T::StandardScaler, "Scaler", {{"columns", columns}, {"label_col", ""}});
+        for (auto& link : m.g.links)
+            if (link.from_node == m.data) link.to_node = scaler, link.to_pin = m.g.Node(scaler).inputs.at(0).id;
+        m.g.Link(scaler, m.g.split);
+        m.Set("Split", "stratified", "true");
+        for (const auto& [key, value] : Params{{"source_type", "file"}, {"file_type", "parquet"}, {"file_path", file}}) m.Set("Rows", key, value);
+        return m;
+    };
+    const auto parts = [](const Model& m, std::string& error) {
+        const auto made = cyxwiz::PrepareStepResult(m.g.nodes, m.g.links, cyxwiz::TrainingInputFeeder(m.g.nodes, m.g.links), cyxwiz::DataRegistry::Instance(), {}, {});
+        error = made.error;
+        std::vector<int> part;
+        const auto table = made.ok ? cyxwiz::DataRegistry::Instance().GetArrowDataset(made.dataset) : nullptr;
+        if (table)
+            for (const int8_t of : cyxwiz::PartitionValues(table->GetArrowTable())) part.push_back(of);
+        return part;
+    };
+    const auto divided = [](const std::vector<int>& part) { return part.size() == 60 && std::count(part.begin(), part.end(), 0) == 36 && std::count(part.begin(), part.end(), 1) == 12; };
+    std::string error;
+    const auto plain = parts(scaled_first(Squeezed(kData, "Data", "Data"), kSix), error);
+    Check(divided(plain), "a Scaler before a stratified Data Split, and no label: the rows are divided " + error);
+    Model named = On("seen: numbers(a, b, c); price: numbers(r)");
+    named.Loss(T::MSELoss, "Error", named.OnPin("seen", T::Dense, "Out", Units(1)), "price");
+    const auto of_pin = parts(scaled_first(named, "a, b, c"), error);
+    Check(divided(of_pin), "and so they are where the answer is another pin " + error);
+
+    const Params labelled = {{"label_column", "label"}};
+    const auto direct = parts(scaled_first(Squeezed(kData, "Data", "Data", 2, T::MSELoss, 6, labelled), kSix), error);
+    Model through = On(kData, labelled);
+    const int scale = through.OnPin("Data", T::Normalize, "Scale", {{"statistics", "training"}});
+    const int loss = through.Loss(T::MSELoss, "Error", through.After(through.After(scale, T::Dense, "Narrow", Units(2)), T::Dense, "Out", Units(6)), "");
+    through.g.Link(scale, loss, 0, 1);
+    const auto normalized = parts(scaled_first(through, kSix), error);
+    Check(divided(direct) && normalized == direct, "a label of words beside the rows divides them by its words, with a Normalize on the way to Targets too " + error);
+}
+
 // The PyTorch script compares the model with its own input.
 std::string Loop(const std::string& script) {
     std::string lines;
@@ -710,7 +812,7 @@ void TestExport() {
              // Each value beside its own: torch's layers hold a picture's channels first.
              {OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Draw", Filters(3)), T::Flatten, "Flat"); }), "(data,)", "criterion(output, data.flatten(1).view_as(output))"},
              {OfPictures([](Model& m, int from) {
-                  const int scaled = m.After(from, T::Normalize, "Scale", {{"statistics", "manual"}, {"mean", "0.5"}, {"std", "0.25"}});
+                  const int scaled = m.After(from, T::Normalize, "Scale", {{"statistics", "same"}, {"mean", "0.5"}, {"std", "0.25"}});
                   return m.After(m.After(scaled, T::Reshape, "As it is", {{"shape", "4, 5, 3"}}), T::Conv2D, "Draw", Filters(3));
               }), "(data,)", "criterion(output, data.movedim(1, -1).reshape(data.size(0), *[4, 5, 3]).permute(0, 3, 1, 2).view_as(output))"},
              {OfRows([](Model& m, int from) { return m.After(from, T::Conv2D, "Draw", Filters(3)); }), "(data,)", "criterion(output, data.reshape(data.size(0), *[1, 2, 3]).permute(0, 3, 1, 2).view_as(output))"}}) {
@@ -744,6 +846,8 @@ int main() {
         TestPictures();
         TestNoise();
         TestWindows();
+        TestUnreadLabel(work);
+        TestStepsBeforeSplit(work);
         TestExport();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());

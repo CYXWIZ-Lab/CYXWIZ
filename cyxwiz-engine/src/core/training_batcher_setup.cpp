@@ -692,7 +692,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
                                    std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
                                    config.dataset_roles.policy.shuffle,
                                    static_cast<uint32_t>(std::max(0, config.split_seed)), split_error,
-                                   quantile_bins, whole_classes);
+                                   quantile_bins, whole_classes, shared.missing_is_group);
         if (!split) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
