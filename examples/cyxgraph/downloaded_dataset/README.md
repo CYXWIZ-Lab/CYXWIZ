@@ -22,7 +22,7 @@ Iris.csv (label Species) -> Data Split -> Data Loader -> Dense 16 -> ReLU -> Den
 1. Copy this folder to a writable place: the download goes into it.
 2. In CyxWiz Engine choose **File > Open Project** and select
    `DownloadedDataset.cyxwiz`. The graph opens on the canvas.
-3. Double-click **Data Input** and choose **Open Dialog...**. The **From** line
+3. Double-click the **Data Input** node. In **1. Source**, the **From** line
    reads "Hugging Face: scikit-learn/iris, revision 0bda0ce", and below it:
    "It is not on this computer. Download again gets it from Hugging Face."
 4. Press **Download again**. The dataset is public, so no token is needed.
