@@ -561,12 +561,12 @@ void TestDurationsSum() {
     spec.n_fft = 256;
     spec.hop_length = 64;
     const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);  // 1 s at 8 kHz
-    const std::vector<double> near = {60, static_cast<double>(frames - 61)};  // 1 frame short: fitted
+    const std::vector<double> fits = {60, static_cast<double>(frames - 61)};  // 1 frame short: fitted
     const std::vector<double> off = {60, static_cast<double>(frames - 57)};   // 3 too many
-    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(Lists({near, {}}, {frames, frames}), {}, spec.HopLength(), 8000, NameOf).empty(),
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(Lists({fits, {}}, {frames, frames}), {}, spec.HopLength(), 8000, NameOf).empty(),
           "1 frame off and a row without durations: read");
     const std::string refused =
-        cyxwiz::SpeechDurationsRefusal(Lists({near, off, {}}, {frames, frames, frames}), {}, spec.HopLength(), 8000, NameOf);
+        cyxwiz::SpeechDurationsRefusal(Lists({fits, off, {}}, {frames, frames, frames}), {}, spec.HopLength(), 8000, NameOf);
     Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
               Has(refused, "row 2: 129 frames of durations for 126"),
           "3 off: refused naming the row, both numbers and the hop: " + refused);

@@ -166,7 +166,7 @@ bool ReadCountedCells(const arrow::ChunkedArray& column, const arrow::ChunkedArr
     if (text) {
         characters.resize(static_cast<size_t>(text->length()));
         if (!ForEachText(*text, preparation, [&](int64_t row, std::string_view cell) {
-                characters[static_cast<size_t>(row)] = static_cast<int32_t>(SpeechCharacterCount(cell));
+                characters[static_cast<size_t>(row)] = static_cast<int32_t>(SpeechCharacterCount(TrimmedSpeechText(cell)));
             }))
             return false;
     }

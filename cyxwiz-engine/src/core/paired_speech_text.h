@@ -48,7 +48,11 @@ inline constexpr const char* kSpeechPerClipRefusal =
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
 
-// The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
+// The cell without the spaces, tabs and line ends around its text: what a model
+// reads of it.
+std::string_view TrimmedSpeechText(std::string_view cell);
+
+// The cell trimmed and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
 // character count never changes with the case.
 std::string NormalizeSpeechText(std::string_view cell, bool lowercase);

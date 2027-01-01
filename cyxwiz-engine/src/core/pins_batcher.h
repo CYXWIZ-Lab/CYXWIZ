@@ -87,7 +87,7 @@ public:
     size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
     void SetPhase(BatcherPhase phase) override { order_.SetPhase(phase); }
     bool HasPhase(BatcherPhase phase) const override { return !Part(phase).empty(); }
-    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(settings_.drop_last = drop_last); }
     void SetFlatten(bool /*flatten*/) override {}  // a part keeps its shape
 
     // Normalize's part of it, on the pin it scales: the loss reads its targets

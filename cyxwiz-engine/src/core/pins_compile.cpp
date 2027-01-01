@@ -563,6 +563,8 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         field.pin_id = saved.ids[i];
         field.lengths_padded = !is_label && type->join == TypeOfData::Join::Fill;
         field.dtype = pin.stored_as.value_or(type->stored_as.front());
+        // Of a text it is known before the data is there, as a model read back for use needs it.
+        if (!is_label && pin.type == kTextType) field.pad_id = kSpeechTextPadId;
         const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         config.fields.push_back(std::move(field));

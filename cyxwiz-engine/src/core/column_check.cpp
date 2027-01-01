@@ -61,11 +61,11 @@ ColumnFact MissingFact(const Missing& missing, size_t rows, const std::string& c
             "row " + std::to_string(missing.first), CheckTone::Error};
 }
 
-Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable) {
+Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable, bool spaces_are_empty = false) {
     Missing missing;
     if (IsText(cells)) {
         (void)ForEachText(cells, {}, [&](int64_t row, std::string_view cell) {
-            if (cell.empty()) missing.Add(static_cast<size_t>(row), usable);
+            if ((spaces_are_empty ? TrimmedSpeechText(cell) : cell).empty()) missing.Add(static_cast<size_t>(row), usable);
         });
         return missing;
     }
@@ -217,16 +217,17 @@ void CheckSoundCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnC
 void CheckTextCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnCheck& found) {
     const auto cells = WithoutDictionary(of.cells);
     if (!IsText(*cells)) throw std::runtime_error("It is stored as " + cells->type()->ToString() + ", and Text reads texts. Choose another type.");
-    const Missing missing = MissingCells(*cells, usable);
+    const Missing missing = MissingCells(*cells, usable, /*spaces_are_empty=*/true);
     const auto& reading = of.Reading();
     const auto lower = reading.find(kLowerCaseReading);
     const bool lowercase = lower == reading.end() || lower->second != "false";  // as a run reads it (run_pins.cpp)
     CharacterCounts counts;
     size_t shortest = static_cast<size_t>(-1), longest = 0;
     if (!ForEachText(*cells, EveryRow(of), [&](int64_t, std::string_view cell) {
-            if (cell.empty()) return;
-            counts.Add(cell);
-            const size_t length = SpeechCharacterCount(cell);
+            const std::string_view text = TrimmedSpeechText(cell);
+            if (text.empty()) return;
+            counts.Add(text);
+            const size_t length = SpeechCharacterCount(text);
             shortest = std::min(shortest, length);
             longest = std::max(longest, length);
         }))
@@ -330,6 +331,7 @@ void CheckNumberListCells(const ColumnToCheck& of, std::vector<bool>& usable, Co
     if (!read.left_out.empty())
         found.facts.push_back({kChecked, "The numbers of " + Counted(read.left_out.size(), "row", "rows") + " cannot be used; " + (read.left_out.size() == 1 ? "it is" : "they are") + " left out",
                                read.why, CheckTone::Warning});
+    if (read.lists.rows.empty()) return;  // the sounds' own check, or the fact above, says why
     const int rate = sounds->entry.target_sr;
     if (!feature || !feature->has_feature_node || rate < 1) {
         found.facts.push_back({kChecked, "Whether they add up to their recording is known with a Mel Spectrogram after the sounds", "", CheckTone::Plain});
