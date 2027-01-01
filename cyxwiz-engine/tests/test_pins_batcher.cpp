@@ -339,6 +339,16 @@ void TestFitted() {
     Check(Of<int64_t>(batch.fields[0].values) == std::vector<int64_t>{1, 1} && Of<int64_t>(batch.fields[1].values) == std::vector<int64_t>{1, 4}, "a trained model's classes and characters number the rows of another set");
     auto third = Batches(others, "who: category(who)", {"", {}, Order(2)});
     Check(Has(Refusal([&] { third->PrepareFittedSteps({}, false); }), "who"), "without them it is refused, not numbered again");
+
+    // A column of numbers in a file is one of texts in another.
+    const auto refused = [](const Column& learned, const Column& now) {
+        auto model = Batches(TableOf({{"who", learned}}), "who: category(who)", {"", {}, Order(2)});
+        const auto known = model->PrepareFittedSteps({}, true);
+        auto other = Batches(TableOf({{"who", now}}), "who: category(who)", {"", {}, Order(2)});
+        return Refusal([&] { other->PrepareFittedSteps(known, false); });
+    };
+    Check(Has(refused(Whole({1, 2}), Texts({"1", "2"})), "learned its values as numbers, and the column holds texts"), "numbers learned and texts given are told apart from unknown values");
+    Check(Has(refused(Texts({"1", "2"}), Whole({1, 2})), "learned its values as texts, and the column holds numbers"), "and so the other way round");
 }
 
 void TestItems() {

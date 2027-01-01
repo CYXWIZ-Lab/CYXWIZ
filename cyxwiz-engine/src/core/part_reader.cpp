@@ -246,6 +246,7 @@ public:
     }
 
     bool Prepare(const PartPreparation& preparation) override {
+        KeepColumns(preparation);
         for (size_t c = 0; c < columns_.size(); ++c) {
             if (!IsText(*columns_[c])) continue;
             std::vector<float>& values = parsed_[c];
@@ -274,6 +275,29 @@ public:
     }
 
 private:
+    // A pin of every number column reads what the table has, and the model knows
+    // them by their place: it keeps the names it learned, and reads no others.
+    void KeepColumns(const PartPreparation& preparation) const {
+        if (pin_.from != DataPin::From::Together || !preparation.fitted) return;
+        if (const FittedStep* given = FindFittedStep(*preparation.fitted, kNumberColumns, pin_.name)) {
+            const auto learned = given->text.find("columns");
+            if (learned == given->text.end() || learned->second == names_) return;
+            const std::vector<std::string>& was = learned->second;
+            const auto at = static_cast<size_t>(std::mismatch(names_.begin(), names_.end(), was.begin(), was.end()).first - names_.begin());
+            throw std::runtime_error("Pin '" + pin_.name + "' reads every number column, and the model knows them by their place: " +
+                                     (at < names_.size() && at < was.size()
+                                          ? "number " + std::to_string(at + 1) + " was '" + was[at] + "' when it learned, and is '" + names_[at] + "' here"
+                                          : "it learned " + std::to_string(was.size()) + ", and here are " + std::to_string(names_.size())) +
+                                     ". Give the table the same number columns in the same order, or train again.");
+        }
+        if (!preparation.may_fit || !std::all_of(names_.begin(), names_.end(), [](const std::string& name) { return IsUtf8(name); })) return;
+        FittedStep fitted;
+        fitted.kind = kNumberColumns;
+        fitted.node = pin_.name;
+        fitted.text["columns"] = names_;
+        preparation.fitted->push_back(std::move(fitted));
+    }
+
     void Gather(const std::vector<int64_t>& rows, float* values) const {
         const size_t width = columns_.size();
         for (size_t c = 0; c < width; ++c) {
@@ -328,6 +352,10 @@ public:
             RefuseNumbersNotToldApart(preparation);
             policy_ = Values(preparation);
             format_.ids = policy_->classes.size();
+            const bool text = IsText(Column());
+            if (text ? !policy_->number_classes.empty() : !policy_->text_classes.empty())
+                throw std::runtime_error(Here() + "the model learned its values as " + (text ? "numbers" : "texts") + ", and the column holds " +
+                                         (text ? "texts" : "numbers") + " here. Store it as it was with a step, or train again.");
         }
         return Number(preparation);
     }

@@ -606,11 +606,11 @@ void TestRunTest() {
     const auto config = Compiled(TwoCategories());
     const Run run = Train(config, 12);
     if (!run.error.empty()) return Check(false, "the model to test trains" + run.error);
-    const auto test = [&](const cyxwiz::TrainingConfiguration& now) {
+    const auto tested = [](const Run& run, const cyxwiz::TrainingConfiguration& now) {
         cyxwiz::TrainedRun trained;
         trained.config = run.executor->GetConfig();
         trained.labels = run.executor->GetLabelPolicy();
-        std::string failure = cyxwiz::TrainedGraphChange(config, now);
+        std::string failure = cyxwiz::TrainedGraphChange(trained.config, now);
         if (!failure.empty()) return std::pair(failure, cyxwiz::TestingMetrics{});
         cyxwiz::TestExecutor tester(now, cyxwiz::ResolveRun(now, Data()).make_test);
         tester.SetModel(run.model);
@@ -624,6 +624,7 @@ void TestRunTest() {
         if (failure.empty() && !metrics.is_complete) failure = metrics.status_message;
         return std::pair(failure, metrics);
     };
+    const auto test = [&](const cyxwiz::TrainingConfiguration& now) { return tested(run, now); };
     const auto [failure, metrics] = test(config);
     Check(failure.empty() && std::abs(metrics.test_loss - run.metrics.test_loss) < 1e-5f, "Run Test reads the rows the run left out and finds its loss: " + std::to_string(metrics.test_loss) + ", the run " + std::to_string(run.metrics.test_loss) + " " + failure);
     Check(metrics.confusion_matrix.class_names == std::vector<std::string>{"cat", "dog", "owl"}, "with the label's names");
@@ -631,13 +632,42 @@ void TestRunTest() {
     other.g.Node(other.g.loader).parameters[cyxwiz::kPinsParameter] = "a: numbers(a, y); city: category(city); colour: category(colour); Labels: category(*label)";
     Check(!test(Compiled(other)).first.empty(), "a graph whose pins read other columns than the model learned is refused: " + test(Compiled(other)).first);
 
+    // The same pins and losses, wired the other way round.
+    const auto answers = [](const std::string& first, const std::string& second) {
+        Model m = On("a: numbers(a, b); city: category(city); kind: category(label)", {}, {{"label_column", ""}});
+        const int hidden = m.OnPin("a", T::Dense, "Hidden", {{"units", "6"}});
+        m.Loss(T::CrossEntropyLoss, "One", m.After(hidden, T::Dense, "Ones", {{"units", "3"}}), first);
+        m.Loss(T::CrossEntropyLoss, "Two", m.After(hidden, T::Dense, "Twos", {{"units", "3"}}), second);
+        return Compiled(m);
+    };
+    const auto learned = answers("city", "kind"), turned = answers("kind", "city");
+    Check(!learned.HasErrors() && cyxwiz::TrainedGraphChange(learned, learned).empty(), "a graph that did not change is tested" + Errors(learned));
+    const std::string swapped = cyxwiz::TrainedGraphChange(learned, turned);
+    Check(Has(swapped, "'One ") && Has(swapped, "learned the pin 'city'"), "one whose losses read other pins than they learned is not: " + swapped);
+    // Every number column, in a table that has them in another order.
+    const auto table = Set()->GetArrowTable();
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    std::vector<int> order;
+    for (int i = table->num_columns(); i-- > 0;) order.push_back(i);
+    registry.RegisterArrowTable(table->SelectColumns(order).ValueOrDie(), "other order");
+    registry.RegisterArrowTable(table->Slice(0, 50), "other rows");
+    const auto every = [](const std::string& set) {
+        Model m = On("all: numbers(*); text: text(t); Labels: category(*label)", {}, {{"dataset_name", set}});
+        const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({m.OnPin("all", T::Dense, "Hidden", {{"units", "6"}}), read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+        return Compiled(m);
+    };
+    const Run reader = Train(every(kSet), 2);
+    const auto fewer = tested(reader, every("other rows"));
+    Check(reader.error.empty() && fewer.first.empty() && fewer.second.test_loss > 0.0f, "another table with the same columns is tested:" + reader.error + fewer.first);
+    const std::string moved = tested(reader, every("other order")).first;
+    Check(Has(moved, "'all'") && Has(moved, "'a'") && Has(moved, "order"), "one with its columns in another order is not read as if they were the model's: " + moved);
+
     // Another table, read whole: it need not have what only the Train rows are drawn by.
     Model weighed = TwoCategories();
     weighed.g.Node(weighed.g.loader).parameters["weight_column"] = "often";
     const auto drawn = Compiled(weighed);
     const Run taught = Train(drawn, 2);
-    const auto table = Set()->GetArrowTable();
-    auto& registry = cyxwiz::DataRegistry::Instance();
     registry.RegisterArrowTable(table->RemoveColumn(table->schema()->GetFieldIndex("often")).ValueOrDie(), "without_weights");
     cyxwiz::TrainedRun trained;
     if (taught.executor) {
