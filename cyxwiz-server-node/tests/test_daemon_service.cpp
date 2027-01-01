@@ -226,6 +226,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
         for (const auto& device : request->info().devices()) card_mb = device.vram_available() >> 20;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node");
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext*, const cyxwiz::protocol::HeartbeatRequest* request,
@@ -235,6 +236,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
         response->set_reserved_until(reserved_until);
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     std::string Address() const { return "127.0.0.1:" + std::to_string(port); }

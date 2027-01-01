@@ -384,7 +384,9 @@ stopped this job".
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Engine: "Invalid or expired auth token" | The reservation is over, or the node registered under another id since: reserve it again. If it goes on, the node and the central server are of different versions: update both. |
+| Engine: "Invalid or expired auth token" | The reservation is over, or the node registered under another id since: reserve it again. If it goes on, set the clocks: the node's and the server's may differ by two minutes at most. |
+| The node says that the server "is older than this node" | The central server is of an older version, and nobody can reserve this node there. Update the server. |
+| The node says "the disk of this node is full", or a job is refused with it | The node keeps a tenth of its disk free, or 10 GB of a large one. Make room, or name another folder for the jobs' data: `CYXWIZ_NODE_DATA_DIR` ([settings](settings.md)). |
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |

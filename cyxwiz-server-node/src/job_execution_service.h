@@ -233,9 +233,9 @@ private:
     // `reserved_at`: only needed until the reservation has had a job here.
     Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
                        Moment moment, std::int64_t reserved_at = 0) const;
-    // Counts this much memory for the job when it was sent with less. Returns why it may not
-    // train here then; empty: it may.
-    std::string CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes);
+    // Counts this much memory for the job when it was sent with less, and says whether it may
+    // train here then.
+    cyxwiz::AdmissionDecision CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes);
     // Why this session's job stops; no text: it does not.
     cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // Whose doing the end of a job is; the server counts only the node's own.

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <string>
 #include <filesystem>
 #include <system_error>
@@ -109,17 +110,26 @@ inline std::function<std::filesystem::space_info(const std::filesystem::path&, s
     return look;
 }
 
-// Whether a job may bring this many bytes more to `folder`: a tenth of the disk stays free for
-// whoever owns this computer, or 10 GB of a large one. Returns why not; empty: it may.
-inline std::string NoRoomFor(const std::filesystem::path& folder, std::uint64_t bytes) {
+// How many bytes jobs may still bring to `folder`: a tenth of the disk stays free for whoever
+// owns this computer, or 10 GB of a large one. None: the disk does not say.
+inline std::optional<std::uint64_t> RoomForJobs(const std::filesystem::path& folder) {
     std::error_code ec;
     const auto disk = LookAtDisk()(folder, ec);
-    if (ec) return {};  // the write says it
+    if (ec) return std::nullopt;
     const std::uint64_t kept = std::min<std::uint64_t>(disk.capacity / 10, 10ull << 30);
-    const std::uint64_t room = disk.available > kept ? disk.available - kept : 0;
-    if (bytes <= room && room > 0) return {};
-    return "the disk of this node has room for " + std::to_string(room >> 20) + " MB more, beside what it keeps free";
+    return disk.available > kept ? disk.available - kept : 0;
 }
+
+// Why a job may not bring this many bytes more to `folder`; empty: it may.
+inline std::string NoRoomFor(const std::filesystem::path& folder, std::uint64_t bytes) {
+    const auto room = RoomForJobs(folder);
+    if (!room || (bytes <= *room && *room > 0)) return {};  // no answer: the write says it
+    if (*room >> 20 == 0) return "the disk of this node is full, up to what it keeps free for its owner";
+    return "the disk of this node has room for " + std::to_string(*room >> 20) + " MB more, beside what it keeps free";
+}
+
+// Why this node can take no job's data at all; empty: it can. Nobody is offered it then.
+inline std::string DiskProblem() { return NoRoomFor(NodeDataRoot(), 0); }
 
 // So much is written between two looks at the disk
 inline constexpr std::uint64_t kBetweenLooksAtDisk = 64ull << 20;

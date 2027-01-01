@@ -85,6 +85,10 @@ TEST_CASE("A ticket that says too little, or is over, counts for nothing", "[tic
                                                              jwt::basic_claim<jwt::traits::nlohmann_json>(std::int64_t{4102444800}))
                                           .sign(signs)));  // no end
 
+    // Made by a server whose clock is a little before this node's, or far before it
+    CHECK(tickets.ValidateToken(Ticket("job_1", "node_1").set_issued_at(now + std::chrono::seconds(60)).sign(signs)));
+    CHECK_FALSE(tickets.ValidateToken(Ticket("job_1", "node_1").set_issued_at(now + std::chrono::seconds(600)).sign(signs)));
+
     // For another job or another node
     const auto good = Ticket("job_1", "node_1").sign(signs);
     CHECK(tickets.ValidateForJob(good, "job_1", "node_1"));

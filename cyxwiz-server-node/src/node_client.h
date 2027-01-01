@@ -69,7 +69,7 @@ public:
     void SetLocalAddresses(std::function<std::vector<std::string>()> addresses) { local_addresses_ = std::move(addresses); }
 
     // Hears what Engines' tickets are checked with, each time the server says something else. Set it
-    // before the node registers.
+    // before RememberIn, which knows what the server said last.
     void OnTicketKeys(std::function<void(const std::vector<std::string>&)> hear) { on_ticket_keys_ = std::move(hear); }
 
     // The file with what this node remembers. It takes its id and its sign-in

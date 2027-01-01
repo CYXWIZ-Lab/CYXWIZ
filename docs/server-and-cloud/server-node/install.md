@@ -96,8 +96,8 @@ the node can take training jobs:
 | **Verified routes** | No device route passed verification here, or a verified device has changed since (a new driver, another card): run `--verify-devices`. FAIL when no verified route is still current, WARN when some are. |
 | **Training benchmark** | No measurement yet; the node reports a compute score of 0. Run `--benchmark`. |
 | **Compute preference** | The preferred device saved on this machine is not a currently verified route. |
-| **Job data folder** | The folder is not writable, or has little free space. |
-| **Central server** | The central server address does not answer. |
+| **Job data folder** | FAIL: the folder is not writable, or its disk has only what the node keeps free (a tenth, or 10 GB of a large one): it takes no job then. WARN: there is room for less than 10 GB of data. |
+| **Central server** | The central server address does not answer. Nobody new can reserve this node until it does. |
 
 Then run `--benchmark` once. It measures training throughput on every
 verified route and saves the result; the node reports it when it

@@ -20,6 +20,7 @@
 #include <daemon.grpc.pb.h>
 #include <daemon.pb.h>
 #include "job_limits.h"
+#include "node_data_dir.h"
 #include "node_group_state.h"
 #include "node_job_route.h"
 #include "deployment_manager.h"
@@ -223,7 +224,10 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
         facts.device_verified = JobRouteVerified(*route);
     }
-    if (memory_.Get().takes_part) facts.devices_problem = core::LentProblem();  // else nobody wants them lent
+    if (memory_.Get().takes_part) {  // else nobody wants it lent
+        facts.devices_problem = core::LentProblem();
+        facts.disk_problem = DiskProblem();
+    }
     facts.jobs = static_cast<int>(core::JobsOfThisNode().NotEnded());
     facts.reserved_until = HeldUntil(false);
     facts.offline = JobLimits().offline_since > 0;

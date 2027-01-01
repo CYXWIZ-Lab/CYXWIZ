@@ -25,6 +25,7 @@ P2PAuthClaims Read(const jwt::decoded_jwt<jwt_traits>& ticket, const std::string
     jwt::verify<jwt_traits>(jwt::default_clock{})
         .allow_algorithm(jwt::algorithm::ed25519{key})
         .with_issuer("CyxWiz-Central-Server")
+        .issued_at_leeway(kClocksApart)
         .verify(ticket);
     P2PAuthClaims claims;
     claims.sub = ticket.get_subject();

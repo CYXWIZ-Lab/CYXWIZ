@@ -134,6 +134,13 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Check the devices, or choose again what you lend.";
         kind = NodeStep::CheckOrChoose;
     }
+    SECTION("the disk has no room for a job") {
+        facts.disk_problem = "the disk of this node is full, up to what it keeps free for its owner";
+        title = "Needs attention";
+        text = "Nobody can reserve this machine: the disk of this node is full, up to what it keeps free for its owner.";
+        step = "Make room on the disk with the jobs' data, or name another folder for it (CYXWIZ_NODE_DATA_DIR).";
+        kind = NodeStep::None;
+    }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == title);
     INFO(status.text);
@@ -147,6 +154,7 @@ TEST_CASE("What the owner has to put right has no time of its own", "[node_statu
     auto facts = Working();  // it is connected since a minute, and that is not when this began
     SECTION("training is switched off") { facts.training_allowed = false; }
     SECTION("no device is checked") { facts.device_verified = false; }
+    SECTION("the disk has no room for a job") { facts.disk_problem = "the disk of this node is full"; }
     SECTION("what was lent before cannot be lent now") { facts.devices_problem = "Old card is not there."; }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == "Needs attention");

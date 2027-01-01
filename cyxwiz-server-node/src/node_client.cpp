@@ -42,6 +42,7 @@
 #include "core/execution_device_preferences.h"
 #include "core/lent_devices.h"
 #include "core/machine_capability.h"
+#include "node_data_dir.h"
 #include "node_job_route.h"
 #include "node_job_timing.h"
 
@@ -66,8 +67,11 @@ namespace {
 // Whether this machine is there for others, also while its owner uses the card
 bool LendsItself() {
     const auto& limits = JobLimits();
-    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty();
+    return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty() &&
+           DiskProblem().empty();
 }
+
+const char* const kServerTooOld = "It is older than this node and signs no tickets that the node can check. It has to be updated";
 
 // Whether somebody new can have this machine now. The central server offers no
 // node that says no; who has it reserved keeps it.
@@ -438,6 +442,7 @@ void NodeClient::RememberIn(core::NodeMemoryFile& memory) {
         needs_sign_in_ = true;
         StoreLink(core::ServerLink::State::SignInNeeded, known.signed_out);
     }
+    if (!known.ticket_keys.empty()) HearTicketKeys(known.ticket_keys);
     memory_ = &memory;
 }
 
@@ -535,13 +540,11 @@ bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std:
 void NodeClient::HearTicketKeys(std::vector<std::string> keys) {
     std::lock_guard<std::mutex> lock(ticket_keys_mutex_);
     if (ticket_keys_ == keys) return;
-    if (keys.empty()) {
-        spdlog::error("The central server sent no key to check tickets with: it is older than this node. "
-                      "No job can come in until it is updated");
-    } else if (ticket_keys_) {
+    if (ticket_keys_ && !keys.empty()) {
         spdlog::info("The central server signs its tickets with another key from now on");
     }
     if (on_ticket_keys_) on_ticket_keys_(keys);
+    if (memory_) memory_->Change([&](core::NodeMemory& memory) { memory.ticket_keys = keys; });
     ticket_keys_ = std::move(keys);
 }
 
@@ -633,6 +636,11 @@ bool NodeClient::Register(std::string* refusal) {
             HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
             registered_address_ = node_info.ip_address();
             is_registered_ = true;
+            if (response.ticket_keys().empty()) {
+                SendHeartbeat(true);  // it offers this node now, and nobody would get in
+                if (refusal) *refusal = kServerTooOld;
+                return false;
+            }
             must_register_ = false;
             SetLink(core::ServerLink::State::Connected);
 
@@ -772,6 +780,11 @@ bool NodeClient::SendHeartbeat(bool leaving) {
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
         reserved_until_ = response.reserved_until();
         HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
+        if (response.ticket_keys().empty()) {
+            must_register_ = true;
+            SetLink(core::ServerLink::State::Refused, kServerTooOld);
+            return false;
+        }
         std::lock_guard<std::mutex> lock(token_mutex_);
         if (auth_token_ == token) needs_sign_in_ = false;
         if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);

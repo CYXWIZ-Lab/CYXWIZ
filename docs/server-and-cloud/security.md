@@ -38,10 +38,13 @@ machines and networks you control, for people you trust.
   reservation), and the checkpoints of an unfinished job after seven days.
 - **A job cannot send the node elsewhere.** The node reads cloud data only from
   the CyxCloud of its own server, whatever address a job names.
-- **A job gets no more memory than you lend.** The node counts for itself what
-  the graph needs before it trains it, and refuses a job that needs more.
-- **The disk does not fill up.** The node takes no data that would leave less than
-  a tenth of its disk free, or 10 GB on a large one.
+- **A job's word is not enough for device memory.** The node counts for itself what
+  the graph needs before it trains it, and refuses a job that needs more than you
+  lend. The count leaves out training data that stays on the device and what a layer
+  does not tell; the log names the latter.
+- **Datasets do not fill the disk.** The node takes no data that would leave less than
+  a tenth of its disk free, or 10 GB on a large one, and is not offered while it has
+  no room. Checkpoints and models are written beside that.
 - **No user code runs on a node.** A graph arrives as node types and
   parameters. A graph or model with an extension node (a C++ plugin node or
   a Python node) is refused, and data preparation steps the node cannot run

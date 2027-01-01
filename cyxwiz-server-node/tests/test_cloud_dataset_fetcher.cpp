@@ -163,7 +163,7 @@ TEST_CASE("cloud dataset fetch: the disk never fills up", "[cloud]") {
     // 10 GB of this disk are its owner's
     free = (10ull << 30) + 2999;
     CHECK_FALSE(fetcher.Fetch(source, file, error));
-    CHECK(error.find("the disk of this node has room for 0 MB more") != std::string::npos);
+    CHECK(error.find("the disk of this node is full") != std::string::npos);
     CHECK(gateway.service.requests == 0);
     free += 1;
     const bool fits = fetcher.Fetch(source, file, error);
@@ -176,7 +176,7 @@ TEST_CASE("cloud dataset fetch: the disk never fills up", "[cloud]") {
     };
     looks = 0;
     CHECK_FALSE(fetcher.Fetch(source, file, error));
-    CHECK(error.find("has room for 0 MB more") != std::string::npos);
+    CHECK(error.find("the disk of this node is full") != std::string::npos);
     CHECK_FALSE(fs::exists(work / "tiny_causal_lm_tokens.arrow.part"));
 
     // A tenth of a small disk

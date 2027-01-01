@@ -35,6 +35,7 @@ struct NodeFacts {
     std::string device;           // what the next job trains on; empty: none is known
     bool device_verified = false; // and whether it passed this machine's check
     std::string devices_problem;  // why what was lent before the start cannot be lent now
+    std::string disk_problem;     // why no job's data has room here
     std::string models_problem;   // why it serves its owner no models, though it should
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved

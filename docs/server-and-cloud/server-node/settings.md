@@ -82,7 +82,8 @@ its id, with the region "unknown".
 
 - **Address**, its examples, and whether central and sign-in answer (**Check
   again**). See [The server address](../server-address.md). Datasets come from
-  the gateway address in each job, so there is no gateway field.
+  the CyxCloud at that address; `network.cloud_gateway` in the file names one that
+  runs elsewhere.
 - **Certificate authority (optional)**, for an `https://` server whose
   certificate comes from a private CA: **Browse...**, **Clear**, and the
   CA's SHA-256 fingerprint.

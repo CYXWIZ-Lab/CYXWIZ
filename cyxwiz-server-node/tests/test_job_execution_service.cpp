@@ -337,11 +337,13 @@ public:
     grpc::Status RegisterNode(grpc::ServerContext*, const RegisterNodeRequest*, RegisterNodeResponse* response) override {
         response->set_status(STATUS_SUCCESS);
         response->set_node_id("test_node");
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext*, const HeartbeatRequest*, HeartbeatResponse* response) override {
         response->set_status(STATUS_SUCCESS);
         response->set_keep_alive(true);
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
 
@@ -1947,7 +1949,21 @@ TEST_CASE("A job counts with what the node finds it needs, not with what it says
     REQUIRE(engine.update.has_error());
     INFO(engine.update.error().error_message());
     CHECK(engine.update.error().error_message().find("the job needs about ") != std::string::npos);
+    CHECK(engine.update.error().error_code() == "OUT_OF_MEMORY");
     CHECK(central.WaitFor("job says_too_little cannot train"));
+}
+
+TEST_CASE("A node whose disk is full takes no job", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const std::filesystem::path&, std::error_code&) {
+        return std::filesystem::space_info{100ull << 30, 9ull << 30, 9ull << 30};
+    });
+    RemoteGraphJob files;
+    const auto refusal = SendJobAs(test, FreshRemoteJob("no_room", 2, files));
+    const auto problem = cyxwiz::servernode::DiskProblem();
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(problem == "the disk of this node is full, up to what it keeps free for its owner");
+    CHECK(refusal.find("This node cannot train now: " + problem) != std::string::npos);
 }
 
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
@@ -2773,7 +2789,7 @@ TEST_CASE("Remote jobs fetch the Engine's dataset files, then train", "[remote_d
         std::string refusal;
         CHECK_FALSE(fetcher->Fetch(dataset, unused, refusal));
         cyxwiz::servernode::LookAtDisk() = look;
-        CHECK(refusal.find("the disk of this node has room for 0 MB more") != std::string::npos);
+        CHECK(refusal.find("the disk of this node is full") != std::string::npos);
     }
 
     for (auto& reply : engine_replies) reply.join();
@@ -3105,7 +3121,7 @@ TEST_CASE("Doctor shows each provider check of a GPU route", "[doctor]") {
     facts.capability = cyxwiz::BuildMachineCapability(snapshot, {}, "1.0.0");
     facts.data_dir = "data";
     facts.data_dir_writable = true;
-    facts.data_dir_free_bytes = 100ull << 30;
+    facts.data_dir_room = 100ull << 30;
     const auto provider_lines = [](const std::vector<cyxwiz::servernode::DoctorCheck>& checks) {
         std::vector<cyxwiz::servernode::DoctorCheck> lines;
         for (const auto& check : checks) {
@@ -3223,7 +3239,7 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
     ready.preferred_route = std::make_pair(std::string("arrayfire_opencl"), 0);
     ready.data_dir = "D:/data";
     ready.data_dir_writable = true;
-    ready.data_dir_free_bytes = 100ull << 30;
+    ready.data_dir_room = 100ull << 30;
     ready.central_server = "localhost:50051";
     ready.central_server_reachable = true;
 
@@ -3274,15 +3290,19 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
         facts.preferred_route = std::make_pair(std::string("arrayfire_cuda"), 0);
         CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Compute preference") == DoctorStatus::Fail);
     }
-    SECTION("an unwritable data folder fails; a nearly full one warns") {
+    SECTION("an unwritable data folder fails, and so does a full one; little room warns") {
         auto facts = ready;
         facts.data_dir_writable = false;
         CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == DoctorStatus::Fail);
         facts.data_dir_writable = true;
-        facts.data_dir_free_bytes = 1ull << 30;
-        CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == DoctorStatus::Warn);
+        for (const auto& [room, status] : {std::pair{std::optional<std::uint64_t>(1ull << 30), DoctorStatus::Warn},
+                                           {std::optional<std::uint64_t>(0), DoctorStatus::Fail},
+                                           {std::optional<std::uint64_t>(), DoctorStatus::Warn}}) {
+            facts.data_dir_room = room;
+            CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "Job data folder") == status);
+        }
     }
-    SECTION("an unreachable central server warns (P2P jobs still work)") {
+    SECTION("an unreachable central server warns: it can come back by itself") {
         auto facts = ready;
         facts.central_server_reachable = false;
         const auto result = cyxwiz::servernode::EvaluateNodeReadiness(facts);

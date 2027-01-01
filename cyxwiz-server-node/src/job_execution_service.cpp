@@ -408,13 +408,16 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (const auto since = limits.offline_since.load(); since > 0) {
             const auto known = reservations_.find(reservation_id);
             const bool has_its_place = known != reservations_.end() && !known->second.expired();
-            constexpr std::int64_t kClocksApart = 120;  // the server's clock wrote the one, this machine's the other
+            // The server's clock wrote the one, this machine's the other
             if (!has_its_place && (reserved_at == 0 || reserved_at > since + kClocksApart)) {
                 return refuse(cyxwiz::servernode::kNodeOfflineRefusal);
             }
         }
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem);
+        }
+        if (const auto problem = cyxwiz::servernode::DiskProblem(); !problem.empty()) {
+            return refuse("This node cannot train now: " + problem + ".");
         }
         if (config.job_id().size() > 128) return refuse("The job's id is longer than 128 characters.");
         // Anything else would name a file of this computer
@@ -443,14 +446,15 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
 // What a job says it needs is its sender's word, and the jobs beside it and the owner's models
 // rely on it. So the node counts for itself once it has compiled the graph, before the model
 // takes any memory.
-std::string JobExecutionServiceImpl::CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes) {
+cyxwiz::AdmissionDecision JobExecutionServiceImpl::CountMemory(JobSession& session, const std::string& job_id,
+                                                                std::uint64_t bytes) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     if (session.job_config.job_id() != job_id || bytes <= MemoryOf(session.job_config)) return {};
     auto counted = session.job_config;
     counted.set_estimated_memory(static_cast<std::int64_t>(std::min<std::uint64_t>(bytes, INT64_MAX)));
     const auto here = Jobs(Moment::Start, session.reservation_id, job_id);
     const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(counted, here.bytes));
-    if (!decision.accepted) return decision.reason;
+    if (!decision.accepted) return decision;
     spdlog::info("Job {} counts with {} MB instead of the {} MB it was sent with", job_id, bytes >> 20,
                  MemoryOf(session.job_config) >> 20);
     session.job_config.set_estimated_memory(counted.estimated_memory());
@@ -1145,8 +1149,9 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 queue_cv.notify_one();
             };
 
-        job_callbacks.memory = [this, session](const std::string& job_id, std::uint64_t bytes, std::string& refusal) {
-            refusal = CountMemory(*session, job_id, bytes);
+        job_callbacks.memory = [this, session](const std::string& job_id, std::uint64_t bytes,
+                                               cyxwiz::AdmissionDecision& decision) {
+            decision = CountMemory(*session, job_id, bytes);
         };
 
         // Before the job counts as finished: without its model it is not
@@ -1661,13 +1666,12 @@ grpc::Status JobExecutionServiceImpl::DownloadWeights(
     const cyxwiz::protocol::DownloadRequest* request,
     grpc::ServerWriter<cyxwiz::protocol::WeightsChunk>* writer) {
 
-    spdlog::info("Weights download requested for job {}", request->job_id());
-
     const std::string caller = CallersReservation(*context);
     if (caller.empty()) {
         spdlog::warn("Weights download refused: no valid ticket (peer={})", context->peer());
         return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "No valid reservation for this node");
     }
+    spdlog::info("Weights download requested for job {}", LogText(request->job_id()));
 
     std::filesystem::path weights_path;
 
@@ -1691,7 +1695,7 @@ grpc::Status JobExecutionServiceImpl::DownloadWeights(
     }
 
     if (weights_path.empty()) {
-        spdlog::error("Job not found and no completed model available: {}", request->job_id());
+        spdlog::error("Job not found and no completed model available: {}", LogText(request->job_id()));
         return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
     }
 

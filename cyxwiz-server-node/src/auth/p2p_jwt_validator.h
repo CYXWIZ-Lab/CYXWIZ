@@ -25,6 +25,9 @@ struct P2PAuthClaims {
     std::string iss;       // "CyxWiz-Central-Server"
 };
 
+// How far the clocks of two machines may differ: the server writes the times in a ticket.
+inline constexpr std::int64_t kClocksApart = 120;
+
 class P2PJwtValidator {
 public:
     // The server's public keys (Ed25519, PEM) that count from now on. None: every ticket is refused.

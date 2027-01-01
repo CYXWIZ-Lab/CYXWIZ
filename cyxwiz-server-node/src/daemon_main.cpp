@@ -607,8 +607,10 @@ int main(int argc, char** argv) {
             node_id
         );
         node_client->SetAuthApiUrl(daemon_config.auth_api_url);
+        node_client->OnTicketKeys([service = p2p_service.get()](const std::vector<std::string>& keys) {
+            service->SetTicketKeys(keys);
+        });
         node_client->RememberIn(node_memory);
-        node_client->OnTicketKeys([&p2p_service](const std::vector<std::string>& keys) { p2p_service->SetTicketKeys(keys); });
 
         // Job outcomes and the reservation end reach the Central Server
         // through this client (TOFIX118 gap 1).

@@ -82,8 +82,8 @@ of their own.
 ## Set it on a server node
 
 - **Settings > CyxWiz server**, in the node's window, has the same field,
-  examples and rows (central and sign-in only: a node gets the gateway address
-  in each job), and the separate addresses under a disclosure. **Save** has the
+  examples and rows (central and sign-in only: the node fetches datasets from the
+  gateway of the same address), and the separate addresses under a disclosure. **Save** has the
   node write its settings file. Before a new server the window asks: the node signs
   out of the old one and starts again with the new one.
 - On the sign-in, **Change** opens the **CyxWiz server** dialog with the same
@@ -101,8 +101,8 @@ See [Server node settings](server-node/settings.md).
 An `https://` address is dialled over TLS for every service (gRPC with TLS,
 sign-in over HTTPS) and checked against the system's trusted certificates,
 or against the server's own certificate authority when you set one (below).
-Nothing turns certificate checks off. The gateway address the Engine puts
-into a training job keeps its scheme, so the node dials it the same way.
+Nothing turns certificate checks off. A server node dials the gateway of its own
+server address the same way.
 
 ### Trust a private certificate authority
 
