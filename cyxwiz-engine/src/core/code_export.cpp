@@ -9,6 +9,7 @@
 #include "prelu_configuration.h"
 #include "audio_features.h"
 #include "backend_placement_capabilities.h"
+#include "data_types.h"
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
@@ -1025,6 +1026,19 @@ private:
     // through data steps such as the audio's Mel node), else "target": the
     // variable the example loop unpacks for it.
     std::string ExportTargetOf(const MLNode& loss) const;
+    // Whether a loss learns the rows a Data Loader of Data and Labels gives the
+    // model: its Targets come from the Data, or from a step on it.
+    bool LearnsData(const MLNode& loss) const;
+    // The same of the graph's first loss, in the example loops without named parts.
+    bool LearnsData() const {
+        const std::vector<const MLNode*> losses = ExportLosses();
+        return !losses.empty() && LearnsData(*losses.front());
+    }
+    // What a loss compares with `prediction`, the loop's variable `target` of the
+    // part `part`: a picture where the model gives one row of its values is laid
+    // out as that row.
+    std::string ComparedTarget(const MLNode& loss, const ModelSource& prediction, const std::string& part,
+                               const std::string& target) const;
     // The Monotonic Alignment whose Durations a loss's Targets read (a
     // target made inside the model, TOFIX251 251.16a), or null.
     const MLNode* MadeTargetOf(const MLNode& loss) const;
@@ -1464,7 +1478,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
                 }
                 order.push_back(node);
             }
-            csv_ = csv_export::Read(order, links_, selected_optimizer_ ? &*selected_optimizer_ : nullptr);
+            csv_ = csv_export::Read(order, links_, selected_optimizer_ ? &*selected_optimizer_ : nullptr, !named_source_);
             if (!csv_.error.empty()) {
                 out.code = BlockedCodegenConfiguration("CSV training", csv_.error);
                 return out;
@@ -2097,6 +2111,63 @@ std::string GraphCodeExporter::ExportTargetOf(const MLNode& loss) const {
     for (size_t i = 0; i < pins.size(); ++i)
         if (named_source_->outputs[i].id == link->from_pin) return ExportPartNames(pins)[i];
     return "target";
+}
+
+bool GraphCodeExporter::LearnsData(const MLNode& loss) const {
+    const NodePin* targets = LossTargetsPin(loss);
+    if (named_source_ || !targets || LossComparesPairs(loss.type) || IsSoundLossType(loss.type) ||
+        (LossReadsTargetLengths(loss.type) && ClipsWireInto(loss, targets, nodes_, links_)))
+        return false;
+    const NodeLink* link = FeedingLink(loss.id, targets->id);
+    for (size_t guard = 0; link && guard < nodes_.size(); ++guard) {
+        const MLNode* from = FindNodeById(link->from_node);
+        if (!from) return false;
+        if (from->type == NodeType::DataLoader)
+            return std::any_of(from->outputs.begin(), from->outputs.end(),
+                               [&](const NodePin& pin) { return pin.id == link->from_pin && pin.type != PinType::Labels; });
+        if (from->inputs.empty() || GraphCompiler{}.IsModelLayer(from->type)) return false;
+        link = FeedingLink(from->id, from->inputs.front().id);
+    }
+    return false;
+}
+
+std::string GraphCodeExporter::ComparedTarget(const MLNode& loss, const ModelSource& prediction, const std::string& part,
+                                              const std::string& target) const {
+    bool picture = LearnsData(loss);
+    // The target as the layers hold a picture: the model's first Reshape lays
+    // out the rows it reads, and so the target.
+    std::string pictured = target;
+    for (const MLNode& node : nodes_) {
+        if (!picture || (node.type != NodeType::Reshape && node.type != NodeType::View) || node.inputs.empty()) continue;
+        const NodeLink* link = FeedingLink(node.id, node.inputs.front().id);
+        const MLNode* from = link ? FindNodeById(link->from_node) : nullptr;
+        const std::string shape = CsvToPythonListLiteral(GetParamOrDefault(node, "shape", "-1"), "-1");
+        if (from && (from->type == NodeType::DataLoader || from->type == NodeType::Normalize) && std::count(shape.begin(), shape.end(), ',') == 2)
+            pictured = target + (ReadsFeatureMap(node) ? ".movedim(1, -1)" : "") + ".reshape(" + target + ".size(0), *" + shape + ").permute(0, 3, 1, 2)";
+    }
+    if (named_source_) {
+        std::vector<std::string> pins;
+        for (const auto& pin : named_source_->outputs) pins.push_back(pin.name);
+        pins = ExportPartNames(pins);
+        for (size_t i = 0; i < pins.size(); ++i)
+            picture = picture || (pins[i] == part && ::gui::SavedPinType(*named_source_, named_source_->outputs[i].id) == kPictureType);
+    }
+    // Back to the layer whose order of the values the prediction has.
+    const bool flattens = std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return n.type == NodeType::Flatten; });
+    int at = prediction.node;
+    for (size_t guard = 0; picture && guard < nodes_.size(); ++guard) {
+        const MLNode* layer = FindNodeById(at);
+        if (!layer || layer->inputs.empty()) break;
+        if (layer->type == NodeType::Flatten) return pictured + ".flatten(1)";
+        if (layer->type == NodeType::Dense) return flattens && pictured == target ? target + ".flatten(1)" : target;
+        if (layer->type == NodeType::Reshape || layer->type == NodeType::View)
+            return pictured == target ? target + ".movedim(1, -1).flatten(1)" : target;
+        if (!KeepsLayout(layer->type)) return pictured;
+        const NodeLink* before = FeedingLink(layer->id, layer->inputs.front().id);
+        if (!before) break;
+        at = before->from_node;
+    }
+    return target;
 }
 
 const MLNode* GraphCodeExporter::MadeTargetOf(const MLNode& loss) const {
@@ -3644,10 +3715,16 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // its lengths; so does the part that says which rows are the same item,
     // unless the forward takes it already.
     const std::string batch = named ? arguments : std::string("data");
-    const std::string target = masked ? padded_targets_.front()
-                               : loss_node && LossComparesPairs(loss_node->type) ? ExportTargetOf(*loss_node)
-                                                                                 : std::string("target");
-    const std::string unpacked = batch + (!masked && ArgumentNames(batch).count(target) ? std::string() : ", " + target) +
+    std::string target = masked ? padded_targets_.front() : std::string("target");
+    std::string compared = target;
+    bool given = false;  // the forward takes it too
+    if (loss_node && !masked) {
+        const std::string part = LearnsData(*loss_node) ? batch : ExportTargetOf(*loss_node);
+        given = ArgumentNames(batch).count(part) > 0;
+        if (given || LossComparesPairs(loss_node->type)) target = part;
+        compared = ComparedTarget(*loss_node, PredictionSource(graph), part, target);
+    }
+    const std::string unpacked = batch + (!given ? ", " + target : ArgumentNames(batch).size() == 1 ? "," : "") +
                                  (masked ? ", " + target + "_lengths" : std::string());
     code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
     code += "    #         optimizer.zero_grad()\n";
@@ -3660,7 +3737,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                       (masked ? ", " + target + "_lengths" : std::string()) + ")\n"
             : masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
                          "_lengths, '" + GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
-                   : "    #         loss = " + weight + "criterion(" + ReplaceWord(criterion.arguments, "target", target) +
+                   : "    #         loss = " + weight + "criterion(" + ReplaceWord(criterion.arguments, "target", compared) +
                          ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
@@ -3712,7 +3789,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     std::vector<Head> heads;
     std::set<std::string> targets;
     for (const MLNode* loss : losses) {
-        Head head{loss, ExportTargetOf(*loss)};
+        Head head{loss, LearnsData(*loss) ? "data" : ExportTargetOf(*loss)};
         head.made = MadeTargetOf(*loss);
         if (head.made) head.target = MadeTargetName(*head.made);
         head.masked = LossReadsTargetLengths(loss->type) &&
@@ -3754,6 +3831,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const std::string smoothing_name = own_smoothing ? "label_smoothing_" + head.name : "label_smoothing";
         code += ReplaceWord(ReplaceWord(criterion.setup, "criterion", criterion_name), "label_smoothing", smoothing_name);
         const std::string prediction = head.name + "_pred";
+        const std::string read = ComparedTarget(*head.loss, predictions[i], head.target, head.read);
         const std::string weight = PyNumber(LossWeightOf(head.loss->parameters).value_or(1.0f));
         terms.push_back(weight + " * " +
                         (criterion.takes_lengths
@@ -3764,7 +3842,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
                                            GetParamOrDefault(*head.loss, "reduction", "mean") + "')"
                                      : criterion_name + "(" +
                                            ReplaceWord(ReplaceWord(ReplaceWord(criterion.arguments, "output", prediction),
-                                                                   "target", head.read),
+                                                                   "target", read),
                                                        "label_smoothing", smoothing_name) +
                                            ")"));
     }
@@ -3780,6 +3858,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         if (!arguments.count(head.target)) unpacked += ", " + head.target;
         if (head.masked && !arguments.count(head.target + "_lengths")) unpacked += ", " + head.target + "_lengths";
     }
+    if (unpacked.find(',') == std::string::npos) unpacked += ",";  // a batch of one part
     std::string outputs;
     for (const Head& head : heads) outputs += (outputs.empty() ? "" : ", ") + head.name + "_pred";
     for (const MLNode* maker : made) outputs += ", " + MadeTargetName(*maker);
@@ -4219,7 +4298,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
 
     code += "    # TODO: Add your training data here\n";
     code += "    # Example training:\n";
-    code += "    # model.fit(x_train, y_train, epochs=10, batch_size=32, validation_split=0.2)\n";
+    code += std::string("    # model.fit(x_train, ") + (LearnsData() ? "x_train" : "y_train") +
+            ", epochs=10, batch_size=32, validation_split=0.2)\n";
 
     return code;
 }
@@ -4338,7 +4418,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "# TODO: Add your training data here\n";
     code += "# Example training:\n";
     code += "# history = model.fit(\n";
-    code += "#     x_train, y_train,\n";
+    code += LearnsData() ? "#     x_train, x_train,\n" : "#     x_train, y_train,\n";
     code += "#     epochs=10,\n";
     code += "#     batch_size=32,\n";
     code += "#     validation_split=0.2\n";
@@ -4858,7 +4938,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
 
     code += "    # TODO: Load your training data here\n";
     code += "    # x_train = cx.Tensor(your_data)\n";
-    code += "    # y_train = cx.Tensor(your_labels)\n";
+    code += LearnsData() ? "    # y_train = x_train  # the loss compares the model with its own input\n"
+                         : "    # y_train = cx.Tensor(your_labels)\n";
     code += "    # model.train(x_train, y_train, epochs=10)\n";
 
     return code;

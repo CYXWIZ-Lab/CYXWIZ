@@ -6685,6 +6685,14 @@ target_link_libraries(test_picture_pins PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_picture_pins PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_picture_pins)
 
+# ===== Test: a model that learns to give its own input back: compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_input_as_answer
+    tests/test_input_as_answer.cpp
+)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_input_as_answer)
+
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
     tests/test_data_columns_presentation.cpp
@@ -6860,6 +6868,14 @@ add_executable(test_pictures_and_texts_example
 target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_pictures_and_texts_example)
+
+# ===== Test: the example of odd readings: a model of normal rows puts the odd ones on top by their error; --measure prints the README's figures (TOFIX222) =====
+add_executable(test_odd_readings_example
+    tests/test_odd_readings_example.cpp
+)
+target_link_libraries(test_odd_readings_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_odd_readings_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_odd_readings_example)
 
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
@@ -11367,6 +11383,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_pins_batcher
     test_pins_training
     test_picture_pins
+    test_input_as_answer
     test_data_columns_presentation
     test_table_head
     test_data_input_dialog
@@ -11389,6 +11406,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_noise_removal_example
     test_matching_pairs_example
     test_pictures_and_texts_example
+    test_odd_readings_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile

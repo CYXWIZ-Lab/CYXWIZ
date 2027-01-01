@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <numeric>
 
 namespace cyxwiz::test_report {
 
@@ -364,6 +365,16 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         for (size_t i = 0; i < rows; ++i) v.largest_errors[i] = static_cast<int>(i);
         std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(),
                          [&row_error](int a, int b) { return row_error[static_cast<size_t>(a)] > row_error[static_cast<size_t>(b)]; });
+    }
+    // Rows that have an error of their own are in its order.
+    if (m.regression_mode && !m.row_errors.empty()) {
+        v.largest_errors.resize(m.row_errors.size());
+        std::iota(v.largest_errors.begin(), v.largest_errors.end(), 0);
+        const auto at = [&m](int row) {
+            const float e = m.row_errors[static_cast<size_t>(row)];
+            return std::isnan(e) ? -1.0f : e;
+        };
+        std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(), [&at](int a, int b) { return at(a) > at(b); });
     }
 
     if (previous) {

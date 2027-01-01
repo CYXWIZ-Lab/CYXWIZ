@@ -125,9 +125,10 @@ RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch
 // Arrow training batchers mark it: the graph's shares, shuffle and seed,
 // stratified by the label (a continuous one by its quantile bins) or by a
 // time-to-event target's event column. Train on all rows marks a table by it
-// so its test rows are the ones training would read.
+// so its test rows are the ones training would read. A label no loss reads
+// (TargetOrigin::Input) is taken as `schema`, the table's, stores it.
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
-                                         const char* log_context);
+                                         const char* log_context, const std::shared_ptr<arrow::Schema>& schema = nullptr);
 
 // The model's inputs by name, in training order: the feature columns the
 // Arrow and Parquet training batchers of `config` read from `schema`

@@ -13,6 +13,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -118,6 +119,31 @@ Tensor PreparedImageRows::Gather(std::span<const uint32_t> rows) const {
 Tensor PreparedImageRows::Read(std::span<const uint32_t> rows, bool training, std::mt19937& draws, Tensor* labels) const {
     Tensor read = Gather(rows);
     return plan_.Empty() ? read : plan_.Apply(read, decoded_, training, draws, labels);
+}
+
+Tensor PreparedImageRows::ReadStepByStep(std::span<const uint32_t> rows, std::span<const uint32_t> batch) const {
+    Tensor read = Gather(rows);
+    image::ImageShape shape = decoded_;
+    std::map<image::ImageOpKind, uint32_t> of_kind;
+    std::vector<uint32_t> named(batch.begin(), batch.end());
+    named.resize(batch.size() + 2);
+    for (const image::ImageOp& op : plan_.ops) {
+        named[batch.size()] = static_cast<uint32_t>(op.kind);
+        named[batch.size() + 1] = of_kind[op.kind]++;
+        std::seed_seq seed(named.begin(), named.end());
+        std::mt19937 draws(seed);
+        read = image::ApplyImageOp(op, image::DrawImageOp(op, shape, rows.size(), true, draws), shape, read);
+        shape = image::ImageShapeAfter(op, shape);
+    }
+    if (!plan_.normalize) return read;
+    image::ImageAugmentation scale;
+    scale.normalize = true;
+    scale.mean = plan_.mean;
+    scale.std_dev = plan_.std_dev;
+    scale.channel_mean = plan_.channel_mean;
+    scale.channel_std = plan_.channel_std;
+    std::mt19937 none;
+    return scale.Apply(read, shape, true, none);
 }
 
 void PreparedImageRows::PassOver(size_t rows, std::mt19937& draws) const {

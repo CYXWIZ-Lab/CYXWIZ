@@ -86,3 +86,4 @@ Data Loader -> Voice Activity -> Mel Spectrogram -> Normalize (Per bin) -> LSTM
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed

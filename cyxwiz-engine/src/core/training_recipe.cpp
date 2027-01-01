@@ -2,6 +2,7 @@
 
 #include "arrow_dataset.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "input_as_answer.h"
 #include "label_column_resolver.h"
 #include "label_policy.h"
 #include "model_builder.h"
@@ -51,6 +52,15 @@ bool ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<
         return false;
     }
     config.input_size = input_resolution.input_size;
+    // The steps before the Data Split may have made more or fewer columns than
+    // Compile knew.
+    for (const CompiledLoss& loss : config.losses) {
+        if (config.HasFields() || !LearnsItsInput(config, loss) || loss.output_size == config.input_size) continue;
+        error = "the loss '" + loss.label + "' compares the model with the " + std::to_string(config.input_size) +
+                " numbers of a row, and the model gives " + std::to_string(loss.output_size) + ": set the last layer's units to " +
+                std::to_string(config.input_size);
+        return false;
+    }
     if (input_resolution.used_compiled_override) {
         spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (from GraphCompiler's "
                      "TimeSeriesWindow override)", kind, rows, columns, config.input_size);
@@ -255,8 +265,10 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
                        ? "the loss '" + is.label + "' is now a different loss; the model trained with '" + was.label +
                              "'"
                        : "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
-        if (was.TargetPart() != is.TargetPart())
-            return loss + " targets are now the pin '" + is.TargetPart() + "'; the model learned the pin '" + was.TargetPart() + "'";
+        if (was.TargetPart() != is.TargetPart()) {
+            const auto named = [](const CompiledLoss& l) { return l.TargetPart().empty() ? std::string("the labels") : "the pin '" + l.TargetPart() + "'"; };
+            return loss + " targets are now " + named(is) + "; the model learned " + named(was);
+        }
         if (was.params == is.params) continue;
         for (const auto& [key, value] : was.params) {
             const auto it = is.params.find(key);

@@ -6,6 +6,7 @@
 #include <cyxwiz/attention_dimensions.h>
 #include "graph_label_column.h"
 #include "pins_compile.h"
+#include "input_as_answer.h"
 #include "loss_node_types.h"
 #include "loss_ignore_index.h"
 #include "matching_pairs.h"
@@ -1845,33 +1846,11 @@ bool LooksLikeTimeDistributedTrainingSketch(const gui::MLNode& node,
     return false;
 }
 
-bool LooksLikeReconstructionGenerativeTrainingSketch(
-    const gui::MLNode& node,
-    std::string& matched_key) {
-    const char* sketch_names[] = {
-        "Autoencoder",
-        "Autoencoder_Conv",
-        "VAE",
-        "VAE_Conv",
-        "GAN",
-        "GAN_Basic",
-        "DCGAN",
-        "WGAN",
-        "CycleGAN",
-        "Diffusion",
-        "GANLoss"
-    };
-
-    for (const char* name : sketch_names) {
-        if (node.name == name) {
-            matched_key = name;
-            return true;
-        }
-    }
-
+// Settings that ask for a training step no step of the Engine reads: the run
+// would go on as if they were not there.
+bool AsksForUnreadTrainingStep(const gui::MLNode& node, std::string& matched_key) {
     const auto& params = node.parameters;
     const char* enabled_keys[] = {
-        "autoencoder_training",
         "vae_training",
         "gan_training",
         "diffusion_training"
@@ -1885,7 +1864,6 @@ bool LooksLikeReconstructionGenerativeTrainingSketch(
     }
 
     const char* design_keys[] = {
-        "reconstruction_target_column",
         "latent_mean",
         "latent_logvar",
         "logvar",
@@ -5326,21 +5304,13 @@ void ValidateTrainingPathImplementationStatus(
             continue;
         }
 
-        std::string reconstruction_key;
-        if (LooksLikeReconstructionGenerativeTrainingSketch(
-                node,
-                reconstruction_key)) {
-            std::ostringstream msg;
-            msg << "Node '" << node.name
-                << "' sketches autoencoder/VAE/GAN/diffusion training via '"
-                << reconstruction_key
-                << "', but Studio training currently has a single supervised "
-                   "optimizer step. This path needs reconstruction-target "
-                   "routing, latent KL-loss contracts, alternating optimizer "
-                   "or adversarial-step orchestration, diffusion noise "
-                   "schedules, and generation output packaging before it can "
-                   "compile truthfully.";
-            AddIssue(config, IssueLevel::Error, msg.str(), node.id, node.name);
+        std::string unread_key;
+        if (AsksForUnreadTrainingStep(node, unread_key)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' has the setting '" + unread_key +
+                         "', which no step of the Engine reads: the model would train as if it were not there. "
+                         "Remove the setting.",
+                     node.id, node.name);
             continue;
         }
 
@@ -6002,7 +5972,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // Every loss the Data Input reaches, in node id order (TOFIX251 251.15):
     // the graph trains on their weighted sum. With none, the graph's first
     // loss node, for the refusals that name it. `loss_node` is the first.
-    const std::vector<const gui::MLNode*> loss_nodes = TrainingLossNodes(nodes, dataset_reachable);
+    std::vector<const gui::MLNode*> loss_nodes = TrainingLossNodes(nodes, dataset_reachable);
     const gui::MLNode* loss_node = loss_nodes.empty() ? nullptr : loss_nodes.front();
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
     const std::unordered_set<int> training_path_ids =
@@ -6109,6 +6079,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
     const gui::MLNode* run_loader =
         dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
     SavedPins saved_pins;
+    DataAsAnswer own_input;      // the losses whose targets are the rows the model reads
+    bool no_shares_to_keep = false;  // no loss reads a label, and none is chosen
+    const GraphKinds model_kinds = KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); });
     // Extract dataset configuration
     if (dataset_node) {
         // dataset_name is what DataInputDialog::Apply writes when a dataset
@@ -6436,9 +6409,22 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (run_loader && !gui::IsPairedSpeechDataInput(*dataset_node))
             saved_pins = ReadSavedPins(links, *dataset_node, *run_loader, loss_node, makes_data, tabular_schema, files, config);
         const bool answers_are_pins = saved_pins.named && !saved_pins.answers_are_labels;
-        const bool labels_from_structure = files || answers_are_pins;
+        // Losses whose Targets take the Data come after those on the Labels,
+        // which the run's own numbers are of; with none of those it needs no label.
+        if (run_loader && !saved_pins.named && !gui::IsPairedSpeechDataInput(*dataset_node))
+            own_input = FindDataAsAnswer(*run_loader, saved_pins, nodes, links, model_kinds);
+        if (own_input) {
+            std::stable_partition(loss_nodes.begin(), loss_nodes.end(),
+                                  [&](const gui::MLNode* loss) { return !own_input.Has(loss->id); });
+            loss_node = loss_nodes.front();
+            if (own_input.Has(loss_node->id) && !config.sequence_batch.enabled && config.target.value_kind != TargetValueKind::TokenIds)
+                NeedNoLabel(*run_loader, requested_label_col, config);
+        }
+        const bool no_label = config.target.origin == TargetOrigin::Input;
+        const bool labels_from_structure = files || answers_are_pins || no_label;
+        no_shares_to_keep = !files && (answers_are_pins || no_label) && resolved_label_col.empty();
 
-        if (!config.target.IsGeneratedByGraph()) {
+        if (!config.target.IsGeneratedByGraph() && !no_label) {
             if (!resolved_label_col.empty() && !answers_are_pins) {
                 config.target.origin = TargetOrigin::DatasetColumn;
                 config.target.producer_node_id = dataset_node->id;
@@ -6575,10 +6561,11 @@ TrainingConfiguration GraphCompiler::CompileRun(
         // from the raw table's number columns (its label resolved since the
         // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() && !saved_pins.named &&
-            resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
+            (resolved_label_index >= 0 || no_label) && !windowed_series && cat_str != "text") {
             // The run's time-to-event loss reads the event column as a
             // target, not a feature, as the batchers do (TrainingTargetColumns).
-            std::vector<int> target_indices{resolved_label_index};
+            std::vector<int> target_indices;
+            if (resolved_label_index >= 0) target_indices.push_back(resolved_label_index);
             if (!config.target.event_column.empty() && loss_node && IsTimeToEventLossType(loss_node->type)) {
                 const int event_index = tabular_schema->GetFieldIndex(config.target.event_column);
                 if (event_index >= 0 && event_index != resolved_label_index) target_indices.push_back(event_index);
@@ -6588,8 +6575,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
             if (feature_count == 0) {
                 AddIssue(config, IssueLevel::Error,
                          "Registered dataset '" + config.dataset_name +
-                             "' has no numeric feature columns after excluding "
-                             "label column '" + resolved_label_col + "'" +
+                             "' has no numeric feature columns" +
+                             (resolved_label_col.empty() ? std::string() : " after excluding label column '" + resolved_label_col + "'") +
                              (config.excluded_feature_columns.empty() ? "" : " and the columns its roles keep out"),
                          dataset_node->id, dataset_node->name,
                          errors::Data::ColumnTypeMismatch);
@@ -6618,6 +6605,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
                  split_node->id,
                  split_node->name);
         ReadDataSplitParameters(*split_node, config);
+        // Nothing to keep the shares of: a run without a label draws its rows
+        // as one.
+        if (config.stratified && no_shares_to_keep && !config.dataset_roles.policy.whole_classes) {
+            config.stratified = false;
+            AddIssue(config, IssueLevel::Info,
+                     "'" + split_node->name + "' keeps each class's share in Train, Validation and Test (Stratified), and the data has no Label column: "
+                     "the rows are divided as they come from the seed.",
+                     split_node->id, split_node->name);
+        }
     }
     if (config.has_data_split &&
         (config.dataset_roles.dev.IsSupplied() ||
@@ -7029,13 +7025,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
             if (!shape.empty()) shape.front() = 0;
     if (saved_pins.named)
         field_start_shapes = CompilePins(saved_pins, nodes, links, *dataset_node, *run_loader,
-                                         KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); }),
-                                         [this](const gui::MLNode& step, TrainingConfiguration& into) { ExtractPreprocessing(step, into); },
+                                         model_kinds, [this](const gui::MLNode& step, TrainingConfiguration& into) { ExtractPreprocessing(step, into); },
                                          purpose, config);
     // Or the sound itself beside a plain audio set's features (251.21d).
     field_start_shapes.merge(CompileSoundParts(nodes, links, config));
     CompilePitch(nodes, links, field_node, config);
     BindMadeLossTargets(nodes, links, config);
+    if (own_input) BindDataAsAnswer(own_input, *run_loader, *dataset_node, nodes, links, config);
     // A6 (TOFIX251 251.16a, a warning): an aligner whose Durations nothing
     // reads leads to no loss, so it is off the training path and the shape
     // walk never compiles it; checked here over every node.
@@ -7833,22 +7829,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (head_node && head_path &&
             refuse_changed_steps(compiled_loss, head_node->name, *head_path, FindNodeById(head.loss_node_id, nodes)))
             continue;
-        // Pictures as the answer: the model ends on pictures of their size, and
-        // each of their values is one the loss compares.
-        if (!compiled_loss.target_part.empty() && compiled_loss.continuous && !compiled_loss.target_padded && predicted && wanted &&
-            wanted->size() == 3 && head_node) {
-            if (*predicted != *wanted) {
-                const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
-                AddIssue(config, IssueLevel::Error,
-                         LossDisplayName(compiled_loss.type) + " compares pictures of [" + ShapeListText(*wanted) + "], height, width and channels, and '" +
-                             head_node->name + "' gives [" + ShapeListText(*predicted) + "] a row: end the model on pictures of that size, such as a "
-                             "Conv2D with " + std::to_string(wanted->back()) + " filters and no Flatten after it",
-                         loss ? loss->id : head.loss_node_id, loss ? loss->name : std::string(), errors::Compiler::LabelOutputShapeMismatch);
-                continue;
-            }
-            compiled_loss.output_size = SpatialSampleElements(*wanted);
-            if (i == 0) config.output_size = compiled_loss.output_size;
-        }
         // A padded target into a loss that reads each row's length (TOFIX251
         // 251.14): the prediction gives the target's values a step.
         if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
@@ -7866,7 +7846,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
         }
     }
 
-    if (config.is_time_series && config.output_size > 0 &&
+    CompileAnswers(nodes, config);
+
+    if (config.is_time_series && config.output_size > 0 && config.target.origin != TargetOrigin::Input &&
         config.output_size != config.time_series_target_width) {
         AddIssue(
             config,
@@ -7933,6 +7915,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     CompileAngularMarginLosses(nodes, links, loss_nodes, config);
     CheckMatchingPairs(nodes, links, dataset_node, purpose, config);
     LabelLosses(loss_nodes, config);
+    WarnWhereInputPasses(own_input.pin, config);
     ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
     ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
     ValidateOneOptimizer(nodes, links, loss_nodes, optimizer_node, config);
@@ -8048,7 +8031,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
     if (config.loss_type == gui::NodeType::BCELoss ||
         config.loss_type == gui::NodeType::BCEWithLogits) {
-        if (config.output_size > 0 && config.output_size != 1) {
+        if (config.output_size > 0 && config.output_size != 1 && !UsesContinuousTargetMetrics(config)) {
             const char* loss_name = config.loss_type == gui::NodeType::BCELoss
                 ? "BCELoss"
                 : "BCEWithLogits";
@@ -8879,9 +8862,10 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // with no label, say) gets it too.
     if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series) {
         const auto sample = TableColumnSampleOf(nodes, links, *dataset_node, read_table_files_);
+        if (sample) CheckAnswersAreShares(*sample, config);
         if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             // Of a Data Loader with pins, the columns of the pin it scales.
-            const std::vector<bool> read = NormalizedColumns(config, sample->names);
+            const std::vector<bool> read = ColumnsOfPart(config, config.preprocessing.norm_part, sample->names);
             std::vector<ColumnSpread> columns;
             std::vector<std::string> names;
             for (size_t i = 0; i < read.size(); ++i) {
@@ -9440,7 +9424,7 @@ void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::ve
 // ItemRoleTransform, with the same message); said here, on the Data Input.
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
     const auto& names = config.image_split.class_names;
-    if (!config.image_split.known || names.empty()) return;
+    if (!config.image_split.known || names.empty() || UsesContinuousTargetMetrics(config)) return;
     // Whole classes apart: the outputs are the Train classes (CompileWholeClasses).
     if (config.dataset_roles.policy.whole_classes) return;
     if (UsesScalarBinaryTargets(config.loss_type)) {
@@ -11097,8 +11081,17 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
     // A Data Loader's saved pins are targets too, whatever they hold
     // (TOFIX222): Compile binds the one that reaches the targets.
     const std::unordered_set<int> field_pins = SavedPinIds(nodes);
+    // So are the rows the model reads (input_as_answer.h), which leave by a Data
+    // Loader's other pin, with data steps only on the way.
+    std::unordered_set<int> learns_data;
+    if (std::none_of(nodes.begin(), nodes.end(), gui::IsPairedSpeechDataInput)) {
+        const GraphKinds kinds = KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); });
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::DataLoader && !gui::HasSavedPins(node))
+                for (const int loss : FindDataAsAnswer(node, {}, nodes, links, kinds).losses) learns_data.insert(loss);
+    }
     for (const auto& node : nodes) {
-        if (!IsLossNode(node)) continue;
+        if (!IsLossNode(node) || learns_data.count(node.id) > 0) continue;
         // The clips themselves as targets, and every target of a loss on
         // sound, are CompileSoundParts' to check (TOFIX251 251.21d), and what
         // says which rows are the same CheckMatchingPairs' (TOFIX222).
@@ -11158,13 +11151,10 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
 
         if (!found_labels_source) {
             std::ostringstream msg;
-            msg << "Loss node '" << node.name
-                << "' has its Targets pin wired, but the upstream chain "
-                   "never passes through a Labels-typed pin. Use "
-                   "DataLoader.Labels for new graphs; DataInput.Labels and "
-                   "DataSplit.*Labels are legacy compatibility sources. "
-                   "The model is being trained "
-                   "against the wrong stream.";
+            msg << "The Targets of '" << node.name
+                << "' come from no pin of the Data Loader, so there is no "
+                   "answer to compare the model with: wire its Labels, or the "
+                   "pin the model reads, straight to Targets.";
             AddIssue(config, IssueLevel::Error, msg.str(),
                      node.id, node.name,
                      errors::Compiler::InvalidConnectivity);

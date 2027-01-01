@@ -80,6 +80,13 @@ input, into a loss it is that loss's target. The label's pin has no type of its
 own: it holds class numbers (`Int32`, the run's `LabelPolicy`) when its losses
 learn classes, else numbers (`ReadsLabel`, `src/core/run_pins.h`).
 
+A pin may lead to both (`src/core/input_as_answer.h`). Among named pins it stays an
+input, and its loss reads the same part of the batch. In a batch of Data and Labels
+the loss's `target_part` is `Data`: `TrainingPassBatches` hands the loss the batch's
+own tensor, after Normalize and the one change of layout the model needs, so nothing
+is read or copied twice. When every loss reads it, the target's origin is
+`TargetOrigin::Input`, no label column is asked for and the batch has no labels.
+
 `PinsBatcher` (`src/core/pins_batcher.h`) makes the batches: one `PartReader`
 a wired pin (`src/core/part_reader.h`), all over the rows of one
 `SplitRowOrder`. Rows of one size are stacked; rows with steps are filled up to
@@ -103,7 +110,9 @@ the same files so share one set on the disk, and on a graphics card one copy. `P
 batcher and for the pin alike, so both give the same values for the same rows.
 The steps behind the pin are its `PictureSteps` (`LoaderPins`). The fixed ones
 are in the prepared set, and the random ones are drawn from the epoch's seed by a
-stream of each pin's own.
+stream of each pin's own. Where the Picture pins of a graph have different random
+steps, each step draws from a stream of its own instead (`ReadStepByStep`), so that
+a step both have does the same to a row in both.
 
 `BatchField::items` holds which pictures a batch's rows have, for a loss that
 compares rows by item.
@@ -296,6 +305,7 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
 | A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; the same files in another order or by other names; files of every kind, missing or damaged; two runs at once | `test_picture_reader` |
 | Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
+| A pin that is the model's input and its answer: compile, train, resume, test, a model that hands a picture on has no error, two pins of one column | `test_input_as_answer` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |

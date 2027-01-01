@@ -109,10 +109,12 @@ int main() {
     for (size_t i = 1; i < view.ready.size(); ++i)
         Check(view.ready[i - 1]->name <= view.ready[i]->name, "CNN is in name order");
 
-    // Generative: all five wait for training the Engine does not have.
+    // Generative: the autoencoder's model is ready; four wait for training the
+    // Engine does not have.
     view = pb::List(entries, "Generative", "");
-    Check(view.ready.empty() && view.not_ready.size() == 5, "Generative: five not ready");
-    Check(view.not_ready_heading == "Not ready yet (5)", "five in the heading");
+    Check(view.ready.size() == 1 && view.ready.front()->id == "autoencoder" && view.not_ready.size() == 4,
+          "Generative: one ready, four not ready");
+    Check(view.not_ready_heading == "Not ready yet (4)", "four in the heading");
 
     // PPO, SAC, TD3 and DQN are under Reinforcement learning, not Custom.
     view = pb::List(entries, "Reinforcement Learning", "");

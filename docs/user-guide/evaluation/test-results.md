@@ -94,7 +94,7 @@ the model learned.
 | Threshold | The decision rule; see [Choose a threshold and calibrate](threshold-and-calibration.md). |
 | Calibration | Whether the model's confidence can be taken at its word; see the same page. |
 | Plots | Regression only: predicted vs actual, residuals vs predicted, residual histogram. |
-| Predictions | Every row with its dataset row (an image test: its file, the full path on hover), or the mistakes, most confident first (regression: the largest errors first). |
+| Predictions | Every row with its dataset row (an image test: its file, the full path on hover), or the mistakes, most confident first (regression: the largest errors first). A model that learns rows of numbers or pictures has a **Row error** for each: the root of the row's mean squared difference. |
 | By column value | The error by the values (or ranges) of a column of the tested table. |
 | Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**), with the change of a percentage in points: 90 % to 92 % is 2 points. Shown for the latest test only. |
 
@@ -159,8 +159,8 @@ is. An ID column with empty values is counted under the preview and the
 export is refused (a line with no ID cannot be matched to its row): fill the
 column, or pick another ID column or **(dataset row)**. Integer IDs are
 written exactly, however long. The tab says why it cannot export when the test
-kept no per-row results (a graph that reads several inputs, a regression too
-large to keep) or did not record each row's table row, and when a
+kept no per-row results (a graph that learns classes from several inputs, a
+regression too large to keep) or did not record each row's table row, and when a
 classifier's probabilities were not kept. A time-to-event model's risks come
 from its C-index pass, so they export from a graph that reads several inputs
 too.
@@ -178,6 +178,11 @@ Reading a saved table preserves signed 64-bit row IDs, including values
 above 2⁵³. For regression, Results calculates errors in double precision
 before rounding the displayed values. A missing target or prediction
 excludes that pair from MAE and RMSE.
+
+A model that learns rows of numbers or pictures, such as [its own
+input](../training/learn-the-input-itself.md), adds a `row_error` column: the
+root of each row's mean squared difference. Rows of more than 128 values, and
+pictures, keep that column alone, without their true and predicted values.
 
 ## Keep a test as a node
 

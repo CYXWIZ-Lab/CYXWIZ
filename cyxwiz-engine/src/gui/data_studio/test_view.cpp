@@ -1118,28 +1118,35 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
 void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
-                                   m.regression_truth.size() % width == 0
-                               ? m.regression_truth.size() / width
-                               : 0;
-    if (samples == 0) {
-        Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
-        return;
-    }
+    size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
+                             m.regression_truth.size() % width == 0
+                         ? m.regression_truth.size() / width
+                         : 0;
+    // Rows with an error of their own; their values are not kept when each has
+    // many (regression_note).
+    const bool row_errors = !m.row_errors.empty();
+    const bool values = samples > 0;
+    if (!values) samples = m.row_errors.size();
+    if (!values) Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
+    if (samples == 0) return;
     const std::string all = "All " + FormatCompiledCount(static_cast<long long>(samples));
     const char* modes[] = {all.c_str(), "Largest errors first"};
     ui::SegmentedControl("##regression_rows_mode", modes, 2, &regression_rows_mode_);
     if (width > 1)
-        Wrapped(t.text_dim, std::to_string(width) + " targets: the first is shown; the order uses each row's mean |error| over all of them.");
+        Wrapped(t.text_dim, std::to_string(width) + (row_errors ? " values a row: the first is shown. Row error is the root of the row's mean squared error over all of them, and the order."
+                                                                : " targets: the first is shown; the order uses each row's mean |error| over all of them."));
     const bool by_dataset = m.row_ids.size() == samples;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
-    if (!ImGui::BeginTable("##regression_rows", by_dataset ? 5 : 4, flags)) return;
+    if (!ImGui::BeginTable("##regression_rows", 1 + (by_dataset ? 1 : 0) + (row_errors ? 1 : 0) + (values ? 3 : 0), flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#", 0, 0.5f);
     if (by_dataset) ImGui::TableSetupColumn("Dataset row", 0, 0.8f);
-    ImGui::TableSetupColumn("True", 0, 1.0f);
-    ImGui::TableSetupColumn("Predicted", 0, 1.0f);
-    ImGui::TableSetupColumn("Error", 0, 1.0f);
+    if (row_errors) ImGui::TableSetupColumn("Row error", 0, 1.0f);
+    if (values) {
+        ImGui::TableSetupColumn("True", 0, 1.0f);
+        ImGui::TableSetupColumn("Predicted", 0, 1.0f);
+        ImGui::TableSetupColumn("Error", 0, 1.0f);
+    }
     ImGui::TableHeadersRow();
     const bool largest = regression_rows_mode_ == 1 && view_.largest_errors.size() == samples;
     ImGuiListClipper clipper;
@@ -1147,8 +1154,6 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
     while (clipper.Step()) {
         for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
             const size_t i = largest ? static_cast<size_t>(view_.largest_errors[static_cast<size_t>(r)]) : static_cast<size_t>(r);
-            const float truth = m.regression_truth[i * width];
-            const float predicted = m.regression_predictions[i * width];
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::Text("%zu", i);
@@ -1156,6 +1161,13 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(DatasetRow(m, i, samples).c_str());
             }
+            if (row_errors) {
+                ImGui::TableNextColumn();
+                ImGui::TextColored(t.warning, "%.4g", m.row_errors[i]);
+            }
+            if (!values) continue;
+            const float truth = m.regression_truth[i * width];
+            const float predicted = m.regression_predictions[i * width];
             ImGui::TableNextColumn();
             ImGui::Text("%.4g", truth);
             ImGui::TableNextColumn();

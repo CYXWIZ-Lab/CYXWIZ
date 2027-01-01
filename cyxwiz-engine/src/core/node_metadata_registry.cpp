@@ -1404,11 +1404,13 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "the graph: a new one goes to the end, and a wire stays on its pin when the list changes. Properties shows "
         "each pin with its type and what it is wired to; the dialog's Pins tab adds, removes, renames and orders them, "
         "sets how shorter rows are filled and where longer ones are cut, and Match to the data again fits them to "
-        "changed data, after saying what it would do. A node without a saved list gives Data and Labels. See a batch "
+        "changed data, after saying what it would do. A node without a saved list gives Data and Labels. A pin may go to "
+        "the model and to a loss's Targets at the same time: the model then learns to give its own input back, as the "
+        "steps on the pin and Normalize leave it, and the run needs no label. See a batch "
         "shows the rows a run would read, and how much of a batch is filler.",
         "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
-        {{"Data", PinType::Tensor, true, "The columns the model learns from, a batch at a time"},
+        {{"Data", PinType::Tensor, true, "The columns the model learns from, a batch at a time. Wired to a loss's Targets too, they are also what it learns to give back: numbers and pictures, not texts or sounds"},
          {"Labels", PinType::Labels, false,
           "The label column, a batch at a time, for a loss's targets or a metric (Compile refuses them wired into the model)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
@@ -4628,7 +4630,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
         0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4705,8 +4707,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"bce", "binary", "binary cross entropy", "classification", "criterion",
          "objective", "optimization", "loss"},
         0, false, "Binary cross-entropy loss for probability predictions", "", "",
-        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
-         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
+        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row, or one for each value of the targets: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
+         {"Targets", PinType::Labels, true, "A row of numbers or a picture of the Data Loader with every value between 0 and 1, the model's own input too, compared value by value; or binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
         NodeImplementationStatus::Implemented});
@@ -4716,8 +4718,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "classification", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Numerically stable binary cross-entropy loss for logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
-         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
+        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row, or one for each value of the targets. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
+         {"Targets", PinType::Labels, true, "A row of numbers or a picture of the Data Loader with every value between 0 and 1, the model's own input too, compared value by value; or binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"pos_weight", "float", "1.0", "Positive-class weight", {}, ""},
@@ -4729,7 +4731,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "criterion", "objective", "optimization", "loss"},
         0, false, "Absolute-error loss for same-shaped regression values. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4739,7 +4741,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "criterion", "objective", "optimization", "loss"},
         0, false, "Smooth L1 loss for robust regression. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Quadratic-to-linear transition width", {}, ""}},
@@ -4750,7 +4752,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "criterion", "objective", "optimization", "loss"},
         0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Huber delta / Smooth L1 transition width", {}, ""}},

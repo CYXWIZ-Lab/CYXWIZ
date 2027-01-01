@@ -90,7 +90,7 @@ struct View {
     MatrixView matrix;
     size_t correct = 0;
     std::vector<int> mistakes;     // indices of misclassified test samples, most confident first
-    std::vector<int> largest_errors;  // regression: every kept row, largest mean |error| first
+    std::vector<int> largest_errors;  // regression: every kept row, largest row error first (TestingMetrics::row_errors, else the mean |error|)
     std::vector<ComparisonRow> comparison;
     std::string comparison_note;
 };

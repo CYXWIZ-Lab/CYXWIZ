@@ -40,6 +40,7 @@ enum class TargetForm {
     ClassIndex,  // int32 [B]: the class of each row
     OneHot,      // float [B, K]: a 1 at each row's class
     Float,       // float [B, W]: the target's value(s)
+    None,        // no target beside the data: every loss reads the rows the model reads
 };
 
 struct RoleTransform {

@@ -13,6 +13,7 @@ related:
   - class-imbalance.md
   - ../../main-window/data-input-dialog.md
   - ../../concepts/padded-token-rows.md
+  - learn-the-input-itself.md
 redirect_from: []
 ---
 
@@ -28,10 +29,13 @@ input. A column named label, labels, class, target or y is offered above the
 list (*'class' looks like the label*, **Use it**), but nothing takes a column
 by its name for you:
 
-- A graph with a loss needs a label. Without one it does not compile,
-  and the error names the fix: pick a Label column on the Data Input, or on
-  the Data Split (its Label column wins, for a label a step before it makes
-  or renames).
+- A graph with a loss that reads the label needs one. Without it the graph does
+  not compile, and the error names the fix: pick a Label column on the Data
+  Input, or on the Data Split (its Label column wins, for a label a step before
+  it makes or renames).
+- A graph whose losses all read the model's own input needs no label: see
+  [Train a model to give its own input back](learn-the-input-itself.md). A
+  column you pick as the label still stays out of the rows.
 - A graph with no loss (clustering, statistics, a preview) needs no label.
 - When the picked column is not in the table training reads (a step renamed
   or removed it, or another file was loaded under the same name), the run

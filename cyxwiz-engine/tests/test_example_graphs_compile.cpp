@@ -540,6 +540,8 @@ int main(int argc, char** argv) {
         // Which picture a caption describes; test_pictures_and_texts_example
         // trains it.
         root / "pictures_and_texts" / "pictures_and_texts.cyxgraph",
+        // A model that learns the rows it reads; test_odd_readings_example trains it.
+        root / "odd_readings" / "odd_readings.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",

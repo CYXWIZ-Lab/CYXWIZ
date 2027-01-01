@@ -182,7 +182,7 @@ nlohmann::json SelectedLossRow(
         {"expected_prediction_shape", expected_prediction},
         {"expected_target_shape", expected_target},
         {"expected_prediction_contract",
-         UsesScalarBinaryTargets(config.loss_type)
+         UsesScalarBinaryTargets(config.loss_type) && !UsesContinuousTargetMetrics(config)
             ? "one scalar probability/logit per sample"
             : (UsesContinuousTargetMetrics(config)
                 ? "prediction shape must match the continuous target shape"

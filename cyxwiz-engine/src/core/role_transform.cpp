@@ -36,6 +36,7 @@ bool NumberOf(const std::string& text, double& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
+    if (config.target.origin == TargetOrigin::Input) return TargetForm::None;
     if (UsesValueTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
@@ -73,7 +74,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
 
 std::string RoleTransformChange(const RoleTransform& trained, const RoleTransform& now) {
     if (trained.form != now.form)
-        return "the targets the loss reads changed (class indices, one-hot rows or values)";
+        return "the targets the loss reads changed (class indices, one-hot rows, values, or the rows the model reads)";
     if (trained.classes != now.classes)
         return "the One-Hot node's class count is now " + std::to_string(now.classes) + "; the model trained with " +
                std::to_string(trained.classes);
@@ -147,6 +148,7 @@ std::vector<std::string> RunClassNames(const LabelPolicy* labels, const std::vec
 
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher) {
     const size_t n = classes.size();
+    if (transform.form == TargetForm::None) return {};
     if (transform.form == TargetForm::ClassIndex && transform.labels && !transform.labels->item_classes.empty()) {
         // Whole classes apart: the set's class numbers become the run's.
         std::vector<int32_t> targets(n);

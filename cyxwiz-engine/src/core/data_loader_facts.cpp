@@ -81,7 +81,8 @@ std::optional<LossColumns> LossColumnsOf(const TrainingConfiguration* config, co
     loss.label = label.empty() ? config->dataset_roles.train.label_column : label;
     loss.more_targets = TrainingTargetColumns(*config, TrainingLabelColumn(*config, loss.label));
     if (!loss.more_targets.empty()) loss.more_targets.erase(loss.more_targets.begin());  // the label
-    if (!config->sequence_batch.enabled) loss.label_type = RunLabelMode(*config) == LabelMode::None ? kNumbersType : kCategoryType;
+    // A label no loss reads stays as it is stored.
+    if (!config->sequence_batch.enabled && config->target.origin != TargetOrigin::Input) loss.label_type = RunLabelMode(*config) == LabelMode::None ? kNumbersType : kCategoryType;
     return loss;
 }
 

@@ -663,8 +663,8 @@ void TestOverHeightAndWidth() {
     Check(picture.error.empty() && picture.losses.back() < 0.5f * picture.losses.front(), "such a model trains:" + Shown(picture.losses) + picture.error);
     if (picture.error.empty()) (void)Tests(ends, picture, "Run Test of it");
     Differentiates(draws("3", false, false), "a model that ends on a picture");
-    Refused(draws("4", false, false), "Error", "Conv2D with 3 filters", "pictures of other channels than the answer's");
-    Refused(draws("3", true, false), "Error", "no Flatten after it", "a row of numbers against a picture");
+    Refused(draws("4", false, false), "Draw", "Conv2D with 3 filters", "pictures of other channels than the answer's");
+    Check(!Compiled(draws("3", true, false)).HasErrors(), "a row of as many numbers is compared with a picture too" + Errors(Compiled(draws("3", true, false))));
 }
 
 void TestResume() {

@@ -310,13 +310,14 @@ DebugResult DebugExecutor::Run() {
         SyntheticBatch batch;
         TrainingStepInput step;
         Tensor target_storage;
+        const bool own_answer = !config_.HasFields() && AnswerShapeOf(config_, 0) != AnswerShape::None;
         if (config_.HasFields()) {
             step = TrainingPassBatches::SampleStep(*named_sample_, config_, target_storage);
             result.input_description = input_description_;
         } else if (!input_description_.empty()) {
             // Batchers hand out batch-first rows; a spatial model takes them
             // through the same conversion training's Forward makes.
-            batch.features = UsesSpatialSequentialInput(config_)
+            batch.features = UsesSpatialSequentialInput(config_) && !own_answer
                                  ? SpatialBatchFromRows(input_features_, config_.input_shape)
                                  : input_features_;
             batch.labels = input_labels_;
@@ -334,6 +335,10 @@ DebugResult DebugExecutor::Run() {
             step.targets = &rows.labels;
             step.size = rows.size;
             step.last = true;
+        }
+        if (own_answer) {
+            rows.size = rows.data.Shape().front();
+            step = TrainingPassBatches::SampleStep(rows, config_, target_storage);
         }
 
         // ---- Stage: Forward (per-layer shape capture) ---------------------
@@ -423,7 +428,7 @@ DebugResult DebugExecutor::Run() {
         } observer_reset{*model_};  // the observer refers to this frame
         auto fstart = std::chrono::steady_clock::now();
         auto forward = [&] {
-            return config_.HasFields() ? ForwardStep(*model_, config_, step) : model_->Forward(rows.data);
+            return config_.HasFields() || own_answer ? ForwardStep(*model_, config_, step) : model_->Forward(rows.data);
         };
         Tensor current = capture ? capture->ObserveForward(*model_, forward) : forward();
         auto fend = std::chrono::steady_clock::now();

@@ -48,8 +48,10 @@ struct OptimizerSettings {
     nlohmann::json options;
 };
 
+// `rows_can_answer`: the Data Loader gives Data and Labels, so its Data wired to
+// the loss's Targets is every number the model reads.
 inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vector<gui::NodeLink>& links,
-                   const OptimizerSettings* selected = nullptr) {
+                   const OptimizerSettings* selected = nullptr, bool rows_can_answer = false) {
     using gui::NodeType;
     using Node = gui::MLNode;
     const auto param = [](const Node& node, const char* key, const char* fallback) -> std::string {
@@ -98,7 +100,7 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
     std::unordered_map<int, size_t> position;
     for (size_t i = 0; i < end; ++i) position.emplace(order[i]->id, i);
     std::vector<bool> connected(end);
-    bool labels = false;
+    bool labels = false, own_rows = false;
     for (const auto& link : links) {
         const auto it = position.find(link.to_node);
         if (it == position.end()) continue;
@@ -108,6 +110,13 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
             loss.inputs.size() > 1 && link.from_pin == loader.outputs[1].id && link.to_pin == loss.inputs[1].id) {
             if (labels) return {};
             labels = true;
+            continue;
+        }
+        if (rows_can_answer && link.to_node == loss.id && loss.inputs.size() > 1 && link.to_pin == loss.inputs[1].id &&
+            ((!loader.outputs.empty() && link.from_pin == loader.outputs.front().id) ||
+             (normalize && !normalize->outputs.empty() && link.from_pin == normalize->outputs.front().id))) {
+            if (labels || loss.type == NodeType::CrossEntropyLoss) return {};
+            labels = own_rows = true;
             continue;
         }
         if (i == 0 || connected[i] || link.from_node != order[i - 1]->id || dest.inputs.empty() ||
@@ -126,8 +135,10 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         double parsed = 0;
         return ReadNumber(value, parsed) && parsed == 0;
     };
-    if (label.empty()) return {{}, "CSV training requires a named label column."};
-    if (regression && (param(*order[end - 3], "units", "64") != "1" || LossTargetsLog1p(loss.parameters)))
+    // Parts alike by a column the script does not read: the example loop.
+    if (own_rows && !label.empty() && param(split, "stratified", "true") == "true") return {};
+    if (label.empty() && !own_rows) return {{}, "CSV training requires a named label column."};
+    if (regression && ((!own_rows && param(*order[end - 3], "units", "64") != "1") || LossTargetsLog1p(loss.parameters)))
         return {{}, "CSV regression requires a single Dense output and untransformed numeric targets."};
     bool readable = true;
     const auto excluded = RoleKeptOutColumns(input, label, &readable);
@@ -186,12 +197,13 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         {"std", normalize ? param(*normalize, "std", "1") : "1"},
         {"ratios", {param(split, "train_ratio", "0.8"), param(split, "val_ratio", "0.1"),
                     param(split, "test_ratio", "0.1")}},
-        {"stratified", param(split, "stratified", "true")}, {"split_shuffle", param(split, "shuffle", "true")},
+        {"stratified", own_rows ? "false" : param(split, "stratified", "true")}, {"split_shuffle", param(split, "shuffle", "true")},
         {"split_seed", param(split, "seed", "42")}, {"seed", param(loader, "seed", "42")},
         {"batch_size", param(loader, "batch_size", "32")}, {"epochs", param(loader, "epochs", "10")},
         {"validation_freq", param(loader, "validation_freq", "1")},
         {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")}
     };
+    if (own_rows) settings["answer"] = "input";  // the loss compares the model with the row it read
     if (selected) {
         settings["optimizer"] = selected->name;
         settings["lr"] = selected->rate;
@@ -212,6 +224,7 @@ inline constexpr char kLoader[] = R"PY(
 
 OBJECTIVE = CONFIG["objective"]
 BETA = CONFIG["beta"]
+OWN_ROWS = CONFIG.get("answer") == "input"
 def load_csv(path, *, include_names=False):
     from array import array
     features, labels = array("f"), array("d" if REGRESSION else "q")
@@ -219,13 +232,15 @@ def load_csv(path, *, include_names=False):
     with open(path, encoding="utf-8-sig", newline="") as stream:
         rows = csv.reader(stream, strict=True)
         header = next(rows, [])
-        if len(header) < 2 or len(set(header)) != len(header) or CONFIG["label"] not in header:
+        if len(set(header)) != len(header) or not OWN_ROWS and (len(header) < 2 or CONFIG["label"] not in header):
             raise ValueError(f"Expected distinct feature columns and label {CONFIG['label']!r}")
-        label = header.index(CONFIG["label"])
+        label = header.index(CONFIG["label"]) if CONFIG["label"] in header else -1
         excluded = dict(CONFIG["excluded"])
         indices = [i for i, name in enumerate(header) if i != label and name not in excluded]
         if not indices:
             raise ValueError("No CSV features remain after applying Data Input column roles")
+        if OWN_ROWS and classes != len(indices):
+            raise ValueError(f"The model gives back {classes} numbers, and a row has {len(indices)}")
         if any(excluded.get(name) == "weight" for name in header):
             import warnings
             warnings.warn("Weight columns are excluded. Each row has equal weight, as in Studio.")
@@ -235,8 +250,8 @@ def load_csv(path, *, include_names=False):
             if len(row) != len(header):
                 raise ValueError(f"CSV line {rows.line_num}: wrong column count")
             try:
-                target = (float if REGRESSION else int)(row[label])
-                if excluded:
+                target = 0 if OWN_ROWS else (float if REGRESSION else int)(row[label])
+                if excluded or OWN_ROWS:
                     features.extend(float(row[i]) for i in indices)
                 else:
                     row.pop(label)
@@ -254,7 +269,9 @@ def load_csv(path, *, include_names=False):
     if not len(y) or not np.isfinite(x).all():
         raise ValueError("Expected nonempty, finite float32 features")
     parts = partitions(y)
-    if REGRESSION:
+    if OWN_ROWS:
+        y = x  # the same array: Normalize scales both
+    elif REGRESSION:
         if np.max(np.abs(y)) > np.finfo(np.float32).max:
             raise ValueError("Regression target outside float32 range")
         # Match [B, 1] logits exactly. [B] would broadcast MSE across rows.
@@ -552,7 +569,7 @@ def evaluate(model, x, y, rows):
         output = predict(model, x[ix])
         if REGRESSION:
             errors = output.astype(np.float64) - y[ix]
-            total += (np.abs(errors) if OBJECTIVE == "l1" else np.square(errors)).sum()
+            total += (np.abs(errors) if OBJECTIVE == "l1" else np.square(errors)).sum() / errors.shape[1]
         else:
             total += int((output.argmax(axis=1) == y[ix]).sum())
     return total / len(rows)

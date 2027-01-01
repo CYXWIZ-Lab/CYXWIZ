@@ -30,6 +30,7 @@
 namespace cyxwiz {
 
 class RunObjective;  // training_pass.h
+struct TrainingStepInput;  // training_pass.h
 struct MetricEvaluation;  // metric_learning_evaluation.h
 
 class ArrowDataset;
@@ -176,6 +177,12 @@ struct TestingMetrics {
     std::vector<float> regression_predictions;
     int regression_width = 0;
     std::string regression_note;
+    // Each row's own error, where the model's answer is a row of numbers or a
+    // picture (TOFIX222): the root of its mean squared difference, so the mean
+    // of their squares is test_rmse's. Kept for every row, its values (above)
+    // only up to kMaxKeptRowValues of them; empty for any other answer.
+    std::vector<float> row_errors;
+    static constexpr size_t kMaxKeptRowValues = 128;
     // The dataset row of each sample (as Batch::row_ids), in the table named
     // source_dataset; empty when the test batcher does not report rows.
     std::vector<int64_t> row_ids;
@@ -406,7 +413,9 @@ private:
 
     // The per-row results of one batch from its output (predictions, the
     // confusion matrix, curves, kept inputs; a regression's rows while kept).
-    void KeepRowResults(const Batch& batch, const Tensor& predictions);
+    void KeepRowResults(const TrainingStepInput& step, const Tensor& predictions);
+    // The same of an answer that is a row of numbers or a picture of the batch.
+    void KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions);
     // Records the Projector's layer features during the batch's forward pass
     // (classifiers on a layer stack).
     void WatchLayerFeatures(bool on);

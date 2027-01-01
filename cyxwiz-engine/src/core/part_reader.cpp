@@ -540,6 +540,7 @@ public:
 
     bool Prepare(const PartPreparation& preparation) override {
         format_.longest = 1;
+        format_.shortest = std::numeric_limits<size_t>::max();
         if (IsText(Column())) return Parse(preparation);
         int64_t row = 0;
         for (const auto& chunk : Column().chunks()) {
@@ -547,7 +548,7 @@ public:
                 if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
                 if (chunk->IsNull(i) || !preparation.Uses(static_cast<size_t>(row))) continue;
                 const List list = ListAt(*chunk, i);
-                format_.longest = std::max(format_.longest, static_cast<size_t>(list.length));
+                CountSteps(static_cast<size_t>(list.length));
                 if (format_.dtype == DataType::Float32) continue;
                 WithNumbers(*list.values, [&](const auto* numbers) {
                     for (int64_t k = list.from; k < list.from + list.length; ++k)
@@ -602,6 +603,11 @@ private:
         return list;
     }
 
+    void CountSteps(size_t steps) {
+        format_.longest = std::max(format_.longest, steps);
+        format_.shortest = std::min(format_.shortest, steps);
+    }
+
     bool Parse(const PartPreparation& preparation) {
         parsed_ = {};
         parsed_.starts.reserve(rows_ + 1);
@@ -616,7 +622,7 @@ private:
                 parsed_.values.insert(parsed_.values.end(), numbers.begin(), numbers.end());
             }
             parsed_.EndRow(pin_.cut_after);
-            format_.longest = std::max(format_.longest, static_cast<size_t>(parsed_.Length(static_cast<size_t>(row))));
+            if (preparation.Uses(static_cast<size_t>(row))) CountSteps(static_cast<size_t>(parsed_.Length(static_cast<size_t>(row))));
         });
         parsed_.values.shrink_to_fit();
         return whole;

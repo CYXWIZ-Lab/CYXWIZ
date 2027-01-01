@@ -202,7 +202,7 @@ def one_step(code: str, parts: dict):
     """(model, first output, loss) after one step of the script's example loop
     on the batch `parts`: its setup, then the loop without its comment marks."""
     setup, loop = code.split(LOOP_MARKER)
-    names = re.search(r"for batch_idx, \((.*)\) in enumerate\(train_loader\)", loop).group(1).split(", ")
+    names = re.search(r"for batch_idx, \((.*)\) in enumerate\(train_loader\)", loop).group(1).rstrip(",").split(", ")
     if missing := [n for n in names if n not in parts]:
         raise NoOfflineInput(f"no made-up {', '.join(missing)} for the example loop")
     scope = {"__name__": "__main__"}

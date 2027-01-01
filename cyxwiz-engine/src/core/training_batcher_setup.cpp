@@ -107,8 +107,8 @@ std::string SplitStrataColumn(const TrainingConfiguration& config) {
 }  // namespace
 
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
-                                         const char* log_context) {
-    return SplitPartitionOptions{label_column,
+                                         const char* log_context, const std::shared_ptr<arrow::Schema>& schema) {
+    SplitPartitionOptions options{label_column,
                                  config.train_ratio,
                                  config.val_ratio,
                                  config.test_ratio,
@@ -119,6 +119,15 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  UsesContinuousTargetMetrics(config),
                                  SplitStrataColumn(config),
                                  config.dataset_roles.policy.whole_classes};
+    if (config.target.origin == TargetOrigin::Input) {
+        // No loss reads the label: its shares as it is stored, an empty cell a
+        // share of its own.
+        const auto label = schema && !label_column.empty() ? schema->GetFieldByName(label_column) : nullptr;
+        options.stratified = options.stratified && label;
+        options.quantile_bins = label && arrow::is_floating(label->type()->id());
+        options.missing_is_group = true;
+    }
+    return options;
 }
 
 namespace {
@@ -260,6 +269,8 @@ std::vector<std::string> TrainingFeatureColumnNames(const TrainingConfiguration&
                                                     const std::string& label_column) {
     const std::string label = TrainingLabelColumn(config, label_column);
     const int label_index = schema && !label.empty() ? schema->GetFieldIndex(label) : -1;
+    if (schema && config.target.origin == TargetOrigin::Input)
+        return NumericBatchFeatureColumnNames(schema, {}, kSplitPartitionColumn, config.excluded_feature_columns);
     if (label_index < 0) return {};
     // The label, then a continuous target's ordered columns (the role transform's target width).
     std::vector<int> labels;
@@ -564,7 +575,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
     if (!marked && !config.is_time_series) {
         auto partitioned = AddSplitPartitionColumn(
             dataset ? dataset->GetArrowTable() : nullptr,
-            SharedSplitOptions(config, label_column, "TrainingExecutor Arrow"));
+            SharedSplitOptions(config, label_column, "TrainingExecutor Arrow", dataset ? dataset->GetSchema() : nullptr));
         if (!partitioned.ok()) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " +
                                      partitioned.status().message());
@@ -648,7 +659,6 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
 
     const std::string partition_col = config.is_time_series
         ? kSplitPartitionColumn : "";
-    const bool continuous_target = UsesValueTargets(config);
     const std::string effective_label = TrainingLabelColumn(config, label_column);
     // The row split below decides each batcher's rows (a time series: its
     // partition column); the batchers' own ratio slices are not used.
@@ -668,12 +678,12 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
         // A continuous target is stratified by its quantile bins (owner Q19),
         // a time-to-event target by its event column (owner D7), as in memory.
-        const std::string strata_column = SplitStrataColumn(config);
-        const bool whole_classes = config.dataset_roles.policy.whole_classes;
-        const bool quantile_bins = continuous_target && strata_column.empty() && !whole_classes;
+        const SplitPartitionOptions shared = SharedSplitOptions(config, class_label, "", schema);
+        const bool whole_classes = shared.whole_classes;
+        const bool quantile_bins = shared.quantile_bins && shared.stratify_column.empty() && !whole_classes;
         const std::string stratify = marked              ? std::string()
                                      : whole_classes     ? class_label
-                                     : config.stratified ? (strata_column.empty() ? class_label : strata_column)
+                                     : shared.stratified ? (shared.stratify_column.empty() ? class_label : shared.stratify_column)
                                                          : std::string();
         std::string split_error;
         const auto split = marked

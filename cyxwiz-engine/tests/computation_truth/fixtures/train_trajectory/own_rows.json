@@ -1,0 +1,27 @@
+{
+  "batch_size": 8,
+  "classes": 0,
+  "image_rows": false,
+  "input_shape": [
+    5
+  ],
+  "model": "own_rows",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Wide"
+    },
+    {
+      "module": "layer1",
+      "node": "Narrow"
+    },
+    {
+      "module": "layer2",
+      "node": "Out"
+    }
+  ],
+  "rows": 40,
+  "summary": "rows of 5 numbers, Dense 7 + Tanh, Dense 2, Dense 5; mean squared error against the rows themselves; Adam",
+  "task": "own_input",
+  "token_ids": 0
+}
