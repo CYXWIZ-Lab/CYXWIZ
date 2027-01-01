@@ -10,9 +10,12 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
+#include <compare>
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -22,6 +25,19 @@ namespace {
 
 constexpr const char* kUser = "PictureReader";
 constexpr uint32_t kNoPicture = std::numeric_limits<uint32_t>::max();
+
+// A file as the column names it, in the order of its letters, large and small alike.
+struct NamedFile {
+    std::string letters, file;
+    uint32_t name = 0;
+    auto operator<=>(const NamedFile&) const = default;
+};
+
+// "A.png" and "a.png" are one file where the disk says so, which only such names ask.
+bool SameFile(const NamedFile& a, const NamedFile& b) {
+    std::error_code unknown;
+    return a.file == b.file || (a.letters == b.letters && std::filesystem::equivalent(PathFromText(a.file), PathFromText(b.file), unknown));
+}
 
 class PictureReader final : public TableReader {
 public:
@@ -33,25 +49,28 @@ public:
             throw std::runtime_error("Pin '" + pin_.name + "' gives pictures, and nothing says how large they are: put a Resize after the pin.");
         spec_ = PreparedImageSpecFrom(steps->size);
         steps_ = SplitFixedImageTransforms(steps->changes, steps->cv_steps);
-        const image::ImageShape shape = steps->Shape();
+        image::ImageAugmentation fixed = steps->changes;
+        fixed.ops.resize(fixed.ops.size() - steps_.per_batch.ops.size());
+        pictures_.SetDecoded(CompiledImageShape(fixed, steps->cv_steps, DecodedImageShape(steps->size)));
+        pictures_.SetTransforms(steps_.per_batch);
+        const image::ImageShape shape = pictures_.Shape();
         format_.row = {shape.height, shape.width, shape.channels};
         threads_ = source.run->num_workers;
     }
 
     bool Prepare(const PartPreparation& preparation) override {
-        const std::vector<std::string_view> names = NumberThePictures(preparation);
-        if (preparation.stopped && preparation.stopped()) return false;
-        if (preparation.format_only || names.empty()) return true;
-
         PreparedImageResult prepared;
         {
-            const ImageSetListing files = ListFiles(names);
+            ImageSetListing files;
+            files.files = NumberThePictures(preparation);
+            if (preparation.stopped && preparation.stopped()) return false;
+            if (preparation.format_only || files.files.empty()) return true;
+            files.labels.assign(files.files.size(), 0);
             prepared = PrepareImageSet(files, spec_, steps_.fixed, threads_, LogImageProgress(preparation.stopped));
         }
         if (preparation.stopped && preparation.stopped()) return false;
         if (!prepared.set) throw std::runtime_error(Here() + "its pictures could not be prepared: " + prepared.error);
         pictures_.SetImages(std::move(prepared.set));
-        pictures_.SetTransforms(steps_.per_batch);
         pictures_.KeepOnDevice();
         return true;
     }
@@ -85,7 +104,7 @@ public:
         for (size_t row = 0; row < of_row_.size(); ++row)
             if (of_row_[row] != kNoPicture && lost[of_row_[row]]) rows.push_back(static_cast<uint32_t>(row));
         std::error_code error;
-        const std::string& first = set->Unreadable().front();
+        const std::string& first = set->Files()[of_row_[rows.front()]];
         why = Here() + std::to_string(set->Unreadable().size()) + " of " + std::to_string(set->Count()) + " picture files cannot be read; the first " +
               (std::filesystem::exists(PathFromText(first), error) ? "is damaged or no picture: " : "is not there: ") + first;
         return rows;
@@ -117,9 +136,10 @@ public:
     }
 
 private:
-    // Each row's picture, and the names of the different ones in the order they
-    // come: views into the column. Reads no file.
-    std::vector<std::string_view> NumberThePictures(const PartPreparation& preparation) {
+    // Each row's picture, and the files of the different ones, each once however
+    // its name is written and in an order of their own: tables and pins that name
+    // the same files share a prepared set. Opens no file.
+    std::vector<std::string> NumberThePictures(const PartPreparation& preparation) {
         std::unordered_map<std::string_view, uint32_t> numbers;
         std::vector<std::string_view> names;
         of_row_.assign(rows_, kNoPicture);
@@ -131,21 +151,28 @@ private:
             if (added) names.push_back(at->first);
             of_row_[static_cast<size_t>(row)] = at->second;
         });
-        return names;
-    }
-
-    ImageSetListing ListFiles(const std::vector<std::string_view>& names) const {
         const std::filesystem::path folder = PathFromText(folder_);
-        ImageSetListing files;
-        files.files.reserve(names.size());
-        for (const std::string_view name : names) {
-            const std::filesystem::path file = PathFromText(std::string(name));
+        std::vector<NamedFile> named(names.size());
+        for (uint32_t i = 0; i < named.size(); ++i) {
+            const std::filesystem::path file = PathFromText(std::string(names[i]));
             if (folder_.empty() && !file.is_absolute())
-                throw std::runtime_error(Here() + "it names the picture '" + std::string(name.substr(0, 200)) +
+                throw std::runtime_error(Here() + "it names the picture '" + std::string(names[i].substr(0, 200)) +
                                          "', and the folder of the table's own file, where it is looked for, is not known. Write whole paths.");
-            files.files.push_back(PathText((folder / file).lexically_normal()));
+            NamedFile& one = named[i];
+            one.letters = one.file = PathText((folder / file).lexically_normal());
+            for (char& c : one.letters) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            one.name = i;
         }
-        files.labels.assign(files.files.size(), 0);
+        std::sort(named.begin(), named.end());
+        std::vector<std::string> files;
+        std::vector<uint32_t> file_of(named.size());
+        const NamedFile* last = nullptr;
+        for (const NamedFile& one : named) {
+            if (!last || !SameFile(*last, one)) files.push_back(one.file), last = &one;
+            file_of[one.name] = static_cast<uint32_t>(files.size() - 1);
+        }
+        for (uint32_t& picture : of_row_)
+            if (picture != kNoPicture) picture = file_of[picture];
         return files;
     }
 
