@@ -538,12 +538,12 @@ void Differentiates(const Model& m, const std::string& what) {
                 return score();
             };
             double measured = 0.0;
-            const auto as_measured = [&](float step) {
-                measured = (with(step) - with(-step)) / (2.0 * step);
+            const auto as_measured = [&](float from, float to) {
+                measured = (with(to) - with(from)) / (to - from);
                 return std::abs(measured - made[i]) <= 0.02 * (1.0 + std::abs(measured));
             };
-            // A ReLU that turns on within the step bends the measure, not the gradient: a smaller step leaves it out.
-            if (!as_measured(0.02f) && !as_measured(0.004f))
+            // Another pixel can become a max pool's largest within the step: the gradient is then the slope of one side.
+            if (!as_measured(-0.02f, 0.02f) && !as_measured(-0.004f, 0.0f) && !as_measured(0.0f, 0.004f))
                 wrong += " " + name + "[" + std::to_string(i) + "] " + std::to_string(made[i]) + " measured " + std::to_string(measured);
             ++checked;
         }
