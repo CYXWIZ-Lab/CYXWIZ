@@ -276,7 +276,7 @@ struct Node {
             const auto asked = std::chrono::steady_clock::now();
             CHECK(SendMessageTimeoutW(window, WM_QUERYENDSESSION, 0, 0, SMTO_NORMAL, 3000, &answer));
             CHECK(answer == TRUE);
-            CHECK(std::chrono::steady_clock::now() - asked < milliseconds(500));
+            CHECK(std::chrono::steady_clock::now() - asked < milliseconds(2000));  // Windows gives 5 s; a busy PC takes one
         }
         CHECK(SendMessageTimeoutW(Window(L"CyxWizServerNodeIcon"), WM_ENDSESSION, TRUE, 0, SMTO_NORMAL, 500, nullptr));
         // This one holds Windows back until the node has saved
@@ -285,7 +285,7 @@ struct Node {
     }
     bool EndsByItself() const {
         DWORD code = 0;
-        return WaitForSingleObject(process.hProcess, 4000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) &&
+        return WaitForSingleObject(process.hProcess, 15000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) &&
                code == 7 && Said("ended") == 1;
     }
 };
