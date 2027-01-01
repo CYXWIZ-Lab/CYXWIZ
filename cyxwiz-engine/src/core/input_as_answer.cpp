@@ -1,7 +1,10 @@
 #include "input_as_answer.h"
 
+#include "arrow_dataset.h"
+#include "arrow_number.h"
 #include "column_role_exclusions.h"
 #include "data_types.h"
+#include "dataset_batcher.h"
 #include "error_codes.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
@@ -11,18 +14,21 @@
 #include "model_cut_contract.h"
 #include "noise_removal.h"
 #include "normalize_from_training.h"
+#include "run_pins.h"
 #include "sequence_fusion_presentation.h"
 #include "sequence_paths.h"
 #include "spatial_sequential_head.h"
 #include "weight_match.h"
 
 #include <arrayfire.h>
+#include <arrow/api.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <map>
 #include <queue>
+#include <stdexcept>
 
 #ifdef max
 #undef max
@@ -55,6 +61,35 @@ bool ComparesProbabilities(gui::NodeType loss) {
 // Whether the run's Normalize scales what the loss learns.
 bool NormalizeScales(const TrainingConfiguration& config, const CompiledLoss& loss) {
     return config.preprocessing.has_normalization && (!config.HasFields() || config.preprocessing.norm_part == loss.target_part);
+}
+
+// Whether loss `loss` compares a row of numbers as shares.
+bool ReadsShares(const TrainingConfiguration& config, const CompiledLoss& loss) {
+    return ComparesProbabilities(loss.type) && !loss.target_part.empty() && loss.continuous && !NormalizeScales(config, loss);
+}
+
+// What is wrong with a column that goes from `low` to `high` under such a loss:
+// compared as the model reads them, so the last bit of a scaled double is no fault.
+std::string OutsideShares(const CompiledLoss& loss, const std::string& column, double low, double high) {
+    if (static_cast<float>(low) >= 0.0f && static_cast<float>(high) <= 1.0f) return {};
+    char range[64];
+    std::snprintf(range, sizeof(range), "%g to %g", low, high);
+    return Quoted(loss.label) + " compares values between 0 and 1, and the column " + Quoted(column) + " goes from " + range +
+           ": choose an MSE Loss, or bring the column between 0 and 1 before the Data Split.";
+}
+
+// The run's columns that the pin `part` reads as numbers; none for pictures.
+std::vector<std::string> ColumnsOfField(const TrainingConfiguration& config, const std::string& part) {
+    std::vector<std::string> names;
+    const auto dataset = GraphArrowDataset(config.dataset_name);
+    const auto schema = dataset ? dataset->GetSchema() : nullptr;
+    if (!schema) return names;
+    const auto& pins = config.loader_pins.pins;
+    const SetColumns set = RunSetColumns(config, *schema, config.dataset_roles.train.label_column);
+    for (size_t i = 0; i < pins.size(); ++i)
+        if (pins[i].name == part && pins[i].type == kNumbersType)
+            for (const int at : ColumnsOfPin(pins, i, set)) names.push_back(schema->field(at)->name());
+    return names;
 }
 
 // The edge that brings loss `loss` its prediction.
@@ -319,20 +354,39 @@ void CompileAnswers(const std::vector<gui::MLNode>& nodes, TrainingConfiguration
 
 void CheckAnswersAreShares(const TableColumnSample& sample, TrainingConfiguration& config) {
     for (const CompiledLoss& loss : config.losses) {
-        if (!ComparesProbabilities(loss.type) || loss.target_part.empty() || !loss.continuous || NormalizeScales(config, loss)) continue;
+        if (!ReadsShares(config, loss)) continue;
         const std::vector<bool> read = ColumnsOfPart(config, config.HasFields() ? loss.target_part : std::string(), sample.names);
         for (size_t i = 0; i < read.size(); ++i) {
-            const ColumnSpread& column = sample.columns[i];
-            if (!read[i] || (column.low >= 0.0 && column.high <= 1.0)) continue;
-            char range[64];
-            std::snprintf(range, sizeof(range), "%g to %g", column.low, column.high);
-            Report(config, IssueLevel::Error, loss.node_id, loss.label,
-                   Quoted(loss.label) + " compares values between 0 and 1, and the column " + Quoted(sample.names[i]) + " goes from " + range +
-                       ": choose an MSE Loss, or bring the column between 0 and 1 before the Data Split.",
-                   errors::Compiler::InvalidParameter);
+            const std::string outside = read[i] ? OutsideShares(loss, sample.names[i], sample.columns[i].low, sample.columns[i].high) : "";
+            if (outside.empty()) continue;
+            Report(config, IssueLevel::Error, loss.node_id, loss.label, outside, errors::Compiler::InvalidParameter);
             break;
         }
     }
+}
+
+std::string AnswerOutsideShares(const IBatcher& rows, const TrainingConfiguration& config) {
+    for (const CompiledLoss& loss : config.losses) {
+        if (!ReadsShares(config, loss) || (!config.HasFields() && config.preprocessing_domain == PreprocessingDomain::Image)) continue;
+        const std::vector<std::string> columns = config.HasFields() ? ColumnsOfField(config, loss.target_part) : rows.FeatureColumnNames();
+        std::string outside, error;
+        // Each piece whole: one batcher can hold the rows of every part.
+        const auto look = [&](const std::vector<std::shared_ptr<arrow::ChunkedArray>>& read, const std::vector<int64_t>&, std::string&) {
+            for (size_t i = 0; i < read.size() && outside.empty(); ++i) {
+                double low = std::numeric_limits<double>::infinity(), high = -low;
+                for (const auto& chunk : read[i]->chunks())
+                    for (int64_t at = 0; at < chunk->length(); ++at) {
+                        const double value = ArrowNumberAt(*chunk, at);
+                        low = value < low ? value : low, high = value > high ? value : high;
+                    }
+                outside = OutsideShares(loss, columns[i], low, high);
+            }
+            return outside.empty();
+        };
+        if (!rows.VisitPartColumns(columns, look, error) && outside.empty() && !error.empty()) throw std::runtime_error(error);
+        if (!outside.empty()) return outside;
+    }
+    return {};
 }
 
 std::optional<size_t> ValuesThrough(const TrainingConfiguration& config, int pin, size_t loss, size_t most) {

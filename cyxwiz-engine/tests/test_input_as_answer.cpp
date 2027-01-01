@@ -559,6 +559,36 @@ void TestShares() {
             break;
         }
     Refused(scaled, "Error", "'Scale'", "a BCE after a Normalize");
+
+    // What Compile cannot see stops the run before its first batch: one value
+    // among more than it samples, in the Data, a pin with a name and a Test table.
+    std::vector<std::optional<double>> half(1200000, 0.5), rare = half;
+    rare[600001] = 40.0;
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterArrowTable(TableOf({{"p", Reals(half)}, {"q", Reals(rare)}}), "own_answer_rare");
+    std::vector<std::optional<double>> whole(20, 1.0);
+    for (size_t i = 0; i < whole.size(); i += 2) whole[i] = 0.0;
+    whole[1] = std::nextafter(1.0, 2.0);  // the last bit of a scaled double: 1 as the model reads it
+    registry.RegisterArrowTable(TableOf({{"p", Reals(whole)}, {"q", Reals(whole)}}), "own_answer_shares");
+    Model long_one = Squeezed("", "Data", "Data", 1, T::BCEWithLogits, 2, {{"dataset_name", "own_answer_rare"}});
+    Model named = On("seen: numbers(p, q); more: numbers(p)", {{"dataset_name", "own_answer_rare"}});
+    const int join = named.g.Add(T::Concatenate, "Join", {{"dim", "1"}});
+    named.g.Field("seen", join, 0), named.g.Field("more", join, 1);
+    named.Loss(T::BCEWithLogits, "Error", named.After(named.After(join, T::Dense, "Narrow", Units(1)), T::Dense, "Out", Units(2)), "seen");
+    for (Model* m : {&long_one, &named}) {
+        m->Set("Loader", "batch_size", "100000");
+        const Run late = Train(Compiled(*m), 1);
+        Check(late.batches == 0 && Has(late.error, "compares values between 0 and 1, and the column 'q' goes from 0.5 to 40"),
+              std::string("a BCE on ") + (m == &named ? "a pin" : "the Data") + " with one 40 among 1.2 million rows does not train:" + Shown(late.losses) + late.error);
+    }
+    for (const std::string test : {"own_answer_shares", "own_answer_rare"}) {
+        Model m = Squeezed("", "Data", "Data", 1, T::BCEWithLogits, 2, {{"dataset_name", "own_answer_shares"}});
+        m.g.Link(m.Add(T::DataInput, "Test rows", {{"dataset_name", test}, {"file_category", "tabular"}, {"data_loaded", "true"}}), m.g.split, 0, 2);
+        const auto config = Compiled(m);
+        const Run ends = Train(config, 1);
+        const bool right = test == "own_answer_rare" ? ends.batches == 0 && Has(ends.error, "goes from 0.5 to 40") : ends.error.empty() && ends.batches > 0;
+        Check(!config.HasErrors() && right, "a BCE on rows of 0 and 1, tested on the table " + test + ":" + Shown(ends.losses) + " " + ends.error);
+    }
 }
 
 // The weights that hand a row on as it is: 1 on the diagonal of every square

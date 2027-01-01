@@ -69,12 +69,13 @@ pictures needs no classes for this.
 | All between 0 and 1, such as pixels or shares | the same, or **BCE Loss** after a **Sigmoid**, or **BCE with Logits** without one |
 
 A loss that learns classes is refused, and so is a BCE after a Normalize or on a
-column with values outside 0 to 1.
+column with values outside 0 to 1. Compile looks at part of a large table. The run
+looks at every row before its first batch, and stops when one holds such a value.
 
 Texts and sounds cannot be their own answer: their rows have a length of their own.
-Lists of numbers can when every list has the same length. Set **Shorter rows** of
-the pin to *filled up with 0, to the longest of the set*, so that a Dense can read
-a list as one row.
+Lists of numbers can when every list has the same length and the loss is not a BCE.
+Set **Shorter rows** of the pin to *filled up with 0, to the longest of the set*, so
+that a Dense can read a list as one row.
 
 ## When Compile says that the model can copy
 
