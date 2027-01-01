@@ -21,6 +21,7 @@ struct SpeakPlan {
     std::string mel_output;          // the node that gives the Mel, by name
     std::vector<size_t> regulators;  // its Length Regulators, in config.layers, in run order
     std::vector<size_t> averages;    // its Duration Averages (the pitch), as `regulators`; may be empty
+    std::string text, speaker;       // the parts it reads, by name
     bool reads_speaker = false;
 };
 
@@ -35,8 +36,8 @@ std::vector<TrainedMelOutput> TrainedMelOutputs(const TrainingConfiguration& con
 
 // Why a run without recordings and their text cannot speak.
 inline constexpr const char* kNotTrainedOnSpeech =
-    "it was not trained on speech. Speak needs a model trained on recordings with their text (a paired speech Data "
-    "Input)";
+    "it was not trained on speech. Speak needs a model trained on recordings with their text (a table with a Sound "
+    "and a Text column)";
 
 // The Speak part of `config`, a compiled speech graph. Throws
 // std::runtime_error with what to change when the graph cannot speak.

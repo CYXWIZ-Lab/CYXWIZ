@@ -114,6 +114,21 @@ stream of each pin's own. Where the Picture pins of a graph have different rando
 steps, each step draws from a stream of its own instead (`ReadStepByStep`), so that
 a step both have does the same to a row in both.
 
+A Sound pin's reader (`src/core/sound_reader.h`) is the Engine's own as well. It
+finds the different files of its column once and decodes each of them once
+(`SoundsOfColumn`, over `AudioManifest`), whatever number of rows, columns or
+checks ask for them. Its feature node and the steps before it are the pin's
+`SoundSteps` (`LoaderPins`). The prepared set (`PreparedAudioSet`) and the reader
+of it (`PreparedAudioReader`) are those of a set of recordings, so both give the
+same values for the same files. The values are made and scaled on the device
+(`WriteOnDevice`).
+
+A Number list that counts something in a sound (`counted_in` of its column) is read
+by `src/core/counted_list_reader.h`. It names the Sound pin in `Reads()`, so that
+pin is prepared first, and fits each row's numbers to the steps of its sound. The
+parts `pitch` and `voiced` of a Pitch node have no pin: the sound's reader makes
+their readers (`PartReader::MakePart`).
+
 `BatchField::items` holds which pictures a batch's rows have, for a loss that
 compares rows by item.
 
@@ -304,6 +319,8 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
 | A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; the same files in another order or by other names; files of every kind, missing or damaged; two runs at once | `test_picture_reader` |
+| A table whose cells name sounds gives the batches of a set of those sounds bit for bit; two Sound pins, numbers counted in a sound, pitch, names without extension, files that are missing | `test_sound_reader` |
+| The batches of six speech sets, as recorded before their sounds were read by a pin | `test_sound_batches_recorded` |
 | Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
 | A pin that is the model's input and its answer: compile, train, resume, test, a model that hands a picture on has no error, two pins of one column | `test_input_as_answer` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |

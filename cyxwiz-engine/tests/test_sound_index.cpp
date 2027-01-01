@@ -6,6 +6,7 @@
 // (sound_gallery_presentation.h).
 
 #include "audio_file_test_util.h"
+#include "data_column_test_util.h"
 #include "oracle/oracle_test.h"
 
 #include "../src/core/arrow_dataset.h"
@@ -236,24 +237,35 @@ void TestCategories(const fs::path& project) {
     Check(recordings.Categories().empty() && view.choices.empty() && view.tags.front().empty() && view.shown.size() == 8,
           "a set without labels has no lists, and shows");
 
-    std::string pairs = "audio|text|speaker\n";
-    for (int i = 0; i < 4; ++i)
-        pairs += "clip" + std::to_string(i) + ".wav|Sentence number " + std::to_string(i) + "|" + (i < 2 ? "Ana" : "Ben") + "\n";
-    Write(set / "pairs.csv", pairs);
-    Entry paired;
-    paired.paired = true;
-    paired.labeled_subdirs = false;
-    paired.folder_path = set;
-    paired.csv_path = set / "pairs.csv";
-    paired.target_sr = 8000;
-    paired.clip_mode = cyxwiz::AudioClipMode::Whole;
-    cyxwiz::LoadAudioManifest(paired);
-    const sg::Recordings spoken(BuildSoundIndex(paired));
-    Check(spoken.Categories().size() == 1 && spoken.Categories()[0].name == "speaker", "paired speech is grouped by speaker");
+    // A table whose rows name the recordings.
+    using data_columns_test::Refusal, data_columns_test::TableOf, data_columns_test::Texts, data_columns_test::Whole;
+    cyxwiz::TableSounds sounds;
+    sounds.folder = cyxwiz::PathText(set);
+    sounds.column = "audio";
+    sounds.table = TableOf({{"audio", Texts({"clip0.wav", "clip1", "clip2.wav", "clip3.wav", "clip1.wav", "lost.wav", std::nullopt, "lost.wav"})},
+                            {"text", Texts({"Sentence number 0", "Sentence number 1", "Sentence number 2", "Sentence number 3", "Said again", "Gone", "No sound", "Gone"})},
+                            {"speaker", Texts({"Ana", "Ana", "Ben", "Ben", "Ben", "Ben", "Ben", "Ben"})},
+                            {"take", Whole({1, 2, 1, 2, 1, 2, 1, 2})}});
+    const auto spoken_index = BuildSoundIndex(sounds);
+    const sg::Recordings spoken(spoken_index);
+    Check(spoken_index->Count() == 5 && Found(*spoken_index, "lost.wav") == "Cannot be read" &&
+              Has(spoken_index->Problem(4), "'lost.wav', which is not there"),
+          "each file a table's rows name is there once, and one that is missing says so: " + spoken_index->Problem(4));
+    std::string groups;
+    for (const auto& category : spoken.Categories()) groups += category.name + "(" + std::to_string(category.values.size()) + ") ";
+    Check(groups == "speaker(2) take(2) ", "the columns of few values group them: " + groups);
+    const size_t second = RowOf(*spoken_index, "clip1.wav");
+    Check(spoken_index->Text(second) == "Sentence number 1" && spoken_index->categories[0].of_row[second] == 0,
+          "of a file named twice the first row speaks");
     in.source = &spoken;
     in.search = "NUMBER 2";
-    Check(cyxwiz::samples::Build(in).shown == std::vector<uint32_t>({2}), "its text can be searched");
-    Check(Fact(spoken.Detail(2), "Text") == "Sentence number 2", "and is shown");
+    const size_t third = RowOf(*spoken_index, "clip2.wav");
+    Check(cyxwiz::samples::Build(in).shown == std::vector<uint32_t>({static_cast<uint32_t>(third)}), "the column of texts can be searched");
+    Check(Fact(spoken.Detail(third), "Text") == "Sentence number 2", "and is shown");
+    Check(BuildSoundIndex(sounds)->files_read == 1, "the files are read once; the one that is not there is looked for again");
+    Check(!BuildSoundIndex(sounds, [](size_t, size_t) { return false; }, true), "it can be stopped");
+    sounds.column = "said";
+    Check(Has(Refusal([&] { BuildSoundIndex(sounds); }), "no column 'said'"), "a column that is not there is named");
 }
 
 // A sample at full scale is another number in each format: 8 bits end at 127
@@ -453,6 +465,18 @@ void TestService(const fs::path& project) {
     cyxwiz::BuildSoundIndexInBackground("other", first);
     Check(!cyxwiz::GetSoundIndex(name) && cyxwiz::GetSoundIndexStatus(name).state == State::None, "and its index, with no window open");
     registry.UnloadDataset("other");
+
+    // A table whose rows name recordings.
+    const fs::path folder = few / "a";
+    const auto said = data_columns_test::TableOf({{"file", data_columns_test::Texts({"0.wav", "1.wav"})}, {"said", data_columns_test::Texts({"none", "one"})}});
+    registry.RegisterArrowTable(said, name);
+    const cyxwiz::TableSounds sounds{registry.GetArrowDataset(name)->GetArrowTable(), "file", cyxwiz::PathText(folder)};
+    cyxwiz::BuildSoundIndexInBackground(name, sounds);
+    Check(wait(ready) && rows() == 2 && cyxwiz::GetSoundIndex(name)->Text(1) == "one", "a table's recordings have an index too");
+    registry.RegisterArrowTable(data_columns_test::TableOf({{"file", data_columns_test::Texts({"1.wav"})}}), name);
+    cyxwiz::ReleaseSoundIndexesOfUnloadedSets();
+    Check(!cyxwiz::GetSoundIndex(name) && rows() == -1, "loaded again with other rows, its index and the index's table go");
+    registry.UnloadDataset(name);
 }
 
 // libsndfile has one place for why a file did not open, which every open clears.

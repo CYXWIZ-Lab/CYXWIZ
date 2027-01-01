@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -76,16 +77,17 @@ SavedPins ReadRecordingPins(const std::vector<gui::NodeLink>& links, const gui::
 void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const std::vector<bool>& refused,
                         const RecordingColumns& columns, TrainingConfiguration& config);
 
-// Reads a picture step's settings into a configuration, as of a set of
-// pictures; what is wrong with them is an issue there.
-using PictureStepReader = std::function<void(const gui::MLNode& step, TrainingConfiguration& into)>;
+// Reads the settings of a step on pictures or on sounds into a configuration, as
+// of a set of them; what is wrong with them is an issue there.
+using PinStepReader = std::function<void(const gui::MLNode& step, TrainingConfiguration& into)>;
 
 // Named pins: the parts of the batch, their losses, and what one row of each
-// is, by output pin, for the shapes of the layers.
+// is, by output pin, for the shapes of the layers. `training_path_ids`: the
+// nodes a run uses; empty: all.
 std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,
                                                const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
                                                const gui::MLNode& loader, const GraphKinds& kinds,
-                                               const PictureStepReader& read_picture_step,
+                                               const std::unordered_set<int>& training_path_ids, const PinStepReader& read_step,
                                                GraphCompiler::Purpose purpose, TrainingConfiguration& config);
 // The same pins against the compiled model: its sizes, its layers, its outputs.
 void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& config);

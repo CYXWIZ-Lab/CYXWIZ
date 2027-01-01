@@ -6,6 +6,7 @@
 #include "audio_manifest.h"
 #include "data_loader_presentation.h"
 #include "data_registry.h"
+#include "data_types.h"
 #include "debug_sample_source.h"
 #include "graph_topology_utils.h"
 #include "image_batchers.h"
@@ -13,6 +14,7 @@
 #include "node_value_reader.h"
 #include "normalize_from_training.h"
 #include "parquet_backed_dataset.h"
+#include "part_reader.h"
 #include "path_text.h"
 #include "recordings_batcher.h"
 #include "run_pins.h"
@@ -342,11 +344,13 @@ private:
         const DataPin* pin = manifest_ && manifest_->paired ? PinNamed(name) : nullptr;
         const auto holds = [&](const char* type) { return !label && pin && pin->type == type; };
         const DataPin* of_table = pins_ && !label ? PinNamed(name) : nullptr;
-        const PartReader* pictures = of_table && of_table->type == kPictureType ? pins_->Find(name) : nullptr;
-        const bool from_file = !label && (pictures || image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
+        // A table's cell that names a file is shown as its type shows one.
+        const auto type = of_table ? TypesOfData::Instance().Find(of_table->type) : nullptr;
+        const PartReader* named = type && (type->preview == Preview::Picture || type->preview == Preview::Sound) ? pins_->Find(name) : nullptr;
+        const bool from_file = !label && (named || image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
         const bool words = holds(kTextType), speaker = holds(kCategoryType);
         const std::vector<std::string> texts = label ? std::vector<std::string>() : TextsOf(name, out.row_ids);
-        part.preview = from_file ? (pictures || image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
+        part.preview = from_file ? (named ? type->preview : image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
         // Read from the device only when a cell shows its numbers.
         const void* data = shown > 0 && !from_file && !words && !speaker && texts.empty() ? values.ReadData() : nullptr;
         for (size_t r = 0; r < shown; ++r) {
@@ -355,7 +359,7 @@ private:
                                                     ? &manifest_->rows[static_cast<size_t>(row)] : nullptr;
             Cell cell;
             if (from_file) {
-                cell.file = pictures && row >= 0 ? PathFromText(pictures->FileOfRow(static_cast<size_t>(row))) : FileOf(row);
+                cell.file = named && row >= 0 ? PathFromText(named->FileOfRow(static_cast<size_t>(row))) : FileOf(row);
                 cell.text = r < texts.size() ? texts[r] : row < 0 ? std::string() : batcher_->SourceSampleName(static_cast<size_t>(row));
             } else if (words || speaker) {
                 if (recording) cell.text = words ? recording->text : recording->speaker;

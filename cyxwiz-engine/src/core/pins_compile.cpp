@@ -1,6 +1,7 @@
 #include "pins_compile.h"
 
 #include "arrow_dataset.h"
+#include "audio_features.h"
 #include "classification_decision.h"
 #include "column_role_exclusions.h"
 #include "data_types.h"
@@ -14,10 +15,12 @@
 #include "loss_node_types.h"
 #include "matching_pairs.h"
 #include "parquet_backed_dataset.h"
+#include "paired_speech_text.h"
 #include "path_text.h"
 #include "role_transform.h"
 #include "sequence_length_readers.h"
 #include "sequence_paths.h"
+#include "sound_steps_compile.h"
 #include "spatial_layer_shapes.h"
 #include "split_partitioning.h"
 #include "training_batcher_setup.h"
@@ -269,7 +272,7 @@ void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector
                        "' gives one a row: choose an MSE, L1, Smooth L1 or Huber Loss, or give each number a column of its own "
                        "and the pin the type Numbers");
         } else if (!LossReadsTargetLengths(loss->type)) {
-            const std::string after = target == config.SoundField()      ? "frames"
+            const std::string after = target->type == kSoundType ? "frames"
                                       : config.loader_pins.OfTable()     ? "own steps"
                                                                          : "text";
             Report(config, *loss,
@@ -368,6 +371,11 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
     if (!file.empty()) list.folder = PathText(PathFromText(file).parent_path());
     if (!ReadColumnTypes(Parameter(data_input, kColumnTypesParameter), list.column_types, error)) {
         Report(config, data_input, "The types chosen for the columns of " + Quoted(data_input.name) + " cannot be read: " + error,
+               errors::Compiler::InvalidParameter);
+        return saved;
+    }
+    if (!ReadColumnReading(Parameter(data_input, kColumnReadingParameter), list.readings, error)) {
+        Report(config, data_input, "How the columns of " + Quoted(data_input.name) + " are read cannot be read: " + error,
                errors::Compiler::InvalidParameter);
         return saved;
     }
@@ -505,7 +513,7 @@ namespace {
 // What the wires behind a pin of pictures do to them: one chain of picture
 // steps, then whoever reads the pin.
 void ReadPictureSteps(const DataPin& pin, int pin_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                      const gui::MLNode& loader, const GraphKinds& kinds, const PictureStepReader& read_step,
+                      const gui::MLNode& loader, const GraphKinds& kinds, const PinStepReader& read_step,
                       TrainingConfiguration& config) {
     TrainingConfiguration of_set;  // a set of pictures with these steps
     of_set.preprocessing_domain = PreprocessingDomain::Image;
@@ -548,10 +556,43 @@ void ReadPictureSteps(const DataPin& pin, int pin_id, const std::vector<gui::MLN
 
 }  // namespace
 
+namespace {
+
+// What Compile learns of the sounds once their files are listed (`formats`; null:
+// not yet): their rate, and how long the longest is. The sound of the run's own
+// settings (TrainingConfiguration::audio_preprocessing) is the one a loss
+// learns, else the first that is read, else the first whose steps others count.
+void BindSounds(const PinFormats* formats, const std::vector<gui::MLNode>& nodes, const gui::MLNode& loader, TrainingConfiguration& config) {
+    const auto& pins = config.loader_pins.pins;
+    const SoundSteps* chosen = nullptr;
+    int best = 3;
+    for (size_t i = 0; i < pins.size(); ++i) {
+        const auto found = config.loader_pins.sounds.find(pins[i].name);
+        if (found == config.loader_pins.sounds.end()) continue;
+        AudioPreprocessingConfig& sound = found->second.features;
+        if (formats && i < formats->times.size() && formats->times[i].rate > 0) {
+            const PartReader::TimeOfRows& time = formats->times[i];
+            sound.spec.sample_rate = time.rate;
+            sound.clip_samples = time.longest;
+            found->second.shortest = time.shortest;
+            const gui::MLNode* node = NodeById(nodes, sound.feature_node_id);
+            const gui::MLNode& on = node ? *node : loader;
+            if (std::string warning = EmptyMelBandsWarning(sound, time.rate); !warning.empty())
+                config.issues.push_back({IssueLevel::Warning, on.id, on.name, std::move(warning), errors::Compiler::InvalidParameter});
+        }
+        const bool learned = std::any_of(config.losses.begin(), config.losses.end(), [&](const CompiledLoss& loss) { return loss.target_part == pins[i].name; });
+        const int rank = learned ? 0 : config.fields[i].role != FieldRole::Unwired ? 1 : 2;
+        if (rank < best) best = rank, chosen = &found->second;
+    }
+    if (chosen) config.audio_preprocessing = chosen->features;
+}
+
+}  // namespace
+
 std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std::vector<gui::MLNode>& nodes,
                                                const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
                                                const gui::MLNode& loader, const GraphKinds& kinds,
-                                               const PictureStepReader& read_picture_step,
+                                               const std::unordered_set<int>& training_path_ids, const PinStepReader& read_step,
                                                GraphCompiler::Purpose purpose, TrainingConfiguration& config) {
     const auto& pins = saved.loader.pins;
     config.loader_pins = saved.loader;
@@ -573,8 +614,9 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         config.fields.push_back(std::move(field));
-        // A picture is no answer to copy unseen: a model may learn to draw one from another view of it.
-        named.push_back(is_label ? std::vector<std::string>{label} : pin.type == kPictureType ? std::vector<std::string>{} : pin.columns);
+        // A picture or a sound is no answer to copy unseen: a model may learn to make one from another view of it.
+        const bool a_file = pin.type == kPictureType || pin.type == kSoundType;
+        named.push_back(is_label ? std::vector<std::string>{label} : a_file ? std::vector<std::string>{} : pin.columns);
         if (is_label && std::any_of(reach.target_losses.begin(), reach.target_losses.end(), [&](int id) { return IsTimeToEventLossType(NodeById(nodes, id)->type); }))
             named.back().push_back(config.target.event_column);
         parts.emplace_back(pin.name, reach);
@@ -589,9 +631,11 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     // What follows a pin: the model, a loss or a Normalize.
     std::vector<const gui::MLNode*> normalizes;
     const auto scales = [&](const gui::MLNode& node, size_t i) {
-        if ((pins[i].type != kNumbersType && pins[i].type != kPictureType) || pins[i].from == DataPin::From::Label) {
-            Report(config, node, Quoted(node.name) + " scales numbers and pictures, and the pin " + Quoted(pins[i].name) + " of " + quoted +
-                                     " gives neither: take it off that pin.");
+        if ((pins[i].type != kNumbersType && pins[i].type != kPictureType && pins[i].type != kSoundType) || pins[i].from == DataPin::From::Label) {
+            Report(config, node, Quoted(node.name) + " scales numbers, pictures and the features of sounds, and the pin " + Quoted(pins[i].name) +
+                                     " of " + quoted + " gives none of them: take it off that pin.");
+        } else if (pins[i].type == kSoundType && Parameter(node, "statistics") == "per_clip") {
+            Report(config, node, Quoted(node.name) + ": " + kSpeechPerClipRefusal, errors::Compiler::InvalidParameter);
         } else if (!config.preprocessing.norm_part.empty() && config.preprocessing.norm_part != pins[i].name) {
             Report(config, node, Quoted(node.name) + " scales the pin " + Quoted(pins[i].name) + ", and another Normalize scales " +
                                      Quoted(config.preprocessing.norm_part) + ": a run keeps the values of one. " +
@@ -603,22 +647,36 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     for (size_t i = 0; i < parts.size(); ++i) {
         const PinReach& reach = parts[i].second;
         const bool pictures = pins[i].type == kPictureType && pins[i].from != DataPin::From::Label;
-        // Only which picture a row has is asked of it: no pixel is read.
-        const bool only_which = pictures && !reach.input && reach.target &&
+        const bool sounds = pins[i].type == kSoundType && pins[i].from != DataPin::From::Label;
+        // Only which picture or sound a row has is asked of it: nothing of it is read.
+        const bool only_which = (pictures || sounds) && !reach.input && reach.target &&
                                 std::all_of(reach.target_losses.begin(), reach.target_losses.end(),
                                             [&](int loss) { return LossComparesPairs(NodeById(nodes, loss)->type); });
         if (only_which)
-            Report(config, loader, "The pin " + Quoted(pins[i].name) + " of " + quoted + " only says which rows have the same picture, and nothing reads "
-                                   "its pictures: wire the pin whose pictures the model reads there instead, or set this one's type to Category.",
+            Report(config, loader, "The pin " + Quoted(pins[i].name) + " of " + quoted + " only says which rows have the same " + (sounds ? "sound" : "picture") +
+                                   ", and nothing reads its " + (sounds ? "sounds: wire the pin whose sounds" : "pictures: wire the pin whose pictures") +
+                                   " the model reads there instead, or set this one's type to Category.",
                    errors::Data::ColumnTypeMismatch);
         else if (pictures && config.fields[i].role != FieldRole::Unwired)
-            ReadPictureSteps(pins[i], saved.ids[i], nodes, links, loader, kinds, read_picture_step, config);
+            ReadPictureSteps(pins[i], saved.ids[i], nodes, links, loader, kinds, read_step, config);
+        // Also of one nothing reads: its steps may be what another pin counts.
+        if (sounds && !only_which && saved.ids[i] >= 0) {
+            const size_t errors = config.CountIssues(IssueLevel::Error);
+            ReadSoundSteps(pins[i], saved.ids[i], nodes, links, loader, training_path_ids, read_step, config);
+            if (config.fields[i].role != FieldRole::Unwired && !config.loader_pins.SoundsOf(pins[i].name) && errors == config.CountIssues(IssueLevel::Error))
+                Report(config, loader, "The pin " + Quoted(pins[i].name) + " of " + quoted + ": " + SoundNodesRefusal({}));
+        }
         for (const gui::MLNode* node : reach.steps) {
             if (node->type == gui::NodeType::Normalize) {
                 scales(*node, i);
                 normalizes.push_back(node);
             } else if (pictures && IsPictureStepNode(node->type)) {
                 continue;  // ReadPictureSteps
+            } else if (sounds && IsSoundStepNode(node->type)) {
+                continue;  // ReadSoundSteps
+            } else if (IsSoundStepNode(node->type)) {
+                Report(config, *node, Quoted(node->name) + " works on sounds, and the pin " + Quoted(pins[i].name) + " of " + quoted +
+                                          " gives none: take it off that pin, or set the pin's type to Sound.");
             } else if (IsPictureStepNode(node->type)) {
                 Report(config, *node, Quoted(node->name) + " changes pictures, and the pin " + Quoted(pins[i].name) + " of " + quoted +
                                           " gives none: take it off that pin, or set the pin's type to Picture.");
@@ -697,15 +755,16 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     const std::shared_ptr<const PinFormats> formats = read ? PinFormatsOf(config, table, label) : nullptr;
     if (formats) config.field_rows = formats->rows;
     if (formats && !formats->problem.empty()) Report(config, loader, formats->problem, errors::Data::ColumnTypeMismatch);
+    BindSounds(formats.get(), nodes, loader, config);
     if (formats)
         for (const PinFormats::Shared& shared : formats->shared) {
             if (shared.in_several_parts == 0) continue;
             const gui::MLNode* split = NodeById(nodes, config.data_split_node_id);
             config.issues.push_back({IssueLevel::Warning, split ? split->id : loader.id, split ? split->name : loader.name,
-                                     std::to_string(shared.in_several_parts) + " of the " + std::to_string(shared.things) + " pictures of the pin " +
-                                         Quoted(pins[shared.pin].name) + " are in more than one part of the split: Validation and Test then measure "
-                                         "the model on pictures it has learned. A table whose rows of one picture stand beside each other keeps them "
-                                         "together when Shuffle and Stratified of the Data Split are off.",
+                                     std::to_string(shared.in_several_parts) + " of the " + std::to_string(shared.things) + " " +
+                                         (pins[shared.pin].type == kSoundType ? "sounds" : "pictures") + " of the pin " + Quoted(pins[shared.pin].name) +
+                                         " are in more than one part of the split: Validation and Test then measure the model on what it has learned. "
+                                         "Choose a column that tells them apart as the Data Split's Keep together, and its rows stay in one part.",
                                      errors::Data::InvalidSplit});
         }
     std::map<int, std::vector<size_t>> shapes;
@@ -723,6 +782,16 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
             shape = field.sample_shape = RowShape(*format);
             field.lengths_padded = format->steps;
             if (format->steps && format->ids > 0) field.pad_id = static_cast<int64_t>(format->filler);
+            continue;
+        }
+        if (const SoundSteps* sounds = config.loader_pins.SoundsOf(pins[i].name)) {
+            // How long the sounds are is not known, how wide a step is their node says.
+            shape = field.sample_shape = {purpose == GraphCompiler::Purpose::Training ? size_t{1} : size_t{0}, AudioFeatureBins(sounds->features)};
+            // The files are named by rows that the steps still make: whether they
+            // can be read, and how long they are, is said before a run, not in it.
+            if (field.role != FieldRole::Unwired && config.training_data_needs_pipeline_run && !table && purpose == GraphCompiler::Purpose::Training)
+                Report(config, loader, "The sounds of the pin " + Quoted(pins[i].name) + " are named by rows that the steps before the Data Split still have "
+                                       "to make: run the pipeline once, then train.");
             continue;
         }
         if (pins[i].from == DataPin::From::Columns && pins[i].type == kNumbersType) {
@@ -771,6 +840,8 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
         }
         for (PinRefusal& refusal : ApartRefusals(config, formats->apart))
             Report(config, loader, std::move(refusal.words), errors::Data::RowCountMismatch);
+        for (PinRefusal& refusal : AlignmentRefusals(config, formats->too_few))
+            config.issues.push_back({IssueLevel::Error, refusal.node_id, refusal.node_name, std::move(refusal.words), errors::Data::RowCountMismatch});
         // The first loss's label is checked with every table's.
         for (size_t i = 1; i < config.losses.size(); ++i) {
             const CompiledLoss& loss = config.losses[i];

@@ -3,6 +3,8 @@
 #include "arrow_number.h"
 #include "audio_formats.h"
 #include "count_text.h"
+#include "counted_list_reader.h"
+#include "data_parts.h"
 #include "datasets/class_order.h"
 #include "image_formats.h"
 #include "label_column_resolver.h"
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <mutex>
 #include <random>
 #include <unordered_set>
@@ -31,6 +34,8 @@ namespace {
 
 constexpr size_t kFilesLookedFor = 8;
 constexpr size_t kWordsOfACell = 40;  // characters of a cell on the screen
+constexpr size_t kFoldersLookedIn = 16;       // of those in the folder of the files
+constexpr size_t kEntriesLookedAt = 4096;     // of that folder, to find them
 
 bool IsWhole(double value) { return std::isfinite(value) && std::trunc(value) == value; }
 
@@ -458,9 +463,96 @@ std::string DescribeNumberList(const ColumnSample& s) {
     return s.examples.empty() ? std::string() : s.examples.front() + ": " + Range(least, most, most == 1 ? "number" : "numbers");
 }
 
+// The sound files that cells without an extension name ("LJ001-0001"), in the
+// folder of the files or in one of its own folders. Only a look: the reader
+// finds them deeper too (AudioFileFinder).
+struct SoundsFound {
+    size_t looked_for = 0, found = 0;
+    std::string extension, folder;  // of the first one found
+};
+SoundsFound LookForSounds(const ColumnSample& s) {
+    SoundsFound sounds;
+    if (s.folder.empty()) return sounds;
+    const std::filesystem::path folder = PathFromText(s.folder);
+    std::vector<std::filesystem::path> folders = {folder};
+    std::error_code error;
+    size_t entries = 0;
+    for (std::filesystem::directory_iterator at(folder, error), end; !error && at != end && folders.size() <= kFoldersLookedIn && entries < kEntriesLookedAt;
+         at.increment(error), ++entries) {
+        std::error_code unreadable;
+        if (at->is_directory(unreadable)) folders.push_back(at->path());
+    }
+    std::array<std::string_view, audio_formats::kFormats.size()> extensions;
+    std::transform(audio_formats::kFormats.begin(), audio_formats::kFormats.end(), extensions.begin(), [](const auto& format) { return format.extension; });
+    const size_t step = std::max<size_t>(1, s.texts.size() / kFilesLookedFor);
+    for (size_t i = 0; i < s.texts.size() && sounds.looked_for < kFilesLookedFor; i += step) {
+        const std::string_view cell = TrimmedCell(s.texts[i]);
+        if (!IsUtf8(cell)) continue;
+        const auto there = [&] {
+            for (size_t f = 0; f < folders.size(); ++f)
+                for (size_t e = 0; e < extensions.size(); ++e) {
+                    std::filesystem::path file = folders[f] / PathFromText(std::string(cell));
+                    file += std::string(extensions[e]);
+                    std::error_code missing;
+                    if (!std::filesystem::is_regular_file(file, missing)) continue;
+                    // The next ones are most likely beside it.
+                    std::swap(folders[0], folders[f]);
+                    std::swap(extensions[0], extensions[e]);
+                    return true;
+                }
+            return false;
+        };
+        ++sounds.looked_for;
+        if (there()) ++sounds.found;
+        else if (sounds.found == 0 && sounds.looked_for == 2) break;
+    }
+    if (sounds.found > 0) {
+        sounds.extension = extensions[0];
+        if (folders[0] != folder) sounds.folder = PathText(folders[0].filename());
+    }
+    return sounds;
+}
+
+// What names of sound files without their extension may be: one short cell a
+// row that a file can be called, and few of them twice.
+bool MayNameFiles(const ColumnSample& s) {
+    return !s.label && HoldsText(*s.stored) && !s.texts.empty() && !Repeats(s) && std::all_of(s.texts.begin(), s.texts.end(), [](std::string_view cell) {
+        cell = TrimmedCell(cell);
+        return !cell.empty() && cell.size() <= 200 && cell.front() != '/' && cell.front() != '\\' && cell.find_first_of("<>:\"|?*\n\r\t") == std::string_view::npos &&
+               !image_formats::IsImagePath(cell);
+    });
+}
+
+TypeGuess GuessSoundNames(const ColumnSample& s) {
+    if (!MayNameFiles(s)) return {};
+    const SoundsFound sounds = LookForSounds(s);
+    if (sounds.found > 0) {
+        TypeGuess guess{sounds.found == sounds.looked_for ? type_score::kEveryCell : type_score::kLikely,
+                        "the cells name sound files without their extension (" + sounds.extension + (sounds.folder.empty() ? "" : ", in '" + sounds.folder + "'") + ")", {}};
+        if (!audio_formats::IsReadExtension(sounds.extension))
+            guess.warning = "the Engine does not read " + sounds.extension + " files: convert them (" + audio_formats::ReadFormatsText() + " are read)";
+        return guess;
+    }
+    // An id a row may name files that lie deeper in the folder.
+    const bool ids = !s.folder.empty() && s.facts.distinct == s.facts.non_null && s.facts.non_null > 1 &&
+                     std::all_of(s.texts.begin(), s.texts.end(), [](std::string_view cell) { return TrimmedCell(cell).find(' ') == std::string_view::npos; });
+    if (!ids || LookForNumbers(s).numbers == s.texts.size()) return {};
+    return {type_score::kPossible, "a different name in every row, which may be files without their extension",
+            sounds.looked_for > 0 ? "no sound file of these names is in the folder of the files or in a folder of it" : ""};
+}
+
+std::string DescribeSound(const ColumnSample& s) {
+    if (GuessByExtension(s, audio_formats::IsAudioExtension, "sound files").score > 0.0 || !MayNameFiles(s)) return DescribeFiles(s, "sound files");
+    const SoundsFound sounds = LookForSounds(s);
+    return s.examples.front() + ": " + (sounds.found > 0 ? sounds.extension + " files" : "sound files") +
+           (sounds.looked_for == 0              ? std::string()
+            : sounds.found == sounds.looked_for ? ", all " + std::to_string(sounds.found) + " looked for are there"
+                                                : ", " + std::to_string(sounds.found) + " of " + std::to_string(sounds.looked_for) + " looked for are there");
+}
+
 TypeGuess GuessSound(const ColumnSample& s) {
     TypeGuess guess = GuessByExtension(s, audio_formats::IsAudioExtension, "sound files");
-    if (guess.score == 0.0) return guess;
+    if (guess.score == 0.0) return GuessSoundNames(s);
     for (const std::string_view cell : s.texts) {
         const std::string extension = LowerExtension(TrimmedCell(cell));
         if (!audio_formats::IsAudioExtension(extension) || audio_formats::IsReadExtension(extension)) continue;
@@ -527,7 +619,10 @@ std::vector<TypeOfData> BuiltInTypes() {
                          {"last", "filled up with their last number", true, false},
                          {"set", "filled up with 0, to the longest of the set", false, true}};
     list.cut_unit = "numbers";
-    list.make_reader = MakeNumberListReader;
+    list.make_reader = [](const PartSource& source) {
+        const auto counted = source.reading.find(kCountedInReading);
+        return counted == source.reading.end() || counted->second.empty() ? MakeNumberListReader(source) : MakeCountedListReader(source);
+    };
 
     TypeOfData& picture = types[4];
     picture.id = kPictureType;
@@ -545,13 +640,14 @@ std::vector<TypeOfData> BuiltInTypes() {
     sound.word = "Sound";
     sound.how_found = "the cells name sound files";
     sound.recognise = GuessSound;
-    sound.describe = [](const ColumnSample& s) { return DescribeFiles(s, "sound files"); };
+    sound.describe = DescribeSound;
     sound.join = Join::Fill;
     sound.axes = {"steps", "bands"};
     sound.stored_as = {DataType::Float32};
     sound.shorter_rows = {{"batch", "filled up to the longest", false, false}};
     sound.cut_unit = "steps";
     sound.preview = Preview::Sound;
+    // Its reader decodes files too.
     return types;
 }
 

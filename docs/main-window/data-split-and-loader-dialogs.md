@@ -37,6 +37,23 @@ without a Data Split is split by the same rule at 80 / 10 / 10 with seed 42,
 shuffled. A split that cannot be made (a stratified split over a label with
 empty cells, for example) stops the run with the reason.
 
+### Keep rows together
+
+Rows that belong together can be kept in one part: all recordings of a speaker,
+all visits of a patient, all rows of a day. The model is then tested on ones it
+has never met. Choose the column under **Keep together** in the Data Split's
+Properties, or give the column the use **Group** on the Data Input. The column can
+be a pin of the Data Loader as well.
+
+- Each group goes to the part furthest below its share of the rows. With few
+  groups the shares can differ from the ones you set: Compile says so past 5
+  points.
+- **Stratified** does not apply: the parts are not cut by class.
+- Compile refuses fewer groups than parts, and cross-validation with such a
+  column. A row without a value in the column is refused too: fill it, or leave
+  the row out with a Row Filter.
+- A table on disk is split the same way as the same table in memory.
+
 An old graph using Data Boundary v1 shows a caution and **Migrate graph to
 Dataset v2**. The split the model trained with is kept with the model and
 its checkpoints, so a test reads the part it never saw; see
@@ -151,8 +168,8 @@ pictures and the other columns of the same rows.
 - Each picture is read once, at its Resize size, when the run starts, and kept in
   the project's `cache/images`. Compile reads none. It says when a picture is in
   more than one part of the split, because the scores would then be of pictures
-  the model has learned. To keep the rows of a picture in one part, put them beside
-  each other in the table and turn **Shuffle** and **Stratified** of the Data Split off.
+  the model has learned. To keep the rows of a picture in one part, choose its column
+  under **Keep together** of the Data Split.
 - An empty cell is a missing value like any other. A file that is not there, or
   is damaged, leaves its rows out of their part: the Console gives the number and
   the first name.
@@ -163,6 +180,31 @@ it at Compile.
 
 The example `examples/cyxgraph/pictures_and_texts/` learns which caption belongs
 to which picture.
+
+### Sounds beside other columns
+
+A table can name a sound file in each row in the same way, beside a text, a
+speaker or numbers. Give that column a pin of type **Sound**.
+
+- A name is looked for as a picture's is. It may leave out the extension:
+  `LJ001-0001` finds `LJ001-0001.wav`, `.flac` or `.mp3`.
+- Put a **feature node** (Mel Spectrogram, Spectrogram, MFCC, Kaldi Filterbank or
+  Chroma) after the pin, then **Normalize**. Each Sound pin has its own. Compile
+  refuses a pin without one: the samples themselves are not read from a pin.
+- Each row has a length of its own. A batch is filled up to its longest row, and
+  the layers behind the pin read the lengths.
+- Each file is opened once, however many rows name it. Its features are made when
+  the run starts, and kept in the project's `cache/audio`.
+- All files are read at one sample rate: the one set for the column on the Data
+  Input, or the one that most of them have.
+- A **Number list** can count something in the sound of its row, such as how long
+  each character of a text lasts. The Data Input says what it counts
+  (**Counted in**); the numbers then become frames of the feature node.
+- An empty cell is a missing value. A file that is not there, or is damaged, leaves
+  its rows out of their part: the Console gives the number and the first name.
+
+A graph with a Sound pin trains on this computer. See
+[Speech data](../user-guide/training/speech-data.md) for a model that speaks.
 
 ### See a batch
 

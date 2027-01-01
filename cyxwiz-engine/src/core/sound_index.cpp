@@ -2,15 +2,19 @@
 
 #include "algorithms/sequential_mono_reader.h"
 #include "audio_clip_list.h"
+#include "data_types.h"
 #include "datasets/class_order.h"
 #include "path_text.h"
 #include "project_cache_dir.h"
 #include "sha256_digest.h"
+#include "sound_reader.h"
+#include "table_part_reader.h"
 #include "worker_pool.h"
 
 #include <cyxwiz/audio_processing.h>
 
 #include <arrow/api.h>
+#include <arrow/compute/api.h>
 #include <arrow/io/api.h>
 #include <arrow/ipc/api.h>
 #include <spdlog/spdlog.h>
@@ -216,13 +220,14 @@ struct KeptFacts {
 };
 using Kept = std::unordered_map<std::string, KeptFacts>;  // by the path inside the folder
 
-// One file per set, named by where the set comes from; the rows carry what
-// says whether they still hold. With the manifests' extension: both are what
-// the recordings hold, and AudioCacheRules keeps them alike.
-fs::path KeptPath(const DataRegistry::AudioDatasetEntry& entry) {
+// One file per set, named by where the set comes from (`names`: its labels file,
+// or its table's column); the rows carry what says whether they still hold. With
+// the manifests' extension: both are what the recordings hold, and
+// AudioCacheRules keeps them alike.
+fs::path KeptPath(const DataRegistry::AudioDatasetEntry& entry, const std::string& names) {
     Sha256Hasher hasher;
     std::string digest, error;
-    const std::string source = std::string(kFormat) + '\n' + PathText(entry.folder_path) + '\n' + PathText(entry.csv_path);
+    const std::string source = std::string(kFormat) + '\n' + PathText(entry.folder_path) + '\n' + names;
     if (!hasher.Update(source, error) || !hasher.Finish(digest, error))
         throw std::runtime_error("the sound index's name cannot be computed: " + error);
     return ProjectCacheDir("audio") / ("sounds_" + digest.substr(0, 32) + ".cyxaudio");
@@ -469,6 +474,34 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
     }
 }
 
+// A table's columns beside the one that names the recordings, a row of `rows`
+// per recording.
+void ReadTableColumns(const arrow::Table& rows, const std::string& sound, SoundIndex& index) {
+    const auto count = static_cast<size_t>(rows.num_rows());
+    const std::vector<int64_t> looked_at = SampleRowsOf(count);
+    for (int c = 0; c < rows.num_columns(); ++c) {
+        const std::string& name = rows.schema()->field(c)->name();
+        const auto column = WithoutDictionary(rows.column(c));
+        const auto stored = column->type()->id();
+        if (name == sound || !(IsText(*column) || stored == arrow::Type::BOOL || arrow::is_integer(stored))) continue;
+        const std::vector<TypeChoice> types = TypesOfColumn(SampleColumn(name, rows.column(c), looked_at));
+        const std::string type = types.empty() ? std::string() : types.front().type->id;
+        const auto texts = arrow::compute::Cast(column, arrow::large_utf8());
+        if (!texts.ok()) continue;
+        std::vector<std::string_view> cells;
+        cells.reserve(count);
+        ForEachText(*texts->chunked_array(), {}, [&](int64_t, std::string_view cell) { cells.push_back(TrimmedCell(cell)); });
+        samples::Category category = CategoryOf(Utf8(name), cells);
+        const size_t values = category.values.size();
+        if (values >= 2 && (type == kCategoryType || (values <= kMostCategoryValues && values * 2 <= count))) {
+            index.categories.push_back(std::move(category));
+        } else if (type == kTextType && index.texts.empty()) {
+            index.texts.reserve(count);
+            for (const std::string_view cell : cells) index.texts.push_back(Utf8(std::string(cell)));
+        }
+    }
+}
+
 // ---- What the facts say ----
 
 void Judge(SoundIndex& index) {
@@ -567,10 +600,11 @@ std::string SoundIndex::Problem(size_t row) const {
     return why.empty() ? facts[row].error : why;
 }
 
-std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
-                                                  const SoundIndexProgress& progress, bool again, int threads,
-                                                  HeardSounds* heard) {
-    if (!entry.manifest) throw std::runtime_error("the recordings are not loaded: press Apply on the Data Input");
+namespace {
+
+// The index without what the columns say; null when it was stopped.
+std::shared_ptr<SoundIndex> HearAll(const DataRegistry::AudioDatasetEntry& entry, const std::string& names,
+                                    const SoundIndexProgress& progress, bool again, int threads, HeardSounds* heard) {
     auto index = std::make_shared<SoundIndex>();
     index->folder = entry.folder_path;
     index->manifest = entry.manifest;
@@ -603,7 +637,7 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
     // Without a size and a time nothing says that the file is still the same
     // (the listing found none): read every time.
     const auto can_keep = [&](size_t r) { return index->bytes[r] > 0 || written[r] != 0; };
-    const fs::path path = KeptPath(entry);
+    const fs::path path = KeptPath(entry, names);
     Kept kept = again ? Kept{} : ReadKept(path);
     size_t used = 0;     // of those kept
     bool fresh = false;  // something to keep that was not
@@ -666,8 +700,68 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
             index->facts[r] = index->facts[same];
             index->bytes[r] = index->bytes[same];
         }
+    return index;
+}
 
+}  // namespace
+
+std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatasetEntry& entry,
+                                                  const SoundIndexProgress& progress, bool again, int threads,
+                                                  HeardSounds* heard) {
+    if (!entry.manifest) throw std::runtime_error("the recordings are not loaded: press Apply on the Data Input");
+    auto index = HearAll(entry, PathText(entry.csv_path), progress, again, threads, heard);
+    if (!index) return nullptr;
     ReadCategories(entry, *index);
+    Judge(*index);
+    return index;
+}
+
+std::shared_ptr<const SoundIndex> BuildSoundIndex(const TableSounds& sounds, const SoundIndexProgress& progress, bool again, int threads) {
+    const auto column = sounds.table ? sounds.table->GetColumnByName(sounds.column) : nullptr;
+    if (!column) throw std::runtime_error("the table has no column '" + sounds.column + "' of sounds");
+    bool stopped = false;
+    std::shared_ptr<const ColumnSounds> found;
+    try {
+        found = SoundsOfColumn(column, sounds.folder, sounds.sample_rate, [&](size_t, size_t) { return !(stopped = stopped || (progress && !progress(0, 0))); }, true);
+    } catch (const std::exception&) {
+        if (stopped) return nullptr;
+        throw;
+    }
+
+    // Each file, then each name without one, and the first row of each.
+    DataRegistry::AudioDatasetEntry entry = found->entry;
+    auto manifest = std::make_shared<AudioManifest>(entry.manifest ? *entry.manifest : AudioManifest{});
+    const size_t files = manifest->rows.size();
+    std::vector<int64_t> first(files, -1);
+    const auto names = WithoutDictionary(column);
+    if (!IsText(*names)) throw std::runtime_error("the column '" + sounds.column + "' holds no names of files");
+    std::unordered_map<std::string_view, size_t> missing;
+    ForEachText(*names, {}, [&](int64_t row, std::string_view cell) {
+        const uint32_t file = found->of_row[static_cast<size_t>(row)];
+        if (file != kNoName) {
+            if (first[file] < 0) first[file] = row;
+            return;
+        }
+        cell = TrimmedCell(cell);
+        if (cell.empty() || !missing.emplace(cell, manifest->rows.size()).second) return;
+        AudioManifestRow& gone = manifest->rows.emplace_back();
+        gone.path = std::string(cell);
+        gone.unusable = WhyNoSound(*found, *names, static_cast<size_t>(row));
+        first.push_back(row);
+    });
+    for (AudioManifestRow& file : manifest->rows) file.label = -1;
+    manifest->class_names.clear();
+    entry.manifest = manifest;
+    if (manifest->rows.empty()) throw std::runtime_error("no cell of the column '" + sounds.column + "' names a file");
+
+    auto index = HearAll(entry, "column " + sounds.column, progress, again, threads, nullptr);
+    if (!index) return nullptr;
+    arrow::Int64Builder rows;
+    std::shared_ptr<arrow::Array> taken;
+    if (auto status = rows.AppendValues(first); !status.ok() || !(status = rows.Finish(&taken)).ok()) throw std::runtime_error(status.ToString());
+    const auto beside = arrow::compute::Take(sounds.table, taken);
+    if (!beside.ok()) throw std::runtime_error("the table's rows cannot be read: " + beside.status().message());
+    ReadTableColumns(*beside->table(), sounds.column, *index);
     Judge(*index);
     return index;
 }

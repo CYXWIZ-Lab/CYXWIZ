@@ -33,7 +33,7 @@ row_errors::OwnUnits UnitsOf(const TrainingConfiguration& config, const Compiled
     units.log1p = config.HasFields() && loss.continuous && LossTargetsLog1p(loss.params);
     const GraphPreprocessingConfig& steps = config.preprocessing;
     // A sound's Normalize may scale by bin or by clip: its rows stay as the loss saw them.
-    if (!NormalizeScales(config, loss) || config.preprocessing_domain == PreprocessingDomain::Audio) return units;
+    if (!NormalizeScales(config, loss) || config.preprocessing_domain == PreprocessingDomain::Audio || config.loader_pins.SoundsOf(loss.target_part)) return units;
     const bool several = (pictures || steps.norm_per_column) && !steps.norm_channel_mean.empty() && steps.norm_channel_mean.size() == steps.norm_channel_std.size();
     units.mean = several ? std::vector<double>(steps.norm_channel_mean.begin(), steps.norm_channel_mean.end()) : std::vector<double>{steps.norm_mean};
     if (several)

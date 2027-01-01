@@ -675,7 +675,7 @@ private:
             // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
-                for (const CompiledFieldPin* part : {text_part, config_.SoundField()})
+                for (const CompiledFieldPin* part : {text_part, config_.AlignedSound(layer)})
                     if (part) ReadLengths(unit, part->name);
             } else if (layer.type == T::DurationAverage) {
                 if (text) ReadLengths(unit, text_part->name);
@@ -838,7 +838,7 @@ private:
                 unit["shapes"] = Json::array({l->input_shape, l->output_shape});
                 unit["dims"] = l->dims;
                 unit["extension"] = Json::array({l->extension_type_id, l->extension_version});
-                unit["frames_part"] = l->frames_part;
+                unit["frames_part"] = l->type == T::LengthRegulator ? l->frames_part : std::string();
             }
             model["units"].push_back(std::move(unit));
         }

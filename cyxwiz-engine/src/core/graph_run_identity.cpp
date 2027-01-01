@@ -79,7 +79,8 @@ bool IsAbsentDefault(const std::string& key, const std::string& value) {
         {"selected_columns", {"", "[]"}}, {"force_disk_backed", {"false"}}, {"folder_path", {""}},
         {"archive_member", {""}},       {"json_path", {""}},          {"label_column", {""}},
         {"source_type", {"file"}},      {"skip_rows", {"0"}},         {"max_rows", {"0"}},
-        {"decimal_point", {"."}},       {"column_types", {""}}};
+        {"decimal_point", {"."}},       {"column_types", {""}},       {"column_reading", {""}},
+        {"group_column", {""}}};
     const auto it = kDefaults.find(key);
     return it != kDefaults.end() && it->second.count(value) > 0;
 }

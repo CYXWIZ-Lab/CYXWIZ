@@ -109,11 +109,10 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileSoundParts(const std::v
             on_other = node;
             const gui::NodeLink* other = IsSoundLossType(loss.type) ? LinkInto(links, targets) : nullptr;
             if (!other) continue;  // no sound loss, or an unwired pin: the required-input check's
-            const bool speech = config.HasFields();
             refuse(*node, Quoted(node) + " compares the prediction with clean clips, and its Targets come from " +
                               Quoted(NodeById(nodes, other->from_node)) +
-                              (speech ? ", which gives paired speech: open the recordings as Audio, and wire Targets from "
-                                        "what feeds an Audio Augmentation's Audio pin"
+                              (config.HasFields() ? ", which gives a table's columns: open the recordings as Audio, and wire Targets from "
+                                                    "what feeds an Audio Augmentation's Audio pin"
                                       : ", which gives no sound: wire them from what feeds the Audio Augmentation's Audio "
                                         "pin"));
             sound_loss_refused = true;
