@@ -518,6 +518,31 @@ void TestResume(const fs::path& work) {
     Check(!changed.error.empty(), "it does not go on with a pin that reads another column: " + changed.error);
 }
 
+// A model that is given its answer learns to copy it, whichever pin gives it.
+void TestAnswerAsInput() {
+    const auto graph = [](const std::string& pins, const Params& data, const std::string& answer, T loss = T::MSELoss) {
+        Model m = On(pins, {}, data);
+        m.Loss(loss, "Error", m.After(m.OnPin("in", T::Dense, "Hidden", {{"units", "4"}}), T::Dense, "Out", {{"units", "1"}}), answer);
+        return m;
+    };
+    const Params by_y = {{"label_column", "y"}};
+    Refused(graph("in: numbers(a, y); answer: numbers(y)", {}, "answer"), "Error", "learns to copy it", "a column that one pin gives the model and another the loss");
+    Refused(graph("text: text(t); in: numbers(a, y); answer: numbers(*label)", by_y, "answer"), "Error", "'y'", "the label's column among the model's inputs");
+    Refused(graph("in: numbers(a, y); answer: numbers(*label)", by_y, "answer"), "Error", "'y'", "and where the two pins are Data and Labels by other names");
+    Check(!Compiled(graph("in: numbers(a, b); answer: numbers(y)", {}, "answer")).HasErrors(), "other columns are not");
+
+    const Params event = {{"label_column", "y"}, {"event_column", "often"}};
+    const auto fits = Compiled(graph("text: text(t); in: numbers(a, b); answer: numbers(*label)", event, "answer", T::CoxLoss));
+    Check(!fits.HasErrors(), "a time and its event are learned by pins" + Errors(fits));
+    Refused(graph("text: text(t); in: numbers(a, often); answer: numbers(*label)", event, "answer", T::CoxLoss), "Error", "'often'", "the event's column among the inputs");
+
+    // What one loss learns may be given to the prediction of another.
+    Model two = On("a: numbers(a, b); kind: category(label); Labels: category(*label); y: numbers(y)");
+    two.Loss(T::CrossEntropyLoss, "Kind", two.OnPin("a", T::Dense, "Kinds", {{"units", "3"}}), "Labels");
+    two.Loss(T::MSELoss, "Error", two.After(two.OnPin("kind", T::Embedding, "Known", {{"num_embeddings", "3"}, {"embedding_dim", "4"}}), T::Dense, "Out", {{"units", "1"}}), "y");
+    Check(!Compiled(two).HasErrors(), "an answer may be given to the prediction of another loss:" + Errors(Compiled(two)));
+}
+
 void TestRunTest() {
     const auto config = Compiled(TwoCategories());
     const Run run = Train(config, 12);
@@ -709,6 +734,7 @@ int main() {
         TestTrains();
         TestTokenizer();
         TestNormalize();
+        TestAnswerAsInput();
         TestResume(work);
         TestRunTest();
         TestShown();
