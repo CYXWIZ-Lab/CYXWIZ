@@ -122,6 +122,7 @@ struct ApplyContext {
     int skip_rows = 0;
     int64_t max_rows = 0;                 // 0 means "all rows"
     std::vector<std::string> selected_columns; // empty means all columns
+    std::vector<std::string> as_written;       // the columns a CSV or TSV file is read with as it has them (ColumnsAsWritten)
     bool force_disk_backed = false;
     bool json_lines = false;
     int excel_sheet_idx = 0;

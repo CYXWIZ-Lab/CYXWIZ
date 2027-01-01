@@ -211,6 +211,13 @@ follows the data, also after the file changed. When the plugin of a chosen
 type is not loaded, the row says so: load the plugin again, or choose
 another type.
 
+In a CSV or TSV file, a column you give the type Text, Picture or Sound is
+read as it is written. `007` keeps its zeros, so a column of digits can be a
+text or name sound files such as `0001.wav`, and a text that is the word `nan`
+or `NA` stays a text. Only an empty cell is missing there, and the words under
+**Missing values** on the **Source** tab. **Apply** reads the file again when
+such a choice changes how it is read.
+
 ### What a column is used for
 
 Under the types, **Used as** has the uses:

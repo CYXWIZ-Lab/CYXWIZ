@@ -1177,15 +1177,7 @@ RecordingsAsTable ReadRecordingsAsTable(const Parameters& params, const std::fil
         columns.types[text] = kTextType;
         if (!was.lowercase) columns.readings[text][kLowerCaseReading] = "false";
     }
-    const std::string speaker = column(PairedSpeechRole::Speaker, was.speaker_column);
-    if (!speaker.empty()) columns.types[speaker] = kCategoryType;
-    if (!was.group_column.empty()) {
-        const std::string group = column(PairedSpeechRole::Group, was.group_column);
-        if (!group.empty() && group != speaker) columns.roles[group] = "group";
-        if (!group.empty())
-            table.notes.push_back("The rows of one '" + group + "' stayed in one part of the Data Split. A table's Data Split does not read a group yet: "
-                                  "such rows can now be in Train and in Validation.");
-    }
+    if (const std::string speaker = column(PairedSpeechRole::Speaker, was.speaker_column); !speaker.empty()) columns.types[speaker] = kCategoryType;
     if (was.durations == AudioDurationsMode::Column) {
         if (const std::string durations = column(PairedSpeechRole::Durations, was.durations_column); !durations.empty()) {
             columns.types[durations] = kNumberListType;
@@ -1196,6 +1188,11 @@ RecordingsAsTable ReadRecordingsAsTable(const Parameters& params, const std::fil
                 reading[kCountedRateReading] = std::to_string(was.durations_count.rate);
             }
         }
+    }
+    if (!was.group_column.empty()) {
+        const std::string group = column(PairedSpeechRole::Group, was.group_column);
+        if (columns.types.count(group)) table.group = group;
+        else if (!group.empty()) columns.roles[group] = "group";
     }
     // Only these were read.
     for (int i = 0; i < static_cast<int>(names.size()); ++i)

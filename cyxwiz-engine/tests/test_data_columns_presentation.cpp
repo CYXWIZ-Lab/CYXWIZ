@@ -433,6 +433,61 @@ void TestType() {
 }
 
 // "Which columns are read from the file at all": selected_columns.
+// A column of a CSV file may be read as numbers or as it is written.
+void TestBothReadings() {
+    std::printf("A file read both ways\n");
+    const auto ids = [](const std::vector<TypeOption>& options) {
+        std::string text;
+        for (const TypeOption& option : options) text += (text.empty() ? "" : " ") + option.id + (option.best ? "*" : "");
+        return text;
+    };
+    const std::vector<std::pair<std::string, Column>> typed = {{"code", Whole({7, 12, 7, 42})}, {"word", Texts({"one", std::nullopt, "two", "two"})}};
+    const std::vector<std::pair<std::string, Column>> plain = {{"code", Texts({"007", "012", "007", "042"})}, {"word", Texts({"one", "nan", "two", "two"})}};
+    FileLooks read;
+    read.found = LookAtColumns(*TableOf(typed));
+    read.written = LookAtColumns(*TableOf(plain));
+    const auto as_found = LooksOf(read, {});
+    Check(as_found.size() == 2 && as_found[0].example == "7" && ids(read.found[0].options).find("text") == std::string::npos, "the cells are those of the load: " + as_found[0].example);
+    Check(ids(as_found[0].options).rfind(ids(read.found[0].options) + " text", 0) == 0, "numbers can be texts too, and are still taken for what they were: " + ids(as_found[0].options));
+    Check(ids(as_found[1].options) == ids(read.found[1].options) && as_found[1].missing == read.found[1].missing, "a text has the types it had: " + ids(as_found[1].options));
+
+    const auto as_texts = LooksOf(read, {"code", "word"});
+    Check(as_texts[0].example == "007" && as_texts[1].missing == "0", "chosen as Text, the cells are as they are written: " + as_texts[0].example + ", missing " + as_texts[1].missing);
+    Check(ids(as_texts[0].options) == ids(as_found[0].options), "and the way back to numbers stays: " + ids(as_texts[0].options));
+
+    // The loaded table is known from more rows than the start of its file.
+    read.loaded = LookAtColumns(*TableOf({{"code", Whole({7, 12, 7, 42, 99})}, {"word", Texts({"one", std::nullopt, "two", "two", "six"})}}));
+    Check(LooksOf(read, {})[0].distinct == read.loaded[0].distinct && LooksOf(read, {})[1].distinct == read.loaded[1].distinct, "a loaded column is what the whole table says");
+    Check(LooksOf(read, {"code"})[0].example == "007", "one that is to be read again as text shows the file's cells until then");
+    read.loaded = LookAtColumns(*TableOf({{"code", Texts({"007", "012", "007", "042", "099"})}}));
+    read.part = true;
+    const auto part = LooksOf(read, {"code"});
+    Check(part.size() == 2 && part[0].example == "007" && part[0].distinct == read.loaded[0].distinct && ids(part[0].options) == ids(as_found[0].options),
+          "loaded as text, it says what the whole table holds, and the numbers it would be: " + ids(part[0].options));
+    Check(LooksOf(read, {})[0].example == "7", "and it is numbers again when the choice goes, before it is loaded so");
+
+    // Two columns of one name keep their places.
+    read = {};
+    read.found = LookAtColumns(*TableOf({{"a", Whole({1, 2})}, {"a", Whole({30, 40})}}));
+    read.written = LookAtColumns(*TableOf({{"a", Texts({"01", "02"})}, {"a", Texts({"30", "40"})}}));
+    Check(LooksOf(read, {}).size() == 2 && LooksOf(read, {})[1].example == "30", "a second column of a name stays as it is");
+    read.found.clear();
+    Check(LooksOf(read, {}).empty(), "nothing read, no columns");
+
+    ColumnsFacts facts;
+    read = {};
+    read.found = LookAtColumns(*TableOf(typed));
+    read.written = LookAtColumns(*TableOf(plain));
+    facts.looks = LooksOf(read, {});
+    Check(Choice(TypeChoicesOf(facts, RowOf(facts, "code")), "text").can_read, "Text can be chosen for a column of digits");
+    SetType(facts, RowOf(facts, "code"), "text");
+    Check(facts.saved.types == Parameters{{"code", "text"}}, "and is saved");
+    facts.looks = LooksOf(read, ColumnsReadAsWritten(facts.saved.types));
+    Check(RowOf(facts, "code").type.id == "text", "the row says so");
+    SetType(facts, RowOf(facts, "code"), "numbers");
+    Check(facts.saved.types.empty(), "Numbers, what it is found to be, leaves nothing saved");
+}
+
 void TestLoaded() {
     ColumnsFacts facts = FactsOf({{"a", Reals({1, 2})}, {"b", Reals({1, 2})}, {"c", Reals({1, 2})}, {"y", Whole({0, 1})}}, "y");
     SetLoaded(facts, RowOf(facts, "b"), false);
@@ -763,6 +818,7 @@ int main() {
         TestLabel();
         TestSteps();
         TestType();
+        TestBothReadings();
         TestLoaded();
         TestAnotherFile();
         TestCounts();

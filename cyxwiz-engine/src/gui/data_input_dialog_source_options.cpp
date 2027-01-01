@@ -474,7 +474,8 @@ void DataInputDialog::RenderFormatOptions() {
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Comma-separated values treated as null before type inference.\n"
-                              "Example: na,?,missing. Arrow standard null spellings remain enabled.");
+                              "Example: na,?,missing. Arrow standard null spellings remain enabled,"
+                              "\nexcept in a column you give the type Text, Picture or Sound.");
         }
         ImGui::TextDisabled("Reads UTF-8 (a byte order mark is skipped).");
     }

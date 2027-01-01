@@ -389,11 +389,15 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
 }
 
 std::vector<std::string> ColumnsAsWritten(const std::map<std::string, std::string>& data_input) {
-    std::vector<std::string> columns;
     std::map<std::string, std::string> types;
     std::string error;
     const auto chosen = data_input.find(kColumnTypesParameter);
-    if (chosen == data_input.end() || !ReadColumnTypes(chosen->second, types, error)) return columns;
+    if (chosen == data_input.end() || !ReadColumnTypes(chosen->second, types, error)) return {};
+    return ColumnsReadAsWritten(types);
+}
+
+std::vector<std::string> ColumnsReadAsWritten(const std::map<std::string, std::string>& types) {
+    std::vector<std::string> columns;
     for (const auto& [column, type] : types)
         if (const auto entry = TypesOfData::Instance().Find(type); entry && entry->as_written) columns.push_back(column);
     return columns;

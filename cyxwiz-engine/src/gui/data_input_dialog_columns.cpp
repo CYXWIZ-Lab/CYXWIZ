@@ -17,6 +17,7 @@
 #include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
+#include "../core/speaker_layers.h"
 
 #include <spdlog/spdlog.h>
 
@@ -161,13 +162,16 @@ void DataInputDialog::RenderOldRecordings() {
     }
     cyxwiz::ui::NoticeLine("This graph was saved by an older version, with recordings and their texts as one use of a file. They are columns of a table now, "
                            "shown here as they were read. Apply saves them so; until then the graph cannot train.", t.accent);
-    for (const std::string& note : old_recordings_->notes) cyxwiz::ui::NoticeLine(note, t.warning);
 }
 
 void DataInputDialog::FollowOldRecordings(const cyxwiz::audio_input_view::RecordingsAsTable& old) {
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
     std::vector<std::pair<int, std::string>> changed;
+    std::vector<int> splits;  // that divide its rows
+    if (!old.group.empty())
+        for (const MLNode& node : nodes)
+            if (node.type == NodeType::DataSplit && DataInputUpstreamOf(node, nodes, links) == node_) splits.push_back(node.id);
     for (const MLNode* loader : DataLoadersOf(*node_, nodes, links)) {
         if (!HasSavedPins(*loader)) continue;
         const std::string& saved = loader->parameters.at(cyxwiz::kPinsParameter);
@@ -175,6 +179,8 @@ void DataInputDialog::FollowOldRecordings(const cyxwiz::audio_input_view::Record
     }
     for (const auto& [id, pins] : changed)
         if (MLNode* loader = node_editor_->GetNodeForConfiguration(id)) loader->parameters[cyxwiz::kPinsParameter] = pins;
+    for (const int id : splits)
+        if (MLNode* split = node_editor_->GetNodeForConfiguration(id)) split->parameters[cyxwiz::kSplitGroupColumnParameter] = old.group;
 }
 
 void DataInputDialog::WriteColumns() {

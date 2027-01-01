@@ -503,6 +503,7 @@ void DataInputDialog::ApplyToNode() {
         ctx.skip_rows          = skip_rows_;
         ctx.max_rows           = (max_rows_ > 0) ? static_cast<int64_t>(max_rows_) : 0;
         ctx.selected_columns   = columns_page_->Saved().loaded;
+        ctx.as_written         = columns_page_->AsWritten();
         ctx.force_disk_backed  = force_disk_backed_;
         ctx.json_lines         = json_lines_;
         ctx.excel_sheet_idx    = sheet_idx_;

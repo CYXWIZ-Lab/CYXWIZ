@@ -149,7 +149,9 @@ struct RecordingsAsTable {
     char delimiter = ',';
     bool has_header = true;
     char quote = '"';
-    std::vector<std::string> notes;  // what it had and a table does not
+    // The column whose rows the Data Split keeps together, where a pin reads it
+    // too: it is for the split's own setting. Another one has the use Group.
+    std::string group;
     // Of the columns it read, by the name the old form gave them: a column of a
     // file without a header has another one in a table.
     std::map<std::string, std::string> renamed;

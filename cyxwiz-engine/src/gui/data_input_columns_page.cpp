@@ -34,7 +34,6 @@
 #include <cstdio>
 #include <limits>
 #include <thread>
-#include <unordered_map>
 
 namespace gui {
 
@@ -55,6 +54,8 @@ DataInputColumnsPage::Parameters KeysOf(const DataInputColumnsPage::Parameters& 
         if (const auto value = parameters.find(key); value != parameters.end()) keys.insert(*value);
     return keys;
 }
+
+bool IsDelimited(const cyxwiz::TableHeadSource& file) { return file.format == "csv" || file.format == "tsv"; }
 
 void Wrapped(const ImVec4& colour, const std::string& text) {
     ImGui::PushTextWrapPos(0.0f);
@@ -96,7 +97,7 @@ struct DataInputColumnsPage::Look {
     bool ran = false;  // to its end
     bool whole = true;  // it saw every column of the data
     uint64_t task = 0;
-    std::vector<view::ColumnLook> looks;
+    view::FileLooks read;
     std::string problem;
     std::optional<std::string> file_stamp;
 };
@@ -127,8 +128,11 @@ void DataInputColumnsPage::Show(const Parameters& parameters, view::SavedColumns
 }
 
 bool DataInputColumnsPage::ChangesLoad() const {
-    return facts_.saved.label != node_.label || facts_.saved.event != node_.event || facts_.saved.loaded != node_.loaded;
+    return facts_.saved.label != node_.label || facts_.saved.event != node_.event || facts_.saved.loaded != node_.loaded ||
+           (IsDelimited(source_.file) && AsWritten() != cyxwiz::ColumnsReadAsWritten(node_.types));
 }
+
+std::vector<std::string> DataInputColumnsPage::AsWritten() const { return cyxwiz::ColumnsReadAsWritten(facts_.saved.types); }
 
 bool DataInputColumnsPage::KeepColumnsThere(const std::vector<std::string>& there, const std::vector<std::string>& needed) {
     const auto before = facts_.saved;
@@ -259,6 +263,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
     how_found_ = view::HowFoundText();
     if (!source_.folder.empty()) {
         // Its columns are known without a look at the files.
+        read_ = {};
         facts_.looks.clear();
         for (const auto& [name, holds] : source_.folder) {
             view::ColumnLook column;
@@ -273,6 +278,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
     const auto memory = source_.dataset.empty() ? nullptr : registry.GetArrowDataset(source_.dataset);
     const auto disk = source_.dataset.empty() || memory ? nullptr : registry.GetParquetBackedDataset(source_.dataset);
     if (!memory && !disk && source_.file.path.empty()) {
+        read_ = {};
         facts_.looks.clear();
         open_.reset();
         return;
@@ -281,6 +287,7 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
     const bool part = !node_.loaded.empty() && !source_.file.path.empty();
     auto look = std::make_shared<Look>();
     look->whole = node_.loaded.empty();
+    look->read.part = part;
     look_ = look;
     // Also when the task is stopped before it began.
     const std::shared_ptr<void> ends(nullptr, [look](void*) {
@@ -297,27 +304,26 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
                 if (memory || disk) {
                     options.rows_in_all = static_cast<size_t>(memory ? memory->GetNumRows() : disk->GetNumRows());
                     const auto table = memory ? memory->GetArrowTable() : disk->ReadSpreadRowGroups(cyxwiz::kRowsReadFromDisk);
-                    if (table) look->looks = view::LookAtColumns(*table, options);
+                    if (table) look->read.loaded = view::LookAtColumns(*table, options);
                     else look->problem = "The loaded table cannot be read again. Apply the Data Input once more.";
                 }
-                if (!task.ShouldStop() && (part || !(memory || disk))) {
+                // The cells of a delimited file are read both ways: a type that
+                // needs the other one can be chosen.
+                const bool delimited = IsDelimited(file);
+                if (!task.ShouldStop() && (part || delimited || !(memory || disk))) {
                     const cyxwiz::TableHead head = cyxwiz::ReadTableHead(file);
                     if (head.table) {
                         const auto rows = static_cast<size_t>(head.table->num_rows());
                         options.rows_in_all = head.Whole() ? rows : head.rows_in_all > 0 ? static_cast<size_t>(head.rows_in_all) : rows + 1;
-                        auto all = view::LookAtColumns(*head.table, options);
-                        // What was loaded is known from more rows.
-                        std::unordered_map<std::string, view::ColumnLook*> loaded;
-                        for (auto& column : look->looks) loaded.emplace(column.name, &column);
-                        for (auto& column : all) {
-                            const auto known = loaded.find(column.name);
-                            if (known == loaded.end()) continue;
-                            column = std::move(*known->second);
-                            loaded.erase(known);  // of two columns of one name it is the first
-                        }
-                        look->looks = std::move(all);
+                        look->read.found = view::LookAtColumns(*head.table, options);
                         look->whole = true;
-                    } else if (look->looks.empty()) {
+                        if (delimited && !task.ShouldStop()) {
+                            cyxwiz::TableHeadSource as_written = file;
+                            as_written.as_written = head.table->ColumnNames();
+                            if (const auto written = cyxwiz::ReadTableHead(as_written); written.table)
+                                look->read.written = view::LookAtColumns(*written.table, options);
+                        }
+                    } else if (look->read.loaded.empty()) {
                         look->problem = head.problem;
                     }
                 }
@@ -330,10 +336,13 @@ void DataInputColumnsPage::StartLook(const std::string& state) {
 
 bool DataInputColumnsPage::TakeLook() {
     if (!look_ || !look_->done) return false;
-    const bool same = std::equal(facts_.looks.begin(), facts_.looks.end(), look_->looks.begin(), look_->looks.end(),
+    read_ = std::move(look_->read);
+    as_written_ = AsWritten();
+    auto looks = view::LooksOf(read_, as_written_);
+    const bool same = std::equal(facts_.looks.begin(), facts_.looks.end(), looks.begin(), looks.end(),
                                  [](const auto& a, const auto& b) { return a.name == b.name; });
     if (!same) open_.reset();
-    facts_.looks = std::move(look_->looks);
+    facts_.looks = std::move(looks);
     facts_.looks_whole = look_->whole;
     look_problem_ = std::move(look_->problem);
     file_stamp_ = std::move(look_->file_stamp);
@@ -454,6 +463,12 @@ std::string DataInputColumnsPage::ReadSounds(const MLNode& node, const NodeEdito
 }
 
 void DataInputColumnsPage::BuildView() {
+    if (!read_.written.empty()) {
+        if (auto as_written = AsWritten(); as_written != as_written_) {
+            as_written_ = std::move(as_written);
+            facts_.looks = view::LooksOf(read_, as_written_);
+        }
+    }
     view_ = view::BuildColumnsView(facts_);
     BuildCard();
     FilterRows();
@@ -812,6 +827,8 @@ void DataInputColumnsPage::RenderPicker() {
                 const bool chosen = type.id == row.type.id;
                 if (Choice(type.word + "##type_" + type.id, chosen, problem, Sentence(type.words), types) && !chosen) {
                     view::SetType(facts_, row, type.id);
+                    // Chosen again as it was saved: a text that was chosen is read as it is written.
+                    if (const auto saved = node_.types.find(row.name); saved != node_.types.end() && saved->second == type.id) facts_.saved.types.insert(*saved);
                     edited = true;
                 }
             }

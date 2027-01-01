@@ -542,20 +542,18 @@ void TestRecordingsAsTable() {
                                                    {"text", {{"lower_case", "false"}}},
                                                    {"durations", {{"counted_in", "frames"}, {"hop", "256"}, {"rate", "22050"}}}},
           "and the settings it was read with: " + cyxwiz::ColumnReadingText(table.columns.readings));
-    Check(table.notes.empty(), "nothing of it is lost");
 
     // The durations were found while training: the column was not read.
     const auto align = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}}, named);
     Check(align.columns.roles == Types{{"durations", "ignore"}, {"notes", "ignore"}} && !align.columns.types.count("durations"), "durations nobody read stay out of use");
     Check(align.columns.readings == ColumnReadings{{"file", {{"sample_rate", "16000"}}}}, "a node that saved no sample rate had 16000 Hz, and lower case is how a text is read");
 
-    // Another group than the speaker keeps its use; the split does not read it.
+    // A group of its own is the column's use; of one that a pin reads too it is the split's setting.
     const auto grouped = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}, {"audio_group_col", "notes"}}, named);
-    Check(grouped.columns.roles.at("notes") == "group" && grouped.notes.size() == 1 && Has(grouped.notes.front(), "'notes'"),
-          "a group column is used as Group, and what a table does not do with it is said");
+    Check(grouped.columns.roles.at("notes") == "group" && grouped.group.empty(), "a group column is used as Group");
     const auto both = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}, {"audio_group_col", "speaker"}}, named);
-    Check(both.columns.types.at("speaker") == "category" && !both.columns.roles.count("speaker") && both.notes.size() == 1,
-          "a speaker column that was the group too stays an input, and the same is said");
+    Check(both.columns.types.at("speaker") == "category" && !both.columns.roles.count("speaker") && both.group == "speaker",
+          "a speaker column that was the group too stays an input, and the Data Split keeps its rows together");
 
     // Columns without names have others in a table.
     const auto plain = Written("cyxwiz_recordings_plain.csv", "a-1|He said, \"one\".|He said one.\nb-2|Two, then.|Two then.\n");

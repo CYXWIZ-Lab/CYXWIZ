@@ -57,8 +57,10 @@ public:
     // As the page has them, applied or not.
     const cyxwiz::data_columns_view::SavedColumns& Saved() const { return facts_.saved; }
     bool Changed() const { return !(facts_.saved == node_); }
-    // The label, the event and the columns to read are the load's as well.
+    // The label, the event, the columns to read and those read as the file has
+    // them are the load's as well.
     bool ChangesLoad() const;
+    std::vector<std::string> AsWritten() const;  // ColumnsReadAsWritten, of the page's types
     // KeepColumnsThere on the page's choices.
     bool KeepColumnsThere(const std::vector<std::string>& there, const std::vector<std::string>& needed);
     // Writes what was changed on the page, and nothing else.
@@ -127,6 +129,8 @@ private:
     std::string add_for_;  // the Sound column that gets a Mel Spectrogram; empty: none
     std::string looked_at_;  // the state of the data the look is of
     std::shared_ptr<Look> look_;
+    cyxwiz::data_columns_view::FileLooks read_;  // what the last look found; facts_.looks are made of it
+    std::vector<std::string> as_written_;        // with these columns as they are written
     std::optional<std::string> file_stamp_;  // the file's size and time when it was looked at
     std::shared_ptr<FileCheck> file_check_;
     std::string look_problem_;

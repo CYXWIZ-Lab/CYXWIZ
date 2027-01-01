@@ -125,6 +125,7 @@ public:
         for (const auto& node : editor.GetNodes()) {
             if (node.type == T::DataInput) input_ = node.id;
             if (node.type == T::DataLoader) loader_ = node.id;
+            if (node.type == T::DataSplit) split_ = node.id;
         }
         Open();
     }
@@ -207,6 +208,7 @@ public:
     // A button of the tab itself.
     void Choice(const char* label) { Press(Id(tab_, label)); }
     std::string Pins() { return editor.GetNodeForConfiguration(loader_)->parameters["pins"]; }
+    std::string KeptTogether() { return editor.GetNodeForConfiguration(split_)->parameters["group_column"]; }
     // Apply, and the load it may start.
     std::string Apply() {
         dialog->Apply();
@@ -251,7 +253,7 @@ public:
     std::string text;
 
 private:
-    int input_ = -1, loader_ = -1;
+    int input_ = -1, loader_ = -1, split_ = -1;
     ImGuiID tab_ = 0;
 };
 
@@ -782,7 +784,7 @@ std::string Utterances() {
 void TestOldRecordings(const std::string& utterances) {
     std::printf("A graph of recordings with their texts, saved before they were columns\n");
     Graph g = TableGraph({{"file_category", "paired_speech"}, {"file_path", utterances}, {"file_type", "csv"}, {"sample_rate", "8000"}, {"audio_durations", "column"},
-                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"label_column", ""}});
+                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}});
     g.Node(g.loader).parameters["pins"] = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
     Screen s(g);
     const Params before = s.Saved();
@@ -805,15 +807,50 @@ void TestOldRecordings(const std::string& utterances) {
         if (key.rfind("audio_", 0) == 0 || value == "paired_speech") left += " " + key;
     Check(left.empty(), "nothing of the old form stays" + (left.empty() ? std::string() : ":" + left));
     Check(s.Pins() == pins && !Has(s.text, "older version"), "the Data Loader keeps its pins: " + s.Pins());
+    Check(s.KeptTogether() == "speaker", "and the Data Split keeps a speaker's rows together, as before: " + s.KeptTogether());
     s.Undo();
     Check(s.Saved("file_category") == "paired_speech" && s.Saved("audio_durations_unit") == "seconds" && s.Saved("column_reading") == "(not there)" && !s.CanUndo(),
           "one Undo gives the old graph back");
+    Check(s.KeptTogether().empty(), "the Data Split too");
     Check(Has(s.text, "saved by an older version"), "and the window shows it: " + OnOneLine(s.text));
 
     Screen gone(TableGraph({{"file_category", "paired_speech"}, {"file_path", (folder / "gone.csv").string()}, {"file_type", "csv"}}));
     const Params unread = gone.Saved();
     const std::string refused = gone.Apply();
     Check(Has(refused, "gone.csv") && gone.Saved() == unread, "a file that is gone is named, and the graph stays as it is: " + refused);
+}
+
+// The type of a column is how its file is read: a text keeps its zeros and the word nan.
+void TestTextsAsWritten() {
+    std::printf("A column of digits that is a text\n");
+    const auto file = (folder / "codes.csv").string();
+    std::ofstream(file, std::ios::binary) << "code,y\n007,0\nnan,1\n042,0\n,1\n";
+    Screen s(TableGraph(Settings(file, {{"label_column", "y"}})));
+    const auto cells = [&s] {
+        const auto held = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
+        const auto column = held ? held->GetArrowTable()->GetColumnByName("code") : nullptr;
+        std::string text = column ? column->type()->ToString() : "not loaded";
+        for (int64_t row = 0; column && row < column->length(); ++row) text += " " + column->GetScalar(row).ValueOrDie()->ToString();
+        return text;
+    };
+    s.Columns();
+    Check(Has(s.text, "7") && !Has(s.text, "007"), "without a choice they are numbers: " + OnOneLine(s.text));
+    s.Apply();
+    const std::string numbers = cells();
+    Check(!Has(numbers, "string") && !Has(numbers, "007") && !Has(numbers, "nan"), "and loaded as numbers: " + numbers);
+    s.Columns();
+    s.OpenRow(0);
+    s.Choose("Text##type_text");
+    const std::string loaded = s.Apply();
+    Check(cells() == "string 007 nan 042 null", "chosen as Text, Apply reads the file again as it is written: " + cells() + " (" + loaded + ")");
+    s.Columns();
+    Check(Has(s.text, "007"), "and the page shows it: " + OnOneLine(s.text));
+    const std::string again = s.Apply();
+    Check(Has(again, "Already loaded"), "once: " + again);
+    s.OpenRow(0);
+    s.Choose("Numbers##type_numbers");
+    s.Apply();
+    Check(cells() == numbers, "without the choice they are numbers again: " + cells());
 }
 
 // A table with sounds and numbers counted in them: what Apply finds.
@@ -982,6 +1019,7 @@ int main() {
         TestFormatHint();
         const std::string utterances = Utterances();
         TestOldRecordings(utterances);
+        TestTextsAsWritten();
         TestWhatApplyFinds(utterances, people);
         TestSavedGraphs();
         TestOtherSources();

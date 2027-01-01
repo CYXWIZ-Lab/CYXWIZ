@@ -77,6 +77,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     const std::string label_col  = ctx.label_column;
     const std::string time_col   = ctx.time_column;
     const auto selected_columns  = ctx.selected_columns;
+    const auto as_written        = ctx.as_written;
     const auto loaded            = ctx.loaded;
     const std::string ingestion_cache_directory =
         cyxwiz::ProjectManager::Instance().GetIngestionCachePath();
@@ -103,7 +104,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
          decimal_point, quote_char,
          use_threads,
          missing_tokens, skip_rows, max_rows, force_disk, label_col, time_col,
-         selected_columns, loaded, ingestion_cache_directory, state]
+         selected_columns, as_written, loaded, ingestion_cache_directory, state]
         (cyxwiz::LambdaTask& task) {
             try {
                 task.ReportProgress(0.05f, "Preparing " + file_type + " source");
@@ -145,7 +146,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                               path, name, has_header, delim, skip_rows, max_rows,
                               force_disk, missing_tokens, selected_columns,
                               decimal_point, use_threads, csv_progress, &load_status,
-                              ingestion_cache_directory, quote_char);
+                              ingestion_cache_directory, quote_char, as_written);
                     task.ReportProgress(0.9f, "Finalizing");
 
                     if (backend == cyxwiz::DataRegistry::TabularLoadBackend::InMemory) {

@@ -54,6 +54,20 @@ struct ColumnLook {
 // looked at as an input and as the label.
 std::vector<ColumnLook> LookAtColumns(const arrow::Table& table, ColumnSampleOptions options = {});
 
+// The columns of a file, as it was read. In a CSV or TSV file "0001" may be a
+// number, a text or the name of a sound: which one is the load's to know, and a
+// chosen type tells it (TypeOfData::as_written).
+struct FileLooks {
+    std::vector<ColumnLook> loaded;   // of the table in memory or on disk; empty: not loaded
+    bool part = false;                // it has only some of the file's columns
+    std::vector<ColumnLook> found;    // of the file's first rows, each column with the type its cells have
+    std::vector<ColumnLook> written;  // the same rows as they are written; empty: a file that has types of its own
+};
+// What the page shows of them, when the columns of these names are read as they
+// are written: their cells so. Each column has the types of both readings, and
+// the one it is found to be is the same whatever was chosen.
+std::vector<ColumnLook> LooksOf(const FileLooks& read, const std::vector<std::string>& as_written);
+
 // --- What the node saves of its columns -----------------------------------
 
 inline constexpr const char* kLabelParameter = "label_column";

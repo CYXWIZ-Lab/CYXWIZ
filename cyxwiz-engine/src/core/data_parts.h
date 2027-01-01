@@ -101,6 +101,7 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
 // what the load of the Data Input's file is told. None where the choices cannot
 // be read, which Compile says.
 std::vector<std::string> ColumnsAsWritten(const std::map<std::string, std::string>& data_input);
+std::vector<std::string> ColumnsReadAsWritten(const std::map<std::string, std::string>& types);  // of the choices themselves
 
 inline constexpr const char* kColumnReadingParameter = "column_reading";  // of the Data Input
 // How the cells of a column are read, by column, then by setting; only what the

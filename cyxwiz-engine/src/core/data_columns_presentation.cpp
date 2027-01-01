@@ -17,6 +17,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace cyxwiz::data_columns_view {
 
@@ -158,6 +159,69 @@ std::vector<ColumnLook> LookAtColumns(const arrow::Table& table, ColumnSampleOpt
         CountValues(look, sample);
         sample.label = true;
         look.as_label = OptionsOf(sample, types);
+    }
+    return looks;
+}
+
+namespace {
+
+// Each column's look by its name. Of two columns of one name it is the first,
+// and is given once.
+class LooksByName {
+public:
+    explicit LooksByName(const std::vector<ColumnLook>& looks) {
+        for (const ColumnLook& look : looks) by_name_.emplace(look.name, &look);
+    }
+    const ColumnLook* Take(const std::string& name) {
+        const auto found = by_name_.find(name);
+        return found == by_name_.end() ? nullptr : std::exchange(found->second, nullptr);
+    }
+
+private:
+    std::unordered_map<std::string_view, const ColumnLook*> by_name_;
+};
+
+bool StoredAsText(const ColumnLook& look) {
+    return look.stored && (look.stored->id() == arrow::Type::STRING || look.stored->id() == arrow::Type::LARGE_STRING);
+}
+
+void AddWrittenTypes(std::vector<TypeOption>& options, const std::vector<TypeOption>& written) {
+    for (const TypeOption& option : written) {
+        const auto type = TypesOfData::Instance().Find(option.id);
+        if (!type || !type->as_written || std::any_of(options.begin(), options.end(), [&](const TypeOption& o) { return o.id == option.id; })) continue;
+        options.push_back(option);
+        options.back().best = false;
+        if (option.id == kTextType) options.back().reason = "its cells can be read as they are written in the file";
+    }
+}
+
+}  // namespace
+
+std::vector<ColumnLook> LooksOf(const FileLooks& read, const std::vector<std::string>& as_written) {
+    const bool of_file = (read.part || read.loaded.empty()) && !read.found.empty();
+    std::vector<ColumnLook> looks = of_file ? read.found : read.loaded;
+    LooksByName loaded(read.loaded), found(read.found), written(read.written);
+    const std::unordered_set<std::string_view> texts(as_written.begin(), as_written.end());
+    for (ColumnLook& look : looks) {
+        const ColumnLook* in_memory = loaded.Take(look.name);
+        const ColumnLook* as_found = found.Take(look.name);
+        const ColumnLook* as_text = written.Take(look.name);
+        const bool read_as_text = as_text && texts.count(look.name) > 0;
+        // What was loaded is known from more rows, when it was read that way.
+        const bool memory_is_found = in_memory && !read_as_text && (!as_found || !as_text || StoredAsText(*in_memory) == StoredAsText(*as_found));
+        const ColumnLook* types = memory_is_found ? in_memory : as_found ? as_found : in_memory;
+        const ColumnLook* cells = !read_as_text ? types : in_memory && StoredAsText(*in_memory) ? in_memory : as_text;
+        if (!types) continue;  // the second of a name
+        ColumnLook shown = *types;
+        shown.example = cells->example;
+        shown.distinct = cells->distinct;
+        shown.missing = cells->missing;
+        if (as_text) {
+            AddWrittenTypes(shown.options, as_text->options);
+            AddWrittenTypes(shown.as_label, as_text->as_label);
+            if (!shown.options.empty()) shown.no_type.clear();
+        }
+        look = std::move(shown);
     }
     return looks;
 }
