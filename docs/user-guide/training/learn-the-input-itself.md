@@ -119,7 +119,8 @@ answer, and the model would learn the noise too.
 
 A row's error is the root of its mean squared difference over its values, whichever
 loss the model learns with. Rows of up to 128 numbers keep their true and predicted
-values beside it; pictures and longer rows keep the error alone.
+values beside it, up to 20 million values for the whole test. Pictures, longer rows
+and larger tests keep the error alone.
 
 There is no threshold that fits every set. Look at the errors of rows you know, and
 check how often the top of the list is right before you rely on it.

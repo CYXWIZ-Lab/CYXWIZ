@@ -859,6 +859,26 @@ void TestBalance() {
     Check(Has(refused, "the model learns its own input: set Rows per class to 0") && !Has(refused, "Label column"), "Rows per class does not ask for a label that would change nothing:" + refused);
 }
 
+// What Run Test keeps of the rows.
+void TestKeptRows() {
+    // Rows with more values than are kept: none is, and the note says it once.
+    cyxwiz::TestingMetrics many;
+    constexpr size_t most = cyxwiz::TestingMetrics::kMaxRegressionValues;
+    many.regression_truth = many.regression_predictions = {1.0f, 2.0f};
+    const bool fits = many.KeepsMoreValues(most - 2, "too many") && many.regression_note.empty() && many.regression_truth.size() == 2;
+    const bool beyond = many.KeepsMoreValues(most - 1, "too many");
+    Check(fits && !beyond && many.regression_truth.empty() && many.regression_predictions.empty() && many.regression_note == "too many" && !many.KeepsMoreValues(1, "again") && many.regression_note == "too many",
+          "the values of the tested rows are kept up to a limit, all or none");
+
+    // A small error is read back as it was.
+    cyxwiz::TestingMetrics small, read;
+    small.regression_mode = small.is_complete = true, small.regression_width = 1, small.total_samples = 2;
+    small.test_loss = 2.5e-9f, small.test_mae = 4.1e-5f, small.regression_truth = {0, 0}, small.regression_predictions = {3e-5f, 5.2e-5f}, small.row_errors = {3e-5f, 5.2e-5f}, small.row_ids = {0, 1};
+    std::string error;
+    const auto table = cyxwiz::PredictionsTableFromMetrics(small);
+    Check(table && cyxwiz::MetricsFromPredictionsTable(*table, read, error) && read.test_loss == small.test_loss, "a saved test keeps a loss of 2.5e-9: " + std::to_string(read.test_loss * 1e9) + "e-9 " + error);
+}
+
 // The PyTorch script compares the model with its own input.
 std::string Loop(const std::string& script) {
     std::string lines;
@@ -916,6 +936,7 @@ int main() {
         TestTablesOfTheirOwn();
         TestSmokeRun();
         TestBalance();
+        TestKeptRows();
         TestExport();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());
