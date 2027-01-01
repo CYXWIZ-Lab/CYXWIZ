@@ -1,6 +1,7 @@
 #include "graph_compiler.h"
 #include "data_input_shape.h"
 #include "optimizer_parameter.h"
+#include "tensor_index_select.h"
 #include "dense_optimizer_node.h"
 #include <cyxwiz/optimizers/optimizer_limits.h>
 #include "attention_node_configuration.h"
@@ -4612,45 +4613,6 @@ bool ParsePositiveShapeParam(const std::map<std::string, std::string>& params,
     return true;
 }
 
-bool ParseIndexListParam(const std::map<std::string, std::string>& params,
-                         const std::string& key,
-                         const std::string& op_name,
-                         std::vector<int>& indices,
-                         std::string& error) {
-    auto it = params.find(key);
-    if (it == params.end() || it->second.empty()) {
-        error = op_name + " requires a non-empty " + key + " parameter";
-        return false;
-    }
-
-    std::string list_str = it->second;
-    list_str.erase(std::remove(list_str.begin(), list_str.end(), '['), list_str.end());
-    list_str.erase(std::remove(list_str.begin(), list_str.end(), ']'), list_str.end());
-    list_str.erase(std::remove(list_str.begin(), list_str.end(), ' '), list_str.end());
-
-    indices.clear();
-    std::stringstream ss(list_str);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-        if (token.empty()) {
-            error = op_name + " indices contains an empty value";
-            return false;
-        }
-        try {
-            indices.push_back(std::stoi(token));
-        } catch (...) {
-            error = op_name + " indices contains a non-integer value";
-            return false;
-        }
-    }
-
-    if (indices.empty()) {
-        error = op_name + " requires at least one index";
-        return false;
-    }
-    return true;
-}
-
 bool NormalizeCompilerDim(int dim,
                           int rank,
                           bool allow_end,
@@ -4857,47 +4819,15 @@ bool ResolveTensorIndexSelectTargetShape(const std::map<std::string, std::string
                                          const std::vector<size_t>& input_shape,
                                          std::vector<size_t>& target_shape,
                                          std::string& error) {
-    if (input_shape.empty()) {
-        error = "TensorIndexSelect requires a known input shape";
+    try {
+        const auto selection = ResolveTensorIndexSelection(params, input_shape);
+        target_shape = input_shape;
+        target_shape[static_cast<size_t>(selection.dim)] = selection.indices.size();
+        return true;
+    } catch (const std::invalid_argument& e) {
+        error = e.what();
         return false;
     }
-
-    int dim = 0;
-    if (!ParseIntParam(params, "dim", 0, dim, error)) {
-        error = "TensorIndexSelect " + error;
-        return false;
-    }
-
-    int normalized_dim = 0;
-    if (!NormalizeCompilerDim(dim,
-                              static_cast<int>(input_shape.size()),
-                              false,
-                              "TensorIndexSelect",
-                              normalized_dim,
-                              error)) {
-        return false;
-    }
-
-    std::vector<int> indices;
-    if (!ParseIndexListParam(params, "indices", "TensorIndexSelect", indices, error)) {
-        return false;
-    }
-
-    const int dim_size = static_cast<int>(input_shape[static_cast<size_t>(normalized_dim)]);
-    for (int index : indices) {
-        int normalized = index;
-        if (normalized < 0) {
-            normalized += dim_size;
-        }
-        if (normalized < 0 || normalized >= dim_size) {
-            error = "TensorIndexSelect index is out of range";
-            return false;
-        }
-    }
-
-    target_shape = input_shape;
-    target_shape[static_cast<size_t>(normalized_dim)] = indices.size();
-    return true;
 }
 
 bool ResolveShapeOpTargetShape(gui::NodeType type,

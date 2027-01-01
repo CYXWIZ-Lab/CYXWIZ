@@ -241,19 +241,12 @@ void CheckExamples() {
             continue;
         }
         const std::string differences = Differences(config, built);
-        if (name == "bert_sequence_classifier_contract.cyxgraph") {
-            // Its classifier is built for every step's features, not the one
-            // selected (test_model_cut_contract.cpp): the estimate has the
-            // right [2, 32], the model [2, 256].
-            Check(differences.find("tensor layer5.weight") != std::string::npos, name + " no longer differs");
-            continue;
-        }
         Check(differences.empty(), name + ": " + differences);
         ++compared;
     }
     std::cout << "  " << compared << " examples compared with their models, " << not_built << " not built, " << refused
               << " refused\n";
-    Check(compared >= 56, "56 examples or more are compared");
+    Check(compared >= 57, "57 examples or more are compared");
 }
 
 void CheckFamilies() {

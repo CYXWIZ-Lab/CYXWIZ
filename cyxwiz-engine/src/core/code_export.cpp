@@ -29,6 +29,7 @@
 #include "speaker_layers.h"
 #include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
+#include "tensor_index_select.h"
 #include "transformer_configuration_policy.h"
 
 #include <spdlog/spdlog.h>
@@ -1336,6 +1337,13 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
 }
 
 std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework framework) const {
+    if (framework == CodeFramework::TensorFlow || framework == CodeFramework::Keras) {
+        for (const auto& node : nodes_) {
+            if (node.type == NodeType::TensorIndexSelect || node.type == NodeType::Squeeze)
+                return EffectiveNodeName(node) + ": this exporter cannot write " + NodeTypeLabel(node.type) +
+                       ". Use PyCyxWiz for inference or train in Studio.";
+        }
+    }
     if (clean_loss_) {
         const std::string loss = EffectiveNodeName(*clean_loss_);
         if (framework != CodeFramework::PyTorch)
@@ -4349,6 +4357,14 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         return out;
     };
 
+    // Graph axes count only sample dimensions. The bound Tensor methods
+    // include the batch. A negative axis must never reach back into it.
+    const auto sample_axis = [](const std::string& input, int dim) {
+        if (dim >= 0) return std::to_string(static_cast<long long>(dim) + 1);
+        return "range(1, len(" + input + ".shape()))[" + std::to_string(dim) + "]";
+    };
+    bool has_index_select = false;
+
     for (int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
@@ -4418,11 +4434,17 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             }
 
             case NodeType::Squeeze: {
-                std::string dim = GetParamOrDefault(*node, "dim", "-1");
-                if (dim == "-1") {
-                    code += "        " + out + " = " + input_expr(*node, 0) + ".squeeze()\n";
+                int dim = -1;
+                if (!sequence_parameter::ParseInteger(GetParamOrDefault(*node, "dim", "-1"), dim))
+                    return BlockedCodegenConfiguration("PyCyxWiz", EffectiveNodeName(*node) + ": Squeeze dim must be an integer");
+                const auto input = input_expr(*node, 0);
+                if (dim == -1) {
+                    // Squeeze all singleton sample axes, retaining a scalar as [batch, 1].
+                    code += "        " + out + " = " + input + ".view(" + input + ".shape()[:1] + ([n for n in " +
+                            input + ".shape()[1:] if n != 1] or [1]))\n";
                 } else {
-                    code += "        " + out + " = " + input_expr(*node, 0) + ".squeeze(" + dim + ")\n";
+                    code += "        " + out + " = " + input + ".squeeze(" + sample_axis(input, dim) + ")\n";
+                    code += "        if len(" + out + ".shape()) == 1:\n            " + out + " = " + out + ".unsqueeze(1)\n";
                 }
                 record_output(out);
                 break;
@@ -4533,9 +4555,18 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             }
 
             case NodeType::TensorIndexSelect: {
-                std::string dim = GetParamOrDefault(*node, "dim", "0");
-                std::string indices = CsvToPythonListLiteral(GetParamOrDefault(*node, "indices", "0"), "0");
-                code += "        " + out + " = " + input_expr(*node, 0) + ".index_select(" + dim + ", " + indices + ")\n";
+                TensorIndexSelection selection;
+                try {
+                    selection = ParseTensorIndexSelection(node->parameters);
+                } catch (const std::invalid_argument& error) {
+                    return BlockedCodegenConfiguration("PyCyxWiz", EffectiveNodeName(*node) + ": " + error.what());
+                }
+                const auto input = input_expr(*node, 0);
+                std::vector<std::string> indices;
+                for (int index : selection.indices) indices.push_back(std::to_string(index));
+                code += "        " + out + " = " + input + ".index_select(" + sample_axis(input, selection.dim) +
+                        ", " + python_list(indices) + ")\n";
+                has_index_select = true;
                 record_output(out);
                 break;
             }
@@ -4660,6 +4691,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     }
     code += "        return " + last_expr + "\n\n";
     if (functional_model) return code;
+    if (has_index_select)
+        return code + UnexportedLossNote(ExportLosses(), "", /*placeholder=*/false) +
+               "# Forward only. Use Studio to train graphs with TensorIndexSelect.\n";
     if (std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return IsRecurrentLayer(n.type); })) {
         // The generic layer-by-layer model has no Sequential optimizer state.
         return code + UnexportedLossNote(ExportLosses(), "", /*placeholder=*/false) +

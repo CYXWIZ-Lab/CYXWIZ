@@ -247,13 +247,8 @@ void CheckExamples() {
                 outcome["not built"].push_back(name + ": " + not_built);
                 continue;
             }
-            // The builder sizes this example's classifier for every step's
-            // features, not the one step selected before it: its forward pass
-            // throws, and the contract's shape is the right one.
-            const bool known = name == "cyxgraph/task51_bert_encoder_contracts/bert_sequence_classifier_contract.cyxgraph";
-            Check(*differences == (known ? "layer5.weight is [2,256], not [2,32]" : ""),
-                  name + ": the built model differs: " + *differences);
-            outcome[known ? "known to differ" : "compared"].push_back(name);
+            Check(differences->empty(), name + ": the built model differs: " + *differences);
+            outcome["compared"].push_back(name);
         } catch (const std::exception& e) {
             outcome["threw"].push_back(name + ": " + e.what());
         }
@@ -264,7 +259,7 @@ void CheckExamples() {
             for (const auto& name : names) std::cout << "    " << name << "\n";
     }
     // A new example may add to these; one that stops being covered fails.
-    Check(outcome["compared"].size() >= 56, "56 examples or more are compared with their models");
+    Check(outcome["compared"].size() >= 57, "57 examples or more are compared with their models");
     Check(outcome["reinforcement learning"].size() >= 9, "the 9 reinforcement learning examples are refused as such");
     Check(outcome["not loaded"].empty() && outcome["threw"].empty() && outcome["refused"].empty(),
           "every example loads, and one that compiles has a contract");
@@ -317,6 +312,13 @@ void CheckEveryLayer() {
         CheckConvShapesKnown(name, contract);
     }
     CheckConvShapesKnown("text CNN", DescribeExample("branching/text_cnn_word_order.cyxgraph"));
+    const auto selected = Describe("last of three steps", Chain("[3, 5]", {
+        {T::TensorIndexSelect, {{"dim", "0"}, {"indices", "2"}}},
+        {T::Squeeze, {{"dim", "0"}}},
+        {T::Dense, {{"units", "2"}}},
+    }));
+    Check(ShapeText(StateNamed(selected, selected.units.back().name, ".weight").shape) == "[2,5]",
+          "the final projection reads five features from the selected step");
     // Two layers open on flat rows cut into steps: a reshaping module or two come first.
     auto rows = Chain("[16]", {{T::LSTM, {{"hidden_size", "5"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}});
     rows.sequence_input_shape = {8, 2};

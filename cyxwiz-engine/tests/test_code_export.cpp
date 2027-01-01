@@ -1041,6 +1041,47 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
+void CheckIndexSelectExport(bool dump) {
+    using T = gui::NodeType;
+    const auto generate = [](const std::string& axis, const std::string& index, const std::string& squeeze,
+                             std::string& error, cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyCyxWiz) {
+        Graph g;
+        const int data = g.Add(T::DataInput, "Steps", {{"shape", "[3,5]"}});
+        const int pick = g.Add(T::TensorIndexSelect, "Pick step", {{"dim", axis}, {"indices", index}});
+        const int vector = g.Add(T::Squeeze, "Vector", {{"dim", squeeze}});
+        g.Connect(data, pick);
+        g.Connect(pick, vector);
+        g.Connect(vector, g.Add(T::Output, "Selected"));
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, options);
+    };
+    std::string error;
+    const auto code = generate("0", " [ +01 ] ", "0", error);
+    if (dump) {
+        if (code.empty()) {
+            std::cerr << error << "\n";
+            ++g_failures;
+        }
+        std::cout << code;
+        return;
+    }
+    Check(error.empty() && Contains(code, ".index_select(1, [1])") && Contains(code, ".squeeze(1)"),
+          "PyCyxWiz selects and squeezes each sample's step, preserving the batch: " + error);
+    Check(Contains(code, "Forward only") && !Contains(code, "def train(") && !Contains(code, "loss.backward()"),
+          "a functional index selection has no trainable Sequential backward path");
+    const auto negative = generate("-2", "-1", "-1", error);
+    Check(error.empty() && Contains(negative, ".index_select(range(1, len(") &&
+              Contains(negative, "[-2], [-1])") && Contains(negative, ".shape()[1:] if n != 1] or [1]"),
+          "negative axes and squeeze-all apply only to sample dimensions");
+    Check(generate("0", "1oops", "0", error).empty() && Contains(error, "Pick step") &&
+              Contains(error, "indices"),
+          "a malformed selection is refused by node name");
+    for (auto target : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras})
+        Check(generate("0", "1", "0", error, target).empty() && Contains(error, "Pick step"),
+              "an unsupported selection is named instead of being dropped");
+}
+
 // Unsqueeze: the node's dim counts a sample's axes (the compiler's rule),
 // torch's the batch first, so a dim of 0 or more is one more in the export.
 void CheckUnsqueeze() {
@@ -3247,6 +3288,11 @@ void CheckSpeakerExport(bool dump = false) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dump-index-select") {
+        spdlog::set_level(spdlog::level::off);
+        CheckIndexSelectExport(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dump-attention-masks") {
         // Keep compiler diagnostics out of the Python source on redirected stdout.
         spdlog::set_level(spdlog::level::off);
@@ -3339,6 +3385,7 @@ int main(int argc, char** argv) {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
+        CheckIndexSelectExport(false);
         CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
