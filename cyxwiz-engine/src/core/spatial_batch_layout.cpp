@@ -23,11 +23,12 @@ Tensor SpatialBatchFromRows(const Tensor &rows,
     throw std::invalid_argument(
         "Spatial row feature count does not match [H,W,C]");
   const auto shape = SpatialRuntimeShape(sample_shape, in[0]);
-  // Host-origin rows enter the selected device here; device-current rows reuse
-  // the canonical semantic view. Avoid Reshape's host-copy compatibility path.
-  (void)rows.GetSemanticArray();
-  return rows.Reshape({shape[3], shape[0], shape[1], shape[2]})
-      .Permute({1, 2, 3, 0});
+  // Turned once: the rows' values in their order are [C,W,H,N] to ArrayFire.
+  const af::dim4 as_laid(static_cast<dim_t>(shape[2]), static_cast<dim_t>(shape[1]),
+                         static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[3]));
+  const af::array spatial = af::reorder(af::moddims(rows.GetRowMajorFlatArray(), as_laid), 2, 1, 0, 3);
+  spatial.eval();
+  return Tensor::FromSemanticArray(spatial, shape);
 }
 
 Tensor SpatialBatchToRows(const Tensor &spatial) {
@@ -38,7 +39,9 @@ Tensor SpatialBatchToRows(const Tensor &spatial) {
   const std::vector<size_t> sample{shape[0], shape[1], shape[2]};
   const size_t features = SpatialSampleElements(sample);
   SpatialRuntimeShape(sample, shape[3]);
-  return spatial.Permute({3, 0, 1, 2}).Reshape({shape[3], features});
+  const af::array rows = af::flat(af::reorder(spatial.GetSemanticArray(), 2, 1, 0, 3));
+  rows.eval();
+  return Tensor::FromRowMajorFlatArray(rows, {shape[3], features});
 }
 
 SpatialFlattenModule::SpatialFlattenModule(std::vector<size_t> sample_shape)
