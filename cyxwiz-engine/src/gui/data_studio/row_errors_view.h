@@ -53,7 +53,7 @@ private:
         std::string key;
         RowsReadAgain read;
         std::vector<std::string> words;                     // where each row is furthest off
-        std::vector<row_errors::RowPictures> small, large;  // as the cards and the chosen row draw them
+        std::vector<row_errors::RowPictures> on_cards, in_large;  // as the cards and the chosen row draw them
         std::string error;
         bool ok() const { return error.empty(); }
         size_t Bytes() const;

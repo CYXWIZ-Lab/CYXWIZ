@@ -125,7 +125,7 @@ void DrawPicture(ImDrawList* draw, unsigned int texture, const ImVec2& at, const
 size_t RowErrorsView::Page::Bytes() const {
     size_t bytes = 0;
     for (const auto& row : read.rows) bytes += row.pictures.Bytes() + row.furthest.size() * sizeof(row_errors::Difference);
-    for (const auto* sizes : {&small, &large})
+    for (const auto* sizes : {&on_cards, &in_large})
         for (const RowPictures& pictures : *sizes) bytes += pictures.Bytes();
     return bytes;
 }
@@ -232,8 +232,8 @@ const RowErrorsView::Page* RowErrorsView::FindPage(const Shown& shown, const Ran
         page.read = tested->Read(ids, errors, [&task] { return task.ShouldStop(); });
         page.error = page.read.error;
         for (const auto& row : page.read.rows) {
-            page.large.push_back(row_errors::Shrunk(row.pictures, kLargeSide));
-            page.small.push_back(row_errors::Shrunk(page.large.back(), kSmallSide));
+            page.in_large.push_back(row_errors::Shrunk(row.pictures, kLargeSide));
+            page.on_cards.push_back(row_errors::Shrunk(page.in_large.back(), kSmallSide));
         }
         return page;
     });
@@ -388,7 +388,7 @@ void RowErrorsView::RenderCards(const Shown& shown, const Ranking& ranking, cons
     if (page) {
         if (const std::string of = page->key + "/" + Colours(); textures_of_ != of) {
             ReleaseTextures();
-            for (const RowPictures& pictures : page->small) small_.push_back(Uploaded(pictures, kSmallSide));
+            for (const RowPictures& pictures : page->on_cards) small_.push_back(Uploaded(pictures, kSmallSide));
             textures_of_ = of;
         }
         form_ = page->read.form;  // the pictures' size, for the cards of a page on its way
@@ -507,12 +507,12 @@ void RowErrorsView::RenderRowPictures(const Page& page, size_t at) {
     const ui::Tokens& t = ui::CurrentTokens();
     if (const std::string of = page.key + "/" + std::to_string(at) + "/" + Colours(); large_of_ != of) {
         for (unsigned int& texture : large_) model_images::ReleaseTexture(texture);
-        large_ = Uploaded(page.large[at], kLargeSide);
+        large_ = Uploaded(page.in_large[at], kLargeSide);
         large_of_ = of;
     }
     const float gap = t.space_lg, room = ImGui::GetContentRegionAvail().x;
     const bool beside = room >= Px(220.0f);
-    const Frame frame = FrameOf(page.large[at].height, page.large[at].width, beside ? (room - gap) * 0.5f : room);
+    const Frame frame = FrameOf(page.in_large[at].height, page.in_large[at].width, beside ? (room - gap) * 0.5f : room);
     const auto picture = [&](size_t i, const char* words) {
         ImGui::BeginGroup();
         const ImVec2 from = ImGui::GetCursorScreenPos();

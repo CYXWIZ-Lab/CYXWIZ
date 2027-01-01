@@ -184,27 +184,27 @@ RowPictures PicturesOf(const float* row, const float* model, const RowForm& form
 RowPictures Shrunk(const RowPictures& pictures, size_t side) {
     const size_t step = (std::max(pictures.height, pictures.width) + side - 1) / side;
     if (step <= 1) return pictures;
-    RowPictures small;
-    small.height = (pictures.height + step - 1) / step, small.width = (pictures.width + step - 1) / step;
-    small.channels = pictures.channels;
+    RowPictures shrunk;
+    shrunk.height = (pictures.height + step - 1) / step, shrunk.width = (pictures.width + step - 1) / step;
+    shrunk.channels = pictures.channels;
     const auto shrink = [&](const std::vector<uint8_t>& from, size_t channels, std::vector<uint8_t>& to) {
-        to.resize(small.height * small.width * channels);
-        for (size_t y = 0; y < small.height; ++y)
-            for (size_t x = 0; x < small.width; ++x) {
+        to.resize(shrunk.height * shrunk.width * channels);
+        for (size_t y = 0; y < shrunk.height; ++y)
+            for (size_t x = 0; x < shrunk.width; ++x) {
                 const size_t bottom = std::min((y + 1) * step, pictures.height), right = std::min((x + 1) * step, pictures.width);
                 const size_t count = (bottom - y * step) * (right - x * step);
                 for (size_t channel = 0; channel < channels; ++channel) {
                     size_t sum = 0;
                     for (size_t v = y * step; v < bottom; ++v)
                         for (size_t u = x * step; u < right; ++u) sum += from[(v * pictures.width + u) * channels + channel];
-                    to[(y * small.width + x) * channels + channel] = static_cast<uint8_t>((sum + count / 2) / count);
+                    to[(y * shrunk.width + x) * channels + channel] = static_cast<uint8_t>((sum + count / 2) / count);
                 }
             }
     };
-    shrink(pictures.row, pictures.channels, small.row);
-    shrink(pictures.model, pictures.channels, small.model);
-    shrink(pictures.apart, 1, small.apart);
-    return small;
+    shrink(pictures.row, pictures.channels, shrunk.row);
+    shrink(pictures.model, pictures.channels, shrunk.model);
+    shrink(pictures.apart, 1, shrunk.apart);
+    return shrunk;
 }
 
 std::string ChannelsNote(size_t channels) {
