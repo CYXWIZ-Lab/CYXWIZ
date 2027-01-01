@@ -8003,7 +8003,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                  -1,
                  "",
                  errors::Compiler::InvalidParameter);
-    } else if (dataset_node && !config.dataset_name.empty()) {
+    } else if (dataset_node && !config.dataset_name.empty() && !LossComparesPairs(config.loss_type) && config.loader_pins.sounds.empty()) {
+        // One batch of every row is the best for a loss that compares pairs, and
+        // was never refused for recordings.
         int64_t total_rows = 0;
         if (auto arrow_ds = GraphArrowDataset(config.dataset_name)) {
             total_rows = arrow_ds->GetNumRows();
@@ -11752,9 +11754,13 @@ std::vector<size_t> GraphCompiler::CompileDurationAverage(
 
     // The Durations and Predicted, both of the Data Loader's text.
     const CompiledFieldPin* text = config.FieldOfType(kTextType);
+    // A row has one number a character, and the longest text may be one whose
+    // recording cannot be read: that row leaves, and the text's shape keeps it.
     size_t characters = 1;
+    const auto of_text = text ? pin_shapes.find(text->pin_id) : pin_shapes.end();
+    const bool text_known = of_text != pin_shapes.end() && !of_text->second.empty();
     const std::vector<size_t>* counts = shape_from(durations);
-    if (counts && !counts->empty()) characters = counts->front();
+    if (text_known) characters = of_text->second.front();
     if (!durations) {
         refuse(name + " has nothing on its Durations pin: wire a pin of number lists of the Data Loader, one number a "
                    "character, or a Monotonic Alignment node's Durations output.",
@@ -11778,7 +11784,7 @@ std::vector<size_t> GraphCompiler::CompileDurationAverage(
     }
     const std::vector<size_t>* head = shape_from(predicted);
     if (head && !head->empty() &&
-        !((!counts || counts->empty() || head->front() == characters) &&
+        !((!text_known || head->front() == characters) &&
           (head->size() == 1 || (head->size() == 2 && head->back() == 1)))) {
         refuse(name + " needs Predicted of one value per character, [batch, characters] or [batch, characters, 1]; it "
                    "gets [" + ShapeListText(*head) + "]: use a Time Distributed head with 1 unit.",

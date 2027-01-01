@@ -271,8 +271,10 @@ void CheckPaddedTargetIntoRegression() {
     const auto logged = Compile(PaddedTargetGraph("durations", 1, T::HuberLoss, {{"targets", "log1p"}}));
     Check(!logged.HasErrors() && cyxwiz::LossTargetsLog1p(logged.loss_params),
           "durations as log(1 + target) into Huber Loss: " + ErrorsOf(logged));
+    // One prediction a character is none a frame.
     const auto audio = Compile(PaddedTargetGraph("audio", 12, T::L1Loss, {{"reduction", "sum"}}));
-    Check(!audio.HasErrors(), "the audio's 12 bins into L1 Loss, summed: " + ErrorsOf(audio));
+    Check(audio.CountIssues(cyxwiz::IssueLevel::Error) == 1 && Has(ErrorsOf(audio), "reads the pins 'text' and 'audio' step by step beside each other, and row 0 has 11 steps in 'text'"),
+          "the characters' 12 values against the sound's 12 bins: a row has not as many of both: " + ErrorsOf(audio));
 
     const auto wide = Compile(PaddedTargetGraph("audio", 80, T::MSELoss));
     Check(ErrorNode(wide, "'Head' gives 80 values a step, and the audio target has 12 bins") == "Loss",

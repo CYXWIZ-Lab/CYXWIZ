@@ -101,6 +101,25 @@ Code `[CW-M-0703]`.
 more rows on the Data Split. A batch size above half the train rows is a
 warning: each epoch then has few steps.
 
+A graph with a **Matching Pairs Loss** or a **Sound** pin takes a larger batch
+size: each epoch is then one batch of every Train row.
+
+## "'...' needs rows of one length, and each row of the pin '...' has its own"
+
+Code `[CW-C-0301]`. The rows of a Text, Sound or Number list pin are filled up
+to the longest of their batch, so a **Flatten** or a **Dense** over all steps
+would change its size with every batch. Do one of these:
+
+- End the steps first with an LSTM, GRU or RNN with return sequences off, a
+  Global Avg / Max Pool or an Attentive Pool.
+- Set **Shorter rows** of the pin to filled up to the longest of the set, when
+  the pin offers it.
+
+The warning "also reads the steps that fill up the shorter rows" is about a
+Tensor Mean, Sum, Max or Index Select over the steps. It trains, but a row's
+result changes with the rows beside it. A Global Avg / Max Pool and an
+Attentive Pool read each row's own steps only.
+
 ## "Validation split is 0 - training will run without validation metrics"
 
 A warning. Train runs, but the dashboard has no validation curve and early
