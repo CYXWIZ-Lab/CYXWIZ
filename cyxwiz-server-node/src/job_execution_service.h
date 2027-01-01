@@ -60,6 +60,10 @@ public:
     // any, no Engine gets in.
     void SetTicketKeys(std::vector<std::string> keys) { tickets_.SetKeys(std::move(keys)); }
 
+    // The CyxCloud that jobs' data comes from: the one of this node's own server. What a job names
+    // as its address is not asked, or its sender could make this computer call any other.
+    void SetCloudGateway(std::string address) { cloud_gateway_ = std::move(address); }
+
     // Set the NodeClient for Central Server communication
     // Call before StartServer: job outcomes and the reservation end reach
     // the Central Server through it (TOFIX118 gap 1).
@@ -229,6 +233,9 @@ private:
     // `reserved_at`: only needed until the reservation has had a job here.
     Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
                        Moment moment, std::int64_t reserved_at = 0) const;
+    // Counts this much memory for the job when it was sent with less. Returns why it may not
+    // train here then; empty: it may.
+    std::string CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes);
     // Why this session's job stops; no text: it does not.
     cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // Whose doing the end of a job is; the server counts only the node's own.
@@ -317,6 +324,7 @@ private:
 
     // P2P JWT validator
     P2PJwtValidator tickets_;
+    std::string cloud_gateway_;
 
     // Central Server communication client
     std::shared_ptr<cyxwiz::servernode::NodeClient> node_client_;

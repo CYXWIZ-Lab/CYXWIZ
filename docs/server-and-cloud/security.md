@@ -36,6 +36,12 @@ machines and networks you control, for people you trust.
 - **Nothing stays for good.** The node deletes a job's data when the job ends,
   its model when the reservation's token has run out (five minutes after the
   reservation), and the checkpoints of an unfinished job after seven days.
+- **A job cannot send the node elsewhere.** The node reads cloud data only from
+  the CyxCloud of its own server, whatever address a job names.
+- **A job gets no more memory than you lend.** The node counts for itself what
+  the graph needs before it trains it, and refuses a job that needs more.
+- **The disk does not fill up.** The node takes no data that would leave less than
+  a tenth of its disk free, or 10 GB on a large one.
 - **No user code runs on a node.** A graph arrives as node types and
   parameters. A graph or model with an extension node (a C++ plugin node or
   a Python node) is refused, and data preparation steps the node cannot run
@@ -56,7 +62,7 @@ machines and networks you control, for people you trust.
 | **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. The HTTP API refuses requests that a web page makes. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
 | **No sandbox.** A job runs inside the daemon process, with its user's rights and network. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
 | **No TLS on the node's own ports.** The P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
-| **No limits on what a job asks for** beyond the admission check (memory, verified device). | A large or malformed graph can tie up the node until the reservation ends. |
+| **No limit on a running job's share** of processor time and ordinary memory. | A large or malformed graph can slow the computer down until the reservation ends. |
 | **CyxCloud storage nodes**: their shard port is plain on the network; the shared secret that guards it travels in clear. | Keep storage nodes and the gateway on a private network. See [CyxCloud architecture](cyxcloud/architecture.md#who-a-node-is). |
 | **Payments are not live.** Reservations show a price but nothing is charged or paid. | Do not offer a node to strangers expecting to be paid. |
 

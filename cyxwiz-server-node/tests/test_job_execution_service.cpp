@@ -11,6 +11,7 @@
 #include <functional>
 #include <future>
 #include <random>
+#include <utility>
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 
@@ -490,6 +491,16 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
             CHECK(response.status() == STATUS_ERROR);
             CHECK(response.error().code() == 401);
         }
+    }
+
+    SECTION("A message larger than a graph is turned away before anybody reads it") {
+        ConnectRequest request;
+        request.set_job_id("test_job_006");
+        request.set_auth_token(std::string(20 * 1024 * 1024, 'x'));
+        ConnectResponse response;
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        CHECK(test.stub->ConnectToNode(&context, request, &response).error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
     }
 
     SECTION("Node capabilities are populated") {
@@ -1891,6 +1902,54 @@ TEST_CASE("Jobs get what the owner's models leave free", "[p2p][job][models]") {
     }
 }
 
+TEST_CASE("A job counts with what the node finds it needs, not with what it says", "[p2p][job]") {
+    namespace core = cyxwiz::servernode::core;
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    LendAll lend_all;
+    const auto route = cyxwiz::servernode::NodeJobRoute();
+    REQUIRE(route);
+    core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull << 30}});
+
+    std::uint64_t needs = 0;
+    {
+        RemoteGraphJob files;
+        auto config = FreshRemoteJob("says_little", 500, files, kLongEpochs);
+        config.set_estimated_memory(1);
+        REQUIRE(SendJobAs(test, config) == "");
+        const auto counted = [&] {
+            core::JobsNow jobs;
+            test.service->HoldJobs(true, [&](const core::JobsNow& here) { jobs = here; });
+            return jobs.bytes;
+        };
+        CHECK(counted() == 1);  // all the node knows before it has the data
+        EngineStream engine(test, "says_little");
+        REQUIRE(engine.Until(files, Progress));
+        needs = counted();
+        CHECK(needs > 1024 * 1024);
+        TrainingCommand command;
+        command.set_stop(true);
+        REQUIRE(engine.stream->Write(command));
+        REQUIRE(engine.Until(files, Ended));
+    }
+
+    // There is room for what the next one says, and not for what it needs
+    const auto room = static_cast<double>(cyxwiz::kAdmissionRuntimeReserveBytes + needs / 2);
+    core::SetNodeDeviceMemory(
+        {{route->type, route->device_id, static_cast<std::uint64_t>(room / cyxwiz::kAdmissionMemoryShare)}});
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("says_too_little", 2, files);
+    config.set_estimated_memory(1);
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "says_too_little");
+    REQUIRE(engine.Until(files, Ended));
+    REQUIRE(engine.update.has_error());
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.error().error_message().find("the job needs about ") != std::string::npos);
+    CHECK(central.WaitFor("job says_too_little cannot train"));
+}
+
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
@@ -2705,6 +2764,17 @@ TEST_CASE("Remote jobs fetch the Engine's dataset files, then train", "[remote_d
         CHECK_FALSE(fetcher->Fetch("not_in_the_graph", unused, refusal));
         CHECK(refusal.find("not an input") != std::string::npos);
     }
+    // The disk is its owner's: what would fill it does not come in
+    {
+        const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const fs::path&, std::error_code&) {
+            return fs::space_info{100ull << 30, 11ull << 30, (10ull << 30) + 100};
+        });
+        fs::path unused;
+        std::string refusal;
+        CHECK_FALSE(fetcher->Fetch(dataset, unused, refusal));
+        cyxwiz::servernode::LookAtDisk() = look;
+        CHECK(refusal.find("the disk of this node has room for 0 MB more") != std::string::npos);
+    }
 
     for (auto& reply : engine_replies) reply.join();
     engine_replies.clear();
@@ -2801,7 +2871,7 @@ TEST_CASE("Remote jobs fetch a CyxCloud dataset the Engine never ships", "[remot
             return true;
         },
         "cloud_job", work / "node_cache", /*chunk_timeout_ms=*/300, /*max_resumes=*/1);
-    CloudDatasetFetcher cloud_fetcher(work / "node_cache");
+    CloudDatasetFetcher cloud_fetcher(work / "node_cache", gateway.address());
 
     JobConfig config;
     config.set_job_id("cloud_job");

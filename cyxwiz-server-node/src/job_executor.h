@@ -117,6 +117,8 @@ public:
         CheckpointCallback checkpoint;
         CompletionCallback completion;
         SaveCallback save;
+        // What the job needs by this node's own count, before it takes it; `refusal`: why it may not
+        std::function<void(const std::string& job_id, std::uint64_t bytes, std::string& refusal)> memory;
     };
     struct JobCallbackSlot;
     std::shared_ptr<JobCallbackSlot> SetJobCallbacks(const std::string& job_id, JobCallbacks callbacks);

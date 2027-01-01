@@ -29,7 +29,10 @@ struct NodeConfig {
     std::string server_ca_file;
     std::string central_server = "localhost:50051";
     std::string auth_api_url = "http://127.0.0.1:3002/api";
+    // The CyxCloud gateway that jobs' data comes from; empty: beside the central server
+    std::string cloud_gateway;
     std::string CentralAddress() const;
+    std::string CloudGatewayAddress() const;
     std::string AuthApiUrl() const;
     std::string ipc_address = "localhost:50054";
     std::string p2p_address = "0.0.0.0:50052";

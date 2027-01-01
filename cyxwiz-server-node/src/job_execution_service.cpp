@@ -42,6 +42,25 @@ using cyxwiz::servernode::NodeJobModelDir;
 using cyxwiz::servernode::NodeJobPhases;
 using cyxwiz::servernode::UseJobCheckpoints;
 
+namespace {
+
+// What the port for Engines takes at most. The largest message of an Engine is a graph, or 1 MB
+// of a dataset; each open stream holds a thread.
+constexpr int kLargestMessage = 16 * 1024 * 1024;
+constexpr std::size_t kMemoryOfThePort = 512 * 1024 * 1024;
+constexpr int kThreadsOfThePort = 64;
+
+// What somebody sent, for the log: short, and on one line.
+std::string LogText(const std::string& text) {
+    std::string shown = text.substr(0, 128);
+    for (char& c : shown) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = '?';
+    }
+    return text.size() > shown.size() ? shown + "..." : shown;
+}
+
+}  // namespace
+
 JobExecutionServiceImpl::JobExecutionServiceImpl() {
     // Initialize node capabilities
     capabilities_.add_supported_devices(cyxwiz::protocol::DEVICE_CPU);
@@ -90,9 +109,11 @@ bool JobExecutionServiceImpl::StartServer(const std::string& listen_address, con
                                                     &selected_port);
         builder.RegisterService(this);
 
-        // Set max message size for large model transfers
-        builder.SetMaxReceiveMessageSize(100 * 1024 * 1024); // 100MB
-        builder.SetMaxSendMessageSize(100 * 1024 * 1024);    // 100MB
+        // Anybody who reaches this port can send to it, and a message is in memory before its
+        // ticket can be looked at: none may be larger than a graph is, and all together take no more
+        // than this of the computer's memory and threads. What is over it is turned away.
+        builder.SetMaxReceiveMessageSize(kLargestMessage);
+        builder.SetResourceQuota(grpc::ResourceQuota("jobs").Resize(kMemoryOfThePort).SetMaxThreads(kThreadsOfThePort));
 
         {
             std::lock_guard<std::mutex> no_job_yet(jobs_mutex_);
@@ -159,6 +180,13 @@ grpc::Status JobExecutionServiceImpl::ConnectToNode(
         return grpc::Status::OK;
     }
 
+    spdlog::info("========================================");
+    spdlog::info("[P2P WORKFLOW] STEP 3: Engine connecting to Server Node!");
+    spdlog::info("  Job ID: {}", request->job_id());
+    spdlog::info("  Engine Version: {}", LogText(request->engine_version()));
+    spdlog::info("  Peer Address: {}", context->peer());
+    spdlog::info("========================================");
+
     // Store connection info
     ConnectionInfo conn_info;
     conn_info.job_id = request->job_id();
@@ -192,11 +220,8 @@ grpc::Status JobExecutionServiceImpl::DisconnectFromNode(
     cyxwiz::protocol::DisconnectResponse* response) {
 
     std::string peer = context->peer();
-    spdlog::info("========================================");
-    spdlog::info("[P2P WORKFLOW] Engine disconnecting");
-    spdlog::info("  Peer: {}", peer);
-    spdlog::info("  Reason: {}", request->reason().empty() ? "not specified" : request->reason());
-    spdlog::info("========================================");
+    spdlog::info("[P2P WORKFLOW] Engine {} disconnects: {}", peer,
+                 request->reason().empty() ? "no reason given" : LogText(request->reason()));
 
     // Clean up any jobs from this engine
     CleanupJobsFromEngine(peer, false);
@@ -415,6 +440,23 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
     return decision.accepted ? Refusal{} : Refusal{decision.failure, decision.reason};
 }
 
+// What a job says it needs is its sender's word, and the jobs beside it and the owner's models
+// rely on it. So the node counts for itself once it has compiled the graph, before the model
+// takes any memory.
+std::string JobExecutionServiceImpl::CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    if (session.job_config.job_id() != job_id || bytes <= MemoryOf(session.job_config)) return {};
+    auto counted = session.job_config;
+    counted.set_estimated_memory(static_cast<std::int64_t>(std::min<std::uint64_t>(bytes, INT64_MAX)));
+    const auto here = Jobs(Moment::Start, session.reservation_id, job_id);
+    const auto decision = cyxwiz::EvaluateJobAdmission(GatherAdmissionFacts(counted, here.bytes));
+    if (!decision.accepted) return decision.reason;
+    spdlog::info("Job {} counts with {} MB instead of the {} MB it was sent with", job_id, bytes >> 20,
+                 MemoryOf(session.job_config) >> 20);
+    session.job_config.set_estimated_memory(counted.estimated_memory());
+    return {};
+}
+
 cyxwiz::servernode::StopReason JobExecutionServiceImpl::WhyStopped(const JobSession& session) const {
     using Kind = cyxwiz::TrainingFailureKind;
     if (session.replaced) return {Kind::Cancelled, "Its Engine sent it again, or another one in its place."};
@@ -506,13 +548,6 @@ grpc::Status JobExecutionServiceImpl::SendJob(
     const cyxwiz::protocol::SendJobRequest* request,
     cyxwiz::protocol::SendJobResponse* response) {
 
-    spdlog::info("========================================");
-    spdlog::info("[P2P WORKFLOW] STEP 3b: Received job config from Engine!");
-    spdlog::info("  Job ID: {}", request->job_id());
-    spdlog::info("  Dataset URI: {}", request->config().dataset_uri());
-    spdlog::info("  Epochs: {}, Batch Size: {}", request->config().epochs(), request->config().batch_size());
-    spdlog::info("========================================");
-
     // Verify connection is authenticated
     ConnectionInfo connection;
     {
@@ -530,12 +565,19 @@ grpc::Status JobExecutionServiceImpl::SendJob(
         connection = it->second;
     }
 
+    spdlog::info("========================================");
+    spdlog::info("[P2P WORKFLOW] STEP 3b: Received job config from Engine!");
+    spdlog::info("  Job ID: {}", LogText(request->job_id()));
+    spdlog::info("  Dataset URI: {}", LogText(request->config().dataset_uri()));
+    spdlog::info("  Epochs: {}, Batch Size: {}", request->config().epochs(), request->config().batch_size());
+    spdlog::info("========================================");
+
     // Cleanup any stale jobs before checking capacity
     // This handles the case where an Engine disconnected after SendJob but before StreamTrainingMetrics
     CleanupStaleJobs(Now());
 
     const auto refuse = [&](const Refusal& refusal) {
-        spdlog::warn("SendJob refused job {}: {}", request->job_id(), refusal.Text());
+        spdlog::warn("SendJob refused job {}: {}", LogText(request->job_id()), refusal.Text());
         cyxwiz::servernode::core::JobsOfThisNode().AddRefused(
             ListedJob(request->config(), connection.reservation_id, context->peer()),
             cyxwiz::TrainingFailureCode(refusal.kind), refusal.reason);
@@ -661,14 +703,12 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     auto job_id_it = metadata.find("x-job-id");
     if (job_id_it != metadata.end()) {
         job_id = std::string(job_id_it->second.data(), job_id_it->second.size());
-        spdlog::info("StreamTrainingMetrics: Got job_id from metadata: {}", job_id);
     } else {
         // Fallback: try connection lookup by peer address
         std::lock_guard<std::mutex> lock(connections_mutex_);
         auto it = connections_.find(context->peer());
         if (it != connections_.end()) {
             job_id = it->second.job_id;
-            spdlog::info("StreamTrainingMetrics: Got job_id from connection: {}", job_id);
         }
     }
 
@@ -690,7 +730,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         auto it = active_jobs_.find(job_id);
         // Another reservation's job: the same answer as for none
         if (it == active_jobs_.end() || it->second->reservation_id != caller) {
-            spdlog::error("StreamTrainingMetrics: Job {} not in active_jobs_ (size={})", job_id, active_jobs_.size());
+            spdlog::error("StreamTrainingMetrics: Job {} not in active_jobs_ (size={})", LogText(job_id), active_jobs_.size());
             // Cleanup any stale jobs while we're at it
             return grpc::Status(grpc::StatusCode::NOT_FOUND, "Job not found");
         }
@@ -966,7 +1006,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         jobs_here.LoadsData(current_job_id);
         job_data_dir = NodeJobDataDir(current_job_id);
         auto fetcher = std::make_shared<RemoteDatasetFetcher>(write_update, current_job_id, job_data_dir);
-        auto cloud_fetcher = std::make_shared<CloudDatasetFetcher>(job_data_dir);
+        auto cloud_fetcher = std::make_shared<CloudDatasetFetcher>(job_data_dir, cloud_gateway_);
         {
             std::lock_guard<std::mutex> lock(session->dataset_fetcher_mutex);
             session->dataset_fetcher = fetcher;
@@ -1104,6 +1144,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 update_queue.push(std::move(update));
                 queue_cv.notify_one();
             };
+
+        job_callbacks.memory = [this, session](const std::string& job_id, std::uint64_t bytes, std::string& refusal) {
+            refusal = CountMemory(*session, job_id, bytes);
+        };
 
         // Before the job counts as finished: without its model it is not
         job_callbacks.save = [&, current_job_id](const std::string&, std::string& problem) {

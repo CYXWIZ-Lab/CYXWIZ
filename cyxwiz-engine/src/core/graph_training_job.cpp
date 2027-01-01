@@ -273,6 +273,9 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     const int epochs = std::max(1, config.epochs);
     const int batch_size = std::max(1, config.batch_size);
     const int tokens_per_sample = config.sequence_batch.enabled ? config.sequence_batch.max_sequence_length : 0;
+    if (callbacks.refuse) {
+        if (const std::string why = callbacks.refuse(config); !why.empty()) return Fail(TrainingFailureKind::Refused, why);
+    }
 
     // Which batchers the run reads through is the decision the Engine's Train
     // makes (run_resolver.h), over this job's own tables: in memory, or kept

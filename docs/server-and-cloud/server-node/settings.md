@@ -149,6 +149,7 @@ network:
   server_ca_file: ""                          # private CA (PEM) for an https:// server
   central_server: localhost:50051
   auth_api_url: http://127.0.0.1:3002/api
+  cloud_gateway: ""                           # empty: beside the central server
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
   deployment_address: 127.0.0.1:50056
@@ -173,6 +174,7 @@ logging:
 | `network.cyxwiz_server` | empty | The [server address](../server-address.md). When set it decides `central_server` and `auth_api_url`. |
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
+| `network.cloud_gateway` | empty | The CyxCloud that jobs' data comes from, when it is not at the server address (or on port 50060 of the central server's machine). The node asks no other, whatever a job names. |
 | `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |

@@ -27,6 +27,7 @@ void ForEachSetting(Visit&& visit, Config& c) {
     visit("network", "server_ca_file", c.server_ca_file);
     visit("network", "central_server", c.central_server);
     visit("network", "auth_api_url", c.auth_api_url);
+    visit("network", "cloud_gateway", c.cloud_gateway);
     visit("network", "ipc_address", c.ipc_address);
     visit("network", "p2p_address", c.p2p_address);
     visit("network", "deployment_address", c.deployment_address);
@@ -227,6 +228,10 @@ std::string NodeConfig::CentralAddress() const {
         if (e.error.empty()) return e.central;
     }
     return central_server;
+}
+
+std::string NodeConfig::CloudGatewayAddress() const {
+    return cyxwiz::core::ResolveCloudGatewayAddress(cloud_gateway, CentralAddress());
 }
 
 std::string NodeConfig::AuthApiUrl() const {

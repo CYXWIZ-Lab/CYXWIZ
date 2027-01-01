@@ -15,12 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
-#include <memory>
 #include <string>
-
-namespace grpc {
-class Channel;
-}
 
 namespace cyxwiz {
 namespace server_node {
@@ -28,7 +23,10 @@ namespace server_node {
 class CloudDatasetFetcher {
 public:
     // chunk_timeout_ms bounds the wait for each message from the gateway.
-    explicit CloudDatasetFetcher(std::filesystem::path directory, int chunk_timeout_ms = 60000);
+    // gateway: the CyxCloud of this node's own server, the only one it asks. The address in a job is
+    // its sender's word: a node that followed it could be made to call any machine it can reach,
+    // also those of its owner's own network.
+    CloudDatasetFetcher(std::filesystem::path directory, std::string gateway, int chunk_timeout_ms = 60000);
 
     // Downloads one dataset file into the directory; false with a reason that
     // names the gateway, the file and what went wrong.
@@ -42,9 +40,8 @@ public:
     uint64_t bytes_received() const { return bytes_received_; }
 
 private:
-    std::shared_ptr<grpc::Channel> ChannelFor(const std::string& gateway_address);
-
     std::filesystem::path directory_;
+    std::string gateway_;
     int chunk_timeout_ms_;
     std::atomic<bool> cancelled_{false};
     uint64_t bytes_received_ = 0;

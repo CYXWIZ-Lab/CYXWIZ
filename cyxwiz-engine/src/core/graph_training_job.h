@@ -48,6 +48,9 @@ struct GraphTrainingJobRequest {
 };
 
 struct GraphTrainingJobCallbacks {
+    // Once the graph is compiled against its data, before its model takes any memory: why it
+    // must not train here. Empty: it may.
+    std::function<std::string(const TrainingConfiguration&)> refuse;
     // Once the graph is compiled and prepared, before the first batch.
     std::function<void(int epochs, int batch_size)> on_start;
     BatchCallback on_batch;

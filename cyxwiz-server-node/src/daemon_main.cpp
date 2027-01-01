@@ -598,6 +598,7 @@ int main(int argc, char** argv) {
         auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
         p2p_service->Initialize(job_executor, daemon_config.central_server,
                               node_id);
+        p2p_service->SetCloudGateway(node_config.CloudGatewayAddress());
 
         // The central server, as this node knows it. It goes online once the ports
         // are its own (StartHeartbeat below).
@@ -759,6 +760,7 @@ int main(int argc, char** argv) {
                 group_options.coordinator_address = cli_config.group_coordinator;
                 group_options.ticket = ticket.secret;
                 group_options.node_version = cyxwiz::GetVersionString();
+                group_options.cloud_gateway = node_config.CloudGatewayAddress();
                 group_worker = std::make_unique<cyxwiz::servernode::GroupWorker>(std::move(group_options));
                 group_worker->Start();
             }
