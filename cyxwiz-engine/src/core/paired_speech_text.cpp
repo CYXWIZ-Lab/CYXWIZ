@@ -1,27 +1,20 @@
 #include "paired_speech_text.h"
 
 #include "audio_manifest.h"
-#include "datasets/class_order.h"
-#include "sample_split.h"
 
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/text_processing.h>
 #include <cyxwiz/tokenizer.h>
 
 #include <algorithm>
-#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <map>
-#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
-
-#include <spdlog/spdlog.h>
 
 namespace cyxwiz {
 
@@ -253,139 +246,6 @@ std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnk
     return text + (most.size() > 5 ? ", ...)" : ")") + ", read as unknown";
 }
 
-std::vector<std::string> SpeakerNames(const AudioManifest& manifest, const std::vector<size_t>& rows) {
-    std::vector<std::string> speakers;
-    for (const size_t row : rows)
-        if (!manifest.rows.at(row).speaker.empty()) speakers.push_back(manifest.rows[row].speaker);
-    std::sort(speakers.begin(), speakers.end());
-    speakers.erase(std::unique(speakers.begin(), speakers.end()), speakers.end());
-    SortClassNames(speakers);  // by name, not by row: the same ids whatever the file's order
-    return speakers;
-}
-
-std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                const std::vector<std::string>& speakers) {
-    std::map<std::string, int32_t> id_of;
-    for (size_t i = 0; i < speakers.size(); ++i) id_of.emplace(speakers[i], static_cast<int32_t>(i));
-    std::vector<int32_t> ids;
-    ids.reserve(rows.size());
-    for (const size_t row : rows) {
-        const auto found = id_of.find(manifest.rows.at(row).speaker);
-        ids.push_back(found == id_of.end() ? -1 : found->second);
-    }
-    return ids;
-}
-
-std::string UnseenSpeakersRefusal(size_t validation, size_t test) {
-    if (validation + test == 0) return {};
-    std::string counts;
-    if (validation > 0) counts = std::to_string(validation) + " Validation";
-    if (test > 0) counts += (counts.empty() ? "" : " and ") + std::to_string(test) + " Test";
-    return counts + (validation + test == 1 ? " recording has a speaker" : " recordings have speakers") +
-           " with no Train rows (id -1). The speaker pin needs every speaker in Train: split by another column than "
-           "the speaker, or leave the speaker pin unwired.";
-}
-
-namespace {
-
-std::mutex g_set_facts_mutex;
-std::map<std::string, PairedSpeechSetFacts> g_set_facts;  // by SetFactsKey
-size_t g_set_facts_worked_out = 0;
-// A few sets at once (a project's speech sets); past it the kept facts start over.
-constexpr size_t kKeptSetFacts = 8;
-
-// The fingerprint, which rows are usable, every split setting (the shares
-// exactly, as %a) and lowercase. The fingerprint covers the listing only: the
-// rows a load leaves out (a file that does not decode, a rate the loader
-// cannot resample to) come after it, so the same files applied at another
-// sample rate can have other usable rows. Their indices are hashed (FNV-1a,
-// no text read) with their count.
-std::string SetFactsKey(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase) {
-    uint64_t usable_hash = 14695981039346656037ull;
-    size_t usable = 0;
-    for (size_t row = 0; row < manifest.rows.size(); ++row) {
-        if (!manifest.rows[row].Usable()) continue;
-        ++usable;
-        for (size_t byte = 0; byte < sizeof(row); ++byte) {
-            usable_hash ^= (static_cast<uint64_t>(row) >> (8 * byte)) & 0xFFu;
-            usable_hash *= 1099511628211ull;
-        }
-    }
-    char settings[200];
-    std::snprintf(settings, sizeof(settings), "|%zu:%016llx|%a|%a|%a|%d|%u|%d|%d", usable,
-                  static_cast<unsigned long long>(usable_hash), static_cast<double>(split.train),
-                  static_cast<double>(split.val), static_cast<double>(split.test), split.stratified ? 1 : 0,
-                  static_cast<unsigned>(split.seed), split.shuffle ? 1 : 0, lowercase ? 1 : 0);
-    return manifest.fingerprint + settings;
-}
-
-PairedSpeechSetFacts WorkOutSetFacts(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase,
-                                     const std::string& node) {
-    PairedSpeechSetFacts facts;
-    const std::vector<size_t> usable = manifest.UsableRows();
-    for (const size_t row : usable) {
-        const AudioManifestRow& r = manifest.rows[row];
-        facts.longest_text = std::max(facts.longest_text, SpeechCharacterCount(NormalizeSpeechText(r.text, lowercase)));
-        facts.has_speakers = facts.has_speakers || !r.speaker.empty();
-    }
-    const SampleSplitParts parts = SplitSamples(usable, manifest.Labels(), split, manifest.Groups());
-    facts.rows = {parts.train.size(), parts.val.size(), parts.test.size()};
-    try {
-        facts.vocabulary =
-            CharacterVocabularyOf(FitCharacterVocabulary(manifest, parts.train, lowercase, node)).tokens.size();
-    } catch (const std::exception& error) {
-        spdlog::debug("paired speech: '{}' Train rows not fitted at compile: {}", node, error.what());
-    }
-    if (facts.has_speakers) {
-        const std::vector<std::string> speakers = SpeakerNames(manifest, parts.train);
-        const auto unseen = [&](const std::vector<size_t>& rows) {
-            const std::vector<int32_t> ids = SpeakerIds(manifest, rows, speakers);
-            return static_cast<size_t>(std::count(ids.begin(), ids.end(), -1));
-        };
-        facts.speakers = speakers.size();
-        facts.unseen_validation = unseen(parts.val);
-        facts.unseen_test = unseen(parts.test);
-    }
-    return facts;
-}
-
-}  // namespace
-
-PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
-                                            bool lowercase, const std::string& node) {
-    const bool keep = !manifest.fingerprint.empty();
-    const std::string key = keep ? SetFactsKey(manifest, split, lowercase) : std::string();
-    {
-        std::lock_guard<std::mutex> lock(g_set_facts_mutex);
-        if (keep)
-            if (const auto it = g_set_facts.find(key); it != g_set_facts.end()) return it->second;
-        ++g_set_facts_worked_out;
-    }
-    PairedSpeechSetFacts facts = WorkOutSetFacts(manifest, split, lowercase, node);
-    if (keep) {
-        std::lock_guard<std::mutex> lock(g_set_facts_mutex);
-        if (g_set_facts.size() >= kKeptSetFacts && !g_set_facts.count(key)) g_set_facts.clear();
-        g_set_facts[key] = facts;
-    }
-    return facts;
-}
-
-size_t PairedSpeechSetFactsWorkedOut() {
-    std::lock_guard<std::mutex> lock(g_set_facts_mutex);
-    return g_set_facts_worked_out;
-}
-
-std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation) {
-    if (!has_feature_node)
-        return "paired speech counts its frames with a feature node: link the Data Loader's audio pin to a Mel "
-               "Spectrogram (or another feature node), whose frames count the durations. When the model does not "
-               "read the audio, its output can stay unlinked; the raw waveform is not read for paired speech";
-    if (has_augmentation)
-        return "the Audio Augmentation is not read for paired speech: its gain, noise and masks would change the Mel "
-               "frames a speech model learns to make";
-    return {};
-}
-
 namespace {
 
 // `sum` of a row's numbers in seconds; not asked for Mel frames.
@@ -498,14 +358,6 @@ SpeechDurationsCheck CheckSpeechDurations(const CountedLists& lists, const Audio
     return check;
 }
 
-std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                   int hop, int rate) {
-    return SpeechDurationsRefusal(ListsOf(manifest, rows, frames), count, hop, rate, [&manifest](size_t row) {
-        return "line " + std::to_string(manifest.rows[row].line) + " ('" + manifest.rows[row].path + "')";
-    });
-}
-
 std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate,
                                    const RowName& name) {
     const SpeechDurationsCheck check = CheckSpeechDurations(lists, count, hop, rate);
@@ -573,23 +425,6 @@ std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const CountedList
         }
     }
     return best;
-}
-
-std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                               const std::vector<int64_t>& frames_of, bool lowercase) {
-    if (frames_of.size() != rows.size())
-        throw std::invalid_argument("SpeechAlignRefusal: " + std::to_string(frames_of.size()) + " frame counts for " +
-                                    std::to_string(rows.size()) + " rows");
-    for (size_t i = 0; i < rows.size(); ++i) {
-        const AudioManifestRow& row = manifest.rows.at(rows[i]);
-        const size_t characters = SpeechCharacterCount(NormalizeSpeechText(row.text, lowercase));
-        if (static_cast<int64_t>(characters) <= frames_of[i]) continue;
-        return "line " + std::to_string(row.line) + " ('" + row.path + "') has " + std::to_string(characters) +
-               " characters and " + std::to_string(frames_of[i]) +
-               " Mel frames: Align gives every character at least one frame, so a recording needs at least as many "
-               "frames as characters. Use a smaller hop length on the Mel node, or leave the row out.";
-    }
-    return {};
 }
 
 }  // namespace cyxwiz

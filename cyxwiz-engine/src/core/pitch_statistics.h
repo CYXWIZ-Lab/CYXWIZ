@@ -1,6 +1,6 @@
 #pragma once
 
-// The scale of a paired speech set's pitch (TOFIX251 251.20b): the model reads
+// The scale of the pitch of a set's recordings (TOFIX251 251.20b): the model reads
 // z = (ln Hz - mean) / std, the mean and std over the voiced frames of the Train
 // recordings, each speaker by their own or one pair for the whole set. Fitted
 // once (pitch_statistics_fit.h) and kept with the model (fitted_step.h,

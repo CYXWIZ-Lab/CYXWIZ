@@ -222,7 +222,7 @@ void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts,
             const std::unordered_set<int> made_from = MadeFrom(loss, links);
             if (Gives(reach, made_from)) {
                 const CompiledFieldPin* field = config.FieldNamed(part);
-                if (!MayAnswerItself(config, part)) ReportItsOwnTarget(config, loss, part, config.loader_pins.OfTable() && field && field->lengths_padded);
+                if (!MayAnswerItself(config, part)) ReportItsOwnTarget(config, loss, part, !config.loader_pins.Empty() && field && field->lengths_padded);
                 continue;
             }
             // The same cells by another pin are the same answer: meant when the
@@ -244,8 +244,7 @@ void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts,
         if (!node || IsLabelPin(config.loader_pins.pins, loss.target_part)) continue;
         Report(config, *node,
                Quoted(node->name) + " has the class weight balanced, which counts the classes of the label, and it learns the pin " + Quoted(loss.target_part) +
-                   ": set its class weight to none or manual" +
-                   (config.loader_pins.recordings ? "." : ", or choose the pin's column as the label on the Data Input and wire the label's pin."),
+                   ": set its class weight to none or manual, or choose the pin's column as the label on the Data Input and wire the label's pin.",
                errors::Compiler::InvalidParameter);
     }
 }
@@ -272,9 +271,7 @@ void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector
                        "' gives one a row: choose an MSE, L1, Smooth L1 or Huber Loss, or give each number a column of its own "
                        "and the pin the type Numbers");
         } else if (!LossReadsTargetLengths(loss->type)) {
-            const std::string after = target->type == kSoundType ? "frames"
-                                      : config.loader_pins.OfTable()     ? "own steps"
-                                                                         : "text";
+            const std::string after = target->type == kSoundType ? "frames" : "own steps";
             Report(config, *loss,
                    "'" + loss->name + "' reads every position of its targets, and the " + target->name +
                        " target is padded after each row's " + after +
@@ -314,51 +311,6 @@ bool BindPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader
 }
 
 }  // namespace
-
-SavedPins ReadRecordingPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& loader,
-                            TrainingConfiguration& config) {
-    SavedPins saved;
-    saved.named = true;
-    saved.answers_are_labels = false;
-    saved.loader.recordings = true;
-    std::string problem;
-    if (!ParsePins(Parameter(loader, kPinsParameter), saved.loader.pins, problem)) {
-        problem = "The pins of " + Quoted(loader.name) + " cannot be read: " + problem;
-    } else if (BindPins(links, loader, saved, problem)) {
-        return saved;
-    }
-    Report(config, loader, std::move(problem), errors::Compiler::InvalidParameter);
-    saved.loader.pins.clear();
-    return saved;
-}
-
-void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const std::vector<bool>& refused,
-                        const RecordingColumns& columns, TrainingConfiguration& config) {
-    const std::map<std::string, std::string> types = RecordingColumnTypes(columns);
-    SetColumns set;
-    for (const auto& [name, type] : types) set.push_back({name, type, SetColumn::Known::Stored});
-    std::vector<bool> check = saved.wired;
-    for (size_t i = 0; i < check.size(); ++i) check[i] = check[i] && !refused[i];
-    std::vector<std::string> problems = WiredPinProblems(saved.loader.pins, set, check);
-    for (size_t i = 0; problems.empty() && i < check.size(); ++i) {
-        const DataPin& pin = saved.loader.pins[i];
-        if (!check[i] || pin.columns.empty()) continue;
-        // Texts and names are both text, and either type reads them.
-        const auto words = [](const std::string& type) { return type == kCategoryType ? std::string(kTextType) : type; };
-        const std::string& held = types.at(pin.columns.front());
-        if (pin.columns.size() == 1 && words(held) == words(pin.type)) {
-            if (pin.cut_after > 0 && pin.type != kTextType)
-                problems.push_back("The pin " + Quoted(pin.name) + " is cut after " + std::to_string(pin.cut_after) +
-                                   " steps, and recordings are read whole: set its Cut after to never.");
-            continue;
-        }
-        problems.push_back("The pin " + Quoted(pin.name) + " reads one column of type " + TypesOfData::Instance().Find(pin.type)->word + ", and " +
-                           (pin.columns.size() > 1 ? "it names " + std::to_string(pin.columns.size())
-                                                   : Quoted(pin.columns.front()) + " holds " + TypesOfData::Instance().Find(held)->word) +
-                           ": choose another column, or another type for the pin.");
-    }
-    for (std::string& problem : problems) Report(config, loader, std::move(problem), errors::Data::ColumnTypeMismatch);
-}
 
 SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNode& data_input,
                         const gui::MLNode& loader, const gui::MLNode* first_loss, const gui::MLNode* makes_data,

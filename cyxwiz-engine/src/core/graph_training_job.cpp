@@ -499,17 +499,6 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
     plan = {};
     GraphDocument graph;
     if (!ParseGraphDocument(graph_json, graph, error)) return false;
-    if (FindPreparationNode(graph, error)) return false;
-    if (NamesAnotherFile(graph, error)) return false;
-    // Extension nodes run code the remote node does not have (TOFIX125,
-    // decision D3): refused before anything is sent.
-    for (const auto& node : graph.nodes) {
-        if (node.type != gui::NodeType::PluginCustom) continue;
-        error = "This graph uses extension node " + node.extension_type_id + " ('" + node.name +
-                "'). Remote nodes do not run extension nodes yet; train it on this computer.";
-        return false;
-    }
-
     // Files that a table's rows name are not sent with the table.
     for (const auto& node : graph.nodes) {
         if (node.type != gui::NodeType::DataLoader) continue;
@@ -524,6 +513,16 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
                     "table without them. Train it on this computer.";
             return false;
         }
+    }
+    if (FindPreparationNode(graph, error)) return false;
+    if (NamesAnotherFile(graph, error)) return false;
+    // Extension nodes run code the remote node does not have (TOFIX125,
+    // decision D3): refused before anything is sent.
+    for (const auto& node : graph.nodes) {
+        if (node.type != gui::NodeType::PluginCustom) continue;
+        error = "This graph uses extension node " + node.extension_type_id + " ('" + node.name +
+                "'). Remote nodes do not run extension nodes yet; train it on this computer.";
+        return false;
     }
 
     // Data Split's third input (dataset.v2) is the supplied Test role.
@@ -544,12 +543,6 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
             return false;
         }
         if (!seen.insert(name).second) continue;
-        // Its recordings are not one file a node can fetch.
-        if (Parameter(node, "file_category") == "paired_speech") {
-            error = "Data Input '" + node.name + "' reads paired speech (recordings with their text); remote nodes "
-                    "do not train on it yet. Train it on this computer.";
-            return false;
-        }
         if (test_inputs.count(node.id) > 0) {
             plan.kept_private.push_back(name);
             continue;

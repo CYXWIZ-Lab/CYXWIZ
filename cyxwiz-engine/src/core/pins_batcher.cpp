@@ -1,6 +1,7 @@
 #include "pins_batcher.h"
 
 #include "label_policy.h"
+#include "path_text.h"
 #include "time_to_event_target.h"
 #include "training_batcher_setup.h"
 
@@ -134,9 +135,6 @@ PinsBatcher::PinsBatcher(PinsSource source)
       labels_(std::move(source.labels)),
       settings_(source.order),
       classes_(std::move(source.classes)),
-      row_classes_of_(std::move(source.row_classes)),
-      row_lengths_of_(std::move(source.row_lengths)),
-      prepare_data_(std::move(source.prepare)),
       check_(std::move(source.check)),
       classes_pin_(std::move(source.classes_pin)),
       label_pin_(std::move(source.label_pin)),
@@ -283,10 +281,7 @@ void PinsBatcher::RefuseRowsWithoutSteps() const {
 void PinsBatcher::ReadRowFacts() {
     RowFacts facts;
     RowOrderSettings order = settings_;
-    if (settings_.ReadsClasses() && row_classes_of_) {
-        row_classes_ = row_classes_of_();
-        facts.classes = row_classes_;
-    } else if (settings_.ReadsClasses()) {
+    if (settings_.ReadsClasses()) {
         if (const PartReader* reader = classes_ ? classes_.get() : readers_.Find(classes_pin_)) {
             row_classes_.assign(parts_.size(), -1);
             ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
@@ -297,10 +292,7 @@ void PinsBatcher::ReadRowFacts() {
             facts.classes = row_classes_;
         }
     }
-    if (settings_.ReadsLengths() && row_lengths_of_) {
-        row_lengths_ = row_lengths_of_();
-        facts.lengths = row_lengths_;
-    } else if (settings_.ReadsLengths()) {
+    if (settings_.ReadsLengths()) {
         // A row is as long as the longest of its parts: in seconds, where one
         // says them, else in steps.
         row_lengths_.clear();
@@ -371,6 +363,14 @@ std::optional<Batch> PinsBatcher::GetSourceSamples(const std::vector<size_t>& in
 std::optional<BatcherPhase> PinsBatcher::SourceSamplePart(size_t index) const {
     if (index >= parts_.size() || parts_[index] < 0 || parts_[index] > 2) return std::nullopt;
     return parts_[index] == 0 ? BatcherPhase::Train : parts_[index] == 1 ? BatcherPhase::Val : BatcherPhase::Test;
+}
+
+std::string PinsBatcher::SourceSampleName(size_t index) const {
+    std::string file;
+    readers_.ForEach([&](const PartReader& reader) {
+        if (file.empty()) file = reader.FileOfRow(index);
+    });
+    return PathText(PathFromText(file).filename());
 }
 
 std::shared_ptr<arrow::ChunkedArray> PinsBatcher::ColumnFor(const std::string& column, const std::vector<int64_t>& rows,

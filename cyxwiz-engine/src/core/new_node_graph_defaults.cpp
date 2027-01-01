@@ -15,14 +15,9 @@ bool IsAudioStep(const gui::MLNode& node) {
     return GraphCompiler::GetPreprocessingNodeDomain(node.type) == PreprocessingDomain::Audio;
 }
 
-// The data kind of a Data Input; Unknown for other nodes. Audio and paired
-// speech both load through the audio loader, whose domain is Audio.
+// The data kind of a Data Input; Unknown for other nodes.
 DatasetModality SourceModality(const gui::MLNode& node) {
     return node.type == gui::NodeType::DataInput ? DatasetModalityFromNode(node) : DatasetModality::Unknown;
-}
-
-bool IsAudio(DatasetModality modality) {
-    return modality == DatasetModality::Audio || modality == DatasetModality::PairedSpeech;
 }
 
 const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
@@ -49,14 +44,19 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
             if (!node) continue;
             if (IsAudioStep(*node)) return true;
             const DatasetModality modality = SourceModality(*node);
-            if (IsAudio(modality)) return true;
+            if (modality == DatasetModality::Audio) return true;
             if (modality != DatasetModality::Unknown) other_source = true;
         }
         if (other_source) return false;
     }
     if (const gui::MLNode* source = FindTrainingDataInput(nodes, links)) {
         const DatasetModality modality = SourceModality(*source);
-        if (modality != DatasetModality::Unknown) return IsAudio(modality);
+        if (modality == DatasetModality::Tabular) {
+            // The sounds that its rows name, when a feature node reads them.
+            const auto after = CollectReachableNodeIds(source->id, links);
+            return std::any_of(nodes.begin(), nodes.end(), [&after](const gui::MLNode& node) { return IsAudioStep(node) && after.count(node.id) > 0; });
+        }
+        if (modality != DatasetModality::Unknown) return modality == DatasetModality::Audio;
     }
     return std::any_of(nodes.begin(), nodes.end(), IsAudioStep);
 }

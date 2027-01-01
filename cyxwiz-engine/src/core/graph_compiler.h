@@ -646,8 +646,8 @@ struct CompiledLoss {
     std::map<std::string, std::string> params;
     float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
     int prediction_pin_id = -1;   // the loss node's Predictions pin
-    // The named part its targets read (a paired speech set's); empty: the
-    // Data Input's labels. kDataPart in a batch without named parts: the
+    // The named part its targets read (a pin's name); empty: the Data
+    // Input's labels. kDataPart in a batch without named parts: the
     // rows the model reads (TOFIX222).
     std::string target_part;
     bool target_padded = false;   // that part (or the made target) is padded after each row's steps
@@ -712,12 +712,9 @@ struct LoaderPins {
     std::map<std::string, SoundSteps> sounds;         // of each pin of sounds that is read, by its name
     std::string folder;    // of the table's own file, where its cells' relative names lie; empty: not known
     std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
-    // The rows are a loaded set of recordings with their texts, whose sound its
-    // own reader prepares (recordings_batcher.h).
-    bool recordings = false;
 
     bool Empty() const { return pins.empty(); }
-    bool OfTable() const { return !pins.empty() && !recordings; }
+    bool OfTable() const { return !Empty(); }
     const PictureSteps* PicturesOf(const std::string& pin) const {
         const auto found = pictures.find(pin);
         return found == pictures.end() ? nullptr : &found->second;
@@ -756,8 +753,8 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
-    // A source with named parts (a paired speech set on its Data Loader's
-    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // A source with named parts (the Data Loader's pins, TOFIX251 251.13,
+    // 251.13b): each part's pin, what Compile bound it
     // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
     // input. Such a graph always runs on the graph runtime
     // (RunsOnGraphRuntime).
@@ -1409,9 +1406,7 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
 // The Data Split's settings for the training dataset's audio rows: what the
-// audio batchers (AudioEpochOrder) and the recordings' table split by, and what
-// Compile splits a paired speech set by to check its Train rows (TOFIX251
-// 251.13).
+// audio batchers (AudioEpochOrder) split by.
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,
@@ -1522,7 +1517,7 @@ private:
     // A node of the model (a layer, activation, pooling, normalisation,
     // attention, recurrent, shape or merge op, upsampling, regularisation, or
     // a trainable extension layer), by its registered category: what Labels
-    // may not reach, and what makes a paired speech part a model input.
+    // may not reach, and what makes a pin's part a model input.
     bool IsModelNode(const gui::MLNode& node) const;
 
     // Check if node is an activation function
@@ -1579,26 +1574,6 @@ private:
     void ValidateLossPredictionsReachModel(
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
-        TrainingConfiguration& config
-    ) const;
-
-    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
-    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
-    // 251.13b): each pin bound to a model input, a loss's targets or nothing
-    // (config.fields, in pin order; each loss's target part in
-    // config.losses, 251.15), and what a run cannot read refused by name: a
-    // part the set lacks, durations in Align mode, a loss whose prediction is
-    // made from its own target, a padded target into a loss that reads every
-    // position, a wired Validation or Test Dataset, a wired speaker with
-    // speakers not in Train, an Embedding smaller than the text's vocabulary
-    // or the speaker count. Returns the text, durations and
-    // speaker pins' sample shapes (the audio pin's comes from its feature
-    // node). Nothing for any other source.
-    std::map<int, std::vector<size_t>> CompileFieldBinding(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links,
-        const gui::MLNode* dataset_node,
-        const gui::MLNode* field_node,
         TrainingConfiguration& config
     ) const;
 

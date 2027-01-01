@@ -34,9 +34,8 @@ const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, int node_
     return found == links.end() ? nullptr : &*found;
 }
 
-// The Data Input that shows the graph is no speech graph: one set to another
-// kind of data, with no paired speech one beside it. Null while no data is
-// chosen (nothing is known then).
+// The Data Input of a graph without a pin of sounds: the first one that is set
+// up. Null while no data is chosen (nothing is known then).
 const gui::MLNode* OtherData(const std::vector<gui::MLNode>& nodes) {
     const gui::MLNode* other = nullptr;
     for (const auto& node : nodes) {
@@ -69,9 +68,9 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
     const AudioPreprocessingConfig& sound = config.audio_preprocessing;
     const gui::MLNode* feature = sound.has_feature_node ? NodeById(nodes, sound.feature_node_id) : nullptr;
     const bool speech = std::any_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) {
-        return gui::IsPairedSpeechDataInput(n) || (n.type == gui::NodeType::DataLoader && std::any_of(n.outputs.begin(), n.outputs.end(), [&n](const gui::NodePin& pin) {
+        return n.type == gui::NodeType::DataLoader && std::any_of(n.outputs.begin(), n.outputs.end(), [&n](const gui::NodePin& pin) {
                    return gui::SavedPinType(n, pin.id) == kSoundType;
-               }));
+               });
     });
     const gui::MLNode* other_data = speech ? nullptr : OtherData(nodes);
     // A graph that compiles with no Data Input at all (reinforcement learning).

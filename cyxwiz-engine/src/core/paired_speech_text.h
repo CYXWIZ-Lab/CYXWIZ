@@ -1,8 +1,7 @@
 #pragma once
 
-// The text side of a paired speech source (TOFIX251 251.11): recordings with
-// their transcripts, one row of a CSV / TSV / pipe file each. What the Engine
-// does to a transcript is only this: trim its ends and, when asked, lower its
+// The texts of a table read one character at a time, and the numbers counted for
+// each of them (TOFIX251 251.11). What the Engine does to a text is only this: trim its ends and, when asked, lower its
 // case code point by code point (no locale, no Unicode normalisation, no
 // number spelling), so what the user wrote is what is counted. One token per
 // Unicode code point.
@@ -30,7 +29,6 @@
 namespace cyxwiz {
 
 struct AudioManifest;
-struct SampleSplitSettings;
 
 // The recording's pitch on the audio's frames, for a graph with a Pitch node.
 inline constexpr const char* kSpeechPitchField = "pitch";
@@ -133,48 +131,6 @@ SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const Cha
 // as unknown"; empty when there are none.
 std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnknownCharacters& unknown);
 
-// --- The speakers -------------------------------------------------------
-
-// The speakers of `rows`, in SortClassNames order: as a category column of
-// their names is numbered, speaker i has id i.
-std::vector<std::string> SpeakerNames(const AudioManifest& manifest, const std::vector<size_t>& rows);
-// Each row's speaker id; -1 for a speaker `speakers` does not have (or none).
-std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                const std::vector<std::string>& speakers);
-// Why a wired pin of the speakers cannot read parts with `validation` and
-// `test` rows whose speaker Train does not have ("3 Validation and 3 Test
-// recordings have speakers with no Train rows. ..."); empty when there are none
-// (TOFIX251 251.13, Q2).
-std::string UnseenSpeakersRefusal(size_t validation, size_t test);
-
-// --- What Compile checks of a set ---------------------------------------
-
-// What a paired speech set gives the graph, worked out as the run will: the
-// split's Train rows give the speakers and the character vocabulary.
-struct PairedSpeechSetFacts {
-    size_t longest_text = 1;  // characters of the longest usable row's text (1: none)
-    bool has_speakers = false;
-    size_t speakers = 0;    // different ones in the Train rows
-    size_t vocabulary = 0;  // the Train rows' characters and the 4 special tokens; 0 when not fitted
-    size_t unseen_validation = 0, unseen_test = 0;  // rows whose speaker has no Train rows
-    std::array<size_t, 3> rows{};  // in Train, Validation and Test
-};
-
-// The facts of `manifest` split by `split`, texts read with `lowercase`.
-// The graph compiles after each edit, on the background compile thread too:
-// the facts are kept by the manifest's fingerprint, its usable rows, the
-// split and lowercase (a manifest without a fingerprint is worked out each
-// time). `node` names
-// the Data Input in the log.
-PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
-                                            bool lowercase, const std::string& node);
-// How many times PairedSpeechSetFactsOf has worked the facts out rather than
-// kept them (its tests read it).
-size_t PairedSpeechSetFactsWorkedOut();
-
-// Why a graph with these steps cannot read paired speech; empty when it can.
-// The recordings' batcher refuses its set with it, and Compile the graph.
-std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation);
 // Why a Voice Activity node cannot run on a set whose durations are read from a
 // column (TOFIX251 251.21b): Compile's words and the batcher's.
 inline constexpr char kSpeechSilenceDurationsRefusal[] =
@@ -240,9 +196,6 @@ SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const s
 // name with both numbers, `hop` and `rate`; empty when they can.
 std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate,
                                    const RowName& name);
-std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                   int hop, int rate);
 // A common hop and sample rate at which the whole numbers of every row add up
 // to its Mel frames, the closest one in all; nullopt when there is none, or a
 // number is not whole. A guess to offer, never to use unasked.
@@ -251,13 +204,5 @@ std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManife
                                                                const std::vector<size_t>& rows,
                                                                const std::vector<int64_t>& frames,
                                                                int hop, int rate);
-// Why `rows` cannot be aligned by a Monotonic Alignment node (TOFIX251
-// 251.16a, design tofix251_s16 A7): the first row whose text (read with
-// `lowercase`, as the vocabulary reads it) has more characters than its Mel
-// frames (`frames`, one per row: a batcher passes its prepared set's), by
-// line and path; empty when every row has a frame for each character. A
-// monotonic path gives every character at least one frame.
-std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                               const std::vector<int64_t>& frames, bool lowercase);
 
 }  // namespace cyxwiz

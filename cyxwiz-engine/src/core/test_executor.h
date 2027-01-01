@@ -66,8 +66,8 @@ struct ConfusionMatrix {
     int64_t GetTotal() const;
 };
 
-// What Run Test says of a graph that reads several inputs (a paired speech
-// set's parts, TOFIX251 251.13): the pass's loss and accuracy are kept, the
+// What Run Test says of a graph that reads several inputs (the Data Loader's
+// pins, TOFIX251 251.13): the pass's loss and accuracy are kept, the
 // per-row results are not.
 inline constexpr const char* kTestRowsNotKept =
     "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";

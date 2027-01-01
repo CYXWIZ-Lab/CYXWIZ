@@ -82,8 +82,7 @@ PartSource SourceOf(const TrainingConfiguration& config, const std::shared_ptr<a
 // The readers of the unwired pins that `readers` read (PartReader::Reads), and
 // that those read in turn. `of`: the parts of no pin, and the pin each is made of.
 std::vector<std::unique_ptr<PartReader>> AskedOf(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table, const SetColumns& set,
-                                                 const std::vector<std::unique_ptr<PartReader>>& readers, std::vector<std::string> names,
-                                                 const PartReaderMaker& make) {
+                                                 const std::vector<std::unique_ptr<PartReader>>& readers, std::vector<std::string> names) {
     const auto& pins = config.loader_pins.pins;
     std::vector<std::unique_ptr<PartReader>> asked;
     for (const auto& reader : readers)
@@ -96,7 +95,7 @@ std::vector<std::unique_ptr<PartReader>> AskedOf(const TrainingConfiguration& co
         if (made(names[at])) continue;
         const auto pin = std::find_if(pins.begin(), pins.end(), [&](const DataPin& one) { return one.name == names[at]; });
         if (pin == pins.end()) continue;  // PartReaders says that it is not there
-        asked.push_back(make(SourceOf(config, table, set, static_cast<size_t>(pin - pins.begin()), {})));
+        asked.push_back(MakePartReader(SourceOf(config, table, set, static_cast<size_t>(pin - pins.begin()), {})));
         for (std::string& name : asked.back()->Reads()) names.push_back(std::move(name));
     }
     return asked;
@@ -344,10 +343,16 @@ std::vector<int8_t> RunRowParts(const TrainingConfiguration& config, const std::
     return PartitionValues(*split);
 }
 
+namespace {
+
+// What a PinsBatcher of `batch_size` reads: the wired pins' readers over
+// `table`, whose rows are divided by `parts` (0 Train, 1 Validation, 2 Test).
+// `labels` gets the label's classes, from the Train rows; `given_labels`: a
+// trained run's, in their place. Throws, saying what to do, for a pin that
+// cannot be read.
 PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<arrow::Table> table,
                           const std::string& label, std::vector<int8_t> parts, int batch_size,
-                          std::shared_ptr<const LabelPolicy>& labels, const std::shared_ptr<const LabelPolicy>* given_labels,
-                          const PartReaderMaker& make) {
+                          std::shared_ptr<const LabelPolicy>& labels, const std::shared_ptr<const LabelPolicy>* given_labels) {
     const auto& pins = config.loader_pins.pins;
     if (const std::string problem = PinsProblem(pins); !problem.empty()) throw std::runtime_error(problem);
     const std::vector<bool> wired = WiredPins(config);
@@ -379,7 +384,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         if (is_label && reading.as) part.classes = labels, source.label_pin = pins[i].name;
         if (pins[i].name == source.normalized)
             for (const int at : part.columns) source.column_names.push_back(table->schema()->field(at)->name());
-        source.readers.push_back(make(part));
+        source.readers.push_back(MakePartReader(part));
         if (GivesOneId(*source.readers.back()) && (!classes || is_label)) classes = source.readers.back().get();
     }
     if (source.order.ReadsClasses()) {
@@ -389,7 +394,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
     std::vector<std::string> made_of;
     for (const CompiledFieldPin& field : config.fields)
         if (field.role != FieldRole::Unwired && !field.made_of.empty()) made_of.push_back(field.made_of);
-    source.asked = AskedOf(config, table, set, source.readers, std::move(made_of), make);
+    source.asked = AskedOf(config, table, set, source.readers, std::move(made_of));
     for (const CompiledFieldPin& field : config.fields) {
         if (field.role == FieldRole::Unwired || field.made_of.empty()) continue;
         std::unique_ptr<PartReader> part;
@@ -417,6 +422,8 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
     source.parts = std::move(parts);
     return source;
 }
+
+}  // namespace
 
 std::shared_ptr<PinsBatcher> MakePinsBatcher(const TrainingConfiguration& config, std::shared_ptr<arrow::Table> table,
                                              const std::string& label, int batch_size,
@@ -498,7 +505,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         std::vector<std::string> measured;
         for (const auto& [name, steps] : config.loader_pins.sounds)
             if (steps.features.pitch) measured.push_back(name);
-        auto asked = AskedOf(config, table, set, readers, std::move(measured), MakePartReader);
+        auto asked = AskedOf(config, table, set, readers, std::move(measured));
         PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()), std::move(asked));
         PartPreparation preparation;
         preparation.format_only = true;  // no value is kept and no picture read to compile a graph

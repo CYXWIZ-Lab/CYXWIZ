@@ -180,7 +180,7 @@ bool MayAnswerItself(const TrainingConfiguration& config, const std::string& par
     const std::vector<DataPin>& pins = config.loader_pins.pins;
     const CompiledFieldPin* field = config.FieldNamed(part);
     const bool numbers = field && (field->type == kNumbersType || field->type == kNumberListType || field->type == kPictureType);
-    return numbers && config.loader_pins.OfTable() &&
+    return numbers && !config.loader_pins.Empty() &&
            std::none_of(pins.begin(), pins.end(), [&part](const DataPin& pin) { return pin.name == part && pin.from == DataPin::From::Label; });
 }
 

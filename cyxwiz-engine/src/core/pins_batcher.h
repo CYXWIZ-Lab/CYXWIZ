@@ -58,12 +58,6 @@ struct PinsSource {
     std::unique_ptr<PartReader> classes;
     std::string classes_pin;  // the wired pin the rows' classes are read from; empty: `classes`
     std::vector<float> weights;  // the Weight column's, by row; empty: none
-    // A set that knows its rows' classes and lengths by itself (a recording's
-    // seconds) says them here, by row, in place of its pins. May be empty.
-    std::function<std::vector<int>()> row_classes;
-    std::function<std::vector<float>()> row_lengths;
-    // What takes long and is not fitted, for PrepareData. May be empty.
-    std::function<void(const std::function<bool()>& stopped)> prepare;
     // Asked once, when the readers are prepared: throws for rows, of these
     // parts, that the model cannot read. May be empty.
     std::function<void(const PartReaders&, std::span<const int8_t> parts)> check;
@@ -75,7 +69,7 @@ inline constexpr int8_t kNotRead = -2;  // of a part, and one of its pins could 
 // `train` those of the Train part.
 size_t TakeOutRowsNotRead(const PartReaders& readers, std::vector<int8_t>& parts, std::string& first, std::vector<uint32_t>* train = nullptr);
 
-class PinsBatcher : public IBatcher {
+class PinsBatcher final : public IBatcher {
 public:
     explicit PinsBatcher(PinsSource source);
     ~PinsBatcher() override;
@@ -100,9 +94,6 @@ public:
     // from their own pins.
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return transform_ ? &*transform_ : nullptr; }
-    void PrepareData(const std::function<bool()>& stopped = {}) override {
-        if (prepare_data_) prepare_data_(stopped);
-    }
     // The readers' preparation, once: what they fit on the Train rows is given
     // or fitted here, then the order of the rows is known.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
@@ -113,6 +104,7 @@ public:
     std::optional<std::vector<size_t>> TrainSourceItems() const override { return Part(BatcherPhase::Train); }
     size_t SourceSampleCount() const override { return parts_.size(); }
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    std::string SourceSampleName(size_t index) const override;  // of the file its first pin of files names
     std::vector<std::string> ClassNames() const override { return class_names_; }
     std::vector<std::string> FeatureColumnNames() const override { return column_names_; }
     std::optional<TrainChannelMoments> MeasureTrainChannels() const override;
@@ -152,9 +144,6 @@ private:
     std::shared_ptr<LabelPolicy> labels_;
     RowOrderSettings settings_;
     std::unique_ptr<PartReader> classes_;
-    std::function<std::vector<int>()> row_classes_of_;
-    std::function<std::vector<float>()> row_lengths_of_;
-    std::function<void(const std::function<bool()>&)> prepare_data_;
     std::function<void(const PartReaders&, std::span<const int8_t>)> check_;
     std::string classes_pin_, label_pin_, normalized_;
     SplitRowOrder order_;

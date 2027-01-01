@@ -401,16 +401,13 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
         result.ok = false;
         return result;
     };
-    // A set with named parts (paired speech, TOFIX251 251.13; the noisy and the
-    // clean sound of a noise removal graph, 251.21d) has no table to fold.
-    if (config.loader_pins.OfTable())
+    // Pins with names are not folded, and the noisy and the clean sound of a
+    // noise removal graph (TOFIX251 251.21d) have no table to fold.
+    if (!config.loader_pins.Empty())
         return fail("the Data Loader gives '" + config.dataset_name + "' by pins of its own, and cross-validation folds a "
                     "table's Data and Labels: train it with Train and its Data Split");
     if (config.HasFields())
-        return fail("'" + config.dataset_name + "' is " +
-                    (UsesSoundTargets(config) ? "sound the graph learns to take noise out of"
-                                              : "data of several parts") +
-                    ", and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
+        return fail("'" + config.dataset_name + "' is sound the graph learns to take noise out of, and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
     if (config.target.origin == TargetOrigin::Input)
         return fail("the model learns the rows it reads, and cross-validation scores each fold by a column to predict: "
                     "train it with Train and its Data Split");

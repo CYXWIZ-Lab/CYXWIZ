@@ -28,7 +28,7 @@
 // routes the lengths to these layers' modules, the placement declares their
 // route, the PyTorch export packs them.
 //
-// A source with named parts (a paired speech Data Input, TOFIX251 251.13)
+// A source with named parts (a Data Loader's pins, TOFIX251 251.13)
 // gives each padded part its own lengths: the walk runs once per padded part
 // bound as an input, from that part's pin only, and each layer reads the
 // lengths of the part that reaches it. A part without padding (the speaker)

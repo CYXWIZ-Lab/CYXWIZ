@@ -14,13 +14,6 @@ GraphCompilerDatasetHooks& Hooks() {
     static GraphCompilerDatasetHooks hooks;
     return hooks;
 }
-
-// Recordings with their text: audio, and what the losses read comes with it.
-// True of the category itself, so a host without loaders knows it too (a
-// speech model is read back from its checkpoint alone).
-bool IsPairedSpeechCategory(const std::string& file_category) {
-    return file_category == "paired_speech";
-}
 }  // namespace
 
 void SetGraphCompilerDatasetHooks(GraphCompilerDatasetHooks hooks) { Hooks() = std::move(hooks); }
@@ -34,15 +27,12 @@ bool GraphDatasetIsRegistered(const std::string& dataset_name) {
 
 bool GraphCategoryLabelsFromStructure(const std::string& file_category) {
     const auto& hooks = Hooks();
-    if (!hooks.labels_from_structure) return IsPairedSpeechCategory(file_category);
-    return hooks.labels_from_structure(file_category).value_or(false);
+    return hooks.labels_from_structure && hooks.labels_from_structure(file_category).value_or(false);
 }
 
 std::optional<PreprocessingDomain> GraphCategoryPreprocessingDomain(const std::string& file_category) {
     const auto& hooks = Hooks();
-    if (!hooks.preprocessing_domain)
-        return IsPairedSpeechCategory(file_category) ? std::optional(PreprocessingDomain::Audio) : std::nullopt;
-    return hooks.preprocessing_domain(file_category);
+    return hooks.preprocessing_domain ? hooks.preprocessing_domain(file_category) : std::nullopt;
 }
 
 namespace {

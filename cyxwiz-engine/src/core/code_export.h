@@ -25,8 +25,8 @@ enum class CodeFramework {
     PyCyxWiz
 };
 
-// A part of a source with named parts that the model reads (a paired speech
-// Data Loader's pin bound as an input, TOFIX251 251.13, 251.13b): the forward takes it
+// A part of a source with named parts that the model reads (a pin of the Data
+// Loader bound as an input, TOFIX251 251.13, 251.13b): the forward takes it
 // as an argument named after the pin. Its padded rows' lengths reach the
 // layers in `packed_layer_nodes`: counted from its ids when it has a pad id
 // (the text: `text != 0`), else given beside it, `<name>_lengths=None`

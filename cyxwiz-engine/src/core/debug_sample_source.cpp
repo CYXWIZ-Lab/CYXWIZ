@@ -13,7 +13,6 @@
 #include "debug_executor.h"
 #include "loss_node_types.h"
 #include "media_row_filter.h"
-#include "recordings_batcher.h"
 #include "run_pins.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
@@ -339,25 +338,12 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     DebugSample sample;
     config.loader = {};  // the rows are taken by number
     try {
-        if (config.loader_pins.OfTable()) return PinsSample(config, request);
+        if (!config.loader_pins.Empty()) return PinsSample(config, request);
         auto& registry = DataRegistry::Instance();
-        const auto recordings = [&]() -> std::optional<DataRegistry::AudioDatasetEntry> {
-            auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (entry) *entry = WithoutExcludedFiles(std::move(*entry), config.dataset_name, config);
-            return entry;
-        };
-        const auto named = config.HasFields() ? recordings() : std::nullopt;
-        if (config.HasFields() && (!named || RunLosses(config).at(0).target_part.empty())) {
+        auto sounds = registry.CopyAudioDatasetEntry(config.dataset_name);
+        if (config.HasFields() && (!sounds || RunLosses(config).at(0).target_part.empty())) {
             sample.unavailable = kMissingDebugFields;
             return sample;
-        }
-        if (const auto& entry = named; entry && entry->paired) {
-            auto source = MakeRecordingsBatcher(*entry, config, 1, AudioTrainingSplit(config));
-            ApplyAudioInputShape(source->FeatureShape(), config);
-            source->PrepareData(request.stop);
-            config.fitted_steps = source->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
-            return Take(*source, {source.get()}, request, "recording", config.dataset_name, std::nullopt,
-                        !request.spread && LossComparesRows(config.loss_type));
         }
         if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
             const auto& entry = *found;
@@ -371,15 +357,16 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             taken.label_policy = labels;
             return taken;
         }
-        if (const auto entry = recordings()) {
-            if (std::string refusal = AudioPairedSpeechRefusal(config.dataset_name, *entry); !refusal.empty()) {
+        if (sounds) {
+            const DataRegistry::AudioDatasetEntry entry = WithoutExcludedFiles(std::move(*sounds), config.dataset_name, config);
+            if (std::string refusal = AudioPairedSpeechRefusal(config.dataset_name, entry); !refusal.empty()) {
                 sample.unavailable = std::move(refusal);
                 return sample;
             }
             // The batcher training makes, one clip per batch; the model's
             // input follows its features (or the raw waveform), as it does for Train.
             std::shared_ptr<const LabelPolicy> labels;
-            auto batcher = MakeAudioTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config), &labels);
+            auto batcher = MakeAudioTrainingBatcher(entry, config, 1, AudioTrainingSplit(config), &labels);
             if (batcher->GetNumSamples() == 0) {
                 sample.unavailable = "the audio dataset has no clips";
                 return sample;
