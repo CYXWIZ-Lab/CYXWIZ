@@ -410,7 +410,7 @@ public:
         format_.steps = true;
         format_.multiple = kStepMultiple;
         format_.above = kStepAbove;
-        format_.filler = encode_ ? source.pad_id : kSpeechTextPadId;
+        format_.filler = static_cast<double>(encode_ ? source.pad_id : kSpeechTextPadId);
     }
 
     bool Prepare(const PartPreparation& preparation) override {

@@ -229,7 +229,7 @@ void PinsBatcher::ReadRowFacts() {
             ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
                 lengths.resize(rows.rows.size());
                 longest->Lengths(rows, lengths.data());
-                std::copy(lengths.begin(), lengths.end(), row_lengths_.begin() + static_cast<std::ptrdiff_t>(first));
+                for (size_t i = 0; i < lengths.size(); ++i) row_lengths_[first + i] = static_cast<float>(lengths[i]);
             });
             facts.lengths = row_lengths_;
         } else {
@@ -275,7 +275,8 @@ std::optional<Batch> PinsBatcher::GetSourceSamples(const std::vector<size_t>& in
             throw std::runtime_error("row " + std::to_string(index) + (parts_[index] == kNotRead ? " is left out: what it names cannot be read"
                                                                                                : " is in no part of the Data Split: the run does not read it"));
     }
-    const std::vector<uint32_t> rows(indices.begin(), indices.end());
+    std::vector<uint32_t> rows(indices.size());
+    for (size_t i = 0; i < rows.size(); ++i) rows[i] = static_cast<uint32_t>(indices[i]);
     return Read({rows});
 }
 
