@@ -1,14 +1,20 @@
 #include "../src/core/bert_encoder_contract.h"
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/model_builder.h"
 #include "../src/core/provider_placement.h"
 #include "../src/gui/loaders/data_loader.h"
+#include "example_graph_test_util.h"
 
 #include <cyxwiz/tensor.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -284,6 +290,108 @@ void TestBertSequenceClassificationGraphContract() {
     CheckEncoderPlacement(config);
 }
 
+nlohmann::json TensorValues(const cyxwiz::Tensor& tensor) {
+    const auto* data = tensor.ReadData<float>();
+    return {{"shape", tensor.Shape()}, {"values", std::vector<float>(data, data + tensor.NumElements())}};
+}
+
+// Run the saved starter with two complete sequences. The head reads token 0
+// of each row, and only that token receives a gradient at the encoder output.
+void TestSavedSequenceClassifier(const char* dump_path) {
+    using cyxwiz::Tensor;
+    const auto path = cyxwiz::test::FindRepoRoot() / "examples/cyxgraph/task51_bert_encoder_contracts"
+                                                   "/bert_sequence_classifier_contract.cyxgraph";
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    std::string error;
+    if (!cyxwiz::test::LoadExampleGraph(path, nodes, links, error)) Check(false, path.string() + ": " + error);
+    const auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
+    Check(config.is_valid && config.bert_encoder_graph.has_cls_extraction, "BERT starter: " + config.error_message);
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok() && built.loss && built.optimizer, "BERT starter build: " + built.error_message);
+    auto& model = *built.model;
+    model.SetTraining(true);
+    auto params = model.GetParameters();
+    Check(params.at("layer5.weight").Shape() == std::vector<size_t>{2, 32},
+          "BERT classifier reads one token's features, expected [2,32]");
+    std::mt19937 rng(9876);
+    for (auto& [name, value] : params) {
+        auto* data = value.MutableData<float>();
+        const float center = name.ends_with(".gamma") ? 1.0f : 0.0f;
+        for (size_t i = 0; i < value.NumElements(); ++i)
+            data[i] = center + (static_cast<int>(rng() % 257) - 128) / 1024.0f;
+    }
+    std::fill_n(params.at("layer0.weight").MutableData<float>(), 32, 0.0f);  // padding_idx
+    model.SetParameters(params);
+
+    Tensor encoded, selected, squeezed, d_encoded, d_embedding;
+    model.SetLayerForwardObserver([&](size_t i, const Tensor&, const Tensor& output, float) {
+        if (i == 2) encoded = output;
+        if (i == 3) selected = output;
+        if (i == 4) squeezed = output;
+    });
+    model.SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
+        if (i == 2) d_encoded = gradient;
+        if (i == 0) d_embedding = gradient;
+    });
+    const std::vector<int32_t> ids{1, 2, 3, 7, 4, 6, 2, 5, 1, 3, 8, 9, 5, 10, 11, 12};
+    const std::vector<int32_t> labels{1, 0};
+    const Tensor logits = model.Forward(Tensor({2, 8}, ids.data(), cyxwiz::DataType::Int32));
+    Check(encoded.Shape() == std::vector<size_t>{2, 8, 32} && selected.Shape() == std::vector<size_t>{2, 1, 32} &&
+              squeezed.Shape() == std::vector<size_t>{2, 32} && logits.Shape() == std::vector<size_t>{2, 2},
+          "BERT starter must select and squeeze only the token axis");
+    const Tensor targets({2}, labels.data(), cyxwiz::DataType::Int32);
+    const Tensor loss = built.loss->Forward(logits, targets);
+    const Tensor d_logits = built.loss->Backward(logits, targets);
+    model.Backward(d_logits);
+    const auto grads = model.GetGradients();
+    Check(d_encoded.Shape() == encoded.Shape() && d_embedding.Shape() == encoded.Shape() &&
+              grads.at("layer5.weight").Shape() == std::vector<size_t>{2, 32},
+          "BERT starter should return classifier and sequence gradients");
+    const auto* weight = params.at("layer5.weight").ReadData<float>();
+    const auto* d_weight = grads.at("layer5.weight").ReadData<float>();
+    const auto* d_output = d_logits.ReadData<float>();
+    const auto* cls = squeezed.ReadData<float>();
+    const auto* sequence = encoded.ReadData<float>();
+    const auto* d_sequence = d_encoded.ReadData<float>();
+    const auto* token = selected.ReadData<float>();
+    for (size_t row = 0; row < 2; ++row) {
+        for (size_t j = 0; j < 32; ++j) {
+            const size_t start = row * 8 * 32 + j;
+            Check(sequence[start] == token[row * 32 + j] && sequence[start] == cls[row * 32 + j],
+                  "select and squeeze should preserve each row's first token");
+            const float expected = weight[j] * d_output[row * 2] + weight[32 + j] * d_output[row * 2 + 1];
+            Check(std::abs(d_sequence[start] - expected) < 1e-5f, "classifier gradient must reach the first token");
+            for (size_t step = 1; step < 8; ++step)
+                Check(d_sequence[start + step * 32] == 0.0f, "other tokens have no direct classifier gradient");
+        }
+    }
+    for (size_t c = 0; c < 2; ++c)
+        for (size_t j = 0; j < 32; ++j)
+            Check(std::abs(d_weight[c * 32 + j] - (d_output[c] * cls[j] + d_output[2 + c] * cls[32 + j])) < 1e-5f,
+                  "classifier gradient should use one token per row");
+    Check(std::isfinite(loss.ReadData<float>()[0]) && loss.ReadData<float>()[0] > 0, "finite mean cross entropy");
+    model.UpdateParameters(built.optimizer.get());
+    const auto updated = model.GetParameters();
+    Check(!std::equal(weight, weight + 64, updated.at("layer5.weight").ReadData<float>()),
+          "the classifier should learn from this batch");
+    if (dump_path) {
+        nlohmann::json trace{{"ids", ids}, {"labels", labels}, {"encoded", TensorValues(encoded)},
+                             {"selected", TensorValues(selected)}, {"logits", TensorValues(logits)},
+                             {"loss", TensorValues(loss)}, {"d_logits", TensorValues(d_logits)},
+                             {"d_encoded", TensorValues(d_encoded)}, {"d_embedding", TensorValues(d_embedding)}};
+        for (const auto& [name, value] : params) {
+            trace["params"][name] = TensorValues(value);
+            trace["grads"][name] = TensorValues(grads.at(name));
+            trace["updated"][name] = TensorValues(updated.at(name));
+        }
+        std::ofstream output(dump_path);
+        output << trace;
+        output.close();
+        Check(output.good(), "could not write BERT numerical trace");
+    }
+}
+
 void TestBertTokenClassificationGraphContract() {
     cyxwiz::GraphCompiler compiler;
 
@@ -556,13 +664,16 @@ void TestBertRuntimeOutputContract() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    Check(argc == 1 || (argc == 3 && std::string(argv[1]) == "--dump-bert"),
+          "usage: test_bert_encoder_contracts [--dump-bert trace.json]");
     TestBertSequenceClassificationGraphContract();
     TestBertTokenClassificationGraphContract();
     TestRegressionHeadsAreNoClassifier();
     TestBertGraphRejectsUnsupportedSegmentIds();
     TestBertTokenInputContract();
     TestBertRuntimeOutputContract();
+    TestSavedSequenceClassifier(argc == 3 ? argv[2] : nullptr);
 
     std::cout << "BERT encoder contract test passed\n";
     return 0;
