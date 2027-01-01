@@ -84,6 +84,7 @@ void ResultsView::Render() {
     }
     ImGui::Spacing();
     RenderKeepDialog();
+    if (view_ != View::Test) test_.Leave();
     switch (view_) {
         case View::Test: test_.Render(); break;
         case View::CrossValidation: cross_validation_->Render(); break;

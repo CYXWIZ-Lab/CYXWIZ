@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 614 | 472 |
+| Engine tests | 617 | 475 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -637,6 +637,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_recipe_presentation` | Data Studio &gt; Prepare &gt; Recipe for any type of data: the steps are the graph's nodes. | yes |
 | `test_reservation_presentation` | Reservation card presentation. | no |
 | `test_resume_run_presentation` | Train &gt; Resume a run. | yes |
+| `test_row_errors_presentation` | Results &gt; Test &gt; Errors of a model whose answer is a row (core/row_errors_presentation.h). | yes |
 | `test_runtime_log_presentation` | Checks `core/runtime_log_presentation.h` *(no description in the source yet)* | yes |
 | `test_runtime_timeline_layout` | Where the Runtime Timeline draws its events: on a time axis when they carry their time, packed in order when they do not. | yes |
 | `test_separate_windows` | Windows of their own. | yes |
@@ -681,6 +682,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_http_address_fallback` | HTTP clients try every address a name resolves to. | yes |
 | `test_machine_capability` | Measured machine capability: verified routes joined with their training benchmarks, the compute score and the environment fingerprint. | no |
 | `test_project_session` | Reopening the last project: the recent project to open and the graph a project had open, kept relative to the project. | yes |
+| `test_row_errors_view` | Results &gt; Test &gt; Errors of a model whose answer is a row, drawn without a window. | yes |
 | `test_runtime_log_inspector` | Checks `core/runtime_log_inspector.h` *(no description in the source yet)* | no |
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
@@ -739,6 +741,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |
 | `test_studio_result_trace` | Checks saved result traversal, branch sums, ambiguity, failure evidence and compact rendering. | yes |
 | `test_studio_rolling_capture` | Exercise real directed calls without training a full model. | yes |
+| `test_tested_rows` | The rows of a finished test read again for Results &gt; Test &gt; Errors (core/tested_rows.h). | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |

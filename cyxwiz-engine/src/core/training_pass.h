@@ -223,6 +223,10 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
 // embedding_node_id), the model run no further than it; -1: the model's output.
 // A padded batch's lengths reach the layers that read them, as in a step.
 Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
+// How far each row is from its answer, [rows], for a loss whose answer is a row
+// of numbers or a picture (AnswersWithRows): the root of the row's mean squared
+// difference. `given`: the prediction in the targets' units (InTargetUnits).
+Tensor RowErrors(const TrainingStepInput& step, const Tensor& given);
 // The step's target lengths to the loss (TOFIX251 251.14), on every step: a
 // loss that reads them (SequenceLengthReader: the regression losses) gets the
 // step's, or null for a step without them, so no step inherits another's

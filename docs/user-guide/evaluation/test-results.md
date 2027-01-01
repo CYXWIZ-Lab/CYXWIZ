@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - test-a-trained-model.md
   - threshold-and-calibration.md
@@ -89,7 +89,7 @@ the model learned.
 | Overview | Macro precision, recall and F1, weighted F1; the best and worst class and classes never predicted. A regression adds its **Bias**: the mean of predicted minus true (positive: predicts high). |
 | Confusion matrix | Counts, or the share of each true class; the largest confusion. A cell's tooltip says *x of y (z%)*. |
 | Classes | Precision, recall, F1, found, false alarms and support per class; filter and sort. |
-| Errors | How many rows are wrong and the commonest mistake, the mistakes by pair (true -> predicted, with counts), the most confident ones first, with their images for an image model. |
+| Errors | How many rows are wrong and the commonest mistake, the mistakes by pair (true -> predicted, with counts), the most confident ones first, with their images for an image model. A model that learns rows of numbers or pictures has its own [Errors](#errors-of-rows-and-pictures): every row by its error, beside what the model gave back. |
 | Curves | ROC and precision-recall (one line per class against the rest for three or more classes), AUC and AP. The precision-recall curve is drawn as steps, so its area is AP; a ring marks the threshold. |
 | Threshold | The decision rule; see [Choose a threshold and calibrate](threshold-and-calibration.md). |
 | Calibration | Whether the model's confidence can be taken at its word; see the same page. |
@@ -120,6 +120,45 @@ The summary reads, for example, "20 of the 1,007 test rows are wrong (98.01
   each mistake, open it in **Model > Explain** (see
   [The Model window](../../main-window/model-window.md#explain)).
 - **Save the wrong rows as a table** keeps them as a dataset.
+
+### Errors of rows and pictures
+
+A model that [learns to give its own input back](../training/learn-the-input-itself.md)
+has an error for each test row: the root of the row's mean squared difference, in the
+scale the loss saw. **Errors**, between Plots and Predictions, shows the rows by it.
+
+- **How many rows have which error** counts the rows in bars, from 0 to the largest
+  error. The bars above the limit have the accent colour; hover one for its range and
+  its rows.
+- **Error above** is the limit. It starts at the error that 5 % of the rows are above.
+  Type another one: the count beside it and the bars follow.
+- **Save the *n* rows as a table** keeps the rows above the limit as the session table
+  `test_largest_errors`, the largest error first.
+- **Largest errors first** and **Smallest first** order the rows, a page at a time. Rows
+  are counted from 1, as in Predictions. The arrow keys move from row to row, Page Up
+  and Page Down from page to page. A row whose error is *not a number* comes last in
+  both orders.
+
+Select a row to see it on the right, with how many rows are further off:
+
+| The model learns | You see |
+| --- | --- |
+| Pictures | The row, what the model gave back and where they differ. The pictures have the size and the values the model saw, with Normalize taken back. The difference is the mean over the channels, from 0 (none) to 1 (all of a picture's range), with the same colours for every picture, so you can compare two of them. |
+| Numbers | Every column with the row's value and the model's, in the table's own units, and a bar for how far off it is, the furthest first. After a Normalize of each column a bar is in usual spreads of the column: half of the field is 1.5 of them. Otherwise the longest bar is the row's largest difference. Of a row with more than 128 numbers, the 128 furthest off are listed. |
+
+**Show in the table** opens Predictions at the row. **Save the pictures...** writes the
+three pictures side by side as one PNG file.
+
+The test does not keep pictures, rows of more than 128 numbers, or more than 20 million
+values in all. When you open a page of them, the Engine reads its rows again and runs them through the model that was tested. So:
+
+- the model of the test must still be the one in use. After another training run, or
+  after you load a checkpoint, the tab asks you to run the test again;
+- while Train, a test or Explain uses the model, the page waits for it;
+- a row that no longer gives the error of the test is named, and its picture is not
+  shown: its data changed since.
+
+A kept test, or a table read as a test, has the errors without the pictures.
 
 ## The buttons under the view
 

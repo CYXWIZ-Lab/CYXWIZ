@@ -179,6 +179,7 @@
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
 #include "../core/active_model_use.h"
+#include "../core/tested_rows.h"
 #include "../core/test_predictions_metrics.h"
 #include "../core/test_predictions_table.h"
 #include "../core/graph_compile_task.h"
@@ -1764,7 +1765,7 @@ MainWindow::MainWindow()
             cyxwiz::TestingMetrics shown = metrics;
             shown.tested_model = tested_model_;
             shown.tested_dataset = tested_dataset_;
-            data_studio_panel_->GetTestView()->SetResults(std::move(shown));
+            data_studio_panel_->GetTestView()->SetResults(std::move(shown), std::exchange(tested_rows_, nullptr));
             data_studio_panel_->ShowResults(cyxwiz::ResultsView::View::Test);
         }
         if (!success) {
@@ -7261,11 +7262,32 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                                                   : recipe.error);
         return;
     }
+    // Results > Test > Errors reads rows of the test again, a page at a time.
+    tested_rows_ = std::make_shared<cyxwiz::TestedRows>(
+        config, trained_run, test_batch_size, active_model_info.serial, active_model_info.model_device,
+        cyxwiz::TestedRows::Sources{
+            [](const cyxwiz::TrainingConfiguration& tested) {
+                return ::gui::GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(), tested);
+            },
+            [] {
+                const auto now = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
+                return cyxwiz::TestedRows::ModelInUse{now.model, now.info->serial};
+            },
+            [] {
+                return cyxwiz::ActiveModelBusy(cyxwiz::TrainingManager::Instance().IsTrainingActive(),
+                                               cyxwiz::TestManager::Instance().IsTestingActive());
+            },
+            [] {
+                return cyxwiz::ActiveModelUse::TryClaim("Results > Test > Errors",
+                                                        cyxwiz::TrainingManager::Instance().IsTrainingActive(),
+                                                        cyxwiz::TestManager::Instance().IsTestingActive(), nullptr);
+            }});
     // Set here, where the test starts: a test refused on the way never
     // leaves a quick test's limit for the next full one.
     cyxwiz::TestManager::Instance().SetNextRunBatchLimit(batch_limit);
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
-        std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device,
+        std::move(config), cyxwiz::TestedRows::Noting(tested_rows_, recipe.make_test), test_batch_size, model, nullptr,
+        active_model_info.model_device,
         std::move(trained_run));
 
     if (started) {

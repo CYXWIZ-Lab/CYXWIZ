@@ -98,6 +98,10 @@ struct View {
 // The name of class `index`: the run's own name, else "Class N".
 std::string ClassName(const TestingMetrics& m, int index);
 
+// The rows a regression test kept the values of, `regression_width` each; 0 when
+// it kept none (TestingMetrics::regression_note).
+size_t RowsWithValues(const TestingMetrics& m);
+
 View BuildView(const TestingMetrics& latest, const TestingMetrics* previous);
 
 // Classes filtered by name (case-insensitive, empty = all) and sorted.

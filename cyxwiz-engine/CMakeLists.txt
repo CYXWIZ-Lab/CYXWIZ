@@ -620,6 +620,9 @@ set(ENGINE_SOURCES
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
+    src/core/row_errors_presentation.cpp
+    src/core/test_rows_table.cpp
+    src/core/tested_rows.cpp
     src/core/pair_scores_chart.cpp
     src/core/test_evaluation_tables.cpp
     src/core/kept_tests.cpp
@@ -1008,6 +1011,7 @@ set(ENGINE_SOURCES
     src/gui/data_studio/publish_view.cpp
     src/gui/data_studio/results_view.cpp
     src/gui/data_studio/test_view.cpp
+    src/gui/data_studio/row_errors_view.cpp
     src/gui/data_studio/test_errors_by_value.cpp
     src/gui/data_studio/explore_plots.cpp
     src/gui/data_studio/folds_view.cpp
@@ -1263,6 +1267,7 @@ set(ENGINE_HEADERS
     src/gui/data_studio/query_editor.h
     src/gui/data_studio/profile_view.h
     src/gui/data_studio/test_view.h
+    src/gui/data_studio/row_errors_view.h
     src/gui/data_studio/test_errors_by_value.h
     src/gui/data_studio/explore_plots.h
     src/gui/data_studio/folds_view.h
@@ -6693,6 +6698,26 @@ target_link_libraries(test_input_as_answer PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_input_as_answer PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_input_as_answer)
 
+# ===== Test: a test's rows by their error, and a page of them read again (TOFIX222) =====
+add_executable(test_row_errors_presentation
+    tests/test_row_errors_presentation.cpp
+)
+target_link_libraries(test_row_errors_presentation PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_row_errors_presentation)
+add_test(NAME row_errors_presentation COMMAND test_row_errors_presentation)
+add_executable(test_tested_rows
+    tests/test_tested_rows.cpp
+)
+target_link_libraries(test_tested_rows PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tested_rows PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tested_rows)
+add_executable(test_row_errors_view
+    tests/test_row_errors_view.cpp
+)
+target_link_libraries(test_row_errors_view PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_row_errors_view PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui implot::implot SndFile::sndfile)
+configure_training_executor_harness(test_row_errors_view)
+
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
     tests/test_data_columns_presentation.cpp
@@ -11384,6 +11409,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_pins_training
     test_picture_pins
     test_input_as_answer
+    test_tested_rows
+    test_row_errors_view
     test_data_columns_presentation
     test_table_head
     test_data_input_dialog
