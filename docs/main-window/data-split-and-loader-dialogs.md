@@ -128,7 +128,7 @@ pictures and the other columns of the same rows.
 
 - A name without a drive or folder of its own is looked for beside the table's
   file: `pictures/001.png` is in the folder `pictures` next to the CSV.
-- The same file may be in many rows. It is read once.
+- The same file may be in many rows, with its name written in any way. It is read once.
 - The steps for pictures go **after the pin**, before the first layer: a
   **Resize** first (pictures of one batch need one size), then any crop, flip,
   color or filter step and **Normalize**. They change only what that pin gives.
@@ -282,7 +282,7 @@ node where the fix is, when:
 | It gives recordings or their durations, and **cut after** has a number | Set it to *never*: recordings are read whole |
 | A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
 | It is the answer, and the model is given the same pin | Take one of the wires off |
-| It is the answer, and another pin gives the model the same column | Take the column out of that pin |
+| It is the answer, and another pin gives the model the same column, which is not one of pictures | Take the column out of that pin |
 | It is the answer of a Cross Entropy Loss whose **class_weight** is *balanced*, and not the label | Set the weight to *none* or *manual*, or make its column the label: the weights count the label's classes |
 
 A graph with more pins than Data and Labels reads its table in memory, and takes

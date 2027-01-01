@@ -549,7 +549,8 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         config.fields.push_back(std::move(field));
-        named.push_back(is_label ? std::vector<std::string>{label} : pin.columns);
+        // A picture is no answer to copy unseen: a model may learn to draw one from another view of it.
+        named.push_back(is_label ? std::vector<std::string>{label} : pin.type == kPictureType ? std::vector<std::string>{} : pin.columns);
         if (is_label && std::any_of(reach.target_losses.begin(), reach.target_losses.end(), [&](int id) { return IsTimeToEventLossType(NodeById(nodes, id)->type); }))
             named.back().push_back(config.target.event_column);
         parts.emplace_back(pin.name, reach);
