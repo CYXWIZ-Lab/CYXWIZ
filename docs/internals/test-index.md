@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 612 | 470 |
+| Engine tests | 614 | 472 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -713,11 +713,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_even_level` | Even Out the Level: each recording brought to one level when the set is prepared, before a clip is cut from it. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
+| `test_input_as_answer` | A model that learns to give its own input back (core/input_as_answer.h). | yes |
 | `test_matching_pairs_example` | The matching pairs examples do what their README says. | yes |
 | `test_matching_pairs_model` | What a graph of Paired Embeddings and Matching Pairs Loss does in one step, and what else reads such a model. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
+| `test_odd_readings_example` | The example of odd readings does what its README says. | yes |
 | `test_paired_speech_source` | A paired speech source. | yes |
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
