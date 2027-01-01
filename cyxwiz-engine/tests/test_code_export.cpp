@@ -1041,23 +1041,33 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
-void CheckIndexSelectExport(bool dump) {
+void CheckIndexSelectExport(bool dump, bool training = false) {
     using T = gui::NodeType;
     const auto generate = [](const std::string& axis, const std::string& index, const std::string& squeeze,
-                             std::string& error, cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyCyxWiz) {
+                             std::string& error, bool classifier = false,
+                             cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyCyxWiz,
+                             const std::string& shape = "[3,5]") {
         Graph g;
-        const int data = g.Add(T::DataInput, "Steps", {{"shape", "[3,5]"}});
+        const int data = g.Add(T::DataInput, "Steps", {{"shape", shape}});
         const int pick = g.Add(T::TensorIndexSelect, "Pick step", {{"dim", axis}, {"indices", index}});
         const int vector = g.Add(T::Squeeze, "Vector", {{"dim", squeeze}});
         g.Connect(data, pick);
         g.Connect(pick, vector);
-        g.Connect(vector, g.Add(T::Output, "Selected"));
+        if (classifier) {
+            const int head = g.Add(T::Dense, "Classes", {{"units", "2"}});
+            const int loss = g.Add(T::CrossEntropyLoss, "Loss");
+            g.Connect(vector, head);
+            g.Connect(head, loss);
+            g.Connect(loss, g.Add(T::Adam, "Adam", {{"learning_rate", "0.003"}}));
+        } else {
+            g.Connect(vector, g.Add(T::Output, "Selected"));
+        }
         cyxwiz::CodeExportOptions options;
         options.timestamp = false;
         return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, framework, error, options);
     };
     std::string error;
-    const auto code = generate("0", " [ +01 ] ", "0", error);
+    const auto code = generate("0", " [ +01 ] ", "0", error, training);
     if (dump) {
         if (code.empty()) {
             std::cerr << error << "\n";
@@ -1066,19 +1076,45 @@ void CheckIndexSelectExport(bool dump) {
         std::cout << code;
         return;
     }
-    Check(error.empty() && Contains(code, ".index_select(1, [1])") && Contains(code, ".squeeze(1)"),
-          "PyCyxWiz selects and squeezes each sample's step, preserving the batch: " + error);
-    Check(Contains(code, "Forward only") && !Contains(code, "def train(") && !Contains(code, "loss.backward()"),
-          "a functional index selection has no trainable Sequential backward path");
+    const auto config = [](const std::string& source) {
+        const auto start = source.find("CONFIG = ");
+        if (start == std::string::npos) return nlohmann::json::object();
+        const auto first = start + 9;
+        const auto last = source.find("\n}", first);
+        if (last == std::string::npos) return nlohmann::json::object();
+        return nlohmann::json::parse(source.substr(first, last - first + 2));
+    };
+    auto selection = config(code)["selection"];
+    Check(error.empty() && selection["axis"] == 0 && selection["indices"] == nlohmann::json::array({1}) &&
+              selection["output"] == nlohmann::json::array({5}) && Contains(code, ".add_index_select(") &&
+              Contains(code, ".add_reshape("),
+          "PyCyxWiz selects and squeezes a sample step, preserving the batch: " + error);
+    Check(Contains(code, "self.network.backward(gradient)") && !Contains(code, "def train(") &&
+              !Contains(code, "loss.backward()"),
+          "selection alone exposes the native backward pass without inventing a loss");
     const auto negative = generate("-2", "-1", "-1", error);
-    Check(error.empty() && Contains(negative, ".index_select(range(1, len(") &&
-              Contains(negative, "[-2], [-1])") && Contains(negative, ".shape()[1:] if n != 1] or [1]"),
+    auto last = config(negative)["selection"];
+    Check(error.empty() && last["axis"] == 0 && last["indices"] == nlohmann::json::array({-1}) &&
+              last["output"] == nlohmann::json::array({5}),
           "negative axes and squeeze-all apply only to sample dimensions");
+    const auto train = generate("0", "1", "0", error, true);
+    auto settings = config(train);
+    Check(error.empty() && settings["input_size"] == 5 && settings["units"] == 2 &&
+              settings["objective"] == "cross_entropy" && Contains(train, "self.network.train_batch(") &&
+              Contains(train, "one class label per sample") && !Contains(train, "loss.backward()"),
+          "the selected token trains through native Dense, Cross Entropy and Adam: " + error);
+    Check(generate("0", "1,2", "0", error, true).empty() && Contains(error, "Vector"),
+          "Squeeze cannot remove a two-step axis");
+    Check(generate("0", "3", "0", error).empty() && Contains(error, "Pick step"),
+          "out-of-range selection is refused before generating code");
+    Check(generate("0", "0", "0", error, true, cyxwiz::CodeFramework::PyCyxWiz, "[1,1073741824]").empty() &&
+              Contains(error, "weight count"),
+          "the selected vector must fit the Dense weight product");
     Check(generate("0", "1oops", "0", error).empty() && Contains(error, "Pick step") &&
               Contains(error, "indices"),
           "a malformed selection is refused by node name");
     for (auto target : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras})
-        Check(generate("0", "1", "0", error, target).empty() && Contains(error, "Pick step"),
+        Check(generate("0", "1", "0", error, false, target).empty() && Contains(error, "Pick step"),
               "an unsupported selection is named instead of being dropped");
 }
 
@@ -3288,9 +3324,10 @@ void CheckSpeakerExport(bool dump = false) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string(argv[1]) == "--dump-index-select") {
+    if (argc == 2 && (std::string(argv[1]) == "--dump-index-select" ||
+                      std::string(argv[1]) == "--dump-index-select-training")) {
         spdlog::set_level(spdlog::level::off);
-        CheckIndexSelectExport(true);
+        CheckIndexSelectExport(true, std::string(argv[1]) == "--dump-index-select-training");
         return g_failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--dump-attention-masks") {

@@ -4195,14 +4195,15 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         return GenerateRLCode(sorted_ids);
     }
     std::string sequence;
-    if (sorted_ids.size() >= 5 && !named_source_ && !clean_loss_ && rows_as_steps_.empty()) {
+    bool selection_only = false;
+    if (sorted_ids.size() >= 2 && !named_source_ && !clean_loss_ && rows_as_steps_.empty()) {
         std::vector<const MLNode*> order;
         for (int id : sorted_ids) {
             if (const auto* node = FindNodeById(id)) order.push_back(node);
         }
         try {
             if (order.size() == sorted_ids.size())
-                sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_, audio_sources_);
+                sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_, audio_sources_, selection_only);
         } catch (const std::invalid_argument& error) {
             return BlockedCodegenConfiguration("PyCyxWiz", error.what());
         }
@@ -4263,6 +4264,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             code += sequence_export::kAudioPartitions;
         }
         code += sequence_export::kModel;
+        if (!selection_only) code += sequence_export::kTrain;
         if (audio_batch_) code += sequence_export::kAudio;
         return code + sequence_export::kMain;
     }
