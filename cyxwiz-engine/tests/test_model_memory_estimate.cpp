@@ -345,6 +345,26 @@ void CheckMemoryBounds() {
     Check(dropout.CachedElementsPerSample({limit, 2, 0}) == 0 &&
               overflows([&] { dropout.CachedElementsPerSample({limit, 2}); }), "dropout cache bounds");
     MultiHeadAttentionModule attention(4, 2);
+    CrossAttentionModule plain(4, 2);
+    // Two query steps, three key steps, four features. R=4 rows, S=12 scores.
+    const auto rectangular = plain.MemoryPerSample(2, 3, false);
+    const auto packed = plain.MemoryPerSample(2, 3, true);
+    Check(rectangular.cached == 80 && rectangular.working == 84 &&
+              packed.cached == 76 && packed.working == 52,
+          "cross attention uses separate query and key extents on both routes");
+    const auto reverse = plain.MemoryPerSample(3, 2, false);
+    const auto cross_dropout = CrossAttentionModule(4, 2, 0.25f).MemoryPerSample(3, 2, false);
+    Check(reverse.cached == 74 && reverse.working == 88 &&
+              cross_dropout.cached == 86 && cross_dropout.working == reverse.working,
+          "transposed cross attention and the rectangular dropout mask");
+    Check(plain.CachedElementsPerSample({3, 4}) == plain.MemoryPerSample(3, 3, false).cached &&
+              plain.BackwardWorkingElementsPerSample({3, 4}) == plain.MemoryPerSample(3, 3, false).working,
+          "the one-input estimate retains its equal-length convention");
+    const size_t long_axis = static_cast<size_t>(uint64_t{1} << 32);
+    Check(overflows([&] { plain.MemoryPerSample(long_axis, long_axis, false); }) &&
+              plain.MemoryPerSample(long_axis, long_axis, true).cached == 30 * long_axis &&
+              overflows([&] { plain.MemoryPerSample(2, limit / 4 + 1, true); }),
+          "only unfused attention forms the score product, and all routes guard key projections");
     Check(attention.CachedElementsPerSample({3, 4}) == 72 &&
               overflows([&] { attention.CachedElementsPerSample({limit / 4, 4}); }),
           "attention projection and score storage");
@@ -663,9 +683,10 @@ void CheckMeasured() {
         cross(s.steps, s.steps, s.width, s.batch);
         cases.back().at_most = 1.15;
     }
-    cross(48, 96, 64, 32);  // counted with 48 keys: named, and not held against the peak
-    cases.back().at_least = 0.0;
-    cases.back().not_counted = 1;
+    cross(48, 96, 64, 32);
+    cases.back().at_most = 1.15;
+    cross(96, 48, 64, 32);
+    cases.back().at_most = 1.15;
 
     const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
     std::printf("  %-46s %8s %8s %8s %8s %8s %8s %8s %8s\n", "MiB", "held", "passes", "step", "estimate", "in use",
@@ -793,7 +814,14 @@ void CheckProviderLayers() {
     Check(cross_af.available && cross_fused.available &&
               cross_af.activation_elements_per_sample > cross_fused.activation_elements_per_sample,
           "a fused cross-attention layer avoids materialized scores");
+    Check(cross_af.not_counted.empty() &&
+              cross_af.activation_elements_per_sample - cross_fused.activation_elements_per_sample ==
+                  4 * 64 * 96 - 64 * 64,
+          "unfused rectangular score storage replaces the extra fused context");
     cross.output_pin_shapes.clear();
+    const auto missing = EstimateTrainingMemory(cross);
+    Check(!missing.available && missing.unavailable_reason.find("Key and Value") != std::string::npos,
+          "unknown cross attention pin shapes cannot silently fall back to a square estimate");
     Check(!LayerProviderShapesKnown(cross, index) &&
               ProviderRequestsForLayer(cross, index, CaptureCurrentNeuralDeviceTarget(), false).empty(),
           "an unknown key shape cannot be inferred from the query");

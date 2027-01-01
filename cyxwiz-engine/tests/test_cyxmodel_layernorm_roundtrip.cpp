@@ -73,7 +73,7 @@ void CheckNear(float actual,
                float expected,
                float tolerance,
                const std::string& message) {
-    if (std::fabs(actual - expected) > tolerance) {
+    if (!std::isfinite(actual) || !std::isfinite(expected) || std::fabs(actual - expected) > tolerance) {
         std::cerr << "FAIL: " << message << ": expected=" << expected
                   << " actual=" << actual << "\n";
         std::exit(1);
@@ -281,14 +281,22 @@ void CheckOnnxParity(const std::filesystem::path& root) {
     auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     nlohmann::json observations;
 #endif
+    constexpr float epsilon = 0.125f;
     const auto exercise = [&](const std::string& name, SequentialModel& model,
                               const std::vector<std::string>& ops, bool probabilities = false) {
         model.SetTraining(false);
         ExportOptions options;
         options.dynamic_axes = {"input:0", "output:0"};
         options.add_softmax_output = probabilities;
+        const bool grid = name == "grid";
+        if (grid) options.trained_config.emplace().input_shape = {2, 2};
         const auto result = writer.ExportONNX(model, path.string(), options);
         Check(result.success, name + " export: " + result.error_message);
+        if (!grid) {
+            std::string error;
+            const bool valid = writer.ValidateForExport(model, ModelFormat::ONNX, error);
+            Check(valid, name + " validation: " + error);
+        }
         std::ifstream file(path, std::ios::binary);
         onnx::ModelProto proto;
         Check(proto.ParseFromIstream(&file), name + " protobuf");
@@ -300,18 +308,35 @@ void CheckOnnxParity(const std::filesystem::path& root) {
         for (const auto* value : {&graph.input(0), &graph.output(0)}) {
             const auto& type = value->type().tensor_type();
             const auto& shape = type.shape();
-            Check(type.elem_type() == onnx::TensorProto::FLOAT && shape.dim_size() == 2 &&
-                  shape.dim(0).dim_param() == "batch_size" && shape.dim(1).dim_value() == 2,
-                  name + " expects Float32 [batch_size, 2]");
+            const bool grid_input = grid && value == &graph.input(0);
+            Check(type.elem_type() == onnx::TensorProto::FLOAT && shape.dim_size() == (grid_input ? 3 : 2) &&
+                  shape.dim(0).dim_param() == "batch_size" && shape.dim(1).dim_value() == 2 &&
+                  (!grid_input || shape.dim(2).dim_value() == 2), name + " dynamic Float32 shape");
         }
         Check(graph.node_size() == static_cast<int>(ops.size()), name + " node count");
         for (int i = 0; i < graph.node_size(); ++i) {
             const auto& node = graph.node(i);
             Check(node.op_type() == ops[i], name + " operator " + std::to_string(i));
             if (node.op_type() == "Gemm") {
-                Check(node.input_size() == (name == "dense" && i == 0 ? 3 : 2) &&
+                const bool has_bias = (name == "dense" || name == "affine") && i == 0;
+                Check(node.input_size() == (has_bias ? 3 : 2) &&
                       node.attribute_size() == 1 && node.attribute(0).name() == "transB" &&
                       node.attribute(0).i() == 1, name + " bias and [out,in] weight");
+            } else if (node.op_type() == "LayerNormalization") {
+                bool axis_ok = false, eps_ok = false;
+                for (const auto& attr : node.attribute()) {
+                    if (attr.name() == "axis") axis_ok = attr.i() == (grid ? -2 : -1);
+                    if (attr.name() == "epsilon") eps_ok = attr.f() == epsilon;
+                }
+                Check(axis_ok && eps_ok, name + " normalized suffix and explicit epsilon");
+                if (name == "no_affine") {
+                    Check(node.input_size() == 2 && node.input(1) == graph.node(i - 1).output(0),
+                          "use a generated unit scale without adding trainable parameters");
+                } else {
+                    const std::string layer = grid ? "layer0." : "layer1.";
+                    Check(node.input_size() == 3 && node.input(1) == layer + "gamma" && node.input(2) == layer + "beta",
+                          name + " affine parameters in scale and bias order");
+                }
             } else if (node.op_type() == "Softmax") {
                 Check(node.attribute_size() == 1 && node.attribute(0).name() == "axis" &&
                       node.attribute(0).i() == (name == "batch_axis" ? 0 : 1), name + " axis");
@@ -319,24 +344,36 @@ void CheckOnnxParity(const std::filesystem::path& root) {
         }
         const auto params = model.GetParameters();
         Check(graph.initializer_size() == static_cast<int>(params.size()), name + " initializer count");
+        size_t elements = 0;
         for (const auto& init : graph.initializer()) {
             const auto& expected = params.at(init.name());
+            elements += expected.NumElements();
+            // Native LayerNorm keeps its affine parameters flat. ONNX broadcasts over the full suffix.
+            const bool grid_affine = grid && (init.name() == "layer0.gamma" || init.name() == "layer0.beta");
+            const auto dims = grid_affine ? std::vector<size_t>{2, 2} : expected.Shape();
             Check(init.data_type() == onnx::TensorProto::FLOAT &&
-                  std::vector<size_t>(init.dims().begin(), init.dims().end()) == expected.Shape() &&
+                  std::vector<size_t>(init.dims().begin(), init.dims().end()) == dims &&
                   init.raw_data().size() == expected.NumBytes() &&
                   std::memcmp(init.raw_data().data(), expected.ReadData(), expected.NumBytes()) == 0,
                   name + " initializer " + init.name());
         }
+        Check(result.num_parameters == elements && result.total_tensor_bytes == elements * sizeof(float),
+              name + " model parameter totals");
 #ifdef CYXWIZ_TEST_ONNX_RUNTIME
         Ort::Session session(env, path.c_str(), cpu);
         float x[] = {-2, 3, 1, -0.5f, 0.25f, -1.5f};
+        float grid_x[] = {-2, 3, 1, -0.5f, 0.25f, -1.5f, 2, 1, 4, 4, 4, 4};
         const char* input[] = {"input"};
         const char* output[] = {"output"};
         for (size_t rows : {1u, 3u}) {
-            const int64_t shape[] = {static_cast<int64_t>(rows), 2};
-            auto batch = Ort::Value::CreateTensor<float>(memory, x, rows * 2, shape, 2);
+            const int64_t shape[] = {static_cast<int64_t>(rows), 2, 2};
+            const size_t rank = grid ? 3u : 2u;
+            float* values = grid ? grid_x : x;
+            auto batch = Ort::Value::CreateTensor<float>(memory, values, rows * (grid ? 4u : 2u), shape, rank);
             auto evaluated = session.Run(Ort::RunOptions{nullptr}, input, &batch, 1, output, 1);
-            const auto native = model.Forward(Tensor({rows, 2}, x, DataType::Float32));
+            std::vector<size_t> native_shape{rows, 2};
+            if (grid) native_shape.push_back(2);
+            const auto native = model.Forward(Tensor(native_shape, values, DataType::Float32));
             const auto info = evaluated.at(0).GetTensorTypeAndShapeInfo();
             Check(info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
                   info.GetShape() == std::vector<int64_t>({shape[0], 2}) &&
@@ -378,6 +415,39 @@ void CheckOnnxParity(const std::filesystem::path& root) {
     exercise("identity", linear, {"Gemm", "Gemm"});
     linear.Add<SoftmaxModule>(-1);
     exercise("softmax", linear, {"Gemm", "Gemm", "Softmax"}, true);
+    // Flatten(1) on rows leaves a feature Softmax intact. The probability option must not apply it twice.
+    linear.Add<FlattenModule>(1);
+    exercise("flat_softmax", linear, {"Gemm", "Gemm", "Softmax", "Flatten"}, true);
+
+    const float gamma[] = {0.5f, 1.5f, -0.25f, 2.0f};
+    const float beta[] = {0.125f, -0.25f, 0.375f, -0.5f};
+    SequentialModel affine;
+    affine.Add<LinearModule>(2, 3, true);
+    affine.Add<LayerNormModule>(std::vector<int>{3}, epsilon, true);
+    affine.Add<LinearModule>(3, 2, false);
+    affine.SetParameters({{"layer0.weight", Tensor({3, 2}, w1, DataType::Float32)},
+                          {"layer0.bias", Tensor({3}, b1, DataType::Float32)},
+                          {"layer1.gamma", Tensor({3}, gamma, DataType::Float32)},
+                          {"layer1.beta", Tensor({3}, beta, DataType::Float32)},
+                          {"layer2.weight", Tensor({2, 3}, w2, DataType::Float32)}});
+    exercise("affine", affine, {"Gemm", "LayerNormalization", "Gemm"});
+
+    SequentialModel no_affine;
+    no_affine.Add<LayerNormModule>(std::vector<int>{2}, epsilon, false);
+    no_affine.Add<LinearModule>(2, 2, false);
+    no_affine.SetParameters({{"layer1.weight", identity}});
+    exercise("no_affine", no_affine, {"Constant", "ConstantOfShape", "LayerNormalization", "Gemm"});
+
+    const float projection[] = {1, -0.5f, 0.25f, 0, -0.75f, 0.5f, 1, 0.25f};
+    SequentialModel grid;
+    grid.Add<LayerNormModule>(std::vector<int>{2, 2}, epsilon, true);
+    grid.Add<FlattenModule>(1);
+    grid.Add<LinearModule>(4, 2, false);
+    grid.SetParameters({{"layer0.gamma", Tensor({4}, gamma, DataType::Float32)},
+                        {"layer0.beta", Tensor({4}, beta, DataType::Float32)},
+                        {"layer2.weight", Tensor({2, 4}, projection, DataType::Float32)}});
+    exercise("grid", grid, {"LayerNormalization", "Flatten", "Gemm"});
+
     SequentialModel axis;
     axis.Add<LinearModule>(2, 2, false);
     axis.Add<SoftmaxModule>(0);
@@ -394,6 +464,10 @@ void CheckOnnxParity(const std::filesystem::path& root) {
     const auto axis_result = writer.ExportONNX(axis, path.string(), old_opset);
     Check(!axis_result.success && axis_result.error_message.find("non-final axis") != std::string::npos,
           "preserve Softmax semantics on older opsets");
+    old_opset.onnx_opset_version = 16;
+    const auto norm = writer.ExportONNX(affine, path.string(), old_opset);
+    Check(!norm.success && norm.error_message.find("LayerNorm") != std::string::npos &&
+          norm.error_message.find("opset 17") != std::string::npos, "LayerNormalization needs opset 17");
 
     // A failed export must leave the previous valid model untouched.
     const auto rejected = [&](SequentialModel& model, const std::string& reason) {
@@ -407,8 +481,12 @@ void CheckOnnxParity(const std::filesystem::path& root) {
               previous.ParseFromIstream(&file) && previous.graph().node_size() == 2 &&
               previous.graph().node(1).op_type() == "Softmax", "reject " + reason + ": " + r.error_message);
     };
-    linear.Add<LayerNormModule>(std::vector<int>{2}, 1e-5f, true);
+    linear.Add<LayerNormModule>(std::vector<int>{3}, epsilon, true);
     rejected(linear, "LayerNorm");
+    affine.SetParameters({{"layer1.gamma", Tensor::Ones({2})}});
+    rejected(affine, "LayerNorm");
+    no_affine.Add<BatchNormModule>(2);
+    rejected(no_affine, "BatchNorm");
     axis.SetParameters({{"layer0.weight", Tensor({2, 2}, DataType::Float64)}});
     rejected(axis, "Float32");
     dense.Add<LinearModule>(3, 1, false);

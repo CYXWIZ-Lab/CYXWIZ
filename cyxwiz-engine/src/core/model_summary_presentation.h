@@ -38,6 +38,7 @@ struct ModelSummaryInputs {
 // torch.utils.flop_counter counts, halved); element-wise layers 0 with
 // words. `formula` says why not when !counted.
 LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer);
+LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer, const TrainingConfiguration& config);
 
 struct ModelSummaryRow {
     int node_id = -1;

@@ -21,6 +21,7 @@
 #include <cyxwiz/activation.h>
 #include <onnx/onnx_pb.h>
 #include <cmath>
+#include <span>
 #include <typeinfo>
 #endif
 
@@ -1225,18 +1226,23 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
     }
 
     std::string current = "input";
-    const auto emit = [&](const char* op) {
+    const auto make_node = [&](const char* op) {
         if (graph->node_size() == (std::numeric_limits<int>::max)())
             throw std::overflow_error("Too many ONNX nodes");
         auto* node = graph->add_node();
         node->set_op_type(op);
         node->set_name(std::string(op) + "_" + std::to_string(graph->node_size()));
-        node->add_input(current);
-        current = node->name() + "_out";
-        node->add_output(current);
+        node->add_output(node->name() + "_out");
         return node;
     };
-    const auto parameter = [&](onnx::NodeProto* node, const std::string& name, const Tensor& tensor) {
+    const auto emit = [&](const char* op) {
+        auto* node = make_node(op);
+        node->add_input(current);
+        current = node->output(0);
+        return node;
+    };
+    const auto parameter = [&](onnx::NodeProto* node, const std::string& name, const Tensor& tensor,
+                               std::span<const int> affine_shape = {}) {
         if (tensor.GetDataType() != DataType::Float32)
             throw std::invalid_argument(name + " must be Float32 for ONNX dense export");
         const size_t bytes = CountExportTensor(result, tensor);
@@ -1246,7 +1252,12 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
         auto* init = graph->add_initializer();
         init->set_name(name);
         init->set_data_type(onnx::TensorProto::FLOAT);
-        for (size_t dim : tensor.Shape()) init->add_dims(ExportDimension(dim));
+        if (affine_shape.empty()) {
+            for (size_t dim : tensor.Shape()) init->add_dims(ExportDimension(dim));
+        } else {
+            // Native LayerNorm stores the trailing axes in one row-major vector.
+            for (int dim : affine_shape) init->add_dims(dim);
+        }
         if (write_weights) init->set_raw_data(tensor.ReadData(), bytes);
     };
 
@@ -1262,7 +1273,8 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
             emit("Identity");
             continue;
         }
-        final_feature_softmax = false;
+        // Flatten on dense rows preserves the feature distribution.
+        final_feature_softmax = final_feature_softmax && type == typeid(FlattenModule) && rank == 2;
         if (type == typeid(LinearModule)) {
             // GetParameters copies host-backed tensors. Keep only this layer's
             // copy alive and give the initializer the native [out,in] layout.
@@ -1285,6 +1297,64 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
                 throw std::invalid_argument(prefix + "Linear without bias requires ONNX opset 11 or later");
             }
             has_linear = true;
+        } else if (type == typeid(LayerNormModule)) {
+            if (opset < 17) throw std::invalid_argument(prefix + "LayerNorm requires ONNX opset 17 or later");
+            const auto& norm = *static_cast<LayerNormModule*>(module);
+            const auto& dims = norm.NormalizedShape();
+            if (dims.empty() || dims.size() >= static_cast<size_t>(rank))
+                throw std::invalid_argument(prefix + "LayerNorm must normalize trailing sample axes only");
+            uint64_t elements = 1;
+            for (int dim : dims) {
+                if (dim <= 0) throw std::invalid_argument(prefix + "LayerNorm requires positive dimensions");
+                elements = CheckedParameterProduct(elements, static_cast<uint64_t>(dim));
+            }
+            if (elements > (std::numeric_limits<size_t>::max)() / sizeof(float))
+                throw std::overflow_error(prefix + "LayerNorm byte count exceeds the export limit");
+            // Before Flatten the original axes still apply. After Flatten or
+            // Linear we must use the current width, even if a saved shape exists.
+            if (rank == 2) {
+                if (width && width != elements)
+                    throw std::invalid_argument(prefix + "LayerNorm normalized shape does not match the row width");
+                width = elements;
+            } else if (!std::equal(dims.rbegin(), dims.rend(), input.rbegin())) {
+                throw std::invalid_argument(prefix + "LayerNorm normalized shape does not match the input suffix");
+            }
+
+            // ONNX requires Scale even for non-affine normalization. Generate
+            // ones from the shape without fabricating learned weights or copying
+            // a feature-sized constant into every export. Bias defaults to zero.
+            std::string unit_scale;
+            if (!norm.HasParameters()) {
+                auto* shape = make_node("Constant");
+                auto* axes = shape->add_attribute();
+                axes->set_name("value_ints");
+                axes->set_type(onnx::AttributeProto::INTS);
+                for (int dim : dims) axes->add_ints(dim);
+                auto* ones = make_node("ConstantOfShape");
+                ones->add_input(shape->output(0));
+                auto* value = ones->add_attribute();
+                value->set_name("value");
+                value->set_type(onnx::AttributeProto::TENSOR);
+                auto* one = value->mutable_t();
+                one->set_data_type(onnx::TensorProto::FLOAT);
+                one->add_dims(1);
+                one->add_float_data(1.0f);
+                unit_scale = ones->output(0);
+            }
+            auto* node = emit("LayerNormalization");
+            OnnxInt(node, "axis", -static_cast<int64_t>(dims.size()));
+            OnnxFloat(node, "epsilon", norm.Epsilon());
+            if (norm.HasParameters()) {
+                const auto params = module->GetParameters();
+                for (const char* field : {"gamma", "beta"}) {
+                    const auto it = params.find(field);
+                    if (it == params.end() || it->second.Shape().size() != 1 || it->second.Shape()[0] != elements)
+                        throw std::invalid_argument(prefix + "LayerNorm " + field + " must match the normalized shape");
+                    parameter(node, prefix + field, it->second, dims);
+                }
+            } else {
+                node->add_input(unit_scale);
+            }
         } else if (type == typeid(FlattenModule)) {
             const int start = static_cast<FlattenModule*>(module)->StartDim();
             if ((start < 0 ? start + rank : start) != 1)

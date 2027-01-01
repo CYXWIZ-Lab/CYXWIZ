@@ -783,9 +783,9 @@ struct AttentionSizes {
     size_t scores = 0;    // [heads, seq, seq]
     size_t sums = 0;      // [heads, seq]: one per row of the scores
     size_t key_sums = 0;
-    bool dropout = false, bias = false, qk_norm = false, grouped = false, cross = false;
+    bool dropout = false, bias = false, qk_norm = false, grouped = false;
 
-    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed, bool cross_attention = false) {
+    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed) {
         const size_t heads = static_cast<size_t>(layer.GetNumHeads());
         const size_t kv_heads = static_cast<size_t>(layer.GetNumKvHeads());
         if (!heads) throw std::overflow_error(kEstimateError);
@@ -798,14 +798,13 @@ struct AttentionSizes {
         bias = layer.UsesBias();
         qk_norm = layer.UsesQKNorm();
         grouped = kv_heads != heads;
-        cross = cross_attention;
     }
 
     // Q, K, V and the context; the weights, which are kept as the division
     // they come from (the exponentials and their row sums), and the dropout
-    // mask; and the key and value gradients cross attention's backward leaves.
+    // mask.
     size_t Kept() const {
-        return Sum({Product({cross ? 4u : 2u, row}), Product({2, key_row}),
+        return Sum({Product({2, row}), Product({2, key_row}),
                     Product({dropout ? 2u : 1u, scores}), sums});
     }
 
@@ -821,10 +820,9 @@ struct AttentionSizes {
     // The gradient of the context and its split heads, the split Q, K and V,
     // and the gradients of the three (a grouped K's and V's also summed per
     // key head); the gradient of the weights and of the scores and the
-    // weights that were used. Less the input's gradient, and the key and value
-    // gradients Kept counts for cross attention, which are not made yet.
+    // weights that were used. Exclude the input gradient counted by the caller.
     size_t Backward() const {
-        const size_t rows = 6 + (grouped ? 1 : 2) - (cross ? 3 : 1);
+        const size_t rows = grouped ? 6 : 7;
         const size_t norms = qk_norm ? Sum({row, key_row, sums, key_sums}) : 0;
         return Sum({Product({rows, row}), grouped ? Product({2, key_row}) : 0, norms, Product({3, scores})});
     }
@@ -1095,14 +1093,39 @@ size_t MultiHeadAttentionModule::BackwardWorkingElementsPerSample(const std::vec
     return (std::max)(sizes.Forward(), sizes.Backward());
 }
 
+CrossAttentionModule::TrainingMemory CrossAttentionModule::MemoryPerSample(size_t queries, size_t keys,
+                                                                           bool fused) const {
+    // Q and K are the projection sizes. V and both retained key/value
+    // gradients follow K, even when Key and Value share the same source.
+    const size_t q = Product({queries, embed_dim_});
+    const size_t k = Product({keys, embed_dim_});
+    const size_t rows = Product({num_heads_, queries});
+    if (fused) {
+        // Packed Q/K/V/O, context, row log-sum-exp and dK/dV. Backward
+        // holds dContext, its packed copy, dQ/dK/dV heads and a row scratch.
+        // No score matrix or dropout mask is materialized on this route.
+        return {Sum({Product({3, q}), Product({4, k}), rows}),
+                Sum({Product({3, q}), Product({2, k}), rows})};
+    }
+    const size_t scores = Product({rows, keys});
+    const size_t cached = Sum({Product({2, q}), Product({4, k}), rows,
+                               Product({layer_->GetDropout() > 0.0f ? 2u : 1u, scores})});
+    // Split heads and temporary scores in forward. In backward, exclude
+    // input gradients already included by the graph or retained above.
+    const size_t forward = Sum({Product({layer_->UsesBias() ? 2u : 1u, q}), Product({2, k}),
+                                Product({2, scores}), rows});
+    const size_t backward = Sum({Product({3, q}), Product({2, k}), Product({3, scores})});
+    return {cached, (std::max)(forward, backward)};
+}
+
 size_t CrossAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    // The key/value input is not in the shape; taken as long as the query.
-    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true).Kept();
+    const size_t steps = SequenceLength(sample_input_shape);
+    return MemoryPerSample(steps, steps, false).cached;
 }
 
 size_t CrossAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true);
-    return (std::max)(sizes.Forward(), sizes.Backward());
+    const size_t steps = SequenceLength(sample_input_shape);
+    return MemoryPerSample(steps, steps, false).working;
 }
 
 size_t LinearAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

@@ -17,6 +17,9 @@
 #include "../src/core/spatial_layer_shapes.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "computation_truth/test_device_selection.h"
+#include "cross_attention_graph_test_util.h"
+
+#include <algorithm>
 
 #include <nlohmann/json.hpp>
 
@@ -336,6 +339,49 @@ void CheckSpeechLayerCosts() {
           "Monotonic Alignment: not counted, the recordings' frames named: " + aligned.formula);
 }
 
+void CheckCrossAttentionCost() {
+    // The three inputs are linked in reverse pin order. Two query vectors
+    // and three each of K and V give 160 projection and 48 attention MACs.
+    const auto graph = cyxwiz::test::cross_attention_graph::CrossAttentionGraph({8, 4}, {2, 3}, 4, 2, 3, true);
+    auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, true);
+    const auto cross = std::find_if(config.layers.begin(), config.layers.end(),
+                                    [](const auto& layer) { return layer.type == gui::NodeType::CrossAttention; });
+    Check(config.is_valid && cross != config.layers.end(), "compile the rectangular attention graph");
+    if (cross == config.layers.end()) return;
+    const auto cost = cyxwiz::CountLayerMultiplyAdds(*cross, config);
+    Check(cost.counted && cost.value == 208, "rectangular cross-attention counts projections and scores");
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.config = &config;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    const auto summary = cyxwiz::BuildModelSummary(inputs);
+    Check(summary.HasMultiplyAdds() && summary.multiply_adds == 208 + 2 * 4 * 3 &&
+              summary.uncounted_layers == 0, "the summary includes cross attention and the dense head");
+    if constexpr (sizeof(size_t) >= 8) {
+        const auto queries = cross->input_shape[0];
+        cross->input_shape[0] = (std::numeric_limits<size_t>::max)() / 4;
+        const auto too_large = cyxwiz::CountLayerMultiplyAdds(*cross, config);
+        Check(!too_large.counted && too_large.formula == cyxwiz::kMultiplyAddsOutOfRange,
+              "cross-attention projections cannot wrap a signed cost");
+        cross->input_shape[0] = queries;
+    }
+    // Change only the Value pin, leaving the Key and Query unchanged.
+    const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                   [&](const auto& n) { return n.node_id == cross->node_id; });
+    if (node == config.graph_plan.nodes.end() || node->input_pin_ids.size() != 3) {
+        Check(false, "cross attention should have three input pins");
+        return;
+    }
+    for (const auto& edge : config.graph_plan.edges) {
+        if (edge.to_node_id == node->node_id && edge.to_pin_id == node->input_pin_ids[2])
+            config.output_pin_shapes.at(edge.from_pin_id)[0] = 4;
+    }
+    Check(!cyxwiz::CountLayerMultiplyAdds(*cross, config).counted,
+          "incompatible Key and Value lengths cannot produce a plausible MAC count");
+    config.output_pin_shapes.clear();
+    Check(!cyxwiz::CountLayerMultiplyAdds(*cross, config).counted &&
+              !cyxwiz::CountLayerMultiplyAdds(*cross).counted, "missing keys do not imply self-attention");
+}
+
 void CheckCostBounds() {
     if constexpr (sizeof(size_t) < 8) return;
     const size_t wide = uint64_t{1} << 32;
@@ -577,6 +623,7 @@ int main(int argc, char** argv) {
         CheckAgainstTorch(name, build, truth, print);
     }
     CheckWords();
+    CheckCrossAttentionCost();
     CheckCostBounds();
     CheckParameterBounds();
     CheckSpeechLayerCosts();

@@ -1,6 +1,7 @@
 #include "model_summary_presentation.h"
 
 #include "attention_node_configuration.h"
+#include "cross_attention_shape.h"
 #include "noise_removal.h"
 #include "sequence_layer_dimensions.h"
 #include "spatial_layer_shapes.h"
@@ -116,6 +117,29 @@ std::string ZeroCostWords(gui::NodeType type) {
 
 }  // namespace
 
+// Cross-attention has two sequence lengths. Both pairs of projections
+// use full width, and the two attention products use rectangular scores.
+LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer, const TrainingConfiguration& config) {
+    if (layer.type != gui::NodeType::CrossAttention) return CountLayerMultiplyAdds(layer);
+    const size_t keys = CrossAttentionKeyLength(config, layer);
+    if (!keys) return NotCounted("Missing or inconsistent Key and Value shapes.");
+    const size_t queries = layer.input_shape[0], width = layer.input_shape[1];
+    // 2*D*(Q*D + K*D + Q*K). Each factor is positive. Accumulate the
+    // three inner terms without first adding two potentially huge axes.
+    constexpr auto limit = (std::numeric_limits<long long>::max)();
+    uint64_t inner = 0;
+    const auto add_product = [&](uint64_t a, uint64_t b) {
+        if (a > (limit - inner) / b) return false;
+        inner += a * b;
+        return true;
+    };
+    if (!add_product(queries, width) || !add_product(keys, width) || !add_product(queries, keys) ||
+        width > limit / 2 / inner) return NotCounted(kMultiplyAddsOutOfRange);
+    return {true, static_cast<long long>(2 * inner * width),
+            "2·D·(Q·D + K·D + Q·K), Q=" + std::to_string(queries) + ", K=" + std::to_string(keys) +
+                ", D=" + std::to_string(width)};
+}
+
 LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
     if (IsZeroCostLayer(layer.type)) return {true, 0, ZeroCostWords(layer.type)};
     // The node's settings as the SDK counter's numbers; the arithmetic is
@@ -192,7 +216,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 cost.heads = ReadAttentionNodeConfiguration(layer.type, layer.parameters).heads;
                 break;
             case gui::NodeType::CrossAttention:
-                return NotCounted("Depends on the Key length, which the compile does not record.");
+                return NotCounted("Cross Attention requires the compiled Key and Value shapes.");
             case gui::NodeType::LengthRegulator: {
                 // One alignment matmul per row (TOFIX251 251.16): frames x
                 // characters x width; the frames are the walk's (each batch
@@ -390,7 +414,7 @@ ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs) {
             row.parameters = 0;
             parameters_out_of_range = true;
         }
-        row.multiply_adds = CountLayerMultiplyAdds(layer);
+        row.multiply_adds = CountLayerMultiplyAdds(layer, *config);
         row.activation_bytes = ActivationBytes(layer.output_shape);
 
         std::string how;

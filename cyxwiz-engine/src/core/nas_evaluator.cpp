@@ -9,6 +9,7 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
+#include <limits>
 #include <sstream>
 #include <set>
 
@@ -55,10 +56,22 @@ bool CountWithCompiler(const std::vector<gui::MLNode>& nodes, const std::vector<
         why = compiled.error_message.empty() ? "The version does not compile" : compiled.error_message;
         return false;
     }
-    long long multiply_adds = 0;
+    constexpr auto limit = (std::numeric_limits<int64_t>::max)();
+    int64_t multiply_adds = 0;
     for (const auto& layer : compiled.layers) {
-        const LayerCost cost = CountLayerMultiplyAdds(layer);
-        if (cost.counted) multiply_adds += cost.value;
+        const LayerCost cost = CountLayerMultiplyAdds(layer, compiled);
+        if (!cost.counted) {
+            if (cost.formula == kMultiplyAddsOutOfRange || layer.type == gui::NodeType::CrossAttention) {
+                why = cost.formula;
+                return false;
+            }
+            continue;
+        }
+        if (cost.value < 0 || cost.value > limit / 2 - multiply_adds) {
+            why = "FLOP count out of range";
+            return false;
+        }
+        multiply_adds += cost.value;
     }
     try {
         const QuietModelBuildScope quiet;  // no Console lines per version
@@ -69,9 +82,16 @@ bool CountWithCompiler(const std::vector<gui::MLNode>& nodes, const std::vector<
             return false;
         }
         const auto state = built.model->GetStateParameterNames();
-        long long parameters = 0;
-        for (const auto& [name, tensor] : built.model->GetParameters())
-            if (!state.count(name)) parameters += static_cast<long long>(tensor.NumElements());
+        int64_t parameters = 0;
+        for (const auto& [name, tensor] : built.model->GetParameters()) {
+            if (state.count(name)) continue;
+            const auto count = tensor.NumElements();
+            if (count > static_cast<uint64_t>(limit - parameters)) {
+                why = "Parameter count out of range";
+                return false;
+            }
+            parameters += static_cast<int64_t>(count);
+        }
         score.trainable_params = parameters;
         score.total_params = parameters;
         score.total_flops = 2 * multiply_adds;
@@ -206,9 +226,10 @@ ArchitectureScore NASEvaluator::ScoreArchitecture(
         return score;
     }
 
-    // Count layers and types
+    // Count the trainable cross projections here. They have three input
+    // pins and cannot participate in the single-input splice mutations.
     for (const auto& node : nodes) {
-        if (IsTrainableLayer(node.type)) {
+        if (IsTrainableLayer(node.type) || node.type == gui::NodeType::CrossAttention) {
             score.trainable_layer_count++;
             score.layer_type_counts[node.type]++;
         }
