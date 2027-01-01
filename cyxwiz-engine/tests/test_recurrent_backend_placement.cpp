@@ -6,8 +6,10 @@
 #include "../src/gui/loaders/data_loader.h"
 #include "../../cyxwiz-backend/src/algorithms/arrayfire_backend_utils.h"
 #include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
+#include "cross_attention_graph_test_util.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -465,6 +467,62 @@ void TestSequenceLengthPlacement() {
     const auto causal = cyxwiz::ProviderRequestsForLayer(config, 1, target);
     Check(causal.size() == 2 && !causal[0].key_lengths,
           "a causal Multi-Head Attention reads no lengths and asks as before");
+
+    auto& encoder = config.layers[1];
+    encoder.type = gui::NodeType::TransformerEncoder;
+    encoder.parameters = {{"d_model", "8"}, {"nhead", "2"}, {"dropout", "0.125"}, {"ffn_dropout", "0.25"}};
+    const auto requests = cyxwiz::ProviderRequestsForLayer(config, 1, target);
+    Check(requests.size() == 2 && requests[0].op == cyxwiz::NeuralOp::AttentionForward &&
+              requests[1].op == cyxwiz::NeuralOp::AttentionBackward,
+          "the encoder requests both training attention passes");
+    for (const auto& request : requests)
+        Check(request.training && request.device_resident && request.batch == 4 && request.seq == 6 &&
+                  request.kv_seq == 6 && request.heads == 2 && request.kv_heads == 2 && request.head_dim == 4 &&
+                  !request.causal && request.key_lengths && request.attention_dropout == 0.125f,
+              "the padded encoder uses its attention dropout and passes each row's lengths");
+    cyxwiz::ApplyProviderPlacement(placement, encoder.type, target, requests);
+    Check(placement.compute_family == "fused_attention" && placement.planned_path == "arrayfire" &&
+              placement.expected_path == "cyxwiz.nvidia-cublas-cell",
+          "a disabled provider leaves encoder attention on ArrayFire and preserves the expected path");
+}
+
+void TestCrossAttentionPlacement() {
+    // Separate Key and Value pins, wired before Query. Only Query has two steps.
+    auto graph = cyxwiz::test::cross_attention_graph::CrossAttentionGraph({10, 8}, {2, 4}, 8, 2, 3, true);
+    for (auto& node : graph.nodes)
+        if (node.type == gui::NodeType::CrossAttention) node.parameters["dropout"] = "0.25";
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile(graph.nodes, graph.links, true);
+    Check(config.is_valid, "the split Cross Attention graph should compile: " + config.error_message);
+    const auto layer = std::find_if(config.layers.begin(), config.layers.end(),
+                                    [](const auto& l) { return l.type == gui::NodeType::CrossAttention; });
+    Check(layer != config.layers.end(), "the compiler kept the Cross Attention layer");
+    const size_t index = static_cast<size_t>(layer - config.layers.begin());
+    const auto* placed = FindPlacement(config, layer->node_id);
+    Check(placed && placed->compute_family == "fused_attention" && placed->planned_path == "arrayfire" &&
+              placed->reason_code == cyxwiz::BackendPlacementReason::ArrayFireTensorOpCapable,
+          "the compiler retains Cross Attention's ArrayFire path while providers are disabled");
+    const cyxwiz::NeuralDeviceTarget target{cyxwiz::DeviceType::CUDA, 0};
+    const auto requests = cyxwiz::ProviderRequestsForLayer(config, index, target);
+    Check(cyxwiz::LayerProviderShapesKnown(config, index) && requests.size() == 2 &&
+              requests[0].op == cyxwiz::NeuralOp::AttentionForward &&
+              requests[1].op == cyxwiz::NeuralOp::AttentionBackward,
+          "the Cross Attention training passes have known input shapes");
+    for (const auto& request : requests)
+        Check(request.training && request.device_resident && request.seq == 2 && request.kv_seq == 4 &&
+                  request.heads == 2 && request.kv_heads == 2 && request.head_dim == 4 &&
+                  !request.causal && !request.key_lengths && request.attention_dropout == 0.25f,
+              "Cross Attention uses the length of the Key pin independently of the Query pin");
+
+    // Without the pin shapes a preflight cannot assume the keys match the queries.
+    config.output_pin_shapes.clear();
+    const auto unresolved = cyxwiz::ProviderRequestsForLayer(config, index, target);
+    const bool known = cyxwiz::LayerProviderShapesKnown(config, index);
+    Check(!known && unresolved.empty(), "an unknown key length defers the provider request");
+    cyxwiz::BackendPlacementEntry pending;
+    cyxwiz::ApplyProviderPlacement(pending, layer->type, target, unresolved, known);
+    Check(pending.compute_family == "fused_attention" && pending.planned_path.empty(),
+          "the provider choice stays open until Cross Attention receives the key shape");
 }
 
 // Which provider takes a padded Multi-Head Attention (TOFIX242 2.5h, Q25 as
@@ -571,16 +629,16 @@ int main() {
           "LayerNorm runs on ArrayFire only: ArrayFireTensor");
     Check(cyxwiz::backend_placement::ClassifyLayer(gui::NodeType::MultiHeadAttention).kind ==
               cyxwiz::backend_placement::LayerCapabilityKind::ArrayFireTensor,
-          "MultiHeadAttention runs on ArrayFire only: ArrayFireTensor");
+          "MultiHeadAttention retains an ArrayFire tensor path");
     Check(cyxwiz::backend_placement::ClassifyLayer(gui::NodeType::CrossAttention).kind ==
               cyxwiz::backend_placement::LayerCapabilityKind::ArrayFireTensor,
-          "CrossAttention runs on ArrayFire only: ArrayFireTensor");
+          "CrossAttention retains an ArrayFire tensor path");
     Check(cyxwiz::backend_placement::ClassifyLayer(gui::NodeType::TransformerEncoder).kind ==
               cyxwiz::backend_placement::LayerCapabilityKind::ArrayFireTensor,
-          "TransformerEncoder runs on ArrayFire only: ArrayFireTensor");
+          "TransformerEncoder retains an ArrayFire tensor path");
     Check(cyxwiz::backend_placement::ClassifyLayer(gui::NodeType::TransformerDecoder).kind ==
               cyxwiz::backend_placement::LayerCapabilityKind::ArrayFireTensor,
-          "TransformerDecoder runs on ArrayFire only: ArrayFireTensor");
+          "TransformerDecoder retains an ArrayFire tensor path");
     Check(cyxwiz::backend_placement::ClassifyLayer(gui::NodeType::PositionalEncoding).kind ==
               cyxwiz::backend_placement::LayerCapabilityKind::ArrayFireTensor,
           "PositionalEncoding runs on ArrayFire only: ArrayFireTensor");
@@ -990,6 +1048,7 @@ int main() {
 
     TestRecurrentDropoutPlacement();
     TestSequenceLengthPlacement();
+    TestCrossAttentionPlacement();
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
     TestKeyLengthProviders();
     TestCompileNeverEnumeratesDevices();

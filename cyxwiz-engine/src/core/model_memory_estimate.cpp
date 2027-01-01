@@ -127,6 +127,9 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
         const auto requests = ProviderRequestsForLayer(config, module.compiled_layer_index, target);
         if (const auto provider = SelectLayerProvider(requests).provider) {
             uint64_t workspace = 0;
+            for (const NeuralOpRequest& request : requests)
+                workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
+            held.provider_bytes = (std::max)(held.provider_bytes, workspace);
             const bool recurrent =
                 type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
             if (recurrent || type == gui::NodeType::Conv2D) {
@@ -134,9 +137,6 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
                 // pass runs the forward again: nothing is kept
                 working = 0;
                 if (recurrent) kept = gradient_sums = 0;
-                for (const NeuralOpRequest& request : requests)
-                    workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
-                held.provider_bytes = (std::max)(held.provider_bytes, workspace);
                 // Each direction is a layer of its own to the provider; the
                 // copies made around them stay on ArrayFire
                 if (provider_placement_detail::BoolParam(config.layers[module.compiled_layer_index], "bidirectional"))
@@ -256,6 +256,8 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 memory.kept = module->CachedElementsPerSample(entry.input_shape);
                 memory.working = module->BackwardWorkingElementsPerSample(entry.input_shape);
                 const bool attention = entry.node_type == gui::NodeType::MultiHeadAttention ||
+                                       entry.node_type == gui::NodeType::TransformerEncoder ||
+                                       entry.node_type == gui::NodeType::CrossAttention ||
                                        entry.node_type == gui::NodeType::TransformerDecoder ||
                                        entry.node_type == gui::NodeType::CyxTransformerDecoder;
                 if (attention && entry.input_shape.size() == 2) {

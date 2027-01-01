@@ -6,6 +6,7 @@
 // registry is asked for the device given (the run's bound device for the
 // executable plan, the active device for the Compile report).
 
+#include "attention_node_configuration.h"
 #include "backend_placement_capabilities.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
@@ -137,22 +138,53 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
             Conv2dProviderRequest(NeuralOp::Conv2dBackward, target, shape)};
 }
 
-// MultiHeadAttention (its module declares a causal or no mask) and a
-// decoder-only TransformerDecoder's self-attention (causal). `key_lengths`: a
-// non-causal attention over a padded batch passes the keys' lengths.
+// CrossAttention may read more or fewer keys than queries. The compiler
+// records shapes by output pin, including separate outputs of Split.
+inline size_t CrossAttentionKeys(const TrainingConfiguration& config, const CompiledLayer& layer) {
+    if (layer.input_shape.size() != 2) return 0;
+    for (const auto& node : config.graph_plan.nodes) {
+        if (node.node_id != layer.node_id || node.input_pin_ids.size() < 2) continue;
+        for (const auto& edge : config.graph_plan.edges) {
+            if (edge.to_node_id != node.node_id || edge.to_pin_id != node.input_pin_ids[1]) continue;
+            const auto it = config.output_pin_shapes.find(edge.from_pin_id);
+            if (it == config.output_pin_shapes.end() || it->second.size() != 2 ||
+                it->second[1] != layer.input_shape[1]) return 0;
+            return it->second[0];
+        }
+        break;
+    }
+    return 0;
+}
+
+// Match the standard masks declared by the runtime modules. CrossAttention
+// takes three explicit tensors and does not read a padded batch's lengths.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
                                                       const NeuralDeviceTarget& target, bool key_lengths) {
-    if (layer.input_shape.size() != 2) return {};
-    TransformerConfiguration c;
-    if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
+    if (layer.input_shape.size() != 2 || !layer.input_shape[0] || !layer.input_shape[1]) return {};
     const size_t embed = layer.input_shape[1];
-    if (c.num_heads == 0 || embed % c.num_heads != 0) return {};
-    const bool decoder = gui::IsDecoderBlockNode(layer.type);
+    TransformerConfiguration c;
     AttentionProviderShape shape;
     shape.batch = static_cast<size_t>(std::max(1, config.batch_size));
     shape.seq = layer.input_shape[0];
     shape.kv_seq = shape.seq;
+    if (layer.type == gui::NodeType::CrossAttention) {
+        shape.kv_seq = CrossAttentionKeys(config, layer);
+        if (!shape.kv_seq) return {};
+        try {
+            const auto cross = ReadAttentionNodeConfiguration(layer.type, layer.parameters);
+            if (static_cast<size_t>(cross.width) != embed) return {};
+            c.num_heads = static_cast<size_t>(cross.heads);
+            c.dropout = cross.dropout;
+        } catch (const std::invalid_argument&) {
+            return {};
+        }
+        key_lengths = false;
+    } else if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) {
+        return {};
+    }
+    if (c.num_heads == 0 || embed % c.num_heads != 0) return {};
+    const bool decoder = gui::IsDecoderBlockNode(layer.type);
     shape.heads = c.num_heads;
     shape.kv_heads = c.num_kv_heads > 0 ? c.num_kv_heads : c.num_heads;
     shape.head_dim = embed / c.num_heads;
@@ -189,6 +221,8 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::TransformerEncoder:
+        case gui::NodeType::CrossAttention:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
             // Padded keys: the fused kernels take the keys' lengths (TOFIX242
@@ -237,9 +271,12 @@ inline bool LayerProviderShapesKnown(const TrainingConfiguration& config, size_t
         case gui::NodeType::GRU:
         case gui::NodeType::RNN:
         case gui::NodeType::MultiHeadAttention:
+        case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::CyxTransformerDecoder:
             return layer.input_shape.size() == 2;
+        case gui::NodeType::CrossAttention:
+            return provider_placement_detail::CrossAttentionKeys(config, layer) != 0;
         case gui::NodeType::Conv2D:
             return provider_placement_detail::SpatialInputShape(config, index).has_value();
         default:

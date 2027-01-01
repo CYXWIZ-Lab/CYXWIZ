@@ -769,6 +769,35 @@ void CheckProviderLayers() {
               provider.not_counted[0].find("provider") != std::string::npos,
           "attention on a provider: no [heads, steps, steps] weights, and what the provider holds is named");
 
+    config = Chain("[64, 8]", {{T::TransformerEncoder, {{"d_model", "8"}, {"num_heads", "2"},
+                                                        {"dim_feedforward", "16"}, {"dropout", "0.1"}}},
+                               {T::Flatten, {}}, head});
+    const auto [encoder_af, encoder_fused] = both(config);
+    Check(encoder_af.available && encoder_fused.available &&
+              encoder_af.activation_elements_per_sample - encoder_fused.activation_elements_per_sample ==
+                  2 * (weights - 2 * 64),
+          "a fused encoder does not retain square attention probabilities and a dropout mask");
+
+    const auto graph = test::cross_attention_graph::CrossAttentionGraph({160, 64}, {64}, 64, 4, 2, false);
+    auto cross = Compile(graph.nodes, graph.links);
+    const auto at = std::find_if(cross.layers.begin(), cross.layers.end(),
+                                 [](const auto& l) { return l.type == T::CrossAttention; });
+    const auto index = static_cast<size_t>(at - cross.layers.begin());
+    const auto requests = ProviderRequestsForLayer(cross, index, CaptureCurrentNeuralDeviceTarget(), true);
+    Check(requests.size() == 2 && requests[0].op == NeuralOp::AttentionForward &&
+              requests[1].op == NeuralOp::AttentionBackward && requests[0].seq == 64 &&
+              requests[0].kv_seq == 96 && requests[1].kv_seq == 96 && requests[0].heads == 4 &&
+              requests[0].kv_heads == 4 && !requests[0].causal && !requests[0].key_lengths,
+          "cross attention requests the real key count without a padding mask");
+    const auto [cross_af, cross_fused] = both(cross);
+    Check(cross_af.available && cross_fused.available &&
+              cross_af.activation_elements_per_sample > cross_fused.activation_elements_per_sample,
+          "a fused cross-attention layer avoids materialized scores");
+    cross.output_pin_shapes.clear();
+    Check(!LayerProviderShapesKnown(cross, index) &&
+              ProviderRequestsForLayer(cross, index, CaptureCurrentNeuralDeviceTarget(), false).empty(),
+          "an unknown key shape cannot be inferred from the query");
+
     config = Chain("[8, 8, 3]", {{T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "1"}}}, {T::Flatten, {}}, head});
     config.batch_size = 4;
     const auto [conv_arrayfire, conv_provider] = both(config);
