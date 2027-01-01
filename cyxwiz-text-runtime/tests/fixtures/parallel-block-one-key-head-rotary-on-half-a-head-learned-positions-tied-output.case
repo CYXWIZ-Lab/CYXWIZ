@@ -1,0 +1,71 @@
+text runtime case 1
+name parallel-block-one-key-head-rotary-on-half-a-head-learned-positions-tied-output
+seed 11973412723732884193
+fill layer0.weight 0 1
+fill layer1.weight 0 0.5
+fill layer2.ffn_gate.weights 0 4
+fill layer2.linear1.weights 0 0.5
+fill layer2.linear2.weights 0 0.5
+fill layer2.norm1.gamma 1 0.5
+fill layer2.self_attn.W_k 0 0.5
+fill layer2.self_attn.W_o 0 0.5
+fill layer2.self_attn.W_q 0 0.5
+fill layer2.self_attn.W_v 0 0.5
+fill layer3.ffn_gate.weights 0 4
+fill layer3.linear1.weights 0 0.5
+fill layer3.linear2.weights 0 0.5
+fill layer3.norm1.gamma 1 0.5
+fill layer3.self_attn.W_k 0 0.5
+fill layer3.self_attn.W_o 0 0.5
+fill layer3.self_attn.W_q 0 0.5
+fill layer3.self_attn.W_v 0 0.5
+fill layer4.beta 0 0.25
+fill layer4.gamma 1 0.5
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : 2.2126508672642711 2.767813952256208 -2.468090970635914 2.8486417378293143 2.1910418606600404 1.6125537109437809 2.2741726157504907 -4.5432310166467218 -2.2174869942084059 -1.0337105944706118 -3.9907856163741795
+scores 5 : -1.092230137703202 1.369589956576363 -4.2505799921352487 3.992693523240546 -0.67844666663442565 0.92166302819730928 1.1350605849286071 -1.7999053819004822 -1.9148286354046689 0.82439808413482285 -0.56086059248102971
+scores 11 : 1.43460349137129 3.2384748878363512 3.909912191236439 -1.2357360288524528 2.7398265807452491 -0.21974800521556787 1.1871125562105118 2.2510665706665254 -1.1950024393710854 2.174858654974376 4.406581567383542
+plan
+text plan 1: vocabulary 11, scores v21 of 11, longest text 64, caches 2
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = v0 + position rows layer1.weight, 64 rows
+v2 [16] = rms norm(v1) eps 9.99999975e-06 gain layer2.norm1.gamma
+v3 [16] = attention(v2) cache 0, heads 4, key heads 1, head width 4, scale 0.5, q layer2.self_attn.W_q, k layer2.self_attn.W_k, v layer2.self_attn.W_v, out layer2.self_attn.W_o, rotary 2 base 10000
+v4 [16] = v1 + v3
+v5 [24] = linear(v2) layer2.linear1.weights
+v6 [24] = linear(v2) layer2.ffn_gate.weights
+v7 [24] = silu(v6)
+v8 [24] = v7 * v5
+v9 [16] = linear(v8) layer2.linear2.weights
+v10 [16] = v4 + v9
+v11 [16] = rms norm(v10) eps 9.99999975e-06 gain layer3.norm1.gamma
+v12 [16] = attention(v11) cache 1, heads 4, key heads 1, head width 4, scale 0.5, q layer3.self_attn.W_q, k layer3.self_attn.W_k, v layer3.self_attn.W_v, out layer3.self_attn.W_o, rotary 2 base 10000
+v13 [16] = v10 + v12
+v14 [24] = linear(v11) layer3.linear1.weights
+v15 [24] = linear(v11) layer3.ffn_gate.weights
+v16 [24] = silu(v15)
+v17 [24] = v16 * v14
+v18 [16] = linear(v17) layer3.linear2.weights
+v19 [16] = v13 + v18
+v20 [16] = layer norm(v19) eps 9.99999975e-06 gain layer4.gamma shift layer4.beta
+v21 [11] = linear(v20) layer0.weight
+weight layer0.weight [11, 16]
+weight layer1.weight [64, 16]
+weight layer2.ffn_gate.weights [24, 16]
+weight layer2.linear1.weights [24, 16]
+weight layer2.linear2.weights [16, 24]
+weight layer2.norm1.gamma [16]
+weight layer2.self_attn.W_k [4, 16]
+weight layer2.self_attn.W_o [16, 16]
+weight layer2.self_attn.W_q [16, 16]
+weight layer2.self_attn.W_v [4, 16]
+weight layer3.ffn_gate.weights [24, 16]
+weight layer3.linear1.weights [24, 16]
+weight layer3.linear2.weights [16, 24]
+weight layer3.norm1.gamma [16]
+weight layer3.self_attn.W_k [4, 16]
+weight layer3.self_attn.W_o [16, 16]
+weight layer3.self_attn.W_q [16, 16]
+weight layer3.self_attn.W_v [4, 16]
+weight layer4.beta [16]
+weight layer4.gamma [16]

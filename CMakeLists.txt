@@ -74,6 +74,7 @@ option(CYXWIZ_ENABLE_PYTORCH "Enable LibTorch for the PyTorch parity oracle test
 option(CYXWIZ_ENABLE_ASAN "Enable AddressSanitizer for memory error detection" OFF)
 option(CYXWIZ_BUILD_ASSISTANT_PLUGIN "Build the experimental CyxWiz assistant plugin" OFF)
 option(CYXWIZ_BUILD_MUJOCO_PLUGIN "Build the optional MuJoCo simulation plugin" OFF)
+option(CYXWIZ_BUILD_TEXT_RUNTIME "Build the text runtime module files (a language model's scores from its plan, on a pinned library of their own; cyxwiz-text-runtime/README.md)" ON)
 
 # Platform detection
 if(WIN32)
@@ -593,6 +594,11 @@ endif()
 # Applications
 if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(redist/bootstrapper)
+    # Before the Engine's folder: its test of the module depends on the module's target.
+    if(CYXWIZ_BUILD_TEXT_RUNTIME)
+        set(CYXWIZ_TEXT_RUNTIME_BUILD_TESTS ${CYXWIZ_BUILD_TESTS})
+        add_subdirectory(cyxwiz-text-runtime)
+    endif()
     add_subdirectory(cyxwiz-engine)
     target_link_libraries(cyxwiz-engine-objects PUBLIC
         cyxwiz-backend-pack-maintenance

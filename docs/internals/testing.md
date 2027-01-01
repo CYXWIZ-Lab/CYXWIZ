@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-09
+last_reviewed: 2027-01-01
 related:
   - test-index.md
   - parity-oracle.md
@@ -33,6 +33,7 @@ page: [The parity oracle](parity-oracle.md).
 | Example graphs | `test_example_graphs_compile` | Every committed example graph compiles |
 | Python tests | `cyxwiz-backend/python/tests/`, `cyxwiz-engine/python_tools/tests/` | `pycyxwiz` modules and nodes; the Engine's Python tools |
 | Plugin checks | `cyxwiz-plugin-check`, `plugins/*/tests/` | A plugin folder opens and declares the permissions it uses; plugin behaviour |
+| Text runtime module tests | `cyxwiz-text-runtime/tests/`, one executable `cyxwiz-text-runtime-tests`, run once for each module file (ctest `cyxwiz-text-runtime-<level>` and `-<level>-one-by-one`) | The module's C interface, damaged plans, its memory, and its scores against fixed cases the Engine's tests write. Builds and runs without the Engine; see the folder's `README.md` |
 | Server node tests | `cyxwiz-server-node/tests/` | Job execution service, dataset fetchers, security, sign-in presentation, IPC reconnect |
 | Release packaging | `redist/tests/` (Python `unittest`) | Package layout, GPU pack contracts, installer bundles, runtime closure |
 | Benchmarks | `tests/benchmarks/`, `cyxwiz-bench-*`, `cyxwiz-training-profile` | Speed; not pass or fail |

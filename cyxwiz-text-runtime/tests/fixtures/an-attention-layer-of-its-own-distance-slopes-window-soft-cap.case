@@ -1,0 +1,29 @@
+text runtime case 1
+name an-attention-layer-of-its-own-distance-slopes-window-soft-cap
+seed 14213126193691245275
+fill layer0.weight 0 1
+fill layer2.W_k 0 0.5
+fill layer2.W_o 0 0.5
+fill layer2.W_q 0 0.5
+fill layer2.W_v 0 0.5
+fill layer2.k_norm_gamma 1 0.5
+fill layer2.q_norm_gamma 1 0.5
+fill layer3.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : -2.0080637499160257 1.1856221326479444 0.17279905133695439 6.7083630724047776 -4.8252808315245428 -3.3718617787591918 -2.0475375494681831 -6.6743164583390682 2.1066241684341858 -9.3789487800122036 3.0870446155120708
+scores 5 : -4.4965571089674015 0.40527421999462421 0.10373322824735964 4.3620086695883504 -0.072494968029485907 -1.010774528608591 -2.4598900510368198 -5.2534888428433746 3.3624519735949647 -6.1494715445822106 2.3356284895603441
+scores 11 : -4.5917216371398828 0.32638178795249928 1.5438445984514628 -1.2506362309258381 4.6231771311704541 1.9504318909632281 -3.5265352537274204 -4.8607961733166842 3.4432407309412589 -1.3784278760651008 1.0038746829338647
+plan
+text plan 1: vocabulary 11, scores v3 of 11, longest text 64, caches 1
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = v0 + sine positions, up to 64
+v2 [16] = attention(v1) cache 0, heads 4, key heads 2, head width 4, scale 0.5, q layer2.W_q, k layer2.W_k, v layer2.W_v, out layer2.W_o, gains layer2.q_norm_gamma layer2.k_norm_gamma eps 9.99999975e-06, soft cap 2, distance slopes 0.25 0.0625 0.015625 0.00390625, window 5
+v3 [11] = linear(v2) layer3.weight
+weight layer0.weight [11, 16]
+weight layer2.W_k [8, 16]
+weight layer2.W_o [16, 16]
+weight layer2.W_q [16, 16]
+weight layer2.W_v [8, 16]
+weight layer2.k_norm_gamma [4]
+weight layer2.q_norm_gamma [4]
+weight layer3.weight [11, 16]

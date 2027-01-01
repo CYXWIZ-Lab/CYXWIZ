@@ -1,0 +1,37 @@
+text runtime case 1
+name an-attention-layer-of-its-own-rotary
+seed 13016536722346914591
+fill layer0.weight 0 1
+fill layer2.W_k 0 0.5
+fill layer2.W_o 0 0.5
+fill layer2.W_q 0 0.5
+fill layer2.W_v 0 0.5
+fill layer2.b_k 0 0.25
+fill layer2.b_o 0 0.25
+fill layer2.b_q 0 0.25
+fill layer2.b_v 0 0.25
+fill layer2.k_norm_gamma 1 0.5
+fill layer2.q_norm_gamma 1 0.5
+fill layer3.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : -3.6420601355701714 -4.7038757360656591 -3.2761574681577175 -3.2739391671204379 2.3807612687279214 6.8729102089335639 4.0216961071177071 0.088957900851037275 -2.6324565594169207 1.3722890881859702 0.61736874898549732
+scores 5 : -3.3561420800057133 0.087933702821077542 1.4361295919272337 -0.16848389474883563 -2.6646256324929887 4.5893585070032481 0.3067646992231472 0.28599856249464772 -4.0197682657169471 -1.586273695534353 2.3489712407210517
+scores 11 : -3.9178261071097 -0.91344474438034851 0.90429478495586257 0.091679864338980066 -0.62905351649086716 4.3060957395899448 1.306072572262436 -1.3936984624118864 -1.7813966120174982 -0.366518251319077 1.0896349702555366
+plan
+text plan 1: vocabulary 11, scores v3 of 11, longest text 64, caches 1
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = v0 + sine positions, up to 64
+v2 [16] = attention(v1) cache 0, heads 4, key heads 2, head width 4, scale 0.5, q layer2.W_q bias layer2.b_q, k layer2.W_k bias layer2.b_k, v layer2.W_v bias layer2.b_v, out layer2.W_o bias layer2.b_o, gains layer2.q_norm_gamma layer2.k_norm_gamma eps 9.99999975e-06, rotary 2 base 10000
+v3 [11] = linear(v2) layer3.weight
+weight layer0.weight [11, 16]
+weight layer2.W_k [8, 16]
+weight layer2.W_o [16, 16]
+weight layer2.W_q [16, 16]
+weight layer2.W_v [8, 16]
+weight layer2.b_k [8]
+weight layer2.b_o [16]
+weight layer2.b_q [16]
+weight layer2.b_v [8]
+weight layer2.k_norm_gamma [4]
+weight layer2.q_norm_gamma [4]
+weight layer3.weight [11, 16]

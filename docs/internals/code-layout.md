@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - architecture/overview.md
   - build-from-source.md
@@ -31,6 +31,7 @@ belongs. For how the parts run together, read the
 | `cyxwiz-protocol` | The protobuf and gRPC contracts between processes | Business logic or runtime state |
 | `cyxwiz-server-node` | The worker: daemon, GUI and TUI client, job execution, deployment, hardware reporting | The central orchestration service |
 | `plugins` | Optional, isolated integrations | Core behaviour or a silent fallback |
+| `cyxwiz-text-runtime` | Module files that compute a language model's scores from a plan and the weights, behind a C interface, on a pinned ggml of their own | Anything of the Engine, the backend or ArrayFire; a model's name |
 
 The central server and CyxCloud are separate repositories. This repository
 holds only the client side of their interfaces (see
@@ -61,6 +62,11 @@ flowchart TD
   remote job trains with the same code as a local one.
 - Protocol types carry data between processes; they never become a second
   domain model.
+- `cyxwiz-text-runtime` depends on nothing here and nothing links it: its
+  files are loaded by name at run time and asked through
+  `cyxwiz-text-runtime/include/cyxwiz_text_runtime.h`. Today only the test
+  `test_text_runtime_module` loads them
+  ([decision 0007](decisions/0007-text-runtime-behind-one-interface.md)).
 - Plugins see only the Plugin SDK: the Apache-2.0 headers in
   `cyxwiz-engine/src/plugin` and `cyxwiz-backend/include/cyxwiz`, packaged by
   `cmake/CyxWizPluginSDK.cmake`.
@@ -73,6 +79,7 @@ flowchart TD
 | `cyxwiz-engine/` | `src/` (below), `tests/` (Engine tests, the computation-truth and oracle harness), `python_tools/` (Python helpers the Engine runs: completion, variables, debugger, plot capture; `table_package/` holds the programs an exported table package runs), `python/` (examples and requirements), `resources/`, `external/` (vendored ImNodes and others) |
 | `cyxwiz-protocol/` | `proto/*.proto` and the CMake that generates C++ from them |
 | `cyxwiz-server-node/` | `src/` (daemon, GUI, TUI, job execution, deployment, security), `tests/`, `docs/` |
+| `cyxwiz-text-runtime/` | `include/` (the C interface), `src/` (the plan's reader, the operations, the cache), `ggml/` and `cmake/` (the pinned ggml and its build), `tests/` and `tests/fixtures/` (its own tests and fixed cases), `bench/`. Builds by itself: see its `README.md` |
 | `plugins/` | `template/` (the starting point for a C++ plugin), `examples/` (activation nodes, data formats, image nodes, MLflow logger), `simulation/mujoco/`, `assistant/` (experimental) |
 | `tests/` | Backend tests: `unit/` (the Catch2 `cyxwiz-tests` executable), `smoke/` (device probes), `benchmarks/` |
 | `examples/` | Example graphs (`cyxgraph/`), datasets, Python scripts and nodes, `.cyx` scripts, C API and C++ samples |

@@ -7,3 +7,5 @@ cyxwiz-engine/tests/computation_truth/fixtures/word_embeddings/** -text
 redist/tests/fixtures/plugin-manifest-non-ascii/** -text
 # The text to speech example's corpus: its generator writes the same bytes on every machine.
 examples/datasets/tiny_speech/** -text
+# Fixed cases of the text runtime module: the Engine's test compares them byte for byte with what it writes.
+cyxwiz-text-runtime/tests/fixtures/*.case -text

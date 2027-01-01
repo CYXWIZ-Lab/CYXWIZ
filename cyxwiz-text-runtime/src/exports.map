@@ -1,0 +1,6 @@
+/* What the module shows on systems with ELF libraries: its C interface, and
+ * nothing of the library inside or of the C++ library. */
+{
+    global: cyxwiz_text_runtime_*;
+    local: *;
+};

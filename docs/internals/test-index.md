@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 571 | 430 |
+| Engine tests | 572 | 431 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -251,6 +251,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_text_gui_training_launch` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_text_loader_csv_preflight` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_text_preflight_nodes` | Checks `core/preflight_validator.h` *(no description in the source yet)* | no |
+| `test_text_runtime_module` | The text runtime module gives the scores of a model's own layers, for every block form, activation and layer a plan can say. | yes |
 | `test_text_smoke_graph_patterns` | Checks `gui/node_editor.h` *(no description in the source yet)* | no |
 | `test_text_token_vocabulary` | The Embedding that reads a Text Tokenizer's ids against the vocabulary they come from. | yes |
 | `test_text_tokenizer_operator` | Checks `core/node_executors/text_tokenizer_operator.h` *(no description in the source yet)* | no |

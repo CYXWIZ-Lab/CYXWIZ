@@ -1,0 +1,98 @@
+text runtime case 1
+name distance-slopes-key-head-groups-window-soft-cap-sandwich-norms-query-and-key-gains
+seed 7704917010696544878
+fill layer0.weight 0 1
+fill layer1.ffn_gate.weights 0 4
+fill layer1.linear1.weights 0 0.5
+fill layer1.linear2.weights 0 0.5
+fill layer1.norm1.gamma 1 0.5
+fill layer1.norm2.gamma 1 0.5
+fill layer1.post_attn_norm.gamma 1 0.5
+fill layer1.post_ffn_norm.gamma 1 0.5
+fill layer1.self_attn.W_k 0 0.5
+fill layer1.self_attn.W_o 0 0.5
+fill layer1.self_attn.W_q 0 0.5
+fill layer1.self_attn.W_v 0 0.5
+fill layer1.self_attn.k_norm_gamma 1 0.5
+fill layer1.self_attn.q_norm_gamma 1 0.5
+fill layer2.ffn_gate.weights 0 4
+fill layer2.linear1.weights 0 0.5
+fill layer2.linear2.weights 0 0.5
+fill layer2.norm1.gamma 1 0.5
+fill layer2.norm2.gamma 1 0.5
+fill layer2.post_attn_norm.gamma 1 0.5
+fill layer2.post_ffn_norm.gamma 1 0.5
+fill layer2.self_attn.W_k 0 0.5
+fill layer2.self_attn.W_o 0 0.5
+fill layer2.self_attn.W_q 0 0.5
+fill layer2.self_attn.W_v 0 0.5
+fill layer2.self_attn.k_norm_gamma 1 0.5
+fill layer2.self_attn.q_norm_gamma 1 0.5
+fill layer3.beta 0 0.25
+fill layer3.gamma 1 0.5
+fill layer4.bias 0 0.5
+fill layer4.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : 2.5497084489341035 -0.3264461453942783 -5.6239689067639311 -3.680447279809274 -0.42930339978970344 11.80498047142372 -5.8137885103457156 -2.9621414230138301 -1.6160043124331571 -1.9593968250829321 2.778931687983528
+scores 5 : -6.9940743536486272 1.1056772210072152 -6.3581307205393252 1.44432687193023 -2.2945805887481585 0.93137800350393496 -5.0114818093556952 -6.5317079182548552 -3.9598570797583426 -4.645184474974168 4.0888765374989422
+scores 11 : 9.8200990104459276 4.246323077301513 8.0620247836589005 2.4653305107189349 -3.6514687502505327 -6.3185484192432808 6.3622485314086985 5.6461550080107905 3.2236189893978766 9.9044300012745872 -2.7558131575233609
+plan
+text plan 1: vocabulary 11, scores v26 of 11, longest text any, caches 2
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = rms norm(v0) eps 9.99999975e-06 gain layer1.norm1.gamma
+v2 [16] = attention(v1) cache 0, heads 4, key heads 2, head width 4, scale 0.5, q layer1.self_attn.W_q, k layer1.self_attn.W_k, v layer1.self_attn.W_v, out layer1.self_attn.W_o, gains layer1.self_attn.q_norm_gamma layer1.self_attn.k_norm_gamma eps 9.99999975e-06, soft cap 3, distance slopes 0.25 0.0625 0.015625 0.00390625, window 4
+v3 [16] = rms norm(v2) eps 9.99999975e-06 gain layer1.post_attn_norm.gamma
+v4 [16] = v0 + v3
+v5 [16] = rms norm(v4) eps 9.99999975e-06 gain layer1.norm2.gamma
+v6 [24] = linear(v5) layer1.linear1.weights
+v7 [24] = linear(v5) layer1.ffn_gate.weights
+v8 [24] = silu(v7)
+v9 [24] = v8 * v6
+v10 [16] = linear(v9) layer1.linear2.weights
+v11 [16] = rms norm(v10) eps 9.99999975e-06 gain layer1.post_ffn_norm.gamma
+v12 [16] = v4 + v11
+v13 [16] = rms norm(v12) eps 9.99999975e-06 gain layer2.norm1.gamma
+v14 [16] = attention(v13) cache 1, heads 4, key heads 2, head width 4, scale 0.5, q layer2.self_attn.W_q, k layer2.self_attn.W_k, v layer2.self_attn.W_v, out layer2.self_attn.W_o, gains layer2.self_attn.q_norm_gamma layer2.self_attn.k_norm_gamma eps 9.99999975e-06, soft cap 3, distance slopes 0.25 0.0625 0.015625 0.00390625, window 4
+v15 [16] = rms norm(v14) eps 9.99999975e-06 gain layer2.post_attn_norm.gamma
+v16 [16] = v12 + v15
+v17 [16] = rms norm(v16) eps 9.99999975e-06 gain layer2.norm2.gamma
+v18 [24] = linear(v17) layer2.linear1.weights
+v19 [24] = linear(v17) layer2.ffn_gate.weights
+v20 [24] = silu(v19)
+v21 [24] = v20 * v18
+v22 [16] = linear(v21) layer2.linear2.weights
+v23 [16] = rms norm(v22) eps 9.99999975e-06 gain layer2.post_ffn_norm.gamma
+v24 [16] = v16 + v23
+v25 [16] = layer norm(v24) eps 9.99999975e-06 gain layer3.gamma shift layer3.beta
+v26 [11] = linear(v25) layer4.weight bias layer4.bias
+weight layer0.weight [11, 16]
+weight layer1.ffn_gate.weights [24, 16]
+weight layer1.linear1.weights [24, 16]
+weight layer1.linear2.weights [16, 24]
+weight layer1.norm1.gamma [16]
+weight layer1.norm2.gamma [16]
+weight layer1.post_attn_norm.gamma [16]
+weight layer1.post_ffn_norm.gamma [16]
+weight layer1.self_attn.W_k [8, 16]
+weight layer1.self_attn.W_o [16, 16]
+weight layer1.self_attn.W_q [16, 16]
+weight layer1.self_attn.W_v [8, 16]
+weight layer1.self_attn.k_norm_gamma [4]
+weight layer1.self_attn.q_norm_gamma [4]
+weight layer2.ffn_gate.weights [24, 16]
+weight layer2.linear1.weights [24, 16]
+weight layer2.linear2.weights [16, 24]
+weight layer2.norm1.gamma [16]
+weight layer2.norm2.gamma [16]
+weight layer2.post_attn_norm.gamma [16]
+weight layer2.post_ffn_norm.gamma [16]
+weight layer2.self_attn.W_k [8, 16]
+weight layer2.self_attn.W_o [16, 16]
+weight layer2.self_attn.W_q [16, 16]
+weight layer2.self_attn.W_v [8, 16]
+weight layer2.self_attn.k_norm_gamma [4]
+weight layer2.self_attn.q_norm_gamma [4]
+weight layer3.beta [16]
+weight layer3.gamma [16]
+weight layer4.bias [11]
+weight layer4.weight [11, 16]

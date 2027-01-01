@@ -1,0 +1,114 @@
+text runtime case 1
+name mish-in-a-gated-block
+seed 11704964593168669246
+fill layer0.weight 0 1
+fill layer1.ffn_gate.bias 0 0.5
+fill layer1.ffn_gate.weights 0 4
+fill layer1.linear1.bias 0 0.5
+fill layer1.linear1.weights 0 0.5
+fill layer1.linear2.bias 0 0.5
+fill layer1.linear2.weights 0 0.5
+fill layer1.norm1.beta 0 0.25
+fill layer1.norm1.gamma 1 0.5
+fill layer1.norm2.beta 0 0.25
+fill layer1.norm2.gamma 1 0.5
+fill layer1.self_attn.W_k 0 0.5
+fill layer1.self_attn.W_o 0 0.5
+fill layer1.self_attn.W_q 0 0.5
+fill layer1.self_attn.W_v 0 0.5
+fill layer1.self_attn.b_k 0 0.25
+fill layer1.self_attn.b_o 0 0.25
+fill layer1.self_attn.b_q 0 0.25
+fill layer1.self_attn.b_v 0 0.25
+fill layer2.ffn_gate.bias 0 0.5
+fill layer2.ffn_gate.weights 0 4
+fill layer2.linear1.bias 0 0.5
+fill layer2.linear1.weights 0 0.5
+fill layer2.linear2.bias 0 0.5
+fill layer2.linear2.weights 0 0.5
+fill layer2.norm1.beta 0 0.25
+fill layer2.norm1.gamma 1 0.5
+fill layer2.norm2.beta 0 0.25
+fill layer2.norm2.gamma 1 0.5
+fill layer2.self_attn.W_k 0 0.5
+fill layer2.self_attn.W_o 0 0.5
+fill layer2.self_attn.W_q 0 0.5
+fill layer2.self_attn.W_v 0 0.5
+fill layer2.self_attn.b_k 0 0.25
+fill layer2.self_attn.b_o 0 0.25
+fill layer2.self_attn.b_q 0 0.25
+fill layer2.self_attn.b_v 0 0.25
+fill layer3.beta 0 0.25
+fill layer3.gamma 1 0.5
+fill layer4.bias 0 0.5
+fill layer4.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : 1.0873499394994481 -6.3755731526416994 -3.995555048720735 1.0079955849251769 1.9832474953613841 10.25600576677782 0.26427534365497241 2.0654396630426057 -3.0115091807795129 2.719946457911985 7.3108521724921323
+scores 5 : -0.74978220751447777 1.2212436169350984 1.6399263161144502 -3.4646860229437113 2.427700628749025 6.6137517791724596 -2.794618957165897 -6.4069693343542893 -5.4268032771460675 1.7260545725194338 4.8673116250331292
+scores 11 : -1.0708843399001966 7.033153988129035 0.069441086588160894 -10.076348731332127 0.80593970551532035 6.2731219780718739 -2.3110676698947281 -2.5392519534231979 -3.5683643914275383 3.7181901425060246 4.1101485535285693
+plan
+text plan 1: vocabulary 11, scores v22 of 11, longest text any, caches 2
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = attention(v0) cache 0, heads 4, key heads 4, head width 4, scale 0.5, q layer1.self_attn.W_q bias layer1.self_attn.b_q, k layer1.self_attn.W_k bias layer1.self_attn.b_k, v layer1.self_attn.W_v bias layer1.self_attn.b_v, out layer1.self_attn.W_o bias layer1.self_attn.b_o
+v2 [16] = v0 + v1
+v3 [16] = layer norm(v2) eps 9.99999975e-06 gain layer1.norm1.gamma shift layer1.norm1.beta
+v4 [24] = linear(v3) layer1.linear1.weights bias layer1.linear1.bias
+v5 [24] = linear(v3) layer1.ffn_gate.weights bias layer1.ffn_gate.bias
+v6 [24] = mish(v5)
+v7 [24] = v6 * v4
+v8 [16] = linear(v7) layer1.linear2.weights bias layer1.linear2.bias
+v9 [16] = v3 + v8
+v10 [16] = layer norm(v9) eps 9.99999975e-06 gain layer1.norm2.gamma shift layer1.norm2.beta
+v11 [16] = attention(v10) cache 1, heads 4, key heads 4, head width 4, scale 0.5, q layer2.self_attn.W_q bias layer2.self_attn.b_q, k layer2.self_attn.W_k bias layer2.self_attn.b_k, v layer2.self_attn.W_v bias layer2.self_attn.b_v, out layer2.self_attn.W_o bias layer2.self_attn.b_o
+v12 [16] = v10 + v11
+v13 [16] = layer norm(v12) eps 9.99999975e-06 gain layer2.norm1.gamma shift layer2.norm1.beta
+v14 [24] = linear(v13) layer2.linear1.weights bias layer2.linear1.bias
+v15 [24] = linear(v13) layer2.ffn_gate.weights bias layer2.ffn_gate.bias
+v16 [24] = mish(v15)
+v17 [24] = v16 * v14
+v18 [16] = linear(v17) layer2.linear2.weights bias layer2.linear2.bias
+v19 [16] = v13 + v18
+v20 [16] = layer norm(v19) eps 9.99999975e-06 gain layer2.norm2.gamma shift layer2.norm2.beta
+v21 [16] = layer norm(v20) eps 9.99999975e-06 gain layer3.gamma shift layer3.beta
+v22 [11] = linear(v21) layer4.weight bias layer4.bias
+weight layer0.weight [11, 16]
+weight layer1.ffn_gate.bias [24]
+weight layer1.ffn_gate.weights [24, 16]
+weight layer1.linear1.bias [24]
+weight layer1.linear1.weights [24, 16]
+weight layer1.linear2.bias [16]
+weight layer1.linear2.weights [16, 24]
+weight layer1.norm1.beta [16]
+weight layer1.norm1.gamma [16]
+weight layer1.norm2.beta [16]
+weight layer1.norm2.gamma [16]
+weight layer1.self_attn.W_k [16, 16]
+weight layer1.self_attn.W_o [16, 16]
+weight layer1.self_attn.W_q [16, 16]
+weight layer1.self_attn.W_v [16, 16]
+weight layer1.self_attn.b_k [16]
+weight layer1.self_attn.b_o [16]
+weight layer1.self_attn.b_q [16]
+weight layer1.self_attn.b_v [16]
+weight layer2.ffn_gate.bias [24]
+weight layer2.ffn_gate.weights [24, 16]
+weight layer2.linear1.bias [24]
+weight layer2.linear1.weights [24, 16]
+weight layer2.linear2.bias [16]
+weight layer2.linear2.weights [16, 24]
+weight layer2.norm1.beta [16]
+weight layer2.norm1.gamma [16]
+weight layer2.norm2.beta [16]
+weight layer2.norm2.gamma [16]
+weight layer2.self_attn.W_k [16, 16]
+weight layer2.self_attn.W_o [16, 16]
+weight layer2.self_attn.W_q [16, 16]
+weight layer2.self_attn.W_v [16, 16]
+weight layer2.self_attn.b_k [16]
+weight layer2.self_attn.b_o [16]
+weight layer2.self_attn.b_q [16]
+weight layer2.self_attn.b_v [16]
+weight layer3.beta [16]
+weight layer3.gamma [16]
+weight layer4.bias [11]
+weight layer4.weight [11, 16]

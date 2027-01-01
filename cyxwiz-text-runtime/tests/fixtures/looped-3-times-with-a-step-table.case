@@ -1,0 +1,136 @@
+text runtime case 1
+name looped-3-times-with-a-step-table
+seed 13208604155080815242
+fill layer0.weight 0 1
+fill layer1.ffn_gate.weights 0 4
+fill layer1.linear1.weights 0 0.5
+fill layer1.linear2.weights 0 0.5
+fill layer1.norm1.gamma 1 0.5
+fill layer1.norm2.gamma 1 0.5
+fill layer1.self_attn.W_k 0 0.5
+fill layer1.self_attn.W_o 0 0.5
+fill layer1.self_attn.W_q 0 0.5
+fill layer1.self_attn.W_v 0 0.5
+fill layer1.self_attn.k_norm_gamma 1 0.5
+fill layer1.self_attn.q_norm_gamma 1 0.5
+fill layer1.step_embedding 0 0.5
+fill layer2.ffn_gate.weights 0 4
+fill layer2.linear1.weights 0 0.5
+fill layer2.linear2.weights 0 0.5
+fill layer2.norm1.gamma 1 0.5
+fill layer2.norm2.gamma 1 0.5
+fill layer2.self_attn.W_k 0 0.5
+fill layer2.self_attn.W_o 0 0.5
+fill layer2.self_attn.W_q 0 0.5
+fill layer2.self_attn.W_v 0 0.5
+fill layer2.self_attn.k_norm_gamma 1 0.5
+fill layer2.self_attn.q_norm_gamma 1 0.5
+fill layer2.step_embedding 0 0.5
+fill layer3.beta 0 0.25
+fill layer3.gamma 1 0.5
+fill layer4.bias 0 0.5
+fill layer4.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : -4.3910784852303149 6.1165983407884958 0.41871329884686692 -0.59002696794498311 -3.9131136876843122 1.3575786670740253 -5.9342055988410367 -2.3218883788441733 -6.6144418816645487 -7.453922793260924 1.4531480062034572
+scores 5 : -1.6067877696674175 3.504239588577533 -11.430976860773272 4.4023822997721505 -2.7002408634759032 -10.808462602289033 7.86740523568771 6.6680158849110409 4.5666023911078417 6.8836780746110673 7.0187370034398393
+scores 11 : 3.110041601100332 -4.6394220834361795 -4.9193011686717192 -0.78849825870814116 0.61848176575095937 -0.38046944678456629 1.4244661145224027 -0.04460553481092483 -2.41594738393505 -0.62806991329329931 4.6848556191491086
+plan
+text plan 1: vocabulary 11, scores v68 of 11, longest text any, caches 6
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = v0 + row 0 of layer1.step_embedding
+v2 [16] = rms norm(v1) eps 9.99999975e-06 gain layer1.norm1.gamma
+v3 [16] = attention(v2) cache 0, heads 4, key heads 4, head width 4, scale 0.5, q layer1.self_attn.W_q, k layer1.self_attn.W_k, v layer1.self_attn.W_v, out layer1.self_attn.W_o, gains layer1.self_attn.q_norm_gamma layer1.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v4 [16] = v1 + v3
+v5 [16] = rms norm(v4) eps 9.99999975e-06 gain layer1.norm2.gamma
+v6 [24] = linear(v5) layer1.linear1.weights
+v7 [24] = linear(v5) layer1.ffn_gate.weights
+v8 [24] = silu(v7)
+v9 [24] = v8 * v6
+v10 [16] = linear(v9) layer1.linear2.weights
+v11 [16] = v4 + v10
+v12 [16] = v11 + row 1 of layer1.step_embedding
+v13 [16] = rms norm(v12) eps 9.99999975e-06 gain layer1.norm1.gamma
+v14 [16] = attention(v13) cache 1, heads 4, key heads 4, head width 4, scale 0.5, q layer1.self_attn.W_q, k layer1.self_attn.W_k, v layer1.self_attn.W_v, out layer1.self_attn.W_o, gains layer1.self_attn.q_norm_gamma layer1.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v15 [16] = v12 + v14
+v16 [16] = rms norm(v15) eps 9.99999975e-06 gain layer1.norm2.gamma
+v17 [24] = linear(v16) layer1.linear1.weights
+v18 [24] = linear(v16) layer1.ffn_gate.weights
+v19 [24] = silu(v18)
+v20 [24] = v19 * v17
+v21 [16] = linear(v20) layer1.linear2.weights
+v22 [16] = v15 + v21
+v23 [16] = v22 + row 2 of layer1.step_embedding
+v24 [16] = rms norm(v23) eps 9.99999975e-06 gain layer1.norm1.gamma
+v25 [16] = attention(v24) cache 2, heads 4, key heads 4, head width 4, scale 0.5, q layer1.self_attn.W_q, k layer1.self_attn.W_k, v layer1.self_attn.W_v, out layer1.self_attn.W_o, gains layer1.self_attn.q_norm_gamma layer1.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v26 [16] = v23 + v25
+v27 [16] = rms norm(v26) eps 9.99999975e-06 gain layer1.norm2.gamma
+v28 [24] = linear(v27) layer1.linear1.weights
+v29 [24] = linear(v27) layer1.ffn_gate.weights
+v30 [24] = silu(v29)
+v31 [24] = v30 * v28
+v32 [16] = linear(v31) layer1.linear2.weights
+v33 [16] = v26 + v32
+v34 [16] = v33 + row 0 of layer2.step_embedding
+v35 [16] = rms norm(v34) eps 9.99999975e-06 gain layer2.norm1.gamma
+v36 [16] = attention(v35) cache 3, heads 4, key heads 4, head width 4, scale 0.5, q layer2.self_attn.W_q, k layer2.self_attn.W_k, v layer2.self_attn.W_v, out layer2.self_attn.W_o, gains layer2.self_attn.q_norm_gamma layer2.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v37 [16] = v34 + v36
+v38 [16] = rms norm(v37) eps 9.99999975e-06 gain layer2.norm2.gamma
+v39 [24] = linear(v38) layer2.linear1.weights
+v40 [24] = linear(v38) layer2.ffn_gate.weights
+v41 [24] = silu(v40)
+v42 [24] = v41 * v39
+v43 [16] = linear(v42) layer2.linear2.weights
+v44 [16] = v37 + v43
+v45 [16] = v44 + row 1 of layer2.step_embedding
+v46 [16] = rms norm(v45) eps 9.99999975e-06 gain layer2.norm1.gamma
+v47 [16] = attention(v46) cache 4, heads 4, key heads 4, head width 4, scale 0.5, q layer2.self_attn.W_q, k layer2.self_attn.W_k, v layer2.self_attn.W_v, out layer2.self_attn.W_o, gains layer2.self_attn.q_norm_gamma layer2.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v48 [16] = v45 + v47
+v49 [16] = rms norm(v48) eps 9.99999975e-06 gain layer2.norm2.gamma
+v50 [24] = linear(v49) layer2.linear1.weights
+v51 [24] = linear(v49) layer2.ffn_gate.weights
+v52 [24] = silu(v51)
+v53 [24] = v52 * v50
+v54 [16] = linear(v53) layer2.linear2.weights
+v55 [16] = v48 + v54
+v56 [16] = v55 + row 2 of layer2.step_embedding
+v57 [16] = rms norm(v56) eps 9.99999975e-06 gain layer2.norm1.gamma
+v58 [16] = attention(v57) cache 5, heads 4, key heads 4, head width 4, scale 0.5, q layer2.self_attn.W_q, k layer2.self_attn.W_k, v layer2.self_attn.W_v, out layer2.self_attn.W_o, gains layer2.self_attn.q_norm_gamma layer2.self_attn.k_norm_gamma eps 9.99999975e-06, rotary 4 base 10000
+v59 [16] = v56 + v58
+v60 [16] = rms norm(v59) eps 9.99999975e-06 gain layer2.norm2.gamma
+v61 [24] = linear(v60) layer2.linear1.weights
+v62 [24] = linear(v60) layer2.ffn_gate.weights
+v63 [24] = silu(v62)
+v64 [24] = v63 * v61
+v65 [16] = linear(v64) layer2.linear2.weights
+v66 [16] = v59 + v65
+v67 [16] = layer norm(v66) eps 9.99999975e-06 gain layer3.gamma shift layer3.beta
+v68 [11] = linear(v67) layer4.weight bias layer4.bias
+weight layer0.weight [11, 16]
+weight layer1.ffn_gate.weights [24, 16]
+weight layer1.linear1.weights [24, 16]
+weight layer1.linear2.weights [16, 24]
+weight layer1.norm1.gamma [16]
+weight layer1.norm2.gamma [16]
+weight layer1.self_attn.W_k [16, 16]
+weight layer1.self_attn.W_o [16, 16]
+weight layer1.self_attn.W_q [16, 16]
+weight layer1.self_attn.W_v [16, 16]
+weight layer1.self_attn.k_norm_gamma [4]
+weight layer1.self_attn.q_norm_gamma [4]
+weight layer1.step_embedding [3, 16]
+weight layer2.ffn_gate.weights [24, 16]
+weight layer2.linear1.weights [24, 16]
+weight layer2.linear2.weights [16, 24]
+weight layer2.norm1.gamma [16]
+weight layer2.norm2.gamma [16]
+weight layer2.self_attn.W_k [16, 16]
+weight layer2.self_attn.W_o [16, 16]
+weight layer2.self_attn.W_q [16, 16]
+weight layer2.self_attn.W_v [16, 16]
+weight layer2.self_attn.k_norm_gamma [4]
+weight layer2.self_attn.q_norm_gamma [4]
+weight layer2.step_embedding [3, 16]
+weight layer3.beta [16]
+weight layer3.gamma [16]
+weight layer4.bias [11]
+weight layer4.weight [11, 16]

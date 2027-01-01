@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.8
 owner: internals
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - README.md
   - ../code-layout.md
@@ -47,8 +47,9 @@ that, only the scores.
    second time, so what the model computes is the only truth. It names weights
    by the model's parameter names and holds none. The plan and the weights are
    all that code which is not the model's own layers needs to compute the
-   model's scores. Today the only such code is the reference in the tests; text
-   is written by the model's own layers.
+   model's scores. Two things run a plan today: the reference in the tests, and
+   the text runtime module (item 6). The Engine does not load the module yet:
+   text is written by the model's own layers.
 4. **Never a guess.** A layer or a setting the plan cannot say gives no plan,
    with the layer's name and the reason. That includes a class made from a
    layer the plan knows: it can compute something else. `CheckTextPlan` checks
@@ -56,6 +57,20 @@ that, only the scores.
    weight names and shapes, attention numbers) before a plan is run.
 5. **No model is named.** A difference between models is a setting of a layer
    and a number in the plan. No code asks which model or family it has.
+6. **A module of its own runs a plan.** `cyxwiz-text-runtime/` builds files
+   that compute a plan's scores on the processor and keep the keys and values
+   of the text they have read. They use ggml, pinned to one release, built
+   inside each file and not exported; no other part of the project includes a
+   ggml header. A file shows only a C interface
+   (`cyxwiz-text-runtime/include/cyxwiz_text_runtime.h`) with an ABI number.
+   The plan crosses that interface as its text (`TextPlan::Text()`), which
+   holds every number in full, so no structure is shared between two
+   compilers; the module checks the text again and does not trust its caller.
+   A change of that text is a new plan version.
+7. **One file for each processor level.** ggml holds one processor level in a
+   static build, so there is a file for each (`x64`, `haswell`, `skylakex`).
+   Each says whether this processor can run it, and its rank; the usable file
+   of the highest rank is the one to take.
 
 ## Consequences
 
@@ -72,6 +87,15 @@ that, only the scores.
   agree within 1e-4. Longer texts are not compared: the layers work out
   position angles in single precision, which drifts from the loops as
   positions grow.
+- The module is compared with the model in two places. Its own tests
+  (`cyxwiz-text-runtime/tests/`, without the Engine, also under the address
+  checker) read fixed cases that the Engine's tests write from the layers and
+  the reference. `test_text_runtime_module` loads every module file and
+  compares it with the layers for the same list of block settings and
+  activations: scores within 1e-4, the same best token, the same text read
+  whole, one token at a time and after an earlier position is given anew, and
+  positions up to 2,047 against the reference.
 - `scripts/checks/check_text_runtime_boundary.py` keeps the interface on
-  standard headers, and keeps ggml and llama.cpp headers out of the Engine's
-  and the backend's sources.
+  standard headers, keeps ggml and llama.cpp headers out of the Engine's
+  and the backend's sources, and keeps the Engine's, the backend's and
+  ArrayFire's headers out of the module.

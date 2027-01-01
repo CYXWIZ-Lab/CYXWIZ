@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-26
+last_reviewed: 2027-01-01
 related:
   - code-layout.md
   - testing.md
@@ -200,6 +200,7 @@ cmake --build --preset windows-debug --config Debug --target cyxwiz-engine --par
 | `CYXWIZ_ENABLE_ASAN` | OFF | AddressSanitizer |
 | `CYXWIZ_BUILD_MUJOCO_PLUGIN` | OFF | The MuJoCo plugin (downloads a pinned MuJoCo, or set `MUJOCO_DIR`) |
 | `CYXWIZ_BUILD_ASSISTANT_PLUGIN` | OFF | The experimental assistant plugin |
+| `CYXWIZ_BUILD_TEXT_RUNTIME` | ON | The text runtime module files (`cyxwiz-text-runtime/`), one for each processor level, and their tests. Configuring downloads a pinned ggml archive (35 MB, SHA-256 checked); offline, set `CYXWIZ_GGML_SOURCE_DIR` to a folder that holds that ggml's source. `CYXWIZ_TEXT_RUNTIME_GGML_JOBS` (2) is the number of compile jobs while ggml is built |
 | `CYXWIZ_ORACLE_DEVICES` | `cpu` | Devices the oracle tests register for (`cpu;cuda;opencl;oneapi`) |
 | `CYXWIZ_COMPILE_JOBS` | logical processors - 4 above 8, else all | Compiler processes one build runs at once. Visual Studio builds share one pool of that size across every project MSBuild builds (`-m`); Ninja builds use it as the compile job pool |
 | `CYXWIZ_LINK_JOBS` | 2 | Ninja builds: links run at once (links are memory heavy) |

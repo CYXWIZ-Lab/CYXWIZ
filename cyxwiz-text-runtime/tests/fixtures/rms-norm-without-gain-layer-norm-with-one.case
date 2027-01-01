@@ -1,0 +1,31 @@
+text runtime case 1
+name rms-norm-without-gain-layer-norm-with-one
+seed 2520507683167557180
+fill layer0.weight 0 1
+fill layer1.bias 0 0.5
+fill layer1.weight 0 0.5
+fill layer3.bias 0 0.5
+fill layer3.weight 0 0.5
+fill layer4.beta 0 0.25
+fill layer4.gamma 1 0.5
+fill layer5.weight 0 2
+tokens 12 : 1 4 7 2 9 3 3 5 10 0 6 8
+scores 0 : 4.7078199899029194 3.1448736803112158 -3.2053368510712339 -7.2958863875125122 1.1132700277205374 -4.4632388294592742 5.8993086496453024 1.5617208972180587 -11.100248635409725 -7.3042074002680408 6.3912629267684693
+scores 5 : -5.5685348143989524 -0.42257912287071092 -4.0452904632544344 -0.047519604106389113 -7.1394004450140569 2.2985403003878977 -0.060729793245249908 0.31830451410884858 -1.0373583337799714 -4.9285460860796899 0.83225590419402207
+scores 11 : -8.1912792571041049 -3.1555685746688451 -1.0180200735006233 2.7821960706402713 -3.1987076473768705 1.4588331942507444 -0.87250735295341897 -2.0684884693842238 0.870944625594682 1.9176866062617277 -2.8092265316633043
+plan
+text plan 1: vocabulary 11, scores v5 of 11, longest text any, caches 0
+v0 [16] = tokens layer0.weight, 11 rows
+v1 [16] = linear(v0) layer1.weight bias layer1.bias
+v2 [16] = rms norm(v1) eps 9.99999975e-06
+v3 [16] = linear(v2) layer3.weight bias layer3.bias
+v4 [16] = layer norm(v3) eps 9.99999975e-06 gain layer4.gamma shift layer4.beta
+v5 [11] = linear(v4) layer5.weight
+weight layer0.weight [11, 16]
+weight layer1.bias [16]
+weight layer1.weight [16, 16]
+weight layer3.bias [16]
+weight layer3.weight [16, 16]
+weight layer4.beta [16]
+weight layer4.gamma [16]
+weight layer5.weight [11, 16]

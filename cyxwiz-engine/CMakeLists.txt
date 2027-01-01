@@ -2656,6 +2656,39 @@ set_target_properties(test_language_model_generation PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Text Runtime Module (a language model's scores from its plan, against its layers) =====
+# The module's files (cyxwiz-text-runtime-cpu-<level>) are loaded by name from beside the test, never linked.
+if(CYXWIZ_BUILD_TEXT_RUNTIME)
+    add_executable(test_text_runtime_module
+        tests/test_text_runtime_module.cpp
+    )
+    target_link_libraries(test_text_runtime_module PRIVATE cyxwiz-engine-lib)
+    target_link_libraries(test_text_runtime_module PRIVATE cyxwiz-training-core)
+    target_include_directories(test_text_runtime_module PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/include
+    )
+    target_link_libraries(test_text_runtime_module PRIVATE
+        Arrow::arrow_shared
+        Parquet::parquet_shared
+        imgui::imgui
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog
+        fmt::fmt
+        cyxwiz-backend
+        ${CMAKE_DL_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_text_runtime_module PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    target_compile_definitions(test_text_runtime_module PRIVATE
+        CYXWIZ_TEXT_RUNTIME_CASES="${CMAKE_SOURCE_DIR}/cyxwiz-text-runtime/tests/fixtures"
+    )
+    add_dependencies(test_text_runtime_module cyxwiz-text-runtime)
+    set_target_properties(test_text_runtime_module PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME text_runtime_module COMMAND test_text_runtime_module)
+endif()
+
 # ===== Test: Language Model Chat (LM Generation panel core, TOFIX159) =====
 add_executable(test_language_model_chat
     tests/test_language_model_chat.cpp
