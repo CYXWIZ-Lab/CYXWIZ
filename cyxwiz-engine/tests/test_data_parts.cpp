@@ -344,6 +344,12 @@ void TestColumnTypes() {
     Check(ColumnTypesText({}).empty() && ReadColumnTypes("", back, error) && back.empty(), "none are nothing");
     for (const char* broken : {"[1]", "{\"a\": 1}", "{\"a\"", "{\"a\": \"\"}"})
         Check(!ReadColumnTypes(broken, back, error) && !error.empty(), std::string("'") + broken + "' is refused");
+    const cyxwiz::ColumnReadings readings = {{"a \"b\"", {{cyxwiz::kLowerCaseReading, "false"}}}, {"d", {{cyxwiz::kCountedInReading, "frames"}, {cyxwiz::kCountedHopReading, "256"}}}};
+    cyxwiz::ColumnReadings read;
+    Check(cyxwiz::ReadColumnReading(cyxwiz::ColumnReadingText(readings), read, error) && read == readings, "how the columns are read is read back");
+    Check(cyxwiz::ColumnReadingText({{"a", {}}}).empty() && cyxwiz::ReadColumnReading("", read, error) && read.empty(), "a column without settings is not written");
+    for (const char* broken : {"[1]", "{\"a\": 1}", "{\"a\"", "{\"a\": {\"rate\": 1}}"})
+        Check(!cyxwiz::ReadColumnReading(broken, read, error) && !error.empty() && read.empty(), std::string("the settings '") + broken + "' are refused");
     const auto schema = arrow::schema({arrow::field("code", arrow::int64()), arrow::field("n", arrow::utf8()), arrow::field("y", arrow::int64()), arrow::field("y", arrow::int64())});
     ColumnSettings settings;
     settings.types = {{"code", "category"}, {"n", "numbers"}};

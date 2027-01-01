@@ -386,6 +386,38 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
     return true;
 }
 
+std::string ColumnReadingText(const ColumnReadings& readings) {
+    ColumnReadings written = readings;
+    std::erase_if(written, [](const auto& column) { return column.second.empty(); });
+    if (written.empty()) return {};
+    return nlohmann::json(written).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+bool ReadColumnReading(const std::string& text, ColumnReadings& readings, std::string& error) {
+    ColumnReadings read;
+    error.clear();
+    if (!text.empty()) {
+        const auto parsed = nlohmann::json::parse(text, nullptr, false);
+        bool readable = parsed.is_object();
+        if (readable)
+            for (const auto& [column, settings] : parsed.items()) {
+                readable = readable && settings.is_object();
+                if (!readable) break;
+                for (const auto& [name, value] : settings.items()) {
+                    readable = readable && value.is_string();
+                    if (readable) read[column][name] = value.get<std::string>();
+                }
+            }
+        if (!readable) {
+            error = "How the columns are read cannot be read (column_reading is not a list of columns and their settings). "
+                    "Set it again on the Data Input.";
+            return false;
+        }
+    }
+    readings = std::move(read);
+    return true;
+}
+
 SetColumns TableColumns(const arrow::Schema& schema, const ColumnSettings& settings, const std::vector<ColumnSample>* samples) {
     if (!samples) return TableColumns(schema, settings, std::function<std::string(size_t)>());
     return TableColumns(schema, settings, [samples](size_t column) {

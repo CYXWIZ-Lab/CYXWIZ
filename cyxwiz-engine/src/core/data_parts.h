@@ -98,6 +98,29 @@ inline constexpr const char* kColumnTypesParameter = "column_types";  // of the 
 std::string ColumnTypesText(const std::map<std::string, std::string>& types);
 bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>& types, std::string& error);
 
+inline constexpr const char* kColumnReadingParameter = "column_reading";  // of the Data Input
+// How the cells of a column are read, by column, then by setting; only what the
+// user changed is there. Each type says which settings it takes:
+//   Sound        sample_rate   Hz (none: the files' own)
+//   Text         lower_case    "false" keeps the case
+//   Number list  counted_in    what its numbers count in a sound: "mel_frames",
+//                              "frames", "seconds", "milliseconds"; none: they
+//                              are only numbers
+//                hop, rate     with "frames": one frame every `hop` samples at `rate` Hz
+//                sound, text   the columns it counts in and for, where the
+//                              table has more than one of them in use
+inline constexpr const char* kSampleRateReading = "sample_rate";
+inline constexpr const char* kLowerCaseReading = "lower_case";
+inline constexpr const char* kCountedInReading = "counted_in";
+inline constexpr const char* kCountedHopReading = "hop";
+inline constexpr const char* kCountedRateReading = "rate";
+inline constexpr const char* kCountedSoundReading = "sound";
+inline constexpr const char* kCountedTextReading = "text";
+using ColumnReadings = std::map<std::string, std::map<std::string, std::string>>;
+// {"text": {"lower_case": "false"}}; a column without settings is not written.
+std::string ColumnReadingText(const ColumnReadings& readings);
+bool ReadColumnReading(const std::string& text, ColumnReadings& readings, std::string& error);
+
 // The columns of a table: a type the user chose, else the one its storage says,
 // else, with `samples` (one a column, SampleColumns), the best guess. Numbers
 // that are stored as text are guessed and stay turned off until the user
