@@ -317,8 +317,8 @@ void CheckModelDecision() {
     auto& plan = config.graph_plan;
     plan.available = true;
     plan.heads.push_back({3, 30});
-    plan.nodes.push_back({gui::NodeType::Dense, 1});
-    plan.nodes.push_back({gui::NodeType::Softmax, 2});
+    plan.nodes.push_back({gui::NodeType::Dense, 1, "Logits"});
+    plan.nodes.push_back({gui::NodeType::Softmax, 2, "Probabilities"});
     plan.edges.push_back({1, 10, 3, 30});
     Check(DecisionScoresForModel(config) == "logits", "an unrelated Softmax cannot change a Dense head");
     plan.edges.front().from_node_id = 2;

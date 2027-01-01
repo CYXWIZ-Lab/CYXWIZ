@@ -1,6 +1,7 @@
 #include "../src/core/formats/cyxmodel_archive.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/model_exporter.h"
+#include "computation_truth/test_device_selection.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_importer.h"
 #include "../src/core/graph_compiler.h"
@@ -9,6 +10,12 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 #include <nlohmann/json.hpp>
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+#include <onnx/onnx_pb.h>
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+#include <onnxruntime_cxx_api.h>
+#endif
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +25,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -260,6 +268,158 @@ void CheckWriterTotals(const std::filesystem::path& root) {
     }
 }
 
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+void CheckOnnxParity(const std::filesystem::path& root) {
+    using namespace cyxwiz;
+    ModelExporter writer;
+    const auto path = root / "parity.onnx";
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "cyxwiz-parity");
+    Ort::SessionOptions cpu;
+    cpu.SetIntraOpNumThreads(1);
+    cpu.SetInterOpNumThreads(1);
+    auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    nlohmann::json observations;
+#endif
+    const auto exercise = [&](const std::string& name, SequentialModel& model,
+                              const std::vector<std::string>& ops, bool probabilities = false) {
+        model.SetTraining(false);
+        ExportOptions options;
+        options.dynamic_axes = {"input:0", "output:0"};
+        options.add_softmax_output = probabilities;
+        const auto result = writer.ExportONNX(model, path.string(), options);
+        Check(result.success, name + " export: " + result.error_message);
+        std::ifstream file(path, std::ios::binary);
+        onnx::ModelProto proto;
+        Check(proto.ParseFromIstream(&file), name + " protobuf");
+        file.close();
+        const auto& graph = proto.graph();
+        Check(graph.input_size() == 1 && graph.output_size() == 1 &&
+              graph.input(0).name() == "input" && graph.output(0).name() == "output",
+              name + " graph endpoints");
+        for (const auto* value : {&graph.input(0), &graph.output(0)}) {
+            const auto& type = value->type().tensor_type();
+            const auto& shape = type.shape();
+            Check(type.elem_type() == onnx::TensorProto::FLOAT && shape.dim_size() == 2 &&
+                  shape.dim(0).dim_param() == "batch_size" && shape.dim(1).dim_value() == 2,
+                  name + " expects Float32 [batch_size, 2]");
+        }
+        Check(graph.node_size() == static_cast<int>(ops.size()), name + " node count");
+        for (int i = 0; i < graph.node_size(); ++i) {
+            const auto& node = graph.node(i);
+            Check(node.op_type() == ops[i], name + " operator " + std::to_string(i));
+            if (node.op_type() == "Gemm") {
+                Check(node.input_size() == (name == "dense" && i == 0 ? 3 : 2) &&
+                      node.attribute_size() == 1 && node.attribute(0).name() == "transB" &&
+                      node.attribute(0).i() == 1, name + " bias and [out,in] weight");
+            } else if (node.op_type() == "Softmax") {
+                Check(node.attribute_size() == 1 && node.attribute(0).name() == "axis" &&
+                      node.attribute(0).i() == (name == "batch_axis" ? 0 : 1), name + " axis");
+            }
+        }
+        const auto params = model.GetParameters();
+        Check(graph.initializer_size() == static_cast<int>(params.size()), name + " initializer count");
+        for (const auto& init : graph.initializer()) {
+            const auto& expected = params.at(init.name());
+            Check(init.data_type() == onnx::TensorProto::FLOAT &&
+                  std::vector<size_t>(init.dims().begin(), init.dims().end()) == expected.Shape() &&
+                  init.raw_data().size() == expected.NumBytes() &&
+                  std::memcmp(init.raw_data().data(), expected.ReadData(), expected.NumBytes()) == 0,
+                  name + " initializer " + init.name());
+        }
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+        Ort::Session session(env, path.c_str(), cpu);
+        float x[] = {-2, 3, 1, -0.5f, 0.25f, -1.5f};
+        const char* input[] = {"input"};
+        const char* output[] = {"output"};
+        for (size_t rows : {1u, 3u}) {
+            const int64_t shape[] = {static_cast<int64_t>(rows), 2};
+            auto batch = Ort::Value::CreateTensor<float>(memory, x, rows * 2, shape, 2);
+            auto evaluated = session.Run(Ort::RunOptions{nullptr}, input, &batch, 1, output, 1);
+            const auto native = model.Forward(Tensor({rows, 2}, x, DataType::Float32));
+            const auto info = evaluated.at(0).GetTensorTypeAndShapeInfo();
+            Check(info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                  info.GetShape() == std::vector<int64_t>({shape[0], 2}) &&
+                  native.Shape() == std::vector<size_t>({rows, 2}), name + " runtime shapes");
+            const float* ort = evaluated[0].GetTensorData<float>();
+            const float* ref = native.ReadData<float>();
+            for (size_t i = 0; i < rows * 2; ++i) {
+                Check(std::isfinite(ort[i]) && std::isfinite(ref[i]), name + " finite output");
+                CheckNear(ort[i], ref[i], 2e-6f, name + " output " + std::to_string(i));
+                if (name == "identity") CheckNear(ort[i], x[i], 1e-6f, "preserve signed input");
+            }
+            if (rows == 3) {
+                observations[name]["native"] = std::vector<float>(ref, ref + rows * 2);
+                observations[name]["ort"] = std::vector<float>(ort, ort + rows * 2);
+            }
+        }
+#endif
+    };
+
+    const float w1[] = {1, 0.5f, -0.5f, 1, 0.25f, -0.75f};
+    const float b1[] = {0.25f, -0.5f, 0.75f};
+    const float w2[] = {1, -0.5f, 0.25f, -0.75f, 0.5f, 1};
+    SequentialModel dense;
+    dense.Add<LinearModule>(2, 3, true);
+    dense.Add<TanhModule>();
+    dense.Add<LinearModule>(3, 2, false);
+    dense.Add<SigmoidModule>();
+    dense.SetParameters({{"layer0.weight", Tensor({3, 2}, w1, DataType::Float32)},
+                         {"layer0.bias", Tensor({3}, b1, DataType::Float32)},
+                         {"layer2.weight", Tensor({2, 3}, w2, DataType::Float32)}});
+    exercise("dense", dense, {"Gemm", "Tanh", "Gemm", "Sigmoid"});
+
+    const float eye[] = {1, 0, 0, 1};
+    const Tensor identity({2, 2}, eye, DataType::Float32);
+    SequentialModel linear;
+    linear.Add<LinearModule>(2, 2, false);
+    linear.Add<LinearModule>(2, 2, false);
+    linear.SetParameters({{"layer0.weight", identity}, {"layer1.weight", identity}});
+    exercise("identity", linear, {"Gemm", "Gemm"});
+    linear.Add<SoftmaxModule>(-1);
+    exercise("softmax", linear, {"Gemm", "Gemm", "Softmax"}, true);
+    SequentialModel axis;
+    axis.Add<LinearModule>(2, 2, false);
+    axis.Add<SoftmaxModule>(0);
+    axis.SetParameters({{"layer0.weight", identity}});
+    exercise("batch_axis", axis, {"Gemm", "Softmax"});
+
+    // Older opsets require a bias and flatten non-final Softmax axes.
+    ExportOptions old_opset;
+    old_opset.onnx_opset_version = 10;
+    const auto bias = writer.ExportONNX(linear, path.string(), old_opset);
+    Check(!bias.success && bias.error_message.find("without bias") != std::string::npos,
+          "refuse bias-free Gemm before opset 11");
+    old_opset.onnx_opset_version = 12;
+    const auto axis_result = writer.ExportONNX(axis, path.string(), old_opset);
+    Check(!axis_result.success && axis_result.error_message.find("non-final axis") != std::string::npos,
+          "preserve Softmax semantics on older opsets");
+
+    // A failed export must leave the previous valid model untouched.
+    const auto rejected = [&](SequentialModel& model, const std::string& reason) {
+        std::string error;
+        Check(!writer.ValidateForExport(model, ModelFormat::ONNX, error) &&
+              error.find(reason) != std::string::npos, "validate " + reason + ": " + error);
+        const auto r = writer.ExportONNX(model, path.string(), {});
+        std::ifstream file(path, std::ios::binary);
+        onnx::ModelProto previous;
+        Check(!r.success && r.error_message.find(reason) != std::string::npos &&
+              previous.ParseFromIstream(&file) && previous.graph().node_size() == 2 &&
+              previous.graph().node(1).op_type() == "Softmax", "reject " + reason + ": " + r.error_message);
+    };
+    linear.Add<LayerNormModule>(std::vector<int>{2}, 1e-5f, true);
+    rejected(linear, "LayerNorm");
+    axis.SetParameters({{"layer0.weight", Tensor({2, 2}, DataType::Float64)}});
+    rejected(axis, "Float32");
+    dense.Add<LinearModule>(3, 1, false);
+    rejected(dense, "in_features");
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+    std::cout << "ONNX_PARITY " << observations.dump() << '\n';
+#endif
+    std::cout << "ONNX operator, shape, weight and rejection checks passed\n";
+}
+#endif
+
 void CheckLegacyDenseStack(const std::filesystem::path& root) {
     // Layer 10 sorts before 2 as text. Both layers have the same shapes
     // and byte-identical biases, but different weights.
@@ -311,6 +471,7 @@ void CheckLegacyDenseStack(const std::filesystem::path& root) {
 } // namespace
 
 int main() {
+    Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested test device");
     namespace fs = std::filesystem;
 
     const fs::path root =
@@ -321,6 +482,9 @@ int main() {
     CheckLegacyDenseStack(root);
     CheckCountProbes(root);
     CheckWriterTotals(root);
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+    CheckOnnxParity(root);
+#endif
 
     cyxwiz::SequentialModel source;
     source.Add<cyxwiz::LayerNormModule>(std::vector<int>{4}, 1e-5f, true);

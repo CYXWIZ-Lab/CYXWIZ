@@ -11,8 +11,15 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <tuple>
+
+#ifdef __APPLE__
+#include <cerrno>
+#include <cstdlib>
+#include <xlocale.h>
+#endif
 
 namespace cyxwiz {
 
@@ -137,10 +144,30 @@ std::vector<double> AnalysisClassTargets(const std::vector<std::string>& cells, 
                 number.remove_prefix(1);
                 if (number.empty() || number.front() == '-') continue;
             }
+#ifdef __APPLE__
+            // Floating from_chars requires macOS 26. Keep the same decimal-only
+            // grammar and parse the NUL-terminated suffix of the original cell.
+            if (number.front() == '+' || number.find_first_not_of("0123456789.eE+-") != std::string_view::npos)
+                continue;
+            // Decimal points in saved data do not follow the user's locale.
+            struct NumericLocale {
+                locale_t handle = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+                ~NumericLocale() { if (handle) freelocale(handle); }
+            };
+            static const NumericLocale classic;
+            if (!classic.handle) throw std::runtime_error("Cannot create numeric locale for label parsing");
+            char* end = nullptr;
+            errno = 0;
+            const double value = strtod_l(number.data(), &end, classic.handle);
+            // Some libraries also set ERANGE for representable subnormals.
+            if (end != number.data() + number.size() || !std::isfinite(value) || (errno == ERANGE && value == 0))
+                continue;
+#else
             double value = 0;
             const char* end = number.data() + number.size();
             const auto parsed = std::from_chars(number.data(), end, value);
             if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value)) continue;
+#endif
             if (!policy) {
                 targets[row] = value;
             } else if (policy->mode == LabelMode::Binary && policy->classes.empty()) {

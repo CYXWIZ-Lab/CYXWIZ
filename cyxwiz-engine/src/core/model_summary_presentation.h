@@ -13,6 +13,7 @@
 #include <cyxwiz/model_cost.h>
 
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -50,6 +51,11 @@ struct ModelSummaryRow {
     double share = 0.0;        // of the model's multiply-adds, 0..1
     unsigned long long activation_bytes = 0;  // its output, one sample, float32
     std::string how;           // how its numbers follow from the shapes
+
+    // A Float32 byte count is a multiple of four, so this marker cannot
+    // collide with a valid result. Zero is a valid empty activation.
+    static constexpr auto kBytesOutOfRange = (std::numeric_limits<unsigned long long>::max)();
+    bool HasActivationBytes() const { return activation_bytes != kBytesOutOfRange; }
 };
 
 struct ModelSummaryCard {
@@ -79,6 +85,13 @@ struct ModelSummary {
     std::string activations_text, activations_note;
 
     std::vector<ModelSummaryCard> advice;
+
+    // -1 marks overflow. Uncounted layers with an unknown formula still
+    // use the existing partial count and uncounted_layers.
+    bool HasMultiplyAdds() const { return multiply_adds >= 0; }
+    bool HasActivationBytesPerSample() const {
+        return activation_bytes_per_sample != ModelSummaryRow::kBytesOutOfRange;
+    }
 };
 
 ModelSummary BuildModelSummary(const ModelSummaryInputs& inputs);

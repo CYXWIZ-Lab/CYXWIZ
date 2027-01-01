@@ -5,10 +5,12 @@
 // or a model that kept no measured values, is refused with words.
 
 #include "../src/core/feature_importance_inputs.h"
+#include "../src/core/metric_learning_sampling.h"
 #include "../src/core/model_input_normalization.h"
 #include "../src/core/model_row_prediction.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/test_executor.h"
+#include "../src/core/training_batcher_setup.h"
 #include "support/moons_mlp_fixture.h"
 
 #include <cyxwiz/feature_importance.h>
@@ -144,6 +146,48 @@ void CheckTableOrder(const std::shared_ptr<ArrowDataset>& dataset, const test::T
     rebuilt.SetTrainedRun({saved, {}});
     rebuilt.SetModel(moons.model);
     Refused([&] { rebuilt.Test(31); }, "feature column 1");
+
+    // IBatcher may provide rows without column metadata. A named Train set
+    // still binds any other role which can identify its columns.
+    struct UnnamedRows final : IBatcher {
+        explicit UnnamedRows(std::shared_ptr<IBatcher> rows) : inner(std::move(rows)) {}
+        Batch GetNextBatch() override { return inner->GetNextBatch(); }
+        void Reset() override { inner->Reset(); }
+        bool IsEpochComplete() const override { return inner->IsEpochComplete(); }
+        size_t GetNumBatches() const override { return inner->GetNumBatches(); }
+        size_t GetNumSamples() const override { return inner->GetNumSamples(); }
+        void SetRoleTransform(const RoleTransform& t) override { inner->SetRoleTransform(t); }
+        void SetFlatten(bool on) override { inner->SetFlatten(on); }
+        void SetDropLast(bool on) override { inner->SetDropLast(on); }
+        void SetPhase(BatcherPhase phase) override { inner->SetPhase(phase); }
+        std::shared_ptr<IBatcher> inner;
+    };
+    for (bool swapped : {false, true}) {
+        auto config = test::MoonsMlpConfig("moons");
+        config.preprocessing = {};
+        auto roles = TakeRoleBatchers(BuildArrowTrainingBatchers(config, dataset, "label", 32));
+        Check(roles.dev && roles.test, "both held-out splits are present");
+        roles.dev = std::make_shared<UnnamedRows>(roles.dev);
+        ArrowDatasetBatcher rows(reversed, "label", 32, false);
+        if (swapped)
+            roles.test = std::make_shared<MetricBatchSampler>(rows, MetricSampling::Pairs, MetricMining::Random, 1);
+        else
+            roles.test = std::make_shared<UnnamedRows>(roles.test);
+        TrainingExecutor trainer(config, RunBatchers::Roles(std::move(roles)));
+        trainer.Train(1, 32, nullptr, nullptr, nullptr);
+        const auto status = trainer.GetMetrics();
+        if (swapped) {
+            Check(status.terminal_status == "failed" && status.optimizer_step_count == 0 &&
+                      status.terminal_reason.find("Test feature column 1") != std::string::npos,
+                  "a sampler preserves a named swap after unnamed validation: " + status.terminal_reason);
+        } else {
+            const auto& trained = trainer.GetConfig();
+            const auto* kept = FindFittedStep(trained.fitted_steps, "table_feature_order");
+            Check(status.has_test_metrics && status.has_validation_metrics && kept &&
+                      kept->text.at("columns") == std::vector<std::string>({"x1", "x2"}),
+                  "unnamed held-out roles score and preserve Train columns: " + status.terminal_reason);
+        }
+    }
 
     // A supplied validation or test table must fail before the first update,
     // even if a direct caller did not go through the graph's schema preflight.

@@ -1,5 +1,6 @@
 #include "model_memory_estimate.h"
 
+#include "materialization_memory_guard.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
 #include "provider_placement.h"
@@ -11,6 +12,7 @@
 #include <limits>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 
 namespace cyxwiz {
 
@@ -18,10 +20,24 @@ namespace {
 
 constexpr uint64_t kFloat = sizeof(float);
 
+// Counts come from graph metadata and module workspaces. A wrapped
+// intermediate must never make a training step appear to fit the device.
+uint64_t MemorySum(uint64_t a, uint64_t b) {
+    uint64_t result;
+    if (!CheckedAddU64(a, b, result)) throw std::overflow_error("Training memory sum out of range");
+    return result;
+}
+
+uint64_t MemoryProduct(uint64_t a, uint64_t b) {
+    uint64_t result;
+    if (!CheckedMulU64(a, b, result)) throw std::overflow_error("Training memory product out of range");
+    return result;
+}
+
 uint64_t ElementCount(const std::vector<size_t>& shape) {
-    if (shape.empty()) return 0;
+    if (shape.empty() || std::find(shape.begin(), shape.end(), 0) != shape.end()) return 0;
     uint64_t n = 1;
-    for (size_t d : shape) n *= d;
+    for (size_t d : shape) n = MemoryProduct(n, d);
     return n;
 }
 
@@ -68,7 +84,7 @@ Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers
     }
     if (UsesSoundTargets(config)) {
         // The features are the input above; the sounds beside them hold more.
-        for (const CompiledFieldPin& field : config.fields) out.parts += ElementCount(field.sample_shape);
+        for (const CompiledFieldPin& field : config.fields) out.parts = MemorySum(out.parts, ElementCount(field.sample_shape));
         out.unknown.push_back("the spectra that Apply Mask and the losses on the sound make for a moment, a few clips at a "
                               "time");
     } else if (config.HasFields()) {
@@ -110,12 +126,16 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
     Held held;
     const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
     for (const ModuleMemory& module : layers.memory) {
-        held.pass_gradients += module.pass_gradients;
+        // Repeated decoders finish one backward at a time.
+        held.pass_gradients = (std::max)(held.pass_gradients, module.pass_gradients);
         uint64_t kept = module.kept, working = module.working, gradient_sums = module.gradient_sums;
         const gui::NodeType type = config.layers[module.compiled_layer_index].type;
         const auto requests = ProviderRequestsForLayer(config, module.compiled_layer_index, target);
         if (const auto provider = SelectLayerProvider(requests).provider) {
             uint64_t workspace = 0;
+            for (const NeuralOpRequest& request : requests)
+                workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
+            held.provider_bytes = (std::max)(held.provider_bytes, workspace);
             const bool recurrent =
                 type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
             if (recurrent || type == gui::NodeType::Conv2D) {
@@ -123,9 +143,6 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
                 // pass runs the forward again: nothing is kept
                 working = 0;
                 if (recurrent) kept = gradient_sums = 0;
-                for (const NeuralOpRequest& request : requests)
-                    workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
-                held.provider_bytes = (std::max)(held.provider_bytes, workspace);
                 // Each direction is a layer of its own to the provider; the
                 // copies made around them stay on ArrayFire
                 if (provider_placement_detail::BoolParam(config.layers[module.compiled_layer_index], "bidirectional"))
@@ -133,12 +150,14 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
             } else {
                 // Without the weights all it holds grows with the steps
                 const uint64_t steps = config.layers[module.compiled_layer_index].input_shape.front();
-                kept = (std::min)(kept, module.kept_a_step * steps);
-                working = (std::min)(working, module.working_a_step * steps);
+                // The smaller bound is exact even when the other overflows.
+                uint64_t bound;
+                if (CheckedMulU64(module.kept_a_step, steps, bound)) kept = (std::min)(kept, bound);
+                if (CheckedMulU64(module.working_a_step, steps, bound)) working = (std::min)(working, bound);
             }
             if (workspace == 0) held.unknown.push_back("what the device's neural provider holds for '" + module.node_name + "'");
         }
-        held.kept += kept;
+        held.kept = MemorySum(held.kept, kept);
         held.gradient_sums = (std::max)(held.gradient_sums, gradient_sums);
         uint64_t& most = held.working[module.compiled_layer_index];
         most = (std::max)(most, working);
@@ -154,8 +173,8 @@ uint64_t LargestBackward(const ModelLayers& layers, const Held& held) {
     for (const auto& entry : layers.provenance) {
         if (!entry.created() || !seen.insert(entry.compiled_layer_index).second) continue;
         const auto working = held.working.find(entry.compiled_layer_index);
-        largest = (std::max)(largest, ElementCount(entry.output_shape) + ElementCount(entry.input_shape) +
-                                          (working == held.working.end() ? 0 : working->second));
+        const auto gradients = MemorySum(ElementCount(entry.output_shape), ElementCount(entry.input_shape));
+        largest = (std::max)(largest, MemorySum(gradients, working == held.working.end() ? 0 : working->second));
     }
     return largest;
 }
@@ -251,6 +270,8 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 memory.kept = module->CachedElementsPerSample(entry.input_shape);
                 memory.working = module->BackwardWorkingElementsPerSample(entry.input_shape);
                 const bool attention = entry.node_type == gui::NodeType::MultiHeadAttention ||
+                                       entry.node_type == gui::NodeType::TransformerEncoder ||
+                                       entry.node_type == gui::NodeType::CrossAttention ||
                                        entry.node_type == gui::NodeType::TransformerDecoder ||
                                        entry.node_type == gui::NodeType::CyxTransformerDecoder;
                 if (attention && entry.input_shape.size() == 2) {
@@ -265,7 +286,7 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 if (const auto* rnn = dynamic_cast<const RNNModule*>(module)) memory.gradient_sums = rnn->GradientSumElements();
                 if (entry.node_type == gui::NodeType::PluginCustom && memory.kept == 0 && memory.working == 0)
                     layers.silent_extensions.push_back(entry.node_name);
-                if (memory.kept + memory.working + memory.pass_gradients > 0) layers.memory.push_back(std::move(memory));
+                if (memory.kept || memory.working || memory.pass_gradients || memory.gradient_sums) layers.memory.push_back(std::move(memory));
             }
         },
         error);
@@ -286,37 +307,35 @@ uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, s
         const uint64_t bytes = it->second;
         const bool alone = in_turn && bytes >= Optimizer::kStepInTurnBytes;
         const bool from_host = state_in_host && bytes >= Optimizer::kHostStateBytes;
-        if (from_host) {
-            // The device was waited for; its state is there, and beside it one
-            // new tensor at a time or all of them.
-            replaced = 0;
-            peak = (std::max)(peak, layer_new + state_tensors * bytes + (alone ? 1 : 1 + state_tensors) * bytes);
-        } else {
-            peak = (std::max)(peak, replaced + layer_new + (alone ? 1 : 1 + state_tensors) * bytes);
-        }
+        // The state's bytes beside which the new ones are made: for one from the
+        // host's memory the device was waited for, and its old state is there.
+        if (from_host) replaced = MemoryProduct(state_tensors, bytes);
+        const auto states = alone ? 0 : MemoryProduct(state_tensors, bytes);
+        const auto live = MemorySum(replaced, layer_new);
+        peak = (std::max)(peak, MemorySum(live, MemorySum(states, bytes)));
         // Each new state tensor takes its old one's place; the new weight
         // stays beside the old until its layer is stored.
-        replaced = alone || from_host ? 0 : replaced + state_tensors * bytes;
-        layer_new += bytes;
+        replaced = alone || from_host ? 0 : MemorySum(replaced, states);
+        layer_new = MemorySum(layer_new, bytes);
         const auto next = std::next(it);
         const auto layer = [](const std::string& name) { return name.substr(0, name.find('.')); };
         if (next == trained.end() || layer(next->first) != layer(it->first)) {
-            replaced += layer_new;
+            replaced = MemorySum(replaced, layer_new);
             layer_new = 0;
         }
         if (from_host) {
             // Waited for again, then a copy laid out for the host each
             replaced = unwaited = 0;
-            peak = (std::max)(peak, layer_new + (state_tensors + 1) * bytes);
+            peak = (std::max)(peak, MemorySum(layer_new, MemoryProduct(state_tensors + 1, bytes)));
             continue;
         }
-        unwaited += bytes;
+        unwaited = MemorySum(unwaited, bytes);
         if (!keeps_replaced || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
     }
     return peak;
 }
 
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers) {
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers) try {
     ModelMemoryEstimate out;
     if (!layers.contract) {
         out.unavailable_reason = layers.no_contract;
@@ -388,16 +407,15 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
 
     const Outputs outputs = OutputsOf(config, layers);
     const Held held = HeldByModules(config, layers);
-    const uint64_t all = std::accumulate(outputs.sizes.begin(), outputs.sizes.end(), uint64_t{0});
-    out.output_elements_per_sample = outputs.input + all;
-    out.activation_elements_per_sample = out.output_elements_per_sample + outputs.parts + held.kept;
+    out.output_elements_per_sample = std::accumulate(outputs.sizes.begin(), outputs.sizes.end(), outputs.input, MemorySum);
+    out.activation_elements_per_sample = MemorySum(out.output_elements_per_sample, MemorySum(outputs.parts, held.kept));
     // A stack passes one gradient back at a time. The graph runtime keeps the
     // gradient at every pin until its backward pass is over.
     if (config.RunsOnGraphRuntime()) {
         out.backward_elements_per_sample = out.output_elements_per_sample;
         uint64_t most = 0;
         for (const auto& [layer, working] : held.working) most = (std::max)(most, working);
-        out.backward_elements_per_sample += most;
+        out.backward_elements_per_sample = MemorySum(out.backward_elements_per_sample, most);
     } else {
         out.backward_elements_per_sample = LargestBackward(layers, held);
     }
@@ -405,16 +423,17 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.parameter_bytes = out.trained_elements * kFloat;
     out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
     out.state_bytes = out.state_elements * kFloat;
-    out.activation_bytes = out.activation_elements_per_sample * batch * kFloat;
-    out.checkpoint_bytes = 2 * largest_tensor * kFloat;
+    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, batch), kFloat);
+    out.checkpoint_bytes = MemoryProduct(largest_tensor, 2 * kFloat);
 
     // A tensor's new gradient is made beside its last one, a recurrent level's
     // from sums over its steps. A projection that shares an Embedding's table
     // holds a gradient of its own for it until the Embedding's backward adds
     // the two.
-    // A looped block holds each pass's until the last is made.
-    const uint64_t new_gradients = (std::max)(largest_tensor, held.gradient_sums) + held.pass_gradients;
-    out.backward_bytes = (out.backward_elements_per_sample * batch + new_gradients) * kFloat + held.provider_bytes;
+    // Only the current pass's gradients coexist with a looped block's running sum.
+    const auto new_gradients = MemorySum((std::max)(largest_tensor, held.gradient_sums), held.pass_gradients);
+    const auto backward = MemorySum(MemoryProduct(out.backward_elements_per_sample, batch), new_gradients);
+    out.backward_bytes = MemorySum(MemoryProduct(backward, kFloat), held.provider_bytes);
     size_t first_unit = 0, end_unit = contract.units.size();
     if (layers.first_layer > 0 || layers.end_layer < config.layers.size()) {
         first_unit = UnitsBeforeLayer(config, layers.first_layer);
@@ -423,29 +442,31 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     for (size_t u = first_unit; u < end_unit; ++u)
         if (const auto& tied_to = contract.units[u].tied_to)
             for (const CutState& table : contract.units[*tied_to].state)
-                if (table.shape) out.backward_bytes += ElementCount(*table.shape) * kFloat;
+                if (table.shape)
+                    out.backward_bytes = MemorySum(out.backward_bytes, MemoryProduct(ElementCount(*table.shape), kFloat));
 
     // The accumulated gradients, and at the step their average, are kept
     // beside the modules' own; a penalty makes new gradients.
     const bool accumulates = contract.step.grad_accum_steps > 1;
     if (accumulates) {
-        out.backward_bytes += out.parameter_bytes;
-        out.optimizer_step_bytes = 2 * out.parameter_bytes;
+        out.backward_bytes = MemorySum(out.backward_bytes, out.parameter_bytes);
+        out.optimizer_step_bytes = MemoryProduct(2, out.parameter_bytes);
     } else if (contract.step.regularization_l1 > 0.0f || contract.step.regularization_l2 > 0.0f) {
         out.optimizer_step_bytes = out.parameter_bytes;
     }
     const bool in_turn =
         config.optimizer_type == gui::NodeType::Adam || config.optimizer_type == gui::NodeType::AdamW;
-    out.optimizer_step_bytes += muon_workspace;
+    out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, muon_workspace);
     const bool keeps_replaced = af::getActiveBackend() == AF_BACKEND_CPU;
     // The joint step would hold the whole state on the device: never then
     if (host_state)
-        out.host_state_step_bytes = out.optimizer_step_bytes + LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter,
-                                                                                     in_turn, keeps_replaced, true);
-    out.optimizer_step_bytes += StepsTogether(config, trained, out.parameter_bytes)
-                                    ? (1 + out.optimizer_tensors_per_parameter) * out.parameter_bytes
-                                    : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn,
-                                                            keeps_replaced);
+        out.host_state_step_bytes = MemorySum(
+            out.optimizer_step_bytes,
+            LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn, keeps_replaced, true));
+    const auto step = StepsTogether(config, trained, out.parameter_bytes)
+                          ? MemorySum(out.parameter_bytes, MemoryProduct(out.optimizer_tensors_per_parameter, out.parameter_bytes))
+                          : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn, keeps_replaced);
+    out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, step);
 
     for (uint64_t part : {out.parameter_bytes, out.gradient_bytes, out.optimizer_bytes, out.state_bytes,
                           out.activation_bytes, (std::max)(out.backward_bytes, out.optimizer_step_bytes)}) {
@@ -467,6 +488,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         out.not_counted.push_back("the number of keys '" + name + "' reads (counted as many as its queries)");
     out.available = true;
     return out;
+} catch (const std::overflow_error& error) {
+    ModelMemoryEstimate unavailable;
+    unavailable.unavailable_reason = error.what();
+    return unavailable;
 }
 
 ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage) {

@@ -87,16 +87,16 @@ void CheckTrajectory(const json& example, const std::shared_ptr<cyxwiz::ArrowDat
 
     cyxwiz::test::PinTrainingDevice();
     cyxwiz::TrainingExecutor executor(c, cyxwiz::RunBatchers::Table(rows, "label"));
-    size_t steps = 0;
+    int steps = 0;
     int batches = 0;
     double worst = 0;
     executor.Train(1, c.batch_size, [&](int, int batch, int, float, float) {
         ++batches;
         const bool update = batch == 4 || batch == 6;
-        if (batch != batches || executor.GetMetrics().optimizer_step_count != steps + (update ? 1u : 0u))
+        if (batch != batches || executor.GetMetrics().optimizer_step_count != steps + (update ? 1 : 0))
             throw std::runtime_error(name + " optimizer cadence differs from PyTorch");
         if (!update) return;
-        const auto& expected = example.at("updates").at(steps++);
+        const auto& expected = example.at("updates").at(static_cast<size_t>(steps++));
         auto* model = executor.GetModel();
         if (!model) throw std::runtime_error(name + " missing Dense model");
         const auto actual = model->GetParameters();

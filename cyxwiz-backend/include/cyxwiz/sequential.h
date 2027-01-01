@@ -1222,9 +1222,8 @@ public:
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
-    // The gradients of each pass of a looped block (repeat > 1), held beside
-    // their last sum until the backward pass has added them: elements whatever
-    // the batch; 0 for one pass.
+    // A looped block temporarily holds one pass's gradients alongside the
+    // running sum. Count elements independent of batch size, zero for one pass.
     size_t PassGradientElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
@@ -1688,6 +1687,7 @@ private:
 class CYXWIZ_API SoftmaxModule : public Module {
 public:
     SoftmaxModule(int dim = -1);
+    int Dim() const { return dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -1723,6 +1723,7 @@ private:
 class CYXWIZ_API FlattenModule : public Module {
 public:
     FlattenModule(int start_dim = 1);
+    int StartDim() const { return start_dim_; }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
