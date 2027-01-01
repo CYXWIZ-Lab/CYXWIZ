@@ -919,7 +919,9 @@ void TestRefusals() {
     // Shares of a label that is not there.
     Model shares = ListAsInput();
     shares.g.Node(shares.data).parameters["label_column"] = "";
-    Refused(shares, "Loader", "turn Stratified off on the Data Split", "a stratified split without a label");
+    const auto as_one = Compiled(shares);
+    Check(!as_one.HasErrors() && !as_one.stratified && std::any_of(as_one.issues.begin(), as_one.issues.end(), [](const auto& issue) { return Has(issue.message, "the data has no Label column"); }),
+          "a stratified split without a label divides the rows as they come, and says so" + Errors(as_one));
 
     // A loss and what its pin gives.
     Model numbers = TwoCategories();
@@ -935,7 +937,7 @@ void TestRefusals() {
             copy.g.Field("list", node.id, 1);
             break;
         }
-    Check(Has(Errors(Compiled(copy)), "learns to copy it"), "an answer the model is given:" + Errors(Compiled(copy)));
+    Check(Has(Errors(Compiled(copy)), "these have a length of their own"), "an answer the model is given:" + Errors(Compiled(copy)));
 }
 
 void TestLoaderSettings() {

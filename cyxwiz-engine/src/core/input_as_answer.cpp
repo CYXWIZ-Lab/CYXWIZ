@@ -299,11 +299,11 @@ void CompileAnswers(const std::vector<gui::MLNode>& nodes, TrainingConfiguration
             Report(config, IssueLevel::Error, last ? last->node_id : loss.node_id, last ? last->name : node->name,
                    Quoted(node->name) + " compares the model with " +
                        (pictures ? "pictures of " + weight_match::ShapeText(*answer) + " (height, width, channels), " + needs + " values"
-                                            : "the " + needs + " numbers of a row") +
+                                 : "the " + needs + " numbers of a row") +
                        ", and " + (last ? Quoted(last->name) : std::string("the model")) + " gives " + weight_match::ShapeText(*predicted) + ": " +
                        (pictures && predicted->size() == 3
                             ? "end the model on pictures of that size, such as a Conv2D with " + std::to_string(answer->back()) +
-                                       " filters, or on a Flatten and a Dense with " + needs + " units."
+                                  " filters, or on a Flatten and a Dense with " + needs + " units."
                             : "set the last layer's units to " + needs + "."),
                    errors::Compiler::LabelOutputShapeMismatch);
             continue;

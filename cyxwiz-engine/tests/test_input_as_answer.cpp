@@ -383,6 +383,17 @@ void TestSteps() {
     before.g.Field("Data", loss, 1);
     const auto apart = Compiled(before), after = Compiled(m);
     Check(!apart.HasErrors() && !after.HasErrors() && Train(apart, 2).losses == Train(after, 2).losses, "what Normalize gives is the answer, wherever the wire leaves" + Errors(apart) + Errors(after));
+
+    // Two pins on the same columns, and the steps on one of them only.
+    Model seen = On(std::string("in: numbers(") + kSix + "); out: numbers(" + kSix + ")");
+    const int narrow = seen.After(seen.OnPin("in", T::Normalize, "Scale", {{"statistics", "training"}}), T::Dense, "Narrow", Units(2));
+    seen.Loss(T::MSELoss, "Error", seen.After(narrow, T::Dense, "Out", Units(6)), "out");
+    const Run as_stored = Learns(seen, "a Normalize on the model's pin alone", 30);
+    const auto stored = Tested(Compiled(seen), as_stored.model, &as_stored, failure);
+    bool raw = failure.empty() && stored.regression_width == 6 && stored.row_ids.size() == 12 && stored.regression_truth.size() == 72;
+    for (size_t row = 0; raw && row < 12; ++row)
+        raw = Near(stored.regression_truth[row * 6], std::sin(1.7 * static_cast<double>(stored.row_ids[row])));
+    Check(raw, "    learns the numbers as the table holds them " + failure);
 }
 
 void TestCopies() {
@@ -579,6 +590,7 @@ void TestPictures() {
 
     ComparesInPlace(OfPictures([](Model& m, int from) { return m.After(from, T::Conv2D, "Hand on", Filters(3, 1)); }), "feature maps");
     ComparesInPlace(OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Hand on", Units(60)); }), "a row of numbers");
+    ComparesInPlace(OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Hand on", Filters(3, 1)), T::Flatten, "Flat"); }), "feature maps laid out as a row");
     Refused(OfPictures([](Model& m, int from) { return m.After(from, T::Conv2D, "Draw", Filters(4)); }), "Draw", "a Conv2D with 3 filters", "feature maps of 4 channels for pictures of 3");
     Refused(OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Draw", Units(59)); }), "Draw", "set the last layer's units to 60", "a row of 59 for a picture of 60 values");
 
@@ -593,6 +605,7 @@ void TestPictures() {
     Learns(pin(maps), "a pin of pictures against feature maps", 12, 0.6f);
     ComparesInPlace(pin([](Model& m, int from) { return m.After(from, T::Conv2D, "Hand on", Filters(3, 1)); }), "feature maps of a pin");
     ComparesInPlace(pin([](Model& m, int from) { return m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Hand on", Units(60)); }), "a row of numbers of a pin");
+    ComparesInPlace(pin([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Hand on", Filters(3, 1)), T::Flatten, "Flat"); }), "feature maps of a pin laid out as a row");
 }
 
 // One column by two pins: changed on the way in, and clean to compare with.
@@ -680,9 +693,9 @@ void TestExport() {
     std::string error;
     const auto code = [&error](const Model& m) { return cyxwiz::ExportGraphCodeChecked(m.g.nodes, m.g.links, cyxwiz::CodeFramework::PyTorch, error); };
     for (const auto& [graph, batch, compared] : std::vector<std::tuple<Model, std::string, std::string>>{
-             {Squeezed(std::string("values: numbers(") + kSix + "); said: text(words)", "values", "values"), "(values,)", "criterion(output, values)"},
-             {Beside(), "(values, more)", "criterion(output, values)"},
-             {Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::MSELoss, 4), "(list", "criterion(output, list)"}}) {
+             {Squeezed(std::string("values: numbers(") + kSix + "); said: text(words)", "values", "values"), "(data,)", "criterion(output, data.view_as(output))"},
+             {Beside(), "(values, more)", "criterion(output, values.view_as(output))"},
+             {Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::MSELoss, 4), "(list,)", "criterion(output, list.view_as(output))"}}) {
         const std::string script = code(graph);
         Check(Has(script, "for batch_idx, " + batch) && Has(script, compared), "a script compares " + batch + " with what the model makes of it " + error + Loop(script));
     }

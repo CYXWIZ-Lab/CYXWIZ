@@ -110,8 +110,8 @@ answer, and the model would learn the noise too.
 
 1. Train on rows that are all normal: put those first in the table and turn
    **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own.
-2. Run **Test**. **Results > Test > Predictions** lists the rows with the largest
-   **Row error** first.
+2. Run **Test**. In **Results > Test > Predictions** select **Largest errors first**:
+   the rows with the largest **Row error** come to the top.
 3. To work on them, use the table `test_predictions`: `row_id` is the row in the
    tested table, and `row_error` is its error. Sort by `row_error`, or export the
    results as CSV.
