@@ -411,9 +411,13 @@ std::optional<size_t> ValuesThrough(const TrainingConfiguration& config, int pin
     return through;
 }
 
-bool SameNumbers(const DataPin& a, const DataPin& b) {
-    return a.type == kNumbersType && b.type == kNumbersType && a.from == DataPin::From::Columns && b.from == DataPin::From::Columns &&
-           !a.columns.empty() && a.columns.size() == b.columns.size() && std::is_permutation(a.columns.begin(), a.columns.end(), b.columns.begin());
+bool SameNumbers(const std::vector<DataPin>& pins, const std::string& a, const std::string& b) {
+    const auto columns = [&pins](const std::string& name) -> const std::vector<std::string>* {
+        const auto pin = std::find_if(pins.begin(), pins.end(), [&name](const DataPin& p) { return p.name == name; });
+        return pin != pins.end() && pin->type == kNumbersType && pin->from == DataPin::From::Columns && !pin->columns.empty() ? &pin->columns : nullptr;
+    };
+    const std::vector<std::string>*one = columns(a), *other = columns(b);
+    return one && other && one->size() == other->size() && std::is_permutation(one->begin(), one->end(), other->begin());
 }
 
 void WarnWhereInputPasses(int pin, TrainingConfiguration& config) {
@@ -426,13 +430,9 @@ void WarnWhereInputPasses(int pin, TrainingConfiguration& config) {
         if (!config.HasFields()) {
             from.push_back(pin);
         } else {
-            const std::vector<DataPin>& pins = config.loader_pins.pins;
-            const auto answer = std::find_if(pins.begin(), pins.end(), [&loss](const DataPin& p) { return p.name == loss.target_part; });
-            for (const CompiledFieldPin& field : config.fields) {
-                if (field.role != FieldRole::Input) continue;
-                const auto given = std::find_if(pins.begin(), pins.end(), [&field](const DataPin& p) { return p.name == field.name; });
-                if (field.name == loss.target_part || (answer != pins.end() && given != pins.end() && SameNumbers(*given, *answer))) from.push_back(field.pin_id);
-            }
+            for (const CompiledFieldPin& field : config.fields)
+                if (field.role == FieldRole::Input && (field.name == loss.target_part || SameNumbers(config.loader_pins.pins, field.name, loss.target_part)))
+                    from.push_back(field.pin_id);
         }
         const size_t size = config.HasFields() ? Values(*row) : loss.output_size;  // CompileAnswers
         if (std::none_of(from.begin(), from.end(), [&](int given) { return ValuesThrough(config, given, i, size).value_or(0) >= size; })) continue;

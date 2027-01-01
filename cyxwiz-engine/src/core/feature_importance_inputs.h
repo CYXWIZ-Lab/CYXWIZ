@@ -19,8 +19,9 @@
 namespace cyxwiz {
 
 // Why the table cannot be measured with this model: a model input it lacks
-// ("The table has no column x2, which the model reads"), or rows the model's
-// Normalize cannot scale. "" when ready. `model_inputs` in training order.
+// ("The table has no column x2, which the model reads"), rows the model's
+// Normalize cannot scale, or a model that reads several pins. "" when ready.
+// `model_inputs` in training order.
 std::string ImportanceInputsRefusal(const TrainingConfiguration& trained, const std::vector<std::string>& model_inputs,
                                     const std::vector<std::string>& table_columns);
 

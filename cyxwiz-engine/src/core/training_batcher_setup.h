@@ -152,6 +152,7 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
 // class_weight=balanced on a Cross Entropy loss (the policy builders work
 // the weights out; the executor refuses a request no policy fills).
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
+bool AsksBalancedClassWeights(const CompiledLoss& loss);
 
 // The label mode of a run's label policy (label_policy.h): ClassIndex or
 // Binary when its objective reads a class label from a dataset column (the

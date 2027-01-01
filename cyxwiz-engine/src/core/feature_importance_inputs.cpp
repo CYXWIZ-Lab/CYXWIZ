@@ -10,6 +10,8 @@ namespace cyxwiz {
 
 std::string ImportanceInputsRefusal(const TrainingConfiguration& trained, const std::vector<std::string>& model_inputs,
                                     const std::vector<std::string>& table_columns) {
+    if (trained.HasFields())
+        return "The model reads several pins of its Data Loader, and importance is measured of a model that reads one row of number columns";
     if (model_inputs.empty()) return "The model's input columns are not known: load its training data, then try again";
     std::string missing;
     size_t count = 0;

@@ -175,41 +175,75 @@ std::unordered_set<int> MadeFrom(const gui::MLNode& loss, const std::vector<gui:
     }
     return made_from;
 }
+
 bool Gives(const PinReach& reach, const std::unordered_set<int>& made_from) {
     return std::any_of(reach.readers.begin(), reach.readers.end(),
                        [&made_from](const gui::MLNode* reader) { return made_from.count(reader->id) > 0; });
 }
 
+std::string ReadsAsTarget(const gui::MLNode& loss, const std::string& part, const std::string& what) {
+    return "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + what + " as its target, and its prediction is made from the ";
+}
+
 void ReportItsOwnTarget(TrainingConfiguration& config, const gui::MLNode& loss, const std::string& part, bool own_length) {
     Report(config, loss,
-           "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + part + " as its target, and its prediction is made from the " + part +
+           ReadsAsTarget(loss, part, part) + part +
                (own_length ? ": a model gives back rows of one size, and these have a length of their own. Wire another pin to its Targets"
                            : ": a model that reads its own target learns to copy it"));
 }
 
+bool IsLabelPin(const std::vector<DataPin>& pins, const std::string& name) {
+    return std::any_of(pins.begin(), pins.end(), [&name](const DataPin& pin) { return pin.from == DataPin::From::Label && pin.name == name; });
+}
+
 }  // namespace
 
-void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<gui::MLNode>& nodes,
-                     const std::vector<gui::NodeLink>& links, TrainingConfiguration& config) {
+void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<std::vector<std::string>>& columns,
+                     const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, TrainingConfiguration& config) {
     // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
     // made from its own target would learn to copy it (ruling Q12, per loss:
     // the durations may feed the model and the duration loss's targets when
     // that loss's prediction is not made from them).
-    for (const auto& [part, reach] : parts) {
+    for (size_t at = 0; at < parts.size(); ++at) {
+        const auto& [part, reach] = parts[at];
         for (const int loss_id : reach.target_losses) {
             const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
                                                [id = loss_id](const CompiledLoss& loss) { return loss.node_id == id; });
+            const gui::MLNode& loss = *NodeById(nodes, loss_id);
             if (compiled != config.losses.end()) {
                 compiled->target_part = part;
                 const CompiledFieldPin* field = config.FieldNamed(part);
                 compiled->target_padded = field && field->lengths_padded;
             }
-            const gui::MLNode& loss = *NodeById(nodes, loss_id);
-            if (!reach.input || ComparesRows(loss, nodes, links)) continue;
-            if (!Gives(reach, MadeFrom(loss, links)) || MayAnswerItself(config, part)) continue;
-            const CompiledFieldPin* field = config.FieldNamed(part);
-            ReportItsOwnTarget(config, loss, part, config.loader_pins.OfTable() && field && field->lengths_padded);
+            if (ComparesRows(loss, nodes, links)) continue;
+            const std::unordered_set<int> made_from = MadeFrom(loss, links);
+            if (Gives(reach, made_from)) {
+                const CompiledFieldPin* field = config.FieldNamed(part);
+                if (!MayAnswerItself(config, part)) ReportItsOwnTarget(config, loss, part, config.loader_pins.OfTable() && field && field->lengths_padded);
+                continue;
+            }
+            // The same cells by another pin are the same answer: meant when the
+            // pins hold the same row, given away by mistake when one holds more.
+            for (size_t other = 0; other < parts.size(); ++other) {
+                if (other == at || !Gives(parts[other].second, made_from) || SameNumbers(config.loader_pins.pins, part, parts[other].first)) continue;
+                const auto both = std::find_first_of(columns[at].begin(), columns[at].end(), columns[other].begin(), columns[other].end());
+                if (both == columns[at].end()) continue;
+                Report(config, loss,
+                       ReadsAsTarget(loss, part, "column " + Quoted(*both)) + "pin " + Quoted(parts[other].first) +
+                           ", which reads that column too: a model that reads its own target learns to copy it. Take the column out of the pin " +
+                           Quoted(parts[other].first));
+                break;
+            }
         }
+    }
+    for (const CompiledLoss& loss : config.losses) {
+        const gui::MLNode* node = AsksBalancedClassWeights(loss) && !loss.target_part.empty() ? NodeById(nodes, loss.node_id) : nullptr;
+        if (!node || IsLabelPin(config.loader_pins.pins, loss.target_part)) continue;
+        Report(config, *node,
+               Quoted(node->name) + " has the class weight balanced, which counts the classes of the label, and it learns the pin " + Quoted(loss.target_part) +
+                   ": set its class weight to none or manual" +
+                   (config.loader_pins.recordings ? "." : ", or choose the pin's column as the label on the Data Input and wire the label's pin."),
+               errors::Compiler::InvalidParameter);
     }
 }
 
@@ -303,7 +337,12 @@ void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const
         // Texts and names are both text, and either type reads them.
         const auto words = [](const std::string& type) { return type == kCategoryType ? std::string(kTextType) : type; };
         const std::string& held = types.at(pin.columns.front());
-        if (pin.columns.size() == 1 && words(held) == words(pin.type)) continue;
+        if (pin.columns.size() == 1 && words(held) == words(pin.type)) {
+            if (pin.cut_after > 0 && pin.type != kTextType)
+                problems.push_back("The pin " + Quoted(pin.name) + " is cut after " + std::to_string(pin.cut_after) +
+                                   " steps, and recordings are read whole: set its Cut after to never.");
+            continue;
+        }
         problems.push_back("The pin " + Quoted(pin.name) + " reads one column of type " + TypesOfData::Instance().Find(pin.type)->word + ", and " +
                            (pin.columns.size() > 1 ? "it names " + std::to_string(pin.columns.size())
                                                    : Quoted(pin.columns.front()) + " holds " + TypesOfData::Instance().Find(held)->word) +
@@ -407,7 +446,11 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
         const DataPin& pin = pins[static_cast<size_t>(data)];
         if (known) {
             const std::vector<int> columns = DataColumns(ColumnsOfPin(pins, static_cast<size_t>(data), set), *schema);
-            plain = !columns.empty();
+            // A pin that names what Labels gives is no Data: it is refused with the others.
+            const bool names_answer = label_pin >= 0 && saved.wired[static_cast<size_t>(label_pin)] && std::any_of(columns.begin(), columns.end(), [&set](int at) {
+                return set[static_cast<size_t>(at)].label || set[static_cast<size_t>(at)].target > 0;
+            });
+            plain = !columns.empty() && !names_answer;
             for (int at = 0; plain && at < schema->num_fields(); ++at) {
                 const auto& field = schema->field(at);
                 if (IsNumericBatchFeatureType(field->type()) && !set[static_cast<size_t>(at)].label && set[static_cast<size_t>(at)].target == 0 &&
@@ -510,6 +553,7 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     const std::string& label = config.dataset_roles.train.label_column;
 
     std::vector<std::pair<std::string, PinReach>> parts;
+    std::vector<std::vector<std::string>> named;  // the columns each pin reads by name; the others of a pin are in no other
     for (size_t i = 0; i < pins.size(); ++i) {
         const DataPin& pin = pins[i];
         const auto type = TypesOfData::Instance().Find(pin.type);
@@ -523,9 +567,13 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         config.fields.push_back(std::move(field));
+        // A picture is no answer to copy unseen: a model may learn to draw one from another view of it.
+        named.push_back(is_label ? std::vector<std::string>{label} : pin.type == kPictureType ? std::vector<std::string>{} : pin.columns);
+        if (is_label && std::any_of(reach.target_losses.begin(), reach.target_losses.end(), [&](int id) { return IsTimeToEventLossType(NodeById(nodes, id)->type); }))
+            named.back().push_back(config.target.event_column);
         parts.emplace_back(pin.name, reach);
     }
-    BindTargetParts(parts, nodes, links, config);
+    BindTargetParts(parts, named, nodes, links, config);
     const LabelReading reading = ReadsLabel(config);
     if (!reading.problem.empty()) Report(config, loader, reading.problem);
     for (size_t i = 0; i < pins.size(); ++i)
@@ -600,7 +648,7 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         const CompiledFieldPin* field = config.FieldNamed(loss.target_part);
         if (!node || !field || loss.target_made_by || loss.target_padded || LossComparesPairs(loss.type)) continue;
         const std::string pin = "the pin " + Quoted(field->name) + " of " + quoted;
-        const bool is_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.name == field->name && p.from == DataPin::From::Label; });
+        const bool is_label = IsLabelPin(pins, field->name);
         const TrainingConfiguration as = AsLossReads(config, loss);
         const TargetForm form = RunTargetForm(as);
         if (IsSoundLossType(loss.type)) {
@@ -720,8 +768,7 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
         // The first loss's label is checked with every table's.
         for (size_t i = 1; i < config.losses.size(); ++i) {
             const CompiledLoss& loss = config.losses[i];
-            const bool of_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.from == DataPin::From::Label && p.name == loss.target_part; });
-            if (!of_label || config.dataset_roles.policy.whole_classes) continue;
+            if (!IsLabelPin(pins, loss.target_part) || config.dataset_roles.policy.whole_classes) continue;
             if (std::string refusal = CompileLabelRefusal(AsLossReads(config, loss), table, label); !refusal.empty())
                 config.issues.push_back({IssueLevel::Error, loss.node_id, loss.label, std::move(refusal), errors::Data::ClassLabelMismatch});
         }

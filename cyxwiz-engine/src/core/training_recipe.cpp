@@ -262,9 +262,9 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
                        ? "the loss '" + is.label + "' is now a different loss; the model trained with '" + was.label +
                              "'"
                        : "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
-        if (was.target_part != is.target_part) {
-            const auto named = [](const CompiledLoss& l) { return l.target_part.empty() ? std::string("the labels") : "'" + l.target_part + "'"; };
-            return loss + " targets are now " + named(is) + "; the model trained with " + named(was);
+        if (was.TargetPart() != is.TargetPart()) {
+            const auto named = [](const CompiledLoss& l) { return l.TargetPart().empty() ? std::string("the labels") : "the pin '" + l.TargetPart() + "'"; };
+            return loss + " targets are now " + named(is) + "; the model learned " + named(was);
         }
         if (was.params == is.params) continue;
         for (const auto& [key, value] : was.params) {

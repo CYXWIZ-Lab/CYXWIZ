@@ -252,6 +252,7 @@ std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_n
 
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const TrainingConfiguration& config) {
+    if (config.HasFields()) return {};  // each pin reads columns of its own
     const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
     if (!schema) return {};
     return TrainingFeatureColumnNames(config, schema, label_column);

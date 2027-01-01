@@ -50,6 +50,8 @@ protected:
     // The one column of a type that reads one.
     const arrow::ChunkedArray& Column() const { return *columns_.front(); }
     std::string Here() const { return Where(names_.front()); }
+    // What a pin learned of the texts goes into the model's file.
+    void RefuseNotUtf8(const std::vector<std::string>& learned) const;
     [[noreturn]] void RefuseStored(size_t column, const std::string& takes) const;
 
     const bool label_;

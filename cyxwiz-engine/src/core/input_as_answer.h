@@ -80,7 +80,7 @@ void CompileAnswers(const std::vector<gui::MLNode>& nodes, TrainingConfiguration
 void CheckAnswersAreShares(const TableColumnSample& sample, TrainingConfiguration& config);
 // Two pins of Numbers that name the same columns hold one row twice: one for the
 // model and one for its answer is the same wish as one pin for both.
-bool SameNumbers(const DataPin& a, const DataPin& b);
+bool SameNumbers(const std::vector<DataPin>& pins, const std::string& a, const std::string& b);
 // Warns where the model can hand its input on as it is: no layer between the
 // pin and the prediction is narrower than a row, and nothing disturbs it there.
 // `pin`: the Data's (DataAsAnswer); a named part knows its own, and the others

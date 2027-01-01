@@ -73,6 +73,8 @@ public:
     // Advance moves on to the batch after it.
     std::span<const uint32_t> BatchRows() { return Reading().Batch(next_); }
     void Advance() { ++next_; }
+    // Back to the first batch of the pass, whose rows stay.
+    void GoBack() { next_ = 0; }
     // Past the next `batches`, up to the pass's end, without reading them.
     void Skip(size_t batches) { next_ += std::min(batches, Batches() - std::min(next_, Batches())); }
     // RowOrder::Place and DrawKey, of the last BatchRows.

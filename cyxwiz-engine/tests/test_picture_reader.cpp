@@ -12,6 +12,7 @@
 #include "core/image_dataset_batcher.h"
 #include "core/missing_values.h"
 #include "core/path_text.h"
+#include "core/picture_reader.h"
 #include "core/pins_batcher.h"
 #include "core/project_cache_dir.h"
 
@@ -381,6 +382,7 @@ int main() {
     root = fs::temp_directory_path() / "cyxwiz_test_picture_reader";
     fs::remove_all(root);
     SetProjectCacheRoot(root / "project");
+    TypesOfData::Instance().SetReader(kPictureType, MakePictureReader);  // as the data registry does, which is not linked here
     try {
         TestSameAsASet();
         TestNamesAndItems();

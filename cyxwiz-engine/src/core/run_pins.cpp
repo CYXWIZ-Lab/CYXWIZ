@@ -31,9 +31,13 @@ const CompiledFieldPin* FieldAt(const TrainingConfiguration& config, size_t pin)
     return pin < config.fields.size() ? &config.fields[pin] : nullptr;
 }
 
+// The label's pin that a loss learns. Another one, which nothing is wired to, says nothing.
 const DataPin* LabelPin(const TrainingConfiguration& config) {
     for (const DataPin& pin : config.loader_pins.pins)
-        if (pin.from == DataPin::From::Label) return &pin;
+        if (pin.from == DataPin::From::Label && std::any_of(config.losses.begin(), config.losses.end(), [&pin](const CompiledLoss& loss) {
+                return !loss.target_made_by && loss.target_part == pin.name;
+            }))
+            return &pin;
     return nullptr;
 }
 
@@ -251,6 +255,8 @@ LabelReading ReadsLabel(const TrainingConfiguration& config) {
             first = LossName(loss);
             reading.classes = classes;
             reading.as = std::move(as);
+        } else {
+            reading.as->losses.push_back(loss);
         }
     }
     return reading;
@@ -371,7 +377,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
     const std::vector<bool> wired = WiredPins(config);
     for (const bool one : wired) key += one ? '1' : '0';
     for (const std::string& column : config.excluded_feature_columns) key += "\n" + column;
-    for (const CompiledLoss& loss : config.losses) key += "\n" + std::to_string(static_cast<int>(loss.type)) + " " + loss.target_part;
+    for (const CompiledLoss& loss : config.losses) key += "\n" + std::to_string(static_cast<int>(loss.type)) + " " + loss.extension_type_id + (loss.continuous ? " numbers " : " ") + loss.target_part;
 
     struct Kept {
         std::string key;
@@ -408,11 +414,11 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         for (const auto& reader : readers) read.push_back(reader.get());
         PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()));
         PartPreparation preparation;
+        preparation.format_only = true;  // no value is kept and no picture read to compile a graph
         const std::vector<int8_t> parts = RunRowParts(as, table, label);
         for (const int8_t part : parts)
             if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
         preparation.parts = parts;
-        preparation.format_only = true;  // no picture is read to compile a graph
         if (!read.empty()) all.Prepare(preparation);
         std::vector<const PartReader*> by_pin(wired.size(), nullptr);
         for (size_t i = 0; i < read.size(); ++i) {

@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace cyxwiz {
@@ -87,8 +88,22 @@ struct CharacterVocabulary {
 // the step in messages.
 FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
                                   const std::string& node);
-// The same of the Train rows' cells themselves.
-FittedStep FitCharacterVocabulary(const std::vector<std::string>& train_texts, bool lowercase, const std::string& node);
+// The same of the Train rows' cells themselves, given one after another.
+class CharacterCounts {
+public:
+    void Add(std::string_view text);
+    size_t Texts() const { return texts_; }
+    FittedStep Fit(bool lowercase, const std::string& node) const;
+
+private:
+    struct Counted {
+        std::string bytes;
+        int64_t count = 0;
+    };
+    size_t texts_ = 0;
+    std::array<int64_t, 128> ascii_{};
+    std::unordered_map<uint32_t, Counted> others_;
+};
 // Throws when the step is not a version 1 character vocabulary.
 CharacterVocabulary CharacterVocabularyOf(const FittedStep& step);
 // Why texts read with `lowercase` cannot use the model's vocabulary; empty

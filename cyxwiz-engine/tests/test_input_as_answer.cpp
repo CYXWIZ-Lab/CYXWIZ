@@ -337,6 +337,11 @@ void TestCompiled() {
     Model texts = On("said: text(words); list: number_list(list)");
     texts.Loss(T::MSELoss, "Error", texts.After(texts.OnPin("said", T::Embedding, "Characters", {{"num_embeddings", "16"}, {"embedding_dim", "4"}}), T::TimeDistributed, "Out", {{"units", "1"}}), "said");
     Refused(texts, "Error", "length of their own", "a text as its own answer", 2);
+    // Two pins on the same columns say it too; one that holds more, or less, gives the answer away.
+    const std::string six = std::string("out: numbers(") + kSix + ")";
+    Check(!Compiled(Squeezed("in: numbers(f, e, d, c, b, a); " + six, "in", "out")).HasErrors(), "one pin into the model and another with its columns to Targets");
+    Refused(Squeezed(std::string("in: numbers(") + kSix + ", s); " + six, "in", "out"), "Error", "Take the column out of the pin 'in'", "the answer's columns among others the model reads");
+    Refused(Squeezed("in: numbers(a, b); " + six, "in", "out"), "Error", "Take the column out of the pin 'in'", "some of the answer's columns");
     // The label, and the names of classes, are no rows to give back.
     Refused(Squeezed("truth: numbers(*label); said: text(words)", "truth", "truth", 2, T::MSELoss, 1, {{"label_column", "a"}}), "Wide", "reads the labels", "the label as the model's input and its answer");
     Model kinds = On("kind: category(label); said: text(words)");
