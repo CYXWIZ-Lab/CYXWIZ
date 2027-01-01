@@ -34,7 +34,7 @@ public:
               const std::function<bool()>& cancel = {}) override;
     const std::vector<int64_t>& HeldTokens() const override { return tokens_; }
     void Clear() override;
-    TextRuntimeFacts Facts() const override { return {file_->Name(), true}; }
+    TextRuntimeFacts Facts() const override { return {file_->Name(), true, file_->Info().level, bytes_}; }
 
     // The module's own counters: bytes held, jobs, memory taken since it was ready.
     cyxwiz_text_runtime_facts Counters() const;
@@ -43,6 +43,7 @@ private:
     std::shared_ptr<const TextModuleFile> file_;
     cyxwiz_text_runtime* runtime_ = nullptr;
     size_t score_width_ = 0;
+    uint64_t bytes_ = 0;  // all it holds, once it is ready: the file may not be asked while it writes
     std::vector<int64_t> tokens_;
 };
 

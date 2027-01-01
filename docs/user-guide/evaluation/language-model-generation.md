@@ -60,7 +60,8 @@ The bar at the top then shows the model's name, where it came from
 (*checkpoint · best of train-1791984271862*), a summary (epoch, validation
 loss, context, vocabulary and tokenizer, chat or continuation) and the
 device. **Details** lists every fact, the checks, the checkpoint's path and
-the last reply.
+the last reply. **Text written by** there says
+[what computes the replies](#what-writes-the-text).
 
 ## Chat with an instruction model
 
@@ -126,6 +127,36 @@ and decoding into the graph's Data Loader (its prompts, cadence and on/off
 switch are kept); reopen the graph on the canvas to see the change. A
 `.cyxmodel` package starts with the settings of the graph inside it, or with
 the defaults when that graph has none or the package has no graph.
+
+## What writes the text
+
+When you open a model, the Engine chooses once what computes its replies.
+**Details** shows the choice under **Text written by**:
+
+| Value | What it means |
+| --- | --- |
+| **Text runtime (CPU, AVX2)** | The text runtime: a part of the Engine made only for writing text on the processor, where it is faster than the model's layers. The last word is the processor level it uses, for example AVX2. |
+| **The model's layers** | The layers the model was trained with. A line under the checks says why. Every setting on this page works the same. |
+
+The text runtime writes when the model is on the CPU, comes from a package or
+a training checkpoint, and has only layers the text runtime can run, and when
+the PC has enough free memory. It keeps its own copy of the weights, room for a
+text as long as the context, and space to work in. **Runtime memory** shows how
+much that is together, beside the memory of the model's own weights.
+
+When the layers write, the line gives the reason. The usual ones:
+
+| The reason | What to do |
+| --- | --- |
+| The model is on a graphics card | The text runtime computes on the processor only. To use it, choose the CPU in **Preferences > Devices** and open the model again. |
+| It is this session's model | Its weights can change after a copy was made. Save the model as a package and open the package. |
+| There is not enough memory | Close other programs and open the model again. A model with a shorter context needs less. The line says how much is needed and how much is free, or only that the copy of the weights does not fit. |
+| The graph has branches | Nothing. The text runtime runs only models whose layers follow one another. |
+| The text runtime cannot run one of the model's layers | Nothing. The line names the layer and says why. |
+| The model does not say how long its context is | Nothing. The text runtime must know how many tokens to hold. |
+| The model can read fewer tokens than its tokenizer has | A text with one of the other tokens ends with an error. The model needs an **Embedding** at least as large as its tokenizer. |
+| No text runtime file can be used | Do what the line says. When a file is missing or damaged, install the Engine again. There is nothing to install when the files are for other processors, or when this Engine was built without the text runtime. |
+| A weight is refused, or the package cannot be read again | The line names it, for example a weight with a number that is not finite. Open another checkpoint, or make the package again. |
 
 ## Where conversations are kept
 

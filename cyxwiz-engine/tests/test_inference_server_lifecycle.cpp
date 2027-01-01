@@ -214,6 +214,8 @@ void TestSequenceRequests(bool batch_first) {
     cyxwiz::LocalInferenceServer server;
     const bool loaded = server.LoadModel(tagger.path.string());
     Check(loaded, "load exported tagger: " + server.GetLastError());
+    const auto text = server.GetTextRuntime();
+    Check(!text.runtime && text.reason.empty(), "a model that writes no text has no text runtime, and no reason is given: " + text.reason);
     Check(server.Start(0), "start tagger");
     httplib::Client client("127.0.0.1", server.GetPort());
     client.set_read_timeout(30);

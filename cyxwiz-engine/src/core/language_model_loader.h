@@ -48,6 +48,7 @@ struct LoadedLanguageModel {
     std::vector<LanguageModelFact> details;
     std::vector<std::string> checks;    // What was verified while loading, in words.
     std::vector<std::string> warnings;  // What loaded with a caveat (settings not used, ...).
+    std::vector<std::string> notes;     // Good to know, no caveat of the loading (why the layers write the text).
 };
 
 struct LanguageModelLoadRequest {

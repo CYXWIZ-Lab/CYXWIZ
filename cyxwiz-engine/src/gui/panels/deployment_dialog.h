@@ -5,6 +5,7 @@
 #include "serving_model_selection.h"
 #include "../../network/deployment_client.h"
 #include "../../network/grpc_client.h"
+#include "../../core/text_runtime/text_runtime_presentation.h"
 #include "../../inference/local_inference_server.h"
 #include <functional>
 #include <string>
@@ -125,6 +126,11 @@ private:
 
     // Embedded server instance
     std::unique_ptr<LocalInferenceServer> embedded_server_;
+    // What writes its model's text, asked when it is loaded: the server cannot
+    // be asked while it writes a reply without waiting for the reply's end.
+    // The card's line is made then too, not with every frame.
+    TextRuntimePresentation embedded_text_;
+    std::string embedded_text_line_;
 
     // Server Node client
     std::unique_ptr<network::DeploymentClient> deployment_client_;

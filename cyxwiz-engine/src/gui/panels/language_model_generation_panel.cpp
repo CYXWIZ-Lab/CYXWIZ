@@ -305,6 +305,11 @@ void LanguageModelGenerationPanel::RenderDetails() {
         ImGui::SameLine();
         ImGui::TextColored(t.text, "%s", warning.c_str());
     }
+    for (const auto& note : model_->notes) {
+        ImGui::TextColored(t.text_dim, ICON_FA_CIRCLE_INFO);
+        ImGui::SameLine();
+        ImGui::TextColored(t.text, "%s", note.c_str());
+    }
     ImGui::PopTextWrapPos();
     if (!model_->location.empty()) {
         ImGui::PushTextWrapPos(0.0f);

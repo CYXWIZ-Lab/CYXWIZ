@@ -7,6 +7,7 @@
 #include "../../core/file_dialogs.h"
 #include "../../core/project_manager.h"
 #include "../ui_tokens.h"
+#include "../ui_widgets.h"
 #include <imgui.h>
 #include <imgui_stdlib.h>
 #include <cctype>
@@ -509,7 +510,7 @@ void DeploymentDialog::RenderActiveDeployments() {
         has_deployments = true;
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::Mix(t.bg_window, t.running, 0.12f));
-        ImGui::BeginChild("EmbeddedDeployment", ImVec2(0, 80), true);
+        ImGui::BeginChild("EmbeddedDeployment", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
 
         ImGui::Text("%s %s", ICON_FA_MICROCHIP, embedded_server_->GetModelName().c_str());
         ImGui::SameLine(ImGui::GetWindowWidth() - 80);
@@ -524,6 +525,12 @@ void DeploymentDialog::RenderActiveDeployments() {
         ImGui::TextDisabled("| Requests: %llu", (unsigned long long)embedded_server_->GetRequestCount());
 
         ImGui::TextDisabled("Endpoint: %s", embedded_server_->GetEndpointUrl().c_str());
+        if (!embedded_text_line_.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(t.text_dim, "%s", embedded_text_line_.c_str());
+            ImGui::PopTextWrapPos();
+            ui::Tooltip(embedded_text_.note.c_str());
+        }
 
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -653,6 +660,8 @@ void DeploymentDialog::StartEmbeddedDeployment() {
         spdlog::error("{}", error_message_);
         return;
     }
+    embedded_text_ = PresentTextRuntime(embedded_server_->GetTextRuntime());
+    embedded_text_line_ = ServedTextLine(embedded_text_);
 
     // Start server
     if (!embedded_server_->Start(embedded_port_)) {

@@ -828,6 +828,7 @@ set(ENGINE_SOURCES
     src/core/text_runtime/module_file.cpp
     src/core/text_runtime/module_runtime.cpp
     src/core/text_runtime/text_runtime_choice.cpp
+    src/core/text_runtime/text_runtime_presentation.cpp
     src/core/text_runtime/text_weights.cpp
     # DNN inference (Phase 3)
     src/inference/dnn_preprocessor.cpp

@@ -27,11 +27,13 @@
 #include "core/model_exporter.h"
 #include "core/model_graph_compile.h"
 #include "core/model_importer.h"
+#include "core/model_layout.h"
 #include "core/path_text.h"
 #include "core/process_memory_snapshot.h"
 #include "core/published_model_import.h"
 #include "core/text_runtime/module_runtime.h"
 #include "core/text_runtime/text_runtime_choice.h"
+#include "core/text_runtime/text_runtime_presentation.h"
 #include "core/training_manager.h"
 #include "core/user_folders.h"
 #include "causal_lm_token_window_fixture.h"
@@ -55,11 +57,13 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -568,6 +572,14 @@ public:
     std::string GetName() const override { return "Unknown layer"; }
 };
 
+// A layer that cannot even be asked what it is
+class SilentLayer final : public cyxwiz::Module {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& gradient) override { return gradient; }
+    std::string GetName() const override { throw std::runtime_error("it does not say"); }
+};
+
 // An output wider than the token table: it can choose a token that the model cannot read. What the layers do with one is
 // then what happens, as it was before there was a module.
 void TestWiderOutput() {
@@ -597,6 +609,74 @@ void TestWiderOutput() {
     // The layers refuse a token the table has no row for, and say so in their words
     const std::string refused = Thrown([&] { (void)cyxwiz::GenerateTokenIdsWithReport(wider, {1, 13, 2}, config); });
     Check(Has(refused, "13") && Has(refused, "vocabulary"), "the layers refuse a token without a row: " + refused);
+}
+
+// What belongs to the model is said twice: whole when it is opened, and after "cannot run this model: " when it is
+// imported. Both come from one check, so a model the one refuses is never one the other lets through.
+void CheckRefused(const std::string& what, cyxwiz::SequentialModel* model, size_t tokens, size_t positions, const std::string& words, const std::string& reason) {
+    TextRuntimeNeeds needs = Needs(positions);
+    needs.tokens = tokens;
+    const auto choice = cyxwiz::ChooseTextRuntime(model, model ? cyxwiz::WeightsOfModel(*model) : cyxwiz::TextWeights{}, needs);
+    (void)ChoiceLines();
+    Check(!choice.runtime && choice.reason == reason, what + ", opened: " + choice.reason);
+    const auto said = cyxwiz::WhyTextRuntimeCannotRun(model, tokens, positions);
+    Check(said && *said == words, what + ", imported: " + said.value_or("not told"));
+}
+
+void TestWhatBelongsToTheModel(cyxwiz::SequentialModel& layers) {
+    using cyxwiz::WhyTextRuntimeCannotRun;
+    CheckRefused("branches", nullptr, 11, 60, "its graph has branches",
+                 "The model's graph has branches, and the text runtime runs only models whose layers follow one another.");
+    cyxwiz::SequentialModel unknown;
+    unknown.Add<cyxwiz::EmbeddingModule>(11, 16);
+    unknown.Add<UnknownLayer>();
+    unknown.Add<cyxwiz::TimeDistributedDenseModule>(16, 11);
+    const std::string layer = "Unknown layer (layer 1): a text plan has no operation for this layer";
+    CheckRefused("a layer without a plan", &unknown, 11, 60, layer, "The text runtime cannot run a layer of this model: " + layer);
+    CheckRefused("more tokens than scores", &layers, 12, 60, "it gives scores for 11 tokens, and its tokenizer has 12",
+                 "The model gives scores for 11 tokens, and its tokenizer has 12.");
+    cyxwiz::SequentialModel wider;  // more scores than rows in its token table
+    wider.Add<cyxwiz::EmbeddingModule>(11, 16);
+    wider.Add<cyxwiz::TimeDistributedDenseModule>(16, 16);
+    CheckRefused("more tokens than rows", &wider, 16, 60, "it can read 11 different tokens, and its tokenizer has 16",
+                 "The model can read 11 different tokens, and its tokenizer has 16.");
+    CheckRefused("no context", &layers, 11, 0, "it does not say how long its context is, and the text runtime must know how many tokens to hold",
+                 "The model does not say how long its context is, and the text runtime must know how many tokens to hold.");
+    Check(WhyTextRuntimeCannotRun(&layers, 11, 60) == std::string(), "as many tokens as scores and rows");
+    Check(WhyTextRuntimeCannotRun(&wider, 11, 1) == std::string(), "more scores than the tokenizer has tokens, and a context of one");
+    cyxwiz::SequentialModel positions;  // its own table says how long a text can be
+    positions.Add<cyxwiz::EmbeddingModule>(11, 16);
+    positions.Add<cyxwiz::LearnedPositionalEmbeddingModule>(16, 32);
+    positions.Add<cyxwiz::TimeDistributedDenseModule>(16, 11);
+    Check(WhyTextRuntimeCannotRun(&positions, 11, 0) == std::string(), "the context is the position table's: " + WhyTextRuntimeCannotRun(&positions, 11, 0).value_or("not told"));
+
+    // What fails while it is asked is no reason against the model, and stops nothing
+    cyxwiz::SequentialModel silent;
+    silent.Add<cyxwiz::EmbeddingModule>(11, 16);
+    silent.Add<SilentLayer>();
+    std::string thrown = Thrown([&] { Check(!WhyTextRuntimeCannotRun(&silent, 11, 60), "a layer that fails when it is asked: it is not told"); });
+    Check(thrown.empty(), "a layer that fails when it is asked stops nothing: " + thrown);
+    thrown = Thrown([&] { Check(cyxwiz::WeightBytesOf(silent) == 0, "and its weights' memory is not told"); });
+    Check(thrown.empty(), "nor does it while the weights are counted: " + thrown);
+}
+
+// The memory of a model's own weights, from its layers' settings
+void TestWeightBytes(cyxwiz::SequentialModel& layers) {
+    const auto held = [](cyxwiz::SequentialModel& model) {
+        uint64_t bytes = 0;
+        for (const auto& [name, weight] : model.GetParameters()) bytes += weight.NumBytes();
+        return bytes;
+    };
+    Check(held(layers) > 0 && cyxwiz::WeightBytesOf(layers) == held(layers),
+          "the weights' memory is what the layers hold: " + std::to_string(cyxwiz::WeightBytesOf(layers)) + " of " + std::to_string(held(layers)) + " bytes");
+    cyxwiz::SequentialModel tied;
+    tied.Add<cyxwiz::EmbeddingModule>(11, 16);
+    tied.Add<cyxwiz::TiedOutputProjectionModule>(dynamic_cast<cyxwiz::EmbeddingModule&>(*tied.GetModule(0)), true);
+    Check(cyxwiz::WeightBytesOf(tied) == (11 * 16 + 11) * 4, "a table two layers share counts once: " + std::to_string(cyxwiz::WeightBytesOf(tied)) + " bytes");
+    cyxwiz::SequentialModel unknown;
+    unknown.Add<cyxwiz::EmbeddingModule>(11, 16);
+    unknown.Add<UnknownLayer>();
+    Check(cyxwiz::WeightBytesOf(unknown) == 0, "a model without a plan: not told");
 }
 
 void TestWhatGoesWrong() {
@@ -666,6 +746,8 @@ void TestWhatGoesWrong() {
     needs = Needs(60);
     needs.tokens = 12;
     CheckLayers("a tokenizer with more tokens than scores", cyxwiz::ChooseTextRuntime(&layers, weights, needs), {"11", "12"});
+    TestWhatBelongsToTheModel(layers);
+    TestWeightBytes(layers);
     needs.tokens = 11;
     Check(cyxwiz::ChooseTextRuntime(&layers, weights, needs).runtime != nullptr, "as many tokens as scores");
     (void)ChoiceLines();
@@ -723,6 +805,115 @@ void TestWhatGoesWrong() {
 
     // A caller that knows the reason
     CheckLayers("the caller's reason", cyxwiz::ChooseLayers("This model belongs to another."), {"This model belongs to another."});
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the screens say
+// ---------------------------------------------------------------------------------------------------------------
+
+// A runtime that says what it is, and computes nothing
+class SaidRuntime final : public cyxwiz::TextRuntime {
+public:
+    SaidRuntime(std::string level, uint64_t bytes) : facts_{"a file", true, std::move(level), bytes} {}
+    bool Next(const int64_t*, size_t, size_t, std::vector<float>&, const std::function<bool()>&) override { throw std::logic_error("it computes nothing"); }
+    const Tokens& HeldTokens() const override { return held_; }
+    void Clear() override {}
+    cyxwiz::TextRuntimeFacts Facts() const override { return facts_; }
+
+private:
+    cyxwiz::TextRuntimeFacts facts_;
+    Tokens held_;
+};
+
+void TestWords() {
+    constexpr uint64_t kMB = 1024 * 1024;
+    const auto with_runtime = [](const std::string& level, uint64_t bytes, uint64_t model_bytes) {
+        return cyxwiz::PresentTextRuntime({std::make_shared<SaidRuntime>(level, bytes), {}}, model_bytes);
+    };
+    const auto says = [](const std::string& what, const cyxwiz::TextRuntimePresentation& text, const std::string& written_by, const std::string& memory,
+                         const std::string& note) {
+        Check(text.written_by == written_by && text.memory == memory && text.note == note,
+              what + ": \"" + text.written_by + "\", \"" + text.memory + "\", \"" + text.note + "\"");
+    };
+    const auto served = [](const std::string& what, const cyxwiz::TextRuntimePresentation& text, const std::string& line) {
+        Check(cyxwiz::ServedTextLine(text) == line, what + ", on a server's card: \"" + cyxwiz::ServedTextLine(text) + "\"");
+    };
+    // A runtime: the level in the words processors are sold with, and its memory beside the model's
+    says("a runtime", with_runtime("haswell", 891 * kMB, 538 * kMB), "Text runtime (CPU, AVX2)", "891 MB, beside the model's own 538 MB", "");
+    says("a runtime, the model's memory not told", with_runtime("haswell", 902 * kMB, 0), "Text runtime (CPU, AVX2)", "902 MB", "");
+    served("a runtime", with_runtime("haswell", 902 * kMB, 0), "Text written by: Text runtime (CPU, AVX2) \xC2\xB7 902 MB");
+    Check(with_runtime("skylakex", kMB, 0).written_by == "Text runtime (CPU, AVX-512)", "the level above it");
+    Check(with_runtime("x64", kMB, 0).written_by == "Text runtime (CPU, x64)", "the level every such processor has");
+    Check(with_runtime("later", kMB, 0).written_by == "Text runtime (CPU, later)", "a level without other words keeps its file's");
+    Check(with_runtime("", kMB, 0).written_by == "Text runtime (CPU)", "a file without a level");
+    Check(with_runtime("x64", 1536 * kMB, 2048 * kMB).memory == "1.5 GB, beside the model's own 2.0 GB", "gigabytes");
+    Check(with_runtime("x64", kMB, kMB - 1024).memory == "1 MB, beside the model's own 1023.0 KB", "a small model's memory is not 0 MB");
+    Check(with_runtime("x64", 0, kMB).memory.empty(), "a runtime that does not tell its memory");
+    served("a runtime that does not tell its memory", with_runtime("x64", 0, 0), "Text written by: Text runtime (CPU, x64)");
+    // The layers: the reason whole, and no memory, because there is no second copy
+    const std::string reason = "The model is elsewhere. To use it, open the model again.";
+    says("the layers", cyxwiz::PresentTextRuntime({nullptr, reason}, 538 * kMB), "The model's layers", "", reason);
+    served("the layers", cyxwiz::PresentTextRuntime({nullptr, reason}), "Text written by: The model's layers");
+    // A model that writes no text
+    says("no text", cyxwiz::PresentTextRuntime({}, 538 * kMB), "", "", "");
+    served("no text", cyxwiz::PresentTextRuntime({}), "");
+}
+
+// A memory as a screen writes it, without the code that is checked: a small model's in KB, then whole MB, then GB
+std::string Memory(uint64_t bytes) {
+    const double kb = static_cast<double>(bytes) / 1024.0;
+    std::ostringstream text;
+    text << std::fixed;
+    if (kb < 1024.0) text << std::setprecision(1) << kb << " KB";
+    else if (kb < 1024.0 * 1024.0) text << std::setprecision(0) << kb / 1024.0 << " MB";
+    else text << std::setprecision(1) << kb / (1024.0 * 1024.0) << " GB";
+    return text.str();
+}
+
+uint64_t BytesHeld(const std::shared_ptr<cyxwiz::TextRuntime>& runtime) {
+    const auto facts = Counters(runtime);
+    return facts.weights_bytes + facts.cache_bytes + facts.working_bytes;
+}
+
+// The level of a module file, as a screen names it
+std::string LevelOf(const cyxwiz::TextRuntime& runtime) {
+    const std::string file = runtime.Facts().name;
+    return Has(file, "-haswell.") ? "AVX2" : Has(file, "-skylakex.") ? "AVX-512" : Has(file, "-x64.") ? "x64" : "base";
+}
+
+// The rows of Details in their order, `own` being the source's, and what they say of the text
+void CheckDetails(const std::string& what, const cyxwiz::LoadedLanguageModel& loaded, const std::vector<std::string>& own) {
+    const auto& [runtime, reason] = loaded.text_runtime;
+    std::vector<std::string> wanted{"Source", "Context", "Output", "Tokenizer", "Tokenizer hash", "Device", "Text written by"};
+    if (runtime) wanted.push_back("Runtime memory");
+    wanted.push_back("Model");
+    wanted.insert(wanted.end(), own.begin(), own.end());
+    std::vector<std::string> keys;
+    std::map<std::string, std::string> values;
+    for (const auto& fact : loaded.details) keys.push_back(fact.key), values[fact.key] = fact.value;
+    Check(keys == wanted, what + ": the rows of Details: " + Json(keys).dump());
+    std::cout << what << ": Text written by \"" << values["Text written by"] << "\", Runtime memory \"" << values["Runtime memory"] << "\"\n";
+    if (!runtime) {
+        Check(values["Text written by"] == "The model's layers", what + ": the layers write: " + values["Text written by"]);
+        Check(!reason.empty() && loaded.notes == std::vector<std::string>{reason}, what + ": one note with the whole reason: " + Json(loaded.notes).dump());
+    } else {
+        const uint64_t holds = BytesHeld(runtime);
+        uint64_t model_bytes = 0;
+        for (const auto& [name, weight] : loaded.model->GetParameters()) model_bytes += weight.NumElements() * sizeof(float);
+        Check(values["Text written by"] == "Text runtime (CPU, " + LevelOf(*runtime) + ")", what + ": the runtime writes: " + values["Text written by"]);
+        Check(holds > 0 && runtime->Facts().bytes == holds, what + ": its memory is what the module counts: " + std::to_string(holds) + " bytes");
+        Check(model_bytes > 0 && values["Runtime memory"] == Memory(holds) + ", beside the model's own " + Memory(model_bytes),
+              what + ": its memory beside the model's " + std::to_string(model_bytes) + " bytes: " + values["Runtime memory"]);
+        Check(loaded.notes.empty(), what + ": no note: " + Json(loaded.notes).dump());
+    }
+}
+
+// A package, as the server's card says it
+void CheckCard(const std::string& what, const std::string& package, const std::string& line, const std::string& note) {
+    cyxwiz::LocalInferenceServer server;
+    if (!Check(server.LoadModel(package), what + ": the server opens it: " + server.GetLastError())) return;
+    const auto text = cyxwiz::PresentTextRuntime(server.GetTextRuntime());
+    Check(cyxwiz::ServedTextLine(text) == line && text.note == note, what + ": \"" + cyxwiz::ServedTextLine(text) + "\", \"" + text.note + "\"");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -880,6 +1071,9 @@ void CheckServer(const std::string& package, const cyxwiz::LoadedLanguageModel& 
     server.Stop();
     server.UnloadModel();
     Check(!server.GetTextRuntime().runtime && choice.runtime.use_count() == 1, name + ": the server lets go of it with the model");
+    Check(cyxwiz::ServedTextLine(cyxwiz::PresentTextRuntime(choice)) ==
+              "Text written by: Text runtime (CPU, " + LevelOf(*choice.runtime) + ") \xC2\xB7 " + Memory(BytesHeld(choice.runtime)),
+          name + ": the server's card: " + cyxwiz::ServedTextLine(cyxwiz::PresentTextRuntime(choice)));
 }
 
 // A package of one block whose graph has a table of `table` positions (0: none), and whose tokenizer cuts a text after
@@ -987,14 +1181,133 @@ void TestServerLengths() {
     CheckServerLengths(0, 0, 0, 300, {12});
 }
 
+std::string FactOf(const cyxwiz::ModelFacts& facts, const std::string& name) {
+    for (const auto& [key, value] : facts)
+        if (key == name) return value;
+    return "no fact " + name;
+}
+
+// An import says whether the text runtime can run the model, from the model as it was built. The same weights in the
+// network of another layout: one with a layer the text runtime cannot run, and one with branches.
+void TestImportsItCannotRun() {
+    const TemporaryFolder folder;
+    const fs::path weights = fs::path(CYXWIZ_PUBLISHED_LM_FIXTURES) / "published_lm_chat" / "model.safetensors";
+    // The shipped layout that reads this model
+    Json layout;
+    std::ifstream config(weights.parent_path() / "config.json");
+    const auto layouts = cyxwiz::model_layout::All();
+    const auto* reads = cyxwiz::model_layout::ForModel(*layouts, std::string(std::istreambuf_iterator<char>(config), {}));
+    for (const auto& file : fs::directory_iterator(fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "resources" / "model_layouts")) {
+        std::ifstream shipped(file.path());
+        const Json one = Json::parse(shipped);
+        if (reads && one.value("name", "") == reads->name) layout = one;
+    }
+    if (!Check(!layout.is_null(), "a shipped layout reads the small published model")) return;
+    // `change` is given the layout's nodes, and the place of the one it asks for by name
+    const auto import = [&](const std::string& name, const std::string& at, const std::function<void(Json&, Json::iterator)>& change) -> std::string {
+        Json changed = layout;
+        Json& nodes = changed["graph"];
+        change(nodes, std::find_if(nodes.begin(), nodes.end(), [&](const Json& one) { return one.value("name", "") == at; }));
+        fs::create_directories(folder.path / name);
+        std::ofstream(folder.path / name / "layout.json") << changed.dump();
+        std::vector<std::string> problems;
+        cyxwiz::model_layout::SetUserFolder(folder.path / name, &problems);
+        Check(problems.empty(), name + ": the layout is read: " + Json(problems).dump());
+        const auto published = cyxwiz::LookAtPublishedModel(weights);
+        const std::string package = (folder.path / (name + ".cyxmodel")).string();
+        std::string fact;
+        const std::string error = Thrown([&] { fact = FactOf(cyxwiz::ImportPublishedModel(published, {0, package}), "Text runtime"); });
+        cyxwiz::model_layout::SetUserFolder({});
+        Check(error.empty(), name + ": it is imported: " + error);
+        std::cout << name << ": " << fact << "\n";
+        return fact;
+    };
+    const auto open = [&](const std::string& name) {
+        cyxwiz::LanguageModelLoadRequest request;
+        request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
+        request.package_path = (folder.path / (name + ".cyxmodel")).string();
+        return cyxwiz::LoadLanguageModel(request, {}, {});
+    };
+
+    const std::string layer = import("a layer without a plan", "model.embed_tokens", [](Json&, Json::iterator table) { (*table)["settings"]["max_norm"] = "1000"; });
+    const std::string cannot = "cannot run this model: ";
+    Check(layer.rfind(cannot, 0) == 0 && Has(layer, "Embedding") && Has(layer, "(layer 0)"), "the import names the layer: " + layer);
+    const auto with_layer = open("a layer without a plan");
+    CheckDetails("a layer without a plan", with_layer, {"Family"});
+    Check(layer.size() > cannot.size() && with_layer.text_runtime.reason == "The text runtime cannot run a layer of this model: " + layer.substr(cannot.size()),
+          "opened, its reason names the same layer: " + with_layer.text_runtime.reason);
+    CheckCard("a layer without a plan", (folder.path / "a layer without a plan.cyxmodel").string(), "Text written by: The model's layers", with_layer.text_runtime.reason);
+
+    const std::string branches = import("branches", "lm_head", [](Json& nodes, Json::iterator output) {
+        nodes.insert(output, Json::object({{"node", "Add"}, {"name", "both"}, {"from", {"model.norm", "model.layers.1"}}}));
+    });
+    Check(branches == "cannot run this model: its graph has branches", "the import says that the graph has branches: " + branches);
+    CheckDetails("branches", open("branches"), {"Family"});
+
+    // A layout whose tokenizer gives no length: the package says no context, and the import asks with that length,
+    // not with a tokenizer's usual one
+    const std::string no_length = import("no length", "Tokens", [](Json&, Json::iterator tokenizer) { (*tokenizer)["settings"].erase("max_length"); });
+    const std::string no_context = "does not say how long its context is, and the text runtime must know how many tokens to hold";
+    Check(no_length == cannot + "it " + no_context, "the import says that the model has no context: " + no_length);
+    std::string reason;
+    const std::string refused = Thrown([&] { reason = open("no length").text_runtime.reason; });
+    std::cout << "no length, opened: " << (refused.empty() ? reason : "refused: " + refused) << "\n";
+    Check(refused.empty() && reason == "The model " + no_context + ".", "opened, it says the same: " + (refused.empty() ? reason : refused));
+}
+
+// A published model whose tokenizer has more tokens than the model gives scores for (tokens that were added to the
+// file, and never to the weights). The import says that the text runtime cannot run it, and the screens that open the
+// package do what the user pages say: the chat refuses it, and the server opens it and refuses every request.
+void TestImportWithMoreTokens() {
+    const TemporaryFolder folder;
+    const fs::path shipped = fs::path(CYXWIZ_PUBLISHED_LM_FIXTURES) / "published_lm_chat", files = folder.path / "files";
+    fs::create_directories(files);
+    for (const auto& file : fs::directory_iterator(shipped))
+        if (file.is_regular_file()) fs::copy_file(file.path(), files / file.path().filename());
+    Json tokenizer = Json::parse(std::ifstream(shipped / "tokenizer.json"));
+    for (int id = 420; id < 460; ++id) {
+        Json token = tokenizer["added_tokens"].back();
+        token["id"] = id, token["content"] = "<|added_" + std::to_string(id) + "|>";
+        tokenizer["added_tokens"].push_back(token);
+    }
+    std::ofstream(files / "tokenizer.json", std::ios::binary) << tokenizer.dump();
+
+    const auto published = cyxwiz::LookAtPublishedModel(files / "model.safetensors");
+    Check(published.found && published.problem.empty(), "more tokens than scores: the import's window finds nothing wrong: " + published.problem + " " + published.remedy);
+    const std::string package = (folder.path / "more tokens.cyxmodel").string();
+    cyxwiz::ModelFacts facts;
+    const std::string error = Thrown([&] { facts = cyxwiz::ImportPublishedModel(published, {0, package}); });
+    Check(error.empty(), "more tokens than scores: it is imported: " + error);
+    const std::string words = "gives scores for 448 tokens, and its tokenizer has 460";
+    Check(FactOf(facts, "Text runtime") == "cannot run this model: it " + words, "the import says that it has too few scores: " + FactOf(facts, "Text runtime"));
+    (void)ChoiceLines();
+
+    cyxwiz::LanguageModelLoadRequest request;
+    request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
+    request.package_path = package;
+    const std::string refused = Thrown([&] { (void)cyxwiz::LoadLanguageModel(request, {}, {}); });
+    std::cout << "more tokens than scores, opened for the chat: " << refused << "\n";
+    Check(Has(refused, "does not give next-token scores for its tokenizer"), "the chat refuses it: " + refused);
+
+    CheckCard("more tokens than scores", package, "Text written by: The model's layers", "The model " + words + ".");
+    cyxwiz::LocalInferenceServer server;
+    if (!Check(server.LoadModel(package) && server.Start(0), "the server starts with it: " + server.GetLastError())) return;
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_read_timeout(120);
+    const auto response = client.Post("/v1/generate", Json{{"input", "Name one thing."}, {"max_new_tokens", 4}}.dump(), "application/json");
+    Check(response && response->status == 400 && Has(response->body, "generation_output_contract_error"),
+          "the server refuses every request for text: " + (response ? response->body : "no response"));
+}
+
 // A small published model's folder: imported, opened from its package, served
 void TestWhereModelsAreOpened() {
     const TemporaryFolder folder;
     const std::string package = (folder.path / "small.cyxmodel").string();
     const auto published = cyxwiz::LookAtPublishedModel(fs::path(CYXWIZ_PUBLISHED_LM_FIXTURES) / "published_lm_chat" / "model.safetensors");
     (void)ChoiceLines();
-    (void)cyxwiz::ImportPublishedModel(published, {0, package});
+    const auto facts = cyxwiz::ImportPublishedModel(published, {0, package});
     auto lines = ChoiceLines();
+    Check(FactOf(facts, "Text runtime") == "can run this model", "the import says that the text runtime can run it: " + FactOf(facts, "Text runtime"));
     Check(lines.empty(), "the import's check is of the weights in the layers, and no second copy is made for it: " + (lines.empty() ? "" : lines.front()));
     cyxwiz::LanguageModelLoadRequest request;
     request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
@@ -1004,8 +1317,12 @@ void TestWhereModelsAreOpened() {
     if (!Check(loaded.text_runtime.runtime && loaded.text_runtime.reason.empty() && lines.size() == 1, "the chat's model has its module runtime: " + loaded.text_runtime.reason))
         return;
     Check(Counters(loaded.text_runtime.runtime).positions == static_cast<uint64_t>(loaded.settings.context), "it holds the model's context");
+    CheckDetails("the small published model", loaded, {"Family"});
+    Check(loaded.details.size() > 7 && Has(loaded.details[7].value, ", beside the model's own 43.3 KB"), "the model's own memory: 11,088 weights of 4 bytes");
     CheckChat(loaded, "the small published model");
     CheckServer(package, loaded, "the small published model");
+    TestImportsItCannotRun();
+    TestImportWithMoreTokens();
 }
 
 // A training checkpoint writes with the module and its own weights; the session's model is left to its layers
@@ -1038,6 +1355,7 @@ void TestCheckpointAndSession() {
     (void)ChoiceLines();
     const auto loaded = cyxwiz::LoadLanguageModel(request, {}, {});
     Check(loaded.text_runtime.runtime && ChoiceLines().size() == 1, "a checkpoint's model has its module runtime: " + loaded.text_runtime.reason);
+    CheckDetails("a training checkpoint", loaded, {"Weights", "Graph", "Tokenizer from", "Saved", "Validation", "Training"});
     if (loaded.text_runtime.runtime) CheckChat(loaded, "a training checkpoint");
 
     cyxwiz::PreparedGraphJob prepared;
@@ -1048,7 +1366,9 @@ void TestCheckpointAndSession() {
     (void)ChoiceLines();
     request = {};
     request.source = cyxwiz::LanguageModelLoadRequest::Source::Session;
-    CheckLayers("the session's model", cyxwiz::LoadLanguageModel(request, {}, {}).text_runtime, {"this session's model", "package"});
+    const auto of_session = cyxwiz::LoadLanguageModel(request, {}, {});
+    CheckLayers("the session's model", of_session.text_runtime, {"this session's model", "package"});
+    CheckDetails("the session's model", of_session, {"Weights"});
     training.ClearTrainedModel();
 }
 
@@ -1064,10 +1384,13 @@ void TestOnACard() {
     request.source = cyxwiz::LanguageModelLoadRequest::Source::Package;
     request.package_path = package;
     (void)ChoiceLines();
-    CheckLayers("a package opened for the chat", cyxwiz::LoadLanguageModel(request, {}, {}).text_runtime, {"processor"});
+    const auto loaded = cyxwiz::LoadLanguageModel(request, {}, {});
+    CheckLayers("a package opened for the chat", loaded.text_runtime, {"processor"});
+    CheckDetails("a package opened for the chat", loaded, {"Family"});
     cyxwiz::LocalInferenceServer server;
     Check(server.LoadModel(package), "the server opens it: " + server.GetLastError());
     CheckLayers("a package opened by the server", server.GetTextRuntime(), {"processor"});
+    CheckCard("a package opened by the server", package, "Text written by: The model's layers", loaded.text_runtime.reason);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1138,6 +1461,7 @@ bool OpenPublished(const fs::path& folder, PublishedModel& model) {
     const auto lines = ChoiceLines();
     if (!Check(model.loaded.text_runtime.runtime && lines.size() == 1, "the published model has its module runtime: " + model.loaded.text_runtime.reason)) return false;
     std::cout << lines.front() << "\n";
+    CheckDetails("the published model", model.loaded, {"Family"});
     return true;
 }
 
@@ -1219,6 +1543,7 @@ void TestPublishedModel(const fs::path& folder, const char* scores_file) {
 int main(int argc, char** argv) {
     spdlog::default_logger()->sinks() = {g_log};
     spdlog::set_level(spdlog::level::trace);
+    Try("what the screens say", TestWords);
     const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
     if (device && device->GetType() != cyxwiz::DeviceType::CPU) {
         Try("on a card", TestOnACard);

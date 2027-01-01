@@ -16,6 +16,10 @@ struct TextRuntimeFacts {
     std::string name;
     // False: every call computes all the positions again.
     bool keeps_positions = false;
+    // The processor level it was built for, as its file names it; empty: none.
+    std::string level = {};
+    // What it holds of its own, beside the model; 0: nothing.
+    uint64_t bytes = 0;
 };
 
 // One caller at a time.

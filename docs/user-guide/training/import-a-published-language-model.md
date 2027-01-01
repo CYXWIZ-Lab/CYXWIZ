@@ -46,11 +46,23 @@ Download these files from the model's page into one folder:
    say whether the selected device has enough for either: a chat takes the
    weights and its context, training at least the weights, their gradients and
    the optimizer's values, with the batch on top. They only warn. You can import
-   a model for another PC.
+   a model for another PC. When the text runtime writes the text, on the CPU, it
+   also holds its own copy of the weights and its own room for the text, which
+   **Chat** does not count: see
+   [What writes the text](../evaluation/language-model-generation.md#what-writes-the-text).
 5. Click **Import**. The Engine stays usable while it runs.
 
 When it is done, the window shows the package and a **Quick check**: how the
-model continues a short sentence. Then choose:
+model continues a short sentence. **Text runtime** says whether the part of the
+Engine that writes text faster on the processor *can run this model*. When it
+*cannot run this model*, the window says why, and the model's own layers write
+its text: you can chat with it and fine-tune it all the same. One reason is
+different: when the model gives scores for fewer tokens than its tokenizer has,
+the package is saved, but the **LM Generation** panel does not open it. The
+device, the memory and the text runtime's own files are looked at later, when
+you
+[open the model](../evaluation/language-model-generation.md#what-writes-the-text).
+Then choose:
 
 - **Chat with it**: the [LM Generation](../evaluation/language-model-generation.md)
   panel opens on the package, with the model's own chat format and decoding.

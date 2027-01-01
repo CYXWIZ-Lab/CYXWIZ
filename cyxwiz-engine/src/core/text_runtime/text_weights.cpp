@@ -3,6 +3,7 @@
 #include "core/formats/cyxmodel_format.h"
 
 #include <cyxwiz/sequential.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -44,6 +45,21 @@ TextWeights WeightsOfModel(SequentialModel& model) {
             }
         }
     };
+}
+
+uint64_t WeightBytesOf(const SequentialModel& model) {
+    try {
+        uint64_t numbers = 0;
+        for (const TextPlanWeight& weight : MakeTextPlan(model).plan.weights) {
+            uint64_t count = 1;
+            for (const size_t size : weight.shape) count *= size;
+            numbers += count;
+        }
+        return numbers * sizeof(float);  // as the layers hold them
+    } catch (const std::exception& error) {
+        spdlog::warn("Text runtime: the memory of the model's own weights is not known: {}", error.what());
+        return 0;
+    }
 }
 
 TextWeights WeightsOfPackage(std::string package) {

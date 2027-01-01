@@ -39,19 +39,38 @@ std::shared_ptr<const TextModuleFile> BestFile(const std::filesystem::path& fold
                              (damaged ? " Install the Engine again to replace them." : ""));
 }
 
+// What belongs to a model and no user can change: how the text runtime runs it, or why none can.
+struct ModelFit {
+    TextPlan plan;
+    size_t positions = 0;  // the tokens of text to hold
+    std::string reason;    // whole sentences, for a model that is opened; empty: it can be run
+    std::string words;     // the same, to follow "cannot run this model: "
+};
+
+// `tokens` and `positions`: TextRuntimeNeeds
+ModelFit FitOf(const SequentialModel* model, size_t tokens, size_t positions) {
+    const auto no = [](const std::string& why) { return ModelFit{{}, 0, "The model " + why + ".", "it " + why}; };
+    if (!model) {
+        const std::string why = "graph has branches";
+        return {{}, 0, "The model's " + why + ", and the text runtime runs only models whose layers follow one another.", "its " + why};
+    }
+    TextPlanMade made = MakeTextPlan(*model);
+    if (!made.made) return {{}, 0, "The text runtime cannot run a layer of this model: " + made.reason, made.reason};
+    const std::string but = ", and its tokenizer has " + std::to_string(tokens);
+    if (made.plan.score_width < tokens) return no("gives scores for " + std::to_string(made.plan.score_width) + " tokens" + but);
+    if (made.plan.vocabulary < tokens) return no("can read " + std::to_string(made.plan.vocabulary) + " different tokens" + but);
+    const size_t longest = made.plan.longest_text;
+    const size_t held = positions == 0 ? longest : longest == 0 ? positions : (std::min)(positions, longest);
+    if (held == 0) return no("does not say how long its context is, and the text runtime must know how many tokens to hold");
+    return {std::move(made.plan), held, {}, {}};
+}
+
 // Throws with the reason the layers write the text.
 std::shared_ptr<TextRuntime> MakeRuntime(const SequentialModel* model, const TextWeights& weights, const TextRuntimeNeeds& needs) {
-    // First what belongs to the model and no user can change
-    if (!model) throw std::runtime_error("The model's graph has branches, and the text runtime runs only models whose layers follow one another.");
-    const TextPlanMade made = MakeTextPlan(*model);
-    if (!made.made) throw std::runtime_error("The text runtime cannot run a layer of this model: " + made.reason);
-    const TextPlan& plan = made.plan;
-    if (plan.score_width < needs.tokens)
-        throw std::runtime_error("The model gives scores for " + std::to_string(plan.score_width) + " tokens, and its tokenizer has " + std::to_string(needs.tokens) + ".");
-    if (plan.vocabulary < needs.tokens)
-        throw std::runtime_error("The model can read " + std::to_string(plan.vocabulary) + " different tokens, and its tokenizer has " + std::to_string(needs.tokens) + ".");
-    const size_t positions = needs.positions == 0 ? plan.longest_text : plan.longest_text == 0 ? needs.positions : (std::min)(needs.positions, plan.longest_text);
-    if (positions == 0) throw std::runtime_error("The model does not say how long its context is, and the text runtime must know how many tokens to hold.");
+    const ModelFit fit = FitOf(model, needs.tokens, needs.positions);
+    if (!fit.reason.empty()) throw std::runtime_error(fit.reason);
+    const TextPlan& plan = fit.plan;
+    const size_t positions = fit.positions;
 
     const Device* const device = Device::GetCurrentDevice();
     if (!device || device->GetType() != DeviceType::CPU)
@@ -85,6 +104,15 @@ std::shared_ptr<TextRuntime> MakeRuntime(const SequentialModel* model, const Tex
 }
 
 }  // namespace
+
+std::optional<std::string> WhyTextRuntimeCannotRun(const SequentialModel* model, size_t tokens, size_t positions) {
+    try {
+        return FitOf(model, tokens, positions).words;
+    } catch (const std::exception& error) {
+        spdlog::warn("Text runtime: whether it can run the model is not known: {}", error.what());
+        return std::nullopt;
+    }
+}
 
 TextRuntimeChoice ChooseLayers(std::string reason) {
     spdlog::info("Text runtime: the model's own layers write its text. {}", reason);

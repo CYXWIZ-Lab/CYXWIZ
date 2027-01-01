@@ -46,7 +46,8 @@ Engine runs the server in its own process; it stops when the Engine quits.
    lists the model as **Running** with its port, the number of requests
    served and the predict endpoint, for example
    `http://localhost:8080/v1/predict`; the other routes are on the same
-   address.
+   address. For a language model, **Text written by** says
+   [what computes its replies](#what-writes-the-text).
 5. Call the server. Every route answers JSON:
 
    | Route | What it does |
@@ -107,6 +108,29 @@ The prompt is tokenized with the package's tokenizer and must fit the
 tokenizer's maximum length (`max_sequence_length` in `/v1/model`); a longer
 prompt is refused with `invalid_prompt`.
 
+## What writes the text
+
+The server's card in **Active Deployments** has one more line for a model that
+can write text, **Text written by**:
+
+- **Text runtime (CPU, AVX2)** and its memory: the text runtime writes the
+  replies. It is faster on the processor than the model's layers. The memory is
+  all it holds beside the model: its own copy of the weights, room for the
+  longest text, and space to work in.
+- **The model's layers**: the layers the model was trained with write the
+  replies, slower on the processor. Point at the line to read why, and what to
+  do when something can be done.
+
+One reason means that the server cannot write text with this model at all: when
+the model gives scores for fewer tokens than its tokenizer has, every
+`/v1/generate` request is refused with `generation_output_contract_error`.
+
+The choice is made when the server starts. To change it, click **Stop**, do
+what the reason says (for example choose the CPU in **Preferences > Devices**),
+then click **Start Server** again. The LM Generation panel gives the other
+reasons too, and its page
+[lists them](../evaluation/language-model-generation.md#what-writes-the-text).
+
 ## If something goes wrong
 
 - **Start Server** stays greyed out: the **Model** path is empty or does not
@@ -119,6 +143,10 @@ prompt is refused with `invalid_prompt`.
 - `/v1/generate` answers `generation_contract_error` with "package is
   missing tokenizer/config.json": the package has no tokenizer. Export again
   from a graph whose Text Tokenizer node has a vocabulary file on disk.
+- `/v1/generate` answers `generation_output_contract_error` with "model output
+  vocab size is smaller than tokenizer vocabulary": the package's tokenizer has
+  tokens the model gives no score for. Export the model with the tokenizer it
+  was trained with.
 - `/v1/generate` answers `invalid_prompt`: the prompt has more tokens than
   the tokenizer's maximum length. Shorten it.
 

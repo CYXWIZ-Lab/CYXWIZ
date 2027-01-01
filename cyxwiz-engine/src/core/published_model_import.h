@@ -74,8 +74,9 @@ using ImportProgress = std::function<void(size_t step)>;
 
 // On the calling thread and the selected device. All or nothing: when a tensor
 // has no place, a layer no weights, or the model gives no scores, nothing is
-// written. Returns the facts of the package; throws std::runtime_error with a
-// reason for the user.
+// written. Returns the facts of the package, and whether the text runtime can
+// run the model, when that is known; throws std::runtime_error with a reason
+// for the user.
 ModelFacts ImportPublishedModel(const PublishedModel& model, const PublishedModelImport& request,
                                 const std::function<bool()>& cancel = {}, const ImportProgress& progress = {});
 

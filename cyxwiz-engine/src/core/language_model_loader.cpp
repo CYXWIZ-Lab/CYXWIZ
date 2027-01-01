@@ -6,6 +6,7 @@
 #include "graph_training_job.h"
 #include "model_importer.h"
 #include "parquet_backed_dataset.h"
+#include "text_runtime/text_runtime_presentation.h"
 #include "training_manager.h"
 #include "formats/cyxmodel_format.h"
 #include "../inference/language_model_inference_contract.h"
@@ -22,6 +23,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace cyxwiz {
 namespace {
@@ -100,8 +102,9 @@ void FromTrainingConfiguration(LoadedLanguageModel& loaded, const TrainingConfig
     loaded.settings.context = static_cast<int>(sequence.max_sequence_length);
 }
 
-void Describe(LoadedLanguageModel& loaded, int epoch, std::optional<double> validation_loss) {
-    loaded.summary = LanguageModelSummary(epoch, validation_loss, loaded.settings.context,
+// The summary and the facts every model has, once all of it is known. They come before the source's own.
+void Describe(LoadedLanguageModel& loaded) {
+    loaded.summary = LanguageModelSummary(loaded.report.epoch, loaded.report.validation_loss, loaded.settings.context,
                                           loaded.tokenizer->VocabularySize(), loaded.tokenizer->Kind());
     if (loaded.settings_from_graph) {
         loaded.summary += loaded.settings.mode == GenerationPreviewMode::Chat
@@ -110,6 +113,7 @@ void Describe(LoadedLanguageModel& loaded, int epoch, std::optional<double> vali
     }
     loaded.report.context = loaded.settings.context;
     loaded.report.tokenizer_sha256 = loaded.tokenizer->Sha256();
+    const auto of_source = std::exchange(loaded.details, {});
     AddDetail(loaded, "Source", loaded.source);
     AddDetail(loaded, "Context", loaded.settings.context > 0 ? std::to_string(loaded.settings.context) + " tokens" : "");
     AddDetail(loaded, "Output", "scores [1, seq, " + LanguageModelThousands(loaded.tokenizer->VocabularySize()) + "]");
@@ -117,7 +121,14 @@ void Describe(LoadedLanguageModel& loaded, int epoch, std::optional<double> vali
     const auto& sha = loaded.tokenizer->Sha256();
     AddDetail(loaded, "Tokenizer hash", sha.size() > 14 ? sha.substr(0, 8) + "..." + sha.substr(sha.size() - 6) : sha);
     AddDetail(loaded, "Device", loaded.device_label);
-    AddDetail(loaded, "Model", loaded.model->AsSequentialModel() ? "layer stack" : "graph with branches");
+    const SequentialModel* const layers = loaded.model->AsSequentialModel();
+    const bool second_copy = loaded.text_runtime.runtime && layers;
+    const auto text = PresentTextRuntime(loaded.text_runtime, second_copy ? WeightBytesOf(*layers) : 0);
+    AddDetail(loaded, kTextWrittenBy, text.written_by);
+    AddDetail(loaded, "Runtime memory", text.memory);
+    if (!text.note.empty()) loaded.notes.push_back(text.note);
+    AddDetail(loaded, "Model", layers ? "layer stack" : "graph with branches");
+    loaded.details.insert(loaded.details.end(), of_source.begin(), of_source.end());
 }
 
 LoadedLanguageModel LoadFromCheckpoint(const LanguageModelLoadRequest& request, const std::function<bool()>& cancel,
@@ -222,7 +233,6 @@ LoadedLanguageModel LoadFromCheckpoint(const LanguageModelLoadRequest& request, 
                                     ? std::string("Generation settings from the graph's Data Loader: chat, ") +
                                           GenerationPreviewTemplateLabel(loaded.settings.chat_template)
                                     : "Generation settings from the graph's Data Loader: continuation");
-    Describe(loaded, meta.epoch, validation);
     AddDetail(loaded, "Weights", resolved.filename().string() + " \xC2\xB7 epoch " + std::to_string(meta.epoch) +
                                      " \xC2\xB7 step " + std::to_string(meta.global_step));
     AddDetail(loaded, "Graph", fs::path(request.graph_path).filename().string());
@@ -281,7 +291,6 @@ LoadedLanguageModel LoadFromSession() {
     loaded.report.step = meta.global_step;
     loaded.report.validation_loss = validation;
     loaded.checks.push_back("Generation settings from the trained graph's Data Loader");
-    Describe(loaded, meta.epoch, validation);
     AddDetail(loaded, "Weights", loaded.subtitle);
     return loaded;
 }
@@ -337,7 +346,6 @@ LoadedLanguageModel LoadFromPackage(const LanguageModelLoadRequest& request, con
     loaded.subtitle = "package \xC2\xB7 " + path.filename().string();
     loaded.report.run_id = loaded.name;
     loaded.report.weights = "package";
-    Describe(loaded, 0, std::nullopt);
     AddDetail(loaded, "Family", contract.model_family);
     return loaded;
 }
@@ -372,6 +380,7 @@ LoadedLanguageModel LoadLanguageModel(const LanguageModelLoadRequest& request, c
     loaded.settings.enabled = true;
     FreeUnusedDeviceMemory();  // what reading the weights left; a chat needs other sizes
     loaded.text_runtime = TextRuntimeOf(loaded, request);
+    Describe(loaded);
     spdlog::info("LM Generation: loaded {} ({}) on {}", loaded.name, loaded.subtitle, loaded.device_label);
     return loaded;
 }

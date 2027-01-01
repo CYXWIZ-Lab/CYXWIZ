@@ -44,6 +44,14 @@ struct TextRuntimeNeeds {
 TextRuntimeChoice ChooseTextRuntime(const SequentialModel* model, const TextWeights& weights,
                                     const TextRuntimeNeeds& needs);
 
+// What belongs to the model and keeps every text runtime from running it, as
+// words that follow "cannot run this model: "; empty: nothing. It is the check
+// ChooseTextRuntime makes first, with the same meaning of its arguments; what
+// only the computer or a module file can refuse is not in it. Reads the
+// layers' settings only. Never throws: what fails while it is asked is in the
+// log, and the answer is that it is not known (no value).
+std::optional<std::string> WhyTextRuntimeCannotRun(const SequentialModel* model, size_t tokens, size_t positions);
+
 // The model's layers, for a reason the caller knows; the log says it.
 TextRuntimeChoice ChooseLayers(std::string reason);
 

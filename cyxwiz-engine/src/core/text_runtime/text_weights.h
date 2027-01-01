@@ -6,6 +6,7 @@
 #include "core/text_runtime/text_plan.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -29,5 +30,10 @@ TextWeights WeightsOfModel(SequentialModel& model);
 // What a .cyxmodel file holds, each weight checked by its SHA-256, without
 // ArrayFire. `package` is the path as the package readers take it.
 TextWeights WeightsOfPackage(std::string package);
+
+// The memory the model's own weights take, from its layers' settings: none is
+// read or copied, and one that two layers share counts once. 0: not known (the
+// model has no plan, or asking its layers failed). Never throws.
+uint64_t WeightBytesOf(const SequentialModel& model);
 
 }  // namespace cyxwiz

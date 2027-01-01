@@ -346,6 +346,7 @@ void CheckImport(const fs::path& fixture) {
     Check(fact(facts, "Tokenizer") == "420 tokens, 3 special" && fact(facts, "Context") == "64 tokens" &&
               fact(facts, "Weights") == "20 of 20 tensors used",
           "the package's facts: " + fact(facts, "Tokenizer") + "; " + fact(facts, "Context") + "; " + fact(facts, "Weights"));
+    Check(fact(facts, "Text runtime") == "can run this model", "whether the text runtime can run it: " + fact(facts, "Text runtime"));
     std::string graph;
     cyxwiz::ModelImporter().ProbeFile(package.string(), &graph);
     Check(NodeSettings(graph, gui::NodeType::DataLoader)["initialize_from_weights_file"].find("model.safetensors") != std::string::npos,

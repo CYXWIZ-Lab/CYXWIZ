@@ -10,6 +10,7 @@
 #include "model_layout.h"
 #include "model_memory_estimate.h"
 #include "published_model_folder.h"
+#include "text_runtime/text_runtime_choice.h"
 #include "training_export_metadata.h"
 #include "training_generation_preview_settings.h"
 #include "weight_file.h"
@@ -200,6 +201,7 @@ Tokenizer AddTokenizer(const std::string& graph, SequenceBatchConfig& sequence) 
     if (!tokenizer.GetVocabulary().LoadFromFile(text("vocab_file", "")) || !tokenizer.GetVocabulary().SaveToStream(vocabulary))
         throw std::runtime_error("The tokenizer cannot be read: " + text("vocab_file", "it has no file"));
     tokenizer.SetLowercase(text("lowercase", "false") == "true");
+    tokenizer.SetMaxLength(static_cast<int>(Number(settings, "max_length")));  // the graph compiled, so it is an int
     tokenizer.SetPadding(false);
     tokenizer.SetTruncation(false);
     sequence.tokenizer_vocabulary_artifact = vocabulary.str();
@@ -315,6 +317,9 @@ ModelFacts ImportPublishedModel(const PublishedModel& model, const PublishedMode
 
     next_step();  // next word
     const std::string next = NextWord(*built.model, tokenizer);
+    // By the tokenizer's tokens and length, as what opens the package asks it
+    const auto why_not = WhyTextRuntimeCannotRun(built.model->AsSequentialModel(), tokenizer.GetVocabulary().Size(),
+                                                 static_cast<size_t>((std::max)(0, tokenizer.GetMaxLength())));
 
     next_step();  // saving
     auto options = TrainingExportMetadata(config);
@@ -328,11 +333,13 @@ ModelFacts ImportPublishedModel(const PublishedModel& model, const PublishedMode
     const size_t tokens = tokenizer.GetVocabulary().Size();
     size_t special = 0;
     for (size_t id = 0; id < tokens; ++id) special += tokenizer.Decode({static_cast<int>(id)}).empty();
-    return {{"Package", Utf8(request.package)},
-            {"Weights", Count(model.tensors) + " of " + Count(model.tensors) + " tensors used"},
-            {"Tokenizer", Count(tokens) + " tokens, " + Count(special) + " special"},
-            {"Context", Count(context) + " tokens"},
-            {"Quick check", next}};
+    ModelFacts facts{{"Package", Utf8(request.package)},
+                     {"Weights", Count(model.tensors) + " of " + Count(model.tensors) + " tensors used"},
+                     {"Tokenizer", Count(tokens) + " tokens, " + Count(special) + " special"},
+                     {"Context", Count(context) + " tokens"},
+                     {"Quick check", next}};
+    if (why_not) facts.emplace_back("Text runtime", why_not->empty() ? "can run this model" : "cannot run this model: " + *why_not);
+    return facts;
 }
 
 }  // namespace cyxwiz

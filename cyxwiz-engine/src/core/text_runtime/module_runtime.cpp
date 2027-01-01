@@ -70,6 +70,8 @@ ModuleRuntime::ModuleRuntime(std::shared_ptr<const TextModuleFile> file, const T
         words = {};
         if (file_->ready(runtime_, words.text, sizeof words.text) != CYXWIZ_TEXT_RUNTIME_OK)
             throw std::runtime_error(words.Or("The text runtime did not get every weight."));
+        const auto facts = Counters();
+        bytes_ = facts.weights_bytes + facts.cache_bytes + facts.working_bytes;
         tokens_.reserve(static_cast<size_t>(settings.positions));  // no memory is taken while it writes
     } catch (...) {
         file_->destroy(runtime_);
