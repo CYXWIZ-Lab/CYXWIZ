@@ -2,7 +2,7 @@
 #include <vector>
 #include "layer_arrayfire_utils.h"
 #include "../arrayfire_backend_utils.h"
-#include "../arrayfire_indexed.h"
+#include "embedding_gradient.h"
 #include "../device_random.h"
 
 #include <cmath>
@@ -225,25 +225,8 @@ Tensor EmbeddingLayer::Backward(const Tensor& grad_output) {
             sequence_length,
             static_cast<size_t>(embedding_dim_));
 
-        // Scatter-add token rows into the table in one pass, on the device:
-        // keep valid tokens, sort by id, sum rows per id (sumByKey), assign once.
-        const af::array ids = cached_indices_.GetRowMajorFlatArray();
-        const af::array valid = (ids >= 0) && (ids < num_embeddings_) && (ids != padding_idx_);
-        const af::array row_array = af::where(valid);
-        if (row_array.elements() > 0) {
-            const af::array key_array = ids(row_array);
-            const af::array token_rows = af::lookup(grad, row_array, 0);
-            if (row_array.elements() == 1) {
-                // sumByKey needs a key vector; one token is a direct row write.
-                dw(key_array, af::span) = token_rows;
-            } else {
-                af::array sorted_keys, order;
-                SortWithIndex(sorted_keys, order, key_array, 0, true);
-                af::array unique_keys, sums;
-                af::sumByKey(unique_keys, sums, sorted_keys, af::lookup(token_rows, order, 0), 0);
-                dw(unique_keys, af::span) = sums;
-            }
-        }
+        detail::ScatterEmbeddingGradient(dw, cached_indices_.GetRowMajorFlatArray(), grad,
+                                         padding_idx_);
         if (!pending_weight_gradient_.Shape().empty()) {
             dw = dw + pending_weight_gradient_.GetSemanticArray();
         }

@@ -264,6 +264,31 @@ void TestEmbeddingForwardAndGradientParity() {
               "Embedding padding row gradient component 2");
 }
 
+void TestEmbeddingRepeatedIdsAcrossBatches() {
+    cyxwiz::EmbeddingModule embedding(17, 2, 0);
+    const int ids[] = {16, 1, 0, 9, 1, 16, 0, 16};
+    const float rows[] = {1, -2, 3, 4, 5, 6, 7, -8, 9, 10, 11, 12, 13, 14, -15, 16};
+    embedding.Forward(cyxwiz::Tensor({2, 4}, ids, cyxwiz::DataType::Int32));
+    embedding.Backward(cyxwiz::Tensor({2, 4, 2}, rows, cyxwiz::DataType::Float32));
+    const auto gradients = embedding.GetGradients();
+    const auto& weight = gradients.at("weight");
+    CheckShape(weight, {17, 2}, "Repeated embedding gradients");
+    const float* actual = weight.Data<float>();
+    float expected[17][2] = {};
+    for (int token = 0; token < 8; ++token) {
+        if (ids[token] != 0) {
+            expected[ids[token]][0] += rows[2 * token];
+            expected[ids[token]][1] += rows[2 * token + 1];
+        }
+    }
+    for (int id = 0; id < 17; ++id) {
+        for (int col = 0; col < 2; ++col) {
+            CheckNear(actual[2 * id + col], expected[id][col], 1e-6f,
+                      "Embedding sums repeated ids across batches and skips padding");
+        }
+    }
+}
+
 void TestPositionalEncodingParity() {
     cyxwiz::PositionalEncodingModule positional(4, 3);
     cyxwiz::Tensor input = cyxwiz::Tensor::Zeros({1, 2, 4});
@@ -3252,6 +3277,7 @@ int main() {
         TestNearRejectsNonfinite();
         TestFullyBlockedAttentionRows();
         TestEmbeddingForwardAndGradientParity();
+        TestEmbeddingRepeatedIdsAcrossBatches();
         TestPositionalEncodingParity();
         TestScaledDotProductAttentionParity();
         TestMultiHeadAttentionForwardParity();
