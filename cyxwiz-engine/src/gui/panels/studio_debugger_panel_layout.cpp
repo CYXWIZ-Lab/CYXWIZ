@@ -200,8 +200,8 @@ void StudioDebuggerPanel::RenderRunControls(bool running) {
         ImGui::TextWrapped("%s", GetRunModeOption(mode).description);
         if (smoke_unavailable && (mode == Mode::SmokeRun || mode == Mode::FullWorkflow)) {
             ImGui::TextWrapped("%s %s", smoke_capability_.reason.c_str(), smoke_capability_.alternative.c_str());
-        } else if (!smoke_capability_.local_supported && mode == Mode::LocalDebug) {
-            ImGui::TextWrapped("Local Debug needs one loss. Use Preflight to check all heads.");
+        } else if (!smoke_capability_.local_refusal.empty() && mode == Mode::LocalDebug) {
+            ImGui::TextWrapped("%s", smoke_capability_.local_refusal.c_str());
         } else if (mode == Mode::Preflight && !smoke_capability_.image_pipeline) {
             ImGui::TextWrapped("This configuration check stops before reading a batch.");
         }
@@ -262,10 +262,10 @@ void StudioDebuggerPanel::RenderRunControls(bool running) {
     }
     SameLineIfFits(120.f);
     const bool smoke_blocked = run_mode_ == StudioDebuggerRunMode::SmokeRun && smoke_unavailable;
-    const bool local_blocked = run_mode_ == StudioDebuggerRunMode::LocalDebug && !smoke_capability_.local_supported;
+    const bool local_blocked = run_mode_ == StudioDebuggerRunMode::LocalDebug && !smoke_capability_.local_refusal.empty();
     const char* run_reason = load_in_progress_ ? "Opening a saved recording" : running ? "A run is active"
         : !run_debug_callback_ ? "The graph editor is not available"
-        : local_blocked ? "Local Debug needs one loss. Use Preflight for all heads."
+        : local_blocked ? smoke_capability_.local_refusal.c_str()
         : smoke_blocked ? smoke_capability_.reason.c_str()
         : nullptr;
     if (running) {
@@ -567,7 +567,7 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
                 canvas_links_.train();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Train (F5): Local Debug passed on the graph as it is");
         }
-        if (!headline.empty()) {
+        if (!run_in_progress_ && !headline.empty()) {
             SameLineIfFits(ImGui::CalcTextSize(headline.c_str()).x + 108.f);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
             ImGui::PushTextWrapPos(0.f);

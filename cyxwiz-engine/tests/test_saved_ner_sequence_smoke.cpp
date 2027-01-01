@@ -1,4 +1,9 @@
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/data_registry.h"
+#include "../src/core/smoke_run_executor.h"
+#include "../src/core/smoke_run_recipe.h"
+#include "../src/core/sequence_batcher.h"
+#include "../src/core/training_pass.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/graph_document.h"
@@ -11,6 +16,7 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_export_metadata.h"
 #include "route_qualification_test_fixture.h"
+#include "computation_truth/test_device_selection.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <arrow/api.h>
@@ -54,6 +60,40 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << '\n';
         std::exit(1);
     }
+}
+
+// The same preview reader handles tagged sentences and shifted decoder
+// windows. Check masking, row offsets and the recording cap on both devices.
+void CheckMaskedWindowPreview() {
+    using namespace cyxwiz;
+    SequenceSample prompt, long_row;
+    prompt.row = 17;
+    prompt.word_ids = {4, 7, 2, 1};
+    prompt.target_mask = {0, 1, 1};
+    long_row.row = 23;
+    for (int i = 0; i < 41; ++i) long_row.word_ids.push_back(i + 1);
+    SequenceBatcherConfig policy;
+    policy.batch_size = 2;
+    policy.max_sequence_length = 40;
+    policy.create_causal_lm_targets = true;
+    policy.target_ignore_index = -100;
+    SequenceBatcher reader({prompt, long_row}, policy);
+    const auto batch = reader.GetNextBatch();
+    TrainingStepInput step;
+    step.kind = StepKind::NextToken;
+    step.batch = &batch;
+    step.ignore_index = policy.target_ignore_index;
+    json payload;
+    smoke::RecordBatch(payload, TrainingConfiguration{}, step, reader, nullptr, 2);
+    const auto& recipe = payload.at("recipe");
+    const auto& rows = recipe.at("rows");
+    const auto& targets = rows.at(0).at("target");
+    Check(recipe.at("width") == 40 && rows.at(0).at("row") == 17 &&
+          targets.at(0) == -100 && targets.at(1) == 2 && targets.at(3) == -100,
+          "prompt and padding are excluded from loss");
+    Check(rows.at(1).at("row") == 23 && rows.at(1).at("input").size() == 32 &&
+          rows.at(1).at("input").at(31) == 32 && rows.at(1).at("target").at(31) == 33,
+          "bounded second-row preview preserves next-token alignment");
 }
 
 std::filesystem::path FindRepoRoot() {
@@ -580,7 +620,9 @@ void CheckPackagedSequenceAssets(const std::filesystem::path& package_path,
 int main() {
     namespace fs = std::filesystem;
 
+    Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested device");
     cyxwiz::test::InstallQualifiedRouteSnapshot();
+    CheckMaskedWindowPreview();
 
     const fs::path repo_root = FindRepoRoot();
     const fs::path ner_dir = repo_root / "examples" / "cyxgraph" / "NER";
@@ -668,6 +710,16 @@ int main() {
 
     auto training_config = MakePosFusedSequenceTrainingConfig(
         compiled, sequence_build, work_dir / "checkpoints");
+    {
+        auto smoke = training_config;
+        smoke.dataset_name = smoke.dataset_roles.train.dataset_name = "saved_ner_sequence_smoke";
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, smoke.dataset_name);
+        const auto result = cyxwiz::SmokeRunExecutor{}.Run(smoke, {}, {}, "ner-smoke", 1);
+        Check(result.success && result.batches_seen == 1, "tagging Smoke Run: " + result.summary);
+        const auto& recipe = result.traces.at(0).payload.at("recipe");
+        Check(recipe.at("kind") == "Token tags" && recipe.at("rows").size() == static_cast<size_t>(result.samples_seen),
+              "one masked tag preview per training sentence");
+    }
     Check(training_config.input_size == 96,
           "sequence training config should normalize input length");
     Check(training_config.output_size == sequence_build.tag_vocabulary_size,

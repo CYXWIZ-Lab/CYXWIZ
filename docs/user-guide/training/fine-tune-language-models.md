@@ -250,10 +250,9 @@ log-probability summed over its tokens. The loss is the mean of
   loss's Reference checkpoint, else the Data Loader's **Initialize from
   checkpoint**. With neither set it stops with the message below (a copy of
   the tested model would make every margin 0).
-- The **Smoke Run** and the Studio Debugger's **Local Debug** have no reference
-  model: they score the chosen window with cross-entropy and say so (*the
-  Smoke Run scores the chosen window with cross-entropy; the preference loss
-  needs a full run*).
+- **Smoke Run** cannot verify a preference update without the frozen
+  reference model. Use **Train** to compare both answers. A chosen-only
+  cross-entropy value from **Local Debug** cannot verify the preference loss.
 
 Each batch runs the model forward three times (the chosen window, the
 rejected window, then the chosen window again for its gradient) and the

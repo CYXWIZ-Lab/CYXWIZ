@@ -40,7 +40,8 @@ StepChip CompileChip(const CompileInputs& in) {
 }
 
 StepChip LocalDebugChip(const DebugInputs& in) {
-    if (in.running) return {"Running...", "Local Debug is running", Tone::Busy};
+    // The shared worker can be in any step, including a workflow without Local Debug.
+    if (in.running) return {"Busy", "Studio Debugger is busy", Tone::Busy};
     switch (in.outcome) {
         case DebugOutcome::NotRun:
             return {"Not run", "No Local Debug run on this graph yet", Tone::Neutral};
@@ -61,7 +62,7 @@ bool LocalDebugCurrent(const DebugInputs& in) {
 }
 
 Availability LocalDebugStart(const DebugInputs& in, size_t nodes) {
-    if (in.running) return Off("A Local Debug run is already going. It ends by itself; the Studio Debugger shows it.");
+    if (in.running) return Off("Wait for the current Studio Debugger run to finish.");
     if (nodes == 0) return Off("The canvas is empty. Add a Data Input and a model first.");
     return {};
 }
@@ -93,7 +94,7 @@ TrainButton TrainState(const TrainInputs& in) {
     }
     const auto& d = in.debug;
     if (d.running) {
-        out.tooltip += "\nLocal Debug is still running.";
+        out.tooltip += "\nStudio Debugger is busy.";
     } else if (d.outcome == DebugOutcome::NotRun) {
         out.tooltip += "\nNo Local Debug (F6) on this graph yet; Train runs anyway.";
     } else if (d.graph_changed) {

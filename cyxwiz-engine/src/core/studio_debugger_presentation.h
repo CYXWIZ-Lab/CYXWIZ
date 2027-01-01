@@ -37,7 +37,7 @@ struct SmokeCapability {
     std::string reason;       // why not, when unsupported
     std::string alternative;  // what to use instead
     bool image_pipeline = false;
-    bool local_supported = true;
+    std::string local_refusal;  // Empty when Local Debug can inspect this graph.
     int batch_size = 0;
 };
 SmokeCapability EvaluateSmokeCapability(const std::string& graph_domain);

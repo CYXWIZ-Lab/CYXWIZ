@@ -397,6 +397,7 @@ set(ENGINE_SOURCES
     src/core/debug_error_code_timeline.cpp
     src/core/preflight_validator.cpp
     src/core/smoke_run_executor.cpp
+    src/core/smoke_run_recipe.cpp
     src/core/debug_recommendation_engine.cpp
     src/core/debug_run_store.cpp
     src/core/studio_debugger_presentation.cpp

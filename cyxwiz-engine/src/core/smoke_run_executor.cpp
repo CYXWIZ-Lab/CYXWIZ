@@ -1,4 +1,7 @@
 #include "smoke_run_executor.h"
+#include "smoke_run_recipe.h"
+#include "speech_batcher.h"
+#include "loss_node_types.h"
 
 #include <cstdint>
 #include <cyxwiz/device.h>
@@ -38,9 +41,6 @@ namespace cyxwiz {
 
 namespace {
 
-// A run's batches have no tag labels (PassMetrics reads them for token tagging).
-const std::vector<std::string> kNoTagLabels;
-
 constexpr int kThumbnailEdge = 180;
 constexpr size_t kMaxGalleryBytes = 5 * 1024 * 1024;
 
@@ -51,9 +51,6 @@ std::filesystem::path GalleryPath(const std::string& run_id) {
     const auto root = GetDebugRunStoreRoot();
     return root.empty() ? std::filesystem::path{} : root / run_id / "first-batch.cbor";
 }
-
-constexpr const char* kSmokeRunPreferenceNote =
-    "the Smoke Run scores the chosen window with cross-entropy; the preference loss needs a full run";
 
 std::vector<size_t> ShapeOf(const Tensor& t) {
     return t.Shape();
@@ -93,10 +90,8 @@ void InspectImages(SmokeRunResult& result, const ImageDatasetBatcher& source,
 
 // Prepare the graph's training source before selecting a sampler. In particular,
 // a text step can replace a table with sparse features or rename the target.
-TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
-                                 const std::vector<gui::NodeLink>& links, const SmokeRunOptions& options,
-                                 int batch_size) {
-    auto& data = DataRegistry::Instance();
+void PrepareTable(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                  const std::vector<gui::NodeLink>& links, const SmokeRunOptions& options) {
     DebugSampleRequest request;
     request.nodes = &nodes;
     request.links = &links;
@@ -106,6 +101,10 @@ TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vecto
     request.preparation = options.preparation;
     if (const auto reason = PrepareDebugTable(config, request); !reason.empty()) throw std::runtime_error(reason);
     config.prefetch_factor = 0;  // Do not read ahead past the requested batches.
+}
+
+TrainingBatcherSet TableBatchers(TrainingConfiguration& config, int batch_size) {
+    auto& data = DataRegistry::Instance();
     const auto& name = config.dataset_name;
     auto& roles = config.dataset_roles;
     if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
@@ -279,9 +278,28 @@ SmokeRunResult SmokeRunExecutor::Run(
         std::string batcher_source;
         std::shared_ptr<ImageDatasetBatcher> images;
         size_t validation_samples = 0, test_samples = 0;
-        const bool media = capability.image_pipeline || config.preprocessing_domain == PreprocessingDomain::Audio;
+        const bool sequence = config.sequence_batch.enabled;
+        const bool risk = LossComparesRows(config.loss_type);
+        const bool media = !sequence && (capability.image_pipeline || config.preprocessing_domain == PreprocessingDomain::Audio);
+        std::vector<std::string> tag_labels;
+        std::shared_ptr<arrow::Table> windows;
         std::shared_ptr<const LabelPolicy> label_policy;
-        if (capability.image_pipeline) {
+        if (sequence) {
+            stage = "Assemble token windows";
+            PrepareTable(config, nodes, links, options);
+            auto tokens = smoke::BuildTokens(config, batch_size);
+            label_policy = std::move(tokens.labels);
+            tag_labels = std::move(tokens.id_to_label);
+            batcher = std::move(tokens.batcher);
+            const auto count = [&](BatcherPhase part) -> size_t {
+                if (!batcher->HasPhase(part)) return 0;
+                batcher->SetPhase(part);
+                return batcher->GetNumSamples();
+            };
+            validation_samples = count(BatcherPhase::Val);
+            test_samples = count(BatcherPhase::Test);
+            batcher_source = config.sequence_batch.create_causal_lm_targets ? "Next token" : "Token tags";
+        } else if (capability.image_pipeline) {
             auto entry = registry.CopyImageDatasetEntry(config.dataset_name);
             if (!entry) throw std::runtime_error("Load the image dataset " + config.dataset_name + ".");
             stage = "Decode and transform";
@@ -292,16 +310,27 @@ SmokeRunResult SmokeRunExecutor::Run(
             batcher_source = "Training images";
         } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
             auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (!entry || entry->paired) throw std::runtime_error("Load a single-input audio dataset.");
-            stage = "Prepare audio features";
-            auto audio = MakeAudioTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config), &label_policy);
-            ApplyAudioInputShape(audio->FeatureShape(), config);
-            validation_samples = audio->SamplesIn(BatcherPhase::Val);
-            test_samples = audio->SamplesIn(BatcherPhase::Test);
-            batcher = std::move(audio);
-            batcher_source = "Training audio";
+            if (!entry) throw smoke::Unavailable("Load the training audio dataset.");
+            const auto prepare_audio = [&](auto audio) {
+                ApplyAudioInputShape(audio->FeatureShape(), config);
+                validation_samples = audio->SamplesIn(BatcherPhase::Val);
+                test_samples = audio->SamplesIn(BatcherPhase::Test);
+                batcher = std::move(audio);
+            };
+            if (entry->paired) {
+                if (!config.HasFields()) throw smoke::Unavailable("Connect the named speech inputs and targets.");
+                stage = "Verify paired speech rows";
+                prepare_audio(MakeSpeechTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config)));
+                batcher_source = "Paired speech";
+            } else {
+                stage = "Prepare audio features";
+                prepare_audio(MakeAudioTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config), &label_policy));
+                batcher_source = "Training audio";
+            }
         } else {
-            auto set = TableBatchers(config, nodes, links, options, batch_size);
+            PrepareTable(config, nodes, links, options);
+            if (config.is_time_series) windows = smoke::ForecastTable(config);
+            auto set = TableBatchers(config, batch_size);
             if (set.arrow_train && config.preprocessing_domain == PreprocessingDomain::Text) {
                 config.input_size = set.arrow_train->FeatureCount();
                 config.input_shape = {config.input_size};
@@ -315,7 +344,8 @@ SmokeRunResult SmokeRunExecutor::Run(
                 history_test = std::move(roles.test);
             }
             batcher = std::move(roles.train);
-            batcher_source = config.preprocessing_domain == PreprocessingDomain::Text ? "Prepared text" : "Training table";
+            batcher_source = windows ? "Forecast windows" :
+                config.preprocessing_domain == PreprocessingDomain::Text ? "Prepared text" : "Training table";
         }
         if (!batcher) throw std::runtime_error("No Train sampler is available.");
         batcher->SetPhase(BatcherPhase::Train);
@@ -323,7 +353,7 @@ SmokeRunResult SmokeRunExecutor::Run(
         batcher->PrepareData(stop_requested);
         if (stop_requested()) throw std::runtime_error("Stopped.");
         config.fitted_steps = batcher->PrepareFittedSteps({}, true, stop_requested);
-        if (!media && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
+        if (!media && !sequence && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             auto& pre = config.preprocessing;
             std::string why;
             if (!pre.norm_measured && !MeasureNormalizationOnTrain(*batcher, pre, why))
@@ -348,10 +378,17 @@ SmokeRunResult SmokeRunExecutor::Run(
             };
             if (!media || !external(roles.dev)) p["validation_samples"] = validation_samples;
             if (!media || !external(roles.test)) p["test_samples"] = test_samples;
-            if (!external(roles.dev) && !external(roles.test)) p["split_seed"] = config.split_seed;
+            if (windows) p["chronological"] = true;
+            else if (!external(roles.dev) && !external(roles.test)) p["split_seed"] = config.split_seed;
+            if (config.drop_last) p["drop_last"] = true;
             if (auto* device = Device::GetCurrentDevice()) p["device"] = device->GetInfo().name;
         };
-        if (!result.train_samples) throw std::runtime_error("The split has no Train samples.");
+        if (!result.train_samples) throw smoke::Unavailable("The split has no eligible Train samples.");
+        if (risk && (result.train_samples > static_cast<size_t>(batch_size) ||
+                     (config.drop_last && result.train_samples < static_cast<size_t>(batch_size))))
+            throw smoke::Unavailable("Cox requires all " + std::to_string(result.train_samples) +
+                " Train rows together. Smoke batch size is " + std::to_string(batch_size) +
+                " (maximum 32). Check Drop last or use Train for the complete cohort.");
         if (stop_requested()) throw std::runtime_error("Stopped.");
         stage = "Build batch";
         if (config.metric_sampling != MetricSampling::None && !pipeline) {
@@ -410,7 +447,7 @@ SmokeRunResult SmokeRunExecutor::Run(
             return result;
         }
         IExecutableModel& model = *built.model;
-        Loss& loss = *built.loss;
+        RunObjective objective(config, *built.loss, label_policy.get());
         const OptimizerStepSettings step_settings = OptimizerStepSettingsFor(config);
 
         const int max_batches = std::max(
@@ -421,17 +458,14 @@ SmokeRunResult SmokeRunExecutor::Run(
         const gui::NodeType output_node_type = config.layers.empty()
             ? gui::NodeType::Dense
             : config.layers.back().type;
-        // The run's loss over its batches, weighed as a training pass weighs them.
-        MetricAccumulator::Totals run_totals;
-        // The loss node's Weight, as a training run reports and steps it.
-        const float loss_node_weight = RunLosses(config).front().weight;
-        const bool preference = config.loss_type == gui::NodeType::PreferencePairLoss;
-
+        // Each head owns its reduction and denominator, including ignored tokens.
+        std::vector<MetricAccumulator::Totals> totals(objective.Count());
         // Each batch is one training step (TOFIX242 2.3e, training_pass.h): the
         // forward, loss, backward and optimizer step a training run takes on a
         // window of one batch; its loss and accuracy are read after it, the
         // Smoke Run's per-batch report.
-        TrainingPassBatches batches(*batcher);
+        TrainingPassBatches batches = sequence ? TrainingPassBatches(*batcher, *label_policy)
+                                               : TrainingPassBatches(*batcher, config);
         TrainingStepInput step;
         for (int batch_index = 1; batch_index <= max_batches && !batches.Complete(); ++batch_index) {
             if (stop_requested()) {
@@ -440,6 +474,7 @@ SmokeRunResult SmokeRunExecutor::Run(
             }
             stage = "Build batch";
             const auto fetch_start = std::chrono::steady_clock::now();
+            if (windows) batcher->TracePrefix(32);
             if (!batches.Next(step)) {
                 break;
             }
@@ -481,7 +516,7 @@ SmokeRunResult SmokeRunExecutor::Run(
                 "combined_batch_creation_and_data_wait";
             if (batch_index == 1) {
                 record_split(input_record);
-                AttachDebugBatchInspection(
+                if (!batch.HasFields()) AttachDebugBatchInspection(
                     input_record,
                     batch,
                     config,
@@ -491,14 +526,20 @@ SmokeRunResult SmokeRunExecutor::Run(
                 batcher->SetBatchInspectionEnabled(false);
             }
             result.traces.push_back(std::move(input_record));
+            stage = "Check Train membership and targets";
+            smoke::RecordBatch(result.traces.back().payload, config, step, *batcher, windows.get(), result.train_samples);
+            if (stop_requested()) { result.stopped = true; break; }
 
             stage = "Forward";
             const auto forward_start = std::chrono::steady_clock::now();
-            Tensor predictions = ForwardStep(model, config, step);
+            auto heads = objective.Predictions(model, ForwardStep(model, config, step));
+            batches.ReadMadeTargets(model, step);
+            const auto& predictions = heads.front();
             const float forward_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - forward_start).count();
-            const auto prediction_numerics = ScanDebugTensorNumerics(
-                predictions, output_node_type);
+            auto prediction_numerics = ScanDebugTensorNumerics(predictions, output_node_type);
+            for (size_t i = 1; i < heads.size(); ++i)
+                MergeDebugTensorNumerics(prediction_numerics, ScanDebugTensorNumerics(heads[i], gui::NodeType::Dense));
             const bool pred_bad = prediction_numerics.nan_count > 0 ||
                 prediction_numerics.inf_count > 0;
             if (pred_bad) {
@@ -511,45 +552,69 @@ SmokeRunResult SmokeRunExecutor::Run(
 
             stage = "Loss";
             const auto loss_start = std::chrono::steady_clock::now();
-            PassMetrics batch_metrics(config, kNoTagLabels, false);
-            const Tensor loss_tensor = AddStepLoss(loss, predictions, step, batch_metrics, true);
-            batch_metrics.Read("SmokeRun::ReadBatchLoss", "SmokeRun::ReadBatchAccuracy");
+            ObjectivePass metrics(objective, tag_labels, sequence);
+            auto losses = metrics.AddStep(heads, step, true);
+            metrics.Read("SmokeRun::ReadBatchLoss", "SmokeRun::ReadBatchAccuracy");
             const float loss_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - loss_start).count();
-            const float batch_loss = loss_node_weight * batch_metrics.Loss(loss.GetReduction());
-            const bool loss_ok = batch_metrics.totals.finite && std::isfinite(batch_loss);
+            const float batch_loss = metrics.Total();
+            const bool loss_ok = metrics.NonFiniteWords("Smoke loss").empty() && std::isfinite(batch_loss);
             if (!loss_ok) {
-                result.issues.push_back({
-                    IssueLevel::Error, model_node_id, "SmokeRun",
-                    "Smoke Run loss is not finite.",
-                    errors::Training::TrainingExecutionFailed
-                });
-            } else {
-                run_totals.loss_sum += batch_metrics.totals.loss_sum;
-                run_totals.weight_sum += batch_metrics.totals.weight_sum;
+                result.issues.push_back({IssueLevel::Error, model_node_id, "SmokeRun",
+                    "Smoke Run loss is not finite.", errors::Training::TrainingExecutionFailed});
             }
-
-            result.last_accuracy = batch_metrics.Accuracy();
-
-            const auto shape_compatibility = CheckDebugPredictionTargetShapes(
-                predictions.Shape(), batch.labels.Shape(), config.loss_type);
+            const auto compatibility = [&](size_t i) {
+                const auto part = step.ForLoss(i);
+                auto shape = part.targets->Shape();
+                const auto& predicted = heads[i].Shape();
+                if (part.target_lengths && shape.size() + 1 == predicted.size() && predicted.back() == 1)
+                    shape.push_back(1);  // the length-aware view used by LossTargets
+                return CheckDebugPredictionTargetShapes(predicted, shape, objective.At(i).type);
+            };
+            auto shape_compatibility = compatibility(0);
+            nlohmann::json objectives;
+            for (size_t i = 0; i < heads.size(); ++i) {
+                const auto& part = objective.At(i);
+                const auto& counts = metrics.Part(i).totals;
+                totals[i].loss_sum += counts.loss_sum;
+                totals[i].weight_sum += counts.weight_sum;
+                if (heads.size() == 1 && !config.HasFields()) continue;
+                const auto check = compatibility(i);
+                if (check.available && !check.compatible) shape_compatibility = check;
+                auto& item = objectives.emplace_back(nlohmann::json{
+                    {"id", part.node_id}, {"label", part.label}, {"weight", part.weight},
+                    {"loss", metrics.Loss(i)}, {"target", part.TargetPart()},
+                    {"predicted_shape", heads[i].Shape()}, {"target_shape", step.ForLoss(i).targets->Shape()}});
+                for (const auto& head : config.graph_plan.heads) {
+                    if (head.loss_node_id != part.node_id) continue;
+                    item["in"] = head.prediction_pin_id;
+                    item["target_pin"] = head.label_target_pin_id;
+                    for (const auto& edge : config.graph_plan.edges)
+                        if (edge.to_node_id == part.node_id && edge.to_pin_id == head.prediction_pin_id) {
+                            item["out"] = edge.from_pin_id;
+                            item["producer"] = edge.from_node_id;
+                        }
+                }
+            }
+            const bool report_accuracy = heads.size() == 1 && !risk && !UsesContinuousTargetMetrics(config);
+            if (report_accuracy) result.last_accuracy = metrics.First().Accuracy();
             const bool target_shape_mismatch =
                 shape_compatibility.available && !shape_compatibility.compatible;
             auto loss_record = MakeSmokeRecord(
                 run_id, "SmokeRun.Loss", DebugTraceRole::Loss,
                 model_node_id,
                 !loss_ok || pred_bad || target_shape_mismatch ? "failed" : "ok",
-                ShapeOf(predictions), ShapeOf(loss_tensor));
+                ShapeOf(predictions), ShapeOf(losses.front()));
             loss_record.payload["batch"] = batch_index;
             loss_record.payload["loss"] = batch_loss;
-            if (preference) loss_record.payload["loss_note"] = kSmokeRunPreferenceNote;
-            if (!UsesContinuousTargetMetrics(config)) loss_record.payload["accuracy"] = result.last_accuracy;
+            if (!objectives.empty()) loss_record.payload["objectives"] = std::move(objectives);
+            if (report_accuracy) loss_record.payload["accuracy"] = result.last_accuracy;
             if (images && batch_index == 1 && !pred_bad && !target_shape_mismatch &&
                 config.metric_sampling == MetricSampling::None)
                 InspectImages(result, *images, batch, predictions, config);
             loss_record.payload["predictions_have_non_finite"] = pred_bad;
             loss_record.payload["prediction_shape"] = predictions.Shape();
-            loss_record.payload["target_shape"] = batch.labels.Shape();
+            loss_record.payload["target_shape"] = step.targets->Shape();
             loss_record.payload["prediction_target_shape_check_available"] =
                 shape_compatibility.available;
             loss_record.payload["prediction_target_shapes_compatible"] =
@@ -579,7 +644,7 @@ SmokeRunResult SmokeRunExecutor::Run(
 
             stage = "Backward";
             const auto backward_start = std::chrono::steady_clock::now();
-            BackwardStep(model, loss, predictions, step, loss_node_weight);
+            objective.Backward(model, heads, step);
             const float backward_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - backward_start).count();
 
@@ -651,7 +716,8 @@ SmokeRunResult SmokeRunExecutor::Run(
             if (bad_gradients) break;
         }
 
-        result.average_loss = loss_node_weight * static_cast<float>(run_totals.Loss(loss.GetReduction()));
+        for (size_t i = 0; i < objective.Count(); ++i)
+            result.average_loss += objective.At(i).weight * static_cast<float>(totals[i].Loss(objective.LossAt(i).GetReduction()));
 
         const bool has_error = std::any_of(
             result.issues.begin(), result.issues.end(),
@@ -665,16 +731,13 @@ SmokeRunResult SmokeRunExecutor::Run(
         if (result.success) out << " · loss " << result.average_loss;
         else if (!result.issues.empty()) out << ". " << result.issues.back().message;
         else if (!result.stopped) out << ". No batch returned. Check Drop last.";
-        // Preference Loss (DPO): the Smoke Run has no reference model, so its
-        // loss is not the graph's; it says so rather than report it as such.
-        if (preference) {
-            out << " (" << kSmokeRunPreferenceNote << ")";
-            result.issues.push_back({IssueLevel::Info, -1, "SmokeRun",
-                                     "The Smoke Run scores the chosen window with cross-entropy; the preference loss "
-                                     "needs a full run",
-                                     ""});
-        }
+        if (objective.Count() > 1) out << " · " << objective.Count() << " objectives";
         result.summary = out.str();
+    } catch (const smoke::Unavailable& reason) {
+        result.stopped = stop_requested();
+        result.supported = false;
+        result.summary = result.stopped ? "Stopped." : reason.what();
+        if (!result.traces.empty()) result.traces.back().payload["refusal"] = reason.what();
     } catch (const std::exception& error) {
         result.stopped = stop_requested();
         result.summary = stage + (result.stopped ? " stopped." : " failed. " + std::string(error.what()));

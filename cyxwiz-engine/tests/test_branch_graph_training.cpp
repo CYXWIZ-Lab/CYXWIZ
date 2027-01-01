@@ -24,6 +24,7 @@
 #include <random>
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_pass.h"
 #include "../src/core/optimizer_step.h"
@@ -1450,9 +1451,25 @@ void CheckTwoLossTraining() {
     const cyxwiz::DebugResult debugged = debug.Run();
     Check(debugged.failure_summary.rfind("Local Debug runs one loss; " + names, 0) == 0,
           "Local Debug refuses a graph with two losses by name (" + debugged.failure_summary + ")");
-    const cyxwiz::SmokeRunResult smoked = cyxwiz::SmokeRunExecutor{}.Run(config, g.nodes, g.links, "two_loss");
-    Check(smoked.summary.rfind("Smoke Run runs one loss; " + names, 0) == 0,
-          "Smoke Run refuses a graph with two losses by name (" + smoked.summary + ")");
+    {
+        auto prepared = config;
+        prepared.dataset_name = prepared.dataset_roles.train.dataset_name = kDataset;
+        prepared.dataset_roles.train.label_column = "label";
+        prepared.batch_size = 4;
+        prepared.num_workers = 0;
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(dataset->GetArrowTable(), kDataset);
+        const auto smoked = cyxwiz::SmokeRunExecutor{}.Run(prepared, g.nodes, g.links, "two_loss", 1);
+        Check(smoked.success && smoked.batches_seen == 1 && smoked.traces.size() == 3,
+              "one joint Smoke update (" + smoked.summary + ")");
+        const auto& loss = smoked.traces.at(1).payload;
+        const auto& parts = loss.at("objectives");
+        Check(parts.size() == 2 && parts.at(1).at("weight") == 0.5 && !loss.contains("accuracy") &&
+              std::abs(parts.at(0).at("loss").get<double>() + 0.5 * parts.at(1).at("loss").get<double>() -
+                       smoked.average_loss) < 1e-5, "weighted batch total uses both losses");
+        prepared.graph_plan.heads.back().label_target_pin_id = -1;
+        const auto refused = cyxwiz::SmokeRunExecutor{}.Run(prepared, g.nodes, g.links, "missing_target");
+        Check(!refused.supported && refused.traces.empty(), "missing auxiliary binding prevents a partial step");
+    }
     // PyTorch writes both losses (no named parts: head1, head2 in the losses'
     // order, each on the labels); the other frameworks refuse by name.
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;

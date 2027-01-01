@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
@@ -98,6 +98,45 @@ features per frame. Each clip has ten class scores. Select **Workspace**
 to return to the split and batch choices.
 
 ![Compact CUDA inspector showing the last of seven spoken-digit batches, tensor shapes, loss, gradients and host timings](images/studio-debugger-batch-1.0.8.jpg)
+
+### Check what a batch really contains
+
+1. Open `examples/cyxgraph/timeseries/airline_passengers_dense.cyxgraph`.
+   Choose **Smoke Run**, set **Sample target** to `1` and select **Run**.
+2. In **Overview**, select **Batch 1**. With the example's batch size of
+   16 you inspect a whole batch. In **Forecast windows**, pick a source
+   row. Read the target range and, when recorded, the preceding input
+   range. The row number identifies the prepared window. It is different
+   from the source positions of the months it covers.
+3. Open `examples/cyxgraph/speech/tiny_tts.cyxgraph` and repeat the check.
+   In **Paired inputs**, change the row. Compare the text and duration
+   lengths with the audio length. Each character has a duration, while
+   audio uses frames. Padding can make the tensor wider than the selected
+   row.
+4. In **Training objectives**, follow each loss number to its graph node.
+   Read the prediction and target pins. Multiply each batch loss by its
+   weight and add the contributions. Compare your result with **Weighted
+   total**. Both heads contribute to the same backward pass. **Local
+   Debug** still needs a single objective.
+5. Open the run in **Saved runs**. Change batches in **Overview** to inspect
+   the retained rows and loss contributions. Older recordings may contain
+   only the totals. Run the current graph again to record missing detail.
+
+For a **Sequence Batcher** graph, select a position under **Next token**
+or **Token tags**. Read the input and target together. An ignored prompt
+can provide context without contributing to the loss. A zero label is
+valid unless the label policy explicitly uses zero as its ignore value.
+The preview shows up to 32 positions per row. Training uses the full window.
+For example, open `examples/cyxgraph/text/causal_lm_decoder_generation_experiment.cyxgraph`.
+Use **Smoke Run** to compare the last real position with a padded one.
+A target of `-100` here means **Ignored**. Earlier tokens can still use
+that last real token as their next target. **Full Workflow** skips
+**Local Debug** because it cannot select a row with its sequence mask.
+
+On a narrow dock, selecting a batch or loss opens the Inspector.
+Choose **Workspace** to return to the same batch. When the canvas has
+changed, a saved objective still shows the recorded pins and values.
+The canvas shortcut is available only when the graph matches.
 
 ### Check a review with Local Debug
 

@@ -209,11 +209,10 @@ SmokeCapability EvaluateSmokeCapability(const std::string& graph_domain) {
     SmokeCapability capability;
     const std::string domain = Lower(graph_domain);
     capability.image_pipeline = domain == "image";
-    capability.supported = capability.image_pipeline || domain == "text" || domain == "audio" || domain == "tabular";
+    capability.supported = capability.image_pipeline || domain == "text" || domain == "audio" ||
+                           domain == "tabular" || domain == "time series";
     if (!capability.supported) {
-        capability.reason = domain == "time series"
-            ? "The Train membership of chronological windows cannot be verified."
-            : "Smoke Run needs an image, text, audio or tabular training source.";
+        capability.reason = "Smoke Run needs a supported training source.";
         capability.alternative = "Use Preflight to check the graph or Local Debug to inspect one step.";
     }
     return capability;
@@ -223,17 +222,52 @@ SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config) {
     auto result = EvaluateSmokeCapability(StudioDebuggerDomainLabel(
         config.is_time_series ? PreprocessingDomain::TimeSeries : config.preprocessing_domain));
     result.batch_size = std::clamp(config.batch_size, 1, 32);
+    if (config.losses.size() > 1)
+        result.local_refusal = "Local Debug inspects one loss. Use Preflight to check all connected heads.";
+    else if (config.loss_type == gui::NodeType::PreferencePairLoss)
+        result.local_refusal = "Local Debug cannot supply both answers and a frozen reference model. Use Train.";
+    else if (config.sequence_batch.enabled)
+        result.local_refusal = "Local Debug cannot select a masked sequence. Use Smoke Run to inspect real tokens and targets.";
+    if (config.sequence_batch.enabled && !result.supported) {
+        // The compiled sequence reader owns tokens, lengths and masked targets.
+        result.supported = true;
+        result.reason.clear();
+        result.alternative.clear();
+    }
+    const auto refuse = [&](const std::string& why) {
+        if (!result.reason.empty()) result.reason += " ";
+        result.reason += why;
+    };
+    if (config.loss_type == gui::NodeType::PreferencePairLoss)
+        refuse("A preference update needs both answers, their masks and a frozen reference model.");
+    if (config.sequence_batch.enabled && (config.HasFields() || config.losses.size() > 1 ||
+        config.is_time_series || config.metric_sampling != MetricSampling::None))
+        refuse("Token batches require one token objective and one aligned source.");
+    if (config.HasFields() && config.preprocessing_domain != PreprocessingDomain::Audio)
+        refuse("Named inputs need a reader that binds every part to the same source row.");
+    if (LossComparesRows(config.loss_type)) {
+        result.alternative = "Use Local Debug for same-split peers or Train for a larger risk set.";
+        if (config.sequence_batch.enabled || config.HasFields() || config.losses.size() > 1 ||
+            config.metric_sampling != MetricSampling::None || config.balance_classes ||
+            config.preprocessing_domain != PreprocessingDomain::Tabular || config.is_time_series)
+            refuse("Cox requires one complete, unresampled Train cohort.");
+    }
     if (config.losses.size() > 1) {
-        result.local_supported = false;
-        result.reason = OneLossFeatureRefusal(config, "Smoke Run");
-        result.alternative = "Use Preflight to check every head, then Train for joint optimization.";
-    } else if (config.sequence_batch.enabled) {
-        result.reason = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
-    } else if (LossComparesRows(config.loss_type)) {
-        result.alternative = "Use Local Debug to inspect peers from one split. Train to evaluate the full risk set.";
-        result.reason = "A bounded batch cannot guarantee complete Cox risk sets.";
-    } else if (config.HasFields()) {
-        result.reason = "Named input parts need the paired training path.";
+        const auto& plan = config.graph_plan;
+        if (!plan.available || plan.heads.size() != config.losses.size()) {
+            refuse("The compiled graph does not bind every loss head.");
+        } else for (size_t i = 0; i < plan.heads.size(); ++i) {
+            const auto& head = plan.heads[i];
+            const auto& loss = config.losses[i];
+            const auto bound = [&](int pin) {
+                return pin >= 0 && std::count_if(plan.edges.begin(), plan.edges.end(), [&](const auto& edge) {
+                    return edge.to_node_id == head.loss_node_id && edge.to_pin_id == pin;
+                }) == 1;
+            };
+            if (loss.node_id != head.loss_node_id || head.prediction_pin_id != loss.prediction_pin_id ||
+                !bound(head.prediction_pin_id) || !bound(head.label_target_pin_id))
+                refuse("Check the prediction and target links for loss #" + std::to_string(loss.node_id) + ".");
+        }
     }
     if (!result.reason.empty()) {
         result.supported = false;
@@ -269,6 +303,14 @@ std::string DebuggerRunScope(const StudioDebuggerSnapshot& session) {
 std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
     StudioDebuggerRunMode mode, const SmokeCapability& smoke, bool pipeline) {
     std::vector<StudioDebuggerStep> steps;
+    const auto add_local = [&](bool required) {
+        auto step = Step("local_debug", "Local Debug", required || smoke.local_refusal.empty());
+        if (!smoke.local_refusal.empty()) {
+            step.state = StudioDebuggerStepState::Unsupported;
+            step.detail = smoke.local_refusal;
+        }
+        steps.push_back(std::move(step));
+    };
     const auto add_smoke = [&](bool required_when_supported) {
         StudioDebuggerStep step = Step("smoke", "Smoke Run", required_when_supported);
         if (!smoke.supported) {
@@ -284,7 +326,7 @@ std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
             // In Full Workflow an unsupported Smoke Run is skipped, not failed.
             add_smoke(smoke.supported);
             if (!smoke.supported) steps.back().required = false;
-            steps.push_back(Step("local_debug", "Local Debug"));
+            add_local(false);
             steps.push_back(Step("runtime", "Runtime evidence", false));
             break;
         case StudioDebuggerRunMode::Preflight:
@@ -295,7 +337,7 @@ std::vector<StudioDebuggerStep> PlanStudioDebuggerSteps(
         case StudioDebuggerRunMode::LocalDebug:
             steps.push_back(Step("compile", "Compile"));
             steps.push_back(Step("preflight", "Preflight"));
-            steps.push_back(Step("local_debug", "Local Debug"));
+            add_local(true);
             break;
         case StudioDebuggerRunMode::SmokeRun:
             steps.push_back(Step("compile", "Compile"));

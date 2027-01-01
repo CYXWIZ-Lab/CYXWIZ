@@ -178,6 +178,164 @@ struct StudioDebuggerPanel::RunView {
         return *graph;
     }
 
+    int evidence_batch = 0, evidence_row = 0, token = 0;
+    void DrawRows(const nlohmann::json& recipe, int batch) {
+        const auto& rows = recipe.at("rows");
+        if (!rows.is_array() || rows.empty() || rows.size() > 32) return;
+        const bool risk = recipe.contains("events");
+        if (evidence_batch != batch) {
+            evidence_batch = batch;
+            evidence_row = token = 0;
+            if (risk) for (size_t i = 0; i < rows.size(); ++i)
+                if (rows[i].value("event", false)) { evidence_row = static_cast<int>(i); break; }
+        }
+        const int n = static_cast<int>(rows.size());
+        evidence_row = std::clamp(evidence_row, 0, n - 1);
+        Heading(ICON_FA_LAYER_GROUP, recipe.at("kind").get_ref<const std::string&>().c_str());
+        Note("Batch " + std::to_string(batch) + "   ·   Train   ·   Zero-based source rows");
+        auto label = [&](int i) {
+            const auto& row = rows.at(i);
+            std::string name = "Row " + std::to_string(row.at("row").get<int64_t>());
+            if (risk) name += "   t = " + Number(row.at("time").get<double>()) +
+                             (row.at("event").get<bool>() ? "   Event" : "   Censored");
+            return name;
+        };
+        // Validate all labels before entering a combo, including on older or partial recordings.
+        std::vector<std::string> names;
+        for (int i = 0; i < n; ++i) names.push_back(label(i));
+        ImGui::SetNextItemWidth(std::min(280.f, ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##TrainRow", names[evidence_row].c_str())) {
+            for (int i = 0; i < n; ++i) {
+                ImGui::PushID(i);
+                if (ImGui::Selectable(names[i].c_str(), i == evidence_row)) { evidence_row = i; token = 0; }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const auto& row = rows.at(evidence_row);
+        if (risk) {
+            const auto events = recipe.at("events").get<int>();
+            if (!events) {
+                Note("No observed events. Inspection only. C-index is unavailable.", DebuggerWarning());
+                return;
+            }
+            PairRow("Observed events", std::to_string(events));
+            if (!row.at("event").get<bool>()) {
+                Note("This row is censored. Select an event to see who was still at risk.");
+                return;
+            }
+            PairRow("At risk", std::to_string(row.at("at_risk").get<int>()) + " of " + std::to_string(n));
+            Note("Breslow ties include rows censored at the event time. Earlier exits are excluded.");
+            const auto time = row.at("time").get<double>();
+            for (int i=0; i<n; ++i) {
+                const bool included = rows.at(i).at("time").get<double>() >= time;
+                Note(names[i] + (included ? "   ·   At risk" : "   ·   Left earlier"),
+                     included ? DebuggerSuccess() : DebuggerMuted());
+            }
+        } else if (row.contains("first")) {
+            const auto span = row.value("range", std::string{});
+            Note(span.empty() ? "Target " + std::to_string(row.at("first").get<int64_t>()) + " to " +
+                std::to_string(row.at("last").get<int64_t>()) : span, DebuggerBright());
+            Note("The prepared split assigned this window to Train. Source positions precede the forecast target.");
+        } else if (recipe.contains("fields")) {
+            Note(row.value("name", std::string{}), DebuggerBright());
+            Note("Parts from the same draw. Lengths exclude padding.");
+            for (const auto& field : recipe.at("fields")) {
+                auto value = FormatShape(field.at("shape").get<std::vector<size_t>>());
+                if (field.contains("lengths"))
+                    value += "   ·   Length " + std::to_string(field.at("lengths").at(evidence_row).get<int>());
+                PairRow(field.at("name").get_ref<const std::string&>().c_str(), value);
+            }
+        } else if (row.contains("input")) {
+            const auto length = row.at("length").get<int>();
+            const auto width = recipe.at("width").get<int>();
+            const auto ignore = recipe.at("ignore").get<int64_t>();
+            const auto& ids = row.at("input");
+            const auto& labels = row.at("target");
+            if (ids.empty() || ids.size() > 32 || ids.size() != labels.size()) return;
+            PairRow("Real steps", std::to_string(length) + " of " + std::to_string(width));
+            Note("Input to target. Ignored positions use " + std::to_string(ignore) + "." +
+                 (width > 32 ? " Showing the first 32 positions." : ""));
+            token = std::clamp(token, 0, static_cast<int>(ids.size()) - 1);
+            for (int i=0; i<static_cast<int>(ids.size()); ++i) {
+                auto cell = std::to_string(ids[i].get<int64_t>()) + " > " + std::to_string(labels[i].get<int64_t>());
+                if (i) SameLineIfFits(ui::ButtonWidth(cell.c_str(),ui::ButtonSize::Small));
+                ImGui::PushID(i);
+                if (ui::GhostButton(cell.c_str(),true,nullptr,token==i)) token=i;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect token %d and whether it contributes to the loss", i);
+                ImGui::PopID();
+            }
+            const bool counted = labels[token].get<int64_t>() != ignore;
+            PairRow(("Token " + std::to_string(token)).c_str(), counted ? "In loss" :
+                    token >= length ? "Padding" : "Ignored", counted ? DebuggerSuccess() : DebuggerMuted());
+        }
+    }
+
+    static void DrawContribution(const nlohmann::json& part) {
+        if (part.contains("out"))
+            Note("Prediction #" + std::to_string(part.at("producer").get<int>()) +
+                "   OUT " + std::to_string(part.at("out").get<int>()) +
+                " to IN " + std::to_string(part.at("in").get<int>()) +
+                "   ·   Target IN " + std::to_string(part.at("target_pin").get<int>()));
+        const auto target = part.value("target", std::string{});
+        PairRow(target.empty() ? "Target" : target.c_str(), FormatShape(part.at("target_shape").get<std::vector<size_t>>()));
+        const double raw = part.at("loss").get<double>(), weight = part.at("weight").get<double>();
+        PairRow("Contribution", Number(raw) + " × " + Number(weight) + " = " + Number(raw * weight));
+    }
+
+    void DrawRecipe(StudioDebuggerPanel& panel, bool recorded) {
+        if (!recorded) {
+            const auto* cfg = panel.live_compile_ && panel.live_compile_->UpToDate() ? panel.live_compile_->Config() : nullptr;
+            if (!cfg) return;
+            if (cfg->losses.size() > 1) {
+                if (BeginCard("Objectives")) {
+                    Heading(ICON_FA_LAYER_GROUP, "Training objectives");
+                    for (const auto& part : cfg->losses) {
+                        const auto id = "Loss #" + std::to_string(part.node_id);
+                        if (ui::LinkButton(id.c_str())) PickNode(panel,part.node_id,false);
+                        SameLineIfFits(135);
+                        Note(part.label + "   × " + Number(part.weight));
+                    }
+                    Note("Smoke checks every connected head in one backward pass and one temporary update per batch.");
+                }
+                EndCard();
+            }
+            if (cfg->is_time_series) Note("Only windows marked Train by the chronological split can enter Smoke.");
+            if (cfg->sequence_batch.enabled) Note("Inspect token targets and excluded positions after a Train batch is prepared.");
+            if (cfg->HasFields()) Note("Each connected input and target must come from the same source row.");
+            if (cfg->loss_type == ::gui::NodeType::CoxLoss)
+                Note("The complete Train cohort must fit one batch of up to 32. A smaller target never removes peers.");
+            return;
+        }
+        const int batch = panel.smoke_batch_;
+        const auto* input = BatchRecord(panel.session_, "SmokeRun.BatchInput", batch);
+        const auto* loss = BatchRecord(panel.session_, "SmokeRun.Loss", batch);
+        if (input && input->payload.contains("recipe")) {
+            if (BeginCard("Recipe")) {
+                try { DrawRows(input->payload.at("recipe"), batch); }
+                catch (const nlohmann::json::exception&) { Note("Incomplete row evidence.", DebuggerWarning()); }
+            }
+            EndCard();
+        }
+        if (!loss || !loss->payload.contains("objectives")) return;
+        if (BeginCard("Objectives")) {
+            Heading(ICON_FA_LAYER_GROUP,"Training objectives");
+            Note("Batch " + std::to_string(batch) + "   ·   Each loss is reduced separately before weighting.");
+            try {
+                for (const auto& part : loss->payload.at("objectives")) {
+                    const int id = part.at("id").get<int>();
+                    const auto link = "Loss #" + std::to_string(id);
+                    if (ui::LinkButton(link.c_str())) PickNode(panel,id,true);
+                    SameLineIfFits(120);
+                    Note(part.at("label").get<std::string>(), DebuggerBright());
+                    DrawContribution(part);
+                }
+                PairRow("Weighted total", Number(loss->payload.at("loss").get<double>()),DebuggerAccentText());
+            } catch (const nlohmann::json::exception&) { Note("Incomplete objective evidence.", DebuggerWarning()); }
+        }
+        EndCard();
+    }
+
     void PickNode(StudioDebuggerPanel& panel, int id, bool recorded) {
         if (recorded) {
             panel.SelectGraphNode(id);
@@ -280,7 +438,9 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
     const auto held_out = studio_counts::Add(val, test);
     const auto total = studio_counts::Add(train, held_out);
     const int size = smoke_capability_.batch_size;
-    const auto count = first ? result.samples_seen :
+    const auto* cfg = !recorded && live_compile_ && live_compile_->UpToDate() ? live_compile_->Config() : nullptr;
+    const bool risk_set = cfg && cfg->loss_type == ::gui::NodeType::CoxLoss;
+    const auto count = first ? result.samples_seen : risk_set ? size :
         size > 0 ? ((static_cast<std::int64_t>(smoke_target_) + size - 1) / size) * size : 0;
     auto& view = *run_view_;
     const auto showBatch = [&](int batch) {
@@ -359,7 +519,9 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
             }
             const auto seed = Read(first->payload, "split_seed");
             RightAlignOnLine(100.f);
-            Note(seed ? "Seed " + std::to_string(*seed) : "Supplied files");
+            Note(first->payload.contains("chronological") ? "Chronological" :
+                 seed ? "Seed " + std::to_string(*seed) : "Supplied files");
+            if (first->payload.contains("drop_last")) Note("Drop last is on. Incomplete Train batches are excluded.");
         }
         if (!first) {
             Note("The run measures available Train samples after splitting and exclusions. Only whole batches are checked.");
@@ -372,7 +534,8 @@ void StudioDebuggerPanel::RenderTrainingSubset(bool recorded) {
                 if (i > 1) SameLineIfFits(ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small));
                 if (ui::GhostButton(label.c_str(), true, nullptr, view.selection == RunView::Selection::Batch && smoke_batch_ == i))
                     showBatch(i);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect %d Train samples, shapes, loss, gradients and timing", batches[i-1]);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect %llu Train samples, shapes, loss, gradients and timing",
+                    static_cast<unsigned long long>(batches[i-1]));
             }
             SameLineIfFits(136);
             if (ui::LinkButton("Open in Data")) SelectSection(StudioDebuggerSection::Data);
@@ -562,10 +725,12 @@ bool StudioDebuggerPanel::RenderRunSummary() {
         Note(recorded ? FindStep(session_,"smoke")->detail : smoke_capability_.reason + " " + smoke_capability_.alternative);
         if (ui::LinkButton("Open Preflight")) { run_mode_ = Mode::Preflight; ShowRunPlan(); return false; }
     }
-    if (smoke && !unavailable) {
+    if (smoke && !unavailable && (!recorded || BatchRecord(session_, "SmokeRun.BatchInput", 1))) {
         RenderTrainingSubset(recorded);
         if (recorded) RenderRunGallery();
     }
+    if (smoke || run_mode_ == Mode::LocalDebug || run_mode_ == Mode::Preflight)
+        view.DrawRecipe(*this, recorded);
     if (run_mode_ == Mode::Preflight) RenderRunReadiness(recorded);
     if (run_mode_ == Mode::LocalDebug || run_mode_ == Mode::FullWorkflow) {
         if (BeginCard("LocalResult")) {
@@ -589,9 +754,10 @@ bool StudioDebuggerPanel::RenderRunSummary() {
                     PairRow("Optimizer", Time(d.optimizer_step_ms));
                 }
                 if (ui::LinkButton("Inspect layers")) SelectSection(StudioDebuggerSection::Model);
-            } else if (!recorded && !smoke_capability_.local_supported)
-                Note("Local Debug requires one objective. Use Preflight to check every head.", DebuggerWarning());
-            else Note(local ? local->detail : "Uses the selected input when supported. A synthetic fallback is identified in the result.");
+            } else if (!recorded && !smoke_capability_.local_refusal.empty()) {
+                Note(smoke_capability_.local_refusal, DebuggerWarning());
+                if (ui::LinkButton("Review in Preflight")) { run_mode_ = Mode::Preflight; ShowRunPlan(); }
+            } else Note(local ? local->detail : "Uses the selected input when supported. A synthetic fallback is identified in the result.");
         }
         EndCard();
     }
@@ -600,9 +766,11 @@ bool StudioDebuggerPanel::RenderRunSummary() {
             Heading(ICON_FA_CHART_LINE, "Runtime evidence");
             const auto* runtime = recorded ? FindStep(session_, "runtime") : nullptr;
             const auto& trace = session_.training_trace;
-            Note(runtime ? runtime->detail : Scope(Mode::RuntimeTrace));
+            if (!runtime) Note(Scope(Mode::RuntimeTrace));
+            else if (!runtime->detail.empty())
+                Note(trace.available ? "At check time · " + runtime->detail : runtime->detail);
             if (runtime && trace.available) {
-                PairRow("Training run",trace.run_id);
+                PairRow("Attached training run",trace.run_id);
                 PairRow("Recent events",std::to_string(trace.recent_events.size()));
                 PairRow("Data loader events",std::to_string(trace.loader_events.size()));
                 PairRow("Device transfers",trace.transfer_event_count ? std::to_string(trace.transfer_event_count) : "None recorded");
@@ -704,7 +872,27 @@ void StudioDebuggerPanel::RenderRunOutline() {
 }
 
 bool StudioDebuggerPanel::RenderRunInspectorDetails() {
-    if (!run_view_ || selected_graph_node_ >= 0 || !canvas_node_title_.empty()) return false;
+    if (!run_view_) return false;
+    if (selected_graph_node_ >= 0 && has_session_ && !run_view_->plan && session_.mode == run_mode_ &&
+        selected_trace_index_ < 0) {
+        const auto* loss = BatchRecord(session_, "SmokeRun.Loss", smoke_batch_);
+        if (loss && loss->payload.contains("objectives")) {
+            try {
+                for (const auto& part : loss->payload.at("objectives")) {
+                    if (part.at("id").get<int>() != selected_graph_node_) continue;
+                    RenderInspectorHeader();
+                    Note("Batch " + std::to_string(smoke_batch_) + "   ·   Recorded objective");
+                    RunView::DrawContribution(part);
+                    PairRow("Weighted total", Number(loss->payload.at("loss").get<double>()), DebuggerAccentText());
+                    return true;
+                }
+            } catch (const nlohmann::json::exception&) {
+                Note("Incomplete objective evidence.", DebuggerWarning());
+                return true;
+            }
+        }
+    }
+    if (selected_graph_node_ >= 0 || !canvas_node_title_.empty()) return false;
     auto& view = *run_view_;
     const bool recorded = has_session_ && !view.plan;
     const auto& result = session_.smoke_result;
@@ -756,8 +944,12 @@ bool StudioDebuggerPanel::RenderRunInspectorDetails() {
         ImGui::Spacing();
         if (BeginCard("BatchShapes")) {
             CardHeading("Tensor shapes");
-            PairRow("Inputs", FormatShape(input.input_shape));
-            PairRow("Targets", FormatShape(input.output_shape));
+            if (input.input_shape.empty() && input.payload.contains("recipe"))
+                Note("See Paired inputs for each field and its lengths.");
+            else {
+                PairRow("Inputs", FormatShape(input.input_shape));
+                PairRow("Targets", FormatShape(input.output_shape));
+            }
             if (loss) PairRow("Predictions", FormatShape(loss->input_shape));
         }
         EndCard();
@@ -791,8 +983,8 @@ bool StudioDebuggerPanel::RenderRunInspectorDetails() {
         if (!step) for (const auto& s : plan) if (s.id == view.step) step = &s;
         if (step) {
             Heading(ICON_FA_LIST_CHECK, step->name.c_str());
-            DebuggerStatusPill(recorded ? StudioDebuggerStepStateLabel(step->state) : "Planned",
-                                recorded ? StudioDebuggerStepStateTone(step->state) : DebuggerTone::Info);
+            DebuggerStatusPill(recorded || step->state == State::Unsupported ? StudioDebuggerStepStateLabel(step->state) : "Planned",
+                                recorded || step->state == State::Unsupported ? StudioDebuggerStepStateTone(step->state) : DebuggerTone::Info);
             Note(StepHelp(step->id));
             ImGui::Spacing();
             if (recorded && step->seconds > 0) PairRow("Elapsed", Time(step->seconds * 1000));

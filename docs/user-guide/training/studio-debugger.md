@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-27
+last_reviewed: 2027-01-01
 related:
   - layer-capture.md
   - inspect-layers.md
@@ -57,7 +57,7 @@ and [watch tensors and pause training](../../tutorials/studio-debugger-watches.m
 | **Full Workflow** | Compiles and checks the graph once, runs supported Smoke and Local checks and inspects runtime evidence. A blocked Preflight prevents model execution. |
 | **Preflight** | Checks configuration, shapes and loss. On images, optional **Data Pipeline Check** prepares one Train batch and stops before the model. Preparation can decode and cache the dataset. |
 | **Local Debug** | Checks the selected item, activations, loss, gradients and optimizer on the selected device. Timings measure elapsed host time. Check the sample source for synthetic input. |
-| **Smoke Run** | Uses real Train batches with a temporary model and optimizer on supported image, audio, tabular and prepared text graphs. |
+| **Smoke Run** | Uses real Train batches with a temporary model and optimizer on supported image, audio, tabular, forecast and text graphs. |
 | **Runtime Trace** | Inspects existing training events, transfers, synchronizations, fallbacks and crash evidence without running the graph. |
 
 Hover or focus a mode for help. The information icon keeps the explanation
@@ -84,6 +84,29 @@ was limited. Inspect the step details to see which checks ran.
    saved pixels without reopening source paths. If the gallery is missing
    or damaged, the batch measurements remain available.
 
+### Inspect the selected Smoke batch
+
+The checks depend on the compiled graph. Use **Overview** to choose a
+batch, then inspect the detail that applies to your graph.
+
+| Detail | What to check |
+| --- | --- |
+| **Forecast windows** | Each target belongs to Train according to the prepared chronological split. Windows excluded by the split stay out. |
+| **Next token** or **Token tags** | Select a position to check its actual target and whether it counts in the loss. The first 32 positions per row are retained. |
+| **Paired inputs** | Compare the lengths of named parts from one source row. The speech reader validates durations against decoded audio when the graph uses supplied durations. |
+| **Training objectives** | Compare each reduced loss, its weight and its contribution. All heads must have valid bindings. The debugger takes one joint backward pass and temporary update per batch. |
+| **Cox risk set** | Choose an event. Rows still under observation at its time contribute, including a row censored at that time. Earlier exits do not. |
+
+**Cox Loss** requires the complete Train cohort in one Smoke batch.
+The graph's batch size and the 32-row cap both apply. A target of one
+still requires every peer. If the cohort is larger, use **Train**. If
+all rows are censored or no event has a peer, there is no informative
+comparison. The debugger skips the update. A zero gradient in this case
+cannot diagnose the model.
+
+A run can retain filenames, token IDs, target values and source row
+numbers. Treat the recording as sensitive when the training data is sensitive.
+
 ## Which sample runs
 
 Local Debug usually runs one item forward and backward. **Sample 7** is item 7 of the dataset (row, image or clip), in
@@ -98,10 +121,13 @@ for example *row 7 of blobs, test* or *image 5 of cat_dog, train*. Images,
 tables in memory or on disk, sparse features and audio work this way.
 For a text classifier with a tokenizer before **Data Split**, the selected
 row comes from the prepared table. Local Debug uses the token width,
-target column and split produced by the graph. Token
-tagging sequences and data loaded through the older dataset path run a
-synthetic sample instead; the Sample line then says *a synthetic sample
-(seed 1337)* and a warning gives the reason. Data that a reopened project
+target column and split produced by the graph. For sequence tagging
+and next-token graphs, use **Smoke Run** to inspect actual targets
+and ignored positions. **Local Debug** cannot select a masked sequence.
+**Full Workflow** marks that step unavailable and keeps the Smoke result.
+The older dataset path can still use a synthetic sample. In that case,
+the Sample line says *a synthetic sample (seed 1337)* and a warning
+gives the reason. Data that a reopened project
 has not loaded yet loads first, as for Train.
 
 For **Cox Loss**, Local Debug uses the selected row and up to 31 peers
@@ -255,6 +281,11 @@ Under the debugger's status line:
   run, **Saved session** describes that run. The canvas result still
   describes the graph you have open.
 
+If the graph cannot run **Local Debug**, use the main toolbar's **Train**
+button or F5 after reviewing the available checks. A project that requires
+Local Debug before training still blocks that action. A successful **Smoke
+Run** does not satisfy that requirement.
+
 **Saved runs** (top right) reopens an earlier run from the project's run
 store. **Full size** (the expand button beside it) gives the debugger the
 whole width: it hides the side panels (Asset Browser, Nodes, Patterns,
@@ -292,10 +323,9 @@ opens:
 
 - **Run is disabled, "The graph editor is not available"**: no graph is
   open on the canvas. Open or create one.
-- **Smoke Run** can be unavailable when the graph needs chronological
-  windows, **Sequence Batcher**, named input parts, multiple losses or
-  complete Cox risk sets. Read the mode explanation and use **Preflight**.
-  Use **Train** for joint optimization of multiple losses.
+- **Smoke Run** can be unavailable when a split, mask, target or paired
+  source cannot be verified. Check **Preflight** and the graph's bindings.
+  Preference pairs need a reference model and a full training run.
 - **The Sample line says "a synthetic sample"**: the data cannot hand over
   one item by number (token tagging, the older dataset path). The run still
   checks shapes and gradients, on generated values.

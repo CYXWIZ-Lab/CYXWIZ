@@ -275,7 +275,7 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
     }
     // Text steps can produce token columns even when the general pipeline
     // flag is false. Always follow the graph feeder in that case, as Train does.
-    if ((config.training_data_needs_pipeline_run || text) && request.nodes && request.links) {
+    if ((config.training_data_needs_pipeline_run || text || config.is_time_series || config.sequence_batch.enabled) && request.nodes && request.links) {
         const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
         if (feeder >= 0) {
             const auto prepared = PrepareStepResult(*request.nodes, *request.links, feeder, registry, request.roots,
@@ -287,7 +287,7 @@ std::string PrepareDebugTable(TrainingConfiguration& config, const DebugSampleRe
             dataset = prepared.dataset;
             if (prepared_node && (prepared.ran || prepared.from_disk)) *prepared_node = feeder;
         }
-        if (text && dataset == config.dataset_name && !registry.IsSparseFeatureDataset(dataset))
+        if (text && !config.sequence_batch.enabled && dataset == config.dataset_name && !registry.IsSparseFeatureDataset(dataset))
             return "Text reaches the model untokenized. Add a tokenizer or vectorizer.";
     }
     auto& train = config.dataset_roles.train;

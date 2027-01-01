@@ -341,7 +341,7 @@ void MainWindow::RenderCompileResultPopup() {
         if (show_debug) right += spacing + cyxwiz::ui::ButtonWidth(run_debug_label, cyxwiz::ui::ButtonSize::Regular);
         cyxwiz::ui::SameLineRight(right);
         if (show_debug) {
-            if (cyxwiz::ui::SecondaryButton(run_debug_label, !local_debug_.running, "Local Debug is running",
+            if (cyxwiz::ui::SecondaryButton(run_debug_label, !local_debug_.running, "Studio Debugger is busy",
                                             cyxwiz::ui::ButtonSize::Regular))
                 run_debug = true;
             ImGui::SameLine();

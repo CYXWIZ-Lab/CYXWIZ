@@ -53,6 +53,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../src/core/smoke_run_executor.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -684,6 +685,18 @@ int main(int argc, char** argv) {
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
         const Example example = Open();
+        if (arguments.size() == 1 && arguments.front() == "--smoke") {
+            auto config = CompileExample(example);
+            config.dataset_name = config.dataset_roles.train.dataset_name = example.dataset;
+            const auto result = cyxwiz::SmokeRunExecutor{}.Run(
+                config, example.graph.nodes, example.graph.links, "paired-speech", 1);
+            Check(result.success && result.batches_seen == 1, "speech Smoke Run: " + result.summary);
+            const auto& recipe = result.traces.at(0).payload.at("recipe");
+            Check(recipe.at("kind") == "Paired inputs" && recipe.at("fields").size() >= 3 &&
+                  result.traces.at(1).payload.at("objectives").size() == kLosses, "all speech fields and heads");
+            std::cout << "Paired Smoke passed: " << result.summary << "\n";
+            return 0;
+        }
         if (arguments.size() == 2 && arguments[0] == "--write-export") {
             fs::create_directories(arguments[1]);
             const auto exported = ExportOf(example);

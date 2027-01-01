@@ -256,8 +256,9 @@ hear something else now. Train again.
 ## Limits
 
 - A graph trains on clean clips or on labels, not on both.
-- Local Debug, Smoke Run and Explain run one loss, so they refuse a graph with
-  both losses. Cross-Validation does not take these graphs.
+- **Local Debug** and **Explain** require one loss. Use **Smoke Run**
+  to check supported batches with both loss bindings. Cross-Validation
+  does not take these graphs.
 - Run Test keeps no cleaned sounds, so there are no predictions to export. To
   hear the model, use **Tools > Clean a Recording**.
 - **Clean a Recording** cleans one file at a time, and writes WAV only.

@@ -382,8 +382,10 @@ int main() {
     Check(!LocalDebugStart(d, 0).enabled && Has(LocalDebugStart(d, 0).reason, "canvas is empty"),
           "not on an empty canvas");
     d.running = true;
-    Check(LocalDebugChip(d).tone == Tone::Busy, "a run in progress");
-    Check(!LocalDebugStart(d, 12).enabled && Has(LocalDebugStart(d, 12).reason, "already going"),
+    chip = LocalDebugChip(d);
+    Check(chip.tone == Tone::Busy && chip.label == "Busy" && chip.headline == "Studio Debugger is busy",
+          "a busy debugger need not be running the Local step");
+    Check(!LocalDebugStart(d, 12).enabled && Has(LocalDebugStart(d, 12).reason, "current Studio Debugger run"),
           "a second Local Debug cannot start while one runs");
 
     // Train: enabled with the debug state in its tooltip, or disabled with the reason.
@@ -395,6 +397,9 @@ int main() {
     auto train = TrainState(t);
     Check(train.enabled && Has(train.tooltip, "No Local Debug (F6) on this graph yet"),
           "no debug yet: Train runs, the tooltip says so");
+    t.debug.running = true;
+    Check(Has(TrainState(t).tooltip, "Studio Debugger is busy"), "other checks do not imply Local Debug");
+    t.debug.running = false;
     t.busy = "a Data Input is loading its data";
     train = TrainState(t);
     Check(!train.enabled && train.disabled_reason == "Train waits while a Data Input is loading its data. It can start when that ends.",

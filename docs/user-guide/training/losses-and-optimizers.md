@@ -163,10 +163,10 @@ optimizer's **Loss** input, which takes any number of links.
 - One loss of a weight other than 1: every export writes it (PyTorch
   `loss = 0.5 * criterion(...)`, TensorFlow and Keras
   `loss_weights=[0.5]`, PyCyxWiz `loss = 0.5 * loss_fn(...)`).
-- Local Debug, Smoke Run and Explain run one loss: they refuse a graph with
-  several and name its losses. It trains and tests in training and
-  **Run Test**. On a graph with one loss, Local Debug and Smoke Run show
-  and step that loss without its weight.
+- **Local Debug** and **Explain** require a single loss. **Smoke Run**
+  checks supported graphs with multiple losses. It uses every connected
+  target and applies the weights in one joint update per batch. Select a
+  batch in **Overview** to inspect each contribution.
 
 ## The loss and the last activation
 

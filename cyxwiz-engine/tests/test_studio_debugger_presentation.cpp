@@ -92,19 +92,29 @@ void TestSmokeCapabilityBeforeDispatch() {
     Check(image.supported && image.image_pipeline && image.batch_size == 32, "image Train batches bounded");
     graph.losses.resize(2);
     const auto heads = CompiledSmokeCapability(graph);
-    Check(!heads.supported && !heads.local_supported && heads.image_pipeline, "pipeline independent of head count");
+    Check(!heads.supported && !heads.local_refusal.empty() && heads.image_pipeline, "pipeline independent of head count");
     graph.losses.clear();
     graph.preprocessing_domain = PreprocessingDomain::Tabular;
     graph.loss_type = gui::NodeType::CoxLoss;
     const auto risk = CompiledSmokeCapability(graph);
-    Check(!risk.supported && risk.local_supported && risk.alternative.find("Local Debug") != std::string::npos,
+    Check(risk.supported && risk.local_refusal.empty() && risk.alternative.find("Local Debug") != std::string::npos,
           "a local comparison is available even when Smoke cannot cover the risk set");
     graph.loss_type = gui::NodeType::MSELoss;
     graph.sequence_batch.enabled = true;
-    Check(!CompiledSmokeCapability(graph).supported, "sequence masks not supported");
+    const auto tokens = CompiledSmokeCapability(graph);
+    Check(tokens.supported && !tokens.local_refusal.empty(), "only Smoke has a real token reader");
+    const auto workflow = PlanStudioDebuggerSteps(StudioDebuggerRunMode::FullWorkflow, tokens, false);
+    Check(workflow.at(3).state == StudioDebuggerStepState::Unsupported && !workflow.at(3).required &&
+          workflow.at(3).detail == tokens.local_refusal, "Full Workflow skips synthetic sequence labels");
+    const auto local = PlanStudioDebuggerSteps(StudioDebuggerRunMode::LocalDebug, tokens, false);
+    Check(local.back().state == StudioDebuggerStepState::Unsupported && local.back().required,
+          "standalone Local cannot claim a token check");
+    graph.loss_type = gui::NodeType::PreferencePairLoss;
+    Check(!CompiledSmokeCapability(graph).supported, "a chosen answer alone cannot verify preference loss");
+    graph.loss_type = gui::NodeType::MSELoss;
     graph.sequence_batch.enabled = false;
     graph.is_time_series = true;
-    Check(!CompiledSmokeCapability(graph).supported, "window membership required");
+    Check(CompiledSmokeCapability(graph).supported, "forecast reader checks chronological membership");
     Check(!EvaluateSmokeCapability("").supported, "unknown domain is not supported");
     TrainingTraceSummary summary;
     summary.available = true;
@@ -115,7 +125,8 @@ void TestSmokeCapabilityBeforeDispatch() {
 }
 
 void TestStepPlans() {
-    const auto windows = EvaluateSmokeCapability("Time series");
+    Check(EvaluateSmokeCapability("Time series").supported, "windowed data can be checked");
+    const auto windows = EvaluateSmokeCapability("Unknown");
     Check(PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, windows).size() == 2, "configuration only");
     const auto image = EvaluateSmokeCapability("Image");
     const auto check = PlanStudioDebuggerSteps(StudioDebuggerRunMode::Preflight, image, true);
@@ -126,7 +137,7 @@ void TestStepPlans() {
     for (const auto& step : full) {
         if (step.id == "smoke") {
             smoke_found = true;
-            Check(step.state == StudioDebuggerStepState::Unsupported, "window smoke step pre-marked unsupported");
+            Check(step.state == StudioDebuggerStepState::Unsupported, "unknown domain pre-marked unsupported");
             Check(!step.required, "unsupported smoke step is optional in Full Workflow");
         }
         if (step.id == "runtime") Check(!step.required, "runtime evidence is optional in Full Workflow");
@@ -137,7 +148,7 @@ void TestStepPlans() {
     Check(smoke_only.back().id == "smoke" && smoke_only.back().required,
           "Smoke Run mode keeps smoke required");
     Check(AggregateStudioDebuggerOutcome(smoke_only, false, false) == StudioDebuggerOutcome::Unsupported,
-          "Smoke Run on window graph is Unsupported before running");
+          "Smoke Run with no known source is Unsupported before running");
 
     const auto runtime = PlanStudioDebuggerSteps(StudioDebuggerRunMode::RuntimeTrace, windows);
     Check(runtime.size() == 1 && runtime[0].required, "Runtime Trace requires runtime evidence");

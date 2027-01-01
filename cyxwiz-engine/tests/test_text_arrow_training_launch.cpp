@@ -17,6 +17,7 @@
 #include <arrow/api.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -117,6 +118,76 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     return config;
 }
 
+void CheckGroupedSmoke(const std::filesystem::path& dir) {
+    using namespace cyxwiz;
+    auto config = MakeTrainingConfig(dir);
+    config.preprocessing_domain = PreprocessingDomain::Tabular;
+    config.train_ratio = 1.f;
+    config.val_ratio = config.test_ratio = 0.f;
+    config.batch_size = 5;
+    config.input_size = config.output_size = config.layers.front().units = 1;
+    config.input_shape = {1};
+    config.layers.front().input_shape = config.layers.front().output_shape = {1};
+    config.target.value_kind = TargetValueKind::TimeToEvent;
+    config.target.event_column = "event";
+    config.loss_type = gui::NodeType::CoxLoss;
+    auto table = [](const std::vector<int>& events, bool forecast, bool marked) {
+        arrow::FloatBuilder x, y, flags;
+        arrow::Int8Builder split;
+        arrow::Int64Builder first, last;
+        for (int i = 0; i < 5; ++i) {
+            const float times[] = {5,3,8,3,1};
+            Check(x.Append(static_cast<float>(i)).ok() && y.Append(times[i]).ok() &&
+                  flags.Append(static_cast<float>(events[i])).ok() &&
+                  split.Append(static_cast<int8_t>(i == 1 ? -1 : i == 4 ? 1 : 0)).ok() &&
+                  first.Append(i+2).ok() && last.Append(i+2).ok(), "grouped table");
+        }
+        std::vector<std::shared_ptr<arrow::Array>> a{x.Finish().ValueOrDie(), y.Finish().ValueOrDie()};
+        std::vector<std::string> names{"x", "y"};
+        auto add = [&](auto& b, const std::string& name) {
+            a.push_back(b.Finish().ValueOrDie());
+            names.push_back(name);
+        };
+        if (!forecast) add(flags,"event");
+        else {
+            add(first,"__target_start_index");
+            add(last,"__target_end_index");
+            if (marked) add(split,"__partition__");
+        }
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        for (size_t j=0; j<a.size(); ++j) fields.push_back(arrow::field(names[j],a[j]->type()));
+        return arrow::Table::Make(arrow::schema(fields),a);
+    };
+    const auto run = [&](const std::string& name, bool event, bool marked = true) {
+        auto rows = table({0,event?1:0,0,0,0}, config.is_time_series, marked);
+        DataRegistry::Instance().RegisterArrowTable(rows, name);
+        config.dataset_name = config.dataset_roles.train.dataset_name = name;
+        config.dataset_roles.train.label_column = "y";
+        return SmokeRunExecutor{}.Run(config, {}, {}, name, 1);
+    };
+    auto risk = run("smoke_tied",true);
+    Check(risk.success && risk.samples_seen == 5 && risk.batches_seen == 1, "complete risk set: " + risk.summary);
+    Check(risk.traces.at(0).payload.at("recipe").at("rows").at(1).at("at_risk") == 4 &&
+          !risk.traces.at(1).payload.contains("accuracy"), "tie included and no fabricated accuracy");
+    auto censored = run("smoke_censored",false);
+    Check(!censored.supported && !censored.success && censored.traces.size() == 1 &&
+          censored.summary.find("no observed events") != std::string::npos, "censored inspection: " + censored.summary);
+    config.batch_size = 4;
+    auto over = run("smoke_oversize",true);
+    Check(!over.supported && !over.success && over.traces.empty(), "never truncate a risk set");
+    config.loss_type = gui::NodeType::MSELoss;
+    config.target.value_kind = TargetValueKind::Continuous;
+    config.target.event_column.clear();
+    config.is_time_series = true;
+    auto forecast = run("smoke_windows",false);
+    Check(forecast.success && forecast.train_samples == 3 && forecast.samples_seen == 3, "forecast: " + forecast.summary);
+    const auto& rows = forecast.traces.at(0).payload.at("recipe").at("rows");
+    Check(rows.at(1).at("row") == 2 && rows.at(2).at("first") == 5, "respect excluded and held-out rows");
+    auto missing = run("smoke_unmarked",false,false);
+    Check(!missing.supported && !missing.success, "no ratio fallback for missing window proof");
+    std::cout << "Grouped Smoke passed for tied, censored, oversized and partitioned windows\n";
+}
+
 void CheckPreparedNumericRows(const std::filesystem::path& dir) {
     using namespace cyxwiz;
     const ScopedDebugRunRootOverrideForTesting sandbox(dir / "f6_runs");
@@ -192,6 +263,19 @@ void CheckPreparedNumericRows(const std::filesystem::path& dir) {
             options.preparation = &h;
             const auto smoke = SmokeRunExecutor{}.Run(smoke_config, nodes, links, "numeric-smoke", 8, options);
             Check(smoke.success && smoke.batches_seen == 1, "numeric Smoke Run: " + smoke.summary);
+            if (std::getenv("CYXWIZ_BENCH_SMOKE")) {
+                options.preparation = nullptr;
+                for (int repeat = 0; repeat < 9; ++repeat) {
+                    const auto begin = std::chrono::steady_clock::now();
+                    auto run = SmokeRunExecutor{}.Run(smoke_config, nodes, links, "numeric-bench", 40, options);
+                    const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin);
+                    Check(run.success && run.samples_seen == 40 && run.batches_seen == 5, run.summary);
+                    size_t bytes = 0;
+                    for (const auto& record : run.traces) bytes += record.payload.dump().size();
+                    std::cout << "Smoke benchmark repeat=" << repeat << " batches=5 samples=40 ms="
+                              << ms.count() << " trace_payload=" << bytes << "\n";
+                }
+            }
             Check(h.Valid() && h.At(h.selected) && h.At(h.selected)->part == 0 && h.fitted == 40 && h.selected < 40 &&
                       h.columns.front().normalized && std::abs(h.columns.front().mean - 20) < 1e-5,
                   "Smoke uses an observed Train row and measured normalization");
@@ -341,6 +425,7 @@ int main() {
     std::filesystem::current_path(work_dir);
     Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested device");
     CheckPreparedNumericRows(work_dir);
+    CheckGroupedSmoke(work_dir);
     CheckPreparedTextSplit(work_dir);
 
     // The step before training runs in the pipeline run (TOFIX178 S0-e),

@@ -156,6 +156,8 @@
 #include "../core/debug_session_manager.h"
 #include "../core/preflight_validator.h"
 #include "../core/smoke_run_executor.h"
+#include "../core/smoke_run_recipe.h"
+#include "../core/debug_numerics.h"
 #include "../core/debug_recommendation_engine.h"
 #include "../core/debug_gradient_health_analyzer.h"
 #include "../core/debug_loss_metric_explainer.h"
@@ -4889,7 +4891,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         if (!same_as_last_debug) {
             const bool strict = cyxwiz::core::EngineConfig::Instance()
                                     .RequireDebugBeforeTrain();
-            const std::string msg =
+            // Never recommend an unavailable action. An explicit Local Debug
+            // requirement still blocks training, even if Smoke has passed.
+            const auto refusal = cyxwiz::CompiledSmokeCapability(config).local_refusal;
+            const std::string msg = !refusal.empty() ? refusal :
                 local_debug_.outcome == DebugOutcome::NotRun
                     ? "No Local Debug (F6) run on this graph yet. Consider running one before Train."
                 : current_graph_hash != local_debug_graph_hash_
@@ -4898,16 +4903,19 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             const cyxwiz::IssueLevel lvl = strict
                 ? cyxwiz::IssueLevel::Error
                 : cyxwiz::IssueLevel::Warning;
-            compile_result_issues_.push_back(
-                {lvl, -1, "", msg, cyxwiz::errors::Ui::InvalidWorkflowState});
+            if (strict || refusal.empty())
+                compile_result_issues_.push_back(
+                    {lvl, -1, "", msg, cyxwiz::errors::Ui::InvalidWorkflowState});
             if (strict) {
                 compile_result_success_ = false;
-                blocked("this project requires a Local Debug (F6) run first");
+                blocked(refusal.empty() ? "this project requires a Local Debug (F6) run first"
+                                        : "Local Debug is required before training. " + refusal);
                 spdlog::error("StartTrainingFromGraph: blocked by "
                               "require_debug_before_train (hash mismatch)");
                 return;
             }
-            spdlog::warn("StartTrainingFromGraph: {}", msg);
+            if (refusal.empty()) spdlog::warn("StartTrainingFromGraph: {}", msg);
+            else spdlog::info("StartTrainingFromGraph: {}", refusal);
         }
 
         // Kept with the trained model: a later edit shows it out of date. The
@@ -5734,7 +5742,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         cyxwiz::GraphCompiler compiler;
         config = compiler.Compile(nodes, links);
         compile_completed = true;
-        session.graph_domain = cyxwiz::StudioDebuggerDomainLabel(config.preprocessing_domain);
+        session.graph_domain = cyxwiz::StudioDebuggerDomainLabel(
+            config.is_time_series ? cyxwiz::PreprocessingDomain::TimeSeries : config.preprocessing_domain);
         session.issues = config.issues;
         compile_success = config.is_valid;
         if (compile_success) {
@@ -5885,10 +5894,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     // Smoke capability from the compiled domain, before Smoke is dispatched.
     const cyxwiz::SmokeCapability smoke_capability =
         cyxwiz::CompiledSmokeCapability(config);
-    if (run_local_debug && !smoke_capability.local_supported) {
+    if (run_local_debug && !smoke_capability.local_refusal.empty()) {
         auto* local = find_step("local_debug");
         local->state = cyxwiz::StudioDebuggerStepState::Unsupported;
-        local->detail = cyxwiz::OneLossFeatureRefusal(config, "Local Debug");
+        local->detail = smoke_capability.local_refusal;
         local->required = !run_full;
         run_local_debug = false;
     }
@@ -5998,6 +6007,9 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                            result.success ? State::Passed : State::Failed;
         session.studio_events.push_back({run_id, NowLocalTimestampForDebugStore(), session.graph_hash,
             config.data_source_node_id, phase, cyxwiz::StudioDebuggerStepStateKey(state), result.summary});
+        if (run_full && state == State::Unsupported) {
+            if (auto* skipped = find_step(id)) skipped->required = false;
+        }
         end_step(id, state, result.summary);
         if (!prepare_only) session.smoke_result = std::move(result);
     };
@@ -6101,6 +6113,16 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
         if (stop_requested()) return finish_stopped();
         trace_preprocessing(&sample);
+        // A selected split can contain only censored observations even when
+        // the entire training cohort has events. Never step on that evidence.
+        if (cyxwiz::LossComparesRows(debug_config.loss_type) && sample.ok()) {
+            const auto check = cyxwiz::InspectDebugLossBatch(debug_config.loss_type, sample.labels);
+            if (!check.unavailable.empty()) {
+                session.sample_summary = sample.description;
+                throw cyxwiz::smoke::Unavailable("Inspection only. " + check.unavailable +
+                    " No Cox comparison or optimizer step. C-index is unavailable.");
+            }
+        }
         const auto& prep = *session.preparation;
         if (prep.normalize >= 0 && prep.At(selected_sample_index) &&
             std::any_of(prep.columns.begin(), prep.columns.end(), [](const auto& column) { return column.normalized; })) {
@@ -6590,6 +6612,9 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                                               : cyxwiz::StudioDebuggerStepState::Failed,
                  session.debug_result.success ? std::string("Stage reached: ") + stage_name
                                               : session.debug_result.failure_summary);
+    } catch (const cyxwiz::smoke::Unavailable& reason) {
+        if (auto* local = find_step("local_debug")) local->required = !run_full;
+        end_step("local_debug", cyxwiz::StudioDebuggerStepState::Unsupported, reason.what());
     } catch (const std::exception& e) {
         session.failure_summary = std::string("Debug run threw: ") + e.what();
         end_step("local_debug", cyxwiz::StudioDebuggerStepState::Failed,
