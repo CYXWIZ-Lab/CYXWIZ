@@ -650,7 +650,7 @@ private:
         }
         // One folder per part: the fetcher names the file after the dataset.
         const std::filesystem::path folder = GroupDataDir(job_.group_id()) / ("part_" + std::to_string(chunk.chunk_id()));
-        server_node::CloudDatasetFetcher fetcher(folder);
+        server_node::CloudDatasetFetcher fetcher(folder, worker_.options_.cloud_gateway);
         {
             std::lock_guard<std::mutex> lock(worker_.mutex_);
             worker_.cancel_fetch_ = [&fetcher] { fetcher.Cancel(); };

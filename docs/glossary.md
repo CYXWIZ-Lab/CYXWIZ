@@ -122,7 +122,9 @@ during a run, used to resume or to keep the best model.
 **Class weights**: weights that make rare classes count more in the loss.
 See [Train on unbalanced classes](user-guide/training/class-imbalance.md).
 
-**Cloud Browser**: the panel that lists your CyxCloud datasets and files.
+**Cloud Browser**: the panel that lists your CyxCloud datasets and public
+ones, and says who can read each. See
+[See and share your cloud datasets](distributed-training/cloud-browser.md).
 
 **Code Gen**: the run mode that writes Python code for the graph with the
 **Code** button (PyTorch, TensorFlow, Keras or PyCyxWiz).

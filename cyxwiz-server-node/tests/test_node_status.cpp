@@ -83,6 +83,12 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
         kind = NodeStep::OtherAccount;
     }
+    SECTION("the server is too old") {
+        facts.link = {Link::Refused, "It has to be updated", kNow, true};
+        text = "cloud.example.com refused this node: It has to be updated.";
+        step = "Whoever runs the server updates it. The node asks again every minute.";
+        kind = NodeStep::None;
+    }
     SECTION("nobody signed in") {
         facts.signed_in = false;
         facts.link = {};
@@ -134,6 +140,14 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Check the devices, or choose again what you lend.";
         kind = NodeStep::CheckOrChoose;
     }
+    SECTION("the disk has no room for a job") {
+        facts.disk_problem = "the disk of this node is full, up to what it keeps free for its owner";
+        title = "Needs attention";
+        text = "Nobody can reserve this machine: the disk of this node is full, up to what it keeps free for its owner.";
+        step = "Make room on the disk with the jobs' data, connect it again if it is away, or name another folder for the data "
+               "(CYXWIZ_NODE_DATA_DIR).";
+        kind = NodeStep::None;
+    }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == title);
     INFO(status.text);
@@ -147,6 +161,7 @@ TEST_CASE("What the owner has to put right has no time of its own", "[node_statu
     auto facts = Working();  // it is connected since a minute, and that is not when this began
     SECTION("training is switched off") { facts.training_allowed = false; }
     SECTION("no device is checked") { facts.device_verified = false; }
+    SECTION("the disk has no room for a job") { facts.disk_problem = "the disk of this node is full"; }
     SECTION("what was lent before cannot be lent now") { facts.devices_problem = "Old card is not there."; }
     const auto status = StatusOf(facts, kNow);
     CHECK(status.title == "Needs attention");
@@ -238,6 +253,60 @@ TEST_CASE("A server that was asked and has not answered yet is not called away",
     CHECK(status.next_step.empty());
     facts.jobs = 1;
     CHECK(StatusOf(facts, kNow).text == "One job is on this machine.");
+}
+
+TEST_CASE("The owner's own work takes the machine out of the list, and says so", "[node_status]") {
+    auto facts = Working();
+    facts.own_use = 87;
+    facts.own_program = "Blender";
+    CHECK(StatusOf(facts, kNow).state == NodeState::Online);  // not long enough yet
+    facts.own_work_since = kNow - 600;
+    auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::OwnWork);
+    CHECK(status.title == "Busy with your own work");
+    CHECK(status.text == "Blender uses the graphics card that you lend. Nobody can reserve this machine meanwhile. The node "
+                         "offers it again by itself after 5 quiet minutes.");
+    CHECK(status.since == kNow - 600);
+    CHECK(status.next_step.empty());
+    CHECK(status.notice.empty());
+    CHECK(OfflineChoice(status) == true);
+    CHECK(HasToStayAwake(status.state));  // it goes back into the list by itself
+    facts.own_program.clear();
+    CHECK(Says(StatusOf(facts, kNow).text, "Another program of yours uses the graphics card"));
+    facts.own_program = "Blender";
+    facts.own_use = 0;  // it is closed, and that is not five minutes ago
+    CHECK(StatusOf(facts, kNow).text == "Your own programs do not keep the graphics card busy any more. The node offers it again by "
+                                        "itself after 5 quiet minutes.");
+
+    // What keeps others away for another reason is said first
+    facts.offline = true;
+    CHECK(StatusOf(facts, kNow).state == NodeState::Offline);
+    facts.offline = false;
+    facts.checking = true;
+    CHECK(StatusOf(facts, kNow).state == NodeState::Checking);
+    facts.checking = false;
+    facts.link = {Link::NotAnswering, "", kNow};
+    CHECK(StatusOf(facts, kNow).state == NodeState::NoConnection);
+}
+
+TEST_CASE("A job beside the owner's own work goes on, and says that it is slower", "[node_status]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    CHECK(StatusOf(facts, kNow).notice.empty());
+    facts.own_use = 46;
+    facts.own_program = "Blender";
+    facts.own_work_since = kNow - 600;
+    auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Training);
+    CHECK(status.notice == "Blender uses 46% of the graphics card, so this job runs slower. Nothing is stopped, and your "
+                           "reputation score stays as it is.");
+    facts.jobs = 2;
+    CHECK(Says(StatusOf(facts, kNow).notice, "so these jobs run slower"));
+    facts.jobs = 0;  // reserved, and no job yet: nothing is slower
+    facts.reserved_until = kNow + 600;
+    status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Training);
+    CHECK(status.notice.empty());
 }
 
 TEST_CASE("In a terminal the next step comes with its command", "[node_status]") {

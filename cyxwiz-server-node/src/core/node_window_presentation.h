@@ -102,6 +102,7 @@ struct MachineUse {
     std::string device;     // which one; can be empty
     std::string text;       // "94%", "11.1 of 23.7 GB"
     float fraction = 0.0f;
+    float own = 0.0f;       // the part of `fraction` that is its owner's programs, when it matters
 };
 
 struct EndedJob {
@@ -124,7 +125,9 @@ struct NodeWindow {
     bool signed_out = false;  // the sign-in is all there is to show
     WindowTone tone = WindowTone::Waiting;
     std::string title;
+    std::string brief;        // the same in the navigation, where there is little room
     std::string text;
+    std::string text_link;    // to the settings, behind the text; empty: none
     std::vector<WindowButton> actions;
     std::optional<WindowButton> start;  // in the navigation, so on every page: no node runs
     std::string goes_on;  // where the node is when this window is closed; empty: none runs
@@ -142,6 +145,7 @@ struct NodeWindow {
     std::vector<LentDevice> lent;
     std::string lent_words;        // while there is none
     std::vector<MachineUse> use;   // what this machine measures, and no other row
+    std::string own_use;           // "Your own programs 46%": what MachineUse::own is; empty: none has it
     std::vector<EndedJob> ended;   // the last three
     std::string ended_words;       // while there is none
 };

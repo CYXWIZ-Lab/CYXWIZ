@@ -6,13 +6,24 @@
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
 #include <string>
 
 namespace cyxwiz {
 
+// A file's name from its path inside a dataset. The path starts with the
+// bucket's name (user-<id>/...) on an older gateway and with the first folder
+// or the file itself on a newer one; only the last part is the file's name.
+inline std::string CloudFileName(const std::string& path_in_dataset) {
+    const size_t slash = path_in_dataset.find_last_of("/\\");
+    return slash == std::string::npos ? path_in_dataset : path_in_dataset.substr(slash + 1);
+}
+
 inline std::string CloudFileExtensionLower(const std::string& file_name) {
-    std::string extension = std::filesystem::path(file_name).extension().string();
+    // Not std::filesystem::path: its conversions throw on a name that this
+    // computer's code page cannot hold.
+    const std::string name = CloudFileName(file_name);
+    const size_t dot = name.rfind('.');
+    std::string extension = dot == std::string::npos || dot == 0 ? std::string() : name.substr(dot);
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return extension;

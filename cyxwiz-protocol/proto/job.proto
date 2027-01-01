@@ -65,7 +65,7 @@ message JobConfig {
 // from the gateway with the access token the Engine obtained for it.
 message CloudDatasetSource {
   string dataset_name = 1;      // the graph's Data Input dataset_name
-  string gateway_address = 2;   // host:port of the CyxCloud gateway gRPC
+  string gateway_address = 2;   // the sender's CyxCloud; a node reads from its own server's only, and says so when they differ
   string file_id = 3;           // the file's UUID in CyxCloud
   string access_token = 4;      // dataset access token (scope stream)
   uint64 size_bytes = 5;        // expected size, 0 when unknown

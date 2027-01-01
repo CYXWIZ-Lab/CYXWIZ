@@ -140,7 +140,7 @@ void ServerMainWindow::Navigation(const core::NodeWindow& node) {
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);
     Mark(ToneColour(node.tone), 9.0f, Face::Body);
     ImGui::SameLine(0.0f, Px(8.0f));
-    SayIn(width - inset - Px(17.0f), Face::Strong, t.text_bright, node.title);
+    SayIn(width - inset - Px(17.0f), Face::Strong, t.text_bright, node.brief);
     const std::string& below = node.as_of.empty() ? node.machine : node.as_of;
     if (!below.empty() || node.start) {
         Gap(3.0f);

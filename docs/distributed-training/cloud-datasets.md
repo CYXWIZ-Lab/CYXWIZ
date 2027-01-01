@@ -7,8 +7,9 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-26
 related:
+  - cloud-browser.md
   - data-shipping.md
   - run-a-remote-job.md
   - ../server-and-cloud/cyxcloud/index.md
@@ -47,7 +48,12 @@ Data Input at the file.
    the Cloud Browser (sidebar, **Network** group) once you are signed in;
    open it once per session if the dialog says it is not connected.
 4. In **Dataset**, pick one of your datasets or one shared with you (with
-   its trust word, file count and size). **Refresh** after an upload.
+   its trust word, file count and size). Your own come first. The list
+   holds up to 5,000 datasets; with more, the line below it says so, and
+   what others share with you is left out first (with an older CyxCloud
+   server the oldest ones, your own too). **Refresh** after an
+   upload. For a public dataset, start
+   [from the Cloud Browser](#from-the-cloud-browser).
 5. In **File in the dataset**, pick the file. Files that are not Arrow IPC
    or Parquet are greyed with "not for remote training". If the file list
    fails to load, choose **Refresh** to retry. You can also select another
@@ -65,14 +71,18 @@ token until it is connected.
 
 ## From the Cloud Browser
 
-Right-click a dataset and choose **Use for Training**. A Data Input appears
-on the canvas on the dataset's largest Arrow IPC or Parquet file, with its
-dialog open so you can pick another file. A dataset without such a file
-says so on the browser's error line.
+Select **Use** on a dataset's row, or **Use for training** on a public
+dataset. A Data Input appears on the canvas on the dataset's largest Arrow
+IPC or Parquet file, with its dialog open so you can pick another file. A
+dataset without such a file says so beside the search. Select **Apply** in
+the dialog to finish: a job cannot use the Data Input before that.
 
-After you confirm **Delete** for a dataset you own, the browser refreshes
-the list automatically. If deletion fails, the loading state ends and the
-browser shows the error; you can retry after resolving it.
+**The dataset of this Data Input is not available** under the picker means
+that CyxCloud no longer gives you the dataset, for example because its owner
+deleted it or stopped sharing it. The reason follows; pick another one.
+
+What else the Cloud Browser does, such as sharing, publishing and deleting,
+is on [See and share your cloud datasets](cloud-browser.md).
 
 ## Train on a node
 

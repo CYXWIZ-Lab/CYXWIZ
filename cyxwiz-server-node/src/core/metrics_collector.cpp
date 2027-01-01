@@ -1,16 +1,15 @@
 // metrics_collector.cpp - System metrics collection implementation
 #include "core/metrics_collector.h"
+#include "core/card_use.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cstdio>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <pdh.h>
-#include <pdhmsg.h>
 #include <dxgi.h>
 #include <wrl/client.h>
 #pragma comment(lib, "pdh.lib")
@@ -278,67 +277,6 @@ static void UnloadADL() {
     }
 }
 
-// ========== The counters of Windows ==========
-
-namespace {
-
-// How busy the cards are whose maker gives no library, in the way of the Task Manager:
-// a card is as busy as the busiest of its engines, and an engine is used by many programs.
-class EngineCounters {
-public:
-    EngineCounters() {
-        if (PdhOpenQueryA(nullptr, 0, &query_) == ERROR_SUCCESS &&
-            PdhAddEnglishCounterA(query_, "\\GPU Engine(*)\\Utilization Percentage", 0, &counter_) != ERROR_SUCCESS) {
-            counter_ = nullptr;
-        }
-    }
-    ~EngineCounters() {
-        if (query_) PdhCloseQuery(query_);
-    }
-    EngineCounters(const EngineCounters&) = delete;
-    EngineCounters& operator=(const EngineCounters&) = delete;
-
-    void Read() {
-        engines_.clear();
-        known_ = false;
-        if (!counter_ || PdhCollectQueryData(query_) != ERROR_SUCCESS) return;
-        DWORD bytes = 0, count = 0;
-        if (PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &bytes, &count, nullptr) !=
-            static_cast<PDH_STATUS>(PDH_MORE_DATA)) {
-            return;
-        }
-        std::vector<char> buffer(bytes);
-        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_A*>(buffer.data());
-        if (PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &bytes, &count, items) != ERROR_SUCCESS) return;
-        known_ = true;
-        for (DWORD i = 0; i < count; ++i) {
-            // pid_4312_luid_0x00000000_0x0000C787_phys_0_eng_0_engtype_3D
-            const std::string name = items[i].szName;
-            const auto luid = name.find("luid_");
-            if (luid == std::string::npos || items[i].FmtValue.CStatus > PDH_CSTATUS_NEW_DATA) continue;
-            engines_[name.substr(luid)] += items[i].FmtValue.doubleValue;
-        }
-    }
-
-    // Below 0: this system does not say
-    float Of(const std::string& luid) const {
-        if (!known_) return -1.0f;
-        double busiest = 0.0;
-        for (const auto& [engine, percent] : engines_) {
-            if (engine.rfind(luid, 0) == 0) busiest = std::max(busiest, percent);
-        }
-        return static_cast<float>(std::min(busiest / 100.0, 1.0));
-    }
-
-private:
-    PDH_HQUERY query_ = nullptr;
-    PDH_HCOUNTER counter_ = nullptr;
-    std::unordered_map<std::string, double> engines_;
-    bool known_ = false;
-};
-
-}  // namespace
-
 #endif // _WIN32
 
 namespace {
@@ -346,8 +284,7 @@ struct Card {
     GPUMetrics is;  // what does not change: its name, maker and memory
 #ifdef _WIN32
     nvmlDevice_t nvml = nullptr;
-    int adl = -1;      // the adapter's number at AMD's library
-    std::string luid;  // its name in the counters of Windows
+    int adl = -1;  // the adapter's number at AMD's library
 #else
     std::string uuid;
 #endif
@@ -483,7 +420,7 @@ struct MetricsCollector::Sources {
     bool makers_asked = false;
     std::vector<std::pair<nvmlDevice_t, std::string>> nvidia;
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    std::unique_ptr<EngineCounters> engines;  // once a card needs them
+    CardCounters counters;
     PDH_HQUERY cpu_query = nullptr;
     PDH_HCOUNTER cpu_counter = nullptr;
 #else
@@ -525,7 +462,7 @@ const std::vector<Card>& MetricsCollector::Sources::Cards() {
         char luid[64];
         std::snprintf(luid, sizeof(luid), "luid_0x%08X_0x%08X_", static_cast<unsigned>(desc.AdapterLuid.HighPart),
                       static_cast<unsigned>(desc.AdapterLuid.LowPart));
-        card.luid = luid;
+        gpu.counted_as = luid;
 
         // The libraries' names can lack the maker's
         const auto same = [&](const std::string& other) {
@@ -560,10 +497,12 @@ const std::vector<Card>& MetricsCollector::Sources::Cards() {
 void MetricsCollector::Sources::Ask(const Card& card, GPUMetrics& gpu) {
     if (card.nvml) AskNvml(card.nvml, gpu);
     if (card.adl >= 0) AskAdl(card.adl, gpu);
-    if (gpu.usage_known || !engines) return;
-    const float use = engines->Of(card.luid);
-    gpu.usage_known = use >= 0.0f;
-    gpu.usage_3d = std::max(use, 0.0f);
+    const auto use = counters.Of(gpu.counted_as);
+    if (!use) return;
+    if (!gpu.usage_known) gpu.usage_3d = use->all;
+    gpu.usage_known = gpu.others_known = true;
+    // The library of its maker measures at another moment
+    gpu.usage_others = std::min(use->others, gpu.usage_3d);
 }
 
 float MetricsCollector::Sources::ProcessorUse() {
@@ -741,6 +680,14 @@ void MetricsCollector::MeasureWhile(std::function<bool()> busy) {
     busy_ = std::move(busy);
 }
 
+void MetricsCollector::LookEvery(std::chrono::milliseconds time, std::function<void()> look) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    look_ = std::move(look);
+    look_every_ = time;
+    look_at_ = Clock::now() + time;
+    fresh_.wait(lock, [&] { return !looking_; });  // that of before
+}
+
 SystemMetrics MetricsCollector::GetCurrentMetrics() {
     std::unique_lock<std::mutex> lock(mutex_);
     const auto now = asked_ = Clock::now();
@@ -768,6 +715,17 @@ void MetricsCollector::CollectionLoop() {
     std::unique_lock<std::mutex> lock(mutex_);
     while (running_) {
         const auto start = Clock::now();
+        if (look_ && start >= look_at_) {
+            look_at_ = start + look_every_;
+            looking_ = true;
+            const auto look = look_;
+            lock.unlock();
+            look();
+            lock.lock();
+            looking_ = false;
+            fresh_.notify_all();
+            continue;
+        }
         if (start - asked_ > kLooksOn && !(busy_ && busy_())) {
             wake_.wait_for(lock, kInterval);
             continue;
@@ -800,10 +758,7 @@ SystemMetrics MetricsCollector::Measure() {
 
     const auto& cards = sources_->Cards();
 #ifdef _WIN32
-    if (!sources_->engines && std::any_of(cards.begin(), cards.end(), [](const Card& card) { return !card.nvml && card.adl < 0; })) {
-        sources_->engines = std::make_unique<EngineCounters>();
-    }
-    if (sources_->engines) sources_->engines->Read();
+    if (!cards.empty()) sources_->counters.Read();
 #endif
     for (const auto& card : cards) {
         auto gpu = card.is;

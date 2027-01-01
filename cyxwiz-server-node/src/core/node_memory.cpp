@@ -39,6 +39,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"accounts", memory.accounts},
             {"node_id", memory.node_id},
             {"sign_in", memory.sign_in},
+            {"ticket_keys", memory.ticket_keys},
             {"takes_part", memory.takes_part},
             {"offline_since", memory.offline_since},
             {"devices", std::move(devices)},
@@ -55,6 +56,7 @@ NodeMemory FromJson(const nlohmann::json& json) {
     memory.accounts = json.value("accounts", "");
     memory.node_id = json.value("node_id", "");
     memory.sign_in = json.value("sign_in", "");
+    memory.ticket_keys = json.value("ticket_keys", std::vector<std::string>{});
     memory.takes_part = json.value("takes_part", false);
     memory.offline_since = json.value("offline_since", std::int64_t{0});
     for (const auto& item : json.value("devices", nlohmann::json::array())) {

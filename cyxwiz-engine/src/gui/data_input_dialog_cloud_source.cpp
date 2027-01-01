@@ -9,6 +9,7 @@
 #include "../auth/auth_client.h"
 #include "../core/cloud_connection.h"
 #include "../core/cloud_dataset_file_format.h"
+#include "../core/cloud_datasets_presentation.h"
 #include "data_input_capabilities.h"
 #include "../core/engine_config.h"
 #include "../network/datastream_client.h"
@@ -17,7 +18,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -32,6 +32,16 @@ namespace {
 void FieldLabel(const char* label) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::TextColored(t.text_dim, "%s", label);
+}
+
+view::DatasetRow Listed(const network::CloudDatasetInfo& dataset) {
+    view::DatasetIn in;
+    in.id = dataset.id;
+    in.name = dataset.name;
+    in.trust = static_cast<int>(cyxwiz::cloud_datasets_view::TrustOf(dataset));
+    in.size_bytes = dataset.total_size_bytes;
+    in.file_count = dataset.file_count;
+    return view::MakeDatasetRow(in);
 }
 
 ImVec4 ToneColor(view::Tone tone) {
@@ -53,8 +63,10 @@ struct DataInputDialog::CloudListTask {
     bool done = false;
     bool ok = false;
     std::string error;
+    std::string missing_id, missing;  // a dataset of the node that could not be added to the list, and why
     std::string dataset_id;  // for a file listing
-    std::vector<view::DatasetIn> datasets;
+    std::vector<view::DatasetRow> datasets;
+    std::string left_out;
     std::vector<view::FileIn> files;
 };
 
@@ -66,22 +78,38 @@ void DataInputDialog::RefreshCloudDatasets() {
     auto task = std::make_shared<CloudListTask>();
     cloud_datasets_task_ = task;
     cloud_listed_ = true;
-    std::thread([client, task] {
-        std::vector<network::CloudDatasetInfo> datasets;
-        const bool ok = client->ListDatasets(datasets, 100, 0, /*include_shared=*/true);
+    // The node's dataset may be another account's public one, or one that a
+    // very long list leaves out.
+    const std::string node_datasets[] = {cloud_remembered_.dataset_id, cloud_selected_dataset_};
+    std::thread([client, task, node_datasets] {
+        network::AccountDatasets account;
+        const auto listed = client->ListDatasets(account);
+        const bool ok = static_cast<bool>(listed);
+        std::string left_out = cyxwiz::cloud_datasets_view::LeftOutText(account.datasets.size(), account.left_out);
+        auto& datasets = account.datasets;
+        std::string missing_id, missing;
+        for (const std::string& id : node_datasets) {
+            const auto is_it = [&id](const network::CloudDatasetInfo& d) { return d.id == id; };
+            if (!ok || id.empty() || std::any_of(datasets.begin(), datasets.end(), is_it)) continue;
+            network::CloudDatasetInfo dataset;
+            std::vector<network::CloudFileInfo> files;
+            const auto found = client->GetDatasetInfo(id, dataset, files);
+            if (found) {
+                datasets.push_back(std::move(dataset));
+            } else {
+                missing_id = id;
+                missing = cyxwiz::cloud_datasets_view::Sentence(found);
+            }
+        }
+        network::OwnFirst(datasets);
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
-            for (const auto& d : datasets) {
-                view::DatasetIn in;
-                in.id = d.id;
-                in.name = d.name;
-                in.trust = static_cast<int>(d.trust_level);
-                in.size_bytes = d.total_size_bytes;
-                in.file_count = d.file_count;
-                task->datasets.push_back(std::move(in));
-            }
+            for (const auto& d : datasets) task->datasets.push_back(Listed(d));
+            task->left_out = std::move(left_out);
+            task->missing_id = std::move(missing_id);
+            task->missing = std::move(missing);
         } else {
-            task->error = client->GetLastError();
+            task->error = cyxwiz::cloud_datasets_view::Sentence(listed);
         }
         task->ok = ok;
         task->done = true;
@@ -100,22 +128,44 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
     std::thread([client, task, dataset_id] {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
-        const bool ok = client->GetDatasetInfo(dataset_id, info, files);
+        const auto found = client->GetDatasetInfo(dataset_id, info, files);
+        const bool ok = static_cast<bool>(found);
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
             for (const auto& f : files) {
                 view::FileIn in;
                 in.id = f.id;
-                in.name = std::filesystem::path(f.path).filename().string();
+                in.name = cyxwiz::CloudFileName(f.path);
                 in.size_bytes = f.size_bytes;
                 task->files.push_back(std::move(in));
             }
         } else {
-            task->error = client->GetLastError();
+            task->error = cyxwiz::cloud_datasets_view::Sentence(found);
         }
         task->ok = ok;
         task->done = true;
     }).detach();
+}
+
+// The dialog can stay open while somebody signs out and another account signs in: nothing that
+// the first one could see stays. What the graph remembers is the graph's.
+void DataInputDialog::CheckCloudAccount() {
+    auto& auth = cyxwiz::auth::AuthClient::Instance();
+    std::string account = auth.IsAuthenticated() ? auth.GetUserInfo().id : std::string();
+    if (account == cloud_account_) return;
+    cloud_account_ = std::move(account);
+    cloud_datasets_task_.reset();  // an answer on its way is dropped
+    cloud_files_task_.reset();
+    cloud_listed_ = false;
+    cloud_datasets_.clear();
+    cloud_files_.clear();
+    for (std::string* text : {&cloud_left_out_, &cloud_files_of_, &cloud_datasets_error_, &cloud_missing_id_, &cloud_missing_,
+                              &cloud_files_error_, &cloud_selected_dataset_, &cloud_selected_file_}) {
+        text->clear();
+    }
+    const view::View v = view::Build(CloudInput());  // another tab may be open, and its Apply asks too
+    cloud_can_apply_ = v.can_apply;
+    cloud_apply_blocked_reason_ = v.apply_blocked_reason;
 }
 
 void DataInputDialog::PollCloudLists() {
@@ -128,7 +178,12 @@ void DataInputDialog::PollCloudLists() {
             done = task->done;
             if (done) {
                 cloud_datasets_error_ = task->ok ? std::string() : task->error;
-                if (task->ok) cloud_datasets_ = std::move(task->datasets);
+                if (task->ok) {
+                    cloud_datasets_ = std::move(task->datasets);
+                    cloud_left_out_ = std::move(task->left_out);
+                    cloud_missing_id_ = std::move(task->missing_id);
+                    cloud_missing_ = std::move(task->missing);
+                }
             }
         }
         if (done) {
@@ -158,7 +213,7 @@ void DataInputDialog::PollCloudLists() {
                     cloud_files_ = std::move(task->files);
                     cloud_files_error_.clear();
                 } else {
-                    cloud_files_error_ = task->error.empty() ? "File request failed." : task->error;
+                    cloud_files_error_ = task->error;
                 }
             }
         }
@@ -173,11 +228,15 @@ view::Input DataInputDialog::CloudInput() const {
     if (in.signed_in) in.account = auth.GetUserInfo().email;
     auto client = cyxwiz::cloud::Client();
     in.browser_opened = client != nullptr;
-    in.connected = client != nullptr && client->IsConnected();
+    in.connected = in.signed_in && client != nullptr && client->IsConnected() && client->HasAuthToken();
     in.gateway = cyxwiz::core::EngineConfig::Instance().GetCloudGatewayAddress();
     in.connect_error = cyxwiz::cloud::LastConnectError();
     in.loading_datasets = cloud_datasets_task_ != nullptr;
     in.datasets_error = cloud_datasets_error_;
+    // Only for as long as the node uses it, or it is chosen.
+    if (cloud_missing_id_ == cloud_remembered_.dataset_id || cloud_missing_id_ == cloud_selected_dataset_)
+        in.missing = cloud_missing_;
+    in.left_out = cloud_left_out_;
     in.datasets = cloud_datasets_;
     in.selected_dataset_id = cloud_selected_dataset_;
     in.loading_files = cloud_files_task_ != nullptr;
@@ -223,7 +282,7 @@ void DataInputDialog::RenderCloudSource() {
     }
     if (v.offer_open_browser) {
         ImGui::SameLine();
-        ImGui::TextColored(t.text_faint, "(uploads: Cloud Browser in the sidebar)");
+        ImGui::TextColored(t.text_faint, "(upload with the command: cyxcloud dataset put)");
     }
 
     if (input.connected) {
@@ -232,24 +291,25 @@ void DataInputDialog::RenderCloudSource() {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             FieldLabel("Dataset");
-            const char* preview = "Pick a dataset";
-            for (const auto& row : v.datasets) {
-                if (row.selected) preview = row.name.c_str();
-            }
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##cloud_dataset", preview)) {
-                for (const auto& row : v.datasets) {
-                    ImGui::PushID(row.id.c_str());
-                    if (ImGui::Selectable(row.name.c_str(), row.selected)) {
-                        cloud_selected_dataset_ = row.id;
-                        cloud_selected_file_.clear();
-                        cloud_files_.clear();
-                        RefreshCloudFiles(row.id);
-                        has_changes_ = true;
+            if (ImGui::BeginCombo("##cloud_dataset", v.dataset_name.empty() ? "Pick a dataset" : v.dataset_name.c_str())) {
+                ImGuiListClipper rows;
+                rows.Begin(static_cast<int>(cloud_datasets_.size()));
+                while (rows.Step()) {
+                    for (int i = rows.DisplayStart; i < rows.DisplayEnd; ++i) {
+                        const auto& row = cloud_datasets_[i];
+                        ImGui::PushID(row.id.c_str());
+                        if (ImGui::Selectable(row.name.c_str(), row.id == cloud_selected_dataset_)) {
+                            cloud_selected_dataset_ = row.id;
+                            cloud_selected_file_.clear();
+                            cloud_files_.clear();
+                            RefreshCloudFiles(row.id);
+                            has_changes_ = true;
+                        }
+                        ImGui::SameLine();
+                        ImGui::TextColored(t.text_dim, "%s \xC2\xB7 %s", row.trust.c_str(), row.meta.c_str());
+                        ImGui::PopID();
                     }
-                    ImGui::SameLine();
-                    ImGui::TextColored(t.text_dim, "%s \xC2\xB7 %s", row.trust.c_str(), row.meta.c_str());
-                    ImGui::PopID();
                 }
                 ImGui::EndCombo();
             }

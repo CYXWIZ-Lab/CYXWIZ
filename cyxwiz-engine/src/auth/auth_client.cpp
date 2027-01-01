@@ -330,6 +330,59 @@ bool AuthClient::RefreshCurrentSession(bool scheduled) {
     return false;
 }
 
+UserLookup AuthClient::FindUserByEmail(const std::string& email) const {
+    UserLookup found;
+    std::string url;
+    std::string token;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        url = api_base_url_;
+        token = jwt_token_;
+    }
+    if (token.empty()) {
+        found.status = 401;
+        return found;
+    }
+    try {
+        const auto parsed = ParseUrl(url);
+        const std::string endpoint = parsed.base_path + "/users/find";
+        const std::string body = json{{"email", email}}.dump();
+        const httplib::Headers headers = {{"Authorization", "Bearer " + token}};
+        httplib::Result res;
+        if (url.rfind("https://", 0) == 0) {
+            httplib::SSLClient client(parsed.host, parsed.port);
+            cyxwiz::protocol::TrustServer(client);
+            client.set_connection_timeout(5);
+            client.set_read_timeout(10);
+            res = client.Post(endpoint, headers, body, "application/json");
+        } else {
+            httplib::Client client(parsed.host, parsed.port);
+            client.set_connection_timeout(5);
+            client.set_read_timeout(10);
+            res = client.Post(endpoint, headers, body, "application/json");
+        }
+        if (!res) return found;
+        found.status = res->status;
+        const auto answer = json::parse(res->body, nullptr, false);
+        const auto text = [&answer](const char* key) {
+            const auto it = answer.find(key);
+            return it != answer.end() && it->is_string() ? it->get<std::string>() : std::string();
+        };
+        if (answer.is_object()) {
+            found.id = text("id");
+            found.username = text("username");
+            found.error = text("error");
+        }
+        // Not the account server's answer, whatever it was.
+        if (found.status == 200 && found.id.empty()) found.status = 502;
+    } catch (const std::exception& e) {
+        // The address is somebody's email: it stays out of the log.
+        spdlog::warn("Account lookup failed: {}", e.what());
+        found = {};
+    }
+    return found;
+}
+
 std::string AuthClient::GetTokenStoragePath() const {
     // The settings folder on every platform (core/settings_folder_move.h):
     // %APPDATA%/CyxWiz/Engine on Windows, ~/.cyxwiz/Engine elsewhere. Empty

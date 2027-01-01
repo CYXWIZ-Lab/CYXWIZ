@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -47,7 +48,8 @@ class FakeCentral final : public cyxwiz::protocol::NodeService::Service {
 public:
     std::string good;
     std::atomic<bool> takes_every_token{false};
-    std::atomic<bool> offered{false};  // the last heartbeat said that the node takes jobs
+    std::atomic<bool> offered{false};  // what the node said last: it takes jobs
+    std::atomic<bool> registered_offered{false};  // the same, when it registered last
     std::atomic<int> accepted{0};
     std::atomic<int> refused{0};
     std::atomic<bool> other_owner{false};  // the machine belongs to another account
@@ -69,10 +71,13 @@ public:
             address = request->info().ip_address();
         }
         ++registrations;
+        registered_offered = request->info().is_online();
+        offered = registered_offered.load();
         if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
         forgot = false;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node-1");
+        for (const auto& key : TicketKeys()) response->add_ticket_keys(key);
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext* context, const cyxwiz::protocol::HeartbeatRequest* request,
@@ -101,6 +106,7 @@ public:
         offered = request->current_status().is_online();
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
+        for (const auto& key : TicketKeys()) response->add_ticket_keys(key);
         return grpc::Status::OK;
     }
     std::vector<std::string> Devices() {
@@ -119,6 +125,14 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return address;
     }
+    std::vector<std::string> TicketKeys() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ticket_keys;
+    }
+    void SignWith(std::vector<std::string> keys) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ticket_keys = std::move(keys);
+    }
     void Accept(const std::string& token) {
         std::lock_guard<std::mutex> lock(mutex_);
         good = token;
@@ -128,6 +142,7 @@ private:
     std::mutex mutex_;
     std::vector<std::string> devices;  // of the last registration
     std::string asked_id;              // and the id it came with
+    std::vector<std::string> ticket_keys{"the key"};
     std::string name = "none yet";
     std::string address;
 };

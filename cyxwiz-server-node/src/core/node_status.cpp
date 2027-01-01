@@ -42,6 +42,11 @@ std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
 
 const std::string kOfflineForOthers = " You are offline for everybody else.";
 const std::string kToItsEnd = " This goes on to its end.";
+
+std::string OwnProgram(const NodeFacts& facts) {
+    return facts.own_program.empty() ? "Another program of yours" : facts.own_program;
+}
+
 // The computer is not kept awake on its battery
 constexpr const char* kPlugIn = "Plug this computer in: on its battery it may go to sleep, and nobody reaches the node then.";
 
@@ -84,12 +89,17 @@ std::string StepInTerminal(NodeStep step, std::string words) {
 bool HasToStayAwake(NodeState state) {
     // Without its server: asleep it would not notice that the server answers again
     return state == NodeState::Online || state == NodeState::Training || state == NodeState::NoConnection ||
-           state == NodeState::Checking || state == NodeState::Connecting;
+           state == NodeState::Checking || state == NodeState::Connecting || state == NodeState::OwnWork;
 }
 
 std::optional<bool> OfflineChoice(const NodeStatus& node) {
-    if (node.state != NodeState::Online && node.state != NodeState::Training && node.state != NodeState::Offline) return {};
-    return !node.offline;
+    switch (node.state) {
+        case NodeState::Online:
+        case NodeState::Training:
+        case NodeState::OwnWork:
+        case NodeState::Offline: return !node.offline;
+        default: return {};
+    }
 }
 
 // How it is with the central server and those who use the machine
@@ -140,6 +150,11 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
                                                       : kToItsEnd);
         }
         if (facts.on_battery && status.next_step.empty()) status.next_step = kPlugIn;
+        if (facts.jobs > 0 && facts.own_use > 0) {
+            status.notice = OwnProgram(facts) + " uses " + std::to_string(facts.own_use) + "% of the graphics card, so " +
+                            (facts.jobs == 1 ? "this job runs" : "these jobs run") +
+                            " slower. Nothing is stopped, and your reputation score stays as it is.";
+        }
         return status;
     }
 
@@ -204,8 +219,19 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
         status.since = 0;
         return status;
     }
+    if (!facts.disk_problem.empty()) {
+        status.text = "Nobody can reserve this machine: " + Sentence(facts.disk_problem);
+        status.next_step = "Make room on the disk with the jobs' data, connect it again if it is away, or name another folder "
+                           "for the data (CYXWIZ_NODE_DATA_DIR).";
+        status.since = 0;
+        return status;
+    }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
+        if (link.too_old) {
+            status.next_step = "Whoever runs the server updates it. The node asks again every minute.";
+            return status;
+        }
         status.next_step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
         status.step = NodeStep::OtherAccount;
         return status;
@@ -240,6 +266,17 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
                           " The node tries again by itself. Nobody can reserve this machine until it answers.";
             break;
         case Link::Connected:
+            if (facts.own_work_since > 0) {
+                status.state = NodeState::OwnWork;
+                status.title = "Busy with your own work";
+                status.text = (facts.own_use > 0 ? OwnProgram(facts) + " uses the graphics card that you lend. Nobody can reserve "
+                                                                       "this machine meanwhile. The node"
+                                                 : "Your own programs do not keep the graphics card busy any more. The node") +
+                              std::string(" offers it again by itself after 5 quiet minutes.");
+                status.since = facts.own_work_since;
+                if (facts.on_battery) status.next_step = kPlugIn;
+                break;
+            }
             status.state = NodeState::Online;
             status.title = "Online and free";
             status.since = std::max(link.since, facts.not_free_until);  // free since its last job, not since it went online

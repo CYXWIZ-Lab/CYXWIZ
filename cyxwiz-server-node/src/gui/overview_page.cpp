@@ -109,7 +109,18 @@ void OverviewPage::Head(const core::NodeWindow& node, Asked& asked) {
     Paragraph(Face::Head, t.text_bright, node.title, width);
     if (!node.text.empty()) {
         Gap(4.0f);
-        Paragraph(Face::Body, t.text_dim, node.text, std::min(width, Px(590.0f)));
+        const float at = ImGui::GetCursorScreenPos().x, wide = std::min({width, Px(590.0f), Room()});
+        const float end = Paragraph(Face::Body, t.text_dim, node.text, wide) + WidthOf(Face::Body, " ");
+        if (!node.text_link.empty()) {
+            const ImVec2 next = ImGui::GetCursorScreenPos();
+            const bool behind = end + WidthOf(Face::Body, node.text_link) <= wide;
+            if (behind) ImGui::SetCursorScreenPos({at + end, next.y - LineOf(Face::Body)});
+            if (Link(Face::Body, node.text_link)) asked.action = core::NodeAction::OpenSettings;
+            if (behind) {
+                ImGui::SetCursorScreenPos(next);
+                ImGui::Dummy({0.0f, 0.0f});
+            }
+        }
     }
     ImGui::EndGroup();
     if (node.actions.empty()) return;
@@ -177,9 +188,15 @@ void OverviewPage::Machine(const core::NodeWindow& node, float width, float heig
         if (!use.device.empty()) ui::Tooltip(use.device.c_str());
         const float bar = room - name - number - 2.0f * gap;
         ImGui::SetCursorScreenPos({left + name + gap, top + std::floor((LineOf(Face::Body) - Px(6.0f)) * 0.5f)});
-        Bar(use.fraction, t.accent_text, 6.0f, bar);
+        Bar(use.fraction, t.accent_text, 6.0f, bar, use.own, t.caution);
         ImGui::SetCursorScreenPos({left + room - number, top});
         SayRight(number, Face::Body, t.text_dim, use.text);
+    }
+    if (!node.own_use.empty()) {
+        Gap(12.0f);
+        Mark(t.caution, 9.0f, Face::Body);
+        ImGui::SameLine(0.0f, Px(9.0f));
+        Say(Face::Body, t.text_dim, node.own_use);
     }
     machine_height_ = EndCard();
 }

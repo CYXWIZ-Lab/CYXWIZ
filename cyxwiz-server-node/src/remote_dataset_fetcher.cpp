@@ -113,6 +113,7 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
 
     Sha256Hasher hasher;
     int64_t received = 0;
+    int64_t next_look = 0;  // at the disk, when so much has arrived
     int64_t total = -1;
     std::string expected_sha;
     std::string format;
@@ -176,6 +177,11 @@ bool RemoteDatasetFetcher::Fetch(const std::string& dataset_name, fs::path& file
             error = "cannot store dataset '" + dataset_name + "': " + why;
             return false;
         };
+        if (received >= next_look) {
+            const auto left = static_cast<std::uint64_t>(total) - static_cast<std::uint64_t>(received);
+            if (const auto why = servernode::NoRoomFor(directory_, left); !why.empty()) return not_stored(why);
+            next_look = received + static_cast<int64_t>(servernode::kBetweenLooksAtDisk);
+        }
         output.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
         if (chunk.last()) output.close();
         if (!output) return not_stored(servernode::WhyNotWritten());

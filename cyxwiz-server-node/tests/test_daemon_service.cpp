@@ -24,6 +24,7 @@
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
+#include "core/metrics_collector.h"
 #include "core/node_jobs.h"
 #include "core/node_log.h"
 #include "core/node_memory.h"
@@ -45,6 +46,7 @@
 #include <jwt-cpp/jwt.h>
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 #include <node.grpc.pb.h>
+#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
 using namespace cyxwiz::servernode;
@@ -95,14 +97,14 @@ struct Daemon {
 
     explicit Daemon(const std::string& central = "127.0.0.1:1", core::NodeMemoryFile& remembers = Nothing(),
                     core::ConfigManager* settings = nullptr, std::vector<std::string> arguments = {},
-                    DeploymentManager* models = nullptr)
+                    DeploymentManager* models = nullptr, core::MetricsCollector* metrics = nullptr)
         : memory(remembers), server(central, "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, [this](bool) { return reserved_until; }, models, &server, remembers, nullptr, settings) {
+          }, [this](bool) { return reserved_until; }, models, &server, remembers, metrics, settings) {
         memory.Load(central, "");
         server.RememberIn(memory);
         service.SetStarted({{}, {}, std::move(arguments), {}});
@@ -178,7 +180,9 @@ struct Daemon {
     ~Daemon() {
         service.Stop();
         core::JobsOfThisNode().NodeStops();  // the list is the process's: the next case starts without a running job
-        JobLimits().offline_since = 0;        // and so is this
+        JobLimits().offline_since = 0;        // and so are these
+        JobLimits().own_work_since = 0;
+        JobLimits().offered_while_in_use = false;
     }
 };
 
@@ -205,6 +209,7 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
     }
     std::atomic<int> registered{0};
     std::atomic<bool> offered{false};  // what the node said last: others can have it
+    std::atomic<int> not_offered{0};   // and why not
     std::atomic<std::int64_t> reserved_until{0};  // somebody has the node
     std::atomic<std::int64_t> card_mb{0};  // what the node lends of its last device
     std::string refuses;  // set before anybody asks
@@ -216,28 +221,45 @@ struct Central final : cyxwiz::protocol::NodeService::Service {
         while (hangs) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (!refuses.empty()) return {grpc::StatusCode::PERMISSION_DENIED, refuses};
         ++registered;
+        not_offered = request->info().not_offered();
         offered = request->info().is_online();
         for (const auto& device : request->info().devices()) card_mb = device.vram_available() >> 20;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node");
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext*, const cyxwiz::protocol::HeartbeatRequest* request,
                            cyxwiz::protocol::HeartbeatResponse* response) override {
+        not_offered = request->current_status().not_offered();
         offered = request->current_status().is_online();
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
         response->set_reserved_until(reserved_until);
+        response->add_ticket_keys("the key");
         return grpc::Status::OK;
     }
     std::string Address() const { return "127.0.0.1:" + std::to_string(port); }
 };
 
+// What this process logs, while this lives
+struct Log {
+    Log() : before(spdlog::default_logger()) {
+        auto both = std::make_shared<spdlog::logger>("both", before->sinks().begin(), before->sinks().end());
+        both->sinks().push_back(std::make_shared<spdlog::sinks::ostream_sink_mt>(text));
+        both->set_level(spdlog::level::trace);
+        spdlog::set_default_logger(both);
+    }
+    ~Log() { spdlog::set_default_logger(before); }
+    std::ostringstream text;
+    std::shared_ptr<spdlog::logger> before;
+};
+
 // A machine whose processor passed its check, and its card if `card` says so
 struct Checked {
-    explicit Checked(bool card) {
+    explicit Checked(bool card, const std::string& name = "Card") {
         // The daemon tells what the machine has; here nothing measures it
-        core::SetNodeDeviceMemory({{cyxwiz::DeviceType::OPENCL, 0, std::uint64_t{8000} << 20, "Card", true}});
+        core::SetNodeDeviceMemory({{cyxwiz::DeviceType::OPENCL, 0, std::uint64_t{8000} << 20, name, true}});
         cyxwiz::RouteQualificationSnapshot snapshot;
         snapshot.matrix_id = "daemon-service-test";
         cyxwiz::RouteQualificationRecord processor;
@@ -247,7 +269,7 @@ struct Checked {
         snapshot.routes = {processor};
         auto gpu = processor;
         gpu.type = cyxwiz::DeviceType::OPENCL;
-        gpu.display_name = "Card";
+        gpu.display_name = name;
         gpu.physical_fingerprint = "uuid:test-card";
         gpu.certified = card;
         snapshot.routes.push_back(gpu);
@@ -595,6 +617,135 @@ TEST_CASE("A node that its owner took offline is offered to nobody, also after a
     CHECK(memory.Get().offline_since == 0);
     CHECK(JobLimits().offline_since == 0);
 }
+
+TEST_CASE("A card that its owner keeps busy is offered to nobody", "[daemon_service][own_work]") {
+    Log log;
+    Checked machine(true);
+    Central central;
+    TempDir dir;
+    std::filesystem::create_directories(dir.path);
+    const auto file = (dir.path / "server_config.yaml").string();
+    std::ofstream(file) << "node:\n  name: Laptop\n";
+    core::ConfigManager settings;
+    REQUIRE(settings.Load(file));
+    core::NodeMemoryFile memory;
+    Daemon daemon(central.Address(), memory, &settings);
+    daemon.service.SeeOwnWork();  // nothing is lent
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
+    daemon.server.StartHeartbeat(60);  // only a change makes it speak before that
+    const auto offered = [&](bool so) { return Within(std::chrono::seconds(60), [&] { return central.offered == so; }); };
+    REQUIRE(offered(true));
+
+    // As the main loop sees it, every ten seconds
+    std::int64_t now = std::time(nullptr);
+    const auto uses = [&](float others, int seconds) {
+        core::CardUse use;
+        use.others = others;
+        for (const auto end = now + seconds; now < end; now += 10) daemon.service.SeeOwnWork("luid_1_", use, "Blender", now);
+    };
+    const auto state = [&] { return daemon.Status().node().state(); };
+    uses(0.9f, 170);
+    CHECK(state() == wire::NODE_STATE_ONLINE);
+    uses(0.9f, 40);
+    CHECK(offered(false));
+    CHECK(central.not_offered == cyxwiz::protocol::NOT_OFFERED_OWNER_USES_IT);
+    const auto node = daemon.Status().node();
+    CHECK(node.state() == wire::NODE_STATE_OWN_WORK);
+    CHECK(node.text().find("Blender uses the graphics card that you lend.") == 0);
+    CHECK(node.since() > 0);
+    CHECK(daemon.TakesPart());
+
+    // Who has the machine stays, and hears of it
+    central.reserved_until = std::time(nullptr) + 600;
+    Trains("beside", 1);
+    CHECK(state() == wire::NODE_STATE_TRAINING);
+    CHECK(daemon.Status().node().notice().find("Blender uses 90% of the graphics card") == 0);
+    core::JobsOfThisNode().RunEnded("beside", JobPhase::Finished, "", "");
+    central.reserved_until = 0;
+
+    // The owner's word
+    const auto offer_always = [&](bool always) {
+        const auto has = daemon.Ask(&Calls::GetConfig);
+        wire::SetConfigRequest request;
+        request.set_node_name(has.node_name());
+        request.set_central_server_address(has.central_server_address());
+        request.set_max_concurrent_jobs(has.max_concurrent_jobs());
+        request.set_log_level(has.log_level());
+        request.set_offered_while_in_use(always);
+        const auto answer = daemon.Ask(&Calls::SetConfig, request);
+        CHECK(answer.success());
+        CHECK(answer.problem().empty() == (always || has.sees_own_use()));
+        CHECK(daemon.Ask(&Calls::GetConfig).offered_while_in_use() == always);
+        core::NodeConfig saved;
+        REQUIRE(core::ConfigManager::LoadConfig(file, saved));
+        CHECK(saved.offered_while_in_use == always);
+    };
+    offer_always(true);
+    CHECK(offered(true));
+    CHECK(central.not_offered == cyxwiz::protocol::NOT_OFFERED_UNSPECIFIED);
+    CHECK(state() == wire::NODE_STATE_ONLINE);
+    offer_always(false);
+    CHECK(offered(false));
+    // Offline is the owner's word: others do not hear what the owner does meanwhile
+    CHECK(daemon.SetOffline(true) == "");
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.not_offered == cyxwiz::protocol::NOT_OFFERED_UNSPECIFIED; }));
+    CHECK(daemon.SetOffline(false) == "");
+    CHECK(Within(std::chrono::seconds(60), [&] { return central.not_offered == cyxwiz::protocol::NOT_OFFERED_OWNER_USES_IT; }));
+
+    // The check of the devices runs in programs of its own: no rest and no work of the owner
+    JobLimits().checking_devices = true;
+    uses(0.0f, 600);
+    JobLimits().checking_devices = false;
+    CHECK(JobLimits().BusyWithOwnWork());
+    daemon.service.SeeOwnWork("luid_1_", std::nullopt, "", now);  // the counters did not answer
+    CHECK(JobLimits().BusyWithOwnWork());
+    uses(0.02f, 340);
+    CHECK(offered(true));
+    CHECK(state() == wire::NODE_STATE_ONLINE);
+
+    // Another card is lent, or none
+    uses(0.9f, 220);
+    CHECK(offered(false));
+    daemon.service.SeeOwnWork("luid_2_", std::nullopt, "", now);
+    CHECK(offered(true));
+
+    // A log is shown to others: it says that the owner works, and not with what
+    daemon.server.StopHeartbeat();
+    CHECK(log.text.str().find("The owner's own programs keep the lent card busy") != std::string::npos);
+    CHECK(log.text.str().find("Blender") == std::string::npos);
+}
+
+#ifdef _WIN32
+TEST_CASE("The node looks by itself at the card that it lends", "[daemon_service][own_work]") {
+    core::MetricsCollector metrics;
+    const auto cards = metrics.Cards();
+    if (cards.empty()) SKIP("this machine has no graphics card");
+    metrics.StartCollection();
+    Checked machine(true, cards.back().name);
+    Central central;
+    core::NodeMemoryFile memory;
+    Daemon daemon(central.Address(), memory, nullptr, {}, nullptr, &metrics);
+    const auto lent = [&] {
+        std::string names;
+        const auto status = daemon.Status();
+        for (const auto& card : status.metrics().gpus()) {
+            CHECK(card.others_known());
+            CHECK(card.usage_others() <= card.usage_3d());
+            if (card.jobs_train_on_it()) names += card.name();
+        }
+        return names;
+    };
+    CHECK(lent().empty());
+    auto choice = TheCard();
+    choice[0].set_device_name(cards.back().name);
+    REQUIRE(daemon.Lend(choice, Token()).success());
+    CHECK(Within(std::chrono::seconds(60), [&] { return lent() == cards.back().name; }));
+    daemon.Ask(&Calls::DisconnectFromCentral);
+    CHECK(Within(std::chrono::seconds(60), [&] { return lent().empty(); }));
+    daemon.service.Stop();  // before what measures for it
+    metrics.StopCollection();
+}
+#endif
 
 TEST_CASE("Going offline does not wait for a server that does not answer", "[daemon_service]") {
     Checked machine(true);
@@ -1161,10 +1312,13 @@ TEST_CASE("The window changes the node's settings through the node", "[daemon_se
     Settings node("network:\n  p2p_address: 127.0.0.1:1234\n");
     auto& request = node.request;
     request.set_max_concurrent_jobs(3);
+    request.set_offered_while_in_use(true);
     CHECK_FALSE(node.Now().restart_required());
     CHECK(node.Change().success());
-    CHECK_FALSE(node.Now().restart_required());  // the number of jobs counts at once
+    CHECK_FALSE(node.Now().restart_required());  // these two count at once
+    request.clear_offered_while_in_use();
     CHECK(node.Saved().max_concurrent_jobs == 3);
+    CHECK(node.Saved().offered_while_in_use);
     CHECK(node.Saved().p2p_address == "127.0.0.1:1234");  // what the window does not show stays
 
     // A server that cannot be never gets into the file

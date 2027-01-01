@@ -550,6 +550,68 @@ TEST_CASE("A node in a training group is not offered meanwhile", "[sign_in]") {
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
 }
 
+TEST_CASE("The node hears what tickets are checked with, and when that changes", "[sign_in]") {
+    RunningCentral central;
+    central.service.SignWith({"first"});
+    core::NodeMemoryFile memory;
+    NodeClient node(central.Address(), "node-1");
+    std::mutex mutex;
+    std::vector<std::vector<std::string>> heard;
+    node.OnTicketKeys([&](const std::vector<std::string>& keys) {
+        std::lock_guard<std::mutex> lock(mutex);
+        heard.push_back(keys);
+    });
+    const auto times = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return heard.size();
+    };
+    node.RememberIn(memory);
+    const auto token = Token("ada");
+    central.service.Accept(token);
+    REQUIRE(node.SignIn(token));
+    REQUIRE(node.TakePart({}));
+    CHECK(times() == 1);  // with the registration: no job comes before it
+    node.StartHeartbeat(1);
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.service.accepted >= 2; }));
+    CHECK(times() == 1);  // it is no news
+
+    central.service.SignWith({"first", "second"});
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return times() == 2; }));
+    CHECK(central.service.offered);
+
+    // The node starts again while the server is away: who reserved it still gets in
+    {
+        NodeClient again("127.0.0.1:1", "node-1");
+        std::vector<std::string> first_heard;
+        again.OnTicketKeys([&](const std::vector<std::string>& keys) { first_heard = keys; });
+        again.RememberIn(memory);
+        CHECK(first_heard == std::vector<std::string>{"first", "second"});
+    }
+
+    // A server that is older than the node signs nothing that the node could check: it is not offered there
+    central.service.SignWith({});
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return times() == 3; }));
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return node.Link().state == core::ServerLink::State::Refused; }));
+    CHECK(node.Link().reason.find("older than this node") != std::string::npos);
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return !central.service.offered; }));
+    CHECK_FALSE(node.OffersJobs());
+    std::string refusal;
+    CHECK_FALSE(node.TakePart({}, &refusal));
+    CHECK(refusal.find("older than this node") != std::string::npos);
+    CHECK_FALSE(central.service.offered);
+    CHECK_FALSE(central.service.registered_offered);  // not for a moment either
+    CHECK(node.Link().too_old);
+    CHECK(node.KeepsItsAccount());  // it isn't the account that the server does not take
+    CHECK_FALSE(node.SignIn(Token("bob")));
+
+    central.service.SignWith({"third"});  // it was updated
+    REQUIRE(node.TakePart({}));
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.service.offered.load(); }));
+    CHECK(memory.Get().ticket_keys == std::vector<std::string>{"third"});
+    node.Disconnect();
+    CHECK(heard == std::vector<std::vector<std::string>>{{"first"}, {"first", "second"}, {}, {"third"}});
+}
+
 TEST_CASE("Unreadable tokens have no owner and no end", "[sign_in]") {
     CHECK(cyxwiz::JwtSubject(Token("ada")) == "ada");
     CHECK(cyxwiz::JwtExpiry(Token("ada")) > 0);

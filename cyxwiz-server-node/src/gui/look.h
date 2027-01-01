@@ -36,11 +36,11 @@ ImVec4 ToneColour(core::WindowTone tone);
 
 // Text in the height of the design's line. Say: one line. SayIn: cut at the end of
 // `width`, and whole when the mouse is on it. Paragraph: lines of at most `width`
-// (0: up to the edge).
+// (0: up to the edge). It returns how long its last line is.
 void Say(Face face, const ImVec4& colour, const std::string& text);
 void SayIn(float width, Face face, const ImVec4& colour, const std::string& text);
 void SayRight(float width, Face face, const ImVec4& colour, const std::string& text);
-void Paragraph(Face face, const ImVec4& colour, const std::string& text, float width = 0.0f);
+float Paragraph(Face face, const ImVec4& colour, const std::string& text, float width = 0.0f);
 // A text that does something; its line shows while the mouse is on it
 bool Link(Face face, const std::string& text, bool enabled = true);
 float WidthOf(Face face, const std::string& text);
@@ -53,8 +53,8 @@ void Gap(float length);  // downwards
 void Middle(Face face, float height);
 // The next item on this line, `x` points from `left` on the screen
 void At(float x, float left);
-// A bar of the whole width, or of `width` points
-void Bar(float fraction, const ImVec4& colour, float height, float width = 0.0f);
+// A bar of the whole width, or of `width` points. `last`: the end of its filled part, in `last_colour`
+void Bar(float fraction, const ImVec4& colour, float height, float width = 0.0f, float last = 0.0f, const ImVec4& last_colour = {});
 
 // A card as wide as said, and as high as what it holds or as `height` points.
 // EndCard returns the height that what it holds needs.

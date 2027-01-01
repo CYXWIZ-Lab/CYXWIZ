@@ -24,6 +24,16 @@ const ChosenDevice* ChoiceFor(const std::vector<ChosenDevice>& found, size_t at,
 
 }  // namespace
 
+std::string LentCard(const LentPath& path, const std::vector<ChosenDevice>& chosen, const std::vector<GPUMetrics>& cards) {
+    if (!path.gpu || path.device >= chosen.size()) return {};
+    std::vector<ChosenDevice> found;
+    for (const auto& card : cards) found.push_back({true, card.device_id, card.name});
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        if (ChoiceFor(found, i, chosen) == &chosen[path.device]) return cards[i].counted_as;
+    }
+    return {};
+}
+
 std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known) {
     std::vector<ChosenDevice> cards;
     for (size_t i = 0; i < known.size(); ++i) {

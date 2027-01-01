@@ -360,6 +360,31 @@ TEST_CASE("What is in the node's file is not called unsaved", "[window_pages]") 
     }
 }
 
+TEST_CASE("The owner says whether others may have the machine beside their own work", "[window_pages]") {
+    Node node;
+    SECTION("where the node sees the owner's programs") {
+        node.file.set_sees_own_use(true);
+        node.file.set_offered_while_in_use(false);
+        Window window(node.Address(), 1280.0f, 1600.0f);
+        REQUIRE(window.Until([&] { return window.watch.Runs(); }));
+        window.Go("Settings");
+        REQUIRE(window.Until([&] { return Find("##training") != nullptr; }));
+        window.Press("##training", "##own_use");
+        window.Press("##changes", "Save");
+        REQUIRE(window.Until([&] { return node.saves == 1; }));
+        CHECK(node.File().offered_while_in_use());
+        CHECK_FALSE(node.settings.has_training_enabled());  // what was not changed is not sent
+    }
+    SECTION("where it does not, there is nothing to choose") {
+        Window window(node.Address(), 1280.0f, 1600.0f);
+        REQUIRE(window.Until([&] { return window.watch.Runs(); }));
+        window.Go("Settings");
+        REQUIRE(window.Until([&] { return Find("##training") != nullptr; }));
+        window.Press("##training", "##own_use");
+        CHECK_FALSE(Find("##changes"));
+    }
+}
+
 TEST_CASE("The settings of the node and the changes of its owner meet", "[window_pages]") {
     daemon::GetConfigResponse were;
     were.set_node_name("Laptop");

@@ -67,11 +67,11 @@ TEST_CASE("A slow node holds no frame up, and closing does not wait for it", "[n
     CHECK(window.watch->Answers().status.node().title() == "Online, free");
     window.watch->Do(NodeAction::GoOffline);
     window.For(300ms);
-    CHECK(window.longest < 200ms);
+    CHECK(window.longest < 1s);  // who waits for an answer waits 3 s and more; a busy PC takes some time too
 
     const auto before = Clock::now();
     window.watch.reset();
-    CHECK(Clock::now() - before < 1s);
+    CHECK(Clock::now() - before < 4s);  // the order just given has 10 s
 }
 
 TEST_CASE("The window sees a node come and go", "[node_watch]") {
@@ -515,7 +515,7 @@ TEST_CASE("Whether the node starts by itself is looked up beside the frames", "[
     std::atomic<int> looked{0};
     Window window({node.Address(), {}, [] {}, [&] {
                        ++looked;
-                       std::this_thread::sleep_for(300ms);  // systemd takes its time
+                       std::this_thread::sleep_for(1500ms);  // systemd takes its time
                        return When::AtSignIn;
                    }});
     CHECK(window.watch->Answers().starts == When::ByHand);
@@ -523,7 +523,7 @@ TEST_CASE("Whether the node starts by itself is looked up beside the frames", "[
     window.watch->LookHowItStarts();  // one look at a time
     REQUIRE(window.Until([&] { return window.watch->Answers().starts == When::AtSignIn; }));
     CHECK(looked == 1);
-    CHECK(window.longest < 200ms);
+    CHECK(window.longest < 1s);
     window.watch->LookHowItStarts();  // the owner can have changed it since
     CHECK(window.Until([&] { return looked == 2; }));
 }

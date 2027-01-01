@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-26
 related:
   - ../security/index.md
   - ../security/server-node-hardening.md
@@ -29,6 +29,8 @@ source code.
 | You stay signed in | The same address | Every 5 minutes the Engine checks the token's expiry on your computer. When less than 2 hours remain it sends the token to `/auth/refresh` for a new one. |
 | You open the server settings in **Preferences** | The server address shown there | A request to each CyxWiz service at that address, to say whether it answers. |
 | You open the Cloud Browser or the cloud dataset manager while signed in, or load a cloud dataset in Data Input | The CyxCloud gateway | Your sign-in token, then the dataset listings you ask for and the files of a dataset you load or train on. |
+| You share a cloud dataset with a person in the Cloud Browser | The sign-in address, then the CyxCloud gateway | The email address you typed and your sign-in token, to `/users/find`; then the found account's id, what they may do, and the address as the label only you see. |
+| You make a cloud dataset public | The CyxCloud gateway | The description, the license and your confirmation. Every signed-in account can then read the data and sees your username. |
 | You use **Server Connection**, reserve a node or train remotely | The central server, then the reserved server node | Your sign-in token and the reservation; the job (the graph and its settings) and its dataset to the node, or the dataset to CyxCloud. Metrics and the trained model come back. |
 | You deploy a model to a server | The central server and the deployment server you choose | The deployment request: the model and the settings you chose. |
 | You run `pip install` in the console or Python settings | The Python package index pip is set to use | What pip sends. |
@@ -76,7 +78,11 @@ central server:
 - its registration: a node name, the number of CPU cores, total and free
   memory, its local network address, each device's model and memory, the
   shares you lend, and its measured benchmark;
-- heartbeats with its status and free memory;
+- heartbeats with its status and free memory. The status also says when you use
+  the lent graphics card yourself, never with which program, and people who look
+  for a machine then see "Busy with its owner's own work". Go offline, or keep the
+  machine on offer meanwhile (`cyxwiz-node set offer-while-in-use yes`), and it is
+  not said;
 - the result of each job and the end of each reservation.
 
 After a restart it does so by itself, until you lend none of its devices or

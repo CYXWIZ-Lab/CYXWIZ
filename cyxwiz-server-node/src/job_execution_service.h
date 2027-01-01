@@ -54,8 +54,15 @@ public:
     // Initialize the service with dependencies
     void Initialize(std::shared_ptr<cyxwiz::servernode::JobExecutor> executor,
                    const std::string& central_server_address,
-                   const std::string& node_id,
-                   const std::string& p2p_secret);
+                   const std::string& node_id);
+
+    // What tickets are checked with: the central server's public keys (P2PJwtValidator). Without
+    // any, no Engine gets in.
+    void SetTicketKeys(std::vector<std::string> keys) { tickets_.SetKeys(std::move(keys)); }
+
+    // The CyxCloud that jobs' data comes from: the one of this node's own server. What a job names
+    // as its address is not asked, or its sender could make this computer call any other.
+    void SetCloudGateway(std::string address) { cloud_gateway_ = std::move(address); }
 
     // Set the NodeClient for Central Server communication
     // Call before StartServer: job outcomes and the reservation end reach
@@ -226,13 +233,14 @@ private:
     // `reserved_at`: only needed until the reservation has had a job here.
     Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
                        Moment moment, std::int64_t reserved_at = 0) const;
+    // Counts this much memory for the job when it was sent with less, and says whether it may
+    // train here then.
+    cyxwiz::AdmissionDecision CountMemory(JobSession& session, const std::string& job_id, std::uint64_t bytes);
     // Why this session's job stops; no text: it does not.
     cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // Whose doing the end of a job is; the server counts only the node's own.
     cyxwiz::protocol::JobEnd HowItEnded(const JobSession& session, bool success, bool ran,
                                         cyxwiz::TrainingFailureKind failure) const;
-    // The token's claims if it is valid for this job on this node.
-    std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
     // The reservation a call belongs to, by the ticket the Engine sends with it
     // or the connection it signed in on; "" when it has neither.
     std::string CallersReservation(const grpc::ServerContext& context);
@@ -315,7 +323,8 @@ private:
     cyxwiz::protocol::NodeCapabilities capabilities_;
 
     // P2P JWT validator
-    std::unique_ptr<P2PJwtValidator> jwt_validator_;
+    P2PJwtValidator tickets_;
+    std::string cloud_gateway_;
 
     // Central Server communication client
     std::shared_ptr<cyxwiz::servernode::NodeClient> node_client_;

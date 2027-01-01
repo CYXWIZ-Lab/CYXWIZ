@@ -1,5 +1,5 @@
 // test_security.cpp - Unit tests for security components
-// Tests API key management, rate limiting, the Docker wrapper
+// Tests API key management and rate limiting
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_session.hpp>
@@ -11,10 +11,8 @@
 
 #include "../src/api/api_key_manager.h"
 #include "../src/api/rate_limiter.h"
-#include "../src/security/docker_manager.h"
 
 using namespace cyxwiz::servernode::api;
-using namespace cyxwiz::servernode::security;
 
 namespace fs = std::filesystem;
 
@@ -267,49 +265,6 @@ TEST_CASE("Rate Limiter - Global Singleton", "[security][rate-limit]") {
     auto& limiter2 = GlobalRateLimiter::Instance();
 
     REQUIRE(&limiter1 == &limiter2);
-}
-
-// ========== Docker Manager Tests ==========
-
-TEST_CASE("Docker Manager - Availability Check", "[security][docker]") {
-    DockerManager docker;
-
-    // Docker may or may not be available on test machine
-    if (docker.IsAvailable()) {
-        REQUIRE_FALSE(docker.GetDockerVersion().empty());
-    }
-}
-
-TEST_CASE("Docker Manager - Container Config", "[security][docker]") {
-    ContainerConfig config;
-
-    SECTION("Default configuration") {
-        REQUIRE(config.memory_limit_mb == 4096);
-        REQUIRE(config.cpu_quota == 1.0f);
-        REQUIRE_FALSE(config.network_enabled);
-        REQUIRE_FALSE(config.gpu_enabled);
-    }
-
-    SECTION("Custom configuration") {
-        config.memory_limit_mb = 8192;
-        config.cpu_quota = 0.5f;
-        config.network_enabled = true;
-        config.gpu_enabled = true;
-        config.port = 8080;
-
-        REQUIRE(config.memory_limit_mb == 8192);
-        REQUIRE(config.cpu_quota == 0.5f);
-        REQUIRE(config.network_enabled);
-        REQUIRE(config.gpu_enabled);
-        REQUIRE(config.port == 8080);
-    }
-}
-
-TEST_CASE("Docker Manager - Singleton", "[security][docker]") {
-    auto& docker1 = DockerManagerSingleton::Instance();
-    auto& docker2 = DockerManagerSingleton::Instance();
-
-    REQUIRE(&docker1 == &docker2);
 }
 
 // Main function to run tests

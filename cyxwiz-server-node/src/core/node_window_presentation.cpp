@@ -36,7 +36,8 @@ WindowTone ToneOf(NodeState state) {
         case NodeState::Training:
         case NodeState::Checking: return WindowTone::Running;
         case NodeState::NeedsAttention: return WindowTone::Warning;
-        case NodeState::NoConnection: return WindowTone::Caution;
+        case NodeState::NoConnection:
+        case NodeState::OwnWork: return WindowTone::Caution;
         case NodeState::SignedOut:
         case NodeState::NotSetUp:
         case NodeState::Offline:
@@ -61,6 +62,7 @@ std::vector<WindowButton> ActionsOf(const NodeStatus& node) {
         case NodeState::Online:
         case NodeState::Training:
         case NodeState::Offline:
+        case NodeState::OwnWork:
         case NodeState::NotSetUp:
         case NodeState::NeedsAttention:
         case NodeState::SignedOut:
@@ -162,7 +164,8 @@ std::vector<JobNow::Point> Curve(const NodeJob& job) {
     return curve;
 }
 
-std::vector<MachineUse> Use(const pb::GetStatusResponse& status) {
+// `own`: the part that the owner's programs have of the lent card is told apart; gets it
+std::vector<MachineUse> Use(const pb::GetStatusResponse& status, std::optional<float>* own) {
     std::vector<MachineUse> use;
     if (!status.has_metrics()) return use;
     const auto& metrics = status.metrics();
@@ -173,7 +176,10 @@ std::vector<MachineUse> Use(const pb::GetStatusResponse& status) {
     const auto known = std::count_if(metrics.gpus().begin(), metrics.gpus().end(), [](const auto& g) { return g.usage_known(); });
     int number = 0;
     for (const auto& gpu : metrics.gpus()) {
-        if (gpu.usage_known()) percent(known > 1 ? "Graphics " + std::to_string(++number) : "Graphics", gpu.name(), gpu.usage_3d());
+        if (!gpu.usage_known()) continue;
+        percent(known > 1 ? "Graphics " + std::to_string(++number) : "Graphics", gpu.name(), gpu.usage_3d());
+        if (!own || !gpu.jobs_train_on_it() || !gpu.others_known()) continue;
+        *own = use.back().own = std::clamp(gpu.usage_others(), 0.0f, use.back().fraction);
     }
     percent("Processor", "", metrics.cpu_usage());
     if (metrics.ram_total_bytes() > 0) {
@@ -304,6 +310,7 @@ std::string AskBeforeServingNothing(int models) {
 NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     NodeWindow window;
     const auto finish = [&] {
+        if (window.brief.empty()) window.brief = window.title;
         const auto busy = [&](WindowButton& button) {
             if (button.action == *answers.doing) {
                 if (const char* words = Doing(button.action)) button.label = words;
@@ -368,6 +375,14 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
         window.text = window.text.substr(0, window.text.find(" Now: "));  // that is below, with its bar
         window.check = ReadCheck(answers.devices ? answers.devices->check_step() : "");
     }
+    if (node.state == NodeState::OwnWork) {
+        window.brief = "Your own work";
+        window.text_link = "Settings";
+        const std::string lent = "that you lend";
+        const auto at = window.text.find(lent);
+        if (node.since > 0 && at != std::string::npos) window.text.insert(at + lent.size(), ", since " + ClockTime(node.since, now));
+    }
+    if (!node.notice.empty()) window.notices.push_back({WindowTone::Caution, node.notice});
     // What no button says
     if (node.step == NodeStep::None || node.step == NodeStep::OtherAccount) {
         if (!node.next_step.empty()) window.text += " " + node.next_step;
@@ -403,7 +418,9 @@ NodeWindow ShowNode(const NodeAnswers& answers, std::int64_t now) {
     window.lent_words = answers.devices                   ? "No device was found."
                         : answers.devices_problem.empty() ? ListWords("", false)
                                                           : kNotKnown;
-    window.use = Use(status);
+    std::optional<float> own;
+    window.use = Use(status, node.state == NodeState::OwnWork || !node.notice.empty() ? &own : nullptr);
+    if (own) window.own_use = Text("Your own programs %.0f%%", *own * 100.0);
 
     const auto old = [&](const std::string& problem, bool known) {
         if (problem.empty()) return;

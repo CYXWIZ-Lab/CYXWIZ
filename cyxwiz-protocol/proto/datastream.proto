@@ -2,8 +2,8 @@ syntax = "proto3";
 
 // CyxCloud gateway's DataStreamService, as the gateway serves it (package
 // cyxcloud.datastream). This file is a copy of cyx_cloud/cyxcloud-protocol/
-// proto/datastream.proto (cyx_cloud branch distributed-training, 2026-10-22);
-// keep it identical to that file - gRPC routes by package and service name
+// proto/datastream.proto (cyx_cloud commit 44da77b, 2026-12-26); keep it
+// identical to that file - gRPC routes by package and service name
 // (TOFIX164 slice 1c).
 
 package cyxcloud.datastream;
@@ -34,15 +34,30 @@ service DataStreamService {
     // Share dataset with another user
     rpc ShareDataset(ShareDatasetRequest) returns (ShareDatasetResponse);
 
-    // List public datasets (MNIST, CIFAR, ImageNet, etc.)
+    // List the datasets every signed-in account may read
     rpc ListPublicDatasets(ListPublicDatasetsRequest) returns (ListPublicDatasetsResponse);
 
     // Upload a file (metadata first, then chunks) into the caller's own
     // bucket; the file_id can then go into CreateDataset (TOFIX164).
     rpc UploadFile(stream UploadFileRequest) returns (UploadFileResponse);
 
-    // Delete a dataset the caller owns (its files stay in the bucket)
+    // Delete a dataset the caller owns: private data, or data public for less
+    // than 24 hours, is erased from every storage node; data public for longer
+    // leaves the caller's list and stays
     rpc DeleteDataset(DeleteDatasetRequest) returns (DeleteDatasetResponse);
+
+    // Publish a dataset the caller owns, or make it private again within 24
+    // hours
+    rpc SetDatasetVisibility(SetDatasetVisibilityRequest) returns (SetDatasetVisibilityResponse);
+
+    // Who a dataset the caller owns is shared with
+    rpc ListDatasetShares(ListDatasetSharesRequest) returns (ListDatasetSharesResponse);
+
+    // Stop sharing a dataset the caller owns with one account
+    rpc RemoveDatasetShare(RemoveDatasetShareRequest) returns (RemoveDatasetShareResponse);
+
+    // Report a dataset the caller may read to the administrators
+    rpc ReportDataset(ReportDatasetRequest) returns (ReportDatasetResponse);
 }
 
 // Trust levels for datasets
@@ -94,17 +109,27 @@ message DatasetInfoResponse {
 message DatasetInfo {
     string id = 1;
     string name = 2;
-    string owner_id = 3;
+    string owner_id = 3;            // Empty for everyone but the owner
     string description = 4;
     int64 total_size_bytes = 5;
     int32 file_count = 6;
     bytes content_hash = 7;
     TrustLevel trust_level = 8;
     bytes signature = 9;
-    string schema_json = 10;
+    string schema_json = 10;        // Empty in a list of datasets
     int32 version = 11;
     int64 created_at = 12;          // Unix timestamp
     int64 updated_at = 13;          // Unix timestamp
+    string visibility = 14;         // "private" or "public"
+    string license = 15;            // Public data only
+    int64 undo_until = 16;          // Until when the owner can make it private again
+                                    // (Unix timestamp); 0 = cannot be undone, or not public
+    string published_by = 17;       // The publisher's username; public data only
+    int32 share_count = 18;         // Accounts it is shared with; for the owner only
+    bool owned = 19;                // The caller's own
+    string source_path = 20;        // For the owner only: the folder or file of their Drive it
+                                    // was made from (its files stay there when the dataset is
+                                    // deleted); empty when it did not come from Drive
 }
 
 message DatasetFileInfo {
@@ -120,7 +145,7 @@ message DatasetFileInfo {
 // ============================================================================
 
 message ListDatasetsRequest {
-    int32 limit = 1;                // Max results (default: 100)
+    int32 limit = 1;                // Max results; 0 = all
     int32 offset = 2;               // Pagination offset
     bool include_shared = 3;        // Include datasets shared with user
     int32 max_trust_level = 4;      // Filter by trust level
@@ -129,6 +154,8 @@ message ListDatasetsRequest {
 message ListDatasetsResponse {
     repeated DatasetInfo datasets = 1;
     int32 total_count = 2;
+    int64 storage_used_bytes = 3;   // What the caller stores in all
+    int64 storage_limit_bytes = 4;  // What they may store; 0 = no limit
 }
 
 // ============================================================================
@@ -217,8 +244,9 @@ message PublicDatasetMatch {
 message ShareDatasetRequest {
     string dataset_id = 1;
     string share_with_user_id = 2;
-    repeated string permissions = 3;  // ["read", "stream", "reshare"]
+    repeated string permissions = 3;  // "read" and "stream" only; none = both
     int64 expires_at = 4;             // Optional expiration timestamp
+    string label = 5;                 // What the owner typed (an email); shown to the owner only
 }
 
 message ShareDatasetResponse {
@@ -226,18 +254,43 @@ message ShareDatasetResponse {
     bool success = 2;
 }
 
+message ListDatasetSharesRequest {
+    string dataset_id = 1;
+}
+
+message ListDatasetSharesResponse {
+    repeated DatasetShareInfo shares = 1;
+}
+
+message DatasetShareInfo {
+    string share_id = 1;
+    string label = 2;                 // What the owner typed (an email)
+    repeated string permissions = 3;
+    int64 created_at = 4;             // Unix timestamp
+}
+
+message RemoveDatasetShareRequest {
+    string dataset_id = 1;
+    string share_id = 2;
+}
+
+message RemoveDatasetShareResponse {
+    bool success = 1;
+}
+
 // ============================================================================
 // PUBLIC DATASETS
 // ============================================================================
 
 message ListPublicDatasetsRequest {
-    string name_filter = 1;         // Optional name filter
+    string name_filter = 1;         // Only data whose name, description or publisher holds this text
 }
 
 message ListPublicDatasetsResponse {
     repeated PublicDatasetInfo datasets = 1;
 }
 
+// Published data: id and cached_dataset_id are the dataset's id, cached is true
 message PublicDatasetInfo {
     string id = 1;
     string name = 2;
@@ -249,6 +302,36 @@ message PublicDatasetInfo {
     repeated string verified_by = 8;
     bool cached = 9;                // True if cached in CyxCloud
     string cached_dataset_id = 10;  // ID if cached
+    string description = 11;
+    int64 total_size_bytes = 12;
+    int32 file_count = 13;
+    string published_by = 14;       // The publisher's username
+}
+
+// ============================================================================
+// PUBLISHING
+// ============================================================================
+
+message SetDatasetVisibilityRequest {
+    string dataset_id = 1;
+    bool make_public = 2;           // false = make it private again (24 hours)
+    string description = 3;         // Required to publish: 1 to 500 characters
+    string license = 4;             // Required to publish: "CC0", "CC BY 4.0",
+                                    // "CC BY-NC 4.0" or "MIT"
+    bool rights_confirmed = 5;      // Required to publish: the caller may share it
+}
+
+message SetDatasetVisibilityResponse {
+    DatasetInfo dataset = 1;
+}
+
+message ReportDatasetRequest {
+    string dataset_id = 1;
+    string reason = 2;              // Up to 500 characters, may be empty
+}
+
+message ReportDatasetResponse {
+    bool success = 1;
 }
 
 // ============================================================================
@@ -286,4 +369,5 @@ message DeleteDatasetRequest {
 message DeleteDatasetResponse {
     bool success = 1;
     string error = 2;
+    bool still_public = 3;          // It left the caller's list; the data stays public
 }

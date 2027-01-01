@@ -149,7 +149,7 @@ signed in. The node keeps its entry right by itself, also without its window:
 | On the page | What it says |
 | --- | --- |
 | Name and ID | The name from **Settings** (`node.name`), or the computer's own, and the ID the central server knows it by |
-| Online or offline | Whether others can reserve it now. A node that its owner took offline, that checks its devices, trains in a group or lends nothing shows as offline, and so does one that was not heard of for a minute |
+| Online or offline | Whether others can reserve it now. A node that its owner took offline, whose card is [busy with its owner's own work](run-a-server-node.md#when-you-use-the-machine-yourself), that checks its devices, trains in a group or lends nothing shows as offline, and so does one that was not heard of for a minute |
 | What it has | The system, the memory, and how many graphics cards and processors |
 | What it lends | Each device you lend, with how much of its memory or its threads |
 | Version, last seen | The node's version, and when it was last heard of |

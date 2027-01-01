@@ -16,6 +16,12 @@ struct NodeJobLimits {
     // before goes on to the end of the reservation; nobody else gets in.
     std::atomic<std::int64_t> offline_since{0};
     std::atomic<bool> checking_devices{false};  // the check needs the devices for itself
+    // The owner's own programs keep the lent card busy since this time (Unix); 0: they do not.
+    // Nobody new is offered the machine then, unless its owner wants that. Who has it stays.
+    std::atomic<std::int64_t> own_work_since{0};
+    std::atomic<bool> offered_while_in_use{false};  // training.offered_while_in_use
+
+    bool BusyWithOwnWork() const { return own_work_since > 0 && !offered_while_in_use; }
 };
 
 inline NodeJobLimits& JobLimits() {
@@ -23,9 +29,10 @@ inline NodeJobLimits& JobLimits() {
     return limits;
 }
 
-inline void SetJobLimits(bool takes_jobs, int max_concurrent_jobs) {
+inline void SetJobLimits(bool takes_jobs, int max_concurrent_jobs, bool offered_while_in_use = false) {
     JobLimits().takes_jobs = takes_jobs;
     JobLimits().max_concurrent_jobs = max_concurrent_jobs > 0 ? max_concurrent_jobs : 1;
+    JobLimits().offered_while_in_use = offered_while_in_use;
 }
 
 inline const char* kNodeStopsRefusal = "This node is stopping.";

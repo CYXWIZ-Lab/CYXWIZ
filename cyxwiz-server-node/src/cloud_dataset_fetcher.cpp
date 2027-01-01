@@ -50,26 +50,21 @@ std::string CloudFileExtension(const std::string& file_name) {
     return extension == ".parquet" ? ".parquet" : ".arrow";
 }
 
-CloudDatasetFetcher::CloudDatasetFetcher(fs::path directory, int chunk_timeout_ms)
-    : directory_(std::move(directory)), chunk_timeout_ms_(chunk_timeout_ms) {}
-
-std::shared_ptr<grpc::Channel> CloudDatasetFetcher::ChannelFor(const std::string& gateway_address) {
-    // The address comes in the job from the Engine: "https://..." (a front
-    // door, TOFIX168) is dialled over TLS, "host:port" plain.
-    grpc::ChannelArguments args;
-    args.SetMaxReceiveMessageSize(64 * 1024 * 1024);
-    return cyxwiz::protocol::CreateServerChannel(gateway_address, args);
-}
+CloudDatasetFetcher::CloudDatasetFetcher(fs::path directory, std::string gateway, int chunk_timeout_ms)
+    : directory_(std::move(directory)), gateway_(std::move(gateway)), chunk_timeout_ms_(chunk_timeout_ms) {}
 
 void CloudDatasetFetcher::Cancel() { cancelled_.store(true); }
 
 bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& source, fs::path& file,
                                 std::string& error, std::string* sha256) {
     bytes_received_ = 0;
-    const std::string where = "dataset '" + source.dataset_name() + "' (file " + source.file_id() + ") from " +
-                              source.gateway_address();
-    if (source.gateway_address().empty() || source.file_id().empty()) {
-        error = where + ": the job names no gateway or no file for it";
+    error.clear();
+    std::string where = "dataset '" + source.dataset_name() + "' (file " + source.file_id() + ") from " + gateway_;
+    if (source.gateway_address() != gateway_ && !source.gateway_address().empty()) {
+        where += " (this node reads only from there, and the job names " + source.gateway_address() + ")";
+    }
+    if (gateway_.empty() || source.file_id().empty()) {
+        error = where + (gateway_.empty() ? ": this node has no CyxCloud to read from" : ": the job names no file for it");
         return false;
     }
     if (source.access_token().empty()) {
@@ -79,6 +74,10 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
 
     std::error_code ec;
     fs::create_directories(directory_, ec);
+    if (const auto why = servernode::NoRoomFor(directory_, source.size_bytes()); !why.empty()) {
+        error = where + ": " + why;
+        return false;
+    }
     const fs::path final_path =
         directory_ / (SafeCloudFileName(source.dataset_name()) + CloudFileExtension(source.file_name()));
     fs::path part_path = final_path;
@@ -89,7 +88,9 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
         return false;
     }
 
-    auto stub = cyxcloud::data::DataService::NewStub(ChannelFor(source.gateway_address()));
+    grpc::ChannelArguments args;  // "https://..." (a front door, TOFIX168) over TLS, "host:port" plain
+    args.SetMaxReceiveMessageSize(64 * 1024 * 1024);
+    auto stub = cyxcloud::data::DataService::NewStub(cyxwiz::protocol::CreateServerChannel(gateway_, args));
     cyxcloud::data::StreamDataRequest request;
     request.set_dataset_id(source.file_id());
     request.set_access_token(source.access_token());
@@ -131,9 +132,17 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
     bool saw_last = false;
     std::string trailer_sha256;
     uint64_t trailer_bytes = 0;
+    uint64_t next_look = 0;  // at the disk, when so much has arrived
     while (reader->Read(&chunk)) {
         last_message_ms.store(now_ms());
         if (!chunk.data().empty()) {
+            if (bytes_received_ >= next_look) {
+                if (const auto why = servernode::NoRoomFor(directory_, chunk.data().size()); !why.empty()) {
+                    error = where + ": " + why;
+                    break;
+                }
+                next_look = bytes_received_ + servernode::kBetweenLooksAtDisk;
+            }
             out.write(chunk.data().data(), static_cast<std::streamsize>(chunk.data().size()));
             if (!out) {
                 error = where + ": " + servernode::WhyNotWritten();
@@ -152,6 +161,7 @@ bool CloudDatasetFetcher::Fetch(const cyxwiz::protocol::CloudDatasetSource& sour
     finished.store(true);
     out.close();
     if (!out && error.empty()) error = where + ": " + servernode::WhyNotWritten();
+    if (!error.empty()) context.TryCancel();  // Finish waits for what nobody reads any more
     const grpc::Status status = reader->Finish();
     watchdog.join();
 
