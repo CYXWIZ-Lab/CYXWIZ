@@ -1,5 +1,6 @@
 #include "node_metadata_registry.h"
 #include "audio_features.h"
+#include "data_parts.h"
 #include "dense_optimizer_node.h"
 #include "global_pool_statistics.h"
 #include "user_folders.h"
@@ -1350,21 +1351,13 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "Its Columns tab lists every column with a few of its values, its type of data (numbers, category, text, number "
         "list, picture, sound, or one a plugin adds) and why it was chosen, and what the column is used for. "
-        "A table file is used as a table, text, token tagging, a time series, or paired speech "
-        "(recordings with the text spoken in them, checked row by row). "
-        "Paired speech gives a pin for each of its columns on the Data Loader after it (through a Data Split, or "
-        "linked straight): text, speaker, audio and durations to begin with. They make a model with "
-        "several inputs: wire each into its own branch or to the loss's Targets (the audio through a Mel "
-        "Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data "
-        "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
-        "read. Train learns the texts' characters and the speakers from the Train rows and keeps them with the "
-        "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
-        "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
-        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations "
-        "From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties "
-        "has a Parts row naming "
-        "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
-        "and removes their links, each link named.",
+        "A table file is used as a table, text, token tagging or a time series. "
+        "A chosen column shows the settings of its type: the sample rate of a Sound column and what the graph makes of "
+        "it, the lower case of a Text column, and what the numbers of a Number list count in a sound (Mel frames, other "
+        "frames, seconds or milliseconds; only numbers to begin with). "
+        "Where a Sound column or a counted Number list is in use, Apply reads every row and opens the files the cells name: "
+        "the strip says how many rows can be used, and each column what was found in it, with its first row that cannot be read. "
+        "Train learns the texts' characters and the categories from the Train rows and keeps them with the model.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
@@ -1372,6 +1365,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"file_type", "enum", "auto", "Input format", {"auto", "csv", "tsv", "parquet", "feather", "arrow", "ipc", "zip_text", "txt"}, ""},
          {"archive_member", "string", "", "ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file)", {}, ""},
          {"column_types", "string", "", "The types of data chosen by hand on the dialog's Columns tab, as JSON: {\"code\": \"category\"}. Types: numbers, category, text, number_list, picture, sound, or one a plugin adds. A column that is not named has the type its values say (empty = all of them). The Data Loader's pins follow the types; a type that cannot read its column's values is not offered", {}, ""},
+         {cyxwiz::kColumnReadingParameter, "string", "", "How the values of a column are read, set on the dialog's Columns tab, as JSON: {\"text\": {\"lower_case\": \"false\"}}. Only what was changed is there (empty = nothing). Sound: sample_rate in Hz (none = the files' own). Text: lower_case, false keeps the capital letters. Number list: counted_in, what its numbers count in a sound: mel_frames, frames (with hop in samples and rate in Hz), seconds or milliseconds (none = they are only numbers); sound and text name the columns it counts in and for, where there are several", {}, ""},
          {"configured", "bool", "false", "Whether the dialog has applied a source contract", {}, "", "", "", false, false,
           ParameterConsumption::UiOnly}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Dialog));
@@ -3898,8 +3892,8 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
         {"monotonic_alignment", "monotonic alignment", "aligner", "align", "mas", "durations", "speech", "tts",
          "glow-tts", "vits"}, 0, false,
         "Finds each character's frames while training: Means [characters, F] and Frames [frames, F] -> Durations",
-        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a paired speech set in Align mode (no durations "
-        "column). It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
+        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a table of texts and their recordings "
+        "without a column of durations. It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
         "finds the path through the characters in order with the highest total score: every character gets at "
         "least one frame, and each row's durations sum to its frames. No gradient flows through it; the Means learn "
         "through the prior loss, a Length Regulator of the same Means by these Durations into an MSE Loss on the "
@@ -4629,15 +4623,16 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     // 251.14): their reduction over a padded target, and log(1 + target).
     ParameterDefinition regression_reduction{
         "reduction", "enum", "mean",
-        "mean: the average of every value; on a padded target (a paired speech set's audio or durations) the "
+        "mean: the average of every value; on a padded target (a Sound or a Number list pin) the "
         "average over each row's real steps only, as PyTorch's masked mean. sum: the sum of the same values. none: "
         "a value each, which training refuses (it needs one number)",
         {"mean", "sum", "none"}, ""};
     ParameterDefinition regression_targets{
         cyxwiz::kLossTargetsParameter, "enum", "as_is",
         "What the loss compares the predictions with: the targets as they are, or log(1 + target), taken on the "
-        "device when each batch is read. log(1 + target) is for a paired speech set's durations only (the "
-        "durations as log frames, so long and short sounds weigh alike); Compile refuses it on any other target. "
+        "device when each batch is read. log(1 + target) is only for frames counted for each character: a Number "
+        "list counted in a sound, or a Monotonic Alignment's Durations (as log frames long and short ones weigh "
+        "alike); Compile refuses it on any other target. "
         "MAE and RMSE are then in the same log units",
         {"as_is", cyxwiz::kLossTargetsLog1p}, ""};
     regression_targets.display_name = "Targets";
@@ -4645,9 +4640,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
 
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4746,9 +4741,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::L1Loss, NodeCategory::Training, "L1 Loss", ICON_FA_CHART_LINE,
         {"l1", "mae", "mean absolute error", "absolute", "regression",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Absolute-error loss for same-shaped regression values. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Absolute-error loss for same-shaped regression values. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4756,9 +4751,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::SmoothL1Loss, NodeCategory::Training, "Smooth L1 Loss", ICON_FA_CHART_LINE,
         {"smooth l1", "smoothl1", "huber", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Smooth L1 loss for robust regression. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Smooth L1 loss for robust regression. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Quadratic-to-linear transition width", {}, ""}},
@@ -4767,9 +4762,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::HuberLoss, NodeCategory::Training, "Huber Loss", ICON_FA_CHART_LINE,
         {"huber", "smooth l1", "smoothl1", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Huber delta / Smooth L1 transition width", {}, ""}},
@@ -6023,8 +6018,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain, noise or echo), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
         " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::Spectrogram),
@@ -6037,8 +6032,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain, noise or echo), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
         " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
@@ -6051,8 +6046,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
         "Audio Augmentation's gain, noise or echo), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
         "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39; one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MFCC),
@@ -6130,7 +6125,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::Pitch, NodeCategory::Audio, "Pitch", ICON_FA_WAVE_SQUARE,
         {"pitch", "f0", "fundamental frequency", "voiced", "melody", "speech", "tts", "yin", "fastpitch"}, 0, false,
         "Measures the pitch of the recordings, one value per Mel frame, and which frames have one",
-        "For a paired speech set. A text says neither the melody nor the voice's height, so a model without pitch "
+        "For a table of texts and their recordings. A text says neither the melody nor the voice's height, so a model without pitch "
         "learns the average of all the ways a sentence can be said, and its Mel is blurred. This node measures the "
         "recordings' fundamental frequency (YIN's difference function, then the likeliest path through each "
         "recording) on the frames of the Mel node on the same audio pin, once, on the training device, into the "
@@ -6198,8 +6193,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "whole recording is its background. A recording with nothing above its background is kept whole, and the "
         "Console says how many there were. Done once for every recording, Train, Validation and Test alike, on the "
         "training device, into the project's prepared audio set. Put it straight after the Data Loader, before an "
-        "Audio Augmentation and the feature node. A paired speech set whose durations come from a column refuses it: "
-        "they count the whole recordings.",
+        "Audio Augmentation and the feature node. A Number list counted in the recordings refuses it: it "
+        "counts the whole recordings.",
         "Data Loader -> Voice Activity -> Mel Spectrogram -> Normalize (Per bin) -> LSTM",
         {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings."}},
         {{"Waveform", PinType::Tensor, true, "The recordings without their silence."}},
