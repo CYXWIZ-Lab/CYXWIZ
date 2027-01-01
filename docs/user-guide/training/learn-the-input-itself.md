@@ -110,15 +110,18 @@ answer, and the model would learn the noise too.
 
 1. Train on rows that are all normal: put those first in the table and turn
    **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own.
-2. Run **Test**. In **Results > Test > Predictions** select **Largest errors first**:
-   the rows with the largest **Row error** come to the top.
-3. To work on them, use the table `test_predictions`: `row_id` is the row in the
-   tested table, and `row_error` is its error. Sort by `row_error`, or export the
-   results as CSV.
+2. Run **Test** and open **Results > Test > Errors**. The rows with the largest error
+   come first, each beside what the model gave back: a picture with where it differs, or
+   the columns that are furthest off. See
+   [Errors of rows and pictures](../evaluation/test-results.md#errors-of-rows-and-pictures).
+3. Type a limit in **Error above** and select **Save the *n* rows as a table** to work on
+   the rows above it. The table `test_predictions` has every row: `row_id` is the row in
+   the tested table, counted from 0, and `row_error` is its error.
 
 A row's error is the root of its mean squared difference over its values, whichever
 loss the model learns with. Rows of up to 128 numbers keep their true and predicted
-values beside it; pictures and longer rows keep the error alone.
+values beside it; pictures and longer rows keep the error alone, and **Errors** reads
+them again when you look at them.
 
 There is no threshold that fits every set. Look at the errors of rows you know, and
 check how often the top of the list is right before you rely on it.

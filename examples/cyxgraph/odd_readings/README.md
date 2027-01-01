@@ -50,9 +50,11 @@ normal, and the last 400 for Test.
 2. Select **Train** (F5). It runs 40 epochs of 44 batches: about 3 seconds on a
    laptop's CPU.
 3. Select **Run Test**.
-4. In **Results > Test > Predictions** select **Largest errors first**: the rows with
-   the largest **Row error** come to the top. The table `test_predictions` holds every
-   row's `row_error`, to sort or to join with the readings by `row_id`.
+4. Open **Results > Test > Errors**: the rows with the largest error come first, each
+   with the sensors that are furthest off. Select a row to see all six beside what the
+   model gave back. The table `test_predictions` holds every row's `row_error`, to sort
+   or to join with the readings by `row_id`. The tab counts rows from 1 and `row_id` from
+   0: row 1993 is `row_id` 1992.
 
 ## What to expect
 
