@@ -80,7 +80,11 @@ public:
     );
 
     /**
-     * Export a dense Float32 stack in inference mode with a dynamic batch.
+     * Export a stack in inference mode with a dynamic batch. An initial
+     * Embedding uses Int32 input [batch, steps] with a fixed trained_config
+     * sample shape [steps]. Other inputs and model outputs use Float32.
+     * TransformerEncoder uses opset 17+. Export the executable to preserve
+     * lengths derived from token IDs or supplied as separate inputs.
      * Supply trained_config.input_shape for multidimensional samples before
      * Flatten. Without it the first Linear defines the input row width.
      * LayerNorm requires opset 17 or later and normalizes a trailing suffix
@@ -130,6 +134,12 @@ public:
     static bool IsFormatSupported(ModelFormat format);
 
     // Cheap format selection only. ValidateForExport checks the full plan.
+    struct OnnxInput {
+        int minimum_opset = 7;
+        bool token_ids = false;
+        bool attention = false;
+    };
+    static OnnxInput DescribeOnnxInput(IExecutableModel& model);
     static bool IsAttentionGraph(IExecutableModel& model);
 
     /**

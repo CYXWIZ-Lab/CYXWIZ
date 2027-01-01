@@ -92,6 +92,26 @@ def raises(call, words):
     return False
 
 
+# The sample axis -2 selects steps, even in a batch of one. 1 and -2
+# refer to the same step, so both gradients must reach the input.
+selected = cyx.Sequential()
+selected.add_index_select(-2, [1, -2, 0])
+selected.add_reshape([6])
+selected.train()
+picked = selected.forward(tensor([1, 2, 3, 4, 5, 6], [1, 3, 2]))
+check(list(picked.shape()) == [1, 6] and values_of(picked) == [3, 4, 3, 4, 1, 2],
+      "sample selection and reshape preserve the batch axis")
+dx = selected.backward(tensor([2, 3, 5, 7, 11, 13], [1, 6]))
+check(list(dx.shape()) == [1, 3, 2] and values_of(dx) == [11, 13, 7, 10, 0, 0],
+      "backward sums repeated indices and leaves unused steps at zero")
+check(raises(lambda: selected.add_index_select(0, []), "indices"),
+      "empty selection refused before changing the model")
+check(raises(lambda: selected.add_reshape([65536, 65536]), "indexable"),
+      "overflowing reshape refused before changing the model")
+check(raises(lambda: selected.add_reshape([1, 0]), "positive"),
+      "zero extent refused before changing the model")
+check(selected.size() == 2, "invalid sample operations were not appended")
+
 # ---- Summary: the shared counter, as torch.utils.flop_counter / 2 ----------------
 c = torch_truth["mlp"]
 model = mlp(c["weights"])

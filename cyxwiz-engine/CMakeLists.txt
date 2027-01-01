@@ -4216,6 +4216,10 @@ add_executable(test_bert_encoder_contracts
 )
 target_link_libraries(test_bert_encoder_contracts PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_bert_encoder_contracts PRIVATE cyxwiz-training-core)
+if(CYXWIZ_HAS_ONNX_EXPORT AND CYXWIZ_HAS_ONNX AND TARGET onnxruntime::onnxruntime)
+    target_link_libraries(test_bert_encoder_contracts PRIVATE onnxruntime::onnxruntime)
+    target_compile_definitions(test_bert_encoder_contracts PRIVATE CYXWIZ_TEST_ONNX_RUNTIME)
+endif()
 
 target_include_directories(test_bert_encoder_contracts PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

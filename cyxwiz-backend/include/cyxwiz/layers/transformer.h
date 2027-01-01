@@ -41,6 +41,19 @@ public:
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerEncoderLayer"; }
     const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
+    // Borrow the inference layers without copying training gradients.
+    struct BlockViews {
+        const LayerNormLayer& norm1;
+        const LayerNormLayer& norm2;
+        const DenseLayer& linear1;
+        const DenseLayer& linear2;
+        int hidden_width;
+        bool norm_first;
+    };
+    BlockViews Block() const & {
+        return {*norm1_, *norm2_, *linear1_, *linear2_, dim_feedforward_, norm_first_};
+    }
+    BlockViews Block() const && = delete;
     float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 
     void SetTraining(bool training) override;

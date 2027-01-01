@@ -1,9 +1,9 @@
 {
   "id": "task51_bert_sequence_classifier_contract",
   "name": "Task 51 BERT Sequence Classifier Contract",
-  "description": "Small BERT-style encoder contract example for sequence classification. Uses explicit token IDs, attention-mask declaration, CLS extraction, and classifier logits [batch, classes]. TransformerEncoder is currently CPU-backed.",
+  "description": "Classify a sequence of Int32 token IDs. The encoder adds sinusoidal positions and the classifier reads the first token to return logits shaped [batch, classes]. Right-pad shorter rows with token ID 0.",
   "category": "Transformer",
-  "tags": ["task51", "bert", "encoder", "sequence-classification", "attention-mask", "cpu-backed"],
+  "tags": ["task51", "bert", "encoder", "sequence-classification", "attention-mask"],
   "parameters": [
     {"name": "vocab_size", "type": "int", "default_value": "128", "description": "Token vocabulary size", "min_value": "8", "max_value": "100000"},
     {"name": "max_sequence_length", "type": "int", "default_value": "8", "description": "Maximum token sequence length", "min_value": "2", "max_value": "512"},

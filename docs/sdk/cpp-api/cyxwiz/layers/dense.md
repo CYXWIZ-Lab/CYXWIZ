@@ -31,3 +31,12 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::map<std::string, Tensor> GetGradients() const`
 - `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `ParameterViews Parameters() const&`
+- `ParameterViews Parameters() const && = delete`
+
+## DenseLayer::ParameterViews
+
+`struct cyxwiz::DenseLayer::ParameterViews`
+
+- `const Tensor& weight`
+- `const Tensor* bias`

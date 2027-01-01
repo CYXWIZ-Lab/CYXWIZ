@@ -1,6 +1,9 @@
 ﻿#include <cyxwiz/sequential.h>
+#include "../arrayfire_indexed.h"
+#include "../../core/tensor_utils.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -41,22 +44,30 @@ ReshapeModule::ReshapeModule(std::vector<size_t> target_sample_shape)
 }
 
 Tensor ReshapeModule::Forward(const Tensor& input) {
-    original_shape_ = input.Shape();
-    if (original_shape_.empty()) {
+    original_shape_.clear();
+    if (input.Shape().empty()) {
         throw std::runtime_error("ReshapeModule: input must include a batch dimension");
     }
 
     std::vector<size_t> target_shape;
     target_shape.reserve(target_sample_shape_.size() + 1);
-    target_shape.push_back(original_shape_[0]);
+    target_shape.push_back(input.Shape()[0]);
     target_shape.insert(target_shape.end(),
                         target_sample_shape_.begin(),
                         target_sample_shape_.end());
 
-    return input.Reshape(target_shape);
+    Tensor output = input.Reshape(target_shape);
+    original_shape_ = input.Shape();
+    return output;
 }
 
 Tensor ReshapeModule::Backward(const Tensor& grad_output) {
+    const auto& shape = grad_output.Shape();
+    if (original_shape_.empty() || shape.size() != target_sample_shape_.size() + 1 ||
+        shape.front() != original_shape_.front() ||
+        !std::equal(target_sample_shape_.begin(), target_sample_shape_.end(), shape.begin() + 1)) {
+        throw std::invalid_argument("ReshapeModule: gradient must match the last successful forward output");
+    }
     return grad_output.Reshape(original_shape_);
 }
 
@@ -473,6 +484,81 @@ std::string TensorReductionModule::GetName() const {
 // TensorShapeModule Implementation
 // ============================================================================
 
+namespace {
+
+// Match Tensor::IndexSelect's semantic view through rank four. Above that
+// rank, collapse row-major storage to [after, selected, before] on device.
+Tensor SelectionGradient(const Tensor& gradient, const std::vector<size_t>& shape,
+                         size_t axis, const std::vector<int>& indices) {
+    const DataType dtype = gradient.GetDataType();
+    if (dtype != DataType::Float32 && dtype != DataType::Float64)
+        throw std::invalid_argument("TensorIndexSelect: expected floating-point gradients");
+    if (gradient.NumElements() == 0) return Tensor(shape, dtype);
+    const size_t elements = tensor_utils::CheckedProduct(shape, 0, shape.size(),
+                                                        "TensorIndexSelect: gradient size overflow");
+    if (elements > (std::numeric_limits<size_t>::max)() / tensor_utils::ElementSize(dtype) ||
+        elements > static_cast<size_t>((std::numeric_limits<dim_t>::max)()))
+        throw std::overflow_error("TensorIndexSelect: gradient exceeds the device storage limit");
+
+    const dim_t extent = static_cast<dim_t>(shape[axis]);
+    const dim_t count = static_cast<dim_t>(indices.size());
+    const bool flat = shape.size() > 4;
+    const unsigned dim = flat ? 1u : static_cast<unsigned>(axis);
+    af::array values;
+    if (flat) {
+        const size_t after = tensor_utils::CheckedProduct(shape, axis + 1, shape.size(),
+                                                         "TensorIndexSelect: gradient stride overflow");
+        const size_t before = elements / shape[axis] / after;
+        values = af::moddims(gradient.GetRowMajorFlatArray(), static_cast<dim_t>(after),
+                             count, static_cast<dim_t>(before));
+    } else {
+        values = gradient.GetSemanticArray();
+    }
+
+    // A single token (e.g. CLS) needs no index upload. For many positions,
+    // order only the small, host-owned index metadata. Never read the
+    // activations or gradients back to the host to decide where to scatter.
+    af::index slice[4];
+    if (indices.size() == 1) {
+        slice[dim] = indices.front();
+    } else {
+        std::vector<unsigned> order(indices.size());
+        std::iota(order.begin(), order.end(), 0u);
+        std::stable_sort(order.begin(), order.end(), [&](unsigned i, unsigned j) { return indices[i] < indices[j]; });
+        const auto repeat = std::adjacent_find(order.begin(), order.end(),
+                                               [&](unsigned i, unsigned j) { return indices[i] == indices[j]; });
+        if (repeat == order.end()) {
+            slice[dim] = af::array(count, indices.data());
+        } else if (indices[order.front()] == indices[order.back()]) {
+            slice[dim] = indices.front();
+            values = af::sum(values, static_cast<int>(dim));
+        } else {
+            // ArrayFire indexed assignment does not accumulate duplicate
+            // destinations. Sum each run first, then write each slice once.
+            std::vector<int> keys;
+            keys.reserve(indices.size());
+            for (unsigned i : order) keys.push_back(indices[i]);
+            af::array unique, sums;
+            const auto rows = SwapWithFirstDim(values, dim);
+            const auto matrix = af::moddims(rows, count, rows.elements() / count);
+            af::sumByKey(unique, sums, af::array(count, keys.data()),
+                         af::lookup(matrix, af::array(count, order.data()), 0), 0);
+            auto dims = rows.dims();
+            dims[0] = unique.elements();
+            values = SwapWithFirstDim(af::moddims(sums, dims), dim);
+            slice[dim] = unique;
+        }
+    }
+    auto dims = values.dims();
+    dims[dim] = extent;
+    af::array result = af::constant(0, dims, values.type());
+    result(slice[0], slice[1], slice[2], slice[3]) = values;
+    result.eval();
+    return flat ? Tensor::FromRowMajorFlatArray(result, shape) : Tensor::FromSemanticArray(result, shape);
+}
+
+} // namespace
+
 TensorShapeModule::TensorShapeModule(TensorShapeOp op,
                                      std::vector<size_t> target_shape,
                                      int dim,
@@ -483,6 +569,7 @@ TensorShapeModule::TensorShapeModule(TensorShapeOp op,
       indices_(std::move(indices)) {}
 
 Tensor TensorShapeModule::Forward(const Tensor& input) {
+    output_shape_.clear();
     original_shape_ = input.Shape();
     if (original_shape_.empty()) {
         throw std::runtime_error("TensorShapeModule: input must include a batch dimension");
@@ -505,7 +592,6 @@ Tensor TensorShapeModule::Forward(const Tensor& input) {
             padded_input_shape_.push_back(original_shape_[i]);
         }
 
-        output_shape_.clear();
         output_shape_.reserve(target_shape_.size() + 1);
         output_shape_.push_back(original_shape_[0]);
         output_shape_.insert(output_shape_.end(), target_shape_.begin(), target_shape_.end());
@@ -533,6 +619,9 @@ Tensor TensorShapeModule::Forward(const Tensor& input) {
         if (indices_.empty()) {
             throw std::runtime_error("TensorShapeModule: indices must not be empty");
         }
+        constexpr size_t limit = static_cast<size_t>((std::numeric_limits<int>::max)());
+        if (sample_rank >= limit || indices_.size() > limit)
+            throw std::overflow_error("TensorIndexSelect: rank or selection count exceeds the native index range");
         int normalized_dim = dim_;
         if (normalized_dim < 0) {
             normalized_dim += static_cast<int>(sample_rank);
@@ -543,32 +632,35 @@ Tensor TensorShapeModule::Forward(const Tensor& input) {
 
         normalized_dim_ = normalized_dim;
         const int full_dim = normalized_dim_ + 1;
-        const int dim_size = static_cast<int>(original_shape_[static_cast<size_t>(full_dim)]);
-        normalized_indices_.clear();
-        normalized_indices_.reserve(indices_.size());
-        for (int index : indices_) {
-            int normalized = index;
-            if (normalized < 0) {
-                normalized += dim_size;
-            }
-            if (normalized < 0 || normalized >= dim_size) {
-                throw std::out_of_range("TensorShapeModule: selected index out of range");
-            }
-            normalized_indices_.push_back(normalized);
+        // Tensor::IndexSelect checks the extent before narrowing and validates
+        // signed positions. Commit the backward route only after it succeeds.
+        Tensor output = input.IndexSelect(full_dim, indices_);
+        const int extent = static_cast<int>(original_shape_[static_cast<size_t>(full_dim)]);
+        normalized_indices_ = indices_;
+        for (int& index : normalized_indices_) {
+            if (index < 0) index += extent;
         }
-
-        output_shape_ = original_shape_;
-        output_shape_[static_cast<size_t>(full_dim)] = normalized_indices_.size();
-        return input.IndexSelect(full_dim, indices_);
+        output_shape_ = output.Shape();
+        return output;
     }
 
     throw std::runtime_error("TensorShapeModule: unsupported shape op");
 }
 
 Tensor TensorShapeModule::Backward(const Tensor& grad_output) {
-    Tensor grad_input = Tensor::Zeros(original_shape_, grad_output.GetDataType());
+    if (op_ == TensorShapeOp::IndexSelect) {
+        if (output_shape_.empty() || grad_output.Shape() != output_shape_)
+            throw std::invalid_argument("TensorIndexSelect: gradient must match the last successful forward output");
+        try {
+            return SelectionGradient(grad_output, original_shape_, static_cast<size_t>(normalized_dim_ + 1),
+                                     normalized_indices_);
+        } catch (const af::exception& e) {
+            throw std::runtime_error(std::string("TensorIndexSelect backward: ") + e.what());
+        }
+    }
 
     if (op_ == TensorShapeOp::BroadcastTo || op_ == TensorShapeOp::Expand) {
+        Tensor grad_input = Tensor::Zeros(original_shape_, grad_output.GetDataType());
         for (size_t i = 0; i < grad_output.NumElements(); ++i) {
             const std::vector<size_t> out_indices = UnravelIndex(i, output_shape_);
             std::vector<size_t> padded_indices(padded_input_shape_.size(), 0);
@@ -582,20 +674,6 @@ Tensor TensorShapeModule::Backward(const Tensor& grad_output) {
             for (size_t axis = 1 + sample_pad_; axis < padded_indices.size(); ++axis) {
                 input_indices.push_back(padded_indices[axis]);
             }
-
-            const size_t input_index = RavelIndex(input_indices, original_shape_);
-            grad_input.Set(input_index, grad_input.At(input_index) + grad_output.At(i));
-        }
-        return grad_input;
-    }
-
-    if (op_ == TensorShapeOp::IndexSelect) {
-        const int full_dim = normalized_dim_ + 1;
-        for (size_t i = 0; i < grad_output.NumElements(); ++i) {
-            std::vector<size_t> out_indices = UnravelIndex(i, output_shape_);
-            std::vector<size_t> input_indices = out_indices;
-            input_indices[static_cast<size_t>(full_dim)] =
-                static_cast<size_t>(normalized_indices_[out_indices[static_cast<size_t>(full_dim)]]);
 
             const size_t input_index = RavelIndex(input_indices, original_shape_);
             grad_input.Set(input_index, grad_input.At(input_index) + grad_output.At(i));
