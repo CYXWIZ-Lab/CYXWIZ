@@ -333,6 +333,38 @@ void TestCompiled() {
     Check(Compiled(later).fields.at(0).sample_shape == std::vector<size_t>{6, 6, 3}, "nor the data");
 }
 
+// class_weight=balanced is of the Train rows that are read: a class that lost
+// half its pictures weighs more.
+void TestBalancedWeights() {
+    const auto without = [](const std::string& set, const std::function<bool(int row)>& lost) {
+        const auto rows = Rows();
+        std::vector<std::optional<std::string>> files;
+        for (int i = 0; i < kRows; ++i) files.push_back(lost(i) ? "pictures/lost" + std::to_string(i) + ".ppm" : PictureName(i % kPictures));
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(rows->SetColumn(0, arrow::field("file", arrow::utf8()), Texts(files)).ValueOrDie(), set);
+        Model m = PictureWithText();
+        m.g.Node(m.data).parameters["dataset_name"] = set;
+        for (auto& node : m.g.nodes)
+            if (node.name == "Kind") node.parameters["class_weight"] = "balanced";
+        return Compiled(m);
+    };
+    const auto config = without("picture_pins_half", [](int row) { return row % 6 == 0; });  // every second cat
+    const auto batches = Batches(config);
+    batches->PrepareFittedSteps({}, true);
+    std::vector<uint64_t> left(3, 0);
+    for (const size_t row : batches->Part(cyxwiz::BatcherPhase::Train)) ++left[row % 3];
+    const Run run = Train(config, 1);
+    const auto labels = run.executor ? run.executor->GetLabelPolicy() : nullptr;
+    Check(run.error.empty() && labels && labels->train_counts == left && left[0] < left[1],
+          "the classes are counted of the rows whose picture is there: " + std::to_string(left[0]) + " cats, " + std::to_string(left[1]) + " dogs" + run.error);
+    bool weighs = labels && labels->class_weights.size() == 3;
+    for (size_t c = 0; weighs && c < 3; ++c)
+        weighs = std::abs(labels->class_weights[c] - static_cast<float>(left[0] + left[1] + left[2]) / (3.0f * static_cast<float>(left[c]))) < 1e-6f;
+    Check(weighs, "and balanced weighs them so");
+
+    const Run none = Train(without("picture_pins_no_cat", [](int row) { return row % 3 == 0; }), 1);
+    Check(Has(none.error, "no rows of class 'cat'") && Has(none.error, "is not there"), "a class whose pictures are all lost stops the run, which says why: " + none.error);
+}
+
 void TestStepsOfAPin() {
     // Two pins read one column, each with steps of its own; those with the same
     // steps are changed alike.
@@ -907,6 +939,7 @@ int main() {
         std::ofstream(root / "rows.csv") << "the file the table was read from\n";
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(Rows(), kSet);
         TestCompiled();
+        TestBalancedWeights();
         TestStepsOfAPin();
         TestTrains();
         TestNormalizeMeasured();

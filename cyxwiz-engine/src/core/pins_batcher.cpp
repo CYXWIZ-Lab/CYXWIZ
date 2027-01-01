@@ -1,6 +1,8 @@
 #include "pins_batcher.h"
 
+#include "label_policy.h"
 #include "time_to_event_target.h"
+#include "training_batcher_setup.h"
 
 #include <arrow/api.h>
 #include <spdlog/spdlog.h>
@@ -82,6 +84,21 @@ std::vector<int32_t> NumberItems(const PartReader& reader, size_t rows) {
     return numbered;
 }
 
+// The class `reader` gives each of `rows`.
+std::vector<int> ClassesOfRows(const PartReader& reader, std::span<const uint32_t> rows) {
+    PartScratch scratch;
+    std::vector<std::byte> values(rows.size() * reader.Format().RowBytes());
+    reader.Write({rows}, {}, 0, values.data(), scratch);
+    std::vector<int> classes(rows.size());
+    const auto read = [&classes](const auto* ids) {
+        for (size_t i = 0; i < classes.size(); ++i) classes[i] = static_cast<int>(ids[i]);
+    };
+    if (reader.Format().dtype == DataType::Int64) read(reinterpret_cast<const int64_t*>(values.data()));
+    else if (reader.Format().dtype == DataType::Int32) read(reinterpret_cast<const int32_t*>(values.data()));
+    else read(reinterpret_cast<const float*>(values.data()));
+    return classes;
+}
+
 SampleSplitParts PartsOf(const std::vector<int8_t>& parts) {
     SampleSplitParts of;
     std::vector<size_t>* const each[] = {&of.train, &of.val, &of.test};
@@ -101,6 +118,7 @@ PinsBatcher::PinsBatcher(PinsSource source)
       readers_(std::move(source.readers), parts_.size()),
       column_names_(std::move(source.column_names)),
       class_names_(std::move(source.class_names)),
+      labels_(std::move(source.labels)),
       settings_(source.order),
       classes_(std::move(source.classes)),
       row_classes_of_(std::move(source.row_classes)),
@@ -108,6 +126,7 @@ PinsBatcher::PinsBatcher(PinsSource source)
       prepare_data_(std::move(source.prepare)),
       check_(std::move(source.check)),
       classes_pin_(std::move(source.classes_pin)),
+      label_pin_(std::move(source.label_pin)),
       normalized_(std::move(source.normalized)),
       order_(kName, settings_.batch_size, settings_.shuffle, settings_.seed),
       row_weights_(std::move(source.weights)) {
@@ -171,10 +190,12 @@ std::optional<TrainChannelMoments> PinsBatcher::MeasureTrainChannels() const {
 bool PinsBatcher::LeaveOutRowsNotRead() {
     size_t left = 0;
     std::string first;
+    std::vector<uint32_t> train;
     for (const auto& reader : readers_.All()) {
         std::string why;
         for (const uint32_t row : reader->RowsNotRead(why)) {
             if (parts_[row] < 0 || parts_[row] > 2) continue;
+            if (parts_[row] == 0) train.push_back(row);
             parts_[row] = kNotRead;
             if (left++ == 0) first = why;
         }
@@ -186,6 +207,13 @@ bool PinsBatcher::LeaveOutRowsNotRead() {
     for (const BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test})
         if (before[static_cast<size_t>(phase)] > 0 && Part(phase).empty())
             throw std::runtime_error(std::string("No row of the ") + BatcherPhaseName(phase) + " part can be read. " + first);
+    if (const PartReader* of = labels_ && !labels_->train_counts.empty() && !train.empty() ? readers_.Find(label_pin_) : nullptr) {
+        try {
+            LeaveOutTrainRows(*labels_, ClassesOfRows(*of, train));
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string(e.what()) + " " + first);
+        }
+    }
     return true;
 }
 
@@ -249,7 +277,6 @@ void PinsBatcher::RefuseRowsWithoutSteps() const {
 }
 
 void PinsBatcher::ReadRowFacts() {
-    PartScratch scratch;
     RowFacts facts;
     RowOrderSettings order = settings_;
     if (settings_.ReadsClasses() && row_classes_of_) {
@@ -258,17 +285,10 @@ void PinsBatcher::ReadRowFacts() {
     } else if (settings_.ReadsClasses()) {
         if (const PartReader* reader = classes_ ? classes_.get() : readers_.Find(classes_pin_)) {
             row_classes_.assign(parts_.size(), -1);
-            std::vector<std::byte> values;
             ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
-                values.resize(rows.rows.size() * reader->Format().RowBytes());
-                reader->Write(rows, {}, 0, values.data(), scratch);
-                const auto read = [&](const auto* ids) {
-                    for (size_t i = 0; i < rows.rows.size(); ++i)
-                        if (parts_[first + i] == 0) row_classes_[first + i] = static_cast<int>(ids[i]);
-                };
-                if (reader->Format().dtype == DataType::Int64) read(reinterpret_cast<const int64_t*>(values.data()));
-                else if (reader->Format().dtype == DataType::Int32) read(reinterpret_cast<const int32_t*>(values.data()));
-                else read(reinterpret_cast<const float*>(values.data()));
+                const std::vector<int> classes = ClassesOfRows(*reader, rows.rows);
+                for (size_t i = 0; i < classes.size(); ++i)
+                    if (parts_[first + i] == 0) row_classes_[first + i] = classes[i];
             });
             facts.classes = row_classes_;
         }

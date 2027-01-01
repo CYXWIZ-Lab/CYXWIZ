@@ -437,6 +437,11 @@ std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& c
     return policy;
 }
 
+void LeaveOutTrainRows(LabelPolicy& policy, const std::vector<int>& classes) {
+    for (const int c : classes) --policy.train_counts.at(static_cast<size_t>(c));
+    if (!policy.class_weights.empty()) policy.class_weights = BalancedClassWeights(policy);
+}
+
 std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& config,
                                                    const std::vector<int>& train_classes,
                                                    const std::vector<std::string>& class_names) {
