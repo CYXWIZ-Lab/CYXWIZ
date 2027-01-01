@@ -298,7 +298,7 @@ void TestFileOrderSplitRatios() {
         Check(refuses(invalid, 0.25f) && refuses(0.5f, invalid), "reject non-finite file-order split ratios");
     }
     cyxwiz::SparseFeatureDatasetBatcher full(dataset, 2, false, 2.0f, true);
-    Check(full.PartRows() == std::vector<int64_t>({0, 1, 2, 3, 4, 5}),
+    Check(full.PartRows() == std::vector<size_t>({0, 1, 2, 3, 4, 5}),
           "finite file-order shares still clamp to the dataset");
 }
 
@@ -329,7 +329,7 @@ void TestSparseBalanceRangeAndReplay() {
         (void)batcher.GetNextBatch();
         batcher.BeginEpoch(707);
         Check(batcher.GetNextBatch().row_ids == rows &&
-                  batcher.PartRows() == std::vector<int64_t>({0, 1, 2, 3, 4, 5}),
+                  batcher.PartRows() == std::vector<size_t>({0, 1, 2, 3, 4, 5}),
               "seeded balancing replays the row order without changing the source partition");
         return rows;
     };

@@ -307,7 +307,10 @@ std::vector<std::shared_ptr<arrow::Field>> RoleFeatureFields(
     const TrainingConfiguration& config) {
     std::vector<int> targets;
     if (!label_name.empty()) {
-        for (const auto& name : TrainingTargetColumns(config, label_name)) {
+        std::vector<std::string> names = TrainingTargetColumns(config, label_name);
+        // A loss on the rows themselves reads no label, and the label is no input.
+        if (names.empty()) names.push_back(label_name);
+        for (const auto& name : names) {
             const int index = schema->GetFieldIndex(name);
             if (index >= 0) targets.push_back(index);
         }
