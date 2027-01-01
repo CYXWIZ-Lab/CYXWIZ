@@ -161,6 +161,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/role_transform.cpp
     ${_cyxwiz_engine_src}/core/model_builder.cpp
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
+    ${_cyxwiz_engine_src}/core/optimizer_state_place.cpp
+    ${_cyxwiz_engine_src}/core/system_metrics.cpp
     ${_cyxwiz_engine_src}/core/layer_capture.cpp
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
     ${_cyxwiz_engine_src}/core/studio_recording.cpp

@@ -83,6 +83,18 @@ struct ModelMemoryEstimate {
         return total_bytes + (checkpoint_bytes > step ? checkpoint_bytes - step : 0);
     }
 
+    // With the optimizer's state in the host's memory
+    // (Optimizer::SetStateInHostMemory): the part of optimizer_bytes that goes
+    // there, and what optimizer_step_bytes is then.
+    uint64_t host_state_bytes = 0;
+    uint64_t host_state_step_bytes = 0;
+    std::string no_host_state;           // why this optimizer cannot; empty when it can
+
+    // The most on the device alone, a checkpoint counted, with the state there
+    // or in the host's memory; and the most in the host's memory with it.
+    uint64_t DevicePeakBytes(bool state_in_host) const;
+    uint64_t HostPeakBytes() const { return host_state_bytes + checkpoint_bytes / 2; }
+
     // The device training would run on, when its memory size is known.
     std::string device_name;
     uint64_t device_memory_bytes = 0;
@@ -135,8 +147,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
 // bytes. in_turn: the optimizer steps a tensor of kStepInTurnBytes or more one
 // of its tensors at a time (Adam, AdamW). keeps_replaced: old values stay until
 // the device is waited for (ArrayFire's CPU queue holds them); a GPU's go back
-// to ArrayFire at once, for the next layer's new ones.
+// to ArrayFire at once, for the next layer's new ones. state_in_host: the state
+// of a tensor of kHostStateBytes or more comes to the device for its update, so
+// it counts here, and goes back after it (Optimizer::SetStateInHostMemory).
 uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, size_t state_tensors, bool in_turn,
-                               bool keeps_replaced);
+                               bool keeps_replaced, bool state_in_host = false);
 
 }  // namespace cyxwiz

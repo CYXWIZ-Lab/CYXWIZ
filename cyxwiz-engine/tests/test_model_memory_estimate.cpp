@@ -329,8 +329,22 @@ void CheckStepSettings() {
     Check(adam.optimizer_bytes == 2 * weights &&
               adam.optimizer_step_bytes == (cpu || together ? 3 * weights : 1000 * 4 + 3 * 1000 * 1000 * 4),
           "Adam: three tensors a weight");
+    // Each matrix's moments in the host's memory; a bias's stay on the device.
+    // The step has a matrix's on the device: two, and three new ones.
+    constexpr uint64_t kMatrix = 1000 * 1000 * 4, kBias = 1000 * 4;
+    Check(adam.no_host_state.empty() && adam.host_state_bytes == 4 * kMatrix && adam.host_state_step_bytes == kBias + 5 * kMatrix,
+          "Adam's state in the host's memory: the matrices' moments, and one's on the device in the step");
+    Check(adam.DevicePeakBytes(false) == adam.total_bytes &&
+              adam.DevicePeakBytes(true) == adam.parameter_bytes + adam.gradient_bytes + adam.activation_bytes + 4 * kBias +
+                                                (std::max)(adam.backward_bytes, kBias + 5 * kMatrix) &&
+              adam.HostPeakBytes() == 5 * kMatrix,
+          "the device's peak without the matrices' moments, and the host's with them and a checkpoint's tensor");
+    Check(plain.no_host_state.find("SGD cannot") == 0 && plain.host_state_bytes == 0 && plain.host_state_step_bytes == 0,
+          "SGD keeps its state on the device, by name: " + plain.no_host_state);
     changed.grad_accum_steps = 4;
     const auto accumulated = EstimateTrainingMemory(changed);
+    Check(accumulated.host_state_step_bytes == adam.host_state_step_bytes + 2 * weights,
+          "accumulation counts in the step with the state in the host's memory too");
     Check(accumulated.optimizer_step_bytes == adam.optimizer_step_bytes + 2 * weights &&
               accumulated.backward_bytes == adam.backward_bytes + weights,
           "accumulation: 8 bytes a weight in the step, 4 in the backward pass");
@@ -349,6 +363,10 @@ void CheckStepSettings() {
     Check(LayerByLayerStepBytes(small, 2, true, true) == 9 * 3 * kSmall, "small tensors: three each until 64 MiB are stepped");
     Check(LayerByLayerStepBytes(large, 2, true, true) == kLarge, "a large tensor: one of its three at a time");
     Check(LayerByLayerStepBytes(large, 2, false, true) == 3 * kLarge, "an optimizer that does not take turns: all three");
+    // As test_optimizer_state_in_host.cpp measures them
+    Check(LayerByLayerStepBytes(small, 2, true, true, true) == 5 * kSmall && LayerByLayerStepBytes(large, 2, true, true, true) == 3 * kLarge &&
+              LayerByLayerStepBytes(large, 2, false, true, true) == 5 * kLarge,
+          "state in the host's memory: one tensor's on the device at a time, and its new values");
     Check(LayerByLayerStepBytes(small, 2, true, false) == 3 * kSmall && LayerByLayerStepBytes(large, 2, true, false) == kLarge,
           "a device that gives old values back at once: the largest layer's new ones");
     Check(LayerByLayerStepBytes({{"layer0.a", 100}, {"layer0.b", 10}, {"layer1.a", 50}}, 2, true, false) == 300 &&

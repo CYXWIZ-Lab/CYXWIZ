@@ -271,24 +271,44 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
         error);
 }
 
+uint64_t ModelMemoryEstimate::DevicePeakBytes(bool state_in_host) const {
+    const uint64_t held = total_bytes - (std::max)(backward_bytes, optimizer_step_bytes);
+    const uint64_t step = state_in_host ? host_state_step_bytes : optimizer_step_bytes;
+    return held - (state_in_host ? host_state_bytes : 0) + (std::max)({backward_bytes, step, checkpoint_bytes / 2});
+}
+
 uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, size_t state_tensors, bool in_turn,
-                               bool keeps_replaced) {
+                               bool keeps_replaced, bool state_in_host) {
     // `replaced`: old values the queued work may still read, until the device
     // is waited for (Optimizer::ParameterStepped).
     uint64_t peak = 0, layer_new = 0, replaced = 0, unwaited = 0;
     for (auto it = trained.begin(); it != trained.end(); ++it) {
         const uint64_t bytes = it->second;
         const bool alone = in_turn && bytes >= Optimizer::kStepInTurnBytes;
-        peak = (std::max)(peak, replaced + layer_new + (alone ? 1 : 1 + state_tensors) * bytes);
+        const bool from_host = state_in_host && bytes >= Optimizer::kHostStateBytes;
+        if (from_host) {
+            // The device was waited for; its state is there, and beside it one
+            // new tensor at a time or all of them.
+            replaced = 0;
+            peak = (std::max)(peak, layer_new + state_tensors * bytes + (alone ? 1 : 1 + state_tensors) * bytes);
+        } else {
+            peak = (std::max)(peak, replaced + layer_new + (alone ? 1 : 1 + state_tensors) * bytes);
+        }
         // Each new state tensor takes its old one's place; the new weight
         // stays beside the old until its layer is stored.
-        replaced = alone ? 0 : replaced + state_tensors * bytes;
+        replaced = alone || from_host ? 0 : replaced + state_tensors * bytes;
         layer_new += bytes;
         const auto next = std::next(it);
         const auto layer = [](const std::string& name) { return name.substr(0, name.find('.')); };
         if (next == trained.end() || layer(next->first) != layer(it->first)) {
             replaced += layer_new;
             layer_new = 0;
+        }
+        if (from_host) {
+            // Waited for again, then a copy laid out for the host each
+            replaced = unwaited = 0;
+            peak = (std::max)(peak, layer_new + (state_tensors + 1) * bytes);
+            continue;
         }
         unwaited += bytes;
         if (!keeps_replaced || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
@@ -313,6 +333,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
     out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
+    const bool host_state = optimizer->SetStateInHostMemory(true, out.no_host_state);
     uint64_t frozen_elements = 0, largest_tensor = 0, muon_workspace = 0;
     for (const CutState& tensor : layers.state) {
         const auto limit = (std::numeric_limits<uint64_t>::max)();
@@ -359,6 +380,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
                 return out;
             }
             out.optimizer_bytes += elements * copies * kFloat;
+            if (host_state && count * kFloat >= Optimizer::kHostStateBytes) out.host_state_bytes += elements * copies * kFloat;
         }
         if (tensor.role == ModelStateRole::Frozen) frozen_elements += count;
         if (tensor.role != ModelStateRole::Statistic) largest_tensor = (std::max)(largest_tensor, count);
@@ -415,10 +437,15 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const bool in_turn =
         config.optimizer_type == gui::NodeType::Adam || config.optimizer_type == gui::NodeType::AdamW;
     out.optimizer_step_bytes += muon_workspace;
+    const bool keeps_replaced = af::getActiveBackend() == AF_BACKEND_CPU;
+    // The joint step would hold the whole state on the device: never then
+    if (host_state)
+        out.host_state_step_bytes = out.optimizer_step_bytes + LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter,
+                                                                                     in_turn, keeps_replaced, true);
     out.optimizer_step_bytes += StepsTogether(config, trained, out.parameter_bytes)
                                     ? (1 + out.optimizer_tensors_per_parameter) * out.parameter_bytes
                                     : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn,
-                                                            af::getActiveBackend() == AF_BACKEND_CPU);
+                                                            keeps_replaced);
 
     for (uint64_t part : {out.parameter_bytes, out.gradient_bytes, out.optimizer_bytes, out.state_bytes,
                           out.activation_bytes, (std::max)(out.backward_bytes, out.optimizer_step_bytes)}) {
