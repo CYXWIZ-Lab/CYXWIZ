@@ -136,6 +136,12 @@ std::string ClassName(const TestingMetrics& m, int index) {
     return "Class " + std::to_string(index);
 }
 
+size_t RowsWithValues(const TestingMetrics& m) {
+    const size_t width = m.regression_width > 0 ? static_cast<size_t>(m.regression_width) : 0;
+    if (width == 0 || m.regression_truth.size() != m.regression_predictions.size() || m.regression_truth.size() % width != 0) return 0;
+    return m.regression_truth.size() / width;
+}
+
 View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
@@ -333,10 +339,8 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
 
     // A regression's kept rows: the bias (mean of predicted - true over every
     // target value) and the rows by their mean |error|, largest first.
-    if (m.regression_mode && m.regression_width > 0 && !m.regression_truth.empty() &&
-        m.regression_truth.size() == m.regression_predictions.size()) {
+    if (const size_t rows = m.regression_mode ? RowsWithValues(m) : 0; rows > 0) {
         const size_t width = static_cast<size_t>(m.regression_width);
-        const size_t rows = m.regression_truth.size() / width;
         // Keep rows with no measured targets last. NaN in the sort
         // comparison would also break the ordering of measured rows.
         std::vector<double> row_error(rows, -1.0);

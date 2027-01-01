@@ -732,14 +732,7 @@ void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor&
     Tensor values;
     const Tensor& given = InTargetUnits(config_.loss_type, predictions, values);
     const size_t rows = batch.size, width = rows > 0 ? given.NumElements() / rows : 0;
-    const auto count = static_cast<dim_t>(rows), size = static_cast<dim_t>(width);
-    const af::array difference = given.GetSemanticArray().as(f32) - step.targets->GetSemanticArray().as(f32);
-    // Pictures as the model runs on them have their rows last.
-    const af::array errors =
-        step.pictures && step.targets == step.pictures
-            ? af::flat(af::sqrt(af::mean(af::moddims(difference * difference, size, count), 0)))
-            : af::flat(af::sqrt(af::mean(af::moddims(difference * difference, count, size), 1)));
-    const Tensor of_rows = Tensor::FromRowMajorFlatArray(errors, {rows});
+    const Tensor of_rows = RowErrors(step, given);
     const float* error = of_rows.ReadData<float>();
 
     const bool whole = width <= TestingMetrics::kMaxKeptRowValues && given.Shape().size() == 2;

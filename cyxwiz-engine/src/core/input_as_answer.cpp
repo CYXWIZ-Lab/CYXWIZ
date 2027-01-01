@@ -52,10 +52,13 @@ bool ComparesProbabilities(gui::NodeType loss) {
     return loss == gui::NodeType::BCELoss || loss == gui::NodeType::BCEWithLogits;
 }
 
-// Whether the run's Normalize scales what the loss learns.
+}  // namespace
+
 bool NormalizeScales(const TrainingConfiguration& config, const CompiledLoss& loss) {
     return config.preprocessing.has_normalization && (!config.HasFields() || config.preprocessing.norm_part == loss.target_part);
 }
+
+namespace {
 
 // The edge that brings loss `loss` its prediction.
 const CompiledGraphEdge* PredictionEdgeOf(const TrainingConfiguration& config, size_t loss) {

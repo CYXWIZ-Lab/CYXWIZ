@@ -328,6 +328,18 @@ Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& c
     return ForwardStep(model, config, step);
 }
 
+Tensor RowErrors(const TrainingStepInput& step, const Tensor& given) {
+    const size_t rows = step.batch->size, width = rows > 0 ? given.NumElements() / rows : 0;
+    const auto count = static_cast<dim_t>(rows), size = static_cast<dim_t>(width);
+    const af::array difference = given.GetSemanticArray().as(f32) - step.targets->GetSemanticArray().as(f32);
+    // Pictures as the model runs on them have their rows last.
+    const af::array errors =
+        step.pictures && step.targets == step.pictures
+            ? af::flat(af::sqrt(af::mean(af::moddims(difference * difference, size, count), 0)))
+            : af::flat(af::sqrt(af::mean(af::moddims(difference * difference, count, size), 1)));
+    return Tensor::FromRowMajorFlatArray(errors, {rows});
+}
+
 void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
     if (auto* reader = dynamic_cast<SequenceLengthReader*>(&loss)) {
         reader->SetSequenceLengths(step.target_lengths);

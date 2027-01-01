@@ -36,6 +36,9 @@ bool MayAnswerItself(const TrainingConfiguration& config, const std::string& par
 // the model's own or another one's: each row then has an error of its own.
 bool AnswersWithRows(const TrainingConfiguration& config, const CompiledLoss& loss);
 
+// Whether the run's Normalize scales what the loss learns.
+bool NormalizeScales(const TrainingConfiguration& config, const CompiledLoss& loss);
+
 // How the rows a loss compares lie beside the model's: as they are, as one row
 // of numbers where the model gives them so, or as the pictures [H, W, C, N] the
 // model runs on. None: the loss reads its targets as any other does.
