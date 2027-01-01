@@ -80,7 +80,10 @@ public:
     );
 
     /**
-     * Export model to ONNX format (.onnx)
+     * Export a dense Float32 stack in inference mode with a dynamic batch.
+     * Supply trained_config.input_shape for multidimensional samples before
+     * Flatten. Without it the first Linear defines the input row width.
+     * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
     ExportResult ExportONNX(

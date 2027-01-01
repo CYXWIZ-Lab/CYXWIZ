@@ -34,7 +34,9 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <optional>
 #include <set>
 #include <string>
@@ -285,6 +287,94 @@ void CheckFamilies() {
 }
 
 // What the step's settings add, on two Dense layers of 1000 x 1000.
+void CheckMemoryBounds() {
+    if (sizeof(size_t) < 8) return;
+    TrainingConfiguration config;
+    config.is_valid = true;
+    config.optimizer_type = gui::NodeType::SGD;
+    config.batch_size = 1;
+    ModelLayers layers;
+    layers.contract.emplace();
+    const auto estimate = [&](std::vector<size_t> shape) {
+        config.input_shape = std::move(shape);
+        return EstimateTrainingMemory(config, layers);
+    };
+    const auto unavailable = [](const ModelMemoryEstimate& result) {
+        return !result.available && !result.total_bytes &&
+               result.unavailable_reason.find("out of range") != std::string::npos;
+    };
+    const size_t wide = uint64_t{1} << 32;
+    const size_t large = uint64_t{1} << 61;
+    const auto valid = estimate({large});
+    Check(valid.available && valid.activation_bytes == (uint64_t{1} << 63), "large exact activation");
+    Check(unavailable(estimate({wide, wide})), "element product overflow");
+    Check(unavailable(estimate({large * 2})), "Float32 activation byte overflow");
+    const auto empty = estimate({large, 8, 0});
+    Check(empty.available && empty.activation_bytes == 0, "empty tensor even after a large dimension");
+    config.batch_size = 2;
+    Check(unavailable(estimate({large})), "batch activation byte overflow");
+    config.batch_size = 1;
+    config.layers.resize(1);
+    config.layers.front().type = gui::NodeType::ReLU;
+    layers.memory.emplace_back();
+    auto& module = layers.memory.front();
+    module.kept = (std::numeric_limits<uint64_t>::max)();
+    Check(unavailable(estimate({1})), "cached activations plus input overflow");
+    module.kept = 0;
+    module.pass_gradients = large * 2;
+    Check(unavailable(estimate({1})), "backward byte overflow");
+    module.pass_gradients = 5;
+    config.layers.resize(2);
+    config.layers.back().type = gui::NodeType::ReLU;
+    layers.memory.emplace_back();
+    layers.memory.back().compiled_layer_index = 1;
+    layers.memory.back().pass_gradients = 3;
+    Check(estimate({1}).backward_bytes == 5 * sizeof(float), "serialized blocks reuse pass gradient space");
+
+    // Exercise the module formulas before the training estimate combines them.
+    const auto limit = (std::numeric_limits<size_t>::max)();
+    const auto overflows = [](auto fn) {
+        try {
+            fn();
+        } catch (const std::overflow_error&) {
+            return true;
+        }
+        return false;
+    };
+    DropoutModule dropout(0.5f);
+    Check(dropout.CachedElementsPerSample({limit, 2, 0}) == 0 &&
+              overflows([&] { dropout.CachedElementsPerSample({limit, 2}); }), "dropout cache bounds");
+    MultiHeadAttentionModule attention(4, 2);
+    Check(attention.CachedElementsPerSample({3, 4}) == 72 &&
+              overflows([&] { attention.CachedElementsPerSample({limit / 4, 4}); }),
+          "attention projection and score storage");
+    MultiHeadAttentionModule dropped(4, 2, 0.1f);
+    Check(dropped.CachedElementsPerSample({3, 4}) == 90 &&
+              dropped.BackwardWorkingElementsPerSample({3, 4}) == 138,
+          "attention counts one mask and releases the previous cache");
+    TransformerBlockOptions options;
+    options.repeat = 2;
+    TransformerDecoderModule twice(8, 2, 16, 0.0f, true, 0.0f, options);
+    options.repeat = 4;
+    TransformerDecoderModule four(8, 2, 16, 0.0f, true, 0.0f, options);
+    Check(twice.PassGradientElements() > 0 && twice.PassGradientElements() == four.PassGradientElements() &&
+              four.CachedElementsPerSample({3, 8}) == 2 * twice.CachedElementsPerSample({3, 8}),
+          "repeat multiplies saved activations but only one extra gradient block is live");
+    Conv1DModule conv(1, 1, 1);
+    Check(conv.BackwardWorkingElementsPerSample({3, 1}) == 6 &&
+              overflows([&] { conv.BackwardWorkingElementsPerSample({limit, 1}); }),
+          "Conv1D backward workspace bounds");
+    SqueezeExcitationModule gate(2, 1);
+    Check(gate.BackwardWorkingElementsPerSample({3, 4, 2}) == 72 &&
+              gate.BackwardWorkingElementsPerSample({limit, 2, 0}) == 0 &&
+              overflows([&] { gate.BackwardWorkingElementsPerSample({limit / 3 + 1, 1, 1}); }),
+          "squeeze-excitation gradient bounds");
+    LSTMModule recurrent(2, 2, 1, true);
+    Check(recurrent.BackwardWorkingElementsPerSample({0, 2}) == 0, "empty bidirectional sequence");
+    Check(overflows([&] { LayerByLayerStepBytes({{"layer0.weight", large * 4}}, 2, false, true); }),
+          "optimizer state product must not wrap");
+}
+
 void CheckStepSettings() {
     auto config = Chain("[1000]", {{T::Dense, {{"units", "1000"}}}, {T::Dense, {{"units", "1000"}}}});
     config.batch_size = 2;
@@ -551,7 +641,7 @@ void CheckMeasured() {
           with({{"dropout", "0"}, {"norm_first", "true"}, {"block_layout", "parallel"}}), many_steps, few_steps);
     twice("decoder, sandwich", T::CyxTransformerDecoder,
           with({{"dropout", "0"}, {"norm_first", "true"}, {"sandwich_norm", "true"}}), many_steps, few_steps);
-    // Its weights are most of it: the gradients of each pass
+    // A wide block exposes the cost of retaining more than one pass's gradients.
     const Layer wide{T::CyxTransformerDecoder,
                      {{"num_heads", "4"}, {"dim_feedforward", "2048"}, {"dropout", "0"}, {"norm_first", "true"}, {"repeat", "4"}}};
     cases.push_back({"decoder, 4 passes, wide", Chain("[8, 512]", {wide, flatten, head}), 4});
@@ -747,6 +837,7 @@ int main() {
             Check(false, std::string(what) + ": " + e.what());
         }
     };
+    run("checked memory arithmetic", CheckMemoryBounds);
     run("step settings", CheckStepSettings);
     run("layers on a provider", CheckProviderLayers);
     run("large images", CheckLargeImages);

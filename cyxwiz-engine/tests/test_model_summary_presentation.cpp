@@ -14,6 +14,7 @@
 #include "../src/core/graph_parameter_count.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_summary_presentation.h"
+#include "../src/core/spatial_layer_shapes.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "computation_truth/test_device_selection.h"
 
@@ -335,6 +336,89 @@ void CheckSpeechLayerCosts() {
           "Monotonic Alignment: not counted, the recordings' frames named: " + aligned.formula);
 }
 
+void CheckCostBounds() {
+    if (sizeof(size_t) < 8) return;
+    const size_t wide = uint64_t{1} << 32;
+    cyxwiz::LayerCostInput dense;
+    dense.kind = cyxwiz::LayerCostKind::Dense;
+    dense.input = dense.output = {wide};
+    const auto overflow = cyxwiz::CountMultiplyAdds(dense);
+    Check(!overflow.counted, "2^64 multiply-adds incorrectly counted as " + std::to_string(overflow.value));
+
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.input_shape = {uint64_t{1} << 62};
+    config.layers.resize(1);
+    config.layers[0].type = gui::NodeType::ReLU;
+    config.layers[0].output_shape = {1};
+    cyxwiz::ModelSummaryInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.batch = 1;
+    const auto activation = cyxwiz::BuildModelSummary(inputs);
+    Check(activation.activations_text == "-", "2^64 activation bytes incorrectly displayed as " +
+                                                activation.activations_text);
+
+    Check(overflow.formula == cyxwiz::kMultiplyAddsOutOfRange, "distinguish overflow from an unknown cost");
+    Check(!activation.HasActivationBytesPerSample() && !activation.rows.front().HasActivationBytes() &&
+              cyxwiz::ModelSummaryCsv(activation).find("18446744073709551615") == std::string::npos,
+          "CSV and summary hide an unrepresentable activation");
+    config.input_shape = {uint64_t{1} << 62, 4, 0};
+    const auto empty = cyxwiz::BuildModelSummary(inputs);
+    Check(empty.rows.front().activation_bytes == 0 && empty.activation_bytes_per_sample == 4,
+          "a zero extent makes the whole tensor empty");
+    config.input_shape = config.layers[0].output_shape = {uint64_t{1} << 61};
+    const auto sum = cyxwiz::BuildModelSummary(inputs);
+    Check(sum.rows.front().HasActivationBytes() && sum.rows.back().HasActivationBytes() &&
+              !sum.HasActivationBytesPerSample(), "sum of representable activations exceeds uint64");
+    config.layers[0].output_shape = {0};
+    inputs.batch = 2;
+    const auto batch = cyxwiz::BuildModelSummary(inputs);
+    Check(batch.activation_bytes_per_sample == (uint64_t{1} << 63) && batch.activations_text == "-",
+          "batch overflow preserves the per-sample count");
+
+    auto& layer = config.layers[0];
+    layer.type = gui::NodeType::Dense;
+    config.input_shape = layer.input_shape = layer.output_shape = {wide / 2};
+    const auto large = cyxwiz::BuildModelSummary(inputs);
+    Check(large.multiply_adds == (1LL << 62) && large.multiply_adds_note.find("9223372036.85 G") != std::string::npos,
+          "twice the MAC count can exceed the signed range");
+    config.layers.push_back(layer);
+    const auto total = cyxwiz::BuildModelSummary(inputs);
+    Check(!total.HasMultiplyAdds() && total.rows.back().share == 0.0 &&
+              cyxwiz::ModelSummaryText(total).find("Multiply-adds a sample: -") != std::string::npos,
+          "overflow of the total must not show a partial count or shares");
+
+    cyxwiz::LayerCostInput cost;
+    cost.kind = cyxwiz::LayerCostKind::RNN;
+    cost.input = {1, 1};
+    cost.hidden = 3000000000LL;
+    Check(cyxwiz::CountMultiplyAdds(cost).value == 9000000003000000000LL,
+          "a single layer does not pay for unreachable stacked recurrent layers");
+    cost.stacked = 2;
+    Check(!cyxwiz::CountMultiplyAdds(cost).counted, "stacked recurrent cost overflow");
+    cost.kind = cyxwiz::LayerCostKind::Attention;
+    cost.input = {3, 8};
+    cost.heads = 4;
+    cost.kv_heads = 2;
+    Check(cyxwiz::CountMultiplyAdds(cost).value == 720, "grouped attention counts reduced K/V projections");
+    cost.kind = cyxwiz::LayerCostKind::Conv3D;
+    cost.input = cost.output = {1, 1, 1, 1};
+    cost.kernel = 1LL << 21;
+    Check(!cyxwiz::CountMultiplyAdds(cost).counted, "kernel cube exceeds signed range");
+
+    const auto depthwise = gui::NodeType::DepthwiseConv2D;
+    const cyxwiz::spatial::Params params{{"depth_multiplier", "2"}};
+    Check(cyxwiz::spatial::ResolveGeometry(depthwise, params, (1ULL << 30) - 1).channels_out == 2147483646,
+          "depth multiplier near the signed limit");
+    try {
+        cyxwiz::spatial::ResolveGeometry(depthwise, params, 1ULL << 30);
+        Check(false, "depth multiplier exceeding int32 must fail");
+    } catch (const std::invalid_argument& e) {
+        Check(std::string(e.what()).find("depthwise output channels") != std::string::npos, e.what());
+    }
+}
+
 void CheckParameterBounds() {
     // No weights are allocated. Shapes and per-layer counts are the metadata
     // the live compiler supplies to the summary.
@@ -493,6 +577,7 @@ int main(int argc, char** argv) {
         CheckAgainstTorch(name, build, truth, print);
     }
     CheckWords();
+    CheckCostBounds();
     CheckParameterBounds();
     CheckSpeechLayerCosts();
 

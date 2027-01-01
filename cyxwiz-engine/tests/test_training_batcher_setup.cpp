@@ -2206,6 +2206,13 @@ void TestAnalysisClassTargets() {
               cyxwiz::AnalysisNumberText(std::numeric_limits<double>::infinity()).empty(),
           "table analysis preserves the actual double rather than its rounded display text");
 
+    const auto decimals = cyxwiz::AnalysisClassTargets(
+        {"+.5e+1", "-2.", " 1", "1 ", "+ 1", "++1", "+-1", "--1", "0x1p0", "-0X2", "1e-500",
+         "1e+", "1,5", std::string("1\0x", 3)}, false, nullptr);
+    Check(decimals[0] == 5 && decimals[1] == -2, "signed decimal and scientific labels are accepted");
+    for (size_t i = 2; i < decimals.size(); ++i)
+        Check(std::isnan(decimals[i]), "non-decimal or malformed label omitted at " + std::to_string(i));
+
     const auto raw_values = cyxwiz::AnalysisClassTargets({"1.25", "2x", "1e500", "nan", "inf"}, false, nullptr);
     Check(raw_values[0] == 1.25 && std::isnan(raw_values[1]) && std::isnan(raw_values[2]) &&
               std::isnan(raw_values[3]) && std::isnan(raw_values[4]),

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -129,9 +130,13 @@ py::object ListOf(const std::vector<float>& values, std::vector<size_t> shape) {
 }
 
 size_t Elements(const std::vector<size_t>& shape) {
+    if (shape.empty() || std::find(shape.begin(), shape.end(), 0) != shape.end()) return 0;
     size_t n = 1;
-    for (size_t d : shape) n *= d;
-    return shape.empty() ? 0 : n;
+    for (size_t d : shape) {
+        if (n > (std::numeric_limits<size_t>::max)() / d) throw py::value_error("shape product out of range");
+        n *= d;
+    }
+    return n;
 }
 
 double ScalarOf(const cyxwiz::Tensor& t) {
@@ -156,8 +161,11 @@ private:
 
 py::dict Summary(cyxwiz::SequentialModel& model, const std::vector<size_t>& input_shape, size_t batch) {
     if (model.Size() == 0) throw py::value_error("the model has no modules");
-    if (input_shape.empty() || Elements(input_shape) == 0) throw py::value_error("input_shape is one sample's shape, e.g. (784,)");
+    const size_t elements = Elements(input_shape);
+    if (!elements) throw py::value_error("input_shape is one sample's shape, e.g. (784,)");
     batch = std::max<size_t>(1, batch);
+    if (batch > (std::numeric_limits<size_t>::max)() / sizeof(float) / elements)
+        throw py::value_error("summary input byte count out of range");
     std::vector<size_t> shape{batch};
     shape.insert(shape.end(), input_shape.begin(), input_shape.end());
     cyxwiz::Tensor input = cyxwiz::Tensor::Zeros(shape, cyxwiz::DataType::Float32);
@@ -181,15 +189,17 @@ py::dict Summary(cyxwiz::SequentialModel& model, const std::vector<size_t>& inpu
     }
 
     py::list rows;
-    long long total_parameters = 0, total_multiply_adds = 0;
+    // The binding already returns Python integers. Accumulate in them so
+    // individually valid rows can cross the native count range in aggregate.
+    py::object total_parameters = py::int_(0), total_multiply_adds = py::int_(0);
     bool all_counted = true;
     std::vector<size_t> previous = input_shape;
     for (size_t i = 0; i < model.Size(); ++i) {
         cyxwiz::Module* module = model.GetModule(i);
         const cyxwiz::Module& real = HeldModule(*module);
         const auto out = outputs.count(i) ? outputs[i] : std::vector<size_t>{};
-        long long parameters = 0;
-        for (const auto& [name, tensor] : module->GetParameters()) parameters += static_cast<long long>(tensor.NumElements());
+        py::object parameters = py::int_(0);
+        for (const auto& [name, tensor] : module->GetParameters()) parameters += py::int_(tensor.NumElements());
         cyxwiz::LayerCost cost;
         if (IsPythonModule(*module)) {
             cost = {false, 0, "A Python module: its cost is its own code's."};
@@ -198,14 +208,14 @@ py::dict Summary(cyxwiz::SequentialModel& model, const std::vector<size_t>& inpu
         }
         all_counted = all_counted && cost.counted;
         total_parameters += parameters;
-        total_multiply_adds += cost.value;
+        if (cost.counted) total_multiply_adds += py::int_(cost.value);
         rows.append(py::dict("index"_a = i, "name"_a = module->GetName(), "output"_a = out, "parameters"_a = parameters,
                              "trainable"_a = module->IsTrainable(), "multiply_adds"_a = cost.value,
                              "counted"_a = cost.counted, "formula"_a = cost.formula));
         previous = out;
     }
     return py::dict("rows"_a = rows, "parameters"_a = total_parameters, "multiply_adds"_a = total_multiply_adds,
-                    "all_counted"_a = all_counted, "parameter_bytes"_a = total_parameters * 4);
+                    "all_counted"_a = all_counted, "parameter_bytes"_a = total_parameters * py::int_(4));
 }
 
 py::dict AnalysisDict(const std::vector<cyxwiz::LearningRateRangePoint>& points) {

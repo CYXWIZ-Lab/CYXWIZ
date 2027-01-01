@@ -1163,11 +1163,15 @@ void TrainingExecutor::Train(
                 CheckTableFeatureOrder(*saved, names, "Training");
             if (!names.empty()) {
                 ValidateTableFeatureNames(names);
-                if (active_val_ibatcher && active_val_ibatcher != active_train_ibatcher)
-                    CheckTableFeatureOrder(names, active_val_ibatcher->FeatureColumnNames(), "Validation");
-                if (active_test_ibatcher && active_test_ibatcher != active_train_ibatcher &&
-                    active_test_ibatcher != active_val_ibatcher)
-                    CheckTableFeatureOrder(names, active_test_ibatcher->FeatureColumnNames(), "Test");
+                // IBatcher returns an empty list when feature names are unavailable.
+                // Compare named roles only. A saved order still binds Training above.
+                const auto check_role = [&](const IBatcher* batcher, const char* role) {
+                    if (!batcher || batcher == active_train_ibatcher) return;
+                    const auto actual = batcher->FeatureColumnNames();
+                    if (!actual.empty()) CheckTableFeatureOrder(names, actual, role);
+                };
+                check_role(active_val_ibatcher, "Validation");
+                if (active_test_ibatcher != active_val_ibatcher) check_role(active_test_ibatcher, "Test");
                 std::erase_if(config_.fitted_steps, [](const FittedStep& s) { return s.kind == kTableFeatureOrder; });
                 FittedStep& order = config_.fitted_steps.emplace_back();
                 order.kind = kTableFeatureOrder;
