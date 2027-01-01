@@ -1845,6 +1845,10 @@ private:
     // Input names any more are unregistered (with their run data), and a
     // restored Data Input whose data is gone reads Not loaded.
     void SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed = {});
+    // After nodes left the graph: the next node can take the id of one that is
+    // gone, but not its Kaggle or Hugging Face source. A download that runs
+    // goes on.
+    void ForgetGoneHubSources();
     std::set<int> pending_run_release_;
     bool pending_run_release_all_ = false;
     // Executors replaced while their run was in flight (a new run started):
