@@ -293,6 +293,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
     if (const auto problems = WiredPinProblems(pins, set, wired); !problems.empty()) throw std::runtime_error(problems.front());
     const LabelReading reading = ReadsLabel(config);
     if (!reading.problem.empty()) throw std::runtime_error(reading.problem);
+    PinsSource source;
     if (reading.as && given_labels) {
         // A trained run's classes, which every label of these rows has to be one of.
         labels = *given_labels;
@@ -303,9 +304,8 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         }
     } else if (reading.as) {
         labels = TableLabelPolicy(*reading.as, table, label, parts);
+        if (labels) labels = source.labels = std::make_shared<LabelPolicy>(*labels);
     }
-
-    PinsSource source;
     source.order = LoaderRowOrder(config, batch_size);
     source.normalized = config.preprocessing.has_normalization ? config.preprocessing.norm_part : std::string();
     if (labels) source.class_names = labels->AllClassNames();
@@ -314,7 +314,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         if (!wired[i]) continue;
         PartSource part = SourceOf(config, table, set, i, reading);
         const bool is_label = pins[i].from == DataPin::From::Label;
-        if (is_label && reading.as) part.classes = labels;
+        if (is_label && reading.as) part.classes = labels, source.label_pin = pins[i].name;
         if (pins[i].name == source.normalized)
             for (const int at : part.columns) source.column_names.push_back(table->schema()->field(at)->name());
         source.readers.push_back(make(part));

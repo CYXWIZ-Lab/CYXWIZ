@@ -45,6 +45,10 @@ struct PinsSource {
     std::string normalized;                 // the pin Normalize scales; empty: none
     std::vector<std::string> column_names;  // that pin's columns, in order
     std::vector<std::string> class_names;   // of the label
+    // The run's classes, whose counts and weights follow the Train rows that
+    // leave (LeaveOutTrainRows), and the pin that gives a row's. Null: none.
+    std::shared_ptr<LabelPolicy> labels;
+    std::string label_pin;
     RowOrderSettings order;
     // The classes the order reads when no wired pin gives them. Null: not
     // needed, or a wired pin has them.
@@ -136,13 +140,14 @@ private:
     std::vector<std::string> pins_;
     PartReaders readers_;
     std::vector<std::string> column_names_, class_names_;
+    std::shared_ptr<LabelPolicy> labels_;
     RowOrderSettings settings_;
     std::unique_ptr<PartReader> classes_;
     std::function<std::vector<int>()> row_classes_of_;
     std::function<std::vector<float>()> row_lengths_of_;
     std::function<void(const std::function<bool()>&)> prepare_data_;
     std::function<void(const PartReaders&)> check_;
-    std::string classes_pin_, normalized_;
+    std::string classes_pin_, label_pin_, normalized_;
     SplitRowOrder order_;
     uint64_t round_ = 0;  // the epoch's seed, or the number of the pass
     // How the pass at hand was begun, for the first preparation to begin it

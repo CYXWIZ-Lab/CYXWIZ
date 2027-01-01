@@ -171,6 +171,10 @@ LabelMode RunLabelMode(const TrainingConfiguration& config);
 // warnings. Throws std::runtime_error with the reason when balanced cannot be
 // worked out (a class without Train rows, pair / triplet class ids).
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass);
+// Train rows of these classes leave the run after its policy was made: its
+// counts and balanced weights are of the rows that stay. Throws when such
+// weights are asked for and a class has no row left.
+void LeaveOutTrainRows(LabelPolicy& policy, const std::vector<int>& classes);
 
 // The run's label policy of an image or audio set: `train_classes` holds the
 // class of each Train item (its folder or CSV class, 0 to K-1), and
