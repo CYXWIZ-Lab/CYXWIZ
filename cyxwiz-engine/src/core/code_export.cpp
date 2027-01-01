@@ -2115,7 +2115,9 @@ std::string GraphCodeExporter::ExportTargetOf(const MLNode& loss) const {
 
 bool GraphCodeExporter::LearnsData(const MLNode& loss) const {
     const NodePin* targets = LossTargetsPin(loss);
-    if (named_source_ || !targets || LossComparesPairs(loss.type) || IsSoundLossType(loss.type)) return false;
+    if (named_source_ || !targets || LossComparesPairs(loss.type) || IsSoundLossType(loss.type) ||
+        (LossReadsTargetLengths(loss.type) && ClipsWireInto(loss, targets, nodes_, links_)))
+        return false;
     const NodeLink* link = FeedingLink(loss.id, targets->id);
     for (size_t guard = 0; link && guard < nodes_.size(); ++guard) {
         const MLNode* from = FindNodeById(link->from_node);
@@ -2132,6 +2134,17 @@ bool GraphCodeExporter::LearnsData(const MLNode& loss) const {
 std::string GraphCodeExporter::ComparedTarget(const MLNode& loss, const ModelSource& prediction, const std::string& part,
                                               const std::string& target) const {
     bool picture = LearnsData(loss);
+    // The target as the layers hold a picture: a table's rows are laid out as
+    // the model's first Reshape lays them out.
+    std::string pictured = target;
+    for (const MLNode& node : nodes_) {
+        if (!picture || (node.type != NodeType::Reshape && node.type != NodeType::View) || node.inputs.empty()) continue;
+        const NodeLink* link = FeedingLink(node.id, node.inputs.front().id);
+        const MLNode* from = link ? FindNodeById(link->from_node) : nullptr;
+        const std::string shape = CsvToPythonListLiteral(GetParamOrDefault(node, "shape", "-1"), "-1");
+        if (from && (from->type == NodeType::DataLoader || from->type == NodeType::Normalize) && std::count(shape.begin(), shape.end(), ',') == 2)
+            pictured = target + ".reshape(" + target + ".size(0), *" + shape + ").permute(0, 3, 1, 2)";
+    }
     if (named_source_) {
         std::vector<std::string> pins;
         for (const auto& pin : named_source_->outputs) pins.push_back(pin.name);
@@ -2139,14 +2152,17 @@ std::string GraphCodeExporter::ComparedTarget(const MLNode& loss, const ModelSou
         for (size_t i = 0; i < pins.size(); ++i)
             picture = picture || (pins[i] == part && ::gui::SavedPinType(*named_source_, named_source_->outputs[i].id) == kPictureType);
     }
-    // Back to a Dense, or to the Flatten whose order of the values it is.
+    // Back to the layer whose order of the values the prediction has.
     const bool flattens = std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return n.type == NodeType::Flatten; });
     int at = prediction.node;
-    for (size_t guard = 0; picture && flattens && guard < nodes_.size(); ++guard) {
+    for (size_t guard = 0; picture && guard < nodes_.size(); ++guard) {
         const MLNode* layer = FindNodeById(at);
         if (!layer || layer->inputs.empty()) break;
-        if (layer->type == NodeType::Dense || layer->type == NodeType::Flatten) return target + ".flatten(1)";
-        if (!KeepsLayout(layer->type)) break;
+        if (layer->type == NodeType::Flatten) return pictured + ".flatten(1)";
+        if (layer->type == NodeType::Dense) return flattens && pictured == target ? target + ".flatten(1)" : target;
+        if (layer->type == NodeType::Reshape || layer->type == NodeType::View)
+            return pictured == target ? target + ".movedim(1, -1).flatten(1)" : target;
+        if (!KeepsLayout(layer->type)) return pictured;
         const NodeLink* before = FeedingLink(layer->id, layer->inputs.front().id);
         if (!before) break;
         at = before->from_node;

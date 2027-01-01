@@ -9,6 +9,7 @@
 #include "loss_node_types.h"
 #include "loss_prediction_form.h"
 #include "model_cut_contract.h"
+#include "noise_removal.h"
 #include "normalize_from_training.h"
 #include "sequence_fusion_presentation.h"
 #include "sequence_paths.h"
@@ -185,9 +186,12 @@ DataAsAnswer FindDataAsAnswer(const gui::MLNode& loader, const SavedPins& saved,
         DataAsAnswer found{pin.id, ReachOfPin(pin.id, nodes, links, kinds), {}};
         for (const int id : found.reach.target_losses) {
             const gui::MLNode* loss = NodeById(nodes, id);
-            // Clean clips are a part of their own, and a Matching Pairs Loss
-            // compares its part with itself.
-            if (loss && !IsSoundLossType(loss->type) && !LossComparesPairs(loss->type) && !found.Has(id)) found.losses.push_back(id);
+            // Clean clips are a part of their own (CompileSoundParts), and a
+            // Matching Pairs Loss compares its part with itself.
+            if (!loss || IsSoundLossType(loss->type) || LossComparesPairs(loss->type) || found.Has(id) ||
+                (LossReadsTargetLengths(loss->type) && ClipsWireInto(*loss, LossTargetsPin(*loss), nodes, links)))
+                continue;
+            found.losses.push_back(id);
         }
         if (found) return found;
     }

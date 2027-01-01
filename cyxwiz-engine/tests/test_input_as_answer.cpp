@@ -577,6 +577,13 @@ void ComparesInPlace(const Model& m, const std::string& what) {
     Check(failure.empty() && metrics.test_loss < 1e-10f && !metrics.row_errors.empty() && none, what + ": a model that hands the picture on has no error: " + std::to_string(metrics.test_loss) + " " + failure);
 }
 
+// The six columns as pictures of 1 x 2 of 3 channels.
+Model OfRows(const std::function<int(Model&, int)>& layers) {
+    Model m = On(kData);
+    m.Loss(T::MSELoss, "Error", layers(m, m.OnPin("Data", T::Reshape, "Lay out", {{"shape", "1, 2, 3"}})), "Data");
+    return m;
+}
+
 void TestPictures() {
     const auto maps = [](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Look", Filters(2)), T::Conv2D, "Draw", Filters(3)); };
     const auto row = [](Model& m, int from) { return m.After(m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Narrow", Units(4)), T::Dense, "Draw", Units(60)); };
@@ -606,6 +613,10 @@ void TestPictures() {
     ComparesInPlace(pin([](Model& m, int from) { return m.After(from, T::Conv2D, "Hand on", Filters(3, 1)); }), "feature maps of a pin");
     ComparesInPlace(pin([](Model& m, int from) { return m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Hand on", Units(60)); }), "a row of numbers of a pin");
     ComparesInPlace(pin([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Hand on", Filters(3, 1)), T::Flatten, "Flat"); }), "feature maps of a pin laid out as a row");
+
+    // Rows of numbers that a Reshape makes pictures of are compared as those.
+    ComparesInPlace(OfRows([](Model& m, int from) { return m.After(from, T::Conv2D, "Hand on", Filters(3, 1)); }), "rows laid out as pictures");
+    ComparesInPlace(OfRows([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Hand on", Filters(3, 1)), T::Flatten, "Flat"); }), "and as rows again");
 }
 
 // One column by two pins: changed on the way in, and clean to compare with.
@@ -695,7 +706,10 @@ void TestExport() {
     for (const auto& [graph, batch, compared] : std::vector<std::tuple<Model, std::string, std::string>>{
              {Squeezed(std::string("values: numbers(") + kSix + "); said: text(words)", "values", "values"), "(data,)", "criterion(output, data.view_as(output))"},
              {Beside(), "(values, more)", "criterion(output, values.view_as(output))"},
-             {Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::MSELoss, 4), "(list,)", "criterion(output, list.view_as(output))"}}) {
+             {Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::MSELoss, 4), "(list,)", "criterion(output, list.view_as(output))"},
+             // Each value beside its own: torch's layers hold a picture's channels first.
+             {OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Draw", Filters(3)), T::Flatten, "Flat"); }), "(data,)", "criterion(output, data.flatten(1).view_as(output))"},
+             {OfRows([](Model& m, int from) { return m.After(from, T::Conv2D, "Draw", Filters(3)); }), "(data,)", "criterion(output, data.reshape(data.size(0), *[1, 2, 3]).permute(0, 3, 1, 2).view_as(output))"}}) {
         const std::string script = code(graph);
         Check(Has(script, "for batch_idx, " + batch) && Has(script, compared), "a script compares " + batch + " with what the model makes of it " + error + Loop(script));
     }

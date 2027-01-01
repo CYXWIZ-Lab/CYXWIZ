@@ -309,7 +309,9 @@ void CheckLearnsItsInput(PatternLibrary& library, const Pattern& pattern) {
     config->dataset_name = "pattern_" + id;
     config->epochs = 30;
     config->batch_size = 8;
+    config->model_seed = 3;
     config->save_best_checkpoint = false;
+    config->early_stopping_patience = 0;
     config->log_interval = 0;
     SelectArrayFireCpu();
     std::vector<float> losses;
