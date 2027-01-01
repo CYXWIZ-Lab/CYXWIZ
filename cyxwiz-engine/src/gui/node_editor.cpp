@@ -297,13 +297,14 @@ NodeEditor::~NodeEditor() {
     }
 }
 
-void NodeEditor::SyncParameterDrivenPins() {
+std::vector<std::string> NodeEditor::SyncParameterDrivenPins() {
     PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_);
     if (result.pins_changed) DropGoneBoundaryPins(result.removed_links);
     for (const auto& removed : result.removed_links) spdlog::warn("{}", removed);
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
     // can reallocate it, so the lookup must be rebuilt before any hover query.
     if (result.pins_changed) RebuildPinLookup();
+    return std::move(result.removed_links);
 }
 
 std::vector<std::string> NodeEditor::ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change) {

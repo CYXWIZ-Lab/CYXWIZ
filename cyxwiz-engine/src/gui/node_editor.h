@@ -336,8 +336,9 @@ public:
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
     // Pins that follow parameters (named inputs, a Data Loader's list of pins)
     // brought in line, every frame and when a dialog applies; a link on a
-    // removed pin is removed, and each one is named in the log.
-    void SyncParameterDrivenPins();
+    // removed pin is removed, and each one is named in the log and returned
+    // ("Removed the link ...").
+    std::vector<std::string> SyncParameterDrivenPins();
     // A Data Loader's list of pins changed: each link follows its pin, one Undo
     // step. The links of a pin that is gone ("Removed the link ...").
     std::vector<std::string> ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change);
