@@ -500,11 +500,10 @@ void TestSummaryAndEstimate() {
         uint64_t trained = 0;
         if (built.ok())
             for (const auto& [name, tensor] : built.model->GetTrainableParameters()) trained += tensor.NumElements();
-        // As for every graph on named pins, it says it did not count the batch's parts, and nothing else.
+        // How long the rows of each pin are is known of a table that is read: nothing is left out.
         std::string left_out;
         for (const std::string& what : estimate.not_counted) left_out += what + "; ";
-        Check(estimate.available && estimate.trained_elements == trained && estimate.not_counted.size() == 1 &&
-                  Has(left_out, "named parts"),
+        Check(estimate.available && estimate.trained_elements == trained && estimate.not_counted.empty(),
               form + ": the estimate counts the model's " + std::to_string(trained) + " trained numbers; not counted: " +
                   left_out + estimate.unavailable_reason);
     }

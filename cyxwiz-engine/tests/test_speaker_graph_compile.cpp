@@ -544,7 +544,9 @@ void CheckKeptTogether(const fs::path& root) {
         const auto few = Compile(graph(dataset, "", {{kSplitGroupColumnParameter, "two"}}));
         Check(!few.is_valid && Has(ErrorsOf(few), "Keeping 'two' together: 3 parts need 3 groups; 'two' has 2 values"),
               dataset + ": fewer values than parts: " + ErrorsOf(few));
-        Refused(graph(dataset, "", {{kSplitGroupColumnParameter, "who"}, {kSplitPartsOfParameter, kSplitPartsOfClasses}}), "Split",
+        Graph crossing = graph(dataset, "", {{kSplitGroupColumnParameter, "who"}, {kSplitPartsOfParameter, kSplitPartsOfClasses}});
+        crossing.nodes.front().parameters["label_column"] = "take";  // classes enough for three parts
+        Refused(crossing, "Split",
                 "'Split' keeps whole classes apart, and the rows of each 'who' stay together, and one of them has rows of two classes: keep no column "
                 "together, or set the Data Split's Parts are made of to Rows");
     }

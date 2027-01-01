@@ -535,7 +535,7 @@ void Moved(const cyxwiz::SpokenAudio& from, const cyxwiz::SpokenAudio& to, const
 
 // The committed graph trained as it is (with `seed`, when 0 or above, in place
 // of its seeds), tested, and heard from its run's folder.
-Trained TrainAndSpeak(cyxwiz::TrainingConfiguration config, const fs::path& run, int seed) {
+Trained TrainAndSpeak(const Example& example, cyxwiz::TrainingConfiguration config, const fs::path& run, int seed) {
     Trained out;
     if (seed >= 0) config.model_seed = config.dataloader_seed = seed;
     config.checkpoint_dir = (run / "checkpoints").string();
@@ -628,7 +628,7 @@ void TestTrainedAndSpeaking(const Example& example, const fs::path& run) {
     Check(std::none_of(kUnheard.begin(), kUnheard.end(), [&](const auto& text) { return corpus.count(text) > 0; }),
           "the texts to speak are not in the corpus");
     const auto config = CompileExample(example);
-    const Trained t = TrainAndSpeak(config, run, -1);
+    const Trained t = TrainAndSpeak(example, config, run, -1);
     Print(t, config.model_seed);
     Check(t.problem.empty() && t.tested == 36, "it trains, and Run Test reads its 36 test recordings " + t.problem);
     if (!t.problem.empty()) return;
@@ -680,7 +680,7 @@ int main(int argc, char** argv) {
         } else if (!arguments.empty() && arguments[0] == "--seeds") {
             const auto config = CompileExample(example);
             for (size_t i = 1; i < arguments.size(); ++i)
-                Print(TrainAndSpeak(config, work / arguments[i], std::stoi(arguments[i])),
+                Print(TrainAndSpeak(example, config, work / arguments[i], std::stoi(arguments[i])),
                       std::stoi(arguments[i]));
         } else {
             if constexpr (!kReadsPitch) TestCorpus(example);

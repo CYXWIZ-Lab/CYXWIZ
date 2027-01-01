@@ -275,8 +275,10 @@ void CheckSides() {
     MatchingPairs features = MatchingPairsGraph();
     Rewire(features.g, features.mel, features.pairs, 1);
     Remove(features.g, AudioSide(features));
-    const auto shape = Compile(features.g).input_shape;
+    const auto compiled = Compile(features.g);
+    const auto shape = compiled.SoundField() ? compiled.SoundField()->sample_shape : std::vector<size_t>{};
     Check(shape.size() == 2, "the features have frames and bands");
+    if (shape.size() != 2) return;
     Says("features on B", features.g,
          {Error("Pairs", "'Pairs' reads one row of numbers per sample on B and gets [" + std::to_string(shape.at(0)) + ", " +
                              std::to_string(shape.at(1)) + "]: end the steps first with a GRU, an Attentive Pool or a "

@@ -331,7 +331,7 @@ void TestRefusals() {
     source.table = People();
     source.parts.assign(12, 0);
     source.order = Order(2);
-    source.check = [](const PartReaders&) { throw std::runtime_error("the model reads other rows"); };
+    source.check = [](const PartReaders&, std::span<const int8_t>) { throw std::runtime_error("the model reads other rows"); };
     PinsBatcher checked(std::move(source));
     Check(Has(Refusal([&] { checked.PrepareFittedSteps({}, true); }), "other rows"), "what the model cannot read is asked before the first batch");
 }

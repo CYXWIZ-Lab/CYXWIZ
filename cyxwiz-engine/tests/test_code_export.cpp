@@ -245,7 +245,7 @@ Graph CsvClassifier(bool regression, bool sgd, gui::NodeType objective) {
     if (regression) {
         g.nodes.front().parameters["file_path"] = "regression.csv";
         g.nodes.front().parameters["column_roles"] =
-            R"({"id":"id","batch":"group","w":"weight","notes":"ignore","class":"ignore","feature":"numeric"})";
+            R"({"id":"id","batch":"ignore","w":"weight","notes":"ignore","class":"ignore","feature":"numeric"})";
         if (objective == NodeType::SmoothL1Loss || objective == NodeType::HuberLoss)
             g.nodes.back().parameters["beta"] = "0.375";
     }
@@ -488,8 +488,7 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
             Check(Contains(source, "\"scale\": \"column\"") && Contains(source, "\"task\": \"regression\"") &&
                       Contains(source, "fit_normalize(x, parts)") && Contains(source, "FittedModel(model, stats, columns)"),
                   name + " scales raw regression inputs with saved training statistics");
-            Check(Contains(source, "\"excluded\"") && Contains(source, "\"group\"") &&
-                      Contains(source, "\"weight\"") && Contains(source, "\"ignore\""),
+            Check(Contains(source, "\"excluded\"") && Contains(source, "\"weight\"") && Contains(source, "\"ignore\""),
                   name + " carries column exclusions into the CSV reader");
         }
         if (dump) std::cout << "BEGIN " << name << '\n' << source << "\nEND " << name << '\n' << std::flush;
@@ -517,6 +516,10 @@ void CheckCsvClassifier(bool dump, bool regression = false, bool sgd = false,
             g.nodes.front().parameters["column_roles"] = "[]";
             Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
                       Contains(reason, "column_roles"), "invalid column roles cannot silently include excluded features");
+            g.nodes.front().parameters["column_roles"] = R"({"batch":"group"})";
+            Check(cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyTorch, reason, opts).empty() &&
+                      Contains(reason, "keeps the rows of one 'batch' together, which the exported script does not do"),
+                  "a split by groups is refused, not written as one by rows: " + reason);
             g.nodes.front().parameters.erase("column_roles");
             auto& params = g.nodes[3].parameters;
             params["statistics"] = "same";
@@ -2385,6 +2388,7 @@ void CheckNamedInputs() {
     cyxwiz::test::paired_graph::Graph unwired = cyxwiz::test::paired_graph::PairedBase();
     const int lone = unwired.Add(gui::NodeType::Dense, "Lone", {{"units", "3"}});
     unwired.Link(lone, unwired.loss, 0, 0);
+    unwired.Field("speaker", unwired.loss, 1);
     const std::string none = cyxwiz::ExportGraphCode(unwired.nodes, unwired.links, cyxwiz::CodeFramework::PyTorch, plain).code;
     Check(Contains(none, "raise ValueError('Loader: code export finds no named pin (text, speaker, audio, durations) "
                          "that the model reads"),
