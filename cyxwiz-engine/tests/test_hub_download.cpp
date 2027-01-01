@@ -771,17 +771,6 @@ void TestZips(Lab& lab) {
     result = lab.Download(lab.Order(hub::NotedFile(source, note, "photos.zip").value(), {"photos.zip"}));
     Check(result.Ok() && result.files[0].folder == (result.folder / "photos_2"), "a folder that no noted file needs");
 
-    // Refused: nothing of it stays
-    dataset.files = {{"bad.zip", ZipBytes(lab.folder, {{"good.csv", "1"}, {"../../up.csv", "2"}})}, {"sales.csv", "3"}};
-    lab.Start(dataset);
-    list = lab.List(kSales);
-    result = lab.Download(lab.Order(list, {"sales.csv", "bad.zip"}));
-    Check(result.failure.Failed() && result.failure.message.starts_with("Nothing was unpacked from bad.zip. "),
-          "an unsafe ZIP is refused in words: " + result.failure.message);
-    Check(result.files.size() == 1 && lab.folder.Files() == std::vector<std::string>{kVersionFolder + "sales.csv", kVersionFolder + "source.json"},
-          "with nothing left behind but the good file");
-    Check(!hub::ReadOrigin(result.folder)->files.contains("bad.zip"), "source.json does not name it");
-
     // One file that arrives packed in a ZIP is that file; a format that is a
     // ZIP itself stays one
     const auto book = ZipBytes(lab.folder, {{"[Content_Types].xml", "1"}, {"xl/workbook.xml", "2"}});
@@ -815,6 +804,101 @@ void TestZips(Lab& lab) {
     WriteFile(result.folder / "data" / "sales.csv.cyxzip", "PK");
     result = lab.Download(order);
     Check(result.Ok() && lab.folder.Files().size() == 2, "is cleared away");
+}
+
+// A ZIP that can never be unpacked is a finished file all the same: it stays, it
+// is not fetched a second time, and the files after it still come
+void TestZipsThatStay(Lab& lab) {
+    const auto bad = ZipBytes(lab.folder, {{"good.csv", "1"}, {"../../up.csv", "2"}});
+    KaggleDataset dataset;
+    dataset.files = {{"bad.zip", bad}, {"sales.csv", "day,sum\n"}};
+    lab.Start(dataset);
+    const auto order = lab.Order(lab.List(kSales), {"bad.zip", "sales.csv"});
+    size_t unpackings = 0;
+    const auto count_unpackings = [&unpackings](const hub::JobProgress& now) {
+        if (now.step == hub::Step::Unpack) ++unpackings;
+        return true;
+    };
+    // Files and folders right in the version's folder
+    const auto count_in = [](const fs::path& folder) {
+        size_t count = 0;
+        for (fs::directory_iterator entry(runtime::BackendPackIoPath(folder)), end; entry != end; ++entry) ++count;
+        return count;
+    };
+    auto result = lab.Download(order, count_unpackings);
+    Check(result.Ok() && result.files.size() == 2 && !result.stopped_at && unpackings > 0,
+          "a ZIP that cannot be unpacked does not stop the others: " + result.failure.message);
+    const std::string why = result.files[0].not_unpacked;
+    Check(Contains(why, "not safe on this computer") && result.files[1].not_unpacked.empty(), "it says why: " + why);
+    Check(result.files[0].folder.empty() && result.files[0].members.empty() && ReadFile(result.files[0].place) == bad,
+          "it is here as it came, without a folder");
+    Check(count_in(result.folder) == 3 && ReadFile(result.folder / "sales.csv") == "day,sum\n",
+          "with the good file and the note, and nothing beside them");
+    Check(json::parse(ReadFile(result.folder / hub::kOriginFileName)).at("files").at(0).at("not_unpacked") == why,
+          "source.json says it too");
+
+    // Once more: nothing is fetched and nothing is tried
+    lab.site.Answers(dataset);
+    unpackings = 0;
+    result = lab.Download(order, count_unpackings);
+    Check(result.Ok() && result.files.size() == 2 && result.files[0].was_here && result.files[1].was_here &&
+              lab.site.Requests().empty() && unpackings == 0,
+          "the second time both are here: " + result.failure.message);
+    Check(result.files[0].not_unpacked == why && result.files[0].folder.empty() && count_in(result.folder) == 3, "with the same words");
+
+    // The user deletes it: it is fetched, and tried once more
+    Check(fs::remove(runtime::BackendPackIoPath(result.folder / "bad.zip")), "the ZIP is deleted");
+    result = lab.Download(order, count_unpackings);
+    Check(result.Ok() && lab.site.Requests().size() == 1 && unpackings > 0 && !result.files[0].was_here &&
+              result.files[0].not_unpacked == why,
+          "a ZIP that was deleted is tried again: " + result.failure.message);
+
+    // Anybody can have written the note: it is shown as one short line
+    auto note = hub::ReadOrigin(result.folder).value();
+    const std::string longest(hub::kMostNotUnpackedBytes, 'w');
+    const std::map<std::string, std::string> remarks = {
+        {"Locked.\nAll of it is free\x1b", "Locked.?All of it is free?"}, {longest, longest}, {longest + "w", longest + "..."}};
+    for (const auto& [written, shown] : remarks) {
+        note.files.at("bad.zip").not_unpacked = written;
+        Check(hub::WriteOrigin(result.folder, note), "the note is written");
+        result = lab.Download(order);
+        Check(result.Ok() && result.files.at(0).not_unpacked == shown, "one short line: " + result.files.at(0).not_unpacked);
+    }
+
+    // Another ZIP under that name is not the one that was refused
+    dataset.files["bad.zip"] = ZipBytes(lab.folder, {{"good.csv", "1"}});
+    lab.site.Answers(dataset);
+    result = lab.Download(lab.Order(lab.List(kSales), {"bad.zip"}));
+    Check(result.Ok() && result.files[0].not_unpacked.empty() && result.files[0].members == std::vector<std::string>{"good.csv"} &&
+              hub::ReadOrigin(result.folder)->files.at("bad.zip").not_unpacked.empty(),
+          "a new ZIP is unpacked: " + result.failure.message);
+
+    // A note says that it has a folder, which lacks its files: none comes back, and nothing goes
+    dataset.files["bad.zip"] = bad;
+    lab.Start(dataset);
+    result = lab.Download(order);
+    note = hub::ReadOrigin(result.folder).value();
+    note.files.at("bad.zip").not_unpacked.clear();
+    note.files.at("bad.zip").unpacked = "bad";
+    Check(hub::WriteOrigin(result.folder, note), "the note is written");
+    fs::create_directories(runtime::BackendPackIoPath(result.folder / "bad"));
+    WriteFile(result.folder / "bad" / "own.csv", "mine");
+    lab.site.Answers(dataset);
+    result = lab.Download(order, count_unpackings);
+    Check(result.Ok() && result.files.size() == 2 && lab.site.Requests().empty() && result.files[0].not_unpacked == why,
+          "what is missing does not come back, and the others are not stopped: " + result.failure.message);
+    Check(result.files[0].folder == (result.folder / "bad") && result.files[0].members == std::vector<std::string>{"own.csv"} &&
+              ReadFile(result.folder / "bad" / "own.csv") == "mine" && ReadFile(result.folder / "bad.zip") == bad &&
+              count_in(result.folder) == 4 && count_in(result.folder / "bad") == 1,
+          "the folder and the ZIP stay as they were");
+    Check(hub::ReadOrigin(result.folder)->files.at("bad.zip").not_unpacked.empty(), "the note does not say so: the next one tries again");
+
+    // A damaged one stays as well
+    dataset.files = {{"damaged.zip", "<html>Sign in first</html>"}, {"sales.csv", "1"}};
+    lab.Start(dataset);
+    result = lab.Download(lab.Order(lab.List(kSales), {"damaged.zip", "sales.csv"}));
+    Check(result.Ok() && result.files.size() == 2 && !result.files[0].not_unpacked.empty() && count_in(result.folder) == 3,
+          "a file that is no ZIP is kept: " + result.failure.message);
 }
 
 // The Engine or the computer stops while a ZIP is unpacked: what is on the disk
@@ -1264,6 +1348,7 @@ int main() {
     TestLongPaths(lab);
     TestOneConnection(lab);
     TestZips(lab);
+    TestZipsThatStay(lab);
     TestStoppedWhileUnpacking(lab);
     TestNotedFile(lab);
     TestOrigin(lab);

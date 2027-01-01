@@ -39,11 +39,12 @@ inline std::string_view CutAtLetter(std::string_view text, size_t most) {
     return text.substr(0, length);
 }
 
-// A name that somebody else gave, as a message shows it: on one line, with "?"
-// for each control character and "..." where a long one is cut
+// A name, or with another `most` a sentence, that somebody else gave, as a
+// message shows it: on one line, with "?" for each control character and "..."
+// where a long one is cut
 inline constexpr size_t kMaxShownNameBytes = 100;
-inline std::string NameForMessage(std::string_view name) {
-    std::string shown(CutAtLetter(name, kMaxShownNameBytes));
+inline std::string NameForMessage(std::string_view name, size_t most = kMaxShownNameBytes) {
+    std::string shown(CutAtLetter(name, most));
     const bool cut = shown.size() < name.size();
     std::replace_if(shown.begin(), shown.end(), IsControlCharacter, '?');
     if (cut) shown += "...";

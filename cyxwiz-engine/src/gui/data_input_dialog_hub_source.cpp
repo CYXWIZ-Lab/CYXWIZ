@@ -643,7 +643,7 @@ void DataInputDialog::RenderHubOrigin() {
     }
     if (hub_->done_of != CurrentSourcePath()) return;
     for (const auto& line : hub_->done.lines) Wrapped(line, t.text_dim);
-    if (!hub_->done.warning.empty()) ui::NoticeLine(hub_->done.warning, t.warning);
+    for (const auto& warning : hub_->done.warnings) ui::NoticeLine(warning, t.warning);
 }
 
 void DataInputDialog::WriteHubOrigin() {

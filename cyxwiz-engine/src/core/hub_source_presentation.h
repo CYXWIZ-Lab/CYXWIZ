@@ -192,7 +192,8 @@ inline constexpr char kDownloadNote[] =
     "ends in .cyxpart. A file that was sent packed as a ZIP is unpacked after that.";
 inline constexpr char kDoneNote[] = "The files are here. This Data Input takes them when its load has finished.";
 
-// Their rows in Background Tasks, and what the second says when it is done
+// Their rows in Background Tasks, and what the second says when it is done,
+// also of ZIPs that were not unpacked
 std::string ListTaskName(const hub::Source& source);
 std::string DownloadTaskName(const hub::Source& source);
 std::string DownloadTaskEnd(const hub::DownloadResult& result);
@@ -209,6 +210,8 @@ struct HandedInput {
     bool flat = false;                 // which lie in that folder, not in others below it
     size_t left = 0;  // files of the same ZIP that a Data Input could read and this one does not
 };
+// A ZIP that was not unpacked holds no files to open, so none of these has it:
+// BuildDone and DownloadTaskEnd say that it was kept, and why
 struct HandedFiles {
     // The first is for the Data Input that asked, each other one for a new
     // node: one for each table or text; one for all images, or recordings, on
@@ -227,7 +230,8 @@ struct DoneView {
     // What was done, below the source: the other files' Data Inputs, those that
     // got none, what a ZIP still holds, and that nothing had to be downloaded
     std::vector<std::string> lines;
-    std::string warning;  // about HandedFiles::too_long
+    // About ZIPs: each that was not unpacked (hub::SavedFile::not_unpacked), and HandedFiles::too_long
+    std::vector<std::string> warnings;
 };
 DoneView BuildDone(const hub::DownloadResult& result, const HandedFiles& handed);
 

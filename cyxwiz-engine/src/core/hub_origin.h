@@ -7,6 +7,7 @@
 
 #include "hub_datasets.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -35,7 +36,13 @@ struct OriginFile {
     std::string unpacked;  // a ZIP's folder of files, beside it; "" when there is none
     // Of the names in that folder when it held all of the ZIP's files
     std::string unpacked_digest;
+    // Why a ZIP has no such folder and will never get one; "" when it was not
+    // tried or can be tried again. Read back it is one short line, whoever wrote
+    // the note (kMostNotUnpackedBytes).
+    std::string not_unpacked;
 };
+// The Engine's own reasons are shorter, also one that names a path of kMaxSafePathBytes
+inline constexpr size_t kMostNotUnpackedBytes = 500;
 struct Origin {
     std::string provider;  // ProviderId
     std::string id;

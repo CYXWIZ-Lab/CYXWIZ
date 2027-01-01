@@ -89,6 +89,25 @@ std::string FirstNames(const std::vector<std::string>& names) {
     return text;
 }
 
+// One sentence for each ZIP that was not unpacked; it is no fault of the whole download
+std::vector<std::string> KeptZips(const hub::DownloadResult& result) {
+    std::vector<std::string> sentences;
+    size_t more = 0;
+    for (const auto& file : result.files) {
+        if (file.not_unpacked.empty()) continue;
+        if (sentences.size() == kNamesShown) {
+            ++more;
+            continue;
+        }
+        const char* what = file.folder.empty() ? "It was not unpacked: " : "Files missing from its folder could not be put back: ";
+        sentences.push_back(file.path + " was kept as it is. " + what + file.not_unpacked);
+    }
+    if (more > 0)
+        sentences.push_back(std::to_string(more) + (more == 1 ? " more ZIP file was" : " more ZIP files were") +
+                            " kept as well and not unpacked.");
+    return sentences;
+}
+
 std::string LicenseText(bool competition, const std::string& license) {
     if (competition) return "the competition's rules";
     return license.empty() ? "licence not named" : "licence " + license;
@@ -401,9 +420,15 @@ std::string ListTaskName(const hub::Source& source) { return TaskName("Listing t
 std::string DownloadTaskName(const hub::Source& source) { return TaskName("Downloading", source); }
 std::string DownloadTaskEnd(const hub::DownloadResult& result) {
     if (!result.over_limit.empty()) return "Stopped at your size limit. The Data Input dialog asks whether to go on.";
-    return result.files.size() == 1
-               ? "Downloaded. The Data Input takes the file when its dialog is open."
-               : "Downloaded. The Data Input takes the files when its dialog is open; the further Data Inputs are made then.";
+    const auto to_take = std::count_if(result.files.begin(), result.files.end(), [](const hub::SavedFile& file) {
+        return file.not_unpacked.empty() || !file.folder.empty();
+    });
+    std::string text = "Downloaded.";
+    if (to_take == 1) text += " The Data Input takes the file when its dialog is open.";
+    else if (to_take > 1)
+        text += " The Data Input takes the files when its dialog is open; the further Data Inputs are made then.";
+    for (const auto& sentence : KeptZips(result)) text += " " + sentence;
+    return text;
 }
 
 HandedFiles HandOver(const hub::DownloadResult& result, const PluginFormat& plugin_format) {
@@ -417,6 +442,7 @@ HandedFiles HandOver(const hub::DownloadResult& result, const PluginFormat& plug
     auto& inputs = handed.inputs;
     const bool alone = result.files.size() == 1;
     for (const auto& file : result.files) {
+        if (!file.not_unpacked.empty() && file.members.empty()) continue;
         const auto as = ReadingOf(file.path, plugin_format).as;
         if (as == Reading::Zip) {
             bool too_long = false;
@@ -488,10 +514,11 @@ DoneView BuildDone(const hub::DownloadResult& result, const HandedFiles& handed)
                             " more that a Data Input can read, unpacked in the same folder. Choose one with Browse file.");
     if (!handed.unknown.empty())
         lines.push_back("In the folder without a Data Input, because the type is not known: " + FirstNames(handed.unknown) + ".");
+    v.warnings = KeptZips(result);
     if (!handed.too_long.empty())
-        v.warning = FirstNames(handed.too_long) + (handed.too_long.size() == 1 ? " holds" : " hold") +
-                    " files whose path is too long for a Data Input to open on this computer. Move the project to a folder with "
-                    "a shorter path, then choose them with Browse file.";
+        v.warnings.push_back(FirstNames(handed.too_long) + (handed.too_long.size() == 1 ? " holds" : " hold") +
+                             " files whose path is too long for a Data Input to open on this computer. Move the project to a "
+                             "folder with a shorter path, then choose them with Browse file.");
     return v;
 }
 

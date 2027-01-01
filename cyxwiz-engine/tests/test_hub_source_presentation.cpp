@@ -492,7 +492,7 @@ void CheckUnknownTypes() {
     Check(handed.inputs.size() == 1 && handed.inputs[0].name == "sales.csv", "only the table gets a Data Input, wherever it stands");
     const auto done = BuildDone(result, handed);
     Check(done.lines.size() == 1 && Contains(done.lines[0], "without a Data Input, because the type is not known") &&
-              Contains(done.lines[0], "database.sqlite, the files of model.zip") && done.warning.empty(),
+              Contains(done.lines[0], "database.sqlite, the files of model.zip") && done.warnings.empty(),
           "the others are named: " + done.lines[0]);
 
     // True as well when they were here before
@@ -528,12 +528,61 @@ void CheckLongPaths() {
     Check(handed.inputs.size() == 1 && handed.inputs[0].place.filename() == "short.csv" && handed.inputs[0].left == 0,
           "the file that can be opened is taken");
     Check(handed.too_long.size() == 1 && handed.too_long[0] == "all.zip", "and the ZIP is named");
-    const auto warning = BuildDone(result, handed).warning;
-    Check(Contains(warning, "all.zip holds files whose path is too long") && Contains(warning, "shorter path"), "in words: " + warning);
+    const auto warnings = BuildDone(result, handed).warnings;
+    Check(warnings.size() == 1 && Contains(warnings[0], "all.zip holds files whose path is too long") &&
+              Contains(warnings[0], "shorter path"),
+          "in words: " + (warnings.empty() ? std::string() : warnings[0]));
 
     result.files = {Saved(result.folder, "all.zip", {deep})};
     handed = HandOver(result, {});
-    Check(handed.inputs.empty() && handed.unknown.empty() && !BuildDone(result, handed).warning.empty(), "none that can be opened");
+    Check(handed.inputs.empty() && handed.unknown.empty() && !BuildDone(result, handed).warnings.empty(), "none that can be opened");
+}
+
+// A ZIP that cannot be unpacked is kept and said, and the other files are used as ever
+void CheckKeptZips() {
+    hub::DownloadResult result;
+    result.folder = fs::path("data") / "3";
+    const std::string why = "The ZIP file is locked with a password, which the Engine does not open.";
+    const std::string sentence = "raw/locked.zip was kept as it is. It was not unpacked: " + why;
+    auto locked = Saved(result.folder, "raw/locked.zip");
+    locked.not_unpacked = why;
+    const std::vector<std::string> said = {sentence};
+
+    result.files = {locked, Saved(result.folder, "sales.csv")};
+    auto handed = HandOver(result, {});
+    Check(handed.inputs.size() == 1 && handed.inputs[0].name == "sales.csv" && handed.unknown.empty() && handed.too_long.empty(),
+          "the good file is this Data Input's, and the ZIP is no file to open");
+    auto done = BuildDone(result, handed);
+    Check(done.lines.empty() && done.warnings == said, "the ZIP is said: " + (done.warnings.empty() ? std::string() : done.warnings[0]));
+    Check(DownloadTaskEnd(result) == "Downloaded. The Data Input takes the file when its dialog is open. " + sentence,
+          "in Background Tasks too: " + DownloadTaskEnd(result));
+    // Download again takes no new files: nothing is handed over, and it is said all the same
+    Check(BuildDone(result, {}).warnings == said, "without files to hand over");
+
+    // It came alone
+    result.files = {locked};
+    handed = HandOver(result, {});
+    Check(handed.inputs.empty() && handed.unknown.empty() && handed.too_long.empty(), "nothing to open");
+    Check(DownloadTaskEnd(result) == "Downloaded. " + sentence, "and no file is promised: " + DownloadTaskEnd(result));
+
+    // It was unpacked once, and what is missing now does not come back: the rest is still read
+    auto partly = Saved(result.folder, "all.zip", {"b.csv"});
+    partly.not_unpacked = why;
+    result.files = {partly};
+    handed = HandOver(result, {});
+    done = BuildDone(result, handed);
+    Check(handed.inputs.size() == 1 && handed.inputs[0].place.filename() == "b.csv", "what is in its folder is used");
+    Check(done.warnings.size() == 1 &&
+              done.warnings[0] == "all.zip was kept as it is. Files missing from its folder could not be put back: " + why,
+          "and the rest is said: " + (done.warnings.empty() ? std::string() : done.warnings[0]));
+    Check(Contains(DownloadTaskEnd(result), "takes the file when its dialog is open. all.zip was kept"), "in Background Tasks too");
+
+    // Many of them do not fill the dialog
+    result.files.assign(7, locked);
+    done = BuildDone(result, HandOver(result, {}));
+    Check(done.warnings.size() == 6 && done.warnings[4] == sentence &&
+              done.warnings[5] == "2 more ZIP files were kept as well and not unpacked.",
+          "the first ones, and how many more: " + (done.warnings.empty() ? std::string() : done.warnings.back()));
 }
 
 void CheckOffer() {
@@ -628,6 +677,7 @@ int main() {
     CheckHandOver();
     CheckUnknownTypes();
     CheckLongPaths();
+    CheckKeptZips();
     CheckOffer();
     CheckOrigin();
     CheckSendQuestion();

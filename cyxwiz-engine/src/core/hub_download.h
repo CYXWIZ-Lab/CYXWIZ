@@ -102,8 +102,12 @@ struct SavedFile {
     // Nothing was downloaded or unpacked: it was here as source.json says, and
     // so were all files of a ZIP
     bool was_here = false;
-    std::filesystem::path folder;  // a ZIP's own folder; "" for any other file
+    // A ZIP's own folder; "" for any other file, and for a ZIP that cannot be unpacked
+    std::filesystem::path folder;
     std::vector<std::string> members;  // the files in it, UTF-8 with "/"
+    // Why a ZIP has no folder of files, or with a folder why what is missing in
+    // it did not come back; "" for an unpacked ZIP and for any other file
+    std::string not_unpacked;
 };
 struct DownloadResult {
     std::filesystem::path folder;  // of this version, with source.json
@@ -119,7 +123,13 @@ struct DownloadResult {
 // Each file goes to <VersionFolder>/<File::Local>, a ZIP's files also to a
 // folder beside it. A file that is there already, as source.json describes it,
 // is not downloaded again, and a file that is gone from a ZIP's folder comes
-// back from the ZIP; other files in that folder are nobody's business. A
+// back from the ZIP; other files in that folder are nobody's business. A ZIP
+// that can never be unpacked, such as one with a password or one over the
+// limits for what it holds, is a finished file without a folder: it stays,
+// source.json and SavedFile::not_unpacked say why,
+// and the files after it are still fetched. It is tried again only when it is
+// downloaded again. A full disk or a cancel while a ZIP is unpacked ends the
+// call; the ZIP stays, and the next call goes on with the unpacking. A
 // cancelled file keeps its part for the next time (DownloadToFile). Refused
 // before anything is asked for: a file whose path is too long (CanBeRead), and
 // more than the disk has room for. One call at a time for one version: a second

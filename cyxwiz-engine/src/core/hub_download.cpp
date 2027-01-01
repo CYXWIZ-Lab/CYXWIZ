@@ -83,9 +83,19 @@ bool CameInZip(const fs::path& sent, const File& file) {
     }
 }
 
-// Such a ZIP will never be unpacked, however often it is tried
+// Such a ZIP will never be unpacked, however often it is tried. One that the
+// user chose stays as it is (TakeOut); one that a file only came in goes, for
+// the file to be downloaded again (Unwrap).
 bool IsUseless(const ExtractAnswer& answer) {
     return answer.outcome == ExtractOutcome::Refused || answer.outcome == ExtractOutcome::NotReadable;
+}
+
+// A ZIP of the list that stays without a folder of files: one that is of no
+// use, and one that holds more than the Engine unpacks. The limits are of the
+// ZIP itself (Extract), so it would end the same way every time.
+bool StaysPacked(const ExtractAnswer& answer) {
+    return IsUseless(answer) || answer.outcome == ExtractOutcome::TooManyEntries ||
+           answer.outcome == ExtractOutcome::TooLarge;
 }
 
 // Names that differ in the list can be one name to the disk only through
@@ -506,7 +516,9 @@ private:
 
     // Takes the one file out of the ZIP that it came in and into the ZIP's
     // place. When that does not end well the ZIP is put back, and the next try
-    // begins here, unless it is of no use. Only for what CameInZip says yes to.
+    // begins here, unless it is of no use: it is not the file that the user
+    // chose, so it is not kept as Unpack keeps one. Only for what CameInZip says
+    // yes to.
     bool Unwrap(const File& file, const fs::path& place, OriginFile& noted) {
         const auto zip = Beside(place, kWrapEnding);
         const auto folder = Beside(place, kUnwrapEnding);
@@ -544,8 +556,13 @@ private:
         return true;
     }
 
-    // The files of a ZIP in a folder beside it
+    // The files of a ZIP in a folder beside it. One that can never be unpacked
+    // gets none, and is not tried again for as long as it is the same download.
     bool Unpack(const File& file, const Listing& listing, OriginFile& noted, SavedFile& saved) {
+        if (!noted.not_unpacked.empty()) {
+            saved.not_unpacked = noted.not_unpacked;
+            return true;
+        }
         std::error_code error;
         const auto parent = saved.place.parent_path();
         auto name = noted.unpacked;
@@ -558,18 +575,27 @@ private:
         }
         if (name.empty() || fs::exists(Disk(saved.folder), error)) name = FreeFolderName(file.Local(), listing, parent);
         saved.folder = parent / PathFromText(name);
-        saved.was_here = false;
         now_.step = Step::Unpack;
-        if (!TakeOut(file, saved.place, saved.folder, {}, saved.members)) return false;
+        if (!TakeOut(file, saved.place, saved.folder, {}, saved.members, saved.not_unpacked)) return false;
+        changed_ = true;
+        if (!saved.not_unpacked.empty()) {  // ExtractZip left no folder
+            saved.folder.clear();
+            noted.unpacked.clear();
+            noted.unpacked_digest.clear();
+            noted.not_unpacked = saved.not_unpacked;
+            return true;
+        }
+        saved.was_here = false;
         noted.unpacked = name;
         noted.unpacked_digest = DigestOf(saved.members);
-        changed_ = true;
         return true;
     }
 
     // The folder holds other files than it did: one of the ZIP's is gone, or
     // the user or the system has put one there. Only what is missing is taken
-    // out of the ZIP; everything else in the folder stays as it is.
+    // out of the ZIP; everything else in the folder stays as it is. So does all
+    // of it when the ZIP cannot be unpacked; that is not noted, and the next
+    // call tries again.
     bool Restore(const File& file, OriginFile& noted, SavedFile& saved) {
         const auto again = Beside(saved.folder, kAgainEnding);
         std::error_code error;
@@ -583,7 +609,8 @@ private:
         };
         now_.step = Step::Check;
         std::vector<std::string> members;
-        if (!TakeOut(file, saved.place, again, is_missing, members)) return false;
+        if (!TakeOut(file, saved.place, again, is_missing, members, saved.not_unpacked)) return false;
+        if (!saved.not_unpacked.empty()) return true;
         std::string failed;
         for (const auto& member : members) {
             const auto place = PlaceOf(saved.folder, member);
@@ -605,20 +632,17 @@ private:
     }
 
     // Unpacks the files that are `wanted`, or all, into `folder`, which is not
-    // there, and names what came, in order
+    // there, and names what came, in order. Of a ZIP that can never be unpacked
+    // nothing comes, `not_unpacked` says why, and the order goes on.
     bool TakeOut(const File& file, const fs::path& zip, const fs::path& folder, const ExtractFilter& wanted,
-                 std::vector<std::string>& members) {
+                 std::vector<std::string>& members, std::string& not_unpacked) {
         auto answer = Extract(zip, folder, wanted);
         if (answer.outcome == ExtractOutcome::Cancelled) return StopAsCancelled();
-        if (!answer.Ok()) {
-            if (IsUseless(answer)) {  // the next try downloads it again
-                std::error_code ignored;
-                fs::remove(Disk(zip), ignored);
-                origin_.files.erase(file.path);
-                changed_ = true;
-            }
-            return FailToUnpack(file, answer);
+        if (StaysPacked(answer)) {
+            not_unpacked = std::move(answer.message);
+            return true;
         }
+        if (!answer.Ok()) return FailToUnpack(file, answer);
         members = std::move(answer.files);
         std::sort(members.begin(), members.end());
         return true;

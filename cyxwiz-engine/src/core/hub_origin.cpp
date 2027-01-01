@@ -144,6 +144,7 @@ std::optional<Origin> ReadOrigin(const fs::path& folder, uint64_t most_bytes) {
                 if (name.find('/') == std::string::npos && MakeSafePath(name).path == name) file.unpacked = std::move(name);
                 file.unpacked_digest = entry.value("unpacked_digest", std::string());
             }
+            file.not_unpacked = NameForMessage(entry.value("not_unpacked", std::string()), kMostNotUnpackedBytes);
             origin.files.emplace(entry.at("path").get<std::string>(), std::move(file));
         }
         return origin;
@@ -167,6 +168,7 @@ bool WriteOrigin(const fs::path& folder, const Origin& origin) {
                 entry["unpacked"] = file.unpacked;
                 entry["unpacked_digest"] = file.unpacked_digest;
             }
+            if (!file.not_unpacked.empty()) entry["not_unpacked"] = file.not_unpacked;
             files.push_back(std::move(entry));
         }
         const json note = {{"provider", origin.provider},

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - bring-in-data.md
   - ../../main-window/data-input-dialog.md
@@ -121,9 +121,26 @@ A Hugging Face folder is named after the first 12 characters of the commit. A
 competition has no versions, so its folder is named after the date of its
 newest file. A ZIP is unpacked into a folder beside it.
 
+A `.zip` file of the dataset that the Engine cannot unpack is kept as it is,
+without a folder, and the files after it are still downloaded. That is a ZIP
+that is locked with a password or damaged, or one that holds a link, a name
+that is not safe or too long, too many folders inside each other, or the same
+name twice. It is also a ZIP that holds more than the Engine unpacks: 1 GB,
+or 200 times the ZIP's own size when that is more, and 2 million files and
+folders. Upper and lower case count as the same, also in the name of a
+folder (`Data` and `data`). The dialog and the row in **Background Tasks**
+name such a ZIP and say why; of more than five they give the number. No Data
+Input is made for it. When you trust the ZIP, unpack it with another program
+and choose its files with **Browse file...**.
+
+The Engine does not download or try such a ZIP again while it is in the
+folder unchanged. Delete it there, and the next download fetches it and tries
+once more.
+
 `source.json` records the provider, the dataset, the version, the licence,
-and each file's path, size, SHA-256 and download time. It holds no token and
-no web address. The Engine needs that name for itself: when a dataset has a
+and each file's path, size, SHA-256 and download time. For a ZIP that could
+not be unpacked it also gives the reason. It holds no token and no web
+address. The Engine needs that name for itself: when a dataset has a
 `source.json` of its own at the top, that file is not listed, and the note
 above the list says so. The same goes for names with an ending that the
 Engine uses while it works: `.cyxpart`, `.cyxpart.json`, `.cyxzip`,
@@ -166,7 +183,9 @@ computer shows that the file is missing until you click the button.
 | The owner of this dataset gives access on request. | Click **Open the dataset page**, ask for access, and save a token of that account |
 | Kaggle shows no public dataset named "..." | Check the name. A private dataset needs your token |
 | Kaggle has had too many requests from you. | The Engine has waited once already, or the wait is too long. Try again after the time it names |
-| Nothing was unpacked from ... | The ZIP is damaged, or it holds a name or a size that is not safe, or the same name twice. Upper and lower case count as the same, also in the name of a folder (`Data` and `data`). Nothing of it stays in the project |
+| ... was kept as it is. It was not unpacked: ... | The Engine cannot unpack this ZIP, for the reason it names. The other files are not affected. See [Where the files go](#where-the-files-go) for what you can do with it |
+| ... was kept as it is. Files missing from its folder could not be put back: ... | The ZIP was unpacked before, and now the Engine cannot unpack it, for the reason it names. What is in its folder stays. The next download tries again. To get a new copy of the ZIP, delete the `.zip` file first |
+| Nothing was unpacked from ... | The rest of the message says why. When the disk is full or a file could not be written, free some space and click the button again: the ZIP is still here, so only the unpacking is repeated. A file that the provider sent packed in a damaged ZIP is not kept: click the button again to get it anew |
 | From ... this file could not be put back: ... | The disk is full, the file is in use, or a file has the name of one of the ZIP's folders. Rename or move that file, then click the button again |
 | The path to ... would be too long for a Data Input to open on this computer. | Move the project to a folder with a shorter path, then try again. Windows opens paths of up to 259 characters; on every system a Data Input takes up to 511 bytes |
 | The files ... have the same name on this disk, so only one of them can be here. | This disk does not tell the two names apart. Untick the file it names, or delete the one that is here first |
