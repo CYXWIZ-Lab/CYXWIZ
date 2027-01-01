@@ -19,6 +19,9 @@
 namespace cyxwiz {
 
 struct RoleTransform;
+// No ArrayFire header here: it brings windows.h, whose LoadImage macro renames
+// ImageUtils::LoadImage.
+struct ResidentImages;
 
 class PreparedImageRows {
 public:
@@ -27,6 +30,8 @@ public:
     PreparedImageRows(std::shared_ptr<const PreparedImageSet> images, const char* user);
     ~PreparedImageRows();
     void SetImages(std::shared_ptr<const PreparedImageSet> images);
+    // What the images of a set that SetImages gives later will be.
+    void SetDecoded(const image::ImageShape& decoded);
     const PreparedImageSet* Images() const { return images_.get(); }
 
     // The steps done on each batch: the changes and the batch mix, which are
@@ -38,8 +43,9 @@ public:
     image::ImageShape Decoded() const { return decoded_; }  // as the set holds them
     image::ImageShape Shape() const { return shape_; }      // as the model receives them
 
-    // Puts the whole set on the calling thread's device when it fits its budget;
-    // once, before the first rows are read.
+    // Puts the whole set on the calling thread's device when it fits the budget
+    // that all sets there share, one copy for all who read it; once, before the
+    // first rows are read.
     void KeepOnDevice();
     bool OnDevice() const { return resident_ != nullptr; }
 
@@ -56,10 +62,7 @@ private:
     const char* user_;
     image::ImageAugmentation plan_;  // empty: the rows as the set holds them
     image::ImageShape decoded_, shape_;
-    // The whole set on the device when it fits (no ArrayFire header here: it
-    // brings windows.h, whose LoadImage macro renames ImageUtils::LoadImage).
-    struct Resident;
-    std::unique_ptr<Resident> resident_;
+    std::shared_ptr<const ResidentImages> resident_;  // the whole set on the device when it fits
     bool tried_ = false;
 };
 

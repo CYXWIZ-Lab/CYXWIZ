@@ -8,15 +8,20 @@
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace cyxwiz {
 
 // uint8, one column of H * W * C bytes per image (the file's order, no transpose).
-struct PreparedImageRows::Resident {
+struct ResidentImages {
     af::array images;
 };
 
@@ -29,8 +34,11 @@ void PreparedImageRows::SetImages(std::shared_ptr<const PreparedImageSet> images
     images_ = std::move(images);
     resident_.reset();
     tried_ = false;
-    if (!images_) return;
-    decoded_ = {images_->Height(), images_->Width(), images_->Channels()};
+    if (images_) SetDecoded({images_->Height(), images_->Width(), images_->Channels()});
+}
+
+void PreparedImageRows::SetDecoded(const image::ImageShape& decoded) {
+    decoded_ = decoded;
     shape_ = plan_.ShapeAfter(decoded_);
 }
 
@@ -57,21 +65,32 @@ void PreparedImageRows::SetNormalize(const RoleTransform& transform) {
 // set when it fits the device budget.
 void PreparedImageRows::KeepOnDevice() {
     if (std::exchange(tried_, true)) return;
-    if (af::getActiveBackend() == AF_BACKEND_CPU) return;
+    const af::Backend backend = af::getActiveBackend();
+    if (backend == AF_BACKEND_CPU) return;
+    static std::mutex mutex;
+    static std::map<std::tuple<af::Backend, int, std::string>, std::weak_ptr<const ResidentImages>> sets;
+    const std::lock_guard lock(mutex);
+    std::erase_if(sets, [](const auto& set) { return set.second.expired(); });
+    const int device = af::getDevice();
+    std::weak_ptr<const ResidentImages>& kept = sets[{backend, device, images_->Key()}];
+    if ((resident_ = kept.lock())) return;
+    uint64_t others = 0;
+    for (const auto& [at, set] : sets)
+        if (const auto other = set.lock(); other && std::get<0>(at) == backend && std::get<1>(at) == device) others += other->images.bytes();
     const size_t row_bytes = images_->RowBytes();
     const uint64_t bytes = static_cast<uint64_t>(images_->Count()) * row_bytes;
-    const uint64_t budget = ResidentDataBudgetBytes();
-    if (bytes > budget || images_->Count() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        spdlog::info("{}: {} images ({:.1f} MB) are over the device budget ({:.1f} MB); each batch is copied and "
-                     "uploaded", user_, images_->Count(), bytes / 1048576.0, budget / 1048576.0);
+    const uint64_t budget = ResidentDataBudgetBytes(), left = budget - std::min(budget, others);
+    if (bytes > left || images_->Count() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        spdlog::info("{}: {} images ({:.1f} MB) are over what is left of the device budget ({:.1f} MB); each "
+                     "batch is copied and uploaded", user_, images_->Count(), bytes / 1048576.0, left / 1048576.0);
         return;
     }
     try {
-        auto resident = std::make_unique<Resident>();
+        auto resident = std::make_shared<ResidentImages>();
         resident->images = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(images_->Count()), images_->Row(0));
         resident->images.eval();
         RecordBatchUpload(user_, "images", BatchUploadReason::Resident, {images_->Count(), row_bytes}, DataType::UInt8);
-        resident_ = std::move(resident);
+        kept = resident_ = std::move(resident);
         spdlog::info("{}: {} images ({:.1f} MB) on the device for the run", user_, images_->Count(), bytes / 1048576.0);
     } catch (const std::exception& e) {
         spdlog::warn("{}: the images could not stay on the device ({}); each batch is copied and uploaded", user_, e.what());

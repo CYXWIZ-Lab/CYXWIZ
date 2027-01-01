@@ -5,7 +5,6 @@
 #include "datasets/image_folder_dataset.h"
 #include "path_text.h"
 #include "project_cache_dir.h"
-#include "path_text.h"
 #include "sha256_digest.h"
 
 #include <nlohmann/json.hpp>
@@ -214,7 +213,7 @@ std::string ImageSetSignature(const DataRegistry::ImageDatasetEntry& entry) {
     return signature;
 }
 
-bool DecodePreparedImage(const std::string& path, const PreparedImageSpec& spec, uint8_t* out) {
+bool DecodePreparedImage(const std::string& path, const PreparedImageSpec& spec, uint8_t* out) try {
     const int width = spec.width, height = spec.height;
     if (width <= 0 || height <= 0) return false;
     cv::Mat rgb;
@@ -240,6 +239,11 @@ bool DecodePreparedImage(const std::string& path, const PreparedImageSpec& spec,
     cv::Mat target(height, width, CV_8UC3, out);
     image.convertTo(target, CV_8UC3, 255.0);  // rounds and clamps (Lanczos can overshoot)
     return target.data == out;
+} catch (const cv::Exception& e) {
+    // OpenCV throws for a file that says it has more pixels than OpenCV reads.
+    if (e.code == cv::Error::StsNoMem) throw std::runtime_error("there is not enough memory to read the image " + path);
+    spdlog::warn("Prepared images: {} cannot be read: {}", path, e.what());
+    return false;
 }
 
 PreparedImageSet::~PreparedImageSet() {
@@ -347,6 +351,9 @@ std::string DecodedKey(const ListedFrom& from, const PreparedImageSpec& spec, co
     // The class names in index order: a new class order (or a renamed class)
     // makes a new set, since the set stores label indices.
     for (const auto& name : listing.class_names) hash = Fnv(hash, "class|" + name + '\n');
+    // Files named one by one lie in the set in the order they were named.
+    if (from.folder.empty())
+        for (const auto& name : listing.files) hash = Fnv(hash, name + '\n');
     for (const auto& row : ImageFileIdentityRows(listing)) hash = Fnv(hash, row + '\n');
     return Hex(hash);
 }
@@ -438,7 +445,13 @@ PreparedImageResult WriteImageSet(const fs::path& path, size_t count, size_t row
             if (begin >= count) return;
             const size_t end = std::min(count, begin + chunk);
             std::string why;
-            if (!produce(begin, end, buffer.data(), why)) {
+            bool made = false;
+            try {
+                made = produce(begin, end, buffer.data(), why);
+            } catch (const std::exception& e) {  // nothing may leave a thread
+                why = e.what();
+            }
+            if (!made) {
                 std::lock_guard<std::mutex> lock(write_mutex);
                 produce_error = why;
                 stop = true;
