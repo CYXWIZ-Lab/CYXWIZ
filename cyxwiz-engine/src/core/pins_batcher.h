@@ -8,7 +8,6 @@
 // Train, Validation and Test are the parts of one table, read by phase.
 
 #include "dataset_batcher.h"
-#include "normalize_divisor.h"
 #include "part_reader.h"
 #include "role_transform.h"
 #include "split_row_order.h"
@@ -75,11 +74,7 @@ public:
         Reset();
         return true;
     }
-    // What a row draws comes from the epoch and its place: past them unread.
-    void SkipBatches(size_t batches) override {
-        order_.Skip(batches);
-        passed_ += batches;
-    }
+    void SkipBatches(size_t batches) override;  // past them, unread
     bool IsEpochComplete() const override { return order_.Complete(); }
     size_t GetNumBatches() const override { return order_.Batches(); }
     size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
@@ -107,23 +102,29 @@ public:
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::vector<std::string> ClassNames() const override { return class_names_; }
     std::vector<std::string> FeatureColumnNames() const override { return column_names_; }
+    std::optional<TrainChannelMoments> MeasureTrainChannels() const override;
     bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows, std::vector<std::string>& values,
                           std::string& error) const override;
     bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows, std::vector<double>& values,
                              std::string& error) const override;
     bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
                           std::string& error) const override;
-    // Rows with the same values of a pin are one item; each pin asked for is
-    // numbered once.
+    // Rows with the same values of a pin are one item, unless its reader says
+    // what they hold (PartReader::Items); each pin asked for is numbered once.
     bool ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows, std::vector<int32_t>& items,
                            std::string& error) const override;
 
     const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Part(phase); }
     const PartReader* Find(const std::string& pin) const { return readers_.Find(pin); }
+    // What its pins read besides the table (PartReader::FilesRead), once they are
+    // prepared. Empty: nothing.
+    std::string FilesRead() const;
 
 private:
     Batch Read(const BatchRows& rows);
     bool AsksThePins() const;  // the order of the rows reads what they say
+    void PassOver(size_t batches);
+    bool LeaveOutRowsNotRead();  // whether there were any
     void ReadRowFacts();
     void RefuseRowsWithoutSteps() const;
     // `column` when every one of `rows` lies in the table; null, with `error`.
@@ -132,7 +133,6 @@ private:
 
     std::shared_ptr<arrow::Table> table_;
     std::vector<int8_t> parts_;
-    TableNormalize normalize_;  // read by the reader of the normalized pin
     std::vector<std::string> pins_;
     PartReaders readers_;
     std::vector<std::string> column_names_, class_names_;

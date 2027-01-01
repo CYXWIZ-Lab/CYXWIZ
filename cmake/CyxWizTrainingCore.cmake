@@ -188,6 +188,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/time_to_event_target.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
+    ${_cyxwiz_engine_src}/core/spatial_sequential_head.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
     ${_cyxwiz_engine_src}/core/model_cut_contract.cpp
     ${_cyxwiz_engine_src}/core/model_state_layout.cpp

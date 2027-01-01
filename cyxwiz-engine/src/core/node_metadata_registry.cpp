@@ -1398,7 +1398,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Gives the model its batches: a pin for each column it uses",
         "Gives one pin for each column a model uses, so a wire says what a column is for: an input of the model, "
         "or an answer for the loss. The data says the type of a pin: numbers (every number column in one pin), a "
-        "category, a text, a list of numbers, a picture or a sound. Rows of their own length are filled up to the "
+        "category, a text, a list of numbers, a picture or a sound. A Picture pin reads the files its column names, and "
+        "the picture steps behind it (Resize first) change what that pin gives. Rows of their own length are filled up to the "
         "longest of the batch, and carry their lengths to the layers their pin feeds. The pins are a list saved with "
         "the graph: a new one goes to the end, and a wire stays on its pin when the list changes. Properties shows "
         "each pin with its type and what it is wired to; the dialog's Pins tab adds, removes, renames and orders them, "
@@ -1922,9 +1923,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         "Every image is decoded once at this width and height when training starts (mode: exact "
         "stretches, fit pads, fill crops, center cuts out the middle unscaled) and kept in the "
         "project's cache/images; the compiler takes the model's input shape [H, W, C] from it, so "
-        "the convolution layers after it know their sizes. Required for an image Data Input.",
+        "the convolution layers after it know their sizes. Required for an image Data Input, and behind "
+        "each Picture pin of a Data Loader, where it and the picture steps after it change that pin alone.",
         "Data Input (images) -> Resize -> Conv2D -> ... -> Flatten -> Dense",
-        {{"Input", PinType::Tensor, true, "Images from the Data Input"}},
+        {{"Input", PinType::Tensor, true, "Images from the Data Loader, or a Picture pin of it"}},
         {{"Output", PinType::Tensor, true, "Images resized to [height, width, channels]"}},
         {{"width", "int", "224", "Positive output width in pixels", {}, ">0", "Width", "Output shape", true},
          {"height", "int", "224", "Positive output height in pixels", {}, ">0", "Height", "Output shape", true},
@@ -4240,7 +4242,7 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
          {"Output 2", PinType::Tensor, false, "The remaining entries along dim (may stay unconnected)"}},
         {{"split_size", "int", "2", "Entries in Output 1; Output 2 takes the rest", {}, "1-1048576",
           "Split size", "Split", true, false},
-         {"dim", "int", "1", "Batched dimension to split (1 = features; 0, the batch, is refused)", {}, "",
+         {"dim", "int", "1", "Batched dimension to split (1 = features; 3 = the channels of [batch, height, width, channel] pictures; 0, the batch, is refused)", {}, "",
           "Dimension", "Split", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4251,14 +4253,15 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
         "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds "
         "directly, with no layer between them, is refused, and Properties says what to rewire. "
         "Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 "
-        "(the channels side by side, when every branch keeps the same steps of every row).",
+        "(the channels side by side, when every branch keeps the same steps of every row). Branches of Conv2D layers join "
+        "their channels with dim = 3.",
         "Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
         {{"dim", "int", "1", "Batched dimension the inputs are joined on; they must agree on every other one. 1: the "
-          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: "
-          "the last dimension", {}, ""}},
+          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; 3: the "
+          "channels of [batch, height, width, channel] pictures; -1: the last dimension", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     // Add, Multiply and Average of branches on steps (sequence_paths.cpp

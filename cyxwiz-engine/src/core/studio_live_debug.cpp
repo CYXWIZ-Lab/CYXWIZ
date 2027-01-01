@@ -41,6 +41,10 @@ void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleP
     view_.run = id;
     if (health_session) health_session->Bind(id, modules, marker_.graph);
     const bool graph = config && config->RunsOnGraphRuntime();
+    on_pictures_.clear();
+    if (graph)
+        for (const CompiledGraphNode& node : config->graph_plan.nodes)
+            if (node.on_pictures) on_pictures_.insert(node.node_id);
     bindings_.resize(modules.size());
     for (const auto& p : modules) {
         if (!p.module_index || *p.module_index >= modules.size()) continue;
@@ -306,7 +310,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         }
         const auto& shape = call->output.shape;
         if (samples_ && !shape.empty()) {
-            if (spatial_ && shape.size() == 4) {
+            if ((spatial_ || on_pictures_.contains(point.node)) && shape.size() == 4) {
                 if (shape.back() == samples_) call->sample = j % samples_;
             } else if (shape.front() == samples_)
                 call->sample = j / (output.NumElements() / samples_);

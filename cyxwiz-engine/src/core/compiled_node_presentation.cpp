@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 
 namespace cyxwiz {
 
@@ -73,6 +74,27 @@ void SetParameters(CompiledNodeCard& card, const CompiledNodeInputs& inputs, boo
     }
     card.parameters = FormatCompiledCount(count);
     card.parameter_memory = FormatCompiledBytes(static_cast<unsigned long long>(count) * kBytesPerElement);
+}
+
+// The OpenCV step of node `node_id` with the picture steps it is one of: those of
+// the run's images, or of a pin of pictures of the Data Loader.
+struct CvStep {
+    const CvImageStep* step = nullptr;
+    const image::ImageAugmentation* changes = nullptr;
+    const std::vector<CvImageStep>* steps = nullptr;
+    image::ImageShape decoded;  // what enters the first of them
+};
+std::optional<CvStep> CvStepAt(const TrainingConfiguration& config, int node_id) {
+    const auto among = [node_id](const image::ImageAugmentation& changes, const std::vector<CvImageStep>& steps,
+                                 const image::ImageShape& decoded) -> std::optional<CvStep> {
+        for (const CvImageStep& step : steps)
+            if (step.node_id == node_id) return CvStep{&step, &changes, &steps, decoded};
+        return std::nullopt;
+    };
+    if (auto found = among(config.image_augmentation, config.image_cv_steps, DecodedImageShape(config))) return found;
+    for (const auto& [pin, pictures] : config.loader_pins.pictures)
+        if (auto found = among(pictures.changes, pictures.cv_steps, DecodedImageShape(pictures.size))) return found;
+    return std::nullopt;
 }
 
 }  // namespace
@@ -542,14 +564,13 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Statistics", pre.norm_per_channel ? "from the training rows, each channel"
                                                                          : "from the training rows, one value");
         }
-    } else if (const auto step = std::find_if(config->image_cv_steps.begin(), config->image_cv_steps.end(),
-                                              [&](const CvImageStep& s) { return s.node_id == node_id; });
-               step != config->image_cv_steps.end()) {
+    } else if (const auto cv = CvStepAt(*config, node_id)) {
         // An OpenCV image step (TOFIX178 1.3f): its shapes from the steps before it.
         card.role = "Done once when the images are prepared: OpenCV on the CPU workers, in canvas order. "
                     "Every epoch reads the result.";
-        image::ImageShape in = DecodedImageShape(*config);
-        for (const auto& before : MergeImageSteps(config->image_augmentation, config->image_cv_steps)) {
+        const CvImageStep* const step = cv->step;
+        image::ImageShape in = cv->decoded;
+        for (const auto& before : MergeImageSteps(*cv->changes, *cv->steps)) {
             const auto* cv_step = std::get_if<CvImageStep>(&before);
             if (cv_step && cv_step->node_id == node_id) break;
             in = cv_step ? CvImageShapeAfter(*cv_step, in) : image::ImageShapeAfter(std::get<image::ImageOp>(before), in);

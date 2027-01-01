@@ -1,10 +1,12 @@
 #include "training_recipe.h"
 
 #include "arrow_dataset.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "label_column_resolver.h"
 #include "label_policy.h"
 #include "model_builder.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "pins_batcher.h"
 #include "prefetch_batcher.h"
 #include "role_transform.h"
@@ -116,6 +118,11 @@ RoleBatchers PinsRoles(const TrainingConfiguration& run, const ArrowDataset& dat
         MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, batchers.labels);
     if (!pins->HasPhase(BatcherPhase::Train)) throw std::runtime_error("the Data Split leaves no rows to train on");
     const bool dev = pins->HasPhase(BatcherPhase::Val), test = pins->HasPhase(BatcherPhase::Test);
+    // The files the table names are the run's data too: a resume compares them.
+    if (!run.loader_pins.pictures.empty())
+        batchers.folder_fingerprints = [pins, name = run.loader_pins.set_name] {
+            return std::map<std::string, std::string>{{name, pins->FilesRead()}};
+        };
     batchers.train = std::move(pins);
     if (run.prefetch_factor > 0)
         batchers.train = std::make_shared<PrefetchBatcher>(std::move(batchers.train),
@@ -131,7 +138,11 @@ TestRoleBatcher PinsTestRole(const TrainingConfiguration& config, const ArrowDat
                              const std::string& label_column, int batch_size, bool whole, const TrainedRun* trained,
                              const std::function<bool()>& stopped) {
     TestRoleBatcher role;
-    const auto batcher = MakePinsBatcher(config, dataset.GetArrowTable(), label_column, batch_size, role.labels, whole,
+    TrainingConfiguration run = config;
+    // The files another table names lie beside that table.
+    if (const auto file = whole ? GraphDatasetSourcePath(dataset.GetName()) : std::nullopt)
+        run.loader_pins.folder = PathText(PathFromText(*file).parent_path());
+    const auto batcher = MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, role.labels, whole,
                                          whole ? WholeTableLabels(trained) : nullptr);
     if (whole && !trained) RefuseOwnNumbering(role, dataset.GetName());
     if (!batcher->HasPhase(BatcherPhase::Test))
@@ -271,6 +282,13 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     if (trained.HasFields() != now.HasFields() || PinsText(trained.loader_pins.pins) != PinsText(now.loader_pins.pins) ||
         ColumnTypesText(trained.loader_pins.column_types) != ColumnTypesText(now.loader_pins.column_types))
         return "the pins of the Data Loader, or the types of their columns, changed";
+    for (const auto& [pin, was] : trained.loader_pins.pictures) {
+        const PictureSteps* is = now.loader_pins.PicturesOf(pin);
+        if (!is || was.size.target_width != is->size.target_width || was.size.target_height != is->size.target_height ||
+            was.size.resize_mode != is->size.resize_mode ||
+            ImageChangesKey(was.changes, was.cv_steps) != ImageChangesKey(is->changes, is->cv_steps))
+            return "what is done to the pictures of the pin '" + pin + "' changed";
+    }
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
         return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);

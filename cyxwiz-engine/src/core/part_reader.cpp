@@ -7,6 +7,9 @@
 #include "missing_values.h"
 #include "paired_speech_text.h"
 #include "path_text.h"
+#include "role_transform.h"
+#include "split_row_order.h"
+#include "table_part_reader.h"
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
@@ -30,7 +33,6 @@ namespace {
 constexpr const char* kLoader = "DataLoader";
 // A few widths for texts and lists.
 constexpr size_t kStepMultiple = 16, kStepAbove = 64;
-constexpr int64_t kRowsBetweenStops = 4096;
 
 size_t BytesOf(DataType dtype) {
     switch (dtype) {
@@ -132,24 +134,21 @@ std::shared_ptr<arrow::ChunkedArray> WithoutDictionary(const std::shared_ptr<arr
     return std::make_shared<arrow::ChunkedArray>(std::move(chunks), arrow::large_utf8());
 }
 
-bool IsText(const arrow::ChunkedArray& column) {
-    return column.type()->id() == arrow::Type::STRING || column.type()->id() == arrow::Type::LARGE_STRING;
-}
-
-// f(row, cell) for every cell of a text column; a cell without a value is an
-// empty text. False: the run was stopped.
-template <typename Function>
-bool ForEachText(const arrow::ChunkedArray& column, const PartPreparation& preparation, Function&& f) {
-    int64_t row = 0;
-    for (const auto& chunk : column.chunks()) {
-        const auto* texts = chunk->type_id() == arrow::Type::STRING ? static_cast<const arrow::StringArray*>(chunk.get()) : nullptr;
-        const auto* large = texts ? nullptr : static_cast<const arrow::LargeStringArray*>(chunk.get());
-        for (int64_t i = 0; i < chunk->length(); ++i, ++row) {
-            if (row % kRowsBetweenStops == 0 && preparation.stopped && preparation.stopped()) return false;
-            f(row, chunk->IsNull(i) ? std::string_view() : texts ? texts->GetView(i) : large->GetView(i));
-        }
+// `column` without the rows that are in no part of the split.
+std::shared_ptr<arrow::ChunkedArray> RowsTheRunReads(const std::shared_ptr<arrow::ChunkedArray>& column, const PartPreparation& preparation) {
+    const auto& parts = preparation.parts;
+    if (std::all_of(parts.begin(), parts.end(), [](int8_t part) { return part >= 0 && part <= 2; })) return column;
+    arrow::BooleanBuilder mask;
+    std::shared_ptr<arrow::Array> read;
+    auto status = mask.Reserve(static_cast<int64_t>(parts.size()));
+    if (status.ok()) {
+        for (size_t row = 0; row < parts.size(); ++row) mask.UnsafeAppend(preparation.Uses(row));
+        status = mask.Finish(&read);
     }
-    return true;
+    if (!status.ok()) throw std::runtime_error(status.ToString());
+    auto rows = arrow::compute::Filter(arrow::Datum(column), arrow::Datum(read));
+    if (!rows.ok()) throw std::runtime_error(rows.status().ToString());
+    return rows->chunked_array();
 }
 
 // Where a row lies in a column of several chunks.
@@ -185,60 +184,6 @@ struct RowsOfSteps {
     }
     int32_t Length(size_t row) const { return static_cast<int32_t>(starts[row + 1] - starts[row]); }
     const Value* Row(size_t row) const { return values.data() + starts[row]; }
-};
-
-// `column` without the rows that are in no part of the split.
-std::shared_ptr<arrow::ChunkedArray> RowsTheRunReads(const std::shared_ptr<arrow::ChunkedArray>& column, const PartPreparation& preparation) {
-    const auto& parts = preparation.parts;
-    if (std::all_of(parts.begin(), parts.end(), [](int8_t part) { return part >= 0 && part <= 2; })) return column;
-    arrow::BooleanBuilder mask;
-    std::shared_ptr<arrow::Array> read;
-    auto status = mask.Reserve(static_cast<int64_t>(parts.size()));
-    if (status.ok()) {
-        for (size_t row = 0; row < parts.size(); ++row) mask.UnsafeAppend(preparation.Uses(row));
-        status = mask.Finish(&read);
-    }
-    if (!status.ok()) throw std::runtime_error(status.ToString());
-    auto rows = arrow::compute::Filter(arrow::Datum(column), arrow::Datum(read));
-    if (!rows.ok()) throw std::runtime_error(rows.status().ToString());
-    return rows->chunked_array();
-}
-
-class TableReader : public PartReader {
-public:
-    explicit TableReader(const PartSource& source) : PartReader(source), label_(source.pin.from == DataPin::From::Label) {
-        if (!source.table || source.columns.empty()) throw std::runtime_error("Pin '" + pin_.name + "' reads no column. Choose its column, or remove its wires.");
-        rows_ = static_cast<size_t>(source.table->num_rows());
-        for (const int at : source.columns) {
-            if (at < 0 || at >= source.table->num_columns()) throw std::out_of_range("Pin '" + pin_.name + "': the data has no column " + std::to_string(at));
-            names_.push_back(source.table->schema()->field(at)->name());
-            columns_.push_back(WithoutDictionary(source.table->column(at)));
-        }
-    }
-
-    void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
-        for (size_t i = 0; i < columns_.size(); ++i)
-            missing.push_back(CountMissingColumn(names_[i], *RowsTheRunReads(columns_[i], preparation), label_));
-    }
-
-protected:
-    // The one column of a type that reads one.
-    const arrow::ChunkedArray& Column() const { return *columns_.front(); }
-    std::string Here() const { return Where(names_.front()); }
-    // What a pin learned of the texts goes into the model's file.
-    void RefuseNotUtf8(const std::vector<std::string>& learned) const {
-        if (!std::all_of(learned.begin(), learned.end(), [](const std::string& text) { return IsUtf8(text); }))
-            throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
-    }
-    [[noreturn]] void RefuseStored(size_t column, const std::string& takes) const {
-        throw std::runtime_error(Where(names_[column]) + "it is stored as " + columns_[column]->type()->ToString() + ", and " + takes +
-                                 ". Convert the column with a step, or choose another type.");
-    }
-
-    const bool label_;
-    size_t rows_ = 0;
-    std::vector<std::string> names_;
-    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns_;
 };
 
 class NumbersReader final : public TableReader {
@@ -492,7 +437,7 @@ public:
         format_.steps = true;
         format_.multiple = kStepMultiple;
         format_.above = kStepAbove;
-        format_.filler = encode_ ? source.pad_id : kSpeechTextPadId;
+        format_.filler = static_cast<double>(encode_ ? source.pad_id : kSpeechTextPadId);
     }
 
     bool Prepare(const PartPreparation& preparation) override {
@@ -719,11 +664,36 @@ PartReader::PartReader(const PartSource& source) : pin_(source.pin) {
 
 std::string PartReader::Where(const std::string& column) const { return "Pin '" + pin_.name + "', column '" + column + "': "; }
 
+TableReader::TableReader(const PartSource& source) : PartReader(source), label_(source.pin.from == DataPin::From::Label) {
+    if (!source.table || source.columns.empty()) throw std::runtime_error("Pin '" + pin_.name + "' reads no column. Choose its column, or remove its wires.");
+    rows_ = static_cast<size_t>(source.table->num_rows());
+    for (const int at : source.columns) {
+        if (at < 0 || at >= source.table->num_columns()) throw std::out_of_range("Pin '" + pin_.name + "': the data has no column " + std::to_string(at));
+        names_.push_back(source.table->schema()->field(at)->name());
+        columns_.push_back(WithoutDictionary(source.table->column(at)));
+    }
+}
+
+void TableReader::CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const {
+    for (size_t i = 0; i < columns_.size(); ++i)
+        missing.push_back(CountMissingColumn(names_[i], *RowsTheRunReads(columns_[i], preparation), label_));
+}
+
+void TableReader::RefuseNotUtf8(const std::vector<std::string>& learned) const {
+    if (!std::all_of(learned.begin(), learned.end(), [](const std::string& text) { return IsUtf8(text); }))
+        throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
+}
+
+void TableReader::RefuseStored(size_t column, const std::string& takes) const {
+    throw std::runtime_error(Where(names_[column]) + "it is stored as " + columns_[column]->type()->ToString() + ", and " + takes +
+                             ". Convert the column with a step, or choose another type.");
+}
+
 std::unique_ptr<PartReader> MakePartReader(const PartSource& source) {
     if (const std::string problem = PinsProblem({source.pin}); !problem.empty()) throw std::runtime_error(problem);
     const auto type = TypesOfData::Instance().Find(source.pin.type);
     auto reader = type && type->make_reader ? type->make_reader(source) : nullptr;
-    if (!reader) throw std::runtime_error("Pin '" + source.pin.name + "' is " + (type ? type->word : source.pin.type) + ", which has no reader: no batch can be made of it.");
+    if (!reader) throw std::runtime_error("Pin '" + source.pin.name + "' is " + (type ? type->word : source.pin.type) + ", which this program has no reader for: no batch can be made of it.");
     return reader;
 }
 
@@ -750,10 +720,20 @@ BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory
         field.lengths = HostBatchTensor(kLoader, (field.name + " lengths").c_str(), {n}, lengths.data(), DataType::Int32);
     }
     shape.insert(shape.end(), format.row.begin(), format.row.end());
-    if (reader.WriteOnDevice(batch, lengths, steps, field.values)) return field;
+    if (const std::span<const uint32_t> items = reader.Items(); !items.empty()) {
+        std::vector<int32_t> of_batch(n);
+        for (size_t i = 0; i < n; ++i) of_batch[i] = static_cast<int32_t>(items[batch.rows[i]]);
+        field.items = HostBatchTensor(kLoader, (field.name + " items").c_str(), {n}, of_batch.data(), DataType::Int32);
+    }
+    if (reader.WriteOnDevice(batch, lengths, steps, field.values)) {
+        if (memory.normalize.active) throw std::runtime_error("Pin '" + field.name + "': its rows are made on the device, and its reader does not scale them: remove the Normalize.");
+        return field;
+    }
 
     memory.values.resize(n * std::max<size_t>(steps, 1) * format.RowBytes());
     reader.Write(batch, lengths, steps, memory.values.data(), memory.scratch);
+    if (memory.normalize.active)
+        memory.normalize.Apply(reinterpret_cast<float*>(memory.values.data()), memory.values.size() / sizeof(float), format.row.empty() ? 1 : format.row.back());
     if (!format.steps) {
         field.values = HostBatchTensor(kLoader, field.name.c_str(), shape, memory.values.data(), format.dtype);
         return field;
@@ -805,13 +785,50 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     return true;
 }
 
+void PartReaders::SetNormalize(const std::string& pin, const RoleTransform& transform, const std::vector<std::string>& columns) {
+    for (size_t i = 0; i < readers_.size(); ++i) {
+        if (readers_[i]->Pin().name != pin) continue;
+        const PartFormat& format = readers_[i]->Format();
+        if (format.dtype != DataType::Float32 || format.steps)
+            throw std::runtime_error("Normalize scales numbers, and the pin '" + pin + "' gives none.");
+        memory_[i].normalize = {};
+        if (!readers_[i]->SetNormalize(transform))
+            memory_[i].normalize.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean, transform.channel_std,
+                                     columns.size(), transform.norm_columns, columns);
+    }
+}
+
+bool PartReaders::AnyDraws() const {
+    return std::any_of(readers_.begin(), readers_.end(), [](const auto& reader) { return reader->Draws(); });
+}
+
+// Begun anew with the epoch, and alike for every pin.
+std::mt19937* PartReaders::DrawsOf(size_t reader, const BatchRows& batch) {
+    if (!batch.training || !readers_[reader]->Draws()) return nullptr;
+    PartMemory& memory = memory_[reader];
+    if (batch.first == 0 || memory.drawn_round != batch.round) {
+        memory.draws.seed(ChangesSeed(batch.round));
+        memory.drawn_round = batch.round;
+    }
+    return &memory.draws;
+}
+
+void PartReaders::PassOver(const BatchRows& batch) {
+    for (size_t i = 0; i < readers_.size(); ++i)
+        if (std::mt19937* draws = DrawsOf(i, batch)) readers_[i]->PassOver(batch.rows.size(), *draws);
+}
+
 std::vector<BatchField> PartReaders::Read(const BatchRows& batch) {
     std::vector<BatchField> fields;
     if (batch.rows.empty()) return fields;
     if (const uint32_t last = *std::max_element(batch.rows.begin(), batch.rows.end()); last >= rows_)
         throw std::out_of_range("row " + std::to_string(last) + " is outside the set of " + std::to_string(rows_) + " rows");
     fields.reserve(readers_.size());
-    for (size_t i = 0; i < readers_.size(); ++i) fields.push_back(ReadPart(*readers_[i], batch, memory_[i]));
+    BatchRows own = batch;
+    for (size_t i = 0; i < readers_.size(); ++i) {
+        own.draws = DrawsOf(i, batch);
+        fields.push_back(ReadPart(*readers_[i], own, memory_[i]));
+    }
     return fields;
 }
 

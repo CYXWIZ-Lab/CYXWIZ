@@ -9,12 +9,12 @@
 //
 // How the other types fit, whose readers come from the image, audio and speech
 // batchers:
-// - Pictures: a row is {height, width, channels} of one size, made in Write by
-//   the reader's own WorkerPool (a call is one batch, so it splits the rows
-//   between its threads), or gathered from a set that lies on the device in
-//   WriteOnDevice. Random changes are drawn from the row, the round and the
-//   place in the epoch's order (BatchRows), only when `training`, so a resumed
-//   epoch and a row that comes twice in a batch get the draws they should.
+// - Pictures (picture_reader.h): a row is {height, width, channels} of one size,
+//   gathered from the prepared files, and changed and scaled, in WriteOnDevice.
+//   Random changes are drawn, only when `training`, from the pin's own generator
+//   of the epoch (BatchRows::draws), begun from the epoch's seed alone: two pins
+//   of a row with the same steps are changed alike, and a run resumed inside an
+//   epoch passes over what the skipped batches drew.
 // - Sounds: rows have steps (frames) and {bands}. The features are the
 //   reader's: made once in Prepare and kept, or in WriteOnDevice for a clip
 //   whose window is drawn. Lengths gives each row's frames for the draw.
@@ -30,6 +30,7 @@
 #include "dataset_batcher.h"
 #include "fitted_step.h"
 #include "missing_columns.h"
+#include "normalize_divisor.h"
 
 #include <arrow/type_fwd.h>
 #include <cyxwiz/tensor.h>
@@ -40,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -48,6 +50,7 @@
 namespace cyxwiz {
 
 struct LabelPolicy;
+struct RoleTransform;
 struct TrainingConfiguration;
 
 // What one batch asks of every reader.
@@ -56,6 +59,9 @@ struct BatchRows {
     bool training = false;           // random changes are made; never for Validation and Test
     uint64_t round = 0;              // the epoch
     uint64_t first = 0;              // the place of rows[0] in the epoch's order
+    // The reader's generator of the epoch, where this batch's draws begin; null
+    // when it draws none (PartReader::Draws) or the batch is not a Train one.
+    std::mt19937* draws = nullptr;
 };
 
 // What a reader's rows are, known after Prepare.
@@ -163,6 +169,34 @@ public:
         return false;
     }
 
+    // Random changes are made to its Train rows, drawn from BatchRows::draws.
+    // Known before Prepare.
+    virtual bool Draws() const { return false; }
+    // What a Train batch of `rows` rows draws, drawn and left: a resumed run
+    // passes over the batches it has trained on.
+    virtual void PassOver(size_t /*rows*/, std::mt19937& /*draws*/) const {}
+
+    // Normalize's numbers, before the first batch, for a reader whose rows are
+    // made on the device and scaled there; false: they are scaled where Write
+    // put them.
+    virtual bool SetNormalize(const RoleTransform& /*transform*/) { return false; }
+    // After Prepare: the mean and deviation of each channel of these rows before
+    // Normalize; nullopt: they are measured from the rows themselves.
+    virtual std::optional<TrainChannelMoments> MeasureChannels(std::span<const size_t> /*rows*/) const { return std::nullopt; }
+
+    // After Prepare, by row: a number for what the row holds, equal for the same
+    // thing (a picture's file). Empty: rows of equal values hold the same.
+    virtual std::span<const uint32_t> Items() const { return {}; }
+    // After Prepare: the rows it cannot give, ascending, and in `why` what keeps
+    // the first of them from being read. They leave their part of the split.
+    virtual std::vector<uint32_t> RowsNotRead(std::string& /*why*/) const { return {}; }
+    // After Prepare: what tells that a file its cells name has changed (SHA-256
+    // over each one's path, size and time), for a run that is resumed. Empty:
+    // it reads the table alone.
+    virtual std::string FilesRead() const { return {}; }
+    // The file `row`'s part is read from, once prepared. Empty: it lies in the table.
+    virtual std::string FileOfRow(size_t /*row*/) const { return {}; }
+
     const PartFormat& Format() const { return format_; }
     const DataPin& Pin() const { return pin_; }
     const ShorterRows* Shorter() const { return shorter_ ? &*shorter_ : nullptr; }
@@ -188,6 +222,9 @@ struct PartMemory {
     std::vector<std::byte> values;
     std::vector<int32_t> lengths;
     PartScratch scratch;
+    TableNormalize normalize;  // of a pin whose rows Write gives
+    std::optional<uint64_t> drawn_round;  // the epoch `draws` is in
+    std::mt19937 draws;
 };
 BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory& memory);
 
@@ -199,12 +236,21 @@ public:
     // Refuses missing values, all pins in one message (missing_values.h), then
     // prepares the readers, a pin that another one reads first. False: stopped.
     bool Prepare(PartPreparation preparation);
-    // A field a pin, in the pins' order. One caller at a time. No rows: no fields.
+    // Normalize's numbers for the rows of `pin`, whose columns are `columns`.
+    void SetNormalize(const std::string& pin, const RoleTransform& transform, const std::vector<std::string>& columns);
+    // A field a pin, in the pins' order. One caller at a time, its Train batches
+    // in the epoch's order. No rows: no fields.
     std::vector<BatchField> Read(const BatchRows& batch);
+    // Whether a batch that is not read has to be passed over (PartReader::PassOver).
+    bool AnyDraws() const;
+    void PassOver(const BatchRows& batch);
 
+    const std::vector<std::unique_ptr<PartReader>>& All() const { return readers_; }
     const PartReader* Find(const std::string& pin) const;
 
 private:
+    std::mt19937* DrawsOf(size_t reader, const BatchRows& batch);
+
     std::vector<std::unique_ptr<PartReader>> readers_;
     std::vector<PartMemory> memory_;  // one a reader
     size_t rows_;

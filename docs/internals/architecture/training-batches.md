@@ -92,6 +92,20 @@ What a pin learns from the Train rows (the values of a category, the characters
 of a text) is a fitted step under the pin's name, kept with every checkpoint and
 given back through `PrepareFittedSteps`.
 
+A Picture pin's reader (`src/core/picture_reader.h`) is the Engine's own: the
+Engine puts it in the registry at start (`TypesOfData::SetReader`), so a program
+without OpenCV refuses the pin at Compile. It finds the different files of the
+column once, reads them through the prepared set that a folder of pictures uses
+(`PreparedImageSet`), and keeps a 32-bit number a row. `PreparedImageRows`
+(`src/core/prepared_image_rows.h`) makes the rows of a batch of it, for the folder's
+batcher and for the pin alike, so both give the same values for the same rows.
+The steps behind the pin are its `PictureSteps` (`LoaderPins`). The fixed ones
+are in the prepared set, and the random ones are drawn from the epoch's seed by a
+stream of each pin's own.
+
+`BatchField::items` holds which pictures a batch's rows have, for a loss that
+compares rows by item.
+
 Compile reads the rows once to know the sizes (`PinFormatsOf`), and the run
 checks the same things again before its first batch: an Embedding with fewer rows
 than there are ids, a target wider than the model's output, two pins read step by
@@ -155,6 +169,15 @@ backward (`BackwardHeads`): each seeds the pin its prediction leaves by, and
 the reverse walk sums what reaches a node from its consumers, so a layer the
 heads share runs its backward once. A model of one loss has one head, and
 `BackwardHeads({g})` is `Backward(g)`.
+
+Layers over height and width run on `[height, width, channels, rows]`, and a batch
+holds `[rows, height, width, channels]`. `MarkPictureNodes`
+(`src/core/spatial_sequential_head.h`) marks the plan's nodes that run on
+pictures and the edges where rows become pictures. The model turns a pin once in
+a forward, for all who read it. The step that ends the pictures (Flatten, a
+global pool) turns them back, and so does a loss that compares them with a pin of
+pictures. A `dim` of Concatenate and Split always counts
+the axes of `[rows, height, width, channels]`: 3 is the channels.
 
 ## An epoch
 
@@ -269,6 +292,8 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | Tables in memory, on disk and sparse, token sequences, time series: rows as recorded before the settings, and each setting or its refusal | `test_table_loader` |
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
+| A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; files that are missing or damaged | `test_picture_reader` |
+| Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |

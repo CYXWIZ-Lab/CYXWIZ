@@ -53,6 +53,11 @@ measure a model: point the graph's Data Input at the full dataset for that.
   speech examples (`cyxgraph/speech/tiny_tts.cyxgraph` and
   `tiny_tts_pitch.cyxgraph`, see their `README.md`) and the matching pairs
   examples (`cyxgraph/matching_pairs/`, which recording says which text).
+- `tiny_shapes/` (`make_tiny_shapes.py`): 200 made-up pictures of a colored
+  shape, 32 x 32 PNG, and `captions.csv` with two captions for each (`file`,
+  `caption`, `shape`), 0.2 MB. Drawn by a program, so there is no licence to
+  follow but the repository's. For the example of pictures and texts
+  (`cyxgraph/pictures_and_texts/`, which picture a caption describes).
 - `noises_and_rooms/` (`make_noises_and_rooms.py`): seven made-up noises (hum,
   machine, rain, traffic) and four room responses (echoes of 0.2 to 0.9 s),
   16 kHz WAV, 0.4 MB. Nothing was recorded, so there is no licence to follow but

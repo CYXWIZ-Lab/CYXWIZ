@@ -675,6 +675,31 @@ std::string CvImageStepText(const CvImageStep& s) {
     return "OpenCV step";
 }
 
+std::string ImageChangesKey(const image::ImageAugmentation& changes, const std::vector<CvImageStep>& cv_steps) {
+    std::string key;
+    for (const auto& op : changes.ops) {
+        key += "|" + std::to_string(static_cast<int>(op.kind));
+        for (float v : {static_cast<float>(op.height), static_cast<float>(op.width), static_cast<float>(op.padding),
+                        op.probability, op.max_angle, static_cast<float>(op.interpolation), op.brightness, op.contrast,
+                        op.saturation, op.hue, static_cast<float>(op.kernel_size), op.sigma,
+                        static_cast<float>(op.morphology), static_cast<float>(op.erase_method),
+                        static_cast<float>(op.cutout_size), op.scale_min, op.scale_max, op.ratio_min, op.ratio_max,
+                        op.value, static_cast<float>(op.num_ops), static_cast<float>(op.magnitude), op.translate_x,
+                        op.translate_y, op.zoom_min, op.zoom_max, op.shear_x_min, op.shear_x_max, op.shear_y_min,
+                        op.shear_y_max, op.fill, op.distortion, op.noise_mean, op.clip ? 1.0f : 0.0f,
+                        static_cast<float>(op.policy), static_cast<float>(op.magnitude_bins),
+                        static_cast<float>(op.severity), static_cast<float>(op.mixture_width),
+                        static_cast<float>(op.chain_depth), op.alpha}) {
+            char number[32];
+            std::snprintf(number, sizeof(number), ",%.9g", v);
+            key += number;
+        }
+    }
+    for (const auto& step : cv_steps)
+        key += "|cv" + std::to_string(step.position) + CvImageStepIdentity(step).dump();
+    return key;
+}
+
 nlohmann::json CvImageStepIdentity(const CvImageStep& s) {
     nlohmann::json j = {{"cv", static_cast<int>(s.kind)}};
     const auto f = [](float v) { return Number(v); };  // text: the same float is the same key everywhere

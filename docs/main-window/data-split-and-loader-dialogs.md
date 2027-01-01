@@ -120,6 +120,42 @@ trains as before. Recordings with their texts start with a pin for each of their
 columns: see [Speech data](../user-guide/training/speech-data.md#the-data-loaders-pins). Properties
 shows the same list, without the columns that need a wide window.
 
+### Pictures beside other columns
+
+A table can name a picture file in each row, beside a caption, numbers or a
+class. Give that column a pin of type **Picture**: one batch then has the
+pictures and the other columns of the same rows.
+
+- A name without a drive or folder of its own is looked for beside the table's
+  file: `pictures/001.png` is in the folder `pictures` next to the CSV.
+- The same file may be in many rows. It is read once.
+- The steps for pictures go **after the pin**, before the first layer: a
+  **Resize** first (pictures of one batch need one size), then any crop, flip,
+  color or filter step and **Normalize**. They change only what that pin gives.
+- Steps that change a picture at random do so on the Train rows, with a new draw
+  each epoch. Two Picture pins of a graph with the same steps get the same
+  draws for a row, so a picture and its mask are cropped and flipped alike.
+- A picture can be the answer too. Wire its pin to the **Targets** of a loss that
+  compares numbers, such as MSE Loss, and end the model on pictures of the same
+  size: a Conv2D with as many filters as the answer has channels, and no Flatten.
+- **MixUp** and **CutMix** mix the classes too, so they need a folder of
+  pictures with classes.
+- Each picture is read once, at its Resize size, when the run starts, and kept in
+  the project's `cache/images`. Compile reads none. It says when a picture is in
+  more than one part of the split, because the scores would then be of pictures
+  the model has learned. To keep the rows of a picture in one part, put them beside
+  each other in the table and turn **Shuffle** and **Stratified** of the Data Split off.
+- An empty cell is a missing value like any other. A file that is not there, or
+  is damaged, leaves its rows out of their part: the Console gives the number and
+  the first name.
+
+A run resumed after a picture's file has changed is refused, as with a changed
+table. A graph with a Picture pin trains on this computer: a Server Node refuses
+it at Compile.
+
+The example `examples/cyxgraph/pictures_and_texts/` learns which caption belongs
+to which picture.
+
 ### See a batch
 
 The rows come from the code a run reads them with, in the order of its first
@@ -237,7 +273,9 @@ node where the fix is, when:
 | Of a wired pin | What to do |
 | --- | --- |
 | Its column is gone, or it has none | Choose another column, or **Match to the data again** |
-| Its type cannot read a cell, or nothing here reads the type: a plugin is missing, or the type is a picture or a sound in a table | Choose another type |
+| Its type cannot read a cell, or nothing here reads the type: a plugin is missing, or the type is a sound in a table | Choose another type |
+| It gives pictures, and no Resize sets their size | Put a **Resize** after the pin |
+| A step for pictures is behind a pin that gives none | Take the step off that pin, or set the pin's type to **Picture** |
 | Its rows have lengths of their own and go into a layer that needs one size | End the steps with a recurrent layer or a pool, or set **shorter rows** to the longest of the set |
 | An Embedding has fewer rows than the pin has values or characters | Set the number the message names |
 | It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |

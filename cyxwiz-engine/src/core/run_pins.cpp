@@ -64,6 +64,7 @@ PartSource SourceOf(const TrainingConfiguration& config, const std::shared_ptr<a
     source.table = table;
     source.columns = ColumnsOfPin(config.loader_pins.pins, pin, set);
     source.run = &config;
+    source.folder = config.loader_pins.folder;
     return source;
 }
 
@@ -155,6 +156,22 @@ std::vector<ReadTogether> PinsReadTogether(const TrainingConfiguration& config) 
         }
     }
     return pairs;
+}
+
+// `items`: what each row holds, numbered from 0 (PartReader::Items).
+PinFormats::Shared SharedBetweenParts(size_t pin, std::span<const uint32_t> items, std::span<const int8_t> parts) {
+    std::vector<uint8_t> held_by;  // a bit a part
+    for (size_t row = 0; row < items.size(); ++row) {
+        if (parts[row] < 0 || parts[row] > 2) continue;
+        if (items[row] >= held_by.size()) held_by.resize(items[row] + size_t{1}, 0);
+        held_by[items[row]] |= static_cast<uint8_t>(1 << parts[row]);
+    }
+    PinFormats::Shared shared{pin};
+    for (const uint8_t bits : held_by) {
+        shared.things += bits != 0;
+        shared.in_several_parts += (bits & (bits - 1)) != 0;
+    }
+    return shared;
 }
 
 }  // namespace
@@ -352,7 +369,11 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
                       std::to_string(TypesOfData::Instance().Generation()) + "\n" + std::to_string(config.train_ratio) + " " +
                       std::to_string(config.val_ratio) + " " + std::to_string(config.test_ratio) + " " + std::to_string(config.split_seed) +
                       (config.stratified ? " by label" : "") + (policy.shuffle ? " mixed" : "") + (policy.whole_classes ? " apart" : "") +
-                      "\n" + config.target.event_column + "\n";
+                      "\n" + config.target.event_column + "\n" + config.loader_pins.folder + "\n";
+    for (const auto& [name, steps] : config.loader_pins.pictures) {
+        const image::ImageShape one = steps.Shape();
+        key += name + " " + weight_match::ShapeText({one.height, one.width, one.channels}) + "\n";
+    }
     const std::vector<bool> wired = WiredPins(config);
     for (const bool one : wired) key += one ? '1' : '0';
     for (const std::string& column : config.excluded_feature_columns) key += "\n" + column;
@@ -393,7 +414,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         for (const auto& reader : readers) read.push_back(reader.get());
         PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()));
         PartPreparation preparation;
-        preparation.format_only = true;
+        preparation.format_only = true;  // no value is kept and no picture read to compile a graph
         const std::vector<int8_t> parts = RunRowParts(as, table, label);
         for (const int8_t part : parts)
             if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
@@ -405,6 +426,8 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
             formats->pins[at[i]] = read[i]->Format();
         }
         formats->apart = ApartOf(by_pin, parts);
+        for (size_t i = 0; i < read.size(); ++i)
+            if (const std::span<const uint32_t> items = read[i]->Items(); !items.empty()) formats->shared.push_back(SharedBetweenParts(at[i], items, parts));
     } catch (const MissingValuesError&) {
         // Train offers to fill them, or to drop the rows: nothing is known until then.
         formats->pins.assign(wired.size(), std::nullopt);
@@ -470,15 +493,16 @@ std::vector<PinRefusal> PinFormatRefusals(const TrainingConfiguration& config, s
                                 layer->node_id, layer->name});
         }
     }
-    // What each loss reads from it, against what the model gives that loss.
+    // What each loss reads from it, against what the model gives that loss. One
+    // that compares pairs asks it only which rows are the same.
     for (const CompiledLoss& loss : config.losses) {
-        if (loss.target_made_by || loss.target_part != of.name || loss.output_size == 0 || format.steps) continue;
+        if (loss.target_made_by || loss.target_part != of.name || loss.output_size == 0 || format.steps || LossComparesPairs(loss.type)) continue;
         if (UsesClassIndexTargets(loss.type) && format.ids > loss.output_size && of.from != DataPin::From::Label) {
             refusals.push_back({LossName(loss) + " learns the " + std::to_string(format.ids) + " values of the pin '" + of.name +
                                     "', and the model gives " + std::to_string(loss.output_size) + " numbers for them: set the last layer's units to " +
                                     std::to_string(format.ids),
                                 loss.node_id, loss.label});
-        } else if (format.dtype == DataType::Float32 && !row.empty() && row.back() != loss.output_size && !UsesClassIndexTargets(loss.type)) {
+        } else if (format.dtype == DataType::Float32 && !row.empty() && row.size() < 3 && row.back() != loss.output_size && !UsesClassIndexTargets(loss.type)) {
             const std::string width = std::to_string(row.back());
             refusals.push_back({LossName(loss) + " compares the model's " + std::to_string(loss.output_size) + " numbers a row with the " + width +
                                     " of the pin '" + of.name + "': set the last layer's units to " + width,

@@ -225,7 +225,7 @@ finds a column by its name or type.
 | **Category** | It has few different values |
 | **Text** | It holds other writing |
 | **Number list** | A cell holds several numbers (`5 6 1`) |
-| **Picture** | The cells name picture files |
+| **Picture** | The cells name picture files, with a whole path or one from the table's own folder. See [Pictures beside other columns](data-split-and-loader-dialogs.md#pictures-beside-other-columns) |
 | **Sound** | The cells name sound files |
 
 A plugin can add a type. Select a column's type to choose another one: a

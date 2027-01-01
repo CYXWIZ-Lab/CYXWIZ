@@ -25,6 +25,9 @@ struct TrainingConfiguration;
 // The run's Data Loader as the order of its rows: a continuous target has no
 // classes to balance, as for a table.
 RowOrderSettings LoaderRowOrder(const TrainingConfiguration& config, int batch_size);
+// The seed of an epoch's random changes to its rows (a picture flipped), beside
+// the order's.
+inline uint32_t ChangesSeed(uint64_t epoch) { return static_cast<uint32_t>(epoch ^ 0x9E3779B97F4A7C15ull); }
 // The order of a Validation or Test part beside a Train part read by `train`:
 // every row once, in file order, in batches of their own size.
 RowOrderSettings HeldOutOrder(const RowOrderSettings& train);

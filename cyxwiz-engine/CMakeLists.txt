@@ -236,6 +236,7 @@ set(ENGINE_SOURCES
     src/core/image_batchers.cpp
     src/core/image_dataset_batcher.cpp
     src/core/image_quality_analysis.cpp
+    src/core/prepared_image_rows.cpp
     src/core/prepared_image_set.cpp
     src/core/image_index.cpp
     src/core/image_split_counts.cpp
@@ -264,6 +265,7 @@ set(ENGINE_SOURCES
     src/core/data_types.cpp
     src/core/data_parts.cpp
     src/core/part_reader.cpp
+    src/core/picture_reader.cpp
     src/core/data_columns_presentation.cpp
     src/core/table_head.cpp
     src/core/data_loader_presentation.cpp
@@ -6651,6 +6653,14 @@ target_link_libraries(test_part_reader PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_part_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_part_reader)
 
+# ===== Test: a column that names picture files, read by a Picture pin: the batches of a set of pictures, bit for bit (TOFIX222) =====
+add_executable(test_picture_reader
+    tests/test_picture_reader.cpp
+)
+target_link_libraries(test_picture_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_picture_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_picture_reader)
+
 # ===== Test: the batches of a Data Loader's pins: a part a pin, the order of the rows, resume, refusals, a type from outside (TOFIX222) =====
 add_executable(test_pins_batcher
     tests/test_pins_batcher.cpp
@@ -6666,6 +6676,14 @@ add_executable(test_pins_training
 target_link_libraries(test_pins_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_pins_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_pins_training)
+
+# ===== Test: pictures a table names, in a graph: steps of a pin, compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_picture_pins
+    tests/test_picture_pins.cpp
+)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_picture_pins)
 
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
@@ -6834,6 +6852,14 @@ add_executable(test_matching_pairs_example
 target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_matching_pairs_example)
+
+# ===== Test: the example of pictures and texts: a caption finds its picture and a picture its caption; --measure prints the README's figures (TOFIX222) =====
+add_executable(test_pictures_and_texts_example
+    tests/test_pictures_and_texts_example.cpp
+)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pictures_and_texts_example)
 
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
@@ -11337,8 +11363,10 @@ set(CYXWIZ_ORACLE_TESTS
     test_dashboard_samples
     test_data_parts
     test_part_reader
+    test_picture_reader
     test_pins_batcher
     test_pins_training
+    test_picture_pins
     test_data_columns_presentation
     test_table_head
     test_data_input_dialog
@@ -11360,6 +11388,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_tiny_tts_pitch_example
     test_noise_removal_example
     test_matching_pairs_example
+    test_pictures_and_texts_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile

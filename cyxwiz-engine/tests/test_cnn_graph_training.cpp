@@ -193,6 +193,109 @@ void CheckLeadingImageReshapeInBranchedGraph(cyxwiz::GraphCompiler& compiler) {
     std::cout << "a residual graph opening with an image Reshape reads its rows as images\n";
 }
 
+// Concatenate and Split among convolutions: their dim counts [batch, height,
+// width, channel], as the compiler and the docs read it, while pictures run with
+// the batch last.
+void CheckBranchesOfConvolutions(cyxwiz::GraphCompiler& compiler) {
+    gui::MLNode data = Layer(1, gui::NodeType::DataInput, "Pixels", {{"dataset_name", "branch_rows"}, {"shape", "[4, 5, 2]"}});
+    data.outputs = {Pin(102, gui::PinType::Tensor, "Data", false), Pin(103, gui::PinType::Labels, "Labels", false)};
+    data.inputs.clear();
+    gui::MLNode loss = Layer(40, gui::NodeType::CrossEntropyLoss, "Loss");
+    loss.inputs = {Pin(4001, gui::PinType::Tensor, "Predictions", true), Pin(4003, gui::PinType::Labels, "Targets", true)};
+    loss.outputs = {Pin(4002, gui::PinType::Loss, "Loss", false)};
+    const auto conv = [](int id, const std::string& name, const std::string& filters) {
+        return Layer(id, gui::NodeType::Conv2D, name, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "same"}});
+    };
+    const auto join = [](const std::string& dim) {
+        gui::MLNode node = Layer(30, gui::NodeType::Concatenate, "Join", {{"dim", dim}});
+        node.inputs.push_back(Pin(3003, gui::PinType::Tensor, "Input 2", true));
+        return node;
+    };
+    const auto wire = [](int id, int from, int from_pin, int to, int to_pin) {
+        gui::NodeLink link = Link(id, from, to);
+        link.from_pin = from_pin;
+        link.to_pin = to_pin;
+        return link;
+    };
+    gui::MLNode adam = Layer(41, gui::NodeType::Adam, "Adam");
+    adam.outputs.clear();
+    const std::vector<gui::MLNode> ends = {Layer(31, gui::NodeType::Flatten, "Flat"), Layer(32, gui::NodeType::Dense, "Scores", {{"units", "3"}}), loss, adam};
+    const std::vector<gui::NodeLink> end_links = {Link(90, 31, 32), Link(91, 32, 40), wire(92, 1, 103, 40, 4003), Link(93, 40, 41)};
+    const auto built = [&](std::vector<gui::MLNode> nodes, std::vector<gui::NodeLink> links, const std::string& what, std::vector<size_t> joined) {
+        nodes.insert(nodes.begin(), data);
+        nodes.insert(nodes.end(), ends.begin(), ends.end());
+        links.insert(links.end(), end_links.begin(), end_links.end());
+        const auto config = compiler.Compile(nodes, links, true);
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error) std::cerr << "  issue: " << issue.node_name << ": " << issue.message << "\n";
+        Check(config.is_valid, what + " compile");
+        Check(LayerNamed(config, "Flat").input_shape == joined, what + " give " + ShapeText(LayerNamed(config, "Flat").input_shape));
+        auto model = cyxwiz::BuildExecutableFromConfig(config);
+        Check(model.ok(), what + " build: " + model.error_message);
+        return std::move(model.model);
+    };
+    std::vector<float> rows(3 * 40), toward(3 * 3);
+    for (size_t i = 0; i < rows.size(); ++i) rows[i] = 0.1f * static_cast<float>((i * 7) % 11) - 0.5f;
+    for (size_t i = 0; i < toward.size(); ++i) toward[i] = 0.3f * static_cast<float>(i) - 1.0f;
+    const cyxwiz::Tensor batch = cyxwiz::SpatialBatchFromRows(cyxwiz::Tensor({3, 40}, rows.data()), {4, 5, 2});
+    const cyxwiz::Tensor pull({3, 3}, toward.data());
+    const auto values = [](const cyxwiz::Tensor& t) { return std::vector<float>(t.ReadData<float>(), t.ReadData<float>() + t.NumElements()); };
+    const auto score = [&](cyxwiz::IExecutableModel& model) {
+        const auto out = values(model.Forward(batch));
+        double sum = 0.0;
+        for (size_t i = 0; i < out.size(); ++i) sum += static_cast<double>(out[i]) * toward[i];
+        return sum;
+    };
+
+    // Two branches of 2 and 3 channels side by side, each weight's gradient
+    // against the change it makes.
+    auto model = built({conv(3, "Left", "2"), conv(4, "Right", "3"), join("3")},
+                       {Link(1, 1, 3), Link(2, 1, 4), Link(3, 3, 30), wire(4, 4, 402, 30, 3003), Link(5, 30, 31)},
+                       "two convolutions joined on dim 3", {4, 5, 5});
+    Check(model->Forward(batch).Shape() == std::vector<size_t>{3, 3}, "and run a batch");
+    model->Backward(pull);
+    const auto gradients = model->GetGradients();
+    size_t checked = 0;
+    for (const auto& [name, tensor] : model->GetParameters()) {
+        const auto found = gradients.find(name);
+        Check(found != gradients.end(), "a gradient for " + name);
+        const auto made = values(found->second);
+        const auto start = values(tensor);
+        for (size_t i = 0; i < start.size(); i += 1 + start.size() / 7) {
+            const auto with = [&](float change) {
+                auto moved = start;
+                moved[i] += change;
+                model->SetParameters({{name, cyxwiz::Tensor(tensor.Shape(), moved.data())}});
+                return score(*model);
+            };
+            const double measured = (with(0.05f) - with(-0.05f)) / 0.1;
+            Check(std::fabs(measured - made[i]) < 0.02 * (1.0 + std::fabs(measured)),
+                  name + "[" + std::to_string(i) + "]: gradient " + std::to_string(made[i]) + ", measured " + std::to_string(measured));
+            ++checked;
+        }
+        model->SetParameters({{name, tensor}});
+    }
+    Check(checked > 20, "weights of both branches are checked");
+
+    // Split and put together again: the picture it was, on every dimension.
+    for (const std::string dim : {"1", "2", "3", "-1"}) {
+        gui::MLNode split = Layer(20, gui::NodeType::Split, "Parts", {{"split_size", "2"}, {"dim", dim}});
+        split.outputs = {Pin(2002, gui::PinType::Tensor, "Output 1", false), Pin(2004, gui::PinType::Tensor, "Output 2", false)};
+        auto parted = built({conv(3, "Left", "3"), split, join(dim)},
+                            {Link(1, 1, 3), Link(2, 3, 20), wire(3, 20, 2002, 30, 3001), wire(4, 20, 2004, 30, 3003), Link(5, 30, 31)},
+                            "a Split and a Concatenate on dim " + dim, {4, 5, 3});
+        auto whole = built({conv(3, "Left", "3")}, {Link(1, 1, 3), Link(2, 3, 31)}, "the same without them", {4, 5, 3});
+        whole->SetParameters(parted->GetParameters());
+        Check(values(parted->Forward(batch)) == values(whole->Forward(batch)), "parts on dim " + dim + " join to the picture they were");
+        parted->Backward(pull);
+        whole->Backward(pull);
+        const auto parts = parted->GetGradients(), one = whole->GetGradients();
+        Check(!one.empty() && parts.size() == one.size(), "as many gradients with the parts");
+        for (const auto& [name, tensor] : one) Check(values(parts.at(name)) == values(tensor), name + " learns the same from the parts on dim " + dim);
+    }
+    std::cout << "Concatenate and Split of convolutions count [batch, height, width, channel]: gradients measured, parts join again\n";
+}
+
 void CheckResidualCnnAgainstPyTorch(cyxwiz::GraphCompiler& compiler) {
     std::ifstream in(CYXWIZ_CNN_GRAPH_FIXTURE);
     Check(in.good(), std::string("cannot open ") + CYXWIZ_CNN_GRAPH_FIXTURE);
@@ -936,9 +1039,9 @@ int main() {
     // ---- The spatial head sees the same shapes --------------------------------
     const auto head = cyxwiz::ResolveSpatialSequentialHead(config);
     Check(head.has_value(), "the model opens with a spatial layer");
-    Check(head->sample_shape == std::vector<size_t>{16, 16, 32} && head->features == 8192,
+    Check(head->Ends(6) && head->layers[6].sample == std::vector<size_t>{16, 16, 32} && head->layers[6].features == 8192,
           "spatial head ends at Flatten with [16, 16, 32] = 8192 features");
-    Check(head->input_shapes.size() == 6 && head->input_shapes[5] == std::vector<size_t>{32, 32, 32},
+    Check(head->Inside(5) && !head->Inside(6) && head->layers[5].sample == std::vector<size_t>{32, 32, 32},
           "the head tracks every layer's input sample");
 
     // ---- Build and run a forward pass --------------------------------------------
@@ -1153,7 +1256,7 @@ int main() {
         Check(gconfig.is_valid, "a CNN ending in Global Avg Pool compiles");
         Check(LayerNamed(gconfig, "GAP").output_shape == std::vector<size_t>{32}, "Global Avg Pool [16,16,32] -> [32]");
         const auto ghead = cyxwiz::ResolveSpatialSequentialHead(gconfig);
-        Check(ghead && ghead->global_pool && ghead->features == 32, "the spatial head ends at Global Avg Pool, 32 features");
+        Check(ghead && ghead->Ends(6) && ghead->layers[6].features == 32, "the spatial head ends at Global Avg Pool, 32 features");
         auto gbuilt = cyxwiz::BuildExecutableFromConfig(gconfig);
         Check(gbuilt.ok(), "ModelBuilder builds Global Avg Pool: " + gbuilt.error_message);
         long long gparams = 0;
@@ -1260,6 +1363,7 @@ int main() {
 
     CheckResidualCnnAgainstPyTorch(compiler);
     CheckLeadingImageReshapeInBranchedGraph(compiler);
+    CheckBranchesOfConvolutions(compiler);
     CheckSqueezeExcitationAgainstPyTorch(compiler, 1, "squeeze_excitation_block", {{"reduction", "2"}});
     // The node's other choices: a typed width, Hardswish inside, a Hardsigmoid gate, no biases.
     CheckResNetStemAgainstPyTorch(compiler);

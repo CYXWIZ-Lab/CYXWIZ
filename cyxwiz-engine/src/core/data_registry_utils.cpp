@@ -8,10 +8,12 @@
 #include "audio_manifest.h"
 #include "data_registry.h"
 #include "dataset_catalog.h"
+#include "data_types.h"
 #include "media_row_filter_index.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
 #include "annotation_manager.h"
+#include "picture_reader.h"
 #include "prepared_image_set.h"
 #include "sha256_digest.h"
 #include <spdlog/spdlog.h>
@@ -710,6 +712,7 @@ const bool kGraphDatasetCatalogInstalled = [] {
     };
     catalog.row_filter = FilterMediaRows;
     SetGraphDatasetCatalog(std::move(catalog));
+    TypesOfData::Instance().SetReader(kPictureType, MakePictureReader);
     return true;
 }();
 

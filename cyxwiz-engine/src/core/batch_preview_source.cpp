@@ -235,6 +235,7 @@ private:
             ApplyNormalization(config.preprocessing, *pins);
         }
         schema_ = table->GetSchema();
+        pins_ = pins.get();
         batcher_ = pins;
         return true;
     }
@@ -340,10 +341,12 @@ private:
         // picture's pixels are shown as the file they come from.
         const DataPin* pin = manifest_ && manifest_->paired ? PinNamed(name) : nullptr;
         const auto holds = [&](const char* type) { return !label && pin && pin->type == type; };
-        const bool from_file = !label && (image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
+        const DataPin* of_table = pins_ && !label ? PinNamed(name) : nullptr;
+        const PartReader* pictures = of_table && of_table->type == kPictureType ? pins_->Find(name) : nullptr;
+        const bool from_file = !label && (pictures || image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
         const bool words = holds(kTextType), speaker = holds(kCategoryType);
         const std::vector<std::string> texts = label ? std::vector<std::string>() : TextsOf(name, out.row_ids);
-        part.preview = from_file ? (image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
+        part.preview = from_file ? (pictures || image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
         // Read from the device only when a cell shows its numbers.
         const void* data = shown > 0 && !from_file && !words && !speaker && texts.empty() ? values.ReadData() : nullptr;
         for (size_t r = 0; r < shown; ++r) {
@@ -352,8 +355,8 @@ private:
                                                     ? &manifest_->rows[static_cast<size_t>(row)] : nullptr;
             Cell cell;
             if (from_file) {
-                cell.file = FileOf(row);
-                cell.text = row < 0 ? std::string() : batcher_->SourceSampleName(static_cast<size_t>(row));
+                cell.file = pictures && row >= 0 ? PathFromText(pictures->FileOfRow(static_cast<size_t>(row))) : FileOf(row);
+                cell.text = r < texts.size() ? texts[r] : row < 0 ? std::string() : batcher_->SourceSampleName(static_cast<size_t>(row));
             } else if (words || speaker) {
                 if (recording) cell.text = words ? recording->text : recording->speaker;
             } else if (!texts.empty()) {
@@ -391,6 +394,7 @@ private:
     BatchPreviewRequest request_;
     TrainingBatcherSet set_;
     std::shared_ptr<IBatcher> batcher_;
+    const PinsBatcher* pins_ = nullptr;  // batcher_ of a table given by pins with names
     size_t next_ = 0;  // the batch the batcher gives next
     std::vector<std::string> class_names_;
     std::shared_ptr<const AudioManifest> manifest_;
