@@ -186,7 +186,7 @@ void CheckTestGroups(const TrainingConfiguration& config, const TrainedRun* trai
                      const DataRegistry::AudioDatasetEntry& entry) {
     if (config.test_ratio <= 0.0f) return;
     const std::string kept = (trained ? trained->config : config).dataset_roles.policy.group_column;
-    if (std::string change = AudioSplitGroupChange(kept, AudioGroupColumn(entry)); !change.empty())
+    if (std::string change = SplitGroupChange(kept, AudioGroupColumn(entry)); !change.empty())
         throw std::runtime_error(change);
 }
 

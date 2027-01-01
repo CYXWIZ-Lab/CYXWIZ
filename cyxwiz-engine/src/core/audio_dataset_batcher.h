@@ -189,10 +189,6 @@ private:
 // The group column whose rows the entry's split keeps together (its
 // manifest's); empty: none, or not loaded.
 std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
-// Why a model trained with the groups of `kept` cannot be tested on a split
-// made with those of `now` (its test part would hold clips it trained on, or
-// lack some); empty when they are the same.
-std::string AudioSplitGroupChange(const std::string& kept, const std::string& now);
 // Why a paired speech entry (recordings with their text, TOFIX251 251.11)
 // cannot be read as labelled clips: every place that reads an audio entry as
 // clips refuses it with this (its parts leave by its Data Loader's pins,

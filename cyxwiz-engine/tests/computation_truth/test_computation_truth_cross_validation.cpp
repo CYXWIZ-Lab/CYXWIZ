@@ -222,7 +222,7 @@ Prepared PrepareTimeToEvent(const fs::path& parquet, const nlohmann::json& fixtu
     };
     add(1, NodeType::DataInput, "Rows",
         {{"dataset_name", "tte_rows"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "duration"},
-         {"event_column", "event"}, {"column_roles", R"({"id":"id","group":"group","variant":"group"})"}});
+         {"event_column", "event"}, {"column_roles", R"({"id":"id","group":"ignore","variant":"ignore"})"}});
     add(2, NodeType::DataSplit, "Split",
         {{"seed", "42"}, {"train_ratio", Num(graph.at("train_ratio").get<double>())},
          {"val_ratio", Num(graph.at("val_ratio").get<double>())}, {"test_ratio", Num(graph.at("test_ratio").get<double>())}});

@@ -134,6 +134,14 @@ std::string WholeClassesFoldsRefusal(const char* otherwise) {
            otherwise;
 }
 
+// A split that keeps the rows of one value together: the folds are drawn from
+// the rows, so a fold would be scored on people it learned.
+std::string GroupFoldsRefusal(const std::string& column, const char* otherwise) {
+    return "the split keeps the rows of one '" + column + "' together, and cross-validation draws its folds from the rows, so one '" + column +
+           "' would be in several folds: clear the Data Split's Keep together, and set the column's use on the Data Input to Not used if it is "
+           "Group" + otherwise;
+}
+
 // The graph's split with the fold block of `plan`: a separate Test input
 // stays out of every fold (owner D10); the folds keep the shares of
 // `stratify_column` ("" none), their validation parts those of
@@ -401,7 +409,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     if (config.HasFields())
         return fail("'" + config.dataset_name + "' is " +
                     (UsesSoundTargets(config) ? "sound the graph learns to take noise out of"
-                                              : "paired speech, given on its Data Loader's named pins") +
+                                              : "data of several parts") +
                     ", and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
     if (config.target.origin == TargetOrigin::Input)
         return fail("the model learns the rows it reads, and cross-validation scores each fold by a column to predict: "
@@ -410,6 +418,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
     if (config.dataset_roles.policy.whole_classes) return fail(WholeClassesFoldsRefusal(", or train the graph once"));
+    if (const std::string& group = config.dataset_roles.policy.group_column; !group.empty()) return fail(GroupFoldsRefusal(group, ", or train the graph once"));
     if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     for (const double share : settings.train_shares)
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
@@ -1170,6 +1179,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     auto own = TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
     if (!own) return fail("the Data Split's rows cannot be marked for the folds (a supplied input with several Data Inputs)");
     if (own->whole_classes) return fail(WholeClassesFoldsRefusal(""));
+    if (!own->group_column.empty()) return fail(GroupFoldsRefusal(own->group_column, ""));
     if (own->validation_input >= 0)
         return fail("cross-validation carves each fold's rows from the training rows, and this Data Split takes a "
                     "separate Validation input: remove that input to cross-validate the graph (a separate Test input "

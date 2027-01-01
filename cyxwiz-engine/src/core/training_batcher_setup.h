@@ -130,6 +130,11 @@ RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
                                          const char* log_context, const std::shared_ptr<arrow::Schema>& schema = nullptr);
 
+// Stops a run on a table that came with its rows' marks when they part the rows
+// the split is to keep together (MarksKeepGroups). Rows of a Validation or Test
+// input of their own are the user's to choose.
+void RequireMarksKeepGroups(const TrainingConfiguration& config, const arrow::Table& table);
+
 // The model's inputs by name, in training order: the feature columns the
 // Arrow and Parquet training batchers of `config` read from `schema`
 // (NumericBatchFeatureColumns with the run's label set - TrainingLabelColumn

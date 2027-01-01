@@ -109,7 +109,7 @@ bool WriteParquet(const std::shared_ptr<arrow::Table>& table, const fs::path& pa
     return out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1000).ok() && (*out)->Close().ok();
 }
 
-// Data Input (time `duration`, event `event`, id an Id, variant a Group) ->
+// Data Input (time `duration`, event `event`, id an Id, variant not used) ->
 // Data Split 70 / 15 / 15 -> Loader (full batch; early stopping after
 // `patience` epochs without a better validation C-index, 0 never) -> Dense 1
 // -> Cox Loss -> SGD.
@@ -121,7 +121,7 @@ nlohmann::json CoxGraph(int epochs, int batch, const std::string& strata, int pa
     };
     add(1, NodeType::DataInput, "Rows",
         {{"dataset_name", "tte_rows"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "duration"},
-         {"event_column", "event"}, {"column_roles", R"({"id":"id","variant":"group"})"}});
+         {"event_column", "event"}, {"column_roles", R"({"id":"id","variant":"ignore"})"}});
     add(2, NodeType::DataSplit, "Split",
         {{"seed", "7"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"},
          {"stratified", stratified ? "true" : "false"}});

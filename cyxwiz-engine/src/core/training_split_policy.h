@@ -79,6 +79,10 @@ struct TrainingSplitPolicy {
     // The parts are made of whole classes of label_column (the Data Split's
     // Parts are made of); `stratified` has no say then.
     bool whole_classes = false;
+    // The rows of one value of this column of the source stay in one part (the
+    // Data Split's Keep together, else the Data Input's Group column);
+    // `stratified` has no say then. Empty: none.
+    std::string group_column;
     // A cross-validation's fold: the rows are marked by it (see above).
     std::optional<TrainingSplitFold> fold;
     // Train on all rows after a cross-validation (TOFIX272 272.4): the rows
@@ -98,6 +102,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
     if (policy.continuous_target) j["continuous_target"] = true;
     if (policy.training_input >= 0) j["training_input"] = policy.training_input;
     if (policy.whole_classes) j["whole_classes"] = true;
+    if (!policy.group_column.empty()) j["group_column"] = policy.group_column;
     if (!policy.stratify_column.empty()) j["stratify_column"] = policy.stratify_column;
     if (!policy.stratify_fallback_column.empty()) j["stratify_fallback_column"] = policy.stratify_fallback_column;
     if (policy.shares_by_model) j["shares_by_model"] = true;
@@ -135,6 +140,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
     policy.stratify_fallback_column = it->value("stratify_fallback_column", std::string());
     policy.shares_by_model = it->value("shares_by_model", false);
     policy.whole_classes = it->value("whole_classes", false);
+    policy.group_column = it->value("group_column", std::string());
     policy.training_input = it->value("training_input", policy.training_input);
     policy.validation_input = it->value("validation_input", policy.validation_input);
     policy.test_input = it->value("test_input", policy.test_input);

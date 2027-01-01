@@ -5802,8 +5802,10 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         }
         // The way out at the Data Split: parts of whole classes need a class
         // in every row whatever Stratified says.
-        const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
-                                                              : "turn the Data Split's Stratified off";
+        const char* const at_the_split = policy.whole_classes           ? "set the Data Split's Parts are made of to Rows"
+                                         : !policy.group_column.empty() ? "keep no column together: clear the Data Split's Keep together, and give no "
+                                                                          "column of the Data Input the use Group"
+                                                                        : "turn the Data Split's Stratified off";
         // A step after it that learns from the Train rows would learn from
         // every row, the Validation and Test rows too: the run stops with the
         // reason. With none, the rows go on unmarked (training splits the

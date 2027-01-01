@@ -7,6 +7,7 @@
 #include "loss_node_types.h"
 #include "pycyxwiz_device_export.h"
 #include "python_partition_export.h"
+#include "training_input_graph.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -217,6 +218,10 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
                                                (!selected || !selected->options.contains("weight_decay"))))
         return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
                     "constant learning rate, supported weight decay, no gradient clipping and an unweighted mean loss."};
+
+    if (const std::string group = training_input::GroupColumnOf(input, &split); !group.empty())
+        return {{}, "The split keeps the rows of one '" + group + "' together, which the exported script does not do: train it in Studio, or keep no "
+                    "column together (clear the Data Split's Keep together, and give the column another use than Group on the Data Input)."};
 
     if (std::string refusal = ExportedBatchesRefusal(loader.parameters); !refusal.empty()) return {{}, std::move(refusal)};
 

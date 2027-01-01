@@ -47,6 +47,22 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
                                                             std::string& error, bool quantile_bins = false,
                                                             bool whole_classes = false, bool missing_is_group = false);
 
+// The split that keeps the rows of one value of `group_column` in one part, as
+// in memory (split_partitioning.h GroupedSplitOfColumn): two passes over the
+// column, a row group at a time. `classes` holds the groups in each part. Null
+// with `error` set when the column cannot be read, has an empty cell, or has
+// fewer values than the parts asked for.
+std::shared_ptr<const ParquetRowSplit> BuildParquetGroupSplit(const ParquetBackedDataset& dataset, const std::string& group_column,
+                                                              const std::array<double, 3>& ratios, bool shuffle, uint32_t seed,
+                                                              std::string& error);
+
+// Why parts of whole classes of `label_column` would part the rows of one value
+// of `group_column`; empty when each value has rows of one class.
+std::string GroupsAcrossClasses(const ParquetBackedDataset& dataset, const std::string& label_column, const std::string& group_column);
+// Why the marks of a file (ParquetRowSplitFromPartition) part the rows of one
+// value of `group_column`; empty when they do not, or the file has no such column.
+std::string MarksPartGroups(const ParquetBackedDataset& dataset, const std::string& group_column, const ParquetRowSplit& marks);
+
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the
 // Data Split learned from those Train rows), read once, a row group at a

@@ -212,6 +212,7 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     config.has_data_split = false;
     config.shuffle = false;
     config.dataset_roles.policy.shuffle = false;
+    config.dataset_roles.policy.group_column.clear();  // one part holds every group
     config.save_best_checkpoint = false;
     config.early_stopping_patience = 0;
     config.generation_preview.enabled = false;
