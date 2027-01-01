@@ -538,13 +538,13 @@ private:
             return vocabulary;
         }
         if (!preparation.may_fit) throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which characters its texts have. Train it again.");
-        std::vector<std::string> texts;
+        CharacterCounts characters;
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
-            if (preparation.PartOf(static_cast<size_t>(row)) == 0) texts.emplace_back(cell);
+            if (preparation.PartOf(static_cast<size_t>(row)) == 0) characters.Add(cell);
         });
         if (!whole) return std::nullopt;
-        if (texts.empty()) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
-        FittedStep step = FitCharacterVocabulary(texts, lowercase_, pin_.name);
+        if (characters.Texts() == 0) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
+        FittedStep step = characters.Fit(lowercase_, pin_.name);
         CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
         if (preparation.fitted) preparation.fitted->push_back(std::move(step));
         return vocabulary;
