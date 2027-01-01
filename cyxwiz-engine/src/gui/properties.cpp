@@ -364,6 +364,17 @@ void Properties::Render() {
     if (!show_window_) return;
 
     if (ImGui::Begin("Properties", &show_window_)) {
+        // History swaps clear node references. Route only undo/redo here,
+        // before taking a reference, and leave text and dialog shortcuts alone.
+        const auto& io = ImGui::GetIO();
+        if (node_editor_ && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+            !io.WantTextInput && !ImGui::IsAnyItemActive() && !(active_dialog_ && active_dialog_->IsOpen()) &&
+            io.KeyCtrl && !io.KeyAlt && !io.KeySuper) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                node_editor_->RunEditCommand(io.KeyShift ? NodeEditor::EditCommand::Redo : NodeEditor::EditCommand::Undo);
+            else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                node_editor_->RunEditCommand(NodeEditor::EditCommand::Redo);
+        }
         if (!selected_node_) {
             RenderEmpty();
         } else {
@@ -1278,6 +1289,10 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     }
 
     if (changed) {
+        // Both checkbox and reset are single edits. Snapshot before adding
+        // a previously absent key or applying any dependent preset changes.
+        if (node_editor_ && param.type == "bool" && value != row.value)
+            node_editor_->RememberForUndo();
         // Normalize to Per channel: the rows start from what it used (ImageNet's
         // values, or its one mean / std for each channel).
         if (node.type == NodeType::Normalize && param.name == "statistics" && value == "per_channel") {

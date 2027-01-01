@@ -362,7 +362,7 @@ void NodeEditor::ShowToolbar() {
 
     // ---- The state the bar shows.
     auto& training_mgr = cyxwiz::TrainingManager::Instance();
-    const bool training_active = training_mgr.IsTrainingActive();
+    const bool training_active = training_mgr.IsLiveTraining();
     const bool training_paused = training_active && training_mgr.IsPaused();
     // Keep progress and Cancel tied to the same run across toolbar actions.
     const auto pipeline_task = pipeline_execution_active_ ? pipeline_task_ : nullptr;

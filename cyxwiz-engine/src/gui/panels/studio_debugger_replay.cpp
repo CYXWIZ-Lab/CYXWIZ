@@ -1145,7 +1145,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             case DataType::Int64: type = "int64"; break;
             case DataType::UInt8: type = "uint8"; break;
         }
-        return name + "   " + layer_view::ShapeText(t.tensor.Shape()) + "   " + type;
+        return std::pair{name, layer_view::ShapeText(t.tensor.Shape()) + "   " + type};
     };
     const bool detail = !inspector && cursor.detail;
     if (detail) {
@@ -1159,11 +1159,19 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     const bool summary = inspector && cursor.detail && inspector_beside_workspace_ &&
                          active_section_ == StudioDebuggerSection::Replay;
     if (!summary) {
+        const auto [name, metadata] = tensor_name(layer.tensors[cursor.tensor]);
+        const auto full = name + "   " + metadata;
+        // Leave room for the arrow and padding at the current font scale.
+        const float room = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() -
+                           2.f * ImGui::GetStyle().FramePadding.x - 1.f;
+        const bool stacked = ImGui::CalcTextSize(full.c_str()).x > room;
+        const bool long_name = stacked && ImGui::CalcTextSize(name.c_str()).x > room;
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##tensor", tensor_name(layer.tensors[cursor.tensor]).c_str())) {
+        if (ImGui::BeginCombo("##tensor", long_name ? "Tensor" : stacked ? name.c_str() : full.c_str())) {
             for (size_t i = 0; i < layer.tensors.size(); ++i) {
                 ImGui::PushID(static_cast<int>(i));
-                if (ImGui::Selectable(tensor_name(layer.tensors[i]).c_str(), static_cast<int>(i) == cursor.tensor)) {
+                const auto [label, info] = tensor_name(layer.tensors[i]);
+                if (ImGui::Selectable((label + "   " + info).c_str(), static_cast<int>(i) == cursor.tensor)) {
                     cursor.tensor = static_cast<int>(i);
                     cursor.preference = key(layer.tensors[i]);
                 }
@@ -1171,6 +1179,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             }
             ImGui::EndCombo();
         }
+        if (stacked) ImGui::TextWrapped("%s", long_name ? full.c_str() : metadata.c_str());
     }
     const auto& tensor = layer.tensors[cursor.tensor];
     const auto selected = key(tensor);
@@ -1248,7 +1257,10 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (ImGui::TreeNode("Details")) { ImGui::TextWrapped("%s", cursor.error.c_str()); ImGui::TreePop(); }
     }
     if (n > local) {
-        if (summary) ImGui::TextWrapped("%s", tensor_name(tensor).c_str());
+        if (summary) {
+            const auto [name, metadata] = tensor_name(tensor);
+            ImGui::TextWrapped("%s   %s", name.c_str(), metadata.c_str());
+        }
         ImGui::TextWrapped("Offset %d  %s   %.9g", cursor.offset, studio_page::Coordinates(axes,cursor.offset).c_str(),
                            cursor.values[local]);
         if (!compare_label_.empty() && compare_label_ != layer_capture_label_) {

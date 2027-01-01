@@ -323,6 +323,8 @@ void NodeEditor::CancelOwnedBackgroundWork() {
 }
 
 std::string NodeEditor::GetGraphReplacementBlockReason() const {
+    if (cyxwiz::TrainingManager::Instance().IsVerifyingReplay())
+        return "Verifying replay. Wait or cancel verification in Studio Debugger.";
     return std::string(GraphReplacementBlockReason({
         is_training_.load() || cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
             HasActiveGraphTrainingPreparation(),

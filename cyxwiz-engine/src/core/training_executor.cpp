@@ -1593,8 +1593,11 @@ void TrainingExecutor::Train(
         static_cast<int64_t>(num_val_samples),
         static_cast<int64_t>(num_test_samples));
 
-    spdlog::info("TrainingExecutor: Starting training for {} epochs, batch_size={}, samples={}",
-                 epochs, batch_size, num_train_samples);
+    if (ScopedProbeDiagnostics::Current())
+        spdlog::info("TrainingExecutor: Running a private check, batch_size={}, samples={}", batch_size, num_train_samples);
+    else
+        spdlog::info("TrainingExecutor: Starting training for {} epochs, batch_size={}, samples={}",
+                     epochs, batch_size, num_train_samples);
 
     spdlog::debug("TrainingExecutor: Step 1 - Notifying plugin hooks");
     // Notify plugin hooks: training start
@@ -2966,7 +2969,7 @@ void TrainingExecutor::Train(
         complete_cb(GetMetrics());
     }
 
-    spdlog::info("TrainingExecutor: Training complete");
+    if (!ScopedProbeDiagnostics::Current()) spdlog::info("TrainingExecutor: Training complete");
     } catch (const MissingValuesError& e) {
         keep_missing_columns(e);
         const std::string coded_error = errors::FormatError(

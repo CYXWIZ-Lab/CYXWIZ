@@ -1662,7 +1662,7 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
         return;
     }
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
-    const bool training_active = TrainingManager::Instance().IsTrainingActive() || TrainingActivity::RLActive();
+    const bool training_active = TrainingManager::Instance().IsLiveTraining() || TrainingActivity::RLActive();
     if (training_active != trace_was_active_) {
         if (!training_active) InvalidateHistory();
         training_trace_revision_ = 0;

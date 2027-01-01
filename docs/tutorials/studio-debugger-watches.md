@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - studio-debugger.md
   - ../user-guide/training/layer-capture.md
@@ -281,6 +281,23 @@ Saved parameter gradients in **Training > Gradients** describe weights.
    copy. Use **Inspect difference** if a mismatch appears. If inputs,
    seeds, partition, device or graph cannot be verified, keep the saved
    state for inspection.
+
+### Cancel a check and try again
+
+1. In **Replay**, choose an epoch with a retained **Resume** point.
+   Under **Optimizer state**, start verification as in steps 3 and 4.
+   While Studio Debugger checks a private copy, the Training Dashboard
+   keeps the result of your last run. The **Train** menu explains why
+   training controls are unavailable.
+2. Select **Cancel verification**. Wait for **Verification cancelled**.
+   Your saved checkpoints stay unchanged. Select **Check replay** to try
+   again, or **Check local inputs** if you reopened the project.
+3. During another check, select a different epoch on the loss curve.
+   Studio Debugger cancels the old check and loads the selected epoch.
+   Compare the step numbers before reading the parameter change.
+4. Select a recorded layer in **Forward pass**. Choose its output or
+   weight gradient. In a narrow dock, look under the tensor picker for
+   the full shape and data type when they need a second line.
 
 ## 6. Check for sustained changes
 

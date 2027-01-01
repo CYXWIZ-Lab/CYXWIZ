@@ -2833,7 +2833,7 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     const ui::Tokens& c = ui::CurrentTokens();
     td::HeaderFacts facts = HeaderFactsNow();
     auto& tm = TrainingManager::Instance();
-    const bool training_active = tm.IsTrainingActive();
+    const bool training_active = tm.IsLiveTraining();
     facts.paused = tm.IsPaused();
     if (training_active) facts.waiting_for_gpu = tm.WaitingForGpu();
     const auto& trace = DisplayTrace(td::ShowsRunTrace(facts_, facts), facts_.training);

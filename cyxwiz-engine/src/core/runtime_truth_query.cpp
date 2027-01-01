@@ -524,7 +524,7 @@ class EngineRuntimeTruthProvider final : public RuntimeTruthQueryProvider {
 public:
     RuntimeTrainingTruth GetCurrentTraining() const override {
         auto& manager = TrainingManager::Instance();
-        if (manager.IsTrainingActive()) {
+        if (manager.IsLiveTraining()) {
             const auto metrics = manager.GetLiveMetrics();
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, &metrics);
@@ -542,7 +542,7 @@ public:
 
     RuntimeTrainingTruth GetLastTraining() const override {
         auto& manager = TrainingManager::Instance();
-        const bool active = manager.IsTrainingActive();
+        const bool active = manager.IsLiveTraining();
         if (active) {
             const auto metrics = manager.GetLiveMetrics();
             return MakeTrainingTruth(
@@ -559,7 +559,7 @@ public:
     RuntimeDeviceTruth GetDeviceTruth(bool include_inventory) override {
         RuntimeDeviceTruth truth;
         // A device query needs no training curves, event history or materialization records.
-        const bool active = TrainingManager::Instance().IsTrainingActive() || rl::RLTrainingRun::AnyActive();
+        const bool active = TrainingManager::Instance().IsLiveTraining() || rl::RLTrainingRun::AnyActive();
         const auto training = active && TrainingTraceCollector::Instance().RunStartedNs() != 0
             ? TrainingTraceCollector::LatestDeviceTrace() : TrainingDeviceTrace{};
         if (!training.effective_backend.empty()) {

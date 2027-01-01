@@ -105,7 +105,7 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     if (trace.available) {
         in.last_run = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
                                           std::move(trace.effective_device_name), std::move(trace.latest_timestamp),
-                                          TrainingManager::Instance().IsTrainingActive()};
+                                          TrainingManager::Instance().IsLiveTraining()};
     }
     return in;
 }

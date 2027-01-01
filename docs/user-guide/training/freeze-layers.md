@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-01
 related:
   - start-from-pretrained-weights.md
   - fine-tune-language-models.md
@@ -36,6 +36,11 @@ On the canvas a frozen node is dimmed and carries a snowflake mark, and the
 line under the canvas reads *Trainable N · Frozen M* once anything is
 frozen. The node's **As compiled** card shows *Weights: N frozen* instead of
 *Learnable parameters*.
+
+To undo a **Frozen** change or a reset to its default, press `Ctrl+Z`
+with **Properties** or the canvas focused. Press `Ctrl+Y` to redo it.
+Undo and redo clear the selection. Select the layer again to check the
+box and the parameter count.
 
 The default of a new BatchNorm node's **When frozen** is set in
 **Preferences > Training**. Embedding keeps its own **Freeze Loaded

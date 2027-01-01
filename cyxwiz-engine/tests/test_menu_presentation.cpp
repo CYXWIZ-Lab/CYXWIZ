@@ -382,6 +382,16 @@ int main() {
         Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
         Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
+        MenuInputs replay = in;
+        replay.training = TrainingState::VerifyingReplay;
+        replay.run_keeps_checkpoints = true;
+        const auto verification = BuildMenuModel(replay);
+        for (const auto* action : {"train.start", "train.pause", "train.stop", "train.stop_keep_checkpoint",
+                                   "train.resume_run"}) {
+            const auto* item = Find(verification, action);
+            Check(item && !item->enabled && item->disabled_reason.find("replay") != std::string::npos,
+                  "private replay locks training actions and explains how to cancel");
+        }
         // Resume a run starts a training: not while any trains, a PPO run included.
         Check(Find(model, "train.resume_run")->enabled, "resume a run enabled when nothing trains");
         Check(!Find(m, "train.resume_run")->enabled, "resume a run disabled while training runs");

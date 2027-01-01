@@ -119,7 +119,7 @@ struct StudioOptimizerView {
     bool precision = false;
     std::shared_ptr<studio_update::View> update;
     std::string navigation;
-    bool checking = false, checked = false, rebuilding = false, discard = false;
+    bool checking = false, checked = false, rebuilding = false, discard = false, cancelling = false;
     int owner_id = -1;
     std::optional<PendingExecutionDeviceSelection> device;
     std::shared_ptr<StudioRestart> restart;
@@ -155,22 +155,27 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     const auto device = GetSavedExecutionDeviceSelection();
     const bool changed_device = !SameExecutionDeviceSelection(device, state.device);
     // A different draw or head must never inherit the result of a previous check.
-    if (state.busy && !state.discard && (changed_device || state.sample_scope != sample_scope ||
+    const bool changed = changed_device || state.sample_scope != sample_scope;
+    if ((state.busy || state.cancelling) && !state.discard && (changed ||
         state.points[state.selected].summary.completed_epoch != replay_.epoch ||
         !current_graph || !MatchStudioGraph(Recording(), current_graph(), state.owner_id).allowed)) {
         state.discard = true;
-        AsyncTaskManager::Instance().Cancel(state.task);
+        if (!state.cancelling) AsyncTaskManager::Instance().Cancel(state.task);
     }
-    if (!state.busy && (changed_device || state.discard || state.sample_scope != sample_scope)) {
+    // Report a manual cancellation only for the same selection. Discard any
+    // result that raced the request, including a partially rebuilt recipe.
+    if (!state.busy && (changed || state.discard || state.cancelling)) {
+        const bool cancelled = state.cancelling && !state.discard;
+        state.cancelling = false;
         state.device = device;
         state.discard = false;
         state.sample_scope = sample_scope;
         state.previous = -1;
-        state.result.clear();
+        state.result = cancelled ? "Verification cancelled. Saved checkpoints are unchanged." : "";
         state.restart.reset();
         state.difference.reset();
         state.checked = false;
-        state.reveal = false;
+        state.reveal = cancelled;
     }
     if (!state.busy && !state.reading) {
         studio_update::Selection selection;
@@ -233,13 +238,19 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
     }
     if (state.reading) { ImGui::TextDisabled("Checking saved files..."); return; }
     if (state.busy) {
-        ImGui::TextWrapped("%s",state.discard ? "Selection changed. Cancelling the old check..." :
-                           state.rebuilding ? "Rebuilding the saved reader in private..." : state.checking ? "Checking saved state and local inputs..." :
-                           "Replaying a private copy of the earlier state...");
-        if (ui::DangerButton("Cancel verification")) {
-            state.discard = true;
-            AsyncTaskManager::Instance().Cancel(state.task);
+        if (state.discard || state.cancelling) {
+            ImGui::TextWrapped("%s", state.discard ? "Selection changed. Cancelling the old check..." :
+                                                     "Cancelling verification...");
+            return;
         }
+        ImGui::TextWrapped("%s", state.rebuilding ? "Rebuilding the saved reader..." :
+                                 state.checking ? "Checking local inputs and saved state..." :
+                                                  "Replaying a private copy...");
+        if (ui::DangerButton("Cancel verification"))
+            state.cancelling = AsyncTaskManager::Instance().Cancel(state.task);
+        // The optimizer table collapses while the worker runs. Reveal the
+        // action once, then allow scrolling to the curve or recorded tensors.
+        if (state.reveal) { ImGui::SetScrollHereY(.6f); state.reveal = false; }
         return;
     }
     if (state.selected < 0 || state.points[state.selected].summary.completed_epoch != replay_.epoch) {
@@ -585,6 +596,10 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
                 });
         }
         if (state.previous >= 0) ImGui::TextWrapped("Private copy from step %d to %d", state.points[state.previous].step, point.step);
+    }
+    if (state.busy) {
+        state.reveal = true;
+        return;
     }
     if (state.difference) {
         const auto& d = *state.difference;

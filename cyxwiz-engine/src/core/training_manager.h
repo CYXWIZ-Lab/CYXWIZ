@@ -116,8 +116,11 @@ public:
     // Singleton access
     static TrainingManager& Instance();
 
-    // Check if training is currently active
-    bool IsTrainingActive() const { return is_training_.load() || replaying_.load(); }
+    // Training and private verification both reserve the runtime. Only a live
+    // training run owns the dashboard and accepts pause, resume or stop.
+    bool IsLiveTraining() const { return is_training_.load(); }
+    bool IsVerifyingReplay() const { return replaying_.load(); }
+    bool IsTrainingActive() const { return IsLiveTraining() || IsVerifyingReplay(); }
     bool CanReplay(const std::string& run) const;
     std::string VerifyReplay(const std::string& run, const std::filesystem::path& from,
                              const std::filesystem::path& target, const std::function<bool()>& cancelled,

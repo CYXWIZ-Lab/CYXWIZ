@@ -666,31 +666,34 @@ MenuModel BuildMenuModel(const MenuInputs& in) {
 
     // --------------------------------------------------------------- Train
     {
+        const bool replay = in.training == TrainingState::VerifyingReplay;
+        const char* wait = "Wait for replay verification or cancel it in Studio Debugger.";
+        const char* controls = replay ? wait : idle ? "No training is running." : "";
         Menu m{"train", "Train", {}};
         auto& i = m.items;
         i.push_back(Action(f, "train.compile", "Compile Graph", "Checks the graph and reports every problem found."));
         i.push_back(Action(f, "train.local_debug", "Local Debug", "Runs a short debug pass on this machine."));
         i.push_back(Sep());
         i.push_back(Action(f, "train.start", "Start Training", "Compiles the graph and starts training.",
-                           Opts{idle ? "" : "Training is already running. Stop it first."}));
+                           Opts{replay ? wait : idle ? "" : "Training is already running. Stop it first."}));
         if (paused) {
             i.push_back(Action(f, "train.resume", "Resume Training", "Continues the paused run."));
         } else if (!waiting_for_gpu) {  // a run waiting for the GPU can only be stopped
             i.push_back(Action(f, "train.pause", "Pause Training", "Pauses the run.",
-                               Opts{idle ? "No training is running." : ""}));
+                               Opts{controls}));
         }
-        i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.",
-                           Opts{idle ? "No training is running." : ""}));
+        i.push_back(Action(f, "train.stop", "Stop Training", "Stops the run.", Opts{controls}));
         i.push_back(Action(f, "train.stop_keep_checkpoint", "Stop and keep a checkpoint",
                            "Saves a resume checkpoint where the run stops, then stops it; Resume a run continues it. Between "
                            "two steps of a gradient accumulation nothing is saved: it continues from the newest one.",
-                           Opts{idle ? "No training is running."
+                           Opts{(idle || replay) ? controls
                                      : in.run_keeps_checkpoints ? ""
                                      : "This run keeps no resume checkpoints: its Data Loader's Keep resume "
                                        "checkpoints is 0."}));
         i.push_back(Action(f, "train.resume_run", "Resume a run...",
                            "Lists this graph's runs that kept a resume checkpoint and continues the one you pick.",
-                           Opts{!idle            ? "Training is running. Stop it first."
+                           Opts{replay           ? wait
+                                : !idle           ? "Training is running. Stop it first."
                                 : in.rl_training ? "A PPO run is training. Stop it first."
                                                  : ""}));
         i.push_back(Sep());

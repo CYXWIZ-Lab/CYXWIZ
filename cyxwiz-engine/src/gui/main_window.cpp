@@ -1460,7 +1460,7 @@ MainWindow::MainWindow()
     // Pause Training
     toolbar_->SetPauseTrainingCallback([]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.IsTrainingActive()) {
+        if (tm.IsLiveTraining()) {
             tm.PauseTraining();
             spdlog::info("Paused training");
         }
@@ -1521,7 +1521,7 @@ MainWindow::MainWindow()
     // Resume Training
     toolbar_->SetResumeTrainingCallback([]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.IsTrainingActive() && tm.IsPaused()) {
+        if (tm.IsLiveTraining() && tm.IsPaused()) {
             tm.ResumeTraining();
             spdlog::info("Resumed training");
         }
@@ -1530,7 +1530,7 @@ MainWindow::MainWindow()
     // Stop Training
     toolbar_->SetStopTrainingCallback([]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.IsTrainingActive()) {
+        if (tm.IsLiveTraining()) {
             tm.StopTraining();
             spdlog::info("Stopped training");
         }
@@ -1539,7 +1539,7 @@ MainWindow::MainWindow()
     // Stop and keep a checkpoint, Resume a run... (TOFIX242 2.6h)
     toolbar_->SetStopTrainingWithCheckpointCallback([]() {
         auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.IsTrainingActive()) tm.StopTrainingWithCheckpoint();
+        if (tm.IsLiveTraining()) tm.StopTrainingWithCheckpoint();
     });
     toolbar_->SetResumeRunCallback([this]() { OpenResumeRunDialog(); });
 
@@ -2366,7 +2366,8 @@ MainWindow::MainWindow()
         }
         if (node_editor_) s.selected_nodes = node_editor_->GetSelectedNodeCount();
         auto& tm = cyxwiz::TrainingManager::Instance();
-        s.training = !tm.IsTrainingActive()        ? cyxwiz::menu::TrainingState::Idle
+        s.training = tm.IsVerifyingReplay()     ? cyxwiz::menu::TrainingState::VerifyingReplay
+                     : !tm.IsLiveTraining()         ? cyxwiz::menu::TrainingState::Idle
                      : tm.IsPaused()                ? cyxwiz::menu::TrainingState::Paused
                      : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
                                                     : cyxwiz::menu::TrainingState::Running;
