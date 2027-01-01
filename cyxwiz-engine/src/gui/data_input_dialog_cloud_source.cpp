@@ -272,8 +272,11 @@ void DataInputDialog::RenderCloudSource() {
         }
     }
     if (v.offer_open_browser) {
-        ImGui::SameLine();
-        ImGui::TextColored(t.text_faint, "(upload with the command: cyxcloud dataset put)");
+        // On the next line when the row, which holds four source choices, has
+        // no room left for it.
+        const char* hint = "(upload with the command: cyxcloud dataset put)";
+        cyxwiz::ui::NextInRow(hint, cyxwiz::ui::ButtonSize::Small, true);
+        ImGui::TextColored(t.text_faint, "%s", hint);
     }
 
     if (input.connected) {
