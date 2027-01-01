@@ -133,14 +133,27 @@ weights only. The batch size can vary. Each sample has a fixed shape.
 - Dense stacks use the trained weights, biases and supported activations.
   LayerNorm requires opset 17 or later. For an input with several dimensions
   before Flatten, keep the trained sample shape.
-- Cross Attention graphs use opsets 13 through 20. A Split can supply
-  Query and a shared context, or separate Query, Key and Value sequences.
-  Query can have a different length from Key. Key and Value must have
-  the same shape. Compiled models with named inputs keep the field names.
-  Feed the same batch size to every input.
-- Export requires one prediction. Padded fields, masks, row conversion
-  to steps, extension nodes and unsupported operators stop the export.
-  Use a CyxWiz package to preserve the full graph for training.
+- Attention and branched graphs use opsets 13 through 20. Split, Add,
+  Average, Multiply, Concatenate and Batch MatMul can feed a single
+  prediction. Feed every input the same nonempty batch.
+- Multi-Head Attention takes a sample shaped `[steps, embed_dim]`. The
+  exporter preserves causal masks, causal sliding windows and grouped
+  or shared Key and Value heads. Sliding windows with an explicit padding
+  route, rotary embeddings, ALiBi, QK normalization and logit softcaps
+  are unsupported.
+- Cross Attention can use a Split or separate named inputs. Query can
+  have a different number of steps from Key. Key and Value must have
+  the same shape and the same number of valid steps in every row.
+- When a layer reads padding lengths, supply an Int64 vector of shape
+  `[batch]` named `lengths` for a single input or `<field>_lengths` for
+  each named input it reads. For example, feed `key_lengths` and
+  `value_lengths` with `[3, 1]` for two rows with three and one real
+  context steps. Each length must be between one and the fixed number
+  of steps. Padding follows the real steps. The mask excludes padded
+  keys and leaves the number of query rows unchanged.
+- Export rejects unsupported operators, computed lengths, row conversion
+  to steps, extension nodes and arbitrary external masks. Use a CyxWiz
+  package to preserve the full graph for training.
 
 Opening an ONNX or GGUF file with **File > Open Model File** is not
 implemented: the dialog says the file could not be read.

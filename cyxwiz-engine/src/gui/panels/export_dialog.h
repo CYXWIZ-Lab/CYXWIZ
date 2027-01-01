@@ -83,6 +83,7 @@ private:
     bool LayerStack() const;
     bool has_extension_ = false;
     bool onnx_writable_ = false;
+    bool has_attention_ = false;
     bool OnnxWritable() const { return onnx_writable_; }
     std::optional<ProcessDeviceSelection> model_device_;
     std::shared_ptr<const Optimizer> optimizer_;

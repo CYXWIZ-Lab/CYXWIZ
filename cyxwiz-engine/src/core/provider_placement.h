@@ -140,7 +140,7 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
 }
 
 // Match the standard masks declared by the runtime modules. CrossAttention
-// takes three explicit tensors and does not read a padded batch's lengths.
+// reads padding from Key and Value independently of the Query's length.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
                                                       const NeuralDeviceTarget& target, bool key_lengths) {
@@ -162,7 +162,6 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
         } catch (const std::invalid_argument&) {
             return {};
         }
-        key_lengths = false;
     } else if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) {
         return {};
     }

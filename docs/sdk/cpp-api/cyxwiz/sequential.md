@@ -1576,15 +1576,37 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 
 - `void ResetIncrementalState() override`
 
+- `size_t EmbedDim() const`
+
+- `size_t NumHeads() const`
+
+- `const MultiHeadAttentionOptions& Options() const&`
+
+- `const MultiHeadAttentionOptions& Options() const && = delete`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const&`
+
+- `MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete`
+
 ## CrossAttentionModule
 
-`class cyxwiz::CrossAttentionModule : public cyxwiz::Module`
+`class cyxwiz::CrossAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader`
 
 Cross attention over MultiHeadAttentionLayer.
 
 Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, tk, embed_dim] (torch nn.MultiheadAttention(q, k, v), batch_first). Returns [batch, tq, embed_dim]; BackwardInputs returns {dQ, dK, dV}. Only the graph runtime drives it (Forward with one tensor is refused).
 
 - `CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true)`
+
+- `static constexpr size_t kKeyLengthsSlot = 0`: Key and Value describe the same positions. Their per-row lengths must agree. The output still contains one row per Query position.
+
+- `static constexpr size_t kValueLengthsSlot = 1`
+
+- `size_t SequenceLengthSlots() const override`
+
+- `void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+- `void SetLengthWindowsAt(size_t slot, std::vector<SequenceWindow> windows)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 

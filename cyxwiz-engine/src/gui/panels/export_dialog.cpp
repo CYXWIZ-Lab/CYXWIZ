@@ -84,7 +84,8 @@ void ExportDialog::SetModelData(
             }
         }
     }
-    onnx_writable_ = !has_extension_ && (LayerStack() || ModelExporter::IsAttentionGraph(*model_));
+    onnx_writable_ = !has_extension_ && (LayerStack() || model_->HeadCount() == 1);
+    has_attention_ = model_ && ModelExporter::IsAttentionGraph(*model_);
     model_device_ = model_device;
     optimizer_ = std::move(optimizer);
     metrics_ = std::move(metrics);
@@ -228,9 +229,11 @@ void ExportDialog::RenderOptions() {
         ImGui::TextColored(t.text_dim, "Opset version");
         ImGui::SetNextItemWidth(100);
         ImGui::InputInt("##opset", &opset_version_);
-        opset_version_ = std::clamp(opset_version_, LayerStack() ? 7 : 13, 20);
-        if (!LayerStack())
-            ImGui::TextWrapped("Cross Attention requires fixed, unpadded Float32 samples. The batch size can vary.");
+        opset_version_ = std::clamp(opset_version_, LayerStack() && !has_attention_ ? 7 : 13, 20);
+        if (has_attention_ || !LayerStack())
+            ImGui::TextWrapped("Use fixed Float32 sample shapes. The batch size can vary.");
+        if (model_ && model_->ReadsSequenceLengths())
+            ImGui::TextWrapped("Padded attention needs one Int64 length per sample for each padded input.");
     }
     ImGui::Spacing();
 }

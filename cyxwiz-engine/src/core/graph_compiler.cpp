@@ -2611,10 +2611,7 @@ std::string StepsChangedText(const TrainingConfiguration& config, const Sequence
 // Where the lengths stopped that do not reach layer `index` (SequenceLengthsStop).
 std::string LengthsStopText(const TrainingConfiguration& config, size_t index, size_t stop) {
     if (stop == index) return "they do not reach it";
-    return "they stop at '" + config.layers[stop].name +
-           (config.layers[stop].type == gui::NodeType::CrossAttention
-                ? "', whose unmasked keys mix the padding into the real steps"
-                : "', which does not keep the padded steps apart");
+    return "they stop at '" + config.layers[stop].name + "', which does not keep the padded steps apart";
 }
 
 // What the layers on sequence paths (sequence_paths.h) make of a Conv1D's
@@ -7003,6 +7000,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                          "Split dim " + std::to_string(dim) + " is outside the input [" +
                              ShapeListText(current_shape) + "]",
                          node->id, node->name, errors::Compiler::TensorShapeMismatch);
+            } else if (current_shape[*axis] > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+                AddIssue(config, IssueLevel::Error, "Split dimension exceeds the native indexing range",
+                         node->id, node->name, errors::Compiler::TensorShapeMismatch);
             } else if (split_size < 1 || static_cast<size_t>(split_size) >= current_shape[*axis]) {
                 AddIssue(config, IssueLevel::Error,
                          "Split split_size " + std::to_string(split_size) +
@@ -7081,8 +7081,16 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 // rank (MergeBroadcastShape), the masks need equal shapes,
                 // TensorDot gives one value.
                 std::vector<std::vector<size_t>> inputs;
-                for (size_t i = 0; i < node->inputs.size(); ++i) {
-                    if (const auto* fed = source_shape(*node, i)) inputs.push_back(*fed);
+                inputs.reserve(node->inputs.size());
+                // Input 3+ can have several links. Match the runtime's stable
+                // pin order instead of sizing the model from just its first link.
+                for (const auto& pin : node->inputs) {
+                    for (const auto& link : links) {
+                        if (link.to_node != node->id || link.to_pin != pin.id) continue;
+                        const auto fed = pin_shapes.find(link.from_pin);
+                        if (fed != pin_shapes.end()) inputs.push_back(fed->second);
+                        if (!pin.is_variadic) break;
+                    }
                 }
                 std::vector<size_t> merged = inputs.empty() ? current_shape : inputs.front();
                 std::string mismatch;
@@ -7109,26 +7117,45 @@ TrainingConfiguration GraphCompiler::CompileRun(
                         merged = {inputs[0][0], inputs[1][1]};
                     }
                 } else if (node->type == gui::NodeType::Concatenate && !inputs.empty()) {
-                    const int dim = spatial::ParseIntParam(node->parameters, "dim", 1);
+                    int dim;
+                    try {
+                        dim = spatial::ParseIntParam(node->parameters, "dim", 1);
+                    } catch (const std::invalid_argument& error) {
+                        AddIssue(config, IssueLevel::Error, std::string("Concatenate ") + error.what(),
+                                 node->id, node->name, errors::Compiler::InvalidParameter);
+                        continue;
+                    }
                     const auto axis = sample_axis(dim, merged.size());
                     if (!axis) {
                         mismatch = "Concatenate dim " + std::to_string(dim) +
                                    " is outside the input [" + ShapeListText(merged) + "]";
                     } else {
                         for (size_t i = 1; i < inputs.size() && mismatch.empty(); ++i) {
-                            auto other = inputs[i];
+                            const auto& other = inputs[i];
                             if (other.size() != merged.size()) {
                                 mismatch = "Concatenate inputs have different ranks";
                                 break;
                             }
-                            other[*axis] = merged[*axis];
-                            if (other != merged) {
+                            for (size_t d = 0; d < merged.size(); ++d) {
+                                if (d == *axis || other[d] == merged[d]) continue;
                                 mismatch = "Concatenate inputs differ outside dim " + std::to_string(dim) +
-                                           ": [" + ShapeListText(merged) + "] and [" +
-                                           ShapeListText(inputs[i]) + "]";
+                                           ": [" + ShapeListText(merged) + "] and [" + ShapeListText(other) + "]";
                                 break;
                             }
-                            merged[*axis] += inputs[i][*axis];
+                            if (!mismatch.empty()) break;
+                            const size_t width = other[*axis];
+                            if (width > (std::numeric_limits<size_t>::max)() - merged[*axis]) {
+                                mismatch = "Concatenate dimension overflow at dim " + std::to_string(dim);
+                                merged.clear();
+                                break;
+                            }
+                            merged[*axis] += width;
+                        }
+                        // Backward splits the gradient with Tensor::Split's int indices.
+                        if (mismatch.empty() && purpose == Purpose::Training &&
+                            merged[*axis] > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+                            mismatch = "Concatenate dimension exceeds the native gradient indexing range";
+                            merged.clear();
                         }
                     }
                 } else {
@@ -7146,6 +7173,16 @@ TrainingConfiguration GraphCompiler::CompileRun(
                             break;
                         }
                         merged = *next;
+                    }
+                }
+                if (mismatch.empty()) {
+                    size_t count = 1;
+                    for (size_t dim : merged) {
+                        if (!CheckedMultiplySize(count, dim, count)) {
+                            mismatch = node->name + " merged sample element count overflow";
+                            merged.clear();
+                            break;
+                        }
                     }
                 }
                 if (!mismatch.empty()) {
@@ -8229,6 +8266,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
                  "'" + layer.name + "' is reached by the " + config.fields[clash.first].name + " and the " +
                      config.fields[clash.second].name + " lengths: a layer masks by one.",
                  layer.node_id, layer.name, errors::Compiler::InvalidConnectivity);
+    }
+    for (const auto& cross : CrossAttentionLengthInputs(config)) {
+        if (cross.refusal.empty()) continue;
+        const auto& layer = config.layers[cross.layer];
+        AddIssue(config, IssueLevel::Error, cross.refusal, layer.node_id, layer.name,
+                 errors::Compiler::InvalidConnectivity);
     }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);

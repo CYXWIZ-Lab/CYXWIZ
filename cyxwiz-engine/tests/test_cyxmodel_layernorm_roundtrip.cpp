@@ -500,8 +500,34 @@ void CheckOnnxParity(const std::filesystem::path& root) {
     std::cout << "ONNX operator, shape, weight and rejection checks passed\n";
 }
 
-// Compile the same pin-reversed split graphs as the PyTorch training test.
-// The third case replaces the two splits with three independently named feeds.
+void CheckLengthsInput(const onnx::GraphProto& graph, const std::string& name) {
+    const auto input = std::find_if(graph.input().begin(), graph.input().end(),
+                                    [&](const auto& v) { return v.name() == name; });
+    Check(input != graph.input().end(), "missing ONNX input " + name);
+    const auto& type = input->type().tensor_type();
+    Check(type.elem_type() == onnx::TensorProto::INT64 && type.shape().dim_size() == 1 &&
+          type.shape().dim(0).dim_param() == "batch_size", name + " must be Int64 [B]");
+}
+
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+// ONNX symbolic batch dimensions alone do not prevent singleton broadcasts.
+void CheckInvalidLengths(Ort::Session& session, const std::vector<const char*>& names,
+                         std::vector<Ort::Value>& inputs, const std::string& why) {
+    const char* output[] = {"output"};
+    try {
+        Ort::RunOptions expected_failure;
+        expected_failure.SetRunLogSeverityLevel(ORT_LOGGING_LEVEL_FATAL);
+        (void)session.Run(expected_failure, names.data(), inputs.data(), inputs.size(), output, 1);
+    } catch (const Ort::Exception&) {
+        return;
+    }
+    Check(false, "ONNX accepted " + why);
+}
+#endif
+
+// Compile the pin-reversed split graphs from the PyTorch training test.
+// Replace the two splits with three independently named feeds for both
+// padded and unpadded cross-attention.
 void CheckOnnxAttention(const std::filesystem::path& root) {
     using namespace cyxwiz;
     using nlohmann::json;
@@ -517,10 +543,11 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
     cpu.SetIntraOpNumThreads(1);
     cpu.SetInterOpNumThreads(1);
     auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    json observations;
+    json observations, masked;
 #endif
-    for (const std::string name : {"kv_shared", "kv_separate", "fields"}) {
-        const bool fields = name == "fields";
+    for (const std::string name : {"kv_shared", "kv_separate", "fields", "padded_fields"}) {
+        const bool padded = name == "padded_fields";
+        const bool fields = name == "fields" || padded;
         const bool separate = name != "kv_shared";
         const auto& c = fixture.at("cases").at(separate ? 1 : 0);
         const size_t steps = separate ? 8 : 6;
@@ -542,9 +569,10 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
             std::erase_if(plan.edges, [](const auto& e) { return e.to_node_id == 2 || e.to_node_id == 3; });
             config.field_node_id = plan.field_node_id = plan.data_node_id;
             config.fields = plan.field_pins = {
-                {"query", 121, FieldRole::Input, false, DataType::Float32, -1, {2, 4}},
-                {"key",   122, FieldRole::Input, false, DataType::Float32, -1, {3, 4}},
-                {"value", 123, FieldRole::Input, false, DataType::Float32, -1, {3, 4}}};
+                // The head flattens all query rows. Only K and V have length readers.
+                {"query", 121, FieldRole::Input, padded, DataType::Float32, -1, {2, 4}},
+                {"key",   122, FieldRole::Input, padded, DataType::Float32, -1, {3, 4}},
+                {"value", 123, FieldRole::Input, padded, DataType::Float32, -1, {3, 4}}};
             for (auto& node : plan.nodes) {
                 if (node.node_id == plan.data_node_id) node.output_pin_ids = {121, 122, 123, plan.label_pin_id};
             }
@@ -558,6 +586,7 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
         auto built = BuildExecutableFromConfig(config);
         Check(built.ok(), name + " build: " + built.error_message);
         auto& model = *built.model;
+        Check(model.ReadsSequenceLengths() == padded, name + " native length routing");
         auto params = model.GetParameters();
         for (auto& [key, param] : params) {
             const auto suffix = key.substr(key.find('.') + 1);
@@ -573,7 +602,8 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
         ExportOptions options;
         options.format = ModelFormat::ONNX;
         options.onnx_opset_version = fields ? 20 : separate ? 17 : 13;
-        if (separate && !fields) options.trained_config.emplace().input_shape = {8, 4};
+        // A named run can retain the original flat source shape in its training metadata.
+        if (separate) options.trained_config.emplace().input_shape = {8, 4};
         Check(ModelExporter::IsAttentionGraph(model), name + " attention export selection");
         if (!separate) {
             // Dataset v2 keeps the wired output pin but has no dedicated Data pin.
@@ -634,8 +664,12 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
         saved.close();
         const auto& g = proto.graph();
         Check(proto.opset_import_size() == 1 && proto.opset_import(0).version() == options.onnx_opset_version &&
-              g.input_size() == (fields ? 3 : 1) && g.output_size() == 1 && g.output(0).name() == "output",
+              g.input_size() == (padded ? 5 : fields ? 3 : 1) && g.output_size() == 1 && g.output(0).name() == "output",
               name + " opset and inference endpoints");
+        if (padded) {
+            CheckLengthsInput(g, "key_lengths");
+            CheckLengthsInput(g, "value_lengths");
+        }
         const auto& out = g.output(0).type().tensor_type();
         Check(out.elem_type() == onnx::TensorProto::FLOAT && out.shape().dim_size() == 2 &&
               out.shape().dim(0).dim_param() == "batch_size" && out.shape().dim(1).dim_value() == 3,
@@ -676,6 +710,21 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
                 inputs.push_back(Ort::Value::CreateTensor<float>(memory, data.data(), data.size(), dims, 3));
                 if (fields) batch.fields.push_back({feed.name, Tensor({rows, feed.count, 4}, data.data()), Tensor()});
             }
+            int64_t key_lengths[] = {2, 1, 3}, value_lengths[] = {2, 1, 3};
+            const int64_t length_shape[] = {static_cast<int64_t>(rows)};
+            const auto bind_lengths = [&] {
+                const int32_t valid[] = {2, 1, 3};
+                for (size_t f : {1u, 2u}) {
+                    model.SetSequenceLengths(f, std::make_shared<SequenceLengths>(
+                        Tensor({rows}, valid, DataType::Int32), 3));
+                }
+            };
+            if (padded) {
+                bind_lengths();
+                names.insert(names.end(), {"value_lengths", "key_lengths"});
+                for (int64_t* data : {value_lengths, key_lengths})
+                    inputs.push_back(Ort::Value::CreateTensor<int64_t>(memory, data, rows, length_shape, 1));
+            }
             const auto native = fields ? model.ForwardFields(batch)
                                        : model.Forward(Tensor({rows, steps, 4}, values.data()));
             auto evaluated = session.Run(Ort::RunOptions{nullptr}, names.data(), inputs.data(), inputs.size(), output, 1);
@@ -686,13 +735,44 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
             const float* ref = native.ReadData<float>();
             const float* ort = evaluated[0].GetTensorData<float>();
             for (size_t i = 0; i < rows * 3; ++i) {
-                CheckNear(ref[i], reference[i], 2e-6f, name + " native vs PyTorch");
-                CheckNear(ort[i], reference[i], 2e-6f, name + " ONNX vs PyTorch");
+                if (!padded) {
+                    CheckNear(ref[i], reference[i], 2e-6f, name + " native vs PyTorch");
+                    CheckNear(ort[i], reference[i], 2e-6f, name + " ONNX vs PyTorch");
+                }
                 CheckNear(ort[i], ref[i], 2e-6f, name + " ONNX vs native");
             }
-            observations["cases"].push_back({{"name", name}, {"batch", rows},
+            (padded ? masked : observations)["cases"].push_back({{"name", name}, {"batch", rows},
                 {"native", std::vector<float>(ref, ref + rows * 3)}, {"onnx", std::vector<float>(ort, ort + rows * 3)}});
-            if (fields && rows == 3) {
+            if (padded) {
+                // Perturb only the excluded keys and values, keeping all query positions.
+                for (size_t i : {0u, 2u}) {
+                    auto& data = buffers[i];
+                    for (size_t r = 0; r < rows; ++r) {
+                        for (size_t t = static_cast<size_t>(key_lengths[r]); t < 3; ++t)
+                            std::fill_n(data.data() + (r * 3 + t) * 4, 4, i == 0 ? -13.f : 17.f);
+                    }
+                    batch.fields[i].values = Tensor({rows, 3, 4}, data.data());
+                }
+                bind_lengths();
+                const auto changed = model.ForwardFields(batch);
+                auto again = session.Run(Ort::RunOptions{nullptr}, names.data(), inputs.data(), inputs.size(), output, 1);
+                const auto* altered = changed.ReadData<float>();
+                const auto* changed_ort = again[0].GetTensorData<float>();
+                for (size_t i = 0; i < rows * 3; ++i) {
+                    CheckNear(altered[i], ref[i], 2e-6f, name + " native ignores padding");
+                    CheckNear(changed_ort[i], ort[i], 2e-6f, name + " ONNX ignores padding");
+                }
+                if (rows == 3) {
+                    value_lengths[1] = 2;
+                    CheckInvalidLengths(session, names, inputs, "unequal K and V lengths at row 1");
+                    key_lengths[1] = value_lengths[1] = 4;
+                    CheckInvalidLengths(session, names, inputs, "length beyond last key");
+                    key_lengths[1] = value_lengths[1] = 1;
+                    const int64_t one[] = {1};
+                    inputs.back() = Ort::Value::CreateTensor<int64_t>(memory, key_lengths, 1, one, 1);
+                    CheckInvalidLengths(session, names, inputs, "singleton key lengths");
+                }
+            } else if (fields && rows == 3) {
                 // A symbolic axis name alone doesn't stop MatMul from
                 // broadcasting one sample's context to the whole batch.
                 const int64_t single[] = {1, 3, 4};
@@ -728,7 +808,15 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
             Check(other.ok(), name + " construct " + why + ": " + other.error_message);
             reject(*other.model, options, why);
         };
-        if (!separate) {
+        if (padded) {
+            bad_plan("input collides with length name", [](auto& p) { p.field_pins[0].name = "key_lengths"; });
+            bad_plan("padded context exceeds native Int32 lengths", [](auto& p) {
+                const size_t too_long = static_cast<size_t>((std::numeric_limits<int32_t>::max)()) + 1;
+                p.field_pins[1].sample_shape[0] = p.field_pins[2].sample_shape[0] = too_long;
+            });
+            model.RouteSequenceLengths({{0, 1, CrossAttentionModule::kKeyLengthsSlot}});
+            reject(model, options, "missing Value length route");
+        } else if (!separate) {
             auto old = options;
             old.onnx_opset_version = 12;
             reject(model, old, "old opset");
@@ -742,7 +830,6 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
             });
         } else if (fields) {
             bad_plan("unequal key and value lengths", [](auto& p) { p.field_pins[2].sample_shape[0] = 4; });
-            bad_plan("padded input", [](auto& p) { p.field_pins[1].lengths_padded = true; });
             bad_plan("duplicate input name", [](auto& p) { p.field_pins[0].name = "key"; });
             bad_plan("input name collides with weights", [](auto& p) { p.field_pins[0].name = "layer0.W_q"; });
             bad_plan("integer query", [](auto& p) { p.field_pins[0].dtype = DataType::Int32; });
@@ -765,10 +852,136 @@ void CheckOnnxAttention(const std::filesystem::path& root) {
             reject(model, wrong, "transposed saved shape");
         }
     }
+    // Reuse the three asymmetric rows as self-attention sequences, including
+    // the padded queries. Keep one or two distinct KV groups for MQA / GQA.
+    const auto& c = fixture.at("cases").at(1);
+    struct SelfCase {
+        std::string name;
+        int heads;
+        int kv_heads;
+        bool causal;
+        int window;
+        bool lengths;
+    };
+    const SelfCase cases[] = {
+        {"self_padded",   2, 0, false, 0, true},
+        {"causal",        2, 0, true,  0, false},
+        {"causal_padded", 2, 0, true,  0, true},
+        {"window",        2, 0, true,  2, false},
+        {"causal_gqa",    4, 2, true,  0, false},
+        {"padded_gqa",    4, 2, false, 0, true},
+        {"window_mqa",    2, 1, true,  2, false},
+        {"causal_then_padded", 2, 0, true, 0, true},
+    };
+    for (const auto& tc : cases) {
+        MultiHeadAttentionOptions opts;
+        opts.causal = tc.causal;
+        opts.sliding_window = tc.window;
+        opts.num_kv_heads = tc.kv_heads;
+        auto stack = std::make_shared<SequentialModel>();
+        stack->Add<MultiHeadAttentionModule>(4, tc.heads, 0.f, true, opts);
+        // The compiler routes lengths past causal attention to the next
+        // bidirectional layer. Real queries cannot attend to future padding.
+        const bool two_layers = tc.name == "causal_then_padded";
+        if (two_layers) stack->Add<MultiHeadAttentionModule>(4, tc.heads);
+        SequentialExecutableModel model(stack);
+        if (tc.lengths) model.RouteSequenceLengths({{two_layers ? 1u : 0u, 0}});
+        auto params = model.GetParameters();
+        for (auto& [key, param] : params) {
+            const auto suffix = key.substr(key.find('.') + 1);
+            const auto data = c.at("attention").at(suffix).at("values").get<std::vector<float>>();
+            const bool kv = suffix.ends_with("_k") || suffix.ends_with("_v");
+            Check(param.NumElements() * (kv && tc.kv_heads ? 2 : 1) == data.size(),
+                  tc.name + " projection shape " + key);
+            param = Tensor(param.Shape(), data.data(), DataType::Float32);
+        }
+        model.SetParameters(params);
+        model.SetTraining(false);
+        ExportOptions options;
+        options.format = ModelFormat::ONNX;
+        options.onnx_opset_version = tc.lengths ? 13 : 20;
+        options.trained_config.emplace().input_shape = {8, 4};
+        std::string error;
+        const bool valid = writer.ValidateForExport(model, ModelFormat::ONNX, error, options);
+        Check(valid, tc.name + " validation: " + error);
+        const auto result = writer.Export(model, nullptr, nullptr, "", path.string(), options);
+        const size_t count = (tc.kv_heads ? 60 : 80) * stack->Size();
+        Check(result.success && result.num_parameters == count && result.total_tensor_bytes == count * sizeof(float),
+              tc.name + " export: " + result.error_message);
+        std::ifstream saved(path, std::ios::binary);
+        onnx::ModelProto proto;
+        Check(proto.ParseFromIstream(&saved), tc.name + " protobuf");
+        saved.close();
+        const auto& g = proto.graph();
+        Check(g.input_size() == (tc.lengths ? 2 : 1) && g.output_size() == 1, tc.name + " endpoints");
+        if (tc.lengths) CheckLengthsInput(g, "lengths");
+        const auto& out = g.output(0).type().tensor_type();
+        Check(out.elem_type() == onnx::TensorProto::FLOAT && out.shape().dim_size() == 3 &&
+              out.shape().dim(0).dim_param() == "batch_size" && out.shape().dim(1).dim_value() == 8 &&
+              out.shape().dim(2).dim_value() == 4, tc.name + " dynamic Float32 [B,T,E]");
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+        Ort::Session session(env, path.c_str(), cpu);
+        auto data = c.at("input").at("values").get<std::vector<float>>();
+        const char* output[] = {"output"};
+        for (size_t rows : {1u, 3u}) {
+            const int64_t dims[] = {static_cast<int64_t>(rows), 8, 4};
+            std::vector<const char*> names{"input"};
+            std::vector<Ort::Value> inputs;
+            inputs.push_back(Ort::Value::CreateTensor<float>(memory, data.data(), rows * 32, dims, 3));
+            int64_t lengths[] = {3, 1, 8};
+            if (tc.lengths) {
+                names.push_back("lengths");
+                inputs.push_back(Ort::Value::CreateTensor<int64_t>(memory, lengths, rows, dims, 1));
+                const int32_t valid_steps[] = {3, 1, 8};
+                model.SetSequenceLengths(0, std::make_shared<SequenceLengths>(
+                    Tensor({rows}, valid_steps, DataType::Int32), 8));
+            }
+            const auto native = model.Forward(Tensor({rows, 8, 4}, data.data()));
+            auto evaluated = session.Run(Ort::RunOptions{nullptr}, names.data(), inputs.data(), inputs.size(), output, 1);
+            const auto info = evaluated.at(0).GetTensorTypeAndShapeInfo();
+            Check(info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                  info.GetShape() == std::vector<int64_t>({dims[0], 8, 4}) &&
+                  native.Shape() == std::vector<size_t>({rows, 8, 4}), tc.name + " runtime output");
+            const float* ref = native.ReadData<float>();
+            const float* ort = evaluated[0].GetTensorData<float>();
+            for (size_t i = 0; i < rows * 32; ++i) CheckNear(ort[i], ref[i], 2e-6f, tc.name + " ONNX vs native");
+            masked["cases"].push_back({{"name", tc.name}, {"batch", rows},
+                {"native", std::vector<float>(ref, ref + rows * 32)}, {"onnx", std::vector<float>(ort, ort + rows * 32)}});
+            if (tc.lengths && rows == 3) {
+                lengths[2] = 0;
+                CheckInvalidLengths(session, names, inputs, "empty sequence");
+                lengths[2] = (int64_t{1} << 32) + 2;
+                CheckInvalidLengths(session, names, inputs, "oversized length that narrows to two");
+                lengths[2] = 8;
+                const int64_t one[] = {1};
+                inputs.back() = Ort::Value::CreateTensor<int64_t>(memory, lengths, 1, one, 1);
+                CheckInvalidLengths(session, names, inputs, "singleton self-attention lengths");
+            }
+        }
+#endif
+        auto wrong = options;
+        wrong.trained_config->input_shape = {4, 8};
+        Check(!writer.ValidateForExport(model, ModelFormat::ONNX, error, wrong) && !error.empty(),
+              tc.name + " refuse transposed input shape");
+        wrong = options;
+        wrong.onnx_opset_version = 12;
+        Check(!writer.ValidateForExport(model, ModelFormat::ONNX, error, wrong) && !error.empty(),
+              tc.name + " refuse unsupported opset");
+        wrong = options;
+        wrong.sequence_length_readers = {true};
+        Check(!writer.ValidateForExport(*model.AsSequentialModel(), ModelFormat::ONNX, error, wrong) &&
+                  !error.empty(), tc.name + " refuse an unrouted length flag");
+        wrong.sequence_length_readers.clear();
+        wrong.token_pad_id = 0;
+        Check(!writer.ValidateForExport(model, ModelFormat::ONNX, error, wrong) && !error.empty(),
+              tc.name + " refuse token padding on projected Float32 input");
+    }
 #ifdef CYXWIZ_TEST_ONNX_RUNTIME
     std::cout << "ONNX cross-attention observations " << observations.dump() << '\n';
+    // Flush before the subsequent model importer logs to the same redirected stream.
+    std::cout << "ONNX masked attention observations " << masked.dump() << std::endl;
 #endif
-    std::cout << "ONNX cross-attention checks passed\n";
+    std::cout << "ONNX cross-attention and self-attention checks passed\n";
 }
 #endif
 

@@ -8349,6 +8349,10 @@ add_executable(test_branch_graph_training
 )
 target_link_libraries(test_branch_graph_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_branch_graph_training PRIVATE cyxwiz-training-core)
+if(CYXWIZ_HAS_ONNX_EXPORT AND CYXWIZ_HAS_ONNX AND TARGET onnxruntime::onnxruntime)
+    target_link_libraries(test_branch_graph_training PRIVATE onnxruntime::onnxruntime)
+    target_compile_definitions(test_branch_graph_training PRIVATE CYXWIZ_TEST_ONNX_RUNTIME)
+endif()
 
 target_include_directories(test_branch_graph_training PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
