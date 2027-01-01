@@ -6,6 +6,7 @@
 #include "graph_training_prep.h"
 
 #include "arrow_dataset.h"
+#include "column_role_exclusions.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "label_column_resolver.h"
 #include "parquet_backed_dataset.h"
@@ -173,6 +174,9 @@ void ReconcileRuntimeDatasetTarget(
     cyxwiz::TrainingConfiguration& config,
     const std::string& resolved_label,
     const std::string& dataset_name) {
+    // A label no loss reads is no input either, by the name a step gave it.
+    if (config.target.origin == TargetOrigin::Input && !resolved_label.empty())
+        KeepOutColumn(resolved_label, config.excluded_feature_columns);
     // An empty label is a run that reads no label column (no loss needs the
     // one the graph named): the target then names no column either.
     if (config.target.origin != cyxwiz::TargetOrigin::DatasetColumn ||
@@ -225,7 +229,9 @@ void ReconcileRuntimeTabularFeatureWidth(
 
     // No label, or one the table lacks: nothing to reconcile (no label is guessed).
     const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
-    if (!schema || label_column.empty() || schema->GetFieldIndex(label_column) < 0) return;
+    if (!schema || (config.target.origin != TargetOrigin::Input &&
+                    (label_column.empty() || schema->GetFieldIndex(label_column) < 0)))
+        return;
 
     const size_t feature_count = TabularModelInputNames(dataset_name, label_column, config).size();
     if (feature_count == 0 || config.input_size == feature_count) return;

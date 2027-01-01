@@ -87,7 +87,8 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
                                                GraphCompiler::Purpose purpose, TrainingConfiguration& config);
 // The same pins against the compiled model: its sizes, its layers, its outputs.
 void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& config);
-// Of `numbers`, the number columns of the run's table, those its Normalize scales.
-std::vector<bool> NormalizedColumns(const TrainingConfiguration& config, const std::vector<std::string>& numbers);
+// Of `numbers`, the number columns of the run's table, those the pin `part` reads,
+// or the one input of a run without such pins.
+std::vector<bool> ColumnsOfPart(const TrainingConfiguration& config, const std::string& part, const std::vector<std::string>& numbers);
 
 }  // namespace cyxwiz

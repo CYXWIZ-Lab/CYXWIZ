@@ -23,8 +23,11 @@ std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& 
     if (m.causal_lm_mode) return nullptr;
     TestPredictionsSource source{m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial,
                                  m.row_files, model_serial};
-    if (m.regression_mode)
-        return BuildRegressionPredictionsTable(m.regression_truth, m.regression_predictions, m.regression_width, source);
+    if (m.regression_mode) {
+        if (m.regression_truth.empty()) source.mae = m.test_mae;
+        return BuildRegressionPredictionsTable(m.regression_truth, m.regression_predictions, m.regression_width, source,
+                                               m.row_errors);
+    }
     if (m.ground_truth.empty()) return nullptr;
     std::vector<std::string> class_names;
     for (const auto& c : m.per_class_metrics) class_names.push_back(c.class_name);
@@ -196,6 +199,22 @@ bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& e
     } else {
         for (int t = 0; table.GetColumnByName("true_" + std::to_string(t)); ++t)
             targets.emplace_back("true_" + std::to_string(t), "predicted_" + std::to_string(t));
+    }
+    if (NumericColumn row_error{table.GetColumnByName("row_error")}; row_error.ValidFor(table)) {
+        m.row_errors.reserve(rows);
+        double squared = 0.0;
+        for (size_t i = 0; i < rows; ++i) {
+            const double e = row_error.Next();
+            m.row_errors.push_back(static_cast<float>(e));
+            squared += e * e;
+        }
+        if (targets.empty()) {
+            m.regression_mode = true;
+            m.test_rmse = static_cast<float>(std::sqrt(squared / static_cast<double>(rows)));
+            const std::string mae = MetadataValue(table, kTestPredictionsMaeKey);
+            m.test_mae = mae.empty() ? NAN : std::strtof(mae.c_str(), nullptr);
+            return true;
+        }
     }
     if (targets.empty()) {
         error = "the table has neither class columns (true_class) nor target columns (true_value)";

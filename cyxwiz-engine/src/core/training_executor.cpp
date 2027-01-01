@@ -3526,9 +3526,17 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
             if (!options.activations && !options.parameters) return;
         }
         std::shared_ptr<LayerCapture> capture;
-        if (schedule.named_sample) {
+        // Rows that are their own answer are a whole sample too.
+        Batch own;
+        const Batch* sample = schedule.named_sample.get();
+        if (!sample && AnswerShapeOf(config_, 0) != AnswerShape::None) {
+            own.data = schedule.features;
+            own.size = own.data.Shape().front();
+            sample = &own;
+        }
+        if (sample) {
             Tensor storage;
-            auto step = TrainingPassBatches::SampleStep(*schedule.named_sample, config_, storage);
+            auto step = TrainingPassBatches::SampleStep(*sample, config_, storage);
             capture = CaptureStep(*model_, *loss_, config_, step, options, module_provenance_);
         } else {
             capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
@@ -5008,7 +5016,7 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
         }
         label_str += "]";
         spdlog::debug("First batch: First label values: {}", label_str);
-    } else {
+    } else if (config_.target.origin != TargetOrigin::Input) {
         spdlog::error("First batch: the labels tensor is empty or invalid");
     }
 

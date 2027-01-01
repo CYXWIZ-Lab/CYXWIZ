@@ -525,7 +525,9 @@ inline bool IsSupportedTrainingMetricContract(
         return true;
     }
     if (config.target.value_kind == TargetValueKind::Continuous) {
-        return IsRegressionTrainingLoss(config.loss_type);
+        // A BCE on rows of shares between 0 and 1.
+        return IsRegressionTrainingLoss(config.loss_type) || config.loss_type == gui::NodeType::BCELoss ||
+               config.loss_type == gui::NodeType::BCEWithLogits;
     }
     if (config.target.value_kind == TargetValueKind::Categorical ||
         config.target.value_kind == TargetValueKind::TokenIds) {

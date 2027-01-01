@@ -401,7 +401,10 @@ enum class TargetOrigin {
     DatasetColumn,
     DatasetStructure,
     GraphGenerated,
-    Environment
+    Environment,
+    // Every loss compares the model with the rows it was given (TOFIX222,
+    // input_as_answer.h): the batch has no label.
+    Input
 };
 
 enum class TargetValueKind {
@@ -643,7 +646,8 @@ struct CompiledLoss {
     float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
     int prediction_pin_id = -1;   // the loss node's Predictions pin
     // The named part its targets read (a paired speech set's); empty: the
-    // Data Input's labels.
+    // Data Input's labels. kDataPart in a batch without named parts: the
+    // rows the model reads (TOFIX222).
     std::string target_part;
     bool target_padded = false;   // that part (or the made target) is padded after each row's steps
     // Targets made inside the model (TOFIX251 251.16a): a Monotonic
@@ -1295,6 +1299,7 @@ inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
 // for a time series (TimeSeriesWindow's target), else `label_column` (the
 // Data Input's).
 inline std::string TrainingLabelColumn(const TrainingConfiguration& config, const std::string& label_column) {
+    if (config.target.origin == TargetOrigin::Input) return {};
     if (!config.target.primary_column.empty()) return config.target.primary_column;
     return config.is_time_series ? "y" : label_column;
 }
@@ -1305,7 +1310,7 @@ inline std::string TrainingLabelColumn(const TrainingConfiguration& config, cons
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,
                                                       const std::string& label_column) {
     std::vector<std::string> columns;
-    if (label_column.empty()) return columns;
+    if (label_column.empty() || config.target.origin == TargetOrigin::Input) return columns;
     columns.push_back(label_column);
     if (UsesTimeToEventTargets(config)) {
         if (!config.target.event_column.empty()) columns.push_back(config.target.event_column);

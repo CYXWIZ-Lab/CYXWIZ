@@ -105,17 +105,30 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
         arrow::DoubleBuilder truth, predicted, errors;
         const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
         const size_t samples = width ? m.regression_truth.size() / width : 0;
+        arrow::DoubleBuilder row_errors;
         for (size_t r = 0; r < view.largest_errors.size() && r < worst_rows; ++r) {
             const size_t i = static_cast<size_t>(view.largest_errors[r]);
+            AppendDatasetRow(dataset_rows, m, i, samples ? samples : m.row_errors.size());
+            if (!m.row_errors.empty()) (void)row_errors.Append(m.row_errors[i]);
+            if (samples == 0) continue;  // its values were not kept
             const double y = m.regression_truth[i * width], p = m.regression_predictions[i * width];
-            AppendDatasetRow(dataset_rows, m, i, samples);
             (void)truth.Append(y);
             (void)predicted.Append(p);
             (void)errors.Append(p - y);
         }
-        out.worst_rows = Make({arrow::field("dataset_row", arrow::int64()), arrow::field("true", arrow::float64()),
-                               arrow::field("predicted", arrow::float64()), arrow::field("error", arrow::float64())},
-                              {Finish(dataset_rows), Finish(truth), Finish(predicted), Finish(errors)}, error);
+        std::vector<std::shared_ptr<arrow::Field>> fields{arrow::field("dataset_row", arrow::int64())};
+        std::vector<std::shared_ptr<arrow::Array>> columns{Finish(dataset_rows)};
+        const auto column = [&](const char* name, arrow::DoubleBuilder& of) {
+            fields.push_back(arrow::field(name, arrow::float64()));
+            columns.push_back(Finish(of));
+        };
+        if (!m.row_errors.empty()) column("row_error", row_errors);
+        if (samples > 0 || m.row_errors.empty()) {
+            column("true", truth);
+            column("predicted", predicted);
+            column("error", errors);
+        }
+        out.worst_rows = Make(std::move(fields), std::move(columns), error);
     } else {
         arrow::StringBuilder truth, predicted;
         arrow::DoubleBuilder confidence;

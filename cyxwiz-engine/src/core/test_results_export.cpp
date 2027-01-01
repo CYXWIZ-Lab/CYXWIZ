@@ -188,7 +188,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
             const std::string n = width == 1 ? "" : " " + std::to_string(k + 1);
             out << ",True" << n << ",Predicted" << n << ",Error" << n;
         }
-        out << "\n";
+        const bool own_errors = m.row_errors.size() == rows;
+        out << (own_errors ? ",Row error\n" : "\n");
         for (size_t i = 0; i < rows; ++i) {
             out << i;
             if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
@@ -196,7 +197,17 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
                 const float y = m.regression_truth[i * width + k], p = m.regression_predictions[i * width + k];
                 out << "," << y << "," << p << "," << (p - y);
             }
+            if (own_errors) out << "," << m.row_errors[i];
             out << "\n";
+        }
+    } else if (m.regression_mode && !m.row_errors.empty()) {
+        // The values were not kept.
+        const bool by_dataset = m.row_ids.size() == m.row_errors.size();
+        out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "") << ",Row error\n";
+        for (size_t i = 0; i < m.row_errors.size(); ++i) {
+            out << i;
+            if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
+            out << "," << m.row_errors[i] << "\n";
         }
     }
     // A time-to-event model's rows: each row's risk.
@@ -257,7 +268,16 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
                                                 m.regression_truth.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))},
                     {"predicted", std::vector<float>(m.regression_predictions.begin() + static_cast<std::ptrdiff_t>(i * width),
                                                      m.regression_predictions.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))}};
+                if (m.row_errors.size() == rows) row["row_error"] = m.row_errors[i];
                 if (m.row_ids.size() == rows) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
+                out_rows.push_back(std::move(row));
+            }
+            j["rows"] = out_rows;
+        } else if (!m.row_errors.empty()) {
+            nlohmann::json out_rows = nlohmann::json::array();
+            for (size_t i = 0; i < m.row_errors.size(); ++i) {
+                nlohmann::json row = {{"row_error", m.row_errors[i]}};
+                if (m.row_ids.size() == m.row_errors.size()) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
                 out_rows.push_back(std::move(row));
             }
             j["rows"] = out_rows;

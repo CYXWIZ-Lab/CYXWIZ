@@ -15,6 +15,7 @@
 #include "dataset_batcher.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
+#include "input_as_answer.h"
 #include "metric_accumulator.h"
 #include "optimizer_step.h"
 #include "pair_recall_collector.h"
@@ -62,6 +63,10 @@ struct TrainingStepInput {
     size_t size = 0;
     bool last = false;
     int64_t ignore_index = -100;  // a token step's padded targets (the run's label policy)
+    // The batch's pictures as the model runs on them, when its answer is
+    // compared with them too (TOFIX222): laid out once, for the forward and the
+    // loss. Null: the forward lays them out.
+    const Tensor* pictures = nullptr;
     // A graph with several losses (TOFIX251 251.15): the targets of the
     // losses after the first, in the losses' order, each with its lengths when
     // padded. The first loss's are `targets` and `target_lengths` above.
@@ -88,7 +93,9 @@ public:
     // `targets` is log1p (251.14); every other run from Batch::labels. Each
     // loss of a graph with several (251.15) gets its own, in the losses' order.
     // A target made inside the model (CompiledLoss::target_made_by, 251.16a)
-    // is read after the forward: ReadMadeTargets.
+    // is read after the forward: ReadMadeTargets. A loss on the rows the model
+    // reads (kDataPart, TOFIX222) gets the batch's own data, as the model gives
+    // it back (AnswerShape).
     TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);
     // A token tagging or causal LM pass: the run's label policy gives the
     // step kind and its ignore_index, the id its padded targets hold; the
@@ -147,6 +154,8 @@ private:
         bool float_targets = false;
         bool log1p_targets = false;
         bool items = false;  // only which rows hold the same thing (a Matching Pairs Loss)
+        AnswerShape data = AnswerShape::None;  // the rows the model reads
+        bool whole = false;                    // rows of one size: their lengths say nothing
         Tensor cast;
         // A target made inside the model (251.16a): the node and pin it
         // leaves, and its value from the step's forward.
@@ -155,8 +164,10 @@ private:
     };
     // `read`'s targets of the current batch, and their lengths when padded;
     // null for a made target (ReadMadeTargets reads it after the forward).
-    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
-                                     std::shared_ptr<const SequenceLengths>& lengths);
+    const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
+                              std::shared_ptr<const SequenceLengths>& lengths) const;
+    // Lays out the batch's pictures when a loss compares them with the model's.
+    void LayOutPictures(const Batch& batch, TrainingStepInput& step);
     // `values` as `read`'s loss reads them: as they are, or cast into
     // `read.cast` (Float32 for a regression loss, then log(1 + target)).
     static const Tensor* AsLossReads(const Tensor& values, TargetRead& read);
@@ -167,6 +178,8 @@ private:
     int64_t ignore_index_ = -100;
     Batch batch_;
     std::vector<TargetRead> reads_ = std::vector<TargetRead>(1);  // one per loss, in the losses' order
+    std::vector<size_t> picture_shape_;  // [H, W, C] when a loss compares pictures with the model's; else empty
+    Tensor pictures_;                    // the current batch's, [H, W, C, N]
 };
 
 // A step's error, named once with its batch (TOFIX251 251.13, design section

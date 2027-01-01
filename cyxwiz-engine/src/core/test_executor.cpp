@@ -7,6 +7,7 @@
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
 #include "classification_decision.h"
+#include "input_as_answer.h"
 #include "label_policy.h"
 #include "model_builder.h"
 #include "training_pass.h"
@@ -418,6 +419,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.regression_predictions.clear();
         m.regression_width = 0;
         m.regression_note.clear();
+        m.row_errors.clear();
         m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
@@ -522,7 +524,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
             const Tensor predictions = EvaluateStep(*model_, config_, batches, step, pass);
-            KeepRowResults(*step.batch, predictions);
+            KeepRowResults(step, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
             read_last = report;
@@ -725,7 +727,50 @@ void TestExecutor::WatchLayerFeatures(bool on) {
     });
 }
 
-void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
+void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions) {
+    const Batch& batch = *step.batch;
+    Tensor values;
+    const Tensor& given = InTargetUnits(config_.loss_type, predictions, values);
+    const size_t rows = batch.size, width = rows > 0 ? given.NumElements() / rows : 0;
+    const auto count = static_cast<dim_t>(rows), size = static_cast<dim_t>(width);
+    const af::array difference = given.GetSemanticArray().as(f32) - step.targets->GetSemanticArray().as(f32);
+    // Pictures as the model runs on them have their rows last.
+    const af::array errors =
+        step.pictures && step.targets == step.pictures
+            ? af::flat(af::sqrt(af::mean(af::moddims(difference * difference, size, count), 0)))
+            : af::flat(af::sqrt(af::mean(af::moddims(difference * difference, count, size), 1)));
+    const Tensor of_rows = Tensor::FromRowMajorFlatArray(errors, {rows});
+    const float* error = of_rows.ReadData<float>();
+
+    const bool whole = width <= TestingMetrics::kMaxKeptRowValues && given.Shape().size() == 2;
+    const float* truth = whole ? step.targets->ReadData<float>() : nullptr;
+    const float* predicted = whole ? given.ReadData<float>() : nullptr;
+    std::vector<std::string> files;
+    const bool known = batch.row_ids.size() == rows;
+    if (row_file_ && known)
+        for (const int64_t row : batch.row_ids) files.push_back(row_file_(row));
+    UpdateMetrics([&](TestingMetrics& m) {
+        m.total_samples += static_cast<int64_t>(rows);
+        if (known) m.row_ids.insert(m.row_ids.end(), batch.row_ids.begin(), batch.row_ids.end());
+        m.row_files.insert(m.row_files.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+        m.row_errors.insert(m.row_errors.end(), error, error + rows);
+        if (!whole) {
+            m.regression_note = "The model gives " + std::to_string(width) + " values a row: each row's error is kept, not its values.";
+            return;
+        }
+        m.regression_width = static_cast<int>(width);
+        m.regression_truth.insert(m.regression_truth.end(), truth, truth + rows * width);
+        m.regression_predictions.insert(m.regression_predictions.end(), predicted, predicted + rows * width);
+    });
+}
+
+void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& predictions) {
+    const Batch& batch = *step.batch;
+    if (UsesContinuousTargetMetrics(config_) && batch.size > 0 && predictions.Shape() == step.targets->Shape() &&
+        AnswersWithRows(config_, RunLosses(config_).front())) {
+        KeepAnsweredRows(step, predictions);
+        return;
+    }
     // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
     // pass's loss and accuracy only; its rows are counted, not kept.
     if (batch.HasFields()) {

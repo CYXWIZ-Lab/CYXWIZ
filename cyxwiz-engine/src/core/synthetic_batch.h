@@ -30,6 +30,7 @@ struct SyntheticBatch {
 //   CrossEntropy / NLL         -> int64 [1]             in [0, num_classes)
 //   BCE / BCEWithLogits        -> float32 [1, num_classes] in {0, 1}
 //   MSE / L1 / SmoothL1 / Huber -> float32 [1, output_size] in [0, 1)
+//   every loss reads the rows the model reads -> none (input_as_answer.h)
 SyntheticBatch MakeSyntheticBatch(const TrainingConfiguration& config,
                                   uint32_t seed = 1337);
 

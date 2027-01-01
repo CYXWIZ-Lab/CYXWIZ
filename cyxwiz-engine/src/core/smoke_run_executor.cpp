@@ -538,8 +538,9 @@ SmokeRunResult SmokeRunExecutor::Run(
 
             result.last_accuracy = batch_metrics.Accuracy();
 
+            const std::vector<size_t>& target_shape = step.targets ? step.targets->Shape() : batch.labels.Shape();
             const auto shape_compatibility = CheckDebugPredictionTargetShapes(
-                predictions.Shape(), batch.labels.Shape(), config.loss_type);
+                predictions.Shape(), target_shape, config.loss_type);
             const bool target_shape_mismatch =
                 shape_compatibility.available && !shape_compatibility.compatible;
             auto loss_record = MakeSmokeRecord(
@@ -557,7 +558,7 @@ SmokeRunResult SmokeRunExecutor::Run(
                 InspectImages(result, *images, batch, predictions, config);
             loss_record.payload["predictions_have_non_finite"] = pred_bad;
             loss_record.payload["prediction_shape"] = predictions.Shape();
-            loss_record.payload["target_shape"] = batch.labels.Shape();
+            loss_record.payload["target_shape"] = target_shape;
             loss_record.payload["prediction_target_shape_check_available"] =
                 shape_compatibility.available;
             loss_record.payload["prediction_target_shapes_compatible"] =

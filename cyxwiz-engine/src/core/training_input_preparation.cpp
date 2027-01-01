@@ -99,7 +99,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         for (const auto& link : links) {
             if (loss.inputs.size() < 2 || link.to_pin != loss.inputs[1].id) continue;
             for (const auto& from : nodes)
-                if (from.id == link.from_node && gui::HasSavedPins(from))
+                if (from.id == link.from_node && from.type == gui::NodeType::DataLoader)
                     for (const auto& pin : from.outputs)
                         if (pin.id == link.from_pin) return pin.type == gui::PinType::Labels;
         }

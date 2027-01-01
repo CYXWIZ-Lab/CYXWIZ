@@ -8,6 +8,7 @@
 
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
+#include "../core/column_role_exclusions.h"
 #include "../core/data_registry.h"
 #include "../core/held_training_input.h"
 #include "../core/label_column_resolver.h"
@@ -384,6 +385,7 @@ std::vector<MissingValuesBlock> FindMissingTrainingValues(cyxwiz::DataRegistry& 
         const std::string label = cyxwiz::ResolveRuntimeLabelColumn(train_table, requested, config, &nodes).column;
         std::vector<std::string> targets = cyxwiz::TrainingTargetColumns(config, label);
         std::vector<std::string> excluded = config.excluded_feature_columns;
+        if (targets.empty() && !label.empty()) cyxwiz::KeepOutColumn(label, excluded);
         // Pins with names: only what the wired ones read.
         const auto schema = config.loader_pins.OfTable() ? cyxwiz::TabularDatasetSchema(train_table) : nullptr;
         if (schema) {

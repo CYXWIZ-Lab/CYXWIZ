@@ -403,6 +403,9 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                     (UsesSoundTargets(config) ? "sound the graph learns to take noise out of"
                                               : "paired speech, given on its Data Loader's named pins") +
                     ", and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
+    if (config.target.origin == TargetOrigin::Input)
+        return fail("the model learns the rows it reads, and cross-validation scores each fold by a column to predict: "
+                    "train it with Train and its Data Split");
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
@@ -1368,7 +1371,7 @@ AllRowsTable MarkAllRows(const TrainingConfiguration& config, const std::shared_
         auto marked = config.dataset_roles.test.IsSupplied()
                           ? split_partition_detail::AppendPartitionColumn(
                                 table, std::vector<int8_t>(static_cast<size_t>(table->num_rows()), kFoldTrain))
-                          : AddSplitPartitionColumn(table, SharedSplitOptions(config, label_column, "Train on all rows"));
+                          : AddSplitPartitionColumn(table, SharedSplitOptions(config, label_column, "Train on all rows", table->schema()));
         if (!marked.ok()) {
             out.error = "the training, validation and test split could not be prepared: " + marked.status().message();
             return out;

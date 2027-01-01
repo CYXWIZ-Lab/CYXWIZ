@@ -41,9 +41,17 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfig
 TrainingPassBatches::TrainingPassBatches(const TrainingConfiguration& config) {
     const std::vector<CompiledLoss> losses = RunLosses(config);
     reads_.assign(losses.size(), TargetRead{});
-    if (!config.HasFields()) return;
+    if (!config.HasFields()) {
+        for (size_t i = 0; i < losses.size(); ++i) {
+            reads_[i].data = AnswerShapeOf(config, i);
+            if (reads_[i].data == AnswerShape::Pictures) picture_shape_ = config.input_shape;
+        }
+        return;
+    }
     for (size_t i = 0; i < losses.size(); ++i) {
         reads_[i].part = losses[i].target_part;
+        reads_[i].data = AnswerShapeOf(config, i);
+        reads_[i].whole = AnswersWithRows(config, losses[i]);
         reads_[i].float_targets = losses[i].continuous;
         reads_[i].log1p_targets = losses[i].continuous && LossTargetsLog1p(losses[i].params);
         reads_[i].items = LossComparesPairs(losses[i].type);
@@ -80,8 +88,25 @@ const Tensor* TrainingPassBatches::AsLossReads(const Tensor& values, TargetRead&
     return &values;
 }
 
-const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
+void TrainingPassBatches::LayOutPictures(const Batch& batch, TrainingStepInput& step) {
+    if (picture_shape_.empty()) return;
+    pictures_ = SpatialBatchFromRows(batch.data, picture_shape_);
+    step.pictures = &pictures_;
+}
+
+const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read,
+                                               std::shared_ptr<const SequenceLengths>& lengths) const {
     lengths = nullptr;
+    // The batch's own rows; pictures as one row of numbers where the model
+    // gives them so.
+    const auto as_the_model_gives = [&read](const Tensor& rows) {
+        const std::vector<size_t>& shape = rows.Shape();
+        if (read.data != AnswerShape::Flat || shape.size() < 3) return &rows;
+        read.cast = rows.Reshape({shape.front(), rows.NumElements() / shape.front()});
+        return static_cast<const Tensor*>(&read.cast);
+    };
+    if (!read.part && read.data != AnswerShape::None)
+        return read.data == AnswerShape::Pictures ? &pictures_ : as_the_model_gives(batch.data);
     // A target made inside the model (251.16a): one count per character, 0
     // on the padded ones, so its lengths are the text's. Its values come
     // after the forward (ReadMadeTargets).
@@ -108,9 +133,9 @@ const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& r
     if (read.items && part->HasItems()) return &part->items;
     // A padded part's lengths, one object for the step's loss forward and
     // backward and its metrics (the mask made once, on the device).
-    lengths = part->HasLengths() ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))
+    lengths = part->HasLengths() && !read.whole ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))
                                  : nullptr;
-    return AsLossReads(part->values, read);
+    return as_the_model_gives(*AsLossReads(part->values, read));
 }
 
 void TrainingPassBatches::ReadMadeTargets(const IExecutableModel& model, TrainingStepInput& step) {
@@ -137,7 +162,13 @@ TrainingStepInput TrainingPassBatches::SampleStep(const Batch& batch, const Trai
     step.size = batch.size;
     step.last = true;
     auto& read = binding.reads_.at(0);
-    step.targets = ReadTargets(batch, read, step.target_lengths);
+    if (read.data == AnswerShape::Pictures) {
+        binding.LayOutPictures(batch, step);
+        storage = std::move(binding.pictures_);
+        step.pictures = step.targets = &storage;
+        return step;
+    }
+    step.targets = binding.ReadTargets(batch, read, step.target_lengths);
     if (step.targets == &read.cast) {
         storage = std::move(read.cast);
         step.targets = &storage;
@@ -166,6 +197,7 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
+    LayOutPictures(batch_, step);
     step.targets = ReadTargets(batch_, reads_.front(), step.target_lengths);
     for (size_t i = 1; i < reads_.size(); ++i) {
         TrainingStepInput::LossTarget target;
@@ -279,6 +311,7 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
                                          : nullptr);
         }
     }
+    if (step.pictures) return model.Forward(*step.pictures);
     if (step.Rows()) return ForwardRows(model, config, *step.batch);
     return model.Forward(step.batch->data);
 }
@@ -409,7 +442,8 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
             // A padded target: only each row's real steps count (251.14).
             sums.AddMaskedRegression(predictions, *step.targets, *step.target_lengths);
         } else if (regression_) {
-            sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
+            Tensor values;
+            sums.AddRegression(InTargetUnits(config_.loss_type, predictions, values), *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
             sums.AddCounts(BuildClassificationDecisionScalar(

@@ -28,6 +28,8 @@ inline constexpr const char* kTestPredictionsClassNamesKey = "class_names";
 inline constexpr const char* kTestPredictionsClassNamesJsonKey = "class_names_json";
 inline constexpr const char* kTestPredictionsLossKey = "test_loss";
 inline constexpr const char* kTestPredictionsSecondsKey = "seconds";
+// Where a regression's rows are kept by their error alone (row_error).
+inline constexpr const char* kTestPredictionsMaeKey = "mae";
 inline constexpr const char* kTestPredictionsPartialKey = "partial";
 // The active model's serial (ActiveModelInfo::serial, as text) when the test
 // ran: a decision boundary draws these rows only for that same model.
@@ -45,6 +47,7 @@ struct TestPredictionsSource {
     // Each row's file (images); a "file" column after row_id when one per row.
     std::vector<std::string> files{};
     uint64_t model_serial = 0;  // written when not 0
+    std::optional<double> mae{};
 };
 
 // Read a complete column of integer IDs without rounding through double.
@@ -71,9 +74,12 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
 // A regression test: row_id (when known), then per target "true_value",
 // "predicted_value" and "error" (predicted - true); with several targets
 // "true_<i>", "predicted_<i>", "error_<i>". `truth` and `predicted` are
-// row-major [samples][width].
+// row-major [samples][width]. `row_errors`, one a row, goes before them as
+// "row_error" (TestingMetrics::row_errors), and is a table of its own when the
+// values were not kept.
 std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<float>& truth,
                                                               const std::vector<float>& predicted, int width,
-                                                              const TestPredictionsSource& source = {});
+                                                              const TestPredictionsSource& source = {},
+                                                              const std::vector<float>& row_errors = {});
 
 }  // namespace cyxwiz

@@ -2,6 +2,7 @@
 
 #include "frozen_layers.h"
 #include "graph_compiler.h"
+#include "input_as_answer.h"
 #include "loss_node_types.h"
 #include "matching_pairs.h"
 #include "noise_removal.h"
@@ -578,7 +579,7 @@ private:
             }
         const CompiledFieldPin* const sound = config_.SoundField();
         const bool features = part == kInputPart || (sound && part == sound->name && UsesSoundTargets(config_));
-        if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
+        if ((kind == CutValueKind::Input && features) || (kind == CutValueKind::Target && part == kInputPart)) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
 
@@ -717,7 +718,11 @@ private:
                 loss.unit = (std::max)(loss.unit, target.unit.value_or(0));
                 ReadOutput(target.unit.value(), target.output, CutValueKind::Target, {loss.unit, l, false});
             } else {
-                loss.target_part = compiled.target_part.empty() ? kLabelsPart : compiled.target_part;
+                // The rows a batch without named parts gives the model are that
+                // loss's targets too (TOFIX222).
+                loss.target_part = compiled.target_part.empty()                            ? kLabelsPart
+                                   : !config_.HasFields() && LearnsItsInput(config_, compiled) ? kInputPart
+                                                                                               : compiled.target_part;
                 ReadBatch(CutValueKind::Target, loss.target_part, {loss.unit, l, false});
                 if (loss.target_part == kLabelsPart) DescribeLabels(compiled);
             }

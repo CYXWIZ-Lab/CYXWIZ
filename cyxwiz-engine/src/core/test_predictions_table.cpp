@@ -70,6 +70,7 @@ std::shared_ptr<arrow::Table> MakeTable(const TestPredictionsSource& source, con
     }
     if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, std::to_string(*source.loss));
     if (source.seconds > 0.0) put(kTestPredictionsSecondsKey, std::to_string(source.seconds));
+    if (source.mae && std::isfinite(*source.mae)) put(kTestPredictionsMaeKey, std::to_string(*source.mae));
     if (source.partial) put(kTestPredictionsPartialKey, "true");
     if (source.model_serial != 0) put(kTestPredictionsModelSerialKey, std::to_string(source.model_serial));
     std::shared_ptr<arrow::KeyValueMetadata> metadata;
@@ -136,15 +137,23 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
 
 std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<float>& truth,
                                                               const std::vector<float>& predicted, int width,
-                                                              const TestPredictionsSource& source) {
-    if (width < 1 || truth.empty() || truth.size() != predicted.size() || truth.size() % static_cast<size_t>(width))
-        return nullptr;
-    const size_t targets = static_cast<size_t>(width);
-    const size_t rows = truth.size() / targets;
+                                                              const TestPredictionsSource& source,
+                                                              const std::vector<float>& row_errors) {
+    const bool values = width >= 1 && !truth.empty() && truth.size() == predicted.size() && truth.size() % static_cast<size_t>(width) == 0;
+    if (!values && (row_errors.empty() || !truth.empty())) return nullptr;
+    const size_t targets = values ? static_cast<size_t>(width) : 0;
+    const size_t rows = values ? truth.size() / targets : row_errors.size();
 
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> columns;
     if (!AddRowIds(source, rows, fields, columns)) return nullptr;
+    if (row_errors.size() == rows) {
+        arrow::DoubleBuilder errors;
+        for (const float error : row_errors)
+            if (!errors.Append(error).ok()) return nullptr;
+        fields.push_back(arrow::field("row_error", arrow::float64()));
+        columns.push_back(Finish(errors));
+    }
     for (size_t t = 0; t < targets; ++t) {
         const std::string suffix = targets == 1 ? "_value" : "_" + std::to_string(t);
         arrow::DoubleBuilder true_values;

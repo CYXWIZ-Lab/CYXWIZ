@@ -587,6 +587,7 @@ const char* TargetFormName(TargetForm form) {
         case TargetForm::ClassIndex: return "class_index";
         case TargetForm::OneHot: return "one_hot";
         case TargetForm::Float: return "float";
+        case TargetForm::None: return "none";
     }
     return "class_index";
 }
@@ -595,6 +596,7 @@ TargetForm TargetFormFrom(const std::string& name) {
     if (name == "class_index") return TargetForm::ClassIndex;
     if (name == "one_hot") return TargetForm::OneHot;
     if (name == "float") return TargetForm::Float;
+    if (name == "none") return TargetForm::None;
     throw std::runtime_error("unknown target form '" + name + "'");
 }
 

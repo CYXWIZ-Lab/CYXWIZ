@@ -72,6 +72,7 @@ struct PartFormat {
     // PaddedBatchSteps rounds the steps with `multiple` and `above`.
     bool steps = false;
     size_t longest = 1;  // the most steps of any row the run reads (after Cut after)
+    size_t shortest = 0;  // the fewest, where the reader counts them (number lists)
     size_t multiple = 1, above = 0;
     double filler = 0.0;  // what shorter rows are filled up with
     // The values are ids from 0 to below this, for an Embedding or a loss that
@@ -79,6 +80,7 @@ struct PartFormat {
     size_t ids = 0;
 
     size_t RowBytes() const;  // of one step, or of a row without steps
+    bool OneLength() const { return shortest == longest; }  // every row has as many steps
 };
 
 // A text as ids of a vocabulary: the ids of `text` appended to `ids`.
@@ -169,7 +171,8 @@ public:
         return false;
     }
 
-    // Random changes are made to its Train rows, drawn from BatchRows::draws.
+    // Random changes are made to its Train rows, drawn from BatchRows::draws (or,
+    // beside a pin with other random steps, by the batch's round and first).
     // Known before Prepare.
     virtual bool Draws() const { return false; }
     // What a Train batch of `rows` rows draws, drawn and left: a resumed run

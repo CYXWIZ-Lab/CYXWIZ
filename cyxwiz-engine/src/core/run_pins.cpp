@@ -490,7 +490,13 @@ std::vector<PinRefusal> PinFormatRefusals(const TrainingConfiguration& config, s
     // What each loss reads from it, against what the model gives that loss. One
     // that compares pairs asks it only which rows are the same.
     for (const CompiledLoss& loss : config.losses) {
-        if (loss.target_made_by || loss.target_part != of.name || loss.output_size == 0 || format.steps || LossComparesPairs(loss.type)) continue;
+        if (loss.target_made_by || loss.target_part != of.name || loss.output_size == 0 || (format.steps && loss.target_padded) || LossComparesPairs(loss.type)) continue;
+        if (format.steps && !format.OneLength()) {
+            refusals.push_back({LossName(loss) + " was compiled for lists of one length, and the pin '" + of.name + "' now gives " +
+                                    std::to_string(format.shortest) + " to " + std::to_string(format.longest) + " numbers a row: compile the graph again.",
+                                loss.node_id, loss.label});
+            continue;
+        }
         if (UsesClassIndexTargets(loss.type) && format.ids > loss.output_size && of.from != DataPin::From::Label) {
             refusals.push_back({LossName(loss) + " learns the " + std::to_string(format.ids) + " values of the pin '" + of.name +
                                     "', and the model gives " + std::to_string(loss.output_size) + " numbers for them: set the last layer's units to " +

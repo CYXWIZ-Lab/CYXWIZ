@@ -6685,6 +6685,14 @@ target_link_libraries(test_picture_pins PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_picture_pins PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_picture_pins)
 
+# ===== Test: a model that learns to give its own input back: compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_input_as_answer
+    tests/test_input_as_answer.cpp
+)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_input_as_answer)
+
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
     tests/test_data_columns_presentation.cpp
@@ -11367,6 +11375,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_pins_batcher
     test_pins_training
     test_picture_pins
+    test_input_as_answer
     test_data_columns_presentation
     test_table_head
     test_data_input_dialog
