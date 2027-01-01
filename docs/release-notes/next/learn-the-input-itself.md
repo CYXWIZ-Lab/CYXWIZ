@@ -1,0 +1,14 @@
+kind: added
+area: training
+page: user-guide/training/learn-the-input-itself.md
+
+**A model can learn to give its own input back.** Wire one pin of the Data Loader to the model and to the loss's **Targets**: the Data of a table or a folder of pictures, or a Numbers or Picture pin with a name. No label is needed.
+
+- The answer is what the model sees, after the steps behind the pin and after Normalize.
+- MSE, L1, Smooth L1 and Huber Loss compare the rows; so do BCE and BCE with Logits when every value is between 0 and 1. Compile gives the size the last layer needs.
+- Compile warns when the model can simply copy its input: no layer is narrower than a row, or a skip goes around the one that is.
+- Run Test gives each row its own **Row error**. The results list the largest first, and the table `test_predictions` has it as `row_error`.
+- A column with two pins, one with a noise step into the model and one clean to **Targets**, teaches a model to clean rows. Two Picture pins now crop and flip a row alike even when one has more steps than the other.
+- **Save as Python** writes the same training loop.
+- The pattern **Basic Autoencoder** is ready. A node's name, such as "Autoencoder" or "VAE", no longer stops a graph.
+- A new example, `examples/cyxgraph/odd_readings/`, finds the odd readings of a pump without a label.

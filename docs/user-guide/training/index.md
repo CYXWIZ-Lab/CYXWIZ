@@ -89,6 +89,8 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Train a model to give its own input back](learn-the-input-itself.md): learn
+  from rows without a label, and find the odd ones by their error.
 - [Load recordings with their text](speech-data.md): a table of recordings
   and the text spoken in each (paired speech), checked row by row, and
   trained and tested through its Data Loader's named pins.

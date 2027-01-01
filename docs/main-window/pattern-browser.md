@@ -91,6 +91,7 @@ Patterns come in two kinds.
 | SAC (MLP 256-256), TD3 (MLP 400-300) | Full graph | No data: an Environment with continuous actions (a MuJoCo task, its plugin loaded); a Policy Head and a Q Head |
 | Conv-BN-ReLU Block, Residual Block | Block | A feature map [height, width, channels]; the Residual Block's input must have `filters` channels |
 | Multi-Head Attention Block | Block | A sequence [length, d_model] |
+| Basic Autoencoder | Block | A row of `input_size` numbers or a picture of as many values, between 0 and 1. Wire the Data Loader's **Data** to its first layer and to **Targets** of your loss: see [Train a model to give its own input back](../user-guide/training/learn-the-input-itself.md) |
 
 The column names (`label`, `text`, `next`) are only where the patterns start:
 change them in the Data Input dialog to match your file.
@@ -129,7 +130,6 @@ the reason on hover and in the open card; their Insert button stays off:
 | Pattern | Needs |
 | --- | --- |
 | DCGAN, Basic GAN | Training a generator against a discriminator (GAN training) |
-| Basic Autoencoder | Training against the input itself (a reconstruction target) |
 | VAE Encoder, VAE Decoder | VAE sampling and the KL term |
 | U-Net | Segmentation masks as labels (one class per pixel) |
 | LSTM Seq2Seq | Two-input sequence-to-sequence training (an encoder input and a shifted decoder input) |

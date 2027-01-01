@@ -104,6 +104,11 @@ The list is saved with the graph. A wire belongs to its pin, not to a place:
 it stays when the list is ordered again, when a pin is added and when a pin
 gets another name. Undo puts a removed pin and its wires back.
 
+A pin may go to the model and to a loss's **Targets** at the same time. The model
+then learns to give that input back, and the run needs no label: see [Train a model
+to give its own input back](../user-guide/training/learn-the-input-itself.md). Rows
+with a length of their own, texts and sounds, cannot be their own answer.
+
 Every wired pin trains: a run reads the columns of the wired pins and no
 others, so a pin nothing is wired to costs nothing. A graph can read several
 inputs and learn several answers of one table, with a loss for each answer.
@@ -133,8 +138,9 @@ pictures and the other columns of the same rows.
   **Resize** first (pictures of one batch need one size), then any crop, flip,
   color or filter step and **Normalize**. They change only what that pin gives.
 - Steps that change a picture at random do so on the Train rows, with a new draw
-  each epoch. Two Picture pins of a graph with the same steps get the same
-  draws for a row, so a picture and its mask are cropped and flipped alike.
+  each epoch. Two Picture pins of a graph get the same draws for a row in the
+  random steps they share, so a picture and its mask are cropped and flipped alike,
+  also when one of them has a noise step more.
 - A picture can be the answer too. Wire its pin to the **Targets** of a loss that
   compares numbers, such as MSE Loss, and end the model on pictures of the same
   size: a Conv2D with as many filters as the answer has channels, and no Flatten.

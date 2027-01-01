@@ -58,6 +58,7 @@ at training start.
 | Two classes or several yes/no labels | **BCE with Logits** | One logit per label |
 | Same, from probabilities | **BCE Loss** | Probabilities in 0 to 1 |
 | Numbers (regression) | **MSE Loss**; **L1 Loss** or **Smooth L1 Loss** / **Huber Loss** when outliers would dominate | One value per target |
+| The model's own input, without a label | **MSE**, **L1**, **Smooth L1** or **Huber Loss**; **BCE Loss** or **BCE with Logits** when every value is between 0 and 1 | As many values as a row. See [Train a model to give its own input back](learn-the-input-itself.md) |
 | Masks (segmentation) | **Soft Dice Loss**, **Tversky Loss**, **Jaccard / IoU Loss** | Probability masks, same shape as the targets |
 | A label per token (tagging, language models) | **CrossEntropy / Token CE** | Token logits |
 | Embeddings, pairs and triplets | **Contrastive Loss**, **Cosine Embedding Loss**, **Triplet Loss** | See [Metric learning](metric-learning.md) |
