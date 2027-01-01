@@ -298,6 +298,18 @@ int main() {
         Check(v.data && v.data->label == "cat_dog" && !v.data->loaded &&
                   v.data->note.rfind("Not loaded", 0) == 0,
               "data row: the image folder, not loaded: " + (v.data ? v.data->label : std::string("none")));
+
+        // A CyxCloud file is chosen too, also when an older local choice is still kept.
+        nodes[0].parameters["source_type"] = "cloud";
+        nodes[0].parameters["cloud_file_name"] = "readings.parquet";
+        v = Build(in);
+        Check(v.data && v.data->label == "readings.parquet" && !v.data->loaded &&
+                  v.data->note.rfind("In CyxCloud", 0) == 0,
+              "data row: the CyxCloud file: " + (v.data ? v.data->label + ", " + v.data->note : std::string("none")));
+        nodes[0].parameters.erase("cloud_file_name");
+        v = Build(in);
+        Check(v.data && v.data->label == "No file chosen" && v.data->note.rfind("Open the dialog", 0) == 0,
+              "data row: CyxCloud without a file: " + (v.data ? v.data->label : std::string("none")));
     }
 
     // ---- MSE: custom editor route keeps truths available by key ------------
