@@ -136,7 +136,7 @@ strip at the top of the window (**Dismiss** closes it) and in the Console.
 | --- | --- |
 | Sign in to reserve a node. | Not signed in, or the saved session expired |
 | Its owner uses it now. | The node is busy with its owner's own work; choose another one, or look again in some minutes |
-| Node rejected connection: Invalid or expired auth token | The node and the central server use different P2P secrets, or the reservation is over |
+| Node rejected connection: Invalid or expired auth token | The reservation is over, or the node and the central server are of different versions |
 | node '...' is a data preparation step | Prepare the data in the Engine first; see [Limits](limits.md#graphs) |
 | '...' uses a file (...) | A setting of that node names a file, for example word vectors or starting weights. A server node gets only the datasets; clear the setting or train on this computer |
 | Embedding Output '...' writes its file on the computer that trains | A server node does not send that file back. Remove the node or train on this computer |

@@ -149,7 +149,6 @@ network:
   server_ca_file: ""                          # private CA (PEM) for an https:// server
   central_server: localhost:50051
   auth_api_url: http://127.0.0.1:3002/api
-  p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
   deployment_address: 127.0.0.1:50056
@@ -174,7 +173,6 @@ logging:
 | `network.cyxwiz_server` | empty | The [server address](../server-address.md). When set it decides `central_server` and `auth_api_url`. |
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
-| `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
 | `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |

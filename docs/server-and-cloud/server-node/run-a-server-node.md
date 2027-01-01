@@ -35,55 +35,40 @@ listed for others to reserve.
   in the window under **Settings > CyxWiz server**. The forms are on
   [The server address](../server-address.md). `--central-server=ADDR` sets
   the central server alone (default `localhost:50051`).
-- **The P2P secret file** (`--p2p-secret-file=PATH`, or
-  `network.p2p_secret_file` in the config). The file holds the secret the
-  central server signs the Engine's tokens with; the node checks each Engine
-  connection against it. The daemon does not start without it. Outside
-  Windows the file must be readable by its owner only. A secret on the
-  command line (`--p2p-secret=`) is refused, because every user of the
-  machine can read the process list.
 - **A CyxWiz account**: you sign in to it in the window or with
   `cyxwiz-node sign-in`, and the node is registered to it.
 
+There is no secret to copy. The node checks every job's ticket with a public key
+that it gets from the central server when it registers.
+
 ## Start the node
 
-1. Save the secret in a file (once):
+1. Start the daemon:
 
    ```powershell
-   Set-Content -NoNewline -Path p2p.secret -Value '<P2P secret>'
-   ```
-
-   ```bash
-   printf '%s' '<P2P secret>' > p2p.secret && chmod 600 p2p.secret
-   ```
-
-2. Start the daemon:
-
-   ```powershell
-   .\cyxwiz-server-daemon.exe --server=https://cloud.example.com --p2p-secret-file=p2p.secret
+   .\cyxwiz-server-daemon.exe --server=https://cloud.example.com
    ```
 
    It logs the address of each service it opens and ends with "Server Daemon
    is ready!".
-3. Start the window: `.\cyxwiz-server-gui.exe`. When no node runs yet, it
+2. Start the window: `.\cyxwiz-server-gui.exe`. When no node runs yet, it
    says so, and **Start the node** starts it in the background. It uses only the
-   settings file that step 2 would find in this folder, and none of the options of
-   step 2. So write the secret's file and the server into the settings file
+   settings file that step 1 would find in this folder, and none of the options of
+   step 1. So write the server into the settings file
    (`config/server_config.yaml`) first:
 
    ```yaml
    network:
      cyxwiz_server: https://cloud.example.com
-     p2p_secret_file: ../p2p.secret   # from the folder of this file
    ```
 
-4. Sign in with your CyxWiz account. See [Sign in](sign-in.md).
-5. On the **Devices** page, choose the devices, memory and threads to lend
+3. Sign in with your CyxWiz account. See [Sign in](sign-in.md).
+4. On the **Devices** page, choose the devices, memory and threads to lend
    and click **Apply**. The node registers with the central server; from
    then on it is listed in the Engine's **Server Connection** window. Jobs
    train only on what you lend: see [What you lend](settings.md#what-you-lend).
 
-Without a desktop, use the commands in place of steps 3 to 5; see
+Without a desktop, use the commands in place of steps 2 to 4; see
 [Server node commands](commands.md):
 
 ```bash
@@ -117,7 +102,7 @@ off the network for longer, lend none of its devices.
 [Start the server node with the computer](start-with-the-computer.md).
 
 On another machine of your network, start the daemon there with the same
-server address and its own copy of the secret file.
+server address.
 
 ## Options
 
@@ -125,7 +110,6 @@ server address and its own copy of the secret file.
 | --- | --- | --- |
 | `--server=ADDR` | none | The one server address (sets central and sign-in). The window then shows it and offers [no other one](settings.md#the-windows-settings) |
 | `--central-server=ADDR` | `localhost:50051` | The central server alone; overrides `--server` for central |
-| `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
 | `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon, and so does a settings file that cannot be read. |
 | `--ipc-address=ADDR` | `localhost:50054` | Where the window and the commands connect. It does not check who asks, so [keep it on this machine](../../security/server-node-hardening.md#harden-the-node-now) |
 | `--http-port=PORT` | `8082` | The [HTTP API](http-api.md) for the models it serves, on this machine only unless `network.http_api_address` says otherwise |
@@ -243,9 +227,10 @@ is away the log says so once, and then once an hour.
 1. A user reserves the node in the Engine (**Deploy > Connect to
    Server...**). The central server marks the node busy and gives the Engine
    a token naming the reservation, this node and when the reservation ends.
+   Only the central server can sign one.
 2. The Engine connects to the node's P2P port (50052) with that token. The
-   node checks the token's signature with the P2P secret and refuses an
-   invalid or expired one ("Invalid or expired auth token"). Logs carry no
+   node checks the signature with the server's public key and refuses an
+   invalid or expired token ("Invalid or expired auth token"). Logs carry no
    token text: the node logs the job id, the Engine's version and address,
    and whether the token was accepted; the Engine logs the node and when the
    token ends. A log file can be shared without a credential in it.
@@ -399,7 +384,7 @@ stopped this job".
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, reserve it again. |
+| Engine: "Invalid or expired auth token" | The reservation is over, or the node registered under another id since: reserve it again. If it goes on, the node and the central server are of different versions: update both. |
 | The node is not in the Engine's list | Its state says why: see [How the node is doing](#how-the-node-is-doing). |
 | `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-node check-devices` while the node runs, `cyxwiz-server-daemon --verify-devices` while it does not (or Engine **Preferences > Devices**, or the installer: a node that runs counts their results after a restart). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "This node cannot train now" | A device the owner lent no longer passes its check, for example after a driver update. The node's state says which: check the devices (`cyxwiz-node check-devices`), or choose again what you lend. |
@@ -415,8 +400,7 @@ stopped this job".
 | The daemon exits: "... cannot be read, for the reason above" | The settings file has a fault; the line before names the place. The node does not start with other settings than yours. |
 | Nobody reaches the node when nobody uses the computer | The computer went to sleep. The node [keeps it awake](start-with-the-computer.md#the-computer-stays-awake) on its cable only; a closed lid still sends it to sleep. |
 | The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
-| The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
-| The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
+| The log says that `network.p2p_secret_file` is no longer used | That setting is from before 1.0.8 and does nothing. Take it out, and delete the secret's file. |
 | The daemon exits: "Failed to start the service for the window and the commands on localhost:50054; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one (`cyxwiz-node stop`), or keep using it. |
 | The daemon exits: "Failed to start the job service on 0.0.0.0:50052; is the port in use ..." | Another program has the port for jobs. End it, or give the node another one with `network.p2p_address`. |
 | **Apply** says "The node is not online yet", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays without a connection, check the network and the server address. |

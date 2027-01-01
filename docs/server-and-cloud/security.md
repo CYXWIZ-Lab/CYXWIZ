@@ -24,8 +24,8 @@ machines and networks you control, for people you trust.
 
 - **Reserved training sessions.** The Engine connects to a node's P2P port
   with a token the central server signed for that reservation. The node
-  checks the signature with the P2P secret and refuses a missing, invalid or
-  expired token. The session ends at the reservation's end time on the
+  checks the signature with the server's public key, which makes no token, and
+  refuses a missing, invalid or expired one. The session ends at the reservation's end time on the
   node's own clock: the node checkpoints and stops a running job, and an
   extension only moves that time when a new signed token says so.
 - **A job and its model belong to one reservation.** Only the Engine that
@@ -36,8 +36,6 @@ machines and networks you control, for people you trust.
 - **Nothing stays for good.** The node deletes a job's data when the job ends,
   its model when the reservation's token has run out (five minutes after the
   reservation), and the checkpoints of an unfinished job after seven days.
-- **The P2P secret** is read only from a file kept to its owner; the daemon
-  refuses a secret on the command line or in the config file.
 - **No user code runs on a node.** A graph arrives as node types and
   parameters. A graph or model with an extension node (a C++ plugin node or
   a Python node) is refused, and data preparation steps the node cannot run
@@ -68,10 +66,9 @@ machines and networks you control, for people you trust.
 2. Create an ordinary user for the daemon and start it as that user.
 3. In the firewall, allow 50052 from the machines whose Engines will train
    here. The other ports answer this machine only. See [Ports](ports.md).
-4. Keep the P2P secret file readable by that user only.
-5. Prefer a private network or a VPN between the Engine, the node and the
+4. Prefer a private network or a VPN between the Engine, the node and the
    server side, and an `https://` server address.
-6. Stop the daemon when you are not lending the machine.
+5. Stop the daemon when you are not lending the machine.
 
 ## Report a problem
 

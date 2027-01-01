@@ -27,7 +27,7 @@ command line can change each address.
 
 | Port | Service | Bound to | Checks the caller |
 | --- | --- | --- | --- |
-| 50052 | P2P job service: the Engine connects here to send a job | `0.0.0.0` | Yes: a reservation token signed with the P2P secret |
+| 50052 | P2P job service: the Engine connects here to send a job | `0.0.0.0` | Yes: a token for one reservation, signed by the central server |
 | 50054 | IPC for the node's own GUI | `localhost` | No (local only) |
 | 50056 | Deployment service | `127.0.0.1` | No (local only) |
 | 50057 | Inference service (gRPC) | `127.0.0.1` | No (local only) |
@@ -41,17 +41,17 @@ jobs that use cloud datasets, to the CyxCloud gateway.
 
 **Engine connections (port 50052).** Every connection must carry a token the
 central server issued for one reservation, naming this node and the end of
-the reservation. The node checks its signature with the **P2P secret**, its
+the reservation. The node checks its signature, its
 expiry, the job and the node id, and refuses anything else ("Invalid or
-expired auth token"). With no validator configured, the node refuses every
+expired auth token"). Until the central server has told it the key, the node refuses every
 token. Commands sent later on the connection, such as a reservation
 extension, are checked the same way.
 
-**The P2P secret.** The daemon does not start without it. It reads the
-secret from a file (`--p2p-secret-file=` or `network.p2p_secret_file`), never
-from the config itself, and outside Windows refuses a file that other users
-can read. Passing the secret on the command line is refused, because every
-user of the machine could read it in the process list.
+**Who can sign a token.** The central server alone: its private key (Ed25519)
+never leaves it. A node gets the public key when it registers, and again with
+every heartbeat. That key checks tokens and cannot make one, so the owner of one
+node has nothing that opens another. Connect the node to the server over
+`https://`: without it, somebody in between could give the node a key of their own.
 
 **Sign-in.** The daemon signs itself in with your CyxWiz account: with a code
 that you allow on the website, so that no password is typed on the machine, or
@@ -95,10 +95,8 @@ State these to anyone who sends jobs to your node:
 3. **Keep the IPC port local.** Leave `network.ipc_address` (`--ipc-address`) at
    `localhost:50054`. The port does not check who asks, and whoever reaches it
    steers the node. The daemon's log warns at start when it answers other machines.
-4. **Protect the secret file.** Readable by the daemon's user only
-   (`chmod 600` on Linux and macOS; on Windows, restrict the file's
-   permissions to that user). Rotate it with the central server's operator
-   if it may have leaked.
+4. **Use an `https://` server address.** The sign-in and the key that the node
+   checks tokens with come from there.
 5. **Check the machine** with `cyxwiz-server-daemon --doctor` before you lend
    it, and keep the node on the newest release (see
    [Support and versions](../about/support-and-versioning.md)).

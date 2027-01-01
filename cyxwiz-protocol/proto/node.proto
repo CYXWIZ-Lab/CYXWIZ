@@ -163,6 +163,9 @@ message RegisterNodeResponse {
   string node_id = 2;
   string session_token = 3;
   Error error = 4;
+  // What the node checks the Engines' tickets with: Ed25519 public keys (PEM).
+  // They make no ticket; only the server can.
+  repeated string ticket_keys = 5;
 }
 
 // Node heartbeat
@@ -178,6 +181,7 @@ message HeartbeatResponse {
   repeated string jobs_to_cancel = 3;
   Error error = 4;
   int64 reserved_until = 5;  // Unix time; the node hears it before the first job comes. 0: nobody has it
+  repeated string ticket_keys = 6;  // as in RegisterNodeResponse: the ones that count from now on
 }
 
 // Job assignment (Central Server -> Server Node)

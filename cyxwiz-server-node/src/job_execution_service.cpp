@@ -71,19 +71,10 @@ JobExecutionServiceImpl::~JobExecutionServiceImpl() {
 void JobExecutionServiceImpl::Initialize(
     std::shared_ptr<cyxwiz::servernode::JobExecutor> executor,
     const std::string& central_server_address,
-    const std::string& node_id,
-    const std::string& p2p_secret) {
+    const std::string& node_id) {
     job_executor_ = executor;
     central_server_address_ = central_server_address;
     node_id_ = node_id;
-
-    // Create P2P JWT validator
-    if (!p2p_secret.empty()) {
-        jwt_validator_ = std::make_unique<P2PJwtValidator>(p2p_secret);
-        spdlog::info("P2P JWT validation enabled");
-    } else {
-        spdlog::warn("No p2p_secret configured - P2P JWT validation disabled");
-    }
 }
 
 bool JobExecutionServiceImpl::StartServer(const std::string& listen_address, const std::function<void()>& before_jobs) {
@@ -159,16 +150,9 @@ grpc::Status JobExecutionServiceImpl::ConnectToNode(
     const cyxwiz::protocol::ConnectRequest* request,
     cyxwiz::protocol::ConnectResponse* response) {
 
-    spdlog::info("========================================");
-    spdlog::info("[P2P WORKFLOW] STEP 3: Engine connecting to Server Node!");
-    spdlog::info("  Job ID: {}", request->job_id());
-    spdlog::info("  Engine Version: {}", request->engine_version());
-    spdlog::info("  Peer Address: {}", context->peer());
-    spdlog::info("========================================");
-
-    // Verify auth token
-    const auto claims = VerifyAuthToken(request->auth_token(), request->job_id());
+    const auto claims = tickets_.ValidateForJob(request->auth_token(), request->job_id(), CurrentNodeId());
     if (!claims) {
+        spdlog::warn("Nobody gets in from {} without a valid ticket", context->peer());
         response->set_status(cyxwiz::protocol::STATUS_ERROR);
         response->mutable_error()->set_code(401);
         response->mutable_error()->set_message("Invalid or expired auth token");
@@ -836,7 +820,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 // ExtendReservation's token (TOFIX118 gap 5): same
                 // reservation, this node, a later end.
                 std::optional<cyxwiz::P2PAuthClaims> claims;
-                if (jwt_validator_) claims = jwt_validator_->ValidateToken(command.reservation_extension_token());
+                claims = tickets_.ValidateToken(command.reservation_extension_token());
                 if (claims && claims->reservation_id == session->reservation_id &&
                     claims->node_id == CurrentNodeId() &&
                     claims->reservation_expires > session->reservation_expires.load()) {
@@ -1729,30 +1713,13 @@ std::string JobExecutionServiceImpl::CurrentNodeId() const {
     return node_client_ ? node_client_->GetNodeId() : node_id_;
 }
 
-std::optional<cyxwiz::P2PAuthClaims> JobExecutionServiceImpl::VerifyAuthToken(const std::string& token,
-                                                                              const std::string& job_id) {
-    if (token.empty()) {
-        spdlog::warn("Empty auth token for job {}", job_id);
-        return std::nullopt;
-    }
-
-    // If no validator configured, reject all tokens (secure default)
-    if (!jwt_validator_) {
-        spdlog::error("P2P JWT validator not configured - rejecting token");
-        return std::nullopt;
-    }
-
-    // Validate JWT token: signature, expiration, job_id, node_id
-    return jwt_validator_->ValidateForJob(token, job_id, CurrentNodeId());
-}
-
 std::string JobExecutionServiceImpl::CallersReservation(const grpc::ServerContext& context) {
     const auto& sent = context.client_metadata();
     constexpr std::string_view kBearer = "Bearer ";
-    if (const auto found = sent.find("authorization"); found != sent.end() && jwt_validator_) {
+    if (const auto found = sent.find("authorization"); found != sent.end()) {
         const std::string value(found->second.data(), found->second.size());
         if (value.rfind(kBearer, 0) == 0) {
-            const auto claims = jwt_validator_->ValidateToken(value.substr(kBearer.size()));
+            const auto claims = tickets_.ValidateToken(value.substr(kBearer.size()));
             if (claims && claims->node_id == CurrentNodeId()) return claims->reservation_id;
         }
     }

@@ -39,12 +39,6 @@ struct NodeConfig {
     std::string http_api_address = "127.0.0.1";
     int http_api_port = 8082;
 
-    // P2P Authentication
-    // File holding the secret that validates the Engine's P2P tokens; it must
-    // match Central Server's jwt.p2p_secret. A relative path is relative to
-    // the config file's folder. The secret itself never sits in the config.
-    std::string p2p_secret_file;
-
     // Training
     bool training_enabled = true;
     int max_concurrent_jobs = 2;

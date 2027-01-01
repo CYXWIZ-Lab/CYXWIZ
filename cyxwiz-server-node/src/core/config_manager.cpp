@@ -1,5 +1,6 @@
 // config_manager.cpp - YAML configuration implementation
 #include "core/config_manager.h"
+#include "core/cloud_gateway_address.h"
 #include "core/log_level.h"
 #include "core/secret_file.h"
 #include "common/server_address.h"
@@ -32,7 +33,6 @@ void ForEachSetting(Visit&& visit, Config& c) {
     visit("network", "inference_address", c.inference_address);
     visit("network", "http_api_address", c.http_api_address);
     visit("network", "http_api_port", c.http_api_port);
-    visit("network", "p2p_secret_file", c.p2p_secret_file);
 
     visit("training", "enabled", c.training_enabled);
     visit("training", "max_concurrent_jobs", c.max_concurrent_jobs);
@@ -59,11 +59,9 @@ void WarnAboutUnknownKeys(const YAML::Node& yaml, const std::string& path) {
         for (const auto& entry : section.second) {
             const auto key = name + "." + entry.first.as<std::string>();
             if (known.count(key)) continue;
-            if (key == "network.p2p_secret") {
-                if (entry.second.IsScalar() && !entry.second.Scalar().empty()) {
-                    spdlog::error("{}: network.p2p_secret is not read; put the secret in a file kept to its owner "
-                                  "and set network.p2p_secret_file to it", path);
-                }
+            if (key == "network.p2p_secret" || key == "network.p2p_secret_file") {
+                spdlog::warn("{}: {} is no longer used; take it out, and delete the secret. The node gets what it "
+                             "checks tickets with from the central server", path, key);
             } else {
                 spdlog::warn("{}: {} is not a setting of this node; it does nothing", path, key);
             }

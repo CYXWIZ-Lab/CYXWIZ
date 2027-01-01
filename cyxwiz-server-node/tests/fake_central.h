@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -73,6 +74,7 @@ public:
         forgot = false;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node-1");
+        for (const auto& key : TicketKeys()) response->add_ticket_keys(key);
         return grpc::Status::OK;
     }
     grpc::Status Heartbeat(grpc::ServerContext* context, const cyxwiz::protocol::HeartbeatRequest* request,
@@ -101,6 +103,7 @@ public:
         offered = request->current_status().is_online();
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_keep_alive(true);
+        for (const auto& key : TicketKeys()) response->add_ticket_keys(key);
         return grpc::Status::OK;
     }
     std::vector<std::string> Devices() {
@@ -119,6 +122,14 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return address;
     }
+    std::vector<std::string> TicketKeys() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ticket_keys;
+    }
+    void SignWith(std::vector<std::string> keys) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ticket_keys = std::move(keys);
+    }
     void Accept(const std::string& token) {
         std::lock_guard<std::mutex> lock(mutex_);
         good = token;
@@ -128,6 +139,7 @@ private:
     std::mutex mutex_;
     std::vector<std::string> devices;  // of the last registration
     std::string asked_id;              // and the id it came with
+    std::vector<std::string> ticket_keys{"the key"};
     std::string name = "none yet";
     std::string address;
 };

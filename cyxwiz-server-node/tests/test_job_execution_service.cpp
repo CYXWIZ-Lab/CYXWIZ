@@ -1,3 +1,4 @@
+// A renter's jobs on this node: who gets in, which jobs train, and how each of them ends.
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_session.hpp>
@@ -19,6 +20,7 @@
 #include "../src/remote_dataset_fetcher.h"
 #include "../src/cloud_dataset_fetcher.h"
 #include "fake_cloud_gateway.h"
+#include "ticket_key.h"
 #include "network/dataset_file_server.h"
 #include "core/arrow_dataset.h"
 #include "core/graph_compiler_dataset_hooks.h"
@@ -52,7 +54,11 @@ using namespace cyxwiz::server_node;
 using namespace cyxwiz::protocol;
 
 // Test constants
-static const std::string TEST_SECRET = "test_p2p_secret";
+// The central server's key for tickets
+const TicketKey& ServersKey() {
+    static const TicketKey key;
+    return key;
+}
 static const std::string TEST_NODE_ID = "test_node";
 static constexpr int TEST_RPC_DEADLINE_SECONDS = 12;
 
@@ -107,29 +113,11 @@ bool CloseStream(grpc::ClientReaderWriter<TrainingCommand, TrainingUpdate>* stre
     return stream->WritesDone();
 }
 
-// Helper function to generate valid JWT tokens for testing
+// A ticket as the central server gives it
 std::string GenerateTestJwt(const std::string& job_id,
                             const std::string& node_id = TEST_NODE_ID,
                             int expires_in_seconds = 3600) {
-    using jwt_traits = jwt::traits::nlohmann_json;
-
-    auto now = std::chrono::system_clock::now();
-    auto exp = now + std::chrono::seconds(expires_in_seconds);
-
-    auto token = jwt::create<jwt_traits>()
-        .set_issuer("CyxWiz-Central-Server")
-        .set_subject("test_user")
-        .set_issued_at(now)
-        .set_expires_at(exp)
-        .set_payload_claim("job_id", job_id)
-        .set_payload_claim("node_id", node_id)
-        .set_payload_claim("reservation_id", job_id)
-        .set_payload_claim("reservation_expires",
-                           jwt::basic_claim<jwt_traits>(static_cast<int64_t>(
-                               std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count())))
-        .sign(jwt::algorithm::hs256{TEST_SECRET});
-
-    return token;
+    return Ticket(job_id, node_id, std::chrono::seconds(expires_in_seconds)).sign(SignedWith(ServersKey()));
 }
 
 // Test fixture for JobExecutionService
@@ -150,7 +138,8 @@ public:
         executor = std::make_shared<cyxwiz::servernode::JobExecutor>("test_node");
 
         // Jobs train with the shared core; Central Server is not running.
-        service->Initialize(executor, "localhost:50051", "test_node", "test_p2p_secret");
+        service->Initialize(executor, "localhost:50051", "test_node");
+        service->SetTicketKeys({ServersKey().checks});
         service->SetLongestAbsence(std::chrono::seconds(1));
 
         // Start server on any free port: a fixed one collides with a node
@@ -403,7 +392,7 @@ private:
 
 TEST_CASE("JobExecutionService - Server Startup", "[p2p][service]") {
     auto test_service = std::make_unique<JobExecutionServiceImpl>();
-    test_service->Initialize(nullptr, "localhost:50051", "test_node_startup", "test_p2p_secret");
+    test_service->Initialize(nullptr, "localhost:50051", "test_node_startup");
 
     SECTION("Server starts successfully") {
         REQUIRE(test_service->StartServer("127.0.0.1:0"));
@@ -471,7 +460,7 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
                                       .set_expires_at(now + std::chrono::hours(1))
                                       .set_payload_claim("job_id", std::string("test_job_004"))
                                       .set_payload_claim("node_id", std::string(TEST_NODE_ID))
-                                      .sign(jwt::algorithm::hs256{TEST_SECRET});
+                                      .sign(SignedWith(ServersKey()));
         ConnectRequest request;
         request.set_job_id("test_job_004");
         request.set_auth_token(token);
@@ -484,6 +473,23 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
         REQUIRE(test.stub->ConnectToNode(&context, request, &response).ok());
         REQUIRE(response.status() == STATUS_ERROR);
         REQUIRE(response.error().code() == 401);
+    }
+
+    SECTION("A ticket of somebody else is refused, and so is every one before the node has a key") {
+        const TicketKey stranger;
+        ConnectRequest request;
+        request.set_job_id("test_job_005");
+        for (const bool has_key : {true, false}) {
+            if (!has_key) test.service->SetTicketKeys({});
+            request.set_auth_token(has_key ? Ticket("test_job_005", TEST_NODE_ID).sign(SignedWith(stranger))
+                                           : GenerateTestJwt("test_job_005"));
+            ConnectResponse response;
+            grpc::ClientContext context;
+            SetRpcDeadline(context);
+            REQUIRE(test.stub->ConnectToNode(&context, request, &response).ok());
+            CHECK(response.status() == STATUS_ERROR);
+            CHECK(response.error().code() == 401);
+        }
     }
 
     SECTION("Node capabilities are populated") {

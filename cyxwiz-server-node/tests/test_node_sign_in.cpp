@@ -550,6 +550,37 @@ TEST_CASE("A node in a training group is not offered meanwhile", "[sign_in]") {
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
 }
 
+TEST_CASE("The node hears what tickets are checked with, and when that changes", "[sign_in]") {
+    RunningCentral central;
+    central.service.SignWith({"first"});
+    NodeClient node(central.Address(), "node-1");
+    std::mutex mutex;
+    std::vector<std::vector<std::string>> heard;
+    node.OnTicketKeys([&](const std::vector<std::string>& keys) {
+        std::lock_guard<std::mutex> lock(mutex);
+        heard.push_back(keys);
+    });
+    const auto times = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return heard.size();
+    };
+    const auto token = Token("ada");
+    central.service.Accept(token);
+    REQUIRE(node.SignIn(token));
+    REQUIRE(node.TakePart({}));
+    CHECK(times() == 1);  // with the registration: no job comes before it
+    node.StartHeartbeat(1);
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return central.service.accepted >= 2; }));
+    CHECK(times() == 1);  // it is no news
+
+    central.service.SignWith({"first", "second"});
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return times() == 2; }));
+    central.service.SignWith({});
+    REQUIRE(Within(std::chrono::seconds(10), [&] { return times() == 3; }));
+    node.Disconnect();
+    CHECK(heard == std::vector<std::vector<std::string>>{{"first"}, {"first", "second"}, {}});
+}
+
 TEST_CASE("Unreadable tokens have no owner and no end", "[sign_in]") {
     CHECK(cyxwiz::JwtSubject(Token("ada")) == "ada");
     CHECK(cyxwiz::JwtExpiry(Token("ada")) > 0);

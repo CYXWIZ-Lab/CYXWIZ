@@ -3,6 +3,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -66,6 +67,10 @@ public:
 
     // Where the machine's addresses come from; a test gives others.
     void SetLocalAddresses(std::function<std::vector<std::string>()> addresses) { local_addresses_ = std::move(addresses); }
+
+    // Hears what Engines' tickets are checked with, each time the server says something else. Set it
+    // before the node registers.
+    void OnTicketKeys(std::function<void(const std::vector<std::string>&)> hear) { on_ticket_keys_ = std::move(hear); }
 
     // The file with what this node remembers. It takes its id and its sign-in
     // from there, and keeps them there from now on.
@@ -260,6 +265,11 @@ private:
     std::atomic<bool> takes_part_{false};
     std::atomic<bool> must_register_{false};  // the server does not know the node, or not its devices or address of now
     std::string registered_address_;  // round_mutex_
+    void HearTicketKeys(std::vector<std::string> keys);
+    std::function<void(const std::vector<std::string>&)> on_ticket_keys_;
+    std::mutex ticket_keys_mutex_;  // also held while on_ticket_keys_ hears them
+    std::optional<std::vector<std::string>> ticket_keys_;  // none: not heard yet
+
     std::function<std::vector<std::string>()> local_addresses_ = &HardwareDetector::GetLocalAddresses;
 
     core::NodeMemoryFile* memory_ = nullptr;

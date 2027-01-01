@@ -532,6 +532,19 @@ bool NodeClient::TakePart(const std::vector<DeviceAllocation>& allocations, std:
     return registered;
 }
 
+void NodeClient::HearTicketKeys(std::vector<std::string> keys) {
+    std::lock_guard<std::mutex> lock(ticket_keys_mutex_);
+    if (ticket_keys_ == keys) return;
+    if (keys.empty()) {
+        spdlog::error("The central server sent no key to check tickets with: it is older than this node. "
+                      "No job can come in until it is updated");
+    } else if (ticket_keys_) {
+        spdlog::info("The central server signs its tickets with another key from now on");
+    }
+    if (on_ticket_keys_) on_ticket_keys_(keys);
+    ticket_keys_ = std::move(keys);
+}
+
 bool NodeClient::Register(std::string* refusal) {
     // It is tried again and again while the server is away: only what comes of it
     // goes into the log
@@ -617,6 +630,7 @@ bool NodeClient::Register(std::string* refusal) {
                 node_id_ = response.node_id();
             }
             session_token_ = response.session_token();
+            HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
             registered_address_ = node_info.ip_address();
             is_registered_ = true;
             must_register_ = false;
@@ -757,6 +771,7 @@ bool NodeClient::SendHeartbeat(bool leaving) {
 
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
         reserved_until_ = response.reserved_until();
+        HearTicketKeys({response.ticket_keys().begin(), response.ticket_keys().end()});
         std::lock_guard<std::mutex> lock(token_mutex_);
         if (auth_token_ == token) needs_sign_in_ = false;
         if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);

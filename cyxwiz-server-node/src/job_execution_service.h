@@ -54,8 +54,11 @@ public:
     // Initialize the service with dependencies
     void Initialize(std::shared_ptr<cyxwiz::servernode::JobExecutor> executor,
                    const std::string& central_server_address,
-                   const std::string& node_id,
-                   const std::string& p2p_secret);
+                   const std::string& node_id);
+
+    // What tickets are checked with: the central server's public keys (P2PJwtValidator). Without
+    // any, no Engine gets in.
+    void SetTicketKeys(std::vector<std::string> keys) { tickets_.SetKeys(std::move(keys)); }
 
     // Set the NodeClient for Central Server communication
     // Call before StartServer: job outcomes and the reservation end reach
@@ -231,8 +234,6 @@ private:
     // Whose doing the end of a job is; the server counts only the node's own.
     cyxwiz::protocol::JobEnd HowItEnded(const JobSession& session, bool success, bool ran,
                                         cyxwiz::TrainingFailureKind failure) const;
-    // The token's claims if it is valid for this job on this node.
-    std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
     // The reservation a call belongs to, by the ticket the Engine sends with it
     // or the connection it signed in on; "" when it has neither.
     std::string CallersReservation(const grpc::ServerContext& context);
@@ -315,7 +316,7 @@ private:
     cyxwiz::protocol::NodeCapabilities capabilities_;
 
     // P2P JWT validator
-    std::unique_ptr<P2PJwtValidator> jwt_validator_;
+    P2PJwtValidator tickets_;
 
     // Central Server communication client
     std::shared_ptr<cyxwiz::servernode::NodeClient> node_client_;

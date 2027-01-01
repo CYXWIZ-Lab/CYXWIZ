@@ -1,5 +1,5 @@
-// The P2P secret comes from a file kept to its owner, never the command line
-// (found 2026-11-10: the secret was readable in the process list).
+// A secret, such as the ticket for a training group, comes from a file kept to its owner,
+// never the command line: every user of the machine can read the process list.
 #include "core/secret_file.h"
 
 #include <catch2/catch_test_macros.hpp>

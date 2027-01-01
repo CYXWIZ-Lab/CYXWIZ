@@ -875,7 +875,15 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_settings PRIVATE cxx_std_20)
     add_test(NAME test_node_settings COMMAND test_node_settings)
 
-    # The P2P secret is read from a file kept to its owner
+    # Only whoever the central server gave a ticket gets in
+    add_executable(test_p2p_tickets tests/test_p2p_tickets.cpp src/auth/p2p_jwt_validator.cpp)
+    target_include_directories(test_p2p_tickets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_p2p_tickets PRIVATE jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json spdlog::spdlog
+        OpenSSL::Crypto Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_p2p_tickets PRIVATE cxx_std_20)
+    add_test(NAME test_p2p_tickets COMMAND test_p2p_tickets)
+
+    # A secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
     target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src)
     target_link_libraries(test_secret_file PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
