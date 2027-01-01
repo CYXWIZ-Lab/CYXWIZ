@@ -343,6 +343,8 @@ void TestCompiled() {
     Refused(Squeezed(kData, "Data", "Data", 2, T::CrossEntropyLoss), "Error", "does not compare numbers with numbers", "a loss that learns classes on the Data");
     Refused(Squeezed(kData, "Data", "Data", 2, T::MSELoss, 4), "Out", "set the last layer's units to 6", "a last layer of 4 for a row of 6 on the Data");
     Refused(Beside(2, T::CrossEntropyLoss), "Error", "numbers", "a loss that learns classes on a pin with a name");
+    Refused(Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::BCEWithLogits, 4), "Error", "does not learn number lists, whatever their lengths", "a BCE on lists that all have one length", 2);
+    Refused(Squeezed("list: number_list(uneven) shorter=set; said: text(words)", "list", "list", 2, T::BCEWithLogits, 4), "Error", "does not learn number lists, whatever their lengths", "a BCE on lists of several lengths", 2);
     Refused(Beside(2, T::MSELoss, 4), "Error \xC2\xB7 values", "set the last layer's units to 6", "a last layer of 4 for a row of 6 on a pin with a name");
     Model texts = On("said: text(words); list: number_list(list)");
     texts.Loss(T::MSELoss, "Error", texts.After(texts.OnPin("said", T::Embedding, "Characters", {{"num_embeddings", "16"}, {"embedding_dim", "4"}}), T::TimeDistributed, "Out", {{"units", "1"}}), "said");
