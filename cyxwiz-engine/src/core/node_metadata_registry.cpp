@@ -1458,7 +1458,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"generation_preview_max_new_tokens", "int", "64", "Maximum generated tokens per prompt", {}, "1-1024", "", "Generation previews", false, false},
          {"generation_preview_every", "int", "1", "Generate every N epochs or optimizer steps", {}, "1-1000000", "", "Generation previews", false, false},
          {"generation_preview_every_unit", "enum", "epochs", "What Every counts", {"epochs", "steps"}, "", "", "Generation previews", false, false},
-         {"balance_classes", "bool", "false", "Balance the Train rows only: tables, pictures and sounds by class, recordings with their text by speaker", {}, "", "", "Balancing", false, true},
+         {"balance_classes", "bool", "false", "Balance the Train rows only: by the label's class, or by a Category pin such as the speaker when no label is wired", {}, "", "", "Balancing", false, true},
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},

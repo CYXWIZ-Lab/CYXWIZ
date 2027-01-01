@@ -138,8 +138,8 @@ that is wired is never removed this way: when its column is gone, the row and
 Compile say so.
 
 A graph saved before pins could be chosen has **Data** and **Labels**, and
-trains as before. Recordings with their texts start with a pin for each of their
-columns: see [Speech data](../user-guide/training/speech-data.md#the-data-loaders-pins). Properties
+trains as before. For a table of recordings and their texts, see
+[Speech data](../user-guide/training/speech-data.md#the-data-loaders-pins). Properties
 shows the same list, without the columns that need a wide window.
 
 ### Pictures beside other columns

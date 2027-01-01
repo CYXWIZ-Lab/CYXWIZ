@@ -83,10 +83,13 @@ equally often:
 Balancing changes the training batches only; validation and test keep
 their real class mix, so their figures stay honest. It applies to tables (in
 memory or read from Parquet on disk) with a class label, and to images and
-audio by their class. Recordings with their text are balanced by speaker. A row
-that comes twice in an epoch gets random changes of its own each time (an image
-flip, a **Random** window, noise). Balancing does not apply to token sequences,
-nor to a regression.
+audio by their class. When the Data Loader has pins of its own, the classes are
+those of the label's pin if it is wired, or of the first wired pin that gives one
+class for each row, such as a **Category** pin with the speaker. A **Category**
+pin that is not wired is read when no wired one gives a class. A row that comes
+twice in an epoch gets random changes of its own each time (an image flip, a
+**Random** window, noise). Balancing does not apply to token sequences, nor to a
+regression.
 
 Two other settings of the Data Loader choose rows by class or by row, in place of
 balancing: **Rows per class** (Batches) puts so many rows of each of several
