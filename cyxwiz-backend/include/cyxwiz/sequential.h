@@ -1331,6 +1331,17 @@ public:
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
 
+    // Float elements per sample. The graph supplies both pin lengths.
+    struct TrainingMemory {
+        size_t cached;
+        size_t working;
+    };
+    TrainingMemory MemoryPerSample(size_t queries, size_t keys, bool fused) const;
+    size_t EmbedDim() const { return embed_dim_; }
+    size_t NumHeads() const { return num_heads_; }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const & { return layer_->Projections(); }
+    MultiHeadAttentionLayer::ProjectionViews Projections() const && = delete;
+
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
@@ -2092,6 +2103,8 @@ public:
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
     bool HasParameters() const override { return elementwise_affine_; }
+    const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
+    float Epsilon() const { return eps_; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Position-wise only when it normalizes over the feature axis alone.

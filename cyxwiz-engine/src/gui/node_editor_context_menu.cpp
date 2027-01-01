@@ -8,6 +8,7 @@
 #include "icons.h"
 #include "ui_buttons.h"
 #include "properties.h"
+#include "../core/named_inputs.h"
 #include "../core/node_metadata.h"
 #include "../core/node_metadata_registry.h"
 #include "../core/project_manager.h"
@@ -102,6 +103,22 @@ void NodeEditor::ShowSingleNodeContextMenu() {
     if (ImGui::MenuItem(ICON_FA_GEAR " Configure...")) {
         ConfigureNode(right_clicked_node_id_);
         ImGui::CloseCurrentPopup();
+    }
+
+    // A node whose user adds its inputs (core/named_inputs.h): one more, with
+    // its pin. At the limit the item stays, greyed, and says why.
+    if (const auto* inputs = cyxwiz::NamedInputsOf(node->type)) {
+        const std::string blocked =
+            cyxwiz::AddNamedInputBlock(cyxwiz::NamedInputNames(node->parameters, *inputs).size(), *inputs);
+        if (ImGui::MenuItem(ICON_FA_PLUS " Add input", nullptr, false, blocked.empty())) {
+            (void)AddNamedInput(right_clicked_node_id_);
+            ImGui::CloseCurrentPopup();
+            return;  // The node's pins changed.
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", blocked.empty() ? "One more input with its own pin. Name it in Properties, under Inputs."
+                                                    : blocked.c_str());
+        }
     }
 
     if (node->type == NodeType::SQLQuery) {

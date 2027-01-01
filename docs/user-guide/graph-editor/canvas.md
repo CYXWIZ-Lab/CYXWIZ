@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-31
 related:
   - find-and-add-nodes.md
   - connect-nodes.md
@@ -143,6 +143,7 @@ name: it tells you which node the menu acts on, and is not a command.
 | **Duplicate** (Ctrl+D) | Copies this node only |
 | **Delete** | Removes the node and its links |
 | **Configure...** | Selects the node and opens its dialog (a Plot or Dashboard node: its window), or shows it in **Properties** |
+| **Add input** | Only for a node that takes more inputs, such as an SQL step: one more input with its own pin. Greyed at the node's limit; hover it for the reason. See [Add another input](../data-studio/sql-workbench.md#add-another-input) |
 | **Add a guided step after** | SQL Query nodes only; see [Guided steps](../data-studio/guided-steps.md) |
 | **Explain in Studio Debugger** | Opens the Studio Debugger on this node; see [Studio Debugger](../training/studio-debugger.md) |
 | **Remove from Group** | Only for a node in a group: takes it out of the group |
@@ -158,6 +159,8 @@ Right-click empty canvas for the canvas menu (add nodes, **Actions**).
   of its own. **Ctrl+Z** goes back to the graph as it was before the last
   canvas change, so it also takes back every setting you changed since
   then. Check your settings after an undo.
+- Adding, renaming or removing an input of an SQL step in **Properties** is
+  an undo step, because it changes the node's pins and links.
 - You can also undo group edits and frame moves or resizes. See
   [Organise a graph](groups-frames-and-names.md).
 

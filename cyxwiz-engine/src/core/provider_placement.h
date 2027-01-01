@@ -8,6 +8,7 @@
 
 #include "attention_node_configuration.h"
 #include "backend_placement_capabilities.h"
+#include "cross_attention_shape.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
@@ -138,24 +139,6 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
             Conv2dProviderRequest(NeuralOp::Conv2dBackward, target, shape)};
 }
 
-// CrossAttention may read more or fewer keys than queries. The compiler
-// records shapes by output pin, including separate outputs of Split.
-inline size_t CrossAttentionKeys(const TrainingConfiguration& config, const CompiledLayer& layer) {
-    if (layer.input_shape.size() != 2) return 0;
-    for (const auto& node : config.graph_plan.nodes) {
-        if (node.node_id != layer.node_id || node.input_pin_ids.size() < 2) continue;
-        for (const auto& edge : config.graph_plan.edges) {
-            if (edge.to_node_id != node.node_id || edge.to_pin_id != node.input_pin_ids[1]) continue;
-            const auto it = config.output_pin_shapes.find(edge.from_pin_id);
-            if (it == config.output_pin_shapes.end() || it->second.size() != 2 ||
-                it->second[1] != layer.input_shape[1]) return 0;
-            return it->second[0];
-        }
-        break;
-    }
-    return 0;
-}
-
 // Match the standard masks declared by the runtime modules. CrossAttention
 // takes three explicit tensors and does not read a padded batch's lengths.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
@@ -169,7 +152,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     shape.seq = layer.input_shape[0];
     shape.kv_seq = shape.seq;
     if (layer.type == gui::NodeType::CrossAttention) {
-        shape.kv_seq = CrossAttentionKeys(config, layer);
+        shape.kv_seq = CrossAttentionKeyLength(config, layer);
         if (!shape.kv_seq) return {};
         try {
             const auto cross = ReadAttentionNodeConfiguration(layer.type, layer.parameters);
@@ -276,7 +259,7 @@ inline bool LayerProviderShapesKnown(const TrainingConfiguration& config, size_t
         case gui::NodeType::CyxTransformerDecoder:
             return layer.input_shape.size() == 2;
         case gui::NodeType::CrossAttention:
-            return provider_placement_detail::CrossAttentionKeys(config, layer) != 0;
+            return CrossAttentionKeyLength(config, layer) != 0;
         case gui::NodeType::Conv2D:
             return provider_placement_detail::SpatialInputShape(config, index).has_value();
         default:

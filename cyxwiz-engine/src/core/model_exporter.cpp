@@ -18,9 +18,15 @@
 #include <nlohmann/json.hpp>
 
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
+#include "data_input_shape.h"
+#include "graph_executable_model.h"
+#include "spatial_layer_shapes.h"
 #include <cyxwiz/activation.h>
+#include <cyxwiz/attention_dimensions.h>
+#include <set>
 #include <onnx/onnx_pb.h>
 #include <cmath>
+#include <span>
 #include <typeinfo>
 #endif
 
@@ -780,13 +786,14 @@ ExportResult ModelExporter::Export(
     }
 
     ExportResult result;
-    // ONNX and GGUF are written from a layer stack.
     SequentialModel* stack = model.AsSequentialModel();
-    if (!stack && (format == ModelFormat::ONNX || format == ModelFormat::GGUF)) {
+    if (!stack && (format == ModelFormat::GGUF ||
+                   (format == ModelFormat::ONNX && !IsAttentionGraph(model)))) {
         result.success = false;
         result.error_message = errors::FormatError(
             errors::Serialization::ExportFormatUnavailable,
-            "A graph with branches exports to a CyxWiz package (.cyxmodel) or Safetensors, not this format yet");
+            "This graph with branches requires a CyxWiz package (.cyxmodel) or Safetensors. "
+            "ONNX graph export supports Cross Attention with one prediction.");
         last_error_ = result.error_message;
         return result;
     }
@@ -798,7 +805,7 @@ ExportResult ModelExporter::Export(
             break;
 
         case ModelFormat::ONNX:
-            result = ExportONNX(*stack, output_path, options, progress_cb);
+            result = WriteOnnx(stack, &model, output_path, options, progress_cb);
             break;
 
         case ModelFormat::Safetensors:
@@ -1188,57 +1195,55 @@ void OnnxBatch(onnx::ValueInfoProto* value, const char* name, const std::vector<
     for (int64_t dim : sample) shape->add_dim()->set_dim_value(dim);
 }
 
-// Inference over a dense stack. Walk the modules, including those with no
-// weights. A parameter name never determines the operator or its position.
-// Validation uses the same walk without reading any device buffers.
-void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const ExportOptions& options,
-                    ExportResult& result, bool write_weights) {
-    const int opset = options.onnx_opset_version;
-    if (opset < 7 || opset > 20) throw std::invalid_argument("ONNX dense export supports opsets 7 through 20");
-    if (options.quantization != Quantization::None)
-        throw std::invalid_argument("ONNX dense export supports unquantized Float32 weights only");
-    for (const auto& axis : options.dynamic_axes)
-        if (axis != "input:0" && axis != "output:0")
-            throw std::invalid_argument("Only the ONNX batch axis is dynamic: " + axis);
+struct OnnxWriter {
+    using Shape = std::vector<int64_t>;
+    struct Value {
+        std::string name;
+        Shape shape;
+        bool probabilities = false;
+    };
 
-    proto.set_ir_version(opset >= 19 ? 9 : 8);
-    proto.set_producer_name("CyxWiz Engine");
-    proto.set_producer_version("0.2.0");
-    proto.set_domain("ai.cyxwiz");
-    proto.set_model_version(1);
-    proto.add_opset_import()->set_version(opset);
-    auto* graph = proto.mutable_graph();
-    graph->set_name(options.model_name.empty() ? "cyxwiz_model" : options.model_name);
-    result.num_layers = ExportLayerCount(model.Size());
+    onnx::GraphProto* graph;
+    int opset;
+    ExportResult& result;
+    bool write_weights;
 
-    // A trained sample has no batch axis. With no saved input shape, the
-    // first Linear supplies the width and the caller passes rows.
-    std::vector<int64_t> input;
-    if (options.trained_config) input = options.trained_config->input_shape;
-    if (input.size() >= static_cast<size_t>((std::numeric_limits<int>::max)()))
-        throw std::invalid_argument("ONNX input rank exceeds the supported range");
-    int rank = input.empty() ? 2 : 1 + static_cast<int>(input.size());
-    uint64_t width = input.empty() ? 0 : 1;
-    for (int64_t dim : input) {
-        if (dim <= 0) throw std::invalid_argument("ONNX input dimensions must be positive");
-        width = CheckedParameterProduct(width, static_cast<uint64_t>(dim));
+    static uint64_t Width(const Shape& sample) {
+        if (sample.size() >= static_cast<size_t>((std::numeric_limits<int>::max)()))
+            throw std::invalid_argument("ONNX input rank exceeds the supported range");
+        uint64_t width = sample.empty() ? 0 : 1;
+        for (int64_t dim : sample) {
+            if (dim <= 0) throw std::invalid_argument("ONNX input dimensions must be positive");
+            width = CheckedParameterProduct(width, static_cast<uint64_t>(dim));
+        }
+        if (width > (std::numeric_limits<size_t>::max)() / sizeof(float))
+            throw std::overflow_error("ONNX sample byte count exceeds the export limit");
+        return width;
     }
 
-    std::string current = "input";
-    const auto emit = [&](const char* op) {
+    onnx::NodeProto* make_node(const char* op) {
         if (graph->node_size() == (std::numeric_limits<int>::max)())
             throw std::overflow_error("Too many ONNX nodes");
         auto* node = graph->add_node();
         node->set_op_type(op);
         node->set_name(std::string(op) + "_" + std::to_string(graph->node_size()));
-        node->add_input(current);
-        current = node->name() + "_out";
-        node->add_output(current);
+        node->add_output(node->name() + "_out");
         return node;
-    };
-    const auto parameter = [&](onnx::NodeProto* node, const std::string& name, const Tensor& tensor) {
+    }
+
+    void integers(onnx::NodeProto* node, std::initializer_list<int64_t> values) {
+        auto* dims = graph->add_initializer();
+        dims->set_name(node->name() + "_dims");
+        dims->set_data_type(onnx::TensorProto::INT64);
+        dims->add_dims(ExportDimension(values.size()));
+        for (auto dim : values) dims->add_int64_data(dim);
+        node->add_input(dims->name());
+    }
+
+    void parameter(onnx::NodeProto* node, const std::string& name, const Tensor& tensor,
+                   std::span<const int> affine_shape = {}) {
         if (tensor.GetDataType() != DataType::Float32)
-            throw std::invalid_argument(name + " must be Float32 for ONNX dense export");
+            throw std::invalid_argument(name + " must be Float32 for ONNX export");
         const size_t bytes = CountExportTensor(result, tensor);
         if (result.total_tensor_bytes > static_cast<size_t>((std::numeric_limits<int>::max)()))
             throw std::overflow_error("ONNX weights exceed the single protobuf size limit");
@@ -1246,23 +1251,48 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
         auto* init = graph->add_initializer();
         init->set_name(name);
         init->set_data_type(onnx::TensorProto::FLOAT);
-        for (size_t dim : tensor.Shape()) init->add_dims(ExportDimension(dim));
-        if (write_weights) init->set_raw_data(tensor.ReadData(), bytes);
-    };
+        if (affine_shape.empty()) {
+            for (size_t dim : tensor.Shape()) init->add_dims(ExportDimension(dim));
+        } else {
+            // Native LayerNorm stores the trailing axes in one row-major vector.
+            for (int dim : affine_shape) init->add_dims(dim);
+        }
+        if (!write_weights) return;
+        if (tensor.HasCurrentHostData()) {
+            init->set_raw_data(tensor.ReadData(), bytes);
+        } else {
+            // A device-only copy shares storage. Read through this temporary
+            // so the live projection does not retain a new host allocation.
+            const Tensor staged = tensor;
+            init->set_raw_data(staged.ReadData(), bytes);
+        }
+    }
 
-    bool has_linear = false;
-    bool final_feature_softmax = false;
-    for (size_t i = 0; i < model.Size(); ++i) {
-        auto* module = model.GetModule(i);
+    // A graph's unary layers and a sequential model share shape checks,
+    // operator attributes and the final probability convention.
+    Value Unary(Module* module, size_t i, Value value, Shape* inferred = nullptr) {
+        auto& current = value.name;
+        auto& input = value.shape;
+        auto& final_feature_softmax = value.probabilities;
+        uint64_t width = Width(input);
+        int rank = input.empty() ? 2 : 1 + static_cast<int>(input.size());
+        const auto emit = [&](const char* op) {
+            auto* node = make_node(op);
+            node->add_input(current);
+            current = node->output(0);
+            return node;
+        };
         const std::string prefix = "layer" + std::to_string(i) + ".";
         if (!module) throw std::invalid_argument(prefix + "missing module");
         const auto& type = typeid(*module);
         if (type == typeid(DropoutModule)) {
             // Evaluation is an identity. Do not change the live model's training flag.
             emit("Identity");
-            continue;
+            return value;
         }
-        final_feature_softmax = false;
+        // Flatten preserves a single distribution, including [B,1,E].
+        final_feature_softmax = final_feature_softmax && type == typeid(FlattenModule) &&
+                                (rank == 2 || width == static_cast<uint64_t>(input.back()));
         if (type == typeid(LinearModule)) {
             // GetParameters copies host-backed tensors. Keep only this layer's
             // copy alive and give the initializer the native [out,in] layout.
@@ -1271,7 +1301,7 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
             const auto& shape = weight.Shape();
             if (rank != 2 || shape.size() != 2 || !shape[0] || !shape[1] || (width && width != shape[1]))
                 throw std::invalid_argument(prefix + "Linear needs [batch, in_features] matching its weight");
-            if (input.empty()) input.push_back(ExportDimension(shape[1]));
+            if (inferred && inferred->empty()) inferred->push_back(ExportDimension(shape[1]));
             width = shape[0];
             auto* node = emit("Gemm");
             OnnxInt(node, "transB", 1);
@@ -1284,7 +1314,64 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
             } else if (opset < 11) {
                 throw std::invalid_argument(prefix + "Linear without bias requires ONNX opset 11 or later");
             }
-            has_linear = true;
+        } else if (type == typeid(LayerNormModule)) {
+            if (opset < 17) throw std::invalid_argument(prefix + "LayerNorm requires ONNX opset 17 or later");
+            const auto& norm = *static_cast<LayerNormModule*>(module);
+            const auto& dims = norm.NormalizedShape();
+            if (dims.empty() || dims.size() >= static_cast<size_t>(rank))
+                throw std::invalid_argument(prefix + "LayerNorm must normalize trailing sample axes only");
+            uint64_t elements = 1;
+            for (int dim : dims) {
+                if (dim <= 0) throw std::invalid_argument(prefix + "LayerNorm requires positive dimensions");
+                elements = CheckedParameterProduct(elements, static_cast<uint64_t>(dim));
+            }
+            if (elements > (std::numeric_limits<size_t>::max)() / sizeof(float))
+                throw std::overflow_error(prefix + "LayerNorm byte count exceeds the export limit");
+            // Before Flatten the original axes still apply. After Flatten or
+            // Linear we must use the current width, even if a saved shape exists.
+            if (rank == 2) {
+                if (width && width != elements)
+                    throw std::invalid_argument(prefix + "LayerNorm normalized shape does not match the row width");
+                width = elements;
+            } else if (!std::equal(dims.rbegin(), dims.rend(), input.rbegin())) {
+                throw std::invalid_argument(prefix + "LayerNorm normalized shape does not match the input suffix");
+            }
+
+            // ONNX requires Scale even for non-affine normalization. Generate
+            // ones from the shape without fabricating learned weights or copying
+            // a feature-sized constant into every export. Bias defaults to zero.
+            std::string unit_scale;
+            if (!norm.HasParameters()) {
+                auto* shape = make_node("Constant");
+                auto* axes = shape->add_attribute();
+                axes->set_name("value_ints");
+                axes->set_type(onnx::AttributeProto::INTS);
+                for (int dim : dims) axes->add_ints(dim);
+                auto* ones = make_node("ConstantOfShape");
+                ones->add_input(shape->output(0));
+                auto* fill = ones->add_attribute();
+                fill->set_name("value");
+                fill->set_type(onnx::AttributeProto::TENSOR);
+                auto* one = fill->mutable_t();
+                one->set_data_type(onnx::TensorProto::FLOAT);
+                one->add_dims(1);
+                one->add_float_data(1.0f);
+                unit_scale = ones->output(0);
+            }
+            auto* node = emit("LayerNormalization");
+            OnnxInt(node, "axis", -static_cast<int64_t>(dims.size()));
+            OnnxFloat(node, "epsilon", norm.Epsilon());
+            if (norm.HasParameters()) {
+                const auto params = module->GetParameters();
+                for (const char* field : {"gamma", "beta"}) {
+                    const auto it = params.find(field);
+                    if (it == params.end() || it->second.Shape().size() != 1 || it->second.Shape()[0] != elements)
+                        throw std::invalid_argument(prefix + "LayerNorm " + field + " must match the normalized shape");
+                    parameter(node, prefix + field, it->second, dims);
+                }
+            } else {
+                node->add_input(unit_scale);
+            }
         } else if (type == typeid(FlattenModule)) {
             const int start = static_cast<FlattenModule*>(module)->StartDim();
             if ((start < 0 ? start + rank : start) != 1)
@@ -1344,19 +1431,350 @@ void BuildOnnxStack(onnx::ModelProto& proto, SequentialModel& model, const Expor
             throw std::invalid_argument(prefix + module->GetName() + " is unsupported by ONNX dense export at opset " +
                                         std::to_string(opset));
         }
+        if (rank == 2 && width) input = {ExportDimension(static_cast<size_t>(width))};
+        return value;
     }
 
-    if (!has_linear) throw std::invalid_argument("ONNX dense export requires a Linear layer");
-    if (options.add_softmax_output && !final_feature_softmax) OnnxInt(emit("Softmax"), "axis", rank - 1);
-    graph->mutable_node(graph->node_size() - 1)->set_output(0, "output");
-    OnnxBatch(graph->add_input(), "input", input);
-    OnnxBatch(graph->add_output(), "output", {static_cast<int64_t>(width)});
-    if (proto.ByteSizeLong() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+    // Encode projections in the native [out, in] layout. Transpose the
+    // initializer in the graph, without allocating a second host weight.
+    Value Attention(CrossAttentionModule& module, const std::string& prefix,
+                    const Value& q, const Value& k, const Value& v, bool named) {
+        const int64_t width = ExportDimension(module.EmbedDim());
+        const int64_t heads = ExportDimension(module.NumHeads());
+        if (!heads || !width || width % heads || q.shape.size() != 2 || k.shape.size() != 2 ||
+            q.shape[1] != width || k.shape[1] != width || k.shape != v.shape)
+            throw std::invalid_argument(prefix + "Cross Attention needs Query [Q,E] and matching Key and Value [K,E]");
+        const int64_t depth = width / heads;
+        attention_dimensions::Elements({module.NumHeads(), static_cast<size_t>(q.shape[0]),
+                                        static_cast<size_t>(k.shape[0])}, "ONNX attention scores");
+        const auto projections = module.Projections();
+        const auto project = [&](const std::string& x, const std::string& suffix,
+                                 MultiHeadAttentionLayer::Projection p) {
+            const auto& dims = p.weight.Shape();
+            if (dims.size() != 2 || dims[0] != module.EmbedDim() || dims[1] != module.EmbedDim())
+                throw std::invalid_argument(prefix + "attention projection must be [E,E]");
+            auto* transpose = make_node("Transpose");
+            parameter(transpose, prefix + "W_" + suffix, p.weight);
+            auto* mm = make_node("MatMul");
+            mm->add_input(x);
+            mm->add_input(transpose->output(0));
+            if (!p.bias) return mm->output(0);
+            if (p.bias->Shape().size() != 1 || p.bias->Shape()[0] != module.EmbedDim())
+                throw std::invalid_argument(prefix + "attention bias must be [E]");
+            auto* add = make_node("Add");
+            add->add_input(mm->output(0));
+            parameter(add, prefix + "b_" + suffix, *p.bias);
+            return add->output(0);
+        };
+        const auto transpose = [&](const std::string& x, std::initializer_list<int64_t> axes) {
+            auto* node = make_node("Transpose");
+            node->add_input(x);
+            auto* perm = node->add_attribute();
+            perm->set_name("perm");
+            perm->set_type(onnx::AttributeProto::INTS);
+            for (auto axis : axes) perm->add_ints(axis);
+            return node->output(0);
+        };
+        // Symbolic dimensions alone permit a singleton batch to broadcast
+        // across unrelated samples. Require K and V to reshape with Q's batch.
+        std::string batch;
+        if (named) {
+            auto* shape = make_node("Shape");
+            shape->add_input(q.name);
+            auto* first = make_node("Gather");
+            first->add_input(shape->output(0));
+            integers(first, {0});
+            batch = first->output(0);
+        }
+        // Transpose K directly to [B,H,D,K] before the score product.
+        const auto split = [&](const Value& x, const char* suffix, MultiHeadAttentionLayer::Projection p) {
+            auto projected = project(x.name, suffix, p);
+            std::string target;
+            if (named && &x != &q) {
+                auto* concat = make_node("Concat");
+                concat->add_input(batch);
+                integers(concat, {x.shape[0], heads, depth});
+                OnnxInt(concat, "axis", 0);
+                target = concat->output(0);
+            }
+            auto* reshape = make_node("Reshape");
+            reshape->add_input(projected);
+            if (target.empty()) integers(reshape, {0, x.shape[0], heads, depth});
+            else reshape->add_input(target);
+            return reshape->output(0);
+        };
+        const auto queries = transpose(split(q, "q", projections.query), {0, 2, 1, 3});
+        const auto keys = transpose(split(k, "k", projections.key), {0, 2, 3, 1});
+        const auto values = transpose(split(v, "v", projections.value), {0, 2, 1, 3});
+        auto* scores = make_node("MatMul");
+        scores->add_input(queries);
+        scores->add_input(keys);
+        auto* scaled = make_node("Mul");
+        scaled->add_input(scores->output(0));
+        auto* scale = graph->add_initializer();
+        scale->set_name(prefix + "scale");
+        scale->set_data_type(onnx::TensorProto::FLOAT);
+        scale->add_float_data(1.0f / std::sqrt(static_cast<float>(depth)));
+        scaled->add_input(scale->name());
+        auto* weights = make_node("Softmax");
+        weights->add_input(scaled->output(0));
+        OnnxInt(weights, "axis", -1);
+        auto* mix = make_node("MatMul");
+        mix->add_input(weights->output(0));
+        mix->add_input(values);
+        const auto merged = transpose(mix->output(0), {0, 2, 1, 3});
+        auto* reshape = make_node("Reshape");
+        reshape->add_input(merged);
+        integers(reshape, {0, q.shape[0], width});
+        return {project(reshape->output(0), "o", projections.output), q.shape};
+    }
+
+    // Preserve source pins through a split. The native executor uses two
+    // nonempty pieces and counts the batch as dimension zero.
+    std::pair<Value, Value> Split(const CompiledGraphNode& node, const Value& input) {
+        const int rank = 1 + static_cast<int>(input.shape.size());
+        const int dim = spatial::ParseIntParam(node.parameters, "dim", 1);
+        const int axis = dim < 0 ? dim + rank : dim;
+        if (axis <= 0 || axis >= rank)
+            throw std::invalid_argument("ONNX Split must operate on a sample axis");
+        const int first = spatial::ParseIntParam(node.parameters, "split_size", 1);
+        const int64_t size = input.shape[axis - 1];
+        if (first <= 0 || first >= size || size > (std::numeric_limits<int>::max)())
+            throw std::invalid_argument("ONNX Split needs two nonempty pieces in the native dimension range");
+        auto* op = make_node("Split");
+        op->add_input(input.name);
+        integers(op, {first, size - first});
+        OnnxInt(op, "axis", axis);
+        op->add_output(op->name() + "_rest");
+        const bool probabilities = input.probabilities && axis != rank - 1;
+        Value left{op->output(0), input.shape, probabilities}, right{op->output(1), input.shape, probabilities};
+        left.shape[axis - 1] = first;
+        right.shape[axis - 1] = size - first;
+        return {std::move(left), std::move(right)};
+    }
+
+    Value Branches(GraphExecutableModel& model, Shape input) {
+        const auto& plan = model.Plan();
+        const bool named = !plan.field_pins.empty();
+        if (opset < 13) throw std::invalid_argument("ONNX Cross Attention requires opset 13 or later");
+        if (model.ReadsSequenceLengths() || plan.heads.size() != 1)
+            throw std::invalid_argument("ONNX Cross Attention requires one prediction and no sequence length routes");
+        if (std::any_of(plan.edges.begin(), plan.edges.end(), [](const auto& e) { return !e.rows_as_steps.empty(); }))
+            throw std::invalid_argument("ONNX Cross Attention cannot convert rows to steps");
+        using Pin = std::pair<int, int>;
+        std::map<Pin, Value> values;
+        const auto put = [&](int id, int pin, Value value) {
+            if (id < 0 || pin < 0 || !values.emplace(Pin{id, pin}, std::move(value)).second)
+                throw std::invalid_argument("Missing or duplicate ONNX source pin at node " + std::to_string(id));
+        };
+        const auto get = [&](const CompiledGraphEdge& edge) -> const Value& {
+            const auto from = values.find({edge.from_node_id, edge.from_pin_id});
+            if (from == values.end())
+                throw std::invalid_argument("Missing ONNX input for pin " + std::to_string(edge.to_pin_id));
+            return from->second;
+        };
+        const auto shape = [](const std::vector<size_t>& dims) {
+            Shape sample;
+            for (size_t dim : dims) sample.push_back(ExportDimension(dim));
+            return sample;
+        };
+        const auto source = [&](int id, int pin, const std::string& name, const Shape& sample) {
+            if (!Width(sample)) throw std::invalid_argument("ONNX attention requires a fixed sample shape for " + name);
+            OnnxBatch(graph->add_input(), name.c_str(), sample);
+            put(id, pin, {name, sample});
+        };
+        if (named) {
+            if (!input.empty()) throw std::invalid_argument("A single saved input shape cannot describe named fields");
+            std::set<std::string> names;
+            for (const auto& field : plan.field_pins) {
+                if (field.role != FieldRole::Input) continue;
+                if (field.dtype != DataType::Float32 || field.lengths_padded)
+                    throw std::invalid_argument("ONNX requires unpadded Float32 fields: " + field.name);
+                if (field.name.empty() || field.name == "output" || field.name.find('\0') != std::string::npos ||
+                    !names.insert(field.name).second)
+                    throw std::invalid_argument("Invalid or duplicate ONNX input name: " + field.name);
+                source(plan.NodeOf(field), field.pin_id, field.name, shape(field.sample_shape));
+            }
+        } else {
+            const auto data = std::find_if(plan.nodes.begin(), plan.nodes.end(),
+                                           [&](const auto& n) { return n.node_id == plan.data_node_id; });
+            if (data == plan.nodes.end()) throw std::invalid_argument("ONNX graph has no Data Input");
+            if (auto it = data->parameters.find("shape"); it != data->parameters.end()) {
+                std::vector<size_t> dims;
+                if (!ParseDataInputShape(it->second, dims)) throw std::invalid_argument("Invalid Data Input shape");
+                if (!dims.empty()) {
+                    auto compiled = shape(dims);
+                    if (!input.empty() && input != compiled)
+                        throw std::invalid_argument("Saved ONNX input shape differs from the graph's Data Input");
+                    input = std::move(compiled);
+                }
+            }
+            // Dataset v2 has a Dataset pin and no dedicated Data pin.
+            // Mirror Forward's aliases without duplicating ONNX inputs.
+            std::set<int> pins;
+            for (const auto& edge : plan.edges) {
+                if (edge.from_node_id != data->node_id || plan.IsLossNode(edge.to_node_id)) continue;
+                if (edge.from_pin_id == plan.label_pin_id ||
+                    std::find(data->output_pin_ids.begin(), data->output_pin_ids.end(), edge.from_pin_id) ==
+                        data->output_pin_ids.end())
+                    throw std::invalid_argument("Unknown ONNX Data Input pin");
+                pins.insert(edge.from_pin_id);
+            }
+            if (pins.empty()) throw std::invalid_argument("No ONNX Data Input feeds the model");
+            source(data->node_id, *pins.begin(), "input", input);
+            for (int pin : pins)
+                if (pin != *pins.begin()) put(data->node_id, pin, {"input", input});
+        }
+        std::map<int, size_t> layers;
+        for (size_t i = 0; i < model.LayerCount(); ++i)
+            if (!layers.emplace(model.LayerNodeIds()[i], i).second)
+                throw std::invalid_argument("Duplicate ONNX graph layer");
+        std::set<int> ops(model.GraphOpNodeIds().begin(), model.GraphOpNodeIds().end());
+        const auto edges = GraphExecutableModel::BuildNodeEdges(plan);
+        bool attention = false;
+        for (size_t pos = 0; pos < plan.nodes.size(); ++pos) {
+            const auto& node = plan.nodes[pos];
+            const int id = node.node_id;
+            if (id == plan.data_node_id || plan.CarriesFields(id) || plan.IsLossNode(id) ||
+                id == plan.optimizer_node_id) continue;
+            const auto& incoming = edges[pos].incoming;
+            if (ops.erase(id)) {
+                if (node.type != gui::NodeType::Split || incoming.size() != 1 || node.output_pin_ids.size() != 2)
+                    throw std::invalid_argument("Unsupported ONNX graph operation at " + node.name);
+                auto [a, b] = Split(node, get(incoming.front()));
+                put(id, node.output_pin_ids[0], std::move(a));
+                put(id, node.output_pin_ids[1], std::move(b));
+                continue;
+            }
+            const auto it = layers.find(id);
+            if (it == layers.end()) {
+                if ((node.type != gui::NodeType::DataLoader && node.type != gui::NodeType::DataSplit) ||
+                    incoming.size() != 1)
+                    throw std::invalid_argument("Unsupported ONNX graph node " + node.name);
+                for (int pin : node.output_pin_ids) put(id, pin, get(incoming.front()));
+                continue;
+            }
+            const size_t index = it->second;
+            layers.erase(it);
+            auto* module = model.LayerModule(index);
+            if (!module || incoming.size() != module->InputCount() || node.output_pin_ids.size() != 1 ||
+                node.output_pin_ids.front() != edges[pos].output_pin)
+                throw std::invalid_argument("Invalid ONNX graph connections at " + node.name);
+            Value output;
+            if (typeid(*module) == typeid(CrossAttentionModule)) {
+                // BuildNodeEdges orders by the declared pin list. Check all
+                // three explicitly so a duplicate cannot stand in for Value.
+                const auto& pins = node.input_pin_ids;
+                if (node.type != gui::NodeType::CrossAttention || pins.size() != 3 ||
+                    pins[0] == pins[1] || pins[1] == pins[2] || pins[0] == pins[2])
+                    throw std::invalid_argument("Cross Attention requires Query, Key and Value pins");
+                for (size_t i = 0; i < 3; ++i)
+                    if (incoming[i].to_pin_id != pins[i])
+                        throw std::invalid_argument("Missing or duplicate Cross Attention input");
+                output = Attention(*static_cast<CrossAttentionModule*>(module), "layer" + std::to_string(index) + ".",
+                                   get(incoming[0]), get(incoming[1]), get(incoming[2]), named);
+                attention = true;
+            } else {
+                if (incoming.size() != 1) throw std::invalid_argument("Unsupported ONNX layer " + node.name);
+                output = Unary(module, index, get(incoming.front()));
+            }
+            put(id, edges[pos].output_pin, std::move(output));
+        }
+        if (!layers.empty() || !ops.empty() || !attention)
+            throw std::invalid_argument("ONNX graph export requires a complete Cross Attention plan");
+        const auto& head = plan.heads.front();
+        const CompiledGraphEdge* prediction = nullptr;
+        for (const auto& edge : plan.edges) {
+            if (edge.to_node_id != head.loss_node_id || edge.to_pin_id != head.prediction_pin_id) continue;
+            if (prediction) throw std::invalid_argument("Duplicate ONNX prediction");
+            prediction = &edge;
+        }
+        if (!prediction) throw std::invalid_argument("Missing ONNX prediction");
+        return get(*prediction);
+    }
+};
+
+void BuildOnnxModel(onnx::ModelProto& proto, SequentialModel* stack, IExecutableModel* executable,
+                    const ExportOptions& options, ExportResult& result, bool write_weights) {
+    const int opset = options.onnx_opset_version;
+    if (opset < 7 || opset > 20) throw std::invalid_argument("ONNX export supports opsets 7 through 20");
+    if (options.quantization != Quantization::None)
+        throw std::invalid_argument("ONNX export supports unquantized Float32 weights only");
+    proto.set_ir_version(opset >= 19 ? 9 : 8);
+    proto.set_producer_name("CyxWiz Engine");
+    proto.set_producer_version("0.2.0");
+    proto.set_domain("ai.cyxwiz");
+    proto.set_model_version(1);
+    proto.add_opset_import()->set_version(opset);
+    auto* graph = proto.mutable_graph();
+    graph->set_name(options.model_name.empty() ? "cyxwiz_model" : options.model_name);
+
+    OnnxWriter writer{graph, opset, result, write_weights};
+    OnnxWriter::Shape input;
+    if (options.trained_config) input = options.trained_config->input_shape;
+    OnnxWriter::Value output;
+    if (stack) {
+        result.num_layers = ExportLayerCount(stack->Size());
+        output = {"input", input};
+        bool has_linear = false;
+        for (size_t i = 0; i < stack->Size(); ++i) {
+            auto* module = stack->GetModule(i);
+            output = writer.Unary(module, i, std::move(output), &input);
+            if (typeid(*module) == typeid(LinearModule)) has_linear = true;
+        }
+        if (!has_linear) throw std::invalid_argument("ONNX dense export requires a Linear layer");
+        OnnxBatch(graph->add_input(), "input", input);
+    } else {
+        auto* model = dynamic_cast<GraphExecutableModel*>(executable);
+        if (!model) throw std::invalid_argument("ONNX needs a layer stack or a compiled Cross Attention graph");
+        result.num_layers = ExportLayerCount(model->LayerCount());
+        output = writer.Branches(*model, std::move(input));
+    }
+    for (const auto& axis : options.dynamic_axes) {
+        if (axis != "output:0" && std::none_of(graph->input().begin(), graph->input().end(),
+                                               [&](const auto& in) { return axis == in.name() + ":0"; }))
+            throw std::invalid_argument("Only the ONNX batch axis is dynamic: " + axis);
+    }
+    if (options.add_softmax_output && !output.probabilities) {
+        auto* softmax = writer.make_node("Softmax");
+        softmax->add_input(output.name);
+        OnnxInt(softmax, "axis", static_cast<int64_t>(output.shape.size()));
+        output.name = softmax->output(0);
+    }
+    if (!stack) {
+        // A named source must never shadow a projection, shape or node result.
+        std::set<std::string> inputs;
+        for (const auto& in : graph->input()) inputs.insert(in.name());
+        for (const auto& init : graph->initializer())
+            if (inputs.contains(init.name())) throw std::invalid_argument("ONNX input shadows " + init.name());
+        for (const auto& node : graph->node())
+            for (const auto& name : node.output())
+                if (inputs.contains(name)) throw std::invalid_argument("ONNX input shadows " + name);
+    }
+    // A graph's prediction pin can precede the final node.
+    auto* last = graph->mutable_node(graph->node_size() - 1);
+    if (last->output(0) != output.name) {
+        last = writer.make_node("Identity");
+        last->add_input(output.name);
+    }
+    last->set_output(0, "output");
+    OnnxBatch(graph->add_output(), "output", output.shape);
+    const size_t limit = static_cast<size_t>((std::numeric_limits<int>::max)());
+    const size_t encoded = proto.ByteSizeLong();
+    // Validation omits raw initializer data. Account for its payload too.
+    if (encoded > limit || (!write_weights && result.total_tensor_bytes > limit - encoded))
         throw std::overflow_error("ONNX model exceeds the single protobuf size limit");
 }
 
 }  // namespace
 #endif
+
+bool ModelExporter::IsAttentionGraph(IExecutableModel& model) {
+    if (model.HeadCount() != 1 || model.ReadsSequenceLengths()) return false;
+    for (size_t i = 0; i < model.LayerCount(); ++i)
+        if (dynamic_cast<CrossAttentionModule*>(model.LayerModule(i))) return true;
+    return false;
+}
 
 ExportResult ModelExporter::ExportONNX(
     SequentialModel& model,
@@ -1364,15 +1782,22 @@ ExportResult ModelExporter::ExportONNX(
     const ExportOptions& options,
     ProgressCallback progress_cb
 ) {
+    return WriteOnnx(&model, nullptr, output_path, options, std::move(progress_cb));
+}
+
+ExportResult ModelExporter::WriteOnnx(SequentialModel* stack, IExecutableModel* executable,
+                                      const std::string& output_path, const ExportOptions& options,
+                                      ProgressCallback progress_cb) {
     ExportResult result;
     result.output_path = output_path;
-
     last_error_.clear();
     // ONNX is written from the built-in layers it recognises; an extension
     // node's computation is the extension's own code, so it would be dropped
     // and the file would describe another model (TOFIX125 P6).
-    for (size_t i = 0; i < model.Size(); ++i) {
-        const auto* extension = dynamic_cast<const GuardedExtensionModule*>(model.GetModule(i));
+    const size_t count = stack ? stack->Size() : executable->LayerCount();
+    for (size_t i = 0; i < count; ++i) {
+        auto* module = stack ? stack->GetModule(i) : executable->LayerModule(i);
+        const auto* extension = dynamic_cast<const GuardedExtensionModule*>(module);
         if (!extension) continue;
         result.success = false;
         result.error_message = errors::FormatError(
@@ -1384,8 +1809,8 @@ ExportResult ModelExporter::ExportONNX(
     }
 
 #ifndef CYXWIZ_HAS_ONNX_EXPORT
-    if (model.Size() <= static_cast<size_t>((std::numeric_limits<int>::max)()))
-        result.num_layers = static_cast<int>(model.Size());
+    if (count <= static_cast<size_t>((std::numeric_limits<int>::max)()))
+        result.num_layers = static_cast<int>(count);
     result.success = false;
     result.error_message = errors::FormatError(
         errors::Serialization::ExportFormatNotCompiled,
@@ -1403,7 +1828,7 @@ ExportResult ModelExporter::ExportONNX(
 
         onnx::ModelProto model_proto;
         if (progress_cb) progress_cb(1, 5, "Encoding modules and weights...");
-        BuildOnnxStack(model_proto, model, options, result, true);
+        BuildOnnxModel(model_proto, stack, executable, options, result, true);
         if (progress_cb) progress_cb(4, 5, "Writing ONNX file...");
 
         // Serialize to file
@@ -1632,10 +2057,47 @@ ModelFormat ModelExporter::DetectFormat(const std::string& path) {
     return GetFormatFromExtension(ext);
 }
 
+namespace {
+bool ValidateOnnx(SequentialModel* stack, IExecutableModel* executable,
+                  const ExportOptions& options, std::string& error_message) {
+#ifdef CYXWIZ_HAS_ONNX_EXPORT
+    try {
+        onnx::ModelProto probe;
+        ExportResult result;
+        BuildOnnxModel(probe, stack, executable, options, result, false);
+        error_message.clear();
+        return true;
+    } catch (const std::exception& e) {
+        error_message = e.what();
+        return false;
+    }
+#else
+    (void)stack;
+    (void)executable;
+    (void)options;
+    error_message = "ONNX export support not compiled";
+    return false;
+#endif
+}
+}  // namespace
+
+bool ModelExporter::ValidateForExport(IExecutableModel& model, ModelFormat format,
+                                      std::string& error_message, const ExportOptions& options) {
+    if (auto* stack = model.AsSequentialModel()) return ValidateForExport(*stack, format, error_message, options);
+    if (format == ModelFormat::ONNX) return ValidateOnnx(nullptr, &model, options, error_message);
+    if (format == ModelFormat::CyxModel || format == ModelFormat::Safetensors) {
+        error_message.clear();
+        return true;
+    }
+    error_message = "Unsupported graph export format";
+    return false;
+}
+
 bool ModelExporter::ValidateForExport(
     SequentialModel& model,
     ModelFormat format,
-    std::string& error_message
+    std::string& error_message,
+    const ExportOptions& options
 ) {
     // Check if model has any layers
     if (model.Size() == 0) {
@@ -1643,23 +2105,7 @@ bool ModelExporter::ValidateForExport(
         return false;
     }
 
-    if (format == ModelFormat::ONNX) {
-#ifdef CYXWIZ_HAS_ONNX_EXPORT
-        try {
-            onnx::ModelProto probe;
-            ExportResult result;
-            BuildOnnxStack(probe, model, {}, result, false);
-            error_message.clear();
-            return true;
-        } catch (const std::exception& e) {
-            error_message = e.what();
-            return false;
-        }
-#else
-        error_message = "ONNX export support not compiled";
-        return false;
-#endif
-    }
+    if (format == ModelFormat::ONNX) return ValidateOnnx(&model, nullptr, options, error_message);
 
     // Check if model has parameters
     auto params = model.GetParameters();

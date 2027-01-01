@@ -11,32 +11,40 @@
 #include "separate_windows.h"
 #include "ui_tokens.h"
 #include "../core/fitted_state_link.h"
+#include "../core/named_inputs.h"
 #include "../core/rl_graph_task.h"
 #include <imgui.h>
 #include <imnodes.h>
 #include <algorithm>
-#include <vector>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gui {
 
+namespace {
+constexpr const char* kNeedsFlatten = "Shape mismatch - Flatten needed";
+}
+
 // ========== Connection Tracking for Variadic Pins ==========
 
-const NodePin* NodeEditor::FindPinById(int pin_id) const {
+std::pair<const MLNode*, const NodePin*> NodeEditor::FindPinAndNode(int pin_id) const {
     for (const auto& node : nodes_) {
         for (const auto& pin : node.inputs) {
             if (pin.id == pin_id) {
-                return &pin;
+                return {&node, &pin};
             }
         }
         for (const auto& pin : node.outputs) {
             if (pin.id == pin_id) {
-                return &pin;
+                return {&node, &pin};
             }
         }
     }
-    return nullptr;
+    return {nullptr, nullptr};
 }
+
+const NodePin* NodeEditor::FindPinById(int pin_id) const { return FindPinAndNode(pin_id).second; }
 
 int NodeEditor::GetConnectionCount(int pin_id) const {
     int count = 0;
@@ -64,13 +72,15 @@ std::vector<int> NodeEditor::GetConnectedPins(int pin_id) const {
 
 bool NodeEditor::IsPinFull(int pin_id) const {
     const NodePin* pin = FindPinById(pin_id);
-    if (!pin) return true;  // Unknown pin is considered full
+    return !pin || IsPinFull(*pin);  // Unknown pin is considered full
+}
 
-    if (pin->max_connections == PIN_UNLIMITED) {
+bool NodeEditor::IsPinFull(const NodePin& pin) const {
+    if (pin.max_connections == PIN_UNLIMITED) {
         return false;  // Never full
     }
 
-    return GetConnectionCount(pin_id) >= pin->max_connections;
+    return GetConnectionCount(pin.id) >= pin.max_connections;
 }
 
 bool NodeEditor::IsPinConnected(int pin_id) const {
@@ -102,122 +112,70 @@ std::vector<NodeLink> NodeEditor::GetLinksFromPin(int pin_id) const {
 }
 
 bool NodeEditor::ValidateLink(int from_pin, int to_pin, std::string& error) const {
-    const NodePin* source = FindPinById(from_pin);
-    const NodePin* target = FindPinById(to_pin);
+    const auto [from_node, source] = FindPinAndNode(from_pin);
+    const auto [to_node, target] = FindPinAndNode(to_pin);
 
     if (!source || !target) {
         error = "Invalid pin ID";
         return false;
     }
 
+    std::string refusal = LinkRefusal(*from_node, *source, *to_node, *target);
+    if (refusal.empty()) return true;
+    if (refusal == kNeedsFlatten) {
+        // Store pending connection for auto-insert dialog
+        const_cast<NodeEditor*>(this)->pending_flatten_from_node_ = from_node->id;
+        const_cast<NodeEditor*>(this)->pending_flatten_to_node_ = to_node->id;
+        const_cast<NodeEditor*>(this)->pending_flatten_from_pin_ = from_pin;
+        const_cast<NodeEditor*>(this)->pending_flatten_to_pin_ = to_pin;
+        const_cast<NodeEditor*>(this)->show_auto_insert_flatten_dialog_ = true;
+    }
+    error = std::move(refusal);
+    return false;
+}
+
+std::string NodeEditor::LinkRefusal(const MLNode& from, const NodePin& source, const MLNode& to,
+                                    const NodePin& target) const {
+    if (detail::CrossesExpandedSubgraphBoundary(from.id, to.id, subgraphs_))
+        return "Collapse the subgraph before changing external connections.";
+
     // Source must be output, target must be input
-    if (source->is_input) {
-        error = "Source must be an output pin";
-        return false;
-    }
-    if (!target->is_input) {
-        error = "Target must be an input pin";
-        return false;
-    }
+    if (source.is_input) return "Source must be an output pin";
+    if (!target.is_input) return "Target must be an input pin";
 
     // Fitted values reach only the State input of the same kind of node.
-    if (std::string words = StateLinkRefusalFor(from_pin, to_pin); !words.empty()) {
-        error = std::move(words);
-        return false;
-    }
+    if (std::string words = cyxwiz::StateLinkRefusal({from.type, source.type}, {to.type, target.type}); !words.empty())
+        return words;
 
     // A task node's terms go to the task pin of their kind on an Environment
     // node, and nothing else goes there (before the Tensor rule: it lets any
     // type meet a Tensor)
-    if (source->type == PinType::Task || target->type == PinType::Task) {
-        const MLNode* from_node = nullptr;
-        const MLNode* to_node = nullptr;
-        size_t to_input = 0;
-        for (const auto& node : nodes_) {
-            for (const auto& pin : node.outputs)
-                if (pin.id == from_pin) from_node = &node;
-            for (size_t i = 0; i < node.inputs.size(); ++i) {
-                if (node.inputs[i].id != to_pin) continue;
-                to_node = &node;
-                to_input = i;
-            }
-        }
-        if (!from_node || !to_node) {
-            error = "Invalid pin ID";
-            return false;
-        }
-        error = cyxwiz::rl_graph::TaskLinkProblem(*from_node, *source, *to_node, to_input);
-        if (!error.empty()) return false;
+    if (source.type == PinType::Task || target.type == PinType::Task) {
+        const auto pin = std::find_if(to.inputs.begin(), to.inputs.end(),
+                                      [&](const NodePin& input) { return input.id == target.id; });
+        const auto to_input = static_cast<size_t>(pin - to.inputs.begin());
+        if (std::string words = cyxwiz::rl_graph::TaskLinkProblem(from, source, to, to_input); !words.empty())
+            return words;
     }
 
-    // Type compatibility check
-    if (source->type != target->type) {
-        // Allow some compatible type combinations
-        bool compatible = false;
-        // Tensor is compatible with most data types for flexibility
-        if (source->type == PinType::Tensor || target->type == PinType::Tensor) {
-            compatible = true;
-        }
-        if (!compatible) {
-            error = "Incompatible pin types";
-            return false;
-        }
-    }
+    // Tensor is compatible with most data types for flexibility
+    if (source.type != target.type && source.type != PinType::Tensor && target.type != PinType::Tensor)
+        return "Incompatible pin types";
 
     // Check if target pin can accept more connections
-    if (IsPinFull(to_pin)) {
-        error = "Target pin has reached maximum connections";
-        return false;
-    }
+    if (IsPinFull(target)) return "Target pin has reached maximum connections";
 
     // Check for duplicate links
     for (const auto& link : links_) {
-        if (link.from_pin == from_pin && link.to_pin == to_pin) {
-            error = "Connection already exists";
-            return false;
-        }
+        if (link.from_pin == source.id && link.to_pin == target.id) return "Connection already exists";
     }
 
-    // Find parent nodes to check for self-connection
-    int from_node_id = -1, to_node_id = -1;
-    for (const auto& node : nodes_) {
-        for (const auto& pin : node.outputs) {
-            if (pin.id == from_pin) from_node_id = node.id;
-        }
-        for (const auto& pin : node.inputs) {
-            if (pin.id == to_pin) to_node_id = node.id;
-        }
-    }
-
-    if (from_node_id == to_node_id && from_node_id != -1) {
-        error = "Cannot connect node to itself";
-        return false;
-    }
+    if (from.id == to.id) return "Cannot connect node to itself";
 
     // Shape-based validation: Check for Conv2D/MaxPool2D (4D) → Dense (2D) mismatch
-    const MLNode* from_node = nullptr;
-    const MLNode* to_node = nullptr;
+    if (Is4DOutputNode(from.type) && Expects2DInput(to.type)) return kNeedsFlatten;
 
-    for (const auto& node : nodes_) {
-        if (node.id == from_node_id) from_node = &node;
-        if (node.id == to_node_id) to_node = &node;
-    }
-
-    if (from_node && to_node) {
-        if (Is4DOutputNode(from_node->type) && Expects2DInput(to_node->type)) {
-            // Store pending connection for auto-insert dialog
-            const_cast<NodeEditor*>(this)->pending_flatten_from_node_ = from_node->id;
-            const_cast<NodeEditor*>(this)->pending_flatten_to_node_ = to_node->id;
-            const_cast<NodeEditor*>(this)->pending_flatten_from_pin_ = from_pin;
-            const_cast<NodeEditor*>(this)->pending_flatten_to_pin_ = to_pin;
-            const_cast<NodeEditor*>(this)->show_auto_insert_flatten_dialog_ = true;
-
-            error = "Shape mismatch - Flatten needed";
-            return false;
-        }
-    }
-
-    return true;
+    return {};
 }
 
 std::string NodeEditor::StateLinkRefusalFor(int from_pin, int to_pin) const {
@@ -247,11 +205,25 @@ void NodeEditor::TrackLinkDrag() {
     int hovered = -1;
     if (!ImNodes::IsPinHovered(&hovered) || hovered == link_drag_pin_) return;
     const NodePin* start = FindPinById(link_drag_pin_);
-    const NodePin* over = FindPinById(hovered);
-    if (!start || !over || start->is_input == over->is_input) return;
-    const std::string words = start->is_input ? StateLinkRefusalFor(hovered, link_drag_pin_)
-                                              : StateLinkRefusalFor(link_drag_pin_, hovered);
-    if (words.empty()) return;
+    if (!start) return;
+    std::string words;
+    if (const int node = cyxwiz::NodeOfFreeInputPin(hovered); node >= 0) {
+        // Over a free pin: what the drop does, or why it will be refused. (A
+        // drag that began at one has a negative id, so it stopped above: it
+        // needs no words.)
+        if (start->is_input) return;
+        words = NewNamedInputFor(link_drag_pin_, node).refusal;
+        if (words.empty()) {
+            ImGui::SetTooltip("%s", cyxwiz::kFreeInputPinHint);
+            return;
+        }
+    } else {
+        const NodePin* over = FindPinById(hovered);
+        if (!over || start->is_input == over->is_input) return;
+        words = start->is_input ? StateLinkRefusalFor(hovered, link_drag_pin_)
+                                : StateLinkRefusalFor(link_drag_pin_, hovered);
+        if (words.empty()) return;
+    }
     const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0f);

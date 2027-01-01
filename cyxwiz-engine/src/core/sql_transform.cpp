@@ -8,7 +8,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <set>
 
@@ -46,19 +45,6 @@ bool IsExactRoundTripType(const arrow::DataType& type) {
 }
 
 }  // namespace
-
-std::string SqlInputAliasRejection(const std::string& alias) {
-    if (alias.empty()) return "input alias is empty";
-    if (!(std::isalpha(static_cast<unsigned char>(alias[0])) || alias[0] == '_')) {
-        return "input alias '" + alias + "' must start with a letter or underscore";
-    }
-    for (unsigned char c : alias) {
-        if (!(std::isalnum(c) || c == '_')) {
-            return "input alias '" + alias + "' may only contain letters, digits and underscores";
-        }
-    }
-    return {};
-}
 
 SqlTransform::SqlTransform() = default;
 
@@ -129,7 +115,7 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
     std::set<std::string> aliases;
     for (const auto& input : inputs) {
         if (const auto why = SqlInputAliasRejection(input.alias); !why.empty()) return fail(why);
-        if (!aliases.insert(input.alias).second) return fail("input alias '" + input.alias + "' is used twice");
+        if (!aliases.insert(input.alias).second) return fail("the input name '" + input.alias + "' is used twice");
         const auto schema = input.table ? input.table->schema() : input.schema;
         if (!schema || (!input.table && input.parquet_path.empty()))
             return fail("input '" + input.alias + "' has no table");

@@ -79,7 +79,7 @@ private:
     };
     struct Step {
         std::string text;
-        double score = 0.0;
+        std::string score_text;
     };
 
     void ReadGraph();

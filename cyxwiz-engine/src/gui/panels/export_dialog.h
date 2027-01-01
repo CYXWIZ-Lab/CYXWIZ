@@ -81,10 +81,9 @@ private:
     // Preserve the model and its run data together through asynchronous export.
     std::shared_ptr<IExecutableModel> model_;
     bool LayerStack() const;
-    // A layer is an extension node (TOFIX125 P6).
-    bool HasExtensionModules() const;
-    // ONNX can describe the model: built-in layers only.
-    bool OnnxWritable() const;
+    bool has_extension_ = false;
+    bool onnx_writable_ = false;
+    bool OnnxWritable() const { return onnx_writable_; }
     std::optional<ProcessDeviceSelection> model_device_;
     std::shared_ptr<const Optimizer> optimizer_;
     std::shared_ptr<const TrainingMetrics> metrics_;

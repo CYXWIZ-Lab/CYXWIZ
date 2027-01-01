@@ -126,19 +126,21 @@ channels first. Importing and exporting weights convert between the two.
 
 ## ONNX
 
-ONNX export (`.onnx`, for inference in other runtimes) exists in the code
-but is offered only when the Engine was built with the ONNX exporter. The
-released packages are built without it, so **File > Export Model** shows
-the CyxWiz package and weights only. Where ONNX is built in:
+Builds with the optional ONNX exporter can write Float32 inference models.
+Released packages without that exporter offer the CyxWiz package and
+weights only. The batch size can vary. Each sample has a fixed shape.
 
-- it is written from a plain stack of layers: a graph with branches is not
-  offered ONNX;
-- a model with an extension node (a plugin's or a Python node) is refused,
-  because ONNX cannot describe the extension's computation;
-- only Dense layers are written (as ONNX `Gemm`), with a `Relu` between
-  them whatever activation the graph uses, and an optional `Softmax` at the
-  end. Other layers (convolutions, normalisation, recurrent and attention
-  layers) are not written, so such a file does not match the graph.
+- Dense stacks use the trained weights, biases and supported activations.
+  LayerNorm requires opset 17 or later. For an input with several dimensions
+  before Flatten, keep the trained sample shape.
+- Cross Attention graphs use opsets 13 through 20. A Split can supply
+  Query and a shared context, or separate Query, Key and Value sequences.
+  Query can have a different length from Key. Key and Value must have
+  the same shape. Compiled models with named inputs keep the field names.
+  Feed the same batch size to every input.
+- Export requires one prediction. Padded fields, masks, row conversion
+  to steps, extension nodes and unsupported operators stop the export.
+  Use a CyxWiz package to preserve the full graph for training.
 
 Opening an ONNX or GGUF file with **File > Open Model File** is not
 implemented: the dialog says the file could not be read.

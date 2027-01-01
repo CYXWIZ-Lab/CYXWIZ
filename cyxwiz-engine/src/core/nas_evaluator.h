@@ -26,7 +26,10 @@ struct ArchitectureScore {
     // Raw metrics
     int64_t total_params = 0;
     int64_t trainable_params = 0;
-    int64_t total_flops = 0;
+    // Twice the multiply-adds per sample. Zero is valid. A negative value
+    // means an incomplete estimate, which cannot be used for ranking.
+    int64_t total_flops = -1;
+    bool HasCompleteFlops() const { return total_flops >= 0; }
     int layer_count = 0;
     int trainable_layer_count = 0;
     int skip_connections = 0;  // skip links and merges of two or more paths
@@ -120,7 +123,8 @@ public:
      * Evaluates based on parameter count, FLOPs, depth, and other heuristics.
      * Parameters and multiply-adds come from the graph compiled as the canvas
      * compiles it (the Model window's one counter, model_summary_presentation):
-     * a graph that does not compile is not scored (success false, why).
+     * an invalid graph or one with uncounted operations has no quick score
+     * (success false, error_message explains which cost was unavailable).
      *
      * @param nodes The node graph (with its data source)
      * @param links The connections

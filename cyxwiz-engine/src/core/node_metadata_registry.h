@@ -222,4 +222,10 @@ private:
     static constexpr size_t MAX_RECENT = 20;
 };
 
+/**
+ * The inputs a node type lets its user add, name and remove (named_inputs.h);
+ * nullptr when its inputs are fixed. Cheap enough for every node every frame.
+ */
+const NamedInputsDefinition* NamedInputsOf(NodeType type);
+
 } // namespace cyxwiz

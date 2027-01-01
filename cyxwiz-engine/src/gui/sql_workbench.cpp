@@ -4,6 +4,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/file_dialogs.h"
+#include "../core/named_inputs_presentation.h"
 #include "../core/node_executors/row_count_check_operator.h"
 #include "../core/sql_transform.h"
 #include "editor_fonts.h"
@@ -18,7 +19,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -95,19 +95,6 @@ std::string Number(double value) {
     char text[48];
     std::snprintf(text, sizeof(text), "%.4g", value);
     return text;
-}
-
-// "DataInput" -> "Data Input".
-std::string SpacedType(const std::string& type) {
-    std::string out;
-    for (size_t i = 0; i < type.size(); ++i) {
-        if (i > 0 && std::isupper(static_cast<unsigned char>(type[i])) &&
-            std::islower(static_cast<unsigned char>(type[i - 1]))) {
-            out += ' ';
-        }
-        out += type[i];
-    }
-    return out;
 }
 
 }  // namespace
@@ -199,7 +186,7 @@ void SqlWorkbenchDialog::RefreshInputs() {
         InputTable table;
         table.alias = input.pin < static_cast<int>(names.size()) ? names[static_cast<size_t>(input.pin)]
                                                                  : std::string("input");
-        table.source = SpacedType(input.type) + " \"" + input.name + "\"";
+        table.source = cyxwiz::named_inputs::SourceName(input.type, input.name);
         table.node_id = input.id;
         const auto it = facts.find(input.id);
         if (it != facts.end() && !it->second.stale && !it->second.output_dataset.empty()) {
