@@ -191,7 +191,7 @@ each once, in order; only **Batch size to validate** changes their batches.
 | **Views of a row** | A row stands in its batch so many times, each copy with random changes of its own |
 | **Weight column** | A row is drawn as often as its number says: 2 twice as often as 1, 0 never. An epoch keeps its length. The column is not an input of the model |
 | **Similar lengths together** | Rows of about one length share a batch, so less of it is filler |
-| **Count by: Length** | A batch holds as many rows as fit **Length of a batch**, filler included, and never more than **Batch size** |
+| **Count by: Length** | A batch holds as many rows as fit **Length of a batch**, filler included, and never more than **Batch size**. With several pins a row is as long as the longest of them |
 
 Not every kind of data can follow each one. *Refused* means that the run stops
 before it trains and says what to change:

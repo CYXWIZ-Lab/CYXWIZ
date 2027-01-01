@@ -275,25 +275,22 @@ void PinsBatcher::ReadRowFacts() {
         row_lengths_ = row_lengths_of_();
         facts.lengths = row_lengths_;
     } else if (settings_.ReadsLengths()) {
-        // A batch is as long as its longest part.
-        const PartReader* longest = nullptr;
+        // A row is as long as the longest of its parts.
+        row_lengths_.clear();
+        std::vector<int32_t> lengths;
         for (const std::string& pin : pins_) {
-            const PartReader* reader = readers_.Find(pin);
-            if (reader->Format().steps && (!longest || reader->Format().longest > longest->Format().longest)) longest = reader;
-        }
-        if (longest) {
-            row_lengths_.resize(parts_.size());
-            std::vector<int32_t> lengths;
+            const PartReader& reader = *readers_.Find(pin);
+            if (!reader.Format().steps) continue;
+            row_lengths_.resize(parts_.size(), 0.0f);
             ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
                 lengths.resize(rows.rows.size());
-                longest->Lengths(rows, lengths.data());
-                std::copy(lengths.begin(), lengths.end(), row_lengths_.begin() + static_cast<std::ptrdiff_t>(first));
+                reader.Lengths(rows, lengths.data());
+                for (size_t i = 0; i < lengths.size(); ++i) row_lengths_[first + i] = std::max(row_lengths_[first + i], static_cast<float>(lengths[i]));
             });
-            facts.lengths = row_lengths_;
-        } else {
-            // Every part has one size: as many rows as ever, whatever length was asked for.
-            order.loader.batch_by = LoaderSettings::CountBy::Rows;
         }
+        facts.lengths = row_lengths_;
+        // Every part has one size: as many rows as ever, whatever length was asked for.
+        if (row_lengths_.empty()) order.loader.batch_by = LoaderSettings::CountBy::Rows;
     }
     facts.weights = row_weights_;
     // It begins the pass anew: an epoch begun with a seed keeps it.
