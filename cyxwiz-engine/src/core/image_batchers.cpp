@@ -20,16 +20,8 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
     // steps are done once with the images (TOFIX178 1.3c, 1.3f); the rest run
     // on each batch.
     const auto transforms = SplitFixedImageTransforms(run.image_augmentation, run.image_cv_steps);
-    size_t reported = 0;
-    const auto prepared = PrepareImageSet(
-        entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed, run.num_workers,
-        [&](size_t done, size_t total) {
-            if (done * 10 / total != reported * 10 / total || done == total) {
-                reported = done;
-                spdlog::info("Preparing images: {} of {} decoded", done, total);
-            }
-            return !(stop && stop());
-        });
+    const auto prepared = PrepareImageSet(entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed,
+                                          run.num_workers, LogImageProgress(std::move(stop)));
     if (!prepared.set)
         throw std::runtime_error("the images in '" + entry.folder_path + "' could not be prepared: " + prepared.error);
     if (prepared.from_cache)

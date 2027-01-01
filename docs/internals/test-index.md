@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 609 | 467 |
+| Engine tests | 610 | 468 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -720,6 +720,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_paired_speech_source` | A paired speech source. | yes |
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
+| `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_row_order` | Which rows make which batch (core/row_order.h). | yes |

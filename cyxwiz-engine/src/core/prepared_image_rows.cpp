@@ -1,0 +1,112 @@
+#include "prepared_image_rows.h"
+
+#include "batch_uploads.h"
+#include "device_data_budget.h"
+#include "normalize_divisor.h"
+#include "role_transform.h"
+
+#include <arrayfire.h>
+#include <spdlog/spdlog.h>
+
+#include <cstring>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace cyxwiz {
+
+// uint8, one column of H * W * C bytes per image (the file's order, no transpose).
+struct PreparedImageRows::Resident {
+    af::array images;
+};
+
+PreparedImageRows::PreparedImageRows(std::shared_ptr<const PreparedImageSet> images, const char* user) : user_(user) {
+    SetImages(std::move(images));
+}
+PreparedImageRows::~PreparedImageRows() = default;
+
+void PreparedImageRows::SetImages(std::shared_ptr<const PreparedImageSet> images) {
+    images_ = std::move(images);
+    resident_.reset();
+    tried_ = false;
+    if (!images_) return;
+    decoded_ = {images_->Height(), images_->Width(), images_->Channels()};
+    shape_ = plan_.ShapeAfter(decoded_);
+}
+
+void PreparedImageRows::SetTransforms(const image::ImageAugmentation& per_batch) {
+    plan_.ops = per_batch.ops;
+    plan_.mix = per_batch.mix;
+    plan_.mix_alpha = per_batch.mix_alpha;
+    plan_.mix_probability = per_batch.mix_probability;
+    shape_ = plan_.ShapeAfter(decoded_);
+}
+
+void PreparedImageRows::SetNormalize(const RoleTransform& transform) {
+    if (!transform.normalize) return;
+    plan_.normalize = true;
+    plan_.mean = transform.norm_mean;
+    plan_.std_dev = NormalizeDivisor(transform.norm_std);
+    // One pair per channel (TOFIX178 1.4), or none: the transform's alone.
+    plan_.channel_mean = transform.channel_mean;
+    plan_.channel_std = transform.channel_std;
+    for (float& s : plan_.channel_std) s = NormalizeDivisor(s);
+}
+
+// ArrayFire's CPU backend reads the mapped file directly; a GPU keeps the whole
+// set when it fits the device budget.
+void PreparedImageRows::KeepOnDevice() {
+    if (std::exchange(tried_, true)) return;
+    if (af::getActiveBackend() == AF_BACKEND_CPU) return;
+    const size_t row_bytes = images_->RowBytes();
+    const uint64_t bytes = static_cast<uint64_t>(images_->Count()) * row_bytes;
+    const uint64_t budget = ResidentDataBudgetBytes();
+    if (bytes > budget || images_->Count() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        spdlog::info("{}: {} images ({:.1f} MB) are over the device budget ({:.1f} MB); each batch is copied and "
+                     "uploaded", user_, images_->Count(), bytes / 1048576.0, budget / 1048576.0);
+        return;
+    }
+    try {
+        auto resident = std::make_unique<Resident>();
+        resident->images = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(images_->Count()), images_->Row(0));
+        resident->images.eval();
+        RecordBatchUpload(user_, "images", BatchUploadReason::Resident, {images_->Count(), row_bytes}, DataType::UInt8);
+        resident_ = std::move(resident);
+        spdlog::info("{}: {} images ({:.1f} MB) on the device for the run", user_, images_->Count(), bytes / 1048576.0);
+    } catch (const std::exception& e) {
+        spdlog::warn("{}: the images could not stay on the device ({}); each batch is copied and uploaded", user_, e.what());
+    }
+}
+
+// uint8 gathered once into [n, H * W * C], then float in [0, 1] on the device.
+Tensor PreparedImageRows::Gather(std::span<const uint32_t> rows) const {
+    const size_t n = rows.size(), row_bytes = images_->RowBytes();
+    af::array pixels;
+    if (resident_) {
+        const std::vector<int32_t> ids(rows.begin(), rows.end());
+        RecordBatchUpload(user_, "row positions", BatchUploadReason::Index, {n}, DataType::Int32);
+        pixels = af::lookup(resident_->images, af::array(static_cast<dim_t>(n), ids.data()), 1);
+    } else {
+        std::vector<uint8_t> host(n * row_bytes);
+        for (size_t i = 0; i < n; ++i) std::memcpy(host.data() + i * row_bytes, images_->Row(rows[i]), row_bytes);
+        pixels = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), host.data());
+        RecordBatchUpload(user_, "images", BatchUploadReason::Batch, {n, row_bytes}, DataType::UInt8);
+    }
+    // One column per image is the row-major [n, H * W * C] order.
+    return Tensor::FromRowMajorFlatArray(af::flat(pixels.as(f32) / 255.0f), {n, row_bytes});
+}
+
+Tensor PreparedImageRows::Read(std::span<const uint32_t> rows, bool training, std::mt19937& draws, Tensor* labels) const {
+    Tensor read = Gather(rows);
+    return plan_.Empty() ? read : plan_.Apply(read, decoded_, training, draws, labels);
+}
+
+void PreparedImageRows::PassOver(size_t rows, std::mt19937& draws) const {
+    image::ImageShape shape = decoded_;
+    for (const image::ImageOp& op : plan_.ops) {
+        (void)image::DrawImageOp(op, shape, rows, true, draws);
+        shape = image::ImageShapeAfter(op, shape);
+    }
+}
+
+}  // namespace cyxwiz

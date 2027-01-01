@@ -3,6 +3,7 @@
 #include "dataset_batcher.h"
 #include "sample_split.h"
 #include "split_row_order.h"
+#include "prepared_image_rows.h"
 #include "prepared_image_set.h"
 #include <cyxwiz/image_augmentation.h>
 #include <cstdint>
@@ -26,7 +27,6 @@ namespace cyxwiz {
 // (SplitImages, TOFIX178 1.5); the phase picks the part a pass reads.
 class ImageDatasetBatcher : public IBatcher {
 public:
-    ~ImageDatasetBatcher() override;
     // `shuffle` / `shuffle_seed`: the order of the train batches each epoch;
     // the split has its own seed, so the batch order never moves an image
     // between parts.
@@ -68,7 +68,7 @@ public:
     // The compiled image transforms and batch mix (TOFIX140). They and
     // Normalize run on the ArrayFire device on each whole batch; random ones
     // and the mix on Train batches only.
-    void SetImageTransforms(const image::ImageAugmentation& compiled);
+    void SetImageTransforms(const image::ImageAugmentation& compiled) { rows_.SetTransforms(compiled); }
     // Leaves these files out (the Quality Analyzer's rejects) and splits the
     // rest again, as if the dataset never had them.
     void ExcludeFiles(const std::vector<std::string>& files);
@@ -100,14 +100,12 @@ public:
     // A lookup by original row ID, independent of the batcher and mapped pixels.
     std::function<std::string(int64_t)> RowFileLookup() const;
     // True once the whole set is on the device (from the first batch on).
-    bool ImagesOnDevice() const { return resident_on_; }
+    bool ImagesOnDevice() const { return rows_.OnDevice(); }
 
 private:
     // The three parts of these image numbers (SplitImages).
     void Split(const std::vector<size_t>& usable);
     Batch AssembleBatch(std::span<const uint32_t> indices, bool train);
-    // The batch's images as float rows [n, H * W * 3] in [0, 1] on the device.
-    Tensor GatherRows(std::span<const uint32_t> indices);
 
     std::shared_ptr<const PreparedImageSet> images_;
     SampleSplitSettings split_;
@@ -117,25 +115,13 @@ private:
     bool read_ahead_ = false;
     bool flatten_ = false;  // output [batch, H, W, C] — let graph's Flatten node handle it
 
-    // Transforms, then Normalize, on the device; empty = rows as decoded.
-    image::ImageAugmentation augmentation_;
-    std::mt19937 augmentation_rng_;
+    PreparedImageRows rows_;
+    // The random changes of the epoch, and the seed it was begun with.
+    std::mt19937 changes_rng_;
+    std::optional<uint32_t> changes_seed_;
 
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;
-
-    std::optional<uint32_t> augmentation_seed_;
-
-    // The decoded [H, W, 3] image and the sample the model receives.
-    image::ImageShape decoded_shape_;
-    image::ImageShape sample_shape_;
-
-    // The whole set on the device when it fits (no ArrayFire header here:
-    // it brings windows.h, whose LoadImage macro renames ImageUtils::LoadImage).
-    struct Resident;
-    std::unique_ptr<Resident> resident_;
-    bool resident_on_ = false;
-    bool resident_tried_ = false;
 };
 
 } // namespace cyxwiz

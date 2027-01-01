@@ -56,13 +56,6 @@ std::string NumberText(double value) {
                                                        : fmt::format("{:.6g}", value);
 }
 
-std::string_view Trimmed(std::string_view text) {
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!text.empty() && space(text.front())) text.remove_prefix(1);
-    while (!text.empty() && space(text.back())) text.remove_suffix(1);
-    return text;
-}
-
 // The first `bytes` of a text, not cut inside a character.
 std::string_view FirstBytes(std::string_view text, size_t bytes) {
     if (text.size() <= bytes) return text;
@@ -259,7 +252,7 @@ bool WholeNumbersThatName(const ColumnSample& s) {
 
 // "007", "00501": a code written in digits, not an amount.
 bool IsDigitCode(std::string_view cell) {
-    cell = Trimmed(cell);
+    cell = TrimmedCell(cell);
     if (!cell.empty() && (cell.front() == '-' || cell.front() == '+')) cell.remove_prefix(1);
     const auto digit = [&cell](size_t i) { return i < cell.size() && cell[i] >= '0' && cell[i] <= '9'; };
     return cell.size() > 15 ? cell.find_first_not_of("0123456789") == std::string_view::npos
@@ -297,7 +290,7 @@ std::string_view ListCell(std::string_view cell) {
 // One number may stand in the cell: a decimal comma ("3,14") or commas between
 // the thousands ("1,234,567.5").
 bool MayBeOneNumber(std::string_view cell) {
-    cell = Trimmed(cell);
+    cell = TrimmedCell(cell);
     if (cell.find_first_not_of("+-0123456789,.") != std::string_view::npos) return false;
     const size_t comma = cell.find(',');
     if (comma == std::string_view::npos) return true;
@@ -317,7 +310,7 @@ FilesFound LookForFiles(const ColumnSample& s) {
     const size_t step = std::max<size_t>(1, s.texts.size() / kFilesLookedFor);
     const std::filesystem::path folder = PathFromText(s.folder);
     for (size_t i = 0; i < s.texts.size() && files.looked_for < kFilesLookedFor; i += step) {
-        const std::string_view cell = Trimmed(s.texts[i]);
+        const std::string_view cell = TrimmedCell(s.texts[i]);
         // A share on another machine is not asked only to look at a column, and
         // a name that is not UTF-8 may be none this system can write.
         if ((cell.size() > 1 && (cell[0] == '\\' || cell[0] == '/') && cell[0] == cell[1]) || !IsUtf8(cell)) continue;
@@ -469,7 +462,7 @@ TypeGuess GuessSound(const ColumnSample& s) {
     TypeGuess guess = GuessByExtension(s, audio_formats::IsAudioExtension, "sound files");
     if (guess.score == 0.0) return guess;
     for (const std::string_view cell : s.texts) {
-        const std::string extension = LowerExtension(Trimmed(cell));
+        const std::string extension = LowerExtension(TrimmedCell(cell));
         if (!audio_formats::IsAudioExtension(extension) || audio_formats::IsReadExtension(extension)) continue;
         guess.warning = "the Engine does not read " + extension + " files: convert them (" + audio_formats::ReadFormatsText() + " are read)";
         break;
@@ -545,6 +538,7 @@ std::vector<TypeOfData> BuiltInTypes() {
     picture.axes = {"height", "width", "channels"};
     picture.stored_as = {DataType::Float32};
     picture.preview = Preview::Picture;
+    // Its reader decodes files and is the Engine's (TypesOfData::SetReader).
 
     TypeOfData& sound = types[5];
     sound.id = kSoundType;
@@ -576,6 +570,13 @@ constexpr std::array<StoredTypeWord, 5> kStoredTypes = {{{DataType::Float32, "fl
                                                          {DataType::UInt8, "uint8"}}};
 
 }  // namespace
+
+std::string_view TrimmedCell(std::string_view cell) {
+    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!cell.empty() && space(cell.front())) cell.remove_prefix(1);
+    while (!cell.empty() && space(cell.back())) cell.remove_suffix(1);
+    return cell;
+}
 
 std::vector<int64_t> SampleRowsOf(size_t rows) {
     const size_t count = std::min(rows, ColumnSample::kSampleRows);
@@ -651,6 +652,18 @@ bool TypesOfData::Register(TypeOfData type, std::string* error) {
     types_.push_back(std::move(entry));
     ++generation_;
     return true;
+}
+
+void TypesOfData::SetReader(std::string_view id, std::function<std::unique_ptr<PartReader>(const PartSource&)> make_reader) {
+    std::unique_lock lock(mutex_);
+    for (auto& type : types_) {
+        if (type->id != id) continue;
+        auto entry = std::make_shared<TypeOfData>(*type);
+        entry->make_reader = std::move(make_reader);
+        type = std::move(entry);
+        ++generation_;
+        return;
+    }
 }
 
 size_t TypesOfData::RemoveByProvider(const std::string& provider) {
@@ -745,7 +758,7 @@ TypeGuess GuessByExtension(const ColumnSample& sample, const std::function<bool(
     size_t named = 0;
     std::string first;
     for (const std::string_view cell : sample.texts) {
-        std::string extension = LowerExtension(Trimmed(cell));
+        std::string extension = LowerExtension(TrimmedCell(cell));
         if (extension.empty() || !is_extension(extension)) continue;
         if (named++ == 0) first = std::move(extension);
     }
@@ -768,17 +781,17 @@ std::string DescribeFiles(const ColumnSample& sample, const std::string& files) 
 }
 
 bool ParseNumberCell(std::string_view cell, double& value) {
-    cell = Trimmed(cell);
+    cell = TrimmedCell(cell);
     if (cell.empty() || cell.find_first_not_of("0123456789+-.eE") != std::string_view::npos) return false;
     return chartdata::ParseFinite(std::string(cell), &value);
 }
 
 bool ParseNumberList(std::string_view cell, std::vector<double>& numbers) {
     numbers.clear();
-    cell = Trimmed(cell);
+    cell = TrimmedCell(cell);
     if (!cell.empty() && (cell.front() == '[' || cell.front() == '(')) {
         if (cell.back() != (cell.front() == '[' ? ']' : ')') || cell.size() < 2) return false;
-        cell = Trimmed(cell.substr(1, cell.size() - 2));
+        cell = TrimmedCell(cell.substr(1, cell.size() - 2));
     }
     bool after_mark = false;  // a comma or semicolon waits for its next number
     while (!cell.empty()) {
@@ -786,9 +799,9 @@ bool ParseNumberList(std::string_view cell, std::vector<double>& numbers) {
         double value = 0.0;
         if (end == 0 || !ParseNumberCell(cell.substr(0, end), value)) return false;
         numbers.push_back(value);
-        cell = Trimmed(cell.substr(end));
+        cell = TrimmedCell(cell.substr(end));
         after_mark = !cell.empty() && (cell.front() == ',' || cell.front() == ';');
-        if (after_mark) cell = Trimmed(cell.substr(1));
+        if (after_mark) cell = TrimmedCell(cell.substr(1));
     }
     return !after_mark;
 }

@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -87,9 +88,20 @@ const char* ModeName(ResizeMode mode) {
     }
 }
 
+// The image in `path` as it is stored; empty when it cannot be read. OpenCV
+// opens a file by the platform's narrow name, which has no letter outside the
+// system's code page: a UTF-8 name with such letters is read here instead.
+cv::Mat ReadImageFile(const std::string& path) {
+    if (std::all_of(path.begin(), path.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }) || !IsUtf8(path))
+        return cv::imread(path, cv::IMREAD_UNCHANGED);
+    std::ifstream file(PathFromText(path), std::ios::binary);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return bytes.empty() ? cv::Mat() : cv::imdecode(cv::Mat(1, static_cast<int>(bytes.size()), CV_8U, const_cast<char*>(bytes.data())), cv::IMREAD_UNCHANGED);
+}
+
 // Float RGB in [0, 1], as ImageUtils::LoadImage reads it.
 bool ReadRgbFloat(const std::string& path, cv::Mat& rgb) {
-    cv::Mat img = cv::imread(path, cv::IMREAD_UNCHANGED);
+    cv::Mat img = ReadImageFile(path);
     if (img.empty()) return false;
     switch (img.channels()) {
         case 1: cv::cvtColor(img, img, cv::COLOR_GRAY2RGB); break;
@@ -165,17 +177,21 @@ std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing) {
     std::vector<std::string> rows;
     rows.reserve(listing.files.size());
     std::error_code ec;
-    for (const auto& file : listing.files) {
+    for (const auto& name : listing.files) {
+        const fs::path file = PathFromText(name);
         const auto size = fs::file_size(file, ec);
         const auto time = static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count());
-        rows.push_back(file + '|' + std::to_string(ec ? 0 : size) + '|' + std::to_string(time));
+        rows.push_back(name + '|' + std::to_string(ec ? 0 : size) + '|' + std::to_string(time));
     }
     std::sort(rows.begin(), rows.end());
     return rows;
 }
 
 std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
-    const ImageSetListing listing = ListImageSet(entry);
+    return ImageSetFingerprint(ListImageSet(entry), "the images in '" + entry.folder_path + "'");
+}
+
+std::string ImageSetFingerprint(const ImageSetListing& listing, const std::string& what) {
     Sha256Hasher hasher;
     std::string digest, error;
     bool ok = true;
@@ -184,7 +200,7 @@ std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
         ok = ok && hasher.Update(listing.files[i] + '|' + std::to_string(listing.labels[i]) + '\n', error);
     for (const auto& row : ImageFileIdentityRows(listing)) ok = ok && hasher.Update(row + '\n', error);
     if (!ok || !hasher.Finish(digest, error))
-        throw std::runtime_error("the images in '" + entry.folder_path + "' could not be fingerprinted: " + error);
+        throw std::runtime_error(what + " could not be fingerprinted: " + error);
     return digest;
 }
 
@@ -306,19 +322,27 @@ std::shared_ptr<const PreparedImageSet> PreparedImageSet::Open(const fs::path& p
 
 namespace {
 
-std::string DecodedKey(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
-                       const ImageSetListing& listing) {
+// Where a listing comes from: a folder of images, or nothing for files named
+// one by one.
+struct ListedFrom {
+    std::string folder, labels_csv;
+    std::string layout = "files";
+};
+ListedFrom From(const DataRegistry::ImageDatasetEntry& entry) {
+    return {entry.folder_path, entry.labels_csv, std::to_string(entry.layout)};
+}
+
+std::string DecodedKey(const ListedFrom& from, const PreparedImageSpec& spec, const ImageSetListing& listing) {
     // Every file is looked at each time (no memo on the folder signature): a
     // file edited in place changes its own time, not its folder's.
-    const std::string id = std::string(kFormat) + '|' + entry.folder_path + '|' + entry.labels_csv + '|' +
-                           std::to_string(entry.layout) + '|' + std::to_string(spec.width) + 'x' +
-                           std::to_string(spec.height) + '|' + ModeName(spec.mode);
+    const std::string id = std::string(kFormat) + '|' + from.folder + '|' + from.labels_csv + '|' + from.layout + '|' +
+                           std::to_string(spec.width) + 'x' + std::to_string(spec.height) + '|' + ModeName(spec.mode);
     uint64_t hash = Fnv(1469598103934665603ull, id);
-    if (!entry.labels_csv.empty()) {
+    if (!from.labels_csv.empty()) {
         std::error_code ec;
-        hash = Fnv(hash, '|' + std::to_string(fs::file_size(entry.labels_csv, ec)) + '|' +
+        hash = Fnv(hash, '|' + std::to_string(fs::file_size(from.labels_csv, ec)) + '|' +
                              std::to_string(static_cast<long long>(
-                                 fs::last_write_time(entry.labels_csv, ec).time_since_epoch().count())));
+                                 fs::last_write_time(from.labels_csv, ec).time_since_epoch().count())));
     }
     // The class names in index order: a new class order (or a renamed class)
     // makes a new set, since the set stores label indices.
@@ -334,7 +358,7 @@ std::string DerivedKey(const std::string& decoded, const json& identity) {
 }  // namespace
 
 std::string PreparedImageSetKey(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec) {
-    return DecodedKey(entry, spec, ListImageSet(entry));
+    return DecodedKey(From(entry), spec, ListImageSet(entry));
 }
 
 fs::path PreparedImageSetPath(const std::string& key) {
@@ -504,7 +528,7 @@ json TransformIdentity(const std::vector<FixedImageStep>& steps) {
     return list;
 }
 
-PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
+PreparedImageResult PrepareDecodedSet(const ListedFrom& from, const PreparedImageSpec& spec,
                                       const ImageSetListing& listing, const fs::path& folder, const std::string& key,
                                       int threads, const PreparedImageProgress& progress) {
     PreparedImageResult result;
@@ -517,7 +541,7 @@ PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& ent
 
     const size_t count = listing.files.size();
     if (count == 0) {
-        result.error = "the image Data Input has no images";
+        result.error = "there are no images";
         return result;
     }
     const size_t row_bytes = static_cast<size_t>(spec.width) * static_cast<size_t>(spec.height) * 3;
@@ -540,8 +564,8 @@ PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& ent
     const auto finish = [&] {
         SetHeader meta{listing.labels, listing.files, listing.class_names};
         meta.key = key;
-        meta.folder = entry.folder_path;
-        meta.labels_csv = entry.labels_csv;
+        meta.folder = from.folder;
+        meta.labels_csv = from.labels_csv;
         meta.height = static_cast<size_t>(spec.height);
         meta.width = static_cast<size_t>(spec.width);
         meta.mode = ModeName(spec.mode);
@@ -558,6 +582,16 @@ PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& ent
 }
 
 }  // namespace
+
+PreparedImageProgress LogImageProgress(std::function<bool()> stop) {
+    return [stop = std::move(stop), reported = size_t{0}](size_t done, size_t total) mutable {
+        if (done * 10 / total != reported * 10 / total || done == total) {
+            reported = done;
+            spdlog::info("Preparing images: {} of {} decoded", done, total);
+        }
+        return !(stop && stop());
+    };
+}
 
 PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
                                     const PreparedImageSpec& spec,
@@ -589,21 +623,19 @@ ImageTransformSplit SplitFixedImageTransforms(const image::ImageAugmentation& co
     return split;
 }
 
-PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
-                                    const PreparedImageSpec& spec,
-                                    const std::vector<FixedImageStep>& fixed,
-                                    int threads,
-                                    const PreparedImageProgress& progress) {
+namespace {
+
+// Use the same directory and file order for both keys and for decoding.
+PreparedImageResult PrepareListed(const ListedFrom& from, const ImageSetListing& listing, const PreparedImageSpec& spec,
+                                  const std::vector<FixedImageStep>& fixed, int threads, const PreparedImageProgress& progress) {
     if (spec.width <= 0 || spec.height <= 0) {
         PreparedImageResult invalid;
         invalid.error = "the image size must be positive";
         return invalid;
     }
-    // Use the same directory and file order for both keys and for decoding.
     const fs::path folder = ProjectCacheDir("images");
-    const auto listing = ListImageSet(entry);
-    const std::string decoded_key = DecodedKey(entry, spec, listing);
-    if (fixed.empty()) return PrepareDecodedSet(entry, spec, listing, folder, decoded_key, threads, progress);
+    const std::string decoded_key = DecodedKey(from, spec, listing);
+    if (fixed.empty()) return PrepareDecodedSet(from, spec, listing, folder, decoded_key, threads, progress);
     const json identity = TransformIdentity(fixed);
     const std::string key = DerivedKey(decoded_key, identity);
     const fs::path path = folder / (key + kExtension);
@@ -613,7 +645,7 @@ PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry
         cached.from_cache = true;
         return cached;
     }
-    PreparedImageResult decoded = PrepareDecodedSet(entry, spec, listing, folder, decoded_key, threads, progress);
+    PreparedImageResult decoded = PrepareDecodedSet(from, spec, listing, folder, decoded_key, threads, progress);
     if (!decoded.set) return decoded;
     const auto& base = *decoded.set;
 
@@ -707,8 +739,8 @@ PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry
     const auto finish = [&] {
         SetHeader meta{base.Labels(), base.Files(), base.ClassNames()};
         meta.key = key;
-        meta.folder = entry.folder_path;
-        meta.labels_csv = entry.labels_csv;
+        meta.folder = from.folder;
+        meta.labels_csv = from.labels_csv;
         meta.height = output.height;
         meta.width = output.width;
         meta.channels = output.channels;
@@ -729,6 +761,24 @@ PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry
                      PathText(path));
     }
     return derived;
+}
+
+}  // namespace
+
+PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+                                    const PreparedImageSpec& spec,
+                                    const std::vector<FixedImageStep>& fixed,
+                                    int threads,
+                                    const PreparedImageProgress& progress) {
+    return PrepareListed(From(entry), ListImageSet(entry), spec, fixed, threads, progress);
+}
+
+PreparedImageResult PrepareImageSet(const ImageSetListing& listing,
+                                    const PreparedImageSpec& spec,
+                                    const std::vector<FixedImageStep>& fixed,
+                                    int threads,
+                                    const PreparedImageProgress& progress) {
+    return PrepareListed({}, listing, spec, fixed, threads, progress);
 }
 
 std::string PreparedImageSetKeyFor(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,

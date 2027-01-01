@@ -164,6 +164,9 @@ public:
     // or `stored_as`, or whose id is taken.
     bool Register(TypeOfData type, std::string* error = nullptr);
     size_t RemoveByProvider(const std::string& provider);
+    // The reader of a built-in type that only some programs have the libraries
+    // for: the Engine reads pictures, a compute node does not.
+    void SetReader(std::string_view id, std::function<std::unique_ptr<PartReader>(const PartSource&)> make_reader);
 
     std::shared_ptr<const TypeOfData> Find(std::string_view id) const;  // null: not registered
     std::vector<std::shared_ptr<const TypeOfData>> All() const;
@@ -213,6 +216,8 @@ std::string DescribeFiles(const ColumnSample& sample, const std::string& files);
 // A cell that is one plain number ("3", "-0.5", "1e-3", spaces around it
 // allowed): not a hexadecimal one, "nan" or "inf".
 bool ParseNumberCell(std::string_view cell, double& value);
+// A cell without the spaces around it.
+std::string_view TrimmedCell(std::string_view cell);
 // The numbers of a cell that holds a list: separated by spaces, commas or
 // semicolons, with or without brackets around them. False when a part is not a
 // number; an empty cell or "[]" is an empty list. `numbers` is cleared first.
