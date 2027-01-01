@@ -10,6 +10,7 @@
 #include "graph_compiler.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
+#include "input_as_answer.h"
 #include "model_cut_contract.h"
 #include "parquet_backed_dataset.h"
 #include "run_notes.h"
@@ -67,7 +68,9 @@ std::string WhyNoClasses(const TrainingConfiguration& config) {
     }
     if (UsesPairTargets(config)) return "the model learns which rows belong together";
     if (config.HasFields()) return {};
-    if (config.preprocessing_domain == PreprocessingDomain::Image) return {};
+    const bool own_input = LearnsItsInput(config);
+    if (config.preprocessing_domain == PreprocessingDomain::Image)
+        return config.balance_classes && own_input ? "the model learns its own input" : "";
     if (config.preprocessing_domain == PreprocessingDomain::Audio) {
         const auto clips = GraphAudioClipsOf(config.dataset_name);
         if (!clips || !clips->manifest) return {};
@@ -76,7 +79,7 @@ std::string WhyNoClasses(const TrainingConfiguration& config) {
     }
     if (config.is_time_series) return "the model learns the next values of a series";
     switch (config.target.value_kind) {
-        case TargetValueKind::Continuous: return "the model learns a number";
+        case TargetValueKind::Continuous: return own_input ? "the model learns its own input" : "the model learns a number";
         case TargetValueKind::TimeToEvent: return "the label is a time";
         case TargetValueKind::TokenIds: return "the model learns the next token";
         default: break;
@@ -130,7 +133,8 @@ void GraphCompiler::CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, T
     if (data_known && (config.balance_classes || settings.rows_per_class > 0)) {
         if (const std::string why = WhyNoClasses(config); !why.empty() && settings.rows_per_class > 0) {
             report(IssueLevel::Error, "Rows per class needs a class for each row, and here " + why +
-                                          ": set Rows per class to 0, or choose a class as the Label column");
+                                          ": set Rows per class to 0" +
+                                          (LearnsItsInput(config) ? "" : ", or choose a class as the Label column"));
         } else if (!why.empty()) {
             // Graphs with it on have trained, on the rows as they are.
             report(IssueLevel::Warning, "Balance training classes does nothing here: " + why +

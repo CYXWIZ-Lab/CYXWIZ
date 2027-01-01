@@ -794,6 +794,34 @@ void TestStepsBeforeSplit(const fs::path& work) {
     Check(divided(direct) && normalized == direct, "a label of words beside the rows divides them by its words, with a Normalize on the way to Targets too " + error);
 }
 
+// --- The other ways to run it ----------------------------------------------
+
+void TestSmokeRun() {
+    const auto maps = [](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Look", Filters(2)), T::Conv2D, "Draw", Filters(3)); };
+    const auto row = [](Model& m, int from) { return m.After(m.After(m.After(from, T::Flatten, "Flat"), T::Dense, "Narrow", Units(4)), T::Dense, "Draw", Units(60)); };
+    for (const auto& [name, m] : std::vector<std::pair<std::string, Model>>{{"a table", Squeezed(kData, "Data", "Data")}, {"pictures", OfPictures(maps)}, {"pictures as rows", OfPictures(row)}}) {
+        const auto result = cyxwiz::SmokeRunExecutor{}.Run(Compiled(m), m.g.nodes, m.g.links, "own_answer", 10);
+        Check(result.success && result.average_loss > 0.0f && std::isfinite(result.average_loss), "a Smoke Run of " + name + ": " + result.summary);
+    }
+    const Model m = OfPictures(maps);
+    cyxwiz::SmokeRunOptions data_only;
+    data_only.pipeline_only = true;
+    const auto result = cyxwiz::SmokeRunExecutor{}.Run(Compiled(m), m.g.nodes, m.g.links, "own_answer", 10, data_only);
+    Check(result.success, "and its check of the pictures alone: " + result.summary);
+}
+
+// Classes that the run has no use for: said, never dropped in silence.
+void TestBalance() {
+    Model pictures = OfPictures([](Model& m, int from) { return m.After(from, T::Conv2D, "Draw", Filters(3)); });
+    pictures.Set("Loader", "balance_classes", "true");
+    const std::string said = Said(Compiled(pictures), IssueLevel::Warning);
+    Check(Has(said, "Balance training classes does nothing here: the model learns its own input"), "Balance on pictures that are their own answer says that it does nothing:" + said);
+    Model rows = Squeezed(kData, "Data", "Data");
+    rows.Set("Loader", "rows_per_class", "2");
+    const std::string refused = Errors(Compiled(rows));
+    Check(Has(refused, "the model learns its own input: set Rows per class to 0") && !Has(refused, "Label column"), "Rows per class does not ask for a label that would change nothing:" + refused);
+}
+
 // The PyTorch script compares the model with its own input.
 std::string Loop(const std::string& script) {
     std::string lines;
@@ -848,6 +876,8 @@ int main() {
         TestWindows();
         TestUnreadLabel(work);
         TestStepsBeforeSplit(work);
+        TestSmokeRun();
+        TestBalance();
         TestExport();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());
