@@ -787,10 +787,22 @@ void Tensor::MarkHostModified() const {
     device_layout_ = TensorDeviceLayout::None;
 }
 
-void Tensor::ClearDeviceCache() const {
+void Tensor::MoveToHost() {
+    EnsureHostCurrent();
     af_array_.reset();
     device_current_ = false;
     device_layout_ = TensorDeviceLayout::None;
+}
+
+void Tensor::MoveToDevice() {
+    if (!device_current_ || !af_array_) {
+        if (!HostData(host_buffer_)) return;  // no values to move
+        GetRowMajorFlatArray();
+    }
+    // Let go before the layout is changed, which holds the values twice
+    host_buffer_.reset();
+    host_current_ = false;
+    if (shape_.size() <= 4) GetSemanticArray();
 }
 
 size_t Tensor::NumElements() const {

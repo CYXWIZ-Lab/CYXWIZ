@@ -27,6 +27,9 @@ public:
 
     bool ExportState(OptimizerState& state, std::string& error) const override;
     bool ImportState(const OptimizerState& state, std::string& error) override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool TakeState(OptimizerState&& state, std::string& error) override;
+    bool SetStateInHostMemory(bool in_host, std::string& why) override;
 
     // Parameters that skip decoupled weight decay (AdamW): typically biases,
     // normalization scales and embedding tables. Adam ignores it (no decay).
@@ -46,7 +49,8 @@ public:
     // tensor (TOFIX206 3.2 C). Each optimizer keeps its own moments and steps.
     // False with the reason, and nothing changed, when it does not apply: no
     // provider runs it on this device, an AdamW or other subclass, different
-    // hyperparameters, parameters at different steps, more than 32 tensors.
+    // hyperparameters, parameters at different steps, more than 32 tensors,
+    // moments kept in the host's memory (they would all be on the device).
     // The step goes through DispatchNeuralProviderOp (layer "Adam"): a
     // provider failure is false with the reason, or under the Fail provider
     // policy (a Strict run) NeuralProviderRouteError.
@@ -83,8 +87,8 @@ public:
     void Step(std::map<std::string, Tensor>& parameters,
               const std::map<std::string, Tensor>& gradients) override;
 
-    bool ExportState(OptimizerState& state, std::string& error) const override;
-    bool ImportState(const OptimizerState& state, std::string& error) override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool TakeState(OptimizerState&& state, std::string& error) override;
 
 private:
     double weight_decay_;
@@ -104,6 +108,9 @@ public:
     size_t StateTensorsPerParameter() const override { return 2; }  // m, v
     bool ExportState(OptimizerState& state, std::string& error) const override;
     bool ImportState(const OptimizerState& state, std::string& error) override;
+    bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error) const override;
+    bool TakeState(OptimizerState&& state, std::string& error) override;
+    bool SetStateInHostMemory(bool in_host, std::string& why) override;
 
 private:
     double beta1_;

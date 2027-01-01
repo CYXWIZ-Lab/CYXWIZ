@@ -52,6 +52,8 @@ enum class ArrayFireHostSyncCategory {
     // Provider tenants that cannot share ArrayFire's device memory (oneAPI)
     // stage inputs through host memory.
     ProviderHostStaging,
+    // Moments kept in the host's memory (Optimizer::SetStateInHostMemory)
+    OptimizerStateInHostMemory,
 };
 
 struct ArrayFireHostSyncAttribution {

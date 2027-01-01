@@ -152,6 +152,8 @@ const char* ArrayFireHostSyncCategoryName(
             return "metric_input_validation";
         case ArrayFireHostSyncCategory::ProviderHostStaging:
             return "provider_host_staging";
+        case ArrayFireHostSyncCategory::OptimizerStateInHostMemory:
+            return "optimizer_state_in_host_memory";
         case ArrayFireHostSyncCategory::CheckpointOutput:
             return "checkpoint_output";
         case ArrayFireHostSyncCategory::OutputMaterialization:
