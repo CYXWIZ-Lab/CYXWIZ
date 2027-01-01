@@ -225,6 +225,11 @@ protected:
     // The one column of a type that reads one.
     const arrow::ChunkedArray& Column() const { return *columns_.front(); }
     std::string Here() const { return Where(names_.front()); }
+    // What a pin learned of the texts goes into the model's file.
+    void RefuseNotUtf8(const std::vector<std::string>& learned) const {
+        if (!std::all_of(learned.begin(), learned.end(), [](const std::string& text) { return IsUtf8(text); }))
+            throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
+    }
     [[noreturn]] void RefuseStored(size_t column, const std::string& takes) const {
         throw std::runtime_error(Where(names_[column]) + "it is stored as " + columns_[column]->type()->ToString() + ", and " + takes +
                                  ". Convert the column with a step, or choose another type.");
@@ -409,8 +414,7 @@ private:
             if (summary.fraction)
                 throw std::runtime_error(Here() + "it holds " + fmt::format("{}", summary.first_fraction) +
                                          ", and a category is a whole number or a text. Read the column as Numbers, or round it with a step.");
-            if (!std::all_of(summary.class_names.begin(), summary.class_names.end(), [](const std::string& name) { return IsUtf8(name); }))
-                throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
+            RefuseNotUtf8(summary.class_names);
             fitted.kind = kCategoryValues;
             fitted.node = pin_.name;
             for (size_t row = 0; row < rows_; ++row) fitted.fitted_on += preparation.PartOf(row) == 0;
@@ -546,6 +550,7 @@ private:
         if (characters.Texts() == 0) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
         FittedStep step = characters.Fit(lowercase_, pin_.name);
         CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
+        RefuseNotUtf8(vocabulary.tokens);
         if (preparation.fitted) preparation.fitted->push_back(std::move(step));
         return vocabulary;
     }
