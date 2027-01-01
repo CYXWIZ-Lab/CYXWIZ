@@ -6853,6 +6853,15 @@ target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_recordings_batcher)
 
+# ===== Test: the batches of the speech and matching-pairs examples, and of a file of one's own, as recorded (TOFIX222) =====
+add_executable(test_sound_batches_recorded
+    tests/test_sound_batches_recorded.cpp
+)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+target_compile_definitions(test_sound_batches_recorded PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+configure_training_executor_harness(test_sound_batches_recorded)
+
 # ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
 add_executable(test_speech_training
     tests/test_speech_training.cpp
@@ -11491,6 +11500,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_media_loader
     test_table_loader
     test_recordings_batcher
+    test_sound_batches_recorded
     test_speech_training
     test_matching_pairs_training
     test_matching_pairs_model
