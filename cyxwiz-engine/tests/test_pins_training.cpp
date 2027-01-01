@@ -543,6 +543,43 @@ void TestAnswerAsInput() {
     Check(!Compiled(two).HasErrors(), "an answer may be given to the prediction of another loss:" + Errors(Compiled(two)));
 }
 
+// The label's column, by whichever pin and for whatever its wire says.
+void TestLabelPins() {
+    const auto kinds = [](const std::string& pins) {
+        Model m = On(pins);
+        const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(read, T::Dense, "Scores", {{"units", "3"}}), "Labels");
+        return Train(Compiled(m), 2);
+    };
+    const Run one = kinds("text: text(t); Labels: category(*label)"), spare = kinds("spare: category(*label); text: text(t); Labels: category(*label)");
+    Check(one.error.empty() && spare.error.empty() && !one.weights.empty() && one.weights == spare.weights && one.metrics.val_accuracy == spare.metrics.val_accuracy,
+          "a second pin of the label that nothing is wired to changes nothing" + one.error + spare.error);
+
+    // The label's pin is a loss's alone; the model may read its column by a pin of the column's name.
+    const auto from_label = [](const std::string& in) {
+        Model m = On("in: " + in + "; colour: category(colour)");
+        m.Loss(T::CrossEntropyLoss, "Colour", m.After(m.OnPin("in", T::Embedding, "Known", {{"num_embeddings", "3"}, {"embedding_dim", "4"}}), T::Dense, "Out", {{"units", "2"}}), "colour");
+        return m;
+    };
+    Refused(from_label("category(*label)"), "Known", "Wire Labels only to a loss", "the label's pin is a loss's alone");
+    Check(!Compiled(from_label("category(label)")).HasErrors(), "its column may be read by its name" + Errors(Compiled(from_label("category(label)"))));
+
+    // A label of numbers is learned as its loss reads it, whatever spare pin comes before its own.
+    std::vector<std::optional<double>> grades;
+    for (int i = 0; i < kRows; ++i) grades.push_back(10.0 + 2.0 * (i % 3));
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        Set()->GetArrowTable()->AddColumn(0, arrow::field("grade", arrow::float64()), Reals(grades)).ValueOrDie(), "graded rows");
+    const auto graded = [](const std::string& pins) {
+        Model m = On(pins, {}, {{"label_column", "grade"}, {"dataset_name", "graded rows"}});
+        const int hidden = m.Join({m.OnPin("a", T::Dense, "Of a", {{"units", "4"}}), m.OnPin("b", T::Dense, "Of b", {{"units", "4"}})});
+        m.Loss(T::MSELoss, "Error", m.After(hidden, T::Dense, "Out", {{"units", "1"}}), "grade");
+        return Train(Compiled(m), 2);
+    };
+    const Run alone = graded("a: numbers(a); b: numbers(b); grade: numbers(*label)"), beside = graded("spare: category(*label); a: numbers(a); b: numbers(b); grade: numbers(*label)");
+    Check(alone.error.empty() && beside.error.empty() && !alone.weights.empty() && alone.weights == beside.weights && alone.validation == beside.validation,
+          "a spare pin of the label as categories changes nothing for a loss of its numbers" + alone.error + beside.error);
+}
+
 void TestRunTest() {
     const auto config = Compiled(TwoCategories());
     const Run run = Train(config, 12);
@@ -735,6 +772,7 @@ int main() {
         TestTokenizer();
         TestNormalize();
         TestAnswerAsInput();
+        TestLabelPins();
         TestResume(work);
         TestRunTest();
         TestShown();
