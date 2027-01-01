@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <set>
 #include <tuple>
 #include <condition_variable>
 #include <memory>
@@ -173,6 +174,7 @@ private:
     size_t order_ = 0, generation_ = 0, samples_ = 0;
     int updates_ = 0;
     bool spatial_ = false, directions_[2] = {};
+    std::set<int> on_pictures_;  // a graph's nodes whose batches lie last, [H, W, C, N]
     struct Binding {
         size_t layer = kGraphWatch;
         bool first = true, last = true, discrete = false;

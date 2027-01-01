@@ -72,7 +72,7 @@ CapturedLayer& LayerCapture::LayerFor(size_t module_index, bool new_call, int no
 }
 
 void LayerCapture::Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name,
-                        const Tensor& tensor, int pin) {
+                        const Tensor& tensor, int pin, bool images_batch_first) {
     const size_t bytes = tensor.NumBytes();
     const auto limit = options_.byte_budget;
     size_t free = limit - std::min(limit, bytes_held_);
@@ -102,10 +102,8 @@ void LayerCapture::Hold(CapturedLayer& layer, CapturedTensorRole role, std::stri
     }
     if (starred) ++priority_kept;
     bytes_held_ += bytes;
-    const bool port = role == CapturedTensorRole::Input || role == CapturedTensorRole::Output;
     // Only rearrange image axes for tensors admitted to this snapshot.
-    layer.tensors.push_back({role, std::move(name),
-                             port && options_.images_batch_first ? ImagesBatchLast(tensor) : tensor});
+    layer.tensors.push_back({role, std::move(name), images_batch_first ? ImagesBatchLast(tensor) : tensor});
 }
 
 void LayerCapture::RecordForward(size_t module_index, const Tensor& input, const Tensor& output) {
@@ -115,7 +113,8 @@ void LayerCapture::RecordForward(size_t module_index, const Tensor& input, const
     RecordPort(layer, true, -1, 0, &output);
 }
 
-void LayerCapture::RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor) {
+void LayerCapture::RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor,
+                              bool on_pictures) {
     const auto role = output ? CapturedTensorRole::Output : CapturedTensorRole::Input;
     std::string key = CapturedTensorRoleName(role);
     if (slot) key += " " + std::to_string(slot + 1);
@@ -124,7 +123,7 @@ void LayerCapture::RecordPort(CapturedLayer& layer, bool output, int pin, size_t
         port.unavailable = "Optional input not connected";
     } else {
         const auto count = layer.tensors.size();
-        Hold(layer, role, key, *tensor, pin);
+        Hold(layer, role, key, *tensor, pin, options_.images_batch_first && !on_pictures);
         if (count == layer.tensors.size()) port.unavailable = "Capture budget reached";
     }
     layer.ports.push_back(std::move(port));
@@ -147,11 +146,11 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
                     const auto& edge = edges[i];
                     const Tensor* value = edge.from_node_id < 0 ? nullptr :
                         graph->FindCachedTensor(edge.from_node_id, edge.from_pin_id);
-                    RecordPort(call, false, edge.to_pin_id, i, value);
+                    RecordPort(call, false, edge.to_pin_id, i, value, node.on_pictures && edge.rows_as_picture.empty());
                 }
                 for (size_t i = 0; i < count; ++i) {
                     const int pin = output_pin < 0 && i < node.output_pin_ids.size() ? node.output_pin_ids[i] : output_pin;
-                    RecordPort(call, true, pin, i, &outputs[i]);
+                    RecordPort(call, true, pin, i, &outputs[i], node.on_pictures);
                 }
             };
         struct Restore {

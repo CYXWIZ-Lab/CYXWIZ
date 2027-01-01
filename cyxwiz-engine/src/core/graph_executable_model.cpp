@@ -896,6 +896,7 @@ Tensor GraphExecutableModel::RunPlan() {
         if (!prediction) {
             throw std::runtime_error("GraphExecutableModel missing prediction tensor");
         }
+        if (prediction_edge->picture_as_rows) prediction = std::make_shared<const Tensor>(prediction->Permute({3, 0, 1, 2}));
         ShareTensor(head.loss_node_id, head.prediction_pin_id, std::move(prediction));
     }
     return Prediction(0);
@@ -944,8 +945,11 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         if (!prediction_edge) {
             throw std::runtime_error("GraphExecutableModel missing prediction edge");
         }
+        const std::vector<size_t>& shape = head_gradients[i].Shape();
         AccumulatePinGrad(pin_grads, prediction_edge->from_node_id, prediction_edge->from_pin_id,
-                          head_gradients[i]);
+                          prediction_edge->picture_as_rows && shape.size() == 4
+                              ? SpatialBatchFromRows(head_gradients[i], {shape[1], shape[2], shape[3]})
+                              : head_gradients[i]);
         if (!like) like = &head_gradients[i];
     }
     if (!like) throw std::invalid_argument("GraphExecutableModel backward was given no gradient");

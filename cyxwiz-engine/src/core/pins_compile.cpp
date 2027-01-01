@@ -637,7 +637,8 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
             config.issues.push_back({IssueLevel::Warning, split ? split->id : loader.id, split ? split->name : loader.name,
                                      std::to_string(shared.in_several_parts) + " of the " + std::to_string(shared.things) + " pictures of the pin " +
                                          Quoted(pins[shared.pin].name) + " are in more than one part of the split: Validation and Test then measure "
-                                         "the model on pictures it has learned.",
+                                         "the model on pictures it has learned. A table whose rows of one picture stand beside each other keeps them "
+                                         "together when Shuffle and Stratified of the Data Split are off.",
                                      errors::Data::InvalidSplit});
         }
     std::map<int, std::vector<size_t>> shapes;
@@ -700,22 +701,6 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
             if (std::string refusal = CompileLabelRefusal(AsLossReads(config, loss), table, label); !refusal.empty())
                 config.issues.push_back({IssueLevel::Error, loss.node_id, loss.label, std::move(refusal), errors::Data::ClassLabelMismatch});
         }
-    }
-
-    // The layers over height and width take the model's one input in a layout of
-    // their own (SpatialBatchFromRows); the parts of a batch go in as their rows are.
-    for (const CompiledFieldPin& field : config.fields) {
-        if (field.role != FieldRole::Input || field.sample_shape.size() != 3) continue;
-        const auto over = std::find_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
-            return spatial::IsSpatialLayer(layer.type, layer.input_shape);
-        });
-        if (over == config.layers.end()) break;
-        config.issues.push_back({IssueLevel::Error, over->node_id, over->name,
-                                 Quoted(over->name) + " reads height and width, which it can do only for a model whose one input is a picture, and " +
-                                     Quoted(loader.name) + " gives the pin " + Quoted(field.name) + " beside others: put a Flatten after the "
-                                     "pin and Dense layers after it, or give " + Quoted(loader.name) + " the pins Data and Labels again.",
-                                 errors::Compiler::TensorShapeMismatch});
-        break;
     }
 
     // Rows filled up to the longest of their batch: a layer that reads them as

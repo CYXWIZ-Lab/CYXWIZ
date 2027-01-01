@@ -203,6 +203,8 @@ void MarkPictureNodes(TrainingConfiguration &config) {
   for (CompiledGraphEdge &edge : plan.edges) {
     const auto rows = rows_at.find({edge.from_node_id, edge.from_pin_id});
     edge.rows_as_picture = rows != rows_at.end() && on_pictures(edge.to_node_id) ? rows->second : std::vector<size_t>{};
+    edge.picture_as_rows = config.HasFields() && plan.IsLossNode(edge.to_node_id) && on_pictures(edge.from_node_id) &&
+                           group_through.count(edge.from_node_id) > 0;
   }
 }
 

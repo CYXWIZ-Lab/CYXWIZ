@@ -1398,7 +1398,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Gives the model its batches: a pin for each column it uses",
         "Gives one pin for each column a model uses, so a wire says what a column is for: an input of the model, "
         "or an answer for the loss. The data says the type of a pin: numbers (every number column in one pin), a "
-        "category, a text, a list of numbers, a picture or a sound. Rows of their own length are filled up to the "
+        "category, a text, a list of numbers, a picture or a sound. A Picture pin reads the files its column names, and "
+        "the picture steps behind it (Resize first) change what that pin gives. Rows of their own length are filled up to the "
         "longest of the batch, and carry their lengths to the layers their pin feeds. The pins are a list saved with "
         "the graph: a new one goes to the end, and a wire stays on its pin when the list changes. Properties shows "
         "each pin with its type and what it is wired to; the dialog's Pins tab adds, removes, renames and orders them, "
@@ -1922,9 +1923,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         "Every image is decoded once at this width and height when training starts (mode: exact "
         "stretches, fit pads, fill crops, center cuts out the middle unscaled) and kept in the "
         "project's cache/images; the compiler takes the model's input shape [H, W, C] from it, so "
-        "the convolution layers after it know their sizes. Required for an image Data Input.",
+        "the convolution layers after it know their sizes. Required for an image Data Input, and behind "
+        "each Picture pin of a Data Loader, where it and the picture steps after it change that pin alone.",
         "Data Input (images) -> Resize -> Conv2D -> ... -> Flatten -> Dense",
-        {{"Input", PinType::Tensor, true, "Images from the Data Input"}},
+        {{"Input", PinType::Tensor, true, "Images from the Data Loader, or a Picture pin of it"}},
         {{"Output", PinType::Tensor, true, "Images resized to [height, width, channels]"}},
         {{"width", "int", "224", "Positive output width in pixels", {}, ">0", "Width", "Output shape", true},
          {"height", "int", "224", "Positive output height in pixels", {}, ">0", "Height", "Output shape", true},

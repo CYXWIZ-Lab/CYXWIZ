@@ -7833,6 +7833,22 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (head_node && head_path &&
             refuse_changed_steps(compiled_loss, head_node->name, *head_path, FindNodeById(head.loss_node_id, nodes)))
             continue;
+        // Pictures as the answer: the model ends on pictures of their size, and
+        // each of their values is one the loss compares.
+        if (!compiled_loss.target_part.empty() && compiled_loss.continuous && !compiled_loss.target_padded && predicted && wanted &&
+            wanted->size() == 3 && head_node) {
+            if (*predicted != *wanted) {
+                const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
+                AddIssue(config, IssueLevel::Error,
+                         LossDisplayName(compiled_loss.type) + " compares pictures of [" + ShapeListText(*wanted) + "], height, width and channels, and '" +
+                             head_node->name + "' gives [" + ShapeListText(*predicted) + "] a row: end the model on pictures of that size, such as a "
+                             "Conv2D with " + std::to_string(wanted->back()) + " filters and no Flatten after it",
+                         loss ? loss->id : head.loss_node_id, loss ? loss->name : std::string(), errors::Compiler::LabelOutputShapeMismatch);
+                continue;
+            }
+            compiled_loss.output_size = SpatialSampleElements(*wanted);
+            if (i == 0) config.output_size = compiled_loss.output_size;
+        }
         // A padded target into a loss that reads each row's length (TOFIX251
         // 251.14): the prediction gives the target's values a step.
         if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&

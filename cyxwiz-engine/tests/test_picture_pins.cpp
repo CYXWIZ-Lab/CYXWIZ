@@ -11,17 +11,25 @@
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/batch_preview_source.h"
+#include "../src/core/code_export_checked.h"
+#include "../src/core/compiled_node_presentation.h"
 #include "../src/core/data_registry.h"
+#include "../src/core/debug_sample_source.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/label_policy.h"
+#include "../src/core/layer_capture.h"
+#include "../src/core/model_builder.h"
 #include "../src/core/path_text.h"
 #include "../src/core/pins_batcher.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/run_pins.h"
 #include "../src/core/run_resolver.h"
+#include "../src/core/spatial_batch_layout.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_pass.h"
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -31,6 +39,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <numeric>
 
 namespace {
 
@@ -91,8 +100,10 @@ struct Model {
         g.Field(pin, to);
         return to;
     }
-    int Join(const std::vector<int>& from) {
-        const int join = g.Add(T::Concatenate, "Join", {{"dim", "1"}});
+    int Join(const std::vector<int>& from, const std::string& dim = "1") {
+        const int join = g.Add(T::Concatenate, "Join", {{"dim", dim}});
+        auto& inputs = g.Node(join).inputs;
+        while (inputs.size() < from.size()) inputs.push_back({g.next_pin++, gui::PinType::Tensor, "Input " + std::to_string(inputs.size() + 1), true});
         for (size_t i = 0; i < from.size(); ++i) g.Link(from[i], join, 0, i);
         return join;
     }
@@ -139,6 +150,18 @@ Model PictureWithText(const std::string& pins = kPins, const Params& split = {})
     at = m.After(at, T::HorizontalFlip, "Flip", {{"probability", "0.5"}});
     at = m.After(m.After(at, T::Flatten, "Flat"), T::Dense, "Seen", {{"units", "6"}});
     m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({at, Read(m)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    return m;
+}
+
+const Params Kernels(const std::string& filters) { return {{"filters", filters}, {"kernel_size", "3"}, {"padding", "same"}}; }
+
+// The same through layers over its height and width, every row read as it is.
+Model ConvolvedWithText(const Params& split = {}) {
+    Model m = On(kPins, split);
+    const int looked = m.After(m.OnPin("picture", T::Resize, "Resize", kResize), T::Conv2D, "Look", Kernels("4"));
+    const int pooled = m.After(m.After(looked, T::Tanh, "Bend"), T::AvgPool2D, "Halve", {{"pool_size", "2"}, {"stride", "2"}});
+    const int again = m.After(m.After(pooled, T::Conv2D, "Look again", Kernels("5")), T::GlobalAvgPool, "Seen");
+    m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({again, Read(m)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
     return m;
 }
 
@@ -252,6 +275,26 @@ void Learns(const Model& m, const std::string& what) {
     Check(run.error.empty() && again.losses == run.losses && again.weights == run.weights && !run.weights.empty(), "    and trains the same again");
 }
 
+// Run Test of what `run` trained gives the run's own held-out loss.
+cyxwiz::TrainedRun Tests(const cyxwiz::TrainingConfiguration& config, const Run& run, const std::string& what) {
+    cyxwiz::TrainedRun trained;
+    trained.config = run.executor->GetConfig();
+    trained.labels = run.executor->GetLabelPolicy();
+    cyxwiz::TestExecutor tester(config, cyxwiz::ResolveRun(config, Data()).make_test);
+    tester.SetModel(run.model);
+    tester.SetTrainedRun(trained);
+    std::string failure;
+    try {
+        tester.Test(8);
+    } catch (const std::exception& e) {
+        failure = e.what();
+    }
+    const auto metrics = tester.GetMetrics();
+    Check(failure.empty() && metrics.is_complete && std::abs(metrics.test_loss - run.metrics.test_loss) < 1e-5f,
+          what + " finds the run's loss: " + std::to_string(metrics.test_loss) + ", the run " + std::to_string(run.metrics.test_loss) + " " + failure + metrics.status_message);
+    return trained;
+}
+
 std::shared_ptr<cyxwiz::PinsBatcher> Batches(const cyxwiz::TrainingConfiguration& config) {
     std::shared_ptr<const cyxwiz::LabelPolicy> labels;
     return cyxwiz::MakePinsBatcher(config, cyxwiz::DataRegistry::Instance().GetArrowDataset(config.dataset_name)->GetArrowTable(), "label", 8, labels);
@@ -307,6 +350,24 @@ void TestStepsOfAPin() {
         alike = alike && one.NumElements() == other.NumElements() && std::equal(one.Data<float>(), one.Data<float>() + one.NumElements(), other.Data<float>());
     }
     Check(alike, "two pins with the same steps give the same picture of a row, flipped or not");
+
+    // What is told of a graph knows a pin's steps: what they do, and that they draw.
+    for (auto& node : m.g.nodes)
+        if (node.name == "Flip twin") node.type = T::ImageSmooth, node.parameters.clear();
+    m.g.Node(m.g.loader).parameters["views_per_row"] = "2";
+    const auto told = Compiled(m);
+    Check(!told.HasErrors(), "two views of a row need a random step, and a pin's flip is one" + Errors(told));
+    for (const auto& node : m.g.nodes) {
+        if (node.name != "Flip twin") continue;
+        cyxwiz::CompiledNodeInputs inputs;
+        inputs.state = cyxwiz::LiveCompileState::Compiled;
+        inputs.config = &told;
+        const auto card = cyxwiz::BuildCompiledNodeCard(m.g.nodes, m.g.links, node.id, inputs);
+        Check(Has(card.role, "Done once") && card.input_sample == "[8, 8, 3]" && card.output_sample == "[8, 8, 3]", "an OpenCV step of a pin says what it takes and gives: " + card.input_sample);
+    }
+    for (auto& node : m.g.nodes)
+        if (node.name == "Flip large") node.type = T::Grayscale, node.parameters.clear();
+    Refused(m, "Loader", "changes a row at random", "two views of a row whose steps are all fixed");
 }
 
 void TestTrains() {
@@ -336,6 +397,198 @@ void TestTrains() {
             if (node.name == "Scale") node.parameters = {{"statistics", "training"}, {"per_value", per}};
         Learns(measured, std::string("with what it measured on the Train pictures (") + per + ")");
     }
+}
+
+// A model on one batch of its graph's pins.
+struct OnBatch {
+    cyxwiz::TrainingConfiguration config;
+    std::unique_ptr<cyxwiz::IExecutableModel> model;
+    std::vector<cyxwiz::BuiltModuleProvenance> modules;
+    cyxwiz::Batch batch;
+    cyxwiz::TrainingStepInput step;
+    cyxwiz::Tensor storage;
+    std::string error;
+
+    explicit OnBatch(const Model& m) : config(Compiled(m)) {
+        error = Errors(config);
+        if (!error.empty()) return;
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        error = built.error_message;
+        if (!built.ok()) return;
+        model = std::move(built.model), modules = std::move(built.module_provenance);
+        const auto pins = Batches(config);
+        pins->BeginEpoch(1);
+        batch = pins->GetNextBatch();
+        step = cyxwiz::TrainingPassBatches::SampleStep(batch, config, storage);
+    }
+    cyxwiz::Tensor Forward() { return cyxwiz::ForwardStep(*model, config, step); }
+};
+std::vector<float> Values(const cyxwiz::Tensor& t) { return {t.ReadData<float>(), t.ReadData<float>() + t.NumElements()}; }
+
+// Every kind of weight's gradient against the change the weight makes.
+void Differentiates(const Model& m, const std::string& what) {
+    OnBatch on(m);
+    if (!on.model) return Check(false, what + " builds:" + on.error);
+    const std::vector<size_t> shape = on.Forward().Shape();
+    const size_t outputs = std::accumulate(shape.begin(), shape.end(), size_t{1}, std::multiplies<>());
+    std::vector<float> pull(outputs);
+    for (size_t i = 0; i < outputs; ++i) pull[i] = 0.4f * static_cast<float>(i % 5) - 0.7f;
+    on.model->Backward(cyxwiz::Tensor(shape, pull.data()));
+    const auto gradients = on.model->GetGradients();
+    const auto score = [&] {
+        const auto out = Values(on.Forward());
+        double sum = 0.0;
+        for (size_t i = 0; i < out.size(); ++i) sum += static_cast<double>(out[i]) * pull[i];
+        return sum;
+    };
+    std::string wrong;
+    size_t checked = 0;
+    for (const auto& [name, tensor] : on.model->GetParameters()) {
+        const auto found = gradients.find(name);
+        if (found == gradients.end()) {
+            wrong += " " + name + " has none";
+            continue;
+        }
+        const auto made = Values(found->second), start = Values(tensor);
+        for (size_t i = 0; i < start.size(); i += 1 + start.size() / 6) {
+            const auto with = [&](float change) {
+                auto moved = start;
+                moved[i] += change;
+                on.model->SetParameters({{name, cyxwiz::Tensor(tensor.Shape(), moved.data())}});
+                return score();
+            };
+            const double measured = (with(0.02f) - with(-0.02f)) / 0.04;
+            if (std::abs(measured - made[i]) > 0.02 * (1.0 + std::abs(measured)))
+                wrong += " " + name + "[" + std::to_string(i) + "] " + std::to_string(made[i]) + " measured " + std::to_string(measured);
+            ++checked;
+        }
+        on.model->SetParameters({{name, tensor}});
+    }
+    Check(wrong.empty() && checked > 8, what + ": " + std::to_string(checked) + " weights' gradients are as measured" + wrong);
+}
+
+void TestOverHeightAndWidth() {
+    Learns(ConvolvedWithText(), "a picture through convolutions beside its text");
+    Differentiates(ConvolvedWithText(), "a picture through convolutions beside its text");
+
+    // One pin of pictures alone is the picture a model of one input reads.
+    const auto stack = [](Model& m, int from) {
+        const int looked = m.After(m.After(from, T::Conv2D, "Look", Kernels("4")), T::ReLU, "Bend");
+        return m.After(m.After(looked, T::Flatten, "Flat"), T::Dense, "Scores", {{"units", "3"}});
+    };
+    Model alone = On("picture: picture(file); Labels: category(*label)");
+    alone.Loss(T::CrossEntropyLoss, "Kind", stack(alone, alone.OnPin("picture", T::Resize, "Resize", kResize)), "Labels");
+    OnBatch pin(alone);
+    Check(pin.model != nullptr, "a pin of pictures alone through a convolution builds" + pin.error);
+    Model plain;
+    const int pixels = plain.Add(T::DataInput, "Pixels", {{"dataset_name", "picture_pins_pixels"}, {"shape", "[8, 8, 3]"}});
+    gui::MLNode& data = plain.g.Node(pixels);
+    data.outputs = {gui::NodePin{plain.g.next_pin, gui::PinType::Tensor, "Data", false}, gui::NodePin{plain.g.next_pin + 1, gui::PinType::Labels, "Labels", false}};
+    plain.g.next_pin += 2;
+    const int scores = stack(plain, pixels);
+    const int loss = plain.Add(T::CrossEntropyLoss, "Kind");
+    plain.g.Link(scores, loss, 0, 0);
+    plain.g.Link(pixels, loss, 1, 1);
+    plain.g.Link(loss, plain.Add(T::Adam, "Adam"));
+    const auto one = Compiled(plain);
+    auto built = cyxwiz::BuildExecutableFromConfig(one);
+    Check(built.ok(), "the same with one input builds" + Errors(one) + built.error_message);
+    if (pin.model && built.ok()) {
+        built.model->SetParameters(pin.model->GetParameters());
+        const auto as_pin = pin.Forward();
+        const auto as_input = built.model->Forward(cyxwiz::SpatialBatchFromRows(pin.batch.fields.at(0).values, {8, 8, 3}));
+        Check(Values(as_pin) == Values(as_input), "and gives the same scores, bit for bit");
+        const std::vector<float> ones(as_pin.NumElements(), 1.0f);
+        pin.model->Backward(cyxwiz::Tensor(as_pin.Shape(), ones.data()));
+        built.model->Backward(cyxwiz::Tensor(as_pin.Shape(), ones.data()));
+        const auto by_pin = pin.model->GetGradients(), by_input = built.model->GetGradients();
+        bool same = by_pin.size() == by_input.size() && by_pin.size() == 4;
+        for (const auto& [name, tensor] : by_input) same = same && by_pin.count(name) && Values(by_pin.at(name)) == Values(tensor);
+        Check(same, "and the same gradients");
+    }
+
+    // A pin read by several: a convolution, a merge of its channels with the
+    // pictures themselves, and a row of it.
+    Model several = On("picture: picture(file); text: text(t); other: picture(file); Labels: category(*label)");
+    const int resized = several.OnPin("picture", T::Resize, "Resize", kResize);
+    const int beside = several.Join({several.After(resized, T::Conv2D, "Look", Kernels("2")), resized}, "3");
+    const int parts = several.Add(T::Split, "Parts", {{"split_size", "2"}, {"dim", "-1"}});
+    several.g.Link(beside, parts);
+    const int first = several.Add(T::Conv2D, "First part", Kernels("3")), second = several.Add(T::Conv2D, "Second part", Kernels("3"));
+    several.g.Link(parts, first, 0);
+    several.g.Link(parts, second, 1);
+    const int sum = several.Add(T::Add, "Sum");
+    several.g.Link(first, sum, 0, 0);
+    several.g.Link(second, sum, 0, 1);
+    const int seen = several.After(sum, T::GlobalMaxPool, "Seen");
+    const int row = several.After(several.After(resized, T::Flatten, "Flat"), T::Dense, "Row", {{"units", "4"}});
+    const int small = several.After(several.OnPin("other", T::Resize, "Small", {{"width", "4"}, {"height", "4"}, {"mode", "exact"}}), T::Flatten, "Flat small");
+    several.Loss(T::CrossEntropyLoss, "Kind", several.After(several.Join({seen, row, small, Read(several)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Differentiates(several, "a pin read by a convolution, a merge and a Flatten, beside one no layer slides over");
+
+    // What the debugger keeps of a step: pictures as [height, width, channels,
+    // rows], in and out of a layer over them; a part no layer slides over too.
+    OnBatch kept(several);
+    if (kept.model) {
+        cyxwiz::LayerCaptureOptions options;
+        options.images_batch_first = true;
+        cyxwiz::LayerCapture capture(options, kept.modules);
+        (void)capture.ObserveForward(*kept.model, [&] { return kept.Forward(); });
+        std::string shapes;
+        for (const auto& layer : capture.Layers())
+            for (const auto& tensor : layer.tensors)
+                if (layer.node_name == "Look" || layer.node_name == "Join" || layer.node_name == "Flat small") {
+                    shapes += " " + layer.node_name + "." + tensor.name;
+                    for (const size_t n : tensor.tensor.Shape()) shapes += "," + std::to_string(n);
+                }
+        for (const char* shape : {"Look.input,8,8,3,8", "Look.output,8,8,2,8", "Join.input 2,8,8,3,8", "Join.output,8,8,5,8", "Flat small.input,4,4,3,8"})
+            Check(Has(shapes, shape), std::string("the debugger keeps ") + shape + ":" + shapes);
+    }
+
+    // What cannot run on pictures, and a layer over height and width with none.
+    Model early = On(kPins);
+    const int dense = early.After(early.After(early.OnPin("picture", T::Resize, "Resize", kResize), T::Conv2D, "Look", Kernels("4")), T::Dense, "Early", {{"units", "4"}});
+    early.Loss(T::CrossEntropyLoss, "Kind", early.After(early.Join({early.After(dense, T::GlobalAvgPool, "Seen"), Read(early)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Check(Has(Errors(Compiled(early)), "[Early] "), "a Dense on pictures says what it needs:" + Errors(Compiled(early)));
+    Model rows = On(kPins);
+    const int slid = rows.After(rows.After(rows.After(rows.OnPin("picture", T::Resize, "Resize", kResize), T::Flatten, "Flat"), T::Conv2D, "Look", Kernels("4")), T::Flatten, "Flat again");
+    rows.Loss(T::CrossEntropyLoss, "Kind", rows.After(rows.Join({slid, Read(rows)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Check(Has(Errors(Compiled(rows)), "[Look] "), "a convolution on a row of numbers too:" + Errors(Compiled(rows)));
+
+    // A model that ends on a picture, against the picture of another pin.
+    const auto draws = [](const std::string& filters, bool flat, bool flipped) {
+        Model m = On("picture: picture(file); other: picture(file)");
+        const auto pin = [&](const std::string& name) {
+            const int resize = m.OnPin(name, T::Resize, "Resize " + name, kResize);
+            return flipped ? m.After(resize, T::HorizontalFlip, "Flip " + name, {{"probability", "0.5"}}) : resize;
+        };
+        const int from = pin("picture"), toward = pin("other");
+        int drawn = m.After(from, T::Conv2D, "Draw", Kernels(filters));
+        if (flat) drawn = m.After(drawn, T::Flatten, "Flat");
+        const int error = m.Loss(T::MSELoss, "Error", drawn, "");
+        m.g.Link(toward, error, 0, 1);
+        return m;
+    };
+    OnBatch answer(draws("3", false, true));
+    if (!answer.model) return Check(false, "a model that ends on a picture builds:" + answer.error);
+    // The layer that hands the picture on: then the loss is nothing only when
+    // the answer lies as the picture does, changed alike.
+    for (const auto& [name, tensor] : answer.model->GetParameters()) {
+        std::vector<float> values(tensor.NumElements(), 0.0f);
+        if (tensor.Shape().size() == 4)
+            for (int c = 0; c < 3; ++c) values[((1 * 3 + 1) * 3 + c) * 3 + c] = 1.0f;  // [3, 3, in, out], the middle
+        answer.model->SetParameters({{name, cyxwiz::Tensor(tensor.Shape(), values.data())}});
+    }
+    const cyxwiz::Tensor drawn = answer.Forward();
+    Check(drawn.Shape() == std::vector<size_t>{8, 8, 8, 3}, "it gives the loss rows of pictures, as the batch holds the answer");
+    Check(Values(drawn) == Values(*answer.step.targets), "and each pixel meets its own, flipped alike");
+    const auto ends = Compiled(draws("3", false, true));
+    const Run picture = Train(ends, 10);
+    Check(picture.error.empty() && picture.losses.back() < 0.5f * picture.losses.front(), "such a model trains:" + Shown(picture.losses) + picture.error);
+    if (picture.error.empty()) (void)Tests(ends, picture, "Run Test of it");
+    Differentiates(draws("3", false, false), "a model that ends on a picture");
+    Refused(draws("4", false, false), "Error", "Conv2D with 3 filters", "pictures of other channels than the answer's");
+    Refused(draws("3", true, false), "Error", "no Flatten after it", "a row of numbers against a picture");
 }
 
 void TestResume() {
@@ -368,21 +621,7 @@ void TestRunTest() {
     const auto config = Compiled(PictureWithText());
     const Run run = Train(config, 8);
     if (!run.error.empty()) return Check(false, "the model to test trains" + run.error);
-    cyxwiz::TrainedRun trained;
-    trained.config = run.executor->GetConfig();
-    trained.labels = run.executor->GetLabelPolicy();
-    cyxwiz::TestExecutor tester(config, cyxwiz::ResolveRun(config, Data()).make_test);
-    tester.SetModel(run.model);
-    tester.SetTrainedRun(trained);
-    std::string failure;
-    try {
-        tester.Test(8);
-    } catch (const std::exception& e) {
-        failure = e.what();
-    }
-    const auto metrics = tester.GetMetrics();
-    Check(failure.empty() && metrics.is_complete && std::abs(metrics.test_loss - run.metrics.test_loss) < 1e-5f,
-          "Run Test finds the run's loss: " + std::to_string(metrics.test_loss) + ", the run " + std::to_string(run.metrics.test_loss) + " " + failure + metrics.status_message);
+    const cyxwiz::TrainedRun trained = Tests(config, run, "Run Test");
 
     Model other = PictureWithText();
     for (auto& node : other.g.nodes)
@@ -403,6 +642,58 @@ void TestRunTest() {
         stopped = e.what();
     }
     Check(stopped.empty() && rows == static_cast<size_t>(kRows), "another table is tested whole: " + std::to_string(rows) + " " + stopped);
+}
+
+// What looks at the rows without training: See a batch and Local Debug.
+void TestLookedAt() {
+    const Model m = PictureWithText();
+    const auto config = Compiled(m);
+    const auto source = cyxwiz::MakeBatchPreviewSource({config, m.g.nodes, m.g.links, config.loader_pins.pins, {}, {}});
+    std::string why;
+    cyxwiz::batch_view::PreviewBatch batch;
+    const auto never = [] { return false; };
+    if (!source->Open(never, why) || !source->Read(0, true, batch, never, why)) return Check(false, "a batch is shown: " + why);
+    const auto& part = batch.parts.at(0);
+    bool its_own = part.cells.size() == batch.row_ids.size();
+    for (size_t r = 0; its_own && r < part.cells.size(); ++r) {
+        const std::string name = PictureName(static_cast<int>(batch.row_ids[r]) % kPictures);
+        its_own = part.cells[r].text == name && fs::equivalent(part.cells[r].file, root / name);
+    }
+    Check(its_own && part.preview == cyxwiz::TypeOfData::Preview::Picture && part.shape == "Float32 [8, 6, 6, 3]",
+          "See a batch shows each row's picture, by the name the table has: " + part.shape);
+
+    auto sampled = config;
+    cyxwiz::DebugSampleRequest request;
+    request.index = 4;
+    request.nodes = &m.g.nodes;
+    request.links = &m.g.links;
+    const auto sample = cyxwiz::MakeDebugSample(sampled, request);
+    const auto* picture = sample.ok() && sample.named_sample ? sample.named_sample->FindField("picture") : nullptr;
+    Check(picture && picture->values.Shape() == std::vector<size_t>{1, 6, 6, 3}, "Local Debug runs the picked row's picture: " + sample.description + sample.unavailable);
+}
+
+// The PyTorch script: the pictures are an argument, channels first as torch's
+// layers have them, for a pool right on the pin and a join of channels too.
+void TestScript() {
+    const auto script = [](const Model& m) {
+        std::string error;
+        const std::string code = cyxwiz::ExportGraphCodeChecked(m.g.nodes, m.g.links, cyxwiz::CodeFramework::PyTorch, error);
+        Check(error.empty(), "the script is written " + error);
+        return code;
+    };
+    const std::string convolved = script(ConvolvedWithText());
+    Check(Has(convolved, "def forward(self, picture, text") && Has(convolved, "# picture: [batch, channels, height, width]") && Has(convolved, "x = picture"),
+          "its forward takes the pictures, channels first, and the texts");
+    Model mean = On(kPins);
+    const int resized = mean.OnPin("picture", T::Resize, "Resize", kResize);
+    const int joined = mean.Join({mean.After(resized, T::Conv2D, "Look", Kernels("2")), resized}, "3");
+    const int pooled = mean.After(resized, T::GlobalAvgPool, "Colour");
+    mean.Loss(T::CrossEntropyLoss, "Kind", mean.After(mean.Join({mean.After(joined, T::GlobalMaxPool, "Seen"), pooled, Read(mean)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    const std::string pools = script(mean);
+    const size_t at = pools.find("x = picture\n        v");
+    const std::string pin = at == std::string::npos ? "?" : pools.substr(at + 20, pools.find(' ', at + 20) - at - 20);
+    Check(Has(pools, ", " + pin + "], dim=1)"), "pictures join a layer's maps by channel: " + pin);
+    Check(Has(pools, "nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())"), "a pool right on the pin is one over height and width");
 }
 
 void TestSamePicture() {
@@ -439,6 +730,14 @@ void TestPartsOfTheSplit() {
     Model one_each = PictureWithText();
     one_each.g.Node(one_each.data).parameters["dataset_name"] = "picture_pins_own";
     Check(!Has(Said(Compiled(one_each), IssueLevel::Warning), "more than one part"), "and a picture a row is in one part");
+
+    // What the warning says to do: the rows of a picture side by side, in their order.
+    std::vector<std::optional<std::string>> beside;
+    for (int i = 0; i < kRows; ++i) beside.push_back(PictureName(i / 2));
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(rows->SetColumn(0, arrow::field("file", arrow::utf8()), Texts(beside)).ValueOrDie(), "picture_pins_beside");
+    Model in_order = PictureWithText(kPins, {{"shuffle", "false"}, {"stratified", "false"}, {"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"}});
+    in_order.g.Node(in_order.data).parameters["dataset_name"] = "picture_pins_beside";
+    Check(!Has(Said(Compiled(in_order), IssueLevel::Warning), "more than one part"), "nor in two when its rows stand together and the split keeps their order:" + Said(Compiled(in_order), IssueLevel::Warning));
 }
 
 void TestRefusals() {
@@ -501,8 +800,11 @@ int main() {
         TestCompiled();
         TestStepsOfAPin();
         TestTrains();
+        TestOverHeightAndWidth();
         TestResume();
         TestRunTest();
+        TestLookedAt();
+        TestScript();
         TestSamePicture();
         TestPartsOfTheSplit();
         TestRefusals();

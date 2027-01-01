@@ -2999,6 +2999,11 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                           "\n"
                     : "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
                       "(a part after a feature node: its features)\n";
+        std::string pictures;
+        for (const auto& input : named_inputs_)
+            if (input.type == kPictureType) pictures += (pictures.empty() ? "" : ", ") + input.name;
+        if (!pictures.empty())
+            code += "        # " + pictures + ": [batch, channels, height, width], as torch's layers hold pictures (the Engine's batches keep the channels last)\n";
         // Pitch's: this script does not measure them (TOFIX251 251.20b).
         std::string measured;
         for (const int id : graph.order) {
@@ -4855,10 +4860,17 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
         if (at->inputs.empty()) return InputLayout::Unknown;
-        const MLNode* source = nullptr;
+        const NodeLink* feeding = nullptr;
         for (const auto& link : links_)
-            if (link.to_node == at->id && link.to_pin == at->inputs.front().id) source = FindNodeById(link.from_node);
+            if (link.to_node == at->id && link.to_pin == at->inputs.front().id) feeding = &link;
+        const MLNode* source = feeding ? FindNodeById(feeding->from_node) : nullptr;
         if (!source) return InputLayout::Unknown;
+        // Pictures: a pin of the Data Loader that reads them, or a step on them.
+        if (IsPictureStepNode(source->type) ||
+            std::any_of(named_inputs_.begin(), named_inputs_.end(), [&](const ExportNamedInput& input) {
+                return input.pin_id == feeding->from_pin && input.type == kPictureType;
+            }))
+            return InputLayout::FeatureMap;
         // A Squeeze-Excitation reads a feature map or a sequence, and keeps it.
         if (spatial::IsSpatialLayer(source->type) && !KeepsLayout(source->type)) return InputLayout::FeatureMap;
         switch (source->type) {

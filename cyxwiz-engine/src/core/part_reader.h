@@ -194,6 +194,8 @@ public:
     // over each one's path, size and time), for a run that is resumed. Empty:
     // it reads the table alone.
     virtual std::string FilesRead() const { return {}; }
+    // The file `row`'s part is read from, once prepared. Empty: it lies in the table.
+    virtual std::string FileOfRow(size_t /*row*/) const { return {}; }
 
     const PartFormat& Format() const { return format_; }
     const DataPin& Pin() const { return pin_; }

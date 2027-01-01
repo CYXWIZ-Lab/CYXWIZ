@@ -360,6 +360,11 @@ void TestTrains() {
     Learns(PictureWithText(), "a picture with its text");
     Learns(TwoSounds(), "two sounds of their own lengths");
     Learns(ListAsInput(), "a number list as an input");
+    Model conv = On("picture: tile(p); text: text(t); Labels: category(*label)");
+    const int slid = conv.After(conv.OnPin("picture", T::Conv2D, "Slide", {{"filters", "4"}, {"kernel_size", "1"}}), T::GlobalAvgPool, "Pool");
+    const int read = conv.After(conv.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    conv.Loss(T::CrossEntropyLoss, "Kind", conv.After(conv.Join({slid, read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Learns(conv, "a plugin's type of height, width and channels into a layer that slides over it, beside a text");
     Learns(ListAsAnswer(), "a number list as the answer, a number a character");
     Learns(TwoCategories(), "two categories in, and two out");
     const Run pairs = Train(Compiled(Pairs()), 8);
@@ -637,11 +642,6 @@ void TestRefusals() {
     Model flat = On("text: number_list(d); y: numbers(y)");
     flat.Loss(T::MSELoss, "Error", flat.OnPin("text", T::Dense, "Out", {{"units", "1"}}), "y");
     Refused(flat, "Out", "needs rows of one length", "rows of their own lengths into a Dense");
-    Model conv = On("picture: tile(p); text: text(t); Labels: category(*label)");
-    const int slid = conv.After(conv.OnPin("picture", T::Conv2D, "Slide", {{"filters", "4"}, {"kernel_size", "1"}}), T::GlobalAvgPool, "Pool");
-    const int read = conv.After(conv.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
-    conv.Loss(T::CrossEntropyLoss, "Kind", conv.After(conv.Join({slid, read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
-    Check(Has(Errors(Compiled(conv)), "[Slide] 'Slide' reads height and width"), "a picture beside other parts into a layer that slides over it:" + Errors(Compiled(conv)));
 
     // Shares of a label that is not there.
     Model shares = ListAsInput();

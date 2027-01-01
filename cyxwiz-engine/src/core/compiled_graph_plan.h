@@ -53,6 +53,9 @@ struct CompiledGraphEdge {
     // over height and width reads that part, or a node beside one does
     // (MarkPictureNodes). Empty: the pin's tensor as it is.
     std::vector<size_t> rows_as_picture{};
+    // The other way: a model that reads parts of the batch and ends on pictures
+    // gives its loss the rows [N, H, W, C], as the batch holds the answer.
+    bool picture_as_rows{};
 };
 
 // What Compile bound a part of the batch to (TOFIX251 251.13, TOFIX222): a Data

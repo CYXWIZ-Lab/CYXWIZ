@@ -96,6 +96,11 @@ public:
         return set ? ImageSetFingerprint({set->Files(), set->Labels(), {}}, "the pictures of the pin '" + pin_.name + "'") : std::string();
     }
 
+    std::string FileOfRow(size_t row) const override {
+        const PreparedImageSet* set = pictures_.Images();
+        return set && row < of_row_.size() && of_row_[row] != kNoPicture ? set->Files()[of_row_[row]] : std::string();
+    }
+
     void Write(const BatchRows&, std::span<const int32_t>, size_t, std::byte*, PartScratch&) const override {
         throw std::logic_error("Pin '" + pin_.name + "': pictures are made on the device");
     }

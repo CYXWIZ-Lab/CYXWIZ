@@ -496,7 +496,7 @@ std::vector<PinRefusal> PinFormatRefusals(const TrainingConfiguration& config, s
                                     "', and the model gives " + std::to_string(loss.output_size) + " numbers for them: set the last layer's units to " +
                                     std::to_string(format.ids),
                                 loss.node_id, loss.label});
-        } else if (format.dtype == DataType::Float32 && !row.empty() && row.back() != loss.output_size && !UsesClassIndexTargets(loss.type)) {
+        } else if (format.dtype == DataType::Float32 && !row.empty() && row.size() < 3 && row.back() != loss.output_size && !UsesClassIndexTargets(loss.type)) {
             const std::string width = std::to_string(row.back());
             refusals.push_back({LossName(loss) + " compares the model's " + std::to_string(loss.output_size) + " numbers a row with the " + width +
                                     " of the pin '" + of.name + "': set the last layer's units to " + width,
