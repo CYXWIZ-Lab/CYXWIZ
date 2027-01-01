@@ -674,9 +674,8 @@ void TestRunTest() {
           "another picture step is a change of what the model learned: " + cyxwiz::TrainedGraphChange(config, Compiled(other)));
 
     auto& registry = cyxwiz::DataRegistry::Instance();
-    const auto whole = [&](const std::string& table, size_t expected, const std::string& what) {
+    const auto read = [&](const std::string& table, size_t& rows) {
         std::string stopped;
-        size_t rows = 0;
         try {
             auto now = config;
             const auto role = cyxwiz::ArrowTestRole(registry.GetArrowDataset(table), "label", cyxwiz::TestDatasetScope::EntireProvidedDataset)(now, 9, &trained, {});
@@ -684,10 +683,24 @@ void TestRunTest() {
         } catch (const std::exception& e) {
             stopped = e.what();
         }
+        return stopped;
+    };
+    const auto whole = [&](const std::string& table, size_t expected, const std::string& what) {
+        size_t rows = 0;
+        const std::string stopped = read(table, rows);
         Check(stopped.empty() && rows == expected, what + " is tested whole: " + std::to_string(rows) + " " + stopped);
     };
-    registry.RegisterArrowTable(Rows(), "picture_pins_more");
+    std::vector<std::optional<std::string>> files;
+    for (int i = 0; i < kRows; ++i) files.push_back(cyxwiz::PathText(root / PictureName(i % kPictures)));
+    registry.RegisterArrowTable(Rows()->SetColumn(0, arrow::field("file", arrow::utf8()), Texts(files)).ValueOrDie(), "picture_pins_more");
     whole("picture_pins_more", kRows, "another table");
+
+    // Made of no file, with short names: the trained table's folder has pictures
+    // of those names, and they are not this table's.
+    registry.RegisterArrowTable(Rows(), "picture_pins_no_file");
+    size_t taken = 0;
+    const std::string placeless = read("picture_pins_no_file", taken);
+    Check(taken == 0 && Has(placeless, "Write whole paths"), "a table without a file of its own is not tested on the trained table's pictures: " + placeless);
 
     // One with a file of its own: its pictures are beside that file, and nowhere else.
     const fs::path tables = root / "tables";

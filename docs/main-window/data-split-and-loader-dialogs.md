@@ -128,6 +128,8 @@ pictures and the other columns of the same rows.
 
 - A name without a drive or folder of its own is looked for beside the table's
   file: `pictures/001.png` is in the folder `pictures` next to the CSV.
+  Where that file is not known, the table must give whole paths. The same holds
+  for a table that Run Test reads.
 - The same file may be in many rows, with its name written in any way. It is read once.
 - The steps for pictures go **after the pin**, before the first layer: a
   **Resize** first (pictures of one batch need one size), then any crop, flip,

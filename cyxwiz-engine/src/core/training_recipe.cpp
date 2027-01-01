@@ -139,9 +139,12 @@ TestRoleBatcher PinsTestRole(const TrainingConfiguration& config, const ArrowDat
                              const std::function<bool()>& stopped) {
     TestRoleBatcher role;
     TrainingConfiguration run = config;
-    // The files another table names lie beside that table.
+    // The files another table names lie beside that table, never beside the
+    // trained one: where its own file is not known it must name them in whole.
     if (const auto file = whole ? GraphDatasetSourcePath(dataset.GetName()) : std::nullopt)
         run.loader_pins.folder = PathText(PathFromText(*file).parent_path());
+    else if (whole && dataset.GetName() != run.loader_pins.set_name)
+        run.loader_pins.folder.clear();
     const auto batcher = MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, role.labels, whole,
                                          whole ? WholeTableLabels(trained) : nullptr);
     if (whole && !trained) RefuseOwnNumbering(role, dataset.GetName());
