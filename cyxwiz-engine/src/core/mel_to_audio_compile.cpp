@@ -107,8 +107,7 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
             int pin = wire->from_pin;
             for (size_t guard = 0; compiled.reads == Reads::Data && guard < nodes.size(); ++guard) {
                 if (at->type == gui::NodeType::DataLoader) {
-                    for (const auto& out : at->outputs)
-                        if (out.id == pin && out.name == kSpeechAudioField) compiled.reads = Reads::Recording;
+                    if (gui::SavedPinType(*at, pin) == kSoundType) compiled.reads = Reads::Recording;
                     break;
                 }
                 const gui::NodeLink* into = LinkInto(links, at->id);

@@ -22,7 +22,7 @@ void TypeWord(const std::string& word, size_t place);
 void TypeDot(size_t place);
 
 // Why a pin's tick cannot be taken off; null: it can.
-const char* WhyPinStays(const cyxwiz::loader_view::NodePins& node, size_t pins);
+const char* WhyPinStays(size_t pins);
 
 // How a run ends: all epochs, or a number of steps or minutes. True when
 // changed; `width` 0: as wide as its words.

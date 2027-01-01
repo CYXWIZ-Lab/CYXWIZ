@@ -6,6 +6,7 @@
 // result. Kept in the project's cache/audio, so applying the same files again
 // decodes none of them.
 
+#include "data_parts.h"
 #include "data_registry.h"
 
 #include <cstddef>
@@ -56,6 +57,7 @@ struct AudioManifest {
     std::string group_column;  // empty: none
     std::vector<std::string> group_names;
     bool paired = false;       // a paired speech file: rows have text, no classes
+    RecordingColumns columns;  // paired: the file's columns that were read, by what they hold
     // SHA-256 over the classes and every row's path, label, size and write
     // time; with a group column, also its name and every row's group; paired,
     // every row's text, speaker and durations.

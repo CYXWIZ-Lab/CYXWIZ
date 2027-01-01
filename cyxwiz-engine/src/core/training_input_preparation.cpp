@@ -1,6 +1,7 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
 #include "graph_label_column.h"
+#include "graph_node_factory.h"
 #include "fitted_state_link.h"
 
 #include "fitted_model_step.h"
@@ -93,11 +94,23 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
     // each part keeps its share of events.
     bool time_to_event = false;
+    // A loss whose targets are a pin of their own says nothing of the label.
+    const auto learns_the_label = [&](const gui::MLNode& loss) {
+        for (const auto& link : links) {
+            if (loss.inputs.size() < 2 || link.to_pin != loss.inputs[1].id) continue;
+            for (const auto& from : nodes)
+                if (from.id == link.from_node && gui::HasSavedPins(from))
+                    for (const auto& pin : from.outputs)
+                        if (pin.id == link.from_pin) return pin.type == gui::PinType::Labels;
+        }
+        return true;
+    };
     const auto downstream = CollectReachableNodeIds(split->id, links);
     for (const auto& node : nodes) {
         if (!downstream.count(node.id)) continue;
-        if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
+        if ((node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
+             node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss) &&
+            learns_the_label(node))
             policy.continuous_target = true;
         if (node.type == gui::NodeType::CoxLoss) time_to_event = true;
     }

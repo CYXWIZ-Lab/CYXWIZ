@@ -21,7 +21,7 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/speech_batcher.h"
+#include "../src/core/recordings_batcher.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_trace_collector.h"
@@ -195,9 +195,9 @@ inline Run TrainPairs(const Entry& entry, cyxwiz::TrainingConfiguration config, 
 
 // The batcher a run of `config` reads, its text steps fitted, or those `config`
 // (a trained run's) holds.
-inline std::shared_ptr<cyxwiz::SpeechBatcher> PairsBatcher(const Entry& entry, const cyxwiz::TrainingConfiguration& config,
-                                                          int batch) {
-    auto batcher = cyxwiz::MakeSpeechTrainingBatcher(entry, config, batch, cyxwiz::AudioTrainingSplit(config));
+inline std::shared_ptr<cyxwiz::RecordingsBatcher> PairsBatcher(const Entry& entry, const cyxwiz::TrainingConfiguration& config,
+                                                              int batch) {
+    auto batcher = cyxwiz::MakeRecordingsBatcher(entry, config, batch, cyxwiz::AudioTrainingSplit(config));
     batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty());
     batcher->PrepareData();
     return batcher;

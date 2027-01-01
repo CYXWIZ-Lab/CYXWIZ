@@ -40,6 +40,10 @@ bool DataStepsDraw(const TrainingConfiguration& config) {
 
 // Every row of the run is known to have one size.
 bool RowsOfOneSize(const TrainingConfiguration& config) {
+    if (config.loader_pins.OfTable())
+        return std::none_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
+            return field.role != FieldRole::Unwired && field.lengths_padded;
+        });
     if (config.HasFields() || config.token_padding || config.sequence_batch.enabled) return false;
     if (config.preprocessing_domain != PreprocessingDomain::Audio) return true;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
@@ -50,6 +54,14 @@ bool RowsOfOneSize(const TrainingConfiguration& config) {
 
 std::string WhyNoClasses(const TrainingConfiguration& config) {
     if (UsesSoundTargets(config)) return "the model learns a sound";
+    if (config.loader_pins.OfTable()) {
+        // A pin of one class number a row gives them, wired or not.
+        const bool classes = std::any_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& field) {
+            return !field.lengths_padded && field.sample_shape.empty() && field.dtype != DataType::Float32;
+        });
+        if (!classes) return "no pin gives a class";
+        return config.balance_classes && UsesContinuousTargetMetrics(config) ? "the model learns a number" : "";
+    }
     if (UsesPairTargets(config)) return "the model learns which rows belong together";
     if (config.HasFields()) return {};
     if (config.preprocessing_domain == PreprocessingDomain::Image) return {};

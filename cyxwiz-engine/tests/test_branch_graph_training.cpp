@@ -7,6 +7,7 @@
 // A graph with several losses (TOFIX251 251.15): a trunk with a head per
 // loss, both predictions from one forward, one backward of the weighted sum.
 #include "oracle/training_oracle_test.h"
+#include "../src/core/data_parts.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_document.h"
@@ -1873,9 +1874,9 @@ void CheckBroadcastMergeLengths() {
 
 // Per-part lengths at run time (TOFIX251 251.13): a model whose reader
 // modules are routed to two parts of a batch with named parts. The step gives
-// each module its own part's lengths, found by name (the batch's parts in the
-// speech batcher's order, text, speaker, durations, audio; the compiled
-// parts in pin order, text, speaker, audio, durations); a module routed to
+// each module its own part's lengths, found by name (the batch's parts here
+// lie in another order, text, speaker, durations, audio, than the compiled
+// ones, text, speaker, audio, durations); a module routed to
 // the audio never gets the text's; a part the batch gives no lengths gives
 // none; the one-input form reaches the modules of input 0 only.
 class LengthsSeen final : public cyxwiz::Module, public cyxwiz::SequenceLengthReader {
@@ -1926,6 +1927,8 @@ void CheckLengthsPerPartAtRunTime() {
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
+        for (const auto& pin_of : cyxwiz::RecordingPins({}))
+            if (pin_of.name == name) field.type = pin_of.type;
         field.pin_id = pin;
         field.role = role;
         field.lengths_padded = padded;
@@ -2050,9 +2053,11 @@ void CheckRunTestOnNamedParts() {
     config.input_shape = {3};
     cyxwiz::CompiledFieldPin text, speaker;
     text.name = "text";
+    text.type = cyxwiz::kTextType;
     text.pin_id = 12;
     text.role = cyxwiz::FieldRole::Input;
     speaker.name = "speaker";
+    speaker.type = cyxwiz::kCategoryType;
     speaker.pin_id = 13;
     speaker.role = cyxwiz::FieldRole::Target;
     speaker.dtype = cyxwiz::DataType::Int64;

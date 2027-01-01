@@ -625,8 +625,8 @@ void TestItemNumbers(const Entry& entry) {
     Check(numbered && items.size() == 32 && std::set<int32_t>(items.begin(), items.end()).size() == 31,
           "the numbers hold across the batches: 32 rows, 31 items " + error);
     error.clear();
-    Check(!batcher->ItemNumbersAtRows("speaker", all_rows, items, error) && Has(error, "not the speaker"),
-          "another part has no such numbers: " + error);
+    const bool unwired = batcher->ItemNumbersAtRows("speaker", all_rows, items, error);
+    Check(!unwired && Has(error, "no part 'speaker'"), "a pin that is not wired has no such numbers: " + error);
     error.clear();
     Check(!batcher->ItemNumbersAtRows("text", {static_cast<int64_t>(runs::kRows)}, items, error) && !error.empty(),
           "a row that is not in the set has none: " + error);

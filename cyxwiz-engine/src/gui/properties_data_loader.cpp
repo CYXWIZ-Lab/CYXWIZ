@@ -57,7 +57,7 @@ void Properties::RenderLoaderPins(MLNode& node) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             bool used = true;
-            const char* kept = data_loader_ui::WhyPinStays(pins.node, pins.view.rows.size());
+            const char* kept = data_loader_ui::WhyPinStays(pins.view.rows.size());
             ImGui::BeginDisabled(kept != nullptr);
             if (ImGui::Checkbox("##use", &used)) removed = static_cast<int>(row.at);
             ImGui::EndDisabled();

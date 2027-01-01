@@ -51,6 +51,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -273,6 +274,9 @@ void TestGradients(const Entry& entry) {
         std::map<std::string, std::pair<std::vector<size_t>, std::vector<float>>> gradients;
         for (const auto& [name, gradient] : model.GetGradients()) gradients[name] = {gradient.Shape(), runs::Floats(gradient)};
         const auto start = model.GetParameters();
+        // The losses are Float32: their rounding is no fault of a gradient that
+        // is small beside the loss.
+        const double h = 1e-3, rounding = std::numeric_limits<float>::epsilon() * std::fabs(loss_now()) / h;
         double worst = 0.0;
         std::string where;
         size_t checked = 0;
@@ -287,7 +291,6 @@ void TestGradients(const Entry& entry) {
             double length = 0.0;
             for (const float v : g) length += static_cast<double>(v) * v;
             length = std::sqrt(length);
-            const double h = 1e-3;
             const auto at = [&](double shift) {
                 std::vector<float> moved = runs::Floats(weight);
                 for (size_t i = 0; i < moved.size(); ++i) moved[i] += static_cast<float>(shift * g[i] / length);
@@ -296,13 +299,12 @@ void TestGradients(const Entry& entry) {
             };
             const double slope = (at(h) - at(-h)) / (2.0 * h);
             model.SetParameters({{name, weight}});
-            const double off = std::fabs(slope - length) / length;
+            const double off = std::max(0.0, std::fabs(slope - length) - rounding) / length;
             if (off > worst) worst = off, where = name;
             ++checked;
         }
         std::printf("    %s: %zu weights, the most off %.2g of its slope (%s)\n", form.c_str(), checked, worst, where.c_str());
-        // Measured with this step: at most 0.003 off on the CPU and OpenCL, 0.0064 on CUDA; a Float32 loss
-        // of about 3 is good for no more.
+        // Measured with this step: at most 0.003 off on the CPU and OpenCL, 0.0064 on CUDA, the rounding with it.
         Check(checked == start.size() && checked >= 11 && worst < 0.02,
               form + ": all " + std::to_string(checked) + " weights, the encoders' through both sides");
     }

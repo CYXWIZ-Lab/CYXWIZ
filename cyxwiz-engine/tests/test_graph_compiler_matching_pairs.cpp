@@ -507,7 +507,8 @@ void CheckOnePartARow() {
         for (const auto& issue : config.issues) errors += issue.level == IssueLevel::Error;
         const std::string words =
             "[Loss] 'Loss' learns which two parts of a row belong together, such as a recording and its text, and 'Rows' "
-            "gives one part a row: open recordings with their texts there as Paired speech";
+            "gives one part a row: open a table with both, or recordings with their texts as Paired speech, and give each "
+            "part its own pin on the Data Loader";
         Check(errors == 1 && ErrorsOf(config).find(words) != std::string::npos,
               std::string(category) + " rows are refused, once" + IssuesOf(config));
     }

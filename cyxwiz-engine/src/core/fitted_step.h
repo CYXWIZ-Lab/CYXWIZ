@@ -10,22 +10,24 @@
 // Train clips (kAudioBinStatistics); Normalize's values measured from the
 // training rows (kNormalizeTrainingStatistics, normalize_from_training.h); the
 // mean and std of the speakers' pitch (kAudioPitchStatistics,
-// pitch_statistics.h, TOFIX251 251.20b); a
-// paired speech source's character vocabulary and speaker map
-// (paired_speech_text.h, TOFIX251 251.11).
+// pitch_statistics.h, TOFIX251 251.20b); a Text pin's characters
+// (kTextCharacters, paired_speech_text.h, TOFIX251 251.11); a Category pin's
+// values (kCategoryValues, part_reader.h).
 
 #include <nlohmann/json_fwd.hpp>
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cyxwiz {
 
 struct FittedStep {
     std::string kind;      // which step: kAudioBinStatistics
-    std::string node;      // the graph node it belongs to, by name (for messages)
+    std::string node;      // the graph node or the Data Loader's pin it belongs to, by name
     size_t fitted_on = 0;  // the Train rows it was fitted on
     std::map<std::string, std::vector<double>> state;  // the kind's numbers, by name
     // The kind's lists of text, by name (a vocabulary's tokens); written only
@@ -51,8 +53,9 @@ nlohmann::json FittedStepsToJson(const std::vector<FittedStep>& steps);
 // Engine does not know are kept; their readers are a later Engine's.
 std::vector<FittedStep> FittedStepsFromJson(const nlohmann::json& j);
 
-// The step of `kind`, or null.
-const FittedStep* FindFittedStep(const std::vector<FittedStep>& steps, const std::string& kind);
+// The step of `kind`, or null; the one of node or pin `of`, when it is given.
+const FittedStep* FindFittedStep(const std::vector<FittedStep>& steps, std::string_view kind,
+                                 std::optional<std::string_view> of = std::nullopt);
 
 FittedStep AudioBinStatisticsStep(const AudioBinStatistics& statistics, const std::string& node, size_t clips);
 // Throws when the state is not one (a bin count of 0, or the two lists of

@@ -1,5 +1,5 @@
 // A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b,
-// design 2): the Data Loader's batch_parts parameter gives its outputs on
+// design 2): the Data Loader's list of pins gives its outputs on
 // load (text, speaker, audio, durations, in this order, before the links
 // resolve), and the per-frame sync sets it from the Data Input upstream only
 // while none of its outputs is linked. Unlinking or replacing the source
@@ -9,6 +9,7 @@
 // switch. A SQL step's removed inputs are named the same way. Links only
 // cyxwiz-training-core: the pins are made where the server node loads graphs.
 
+#include "../src/core/data_parts.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sql_step_contract.h"
@@ -32,6 +33,8 @@ void Check(bool condition, const std::string& message) {
         ++g_failures;
     }
 }
+
+const std::string kRecordingPins = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
 
 json NodeEntry(int id, gui::NodeType type, const std::string& name, json parameters = json::object()) {
     return {{"id", id}, {"type", static_cast<int>(type)}, {"category", 0}, {"name", name}, {"description", ""},
@@ -59,7 +62,7 @@ json PairedGraph() {
          NodeEntry(2, gui::NodeType::DataSplit, "Split", {{"data_boundary_pin_contract", "dataset.v2"}}),
          NodeEntry(3, gui::NodeType::DataLoader, "Loader",
                    {{"data_boundary_pin_contract", "dataset.v2"},
-                    {gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}}),
+                    {cyxwiz::kPinsParameter, kRecordingPins}}),
          NodeEntry(4, gui::NodeType::Dense, "Text layer"), NodeEntry(5, gui::NodeType::Dense, "Speaker layer")});
     document["links"] = json::array({LinkEntry(1, 1, 0, 2, 0), LinkEntry(2, 2, 0, 3, 0), LinkEntry(3, 3, 0, 4, 0),
                                      LinkEntry(4, 3, 1, 5, 0)});
@@ -132,8 +135,8 @@ void CheckPinsOnLoad() {
         described = described && !pin.description.empty();
     }
     Check(tensors, "the parts are optional Tensor pins");
-    Check(described && loader.outputs[0].description.find("Int64 [batch, tokens]") != std::string::npos,
-          "each part's pin says its contract on hover");
+    Check(described && loader.outputs[2].description.find("Sound") != std::string::npos && loader.outputs[2].description.find("'file'") != std::string::npos,
+          "each pin says what it reads on hover: " + loader.outputs[2].description);
     const auto* text = LinkById(graph.links, 3);
     const auto* speaker = LinkById(graph.links, 4);
     Check(text && text->from_pin == loader.outputs[0].id, "link 3 (index 0) leaves from text");
@@ -141,11 +144,11 @@ void CheckPinsOnLoad() {
 
     // Without the parameter: Data and Labels, whatever is upstream.
     json plain = PairedGraph();
-    plain["nodes"][2]["parameters"].erase(std::string(gui::kBatchPartsParameter));
+    plain["nodes"][2]["parameters"].erase(std::string(cyxwiz::kPinsParameter));
     plain["links"] = json::array({LinkEntry(1, 1, 0, 2, 0), LinkEntry(2, 2, 0, 3, 0)});
     cyxwiz::GraphDocument without = Load(plain);
     Check(PinNames(NodeById(without.nodes, 3)->outputs) == "Data, Labels",
-          "a Data Loader without batch_parts loads with Data and Labels");
+          "a Data Loader without a list loads with Data and Labels");
 }
 
 // The per-frame sync: a fixed point; a column setting, an unlinked or
@@ -189,13 +192,16 @@ void CheckSync() {
               links.size() == 4,
           "a table linked in while the parts are wired: the parts and their wires stay");
 
-    // Unwired, the Data Loader follows the table: Data and Labels, the Data
+    // Unwired it keeps them too: a table may have pins of these names, and its
+    // list is the node's own. Apply on the table gives Data and Labels, the Data
     // Split -> Data Loader link kept.
     RemoveLinksFrom(links, 3);
     result = gui::SyncParameterDrivenPins(nodes, links, next_pin_id);
+    Check(!result.pins_changed && loader_pins() == "text, speaker, audio, durations", "a table linked in never takes a list away");
+    result = gui::SyncParameterDrivenPins(nodes, links, next_pin_id, /*category_changed=*/6);
     Check(result.pins_changed && result.removed_links.empty() && loader_pins() == "Data, Labels" &&
-              NodeById(nodes, 3)->parameters.count(gui::kBatchPartsParameter) == 0,
-          "unwired, the Data Loader gives Data and Labels for a table: " + loader_pins());
+              NodeById(nodes, 3)->parameters.count(cyxwiz::kPinsParameter) == 0,
+          "applied, the Data Loader gives Data and Labels for a table: " + loader_pins());
     Check(NodeById(nodes, 3)->inputs.front().id == partitions && LinkById(links, 2) != nullptr &&
               LinkById(links, 2)->to_pin == partitions,
           "the Data Split -> Data Loader link survives the switch");
@@ -214,8 +220,8 @@ void CheckSync() {
     result = gui::SyncParameterDrivenPins(nodes, links, next_pin_id);
     Check(result.pins_changed && loader_pins() == "text, speaker, audio, durations" &&
               NodeById(nodes, 3)->outputs.front().id >= last_id &&
-              NodeById(nodes, 3)->parameters.at(gui::kBatchPartsParameter) == gui::kPairedSpeechBatchParts,
-          "unwired, the parts, with new ids and the parameter set: " + loader_pins());
+              NodeById(nodes, 3)->parameters.count(cyxwiz::kPinsParameter) == 1,
+          "unwired, a pin a column, with new ids and the list saved: " + loader_pins());
 }
 
 // The dialog's Apply changes the category (category_changed): every Data
@@ -228,7 +234,7 @@ void CheckCategoryChange() {
     int next_pin_id = graph.next_pin_id;
     // Another Data Loader the Data Input does not reach keeps its parts.
     nodes.push_back(NewNode(gui::NodeType::DataLoader, "Other", 7, next_pin_id));
-    NodeById(nodes, 7)->parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+    NodeById(nodes, 7)->parameters[cyxwiz::kPinsParameter] = kRecordingPins;
     gui::BuildDataLoaderOutputs(*NodeById(nodes, 7), next_pin_id);
     const std::string text_in = NodeById(nodes, 4)->inputs.front().name;
     const std::string speaker_in = NodeById(nodes, 5)->inputs.front().name;
@@ -243,10 +249,10 @@ void CheckCategoryChange() {
     Check(links.size() == 2 && LinkById(links, 1) && LinkById(links, 2),
           "the parts' links go; Data Input -> Data Split -> Data Loader stay");
     const std::vector<std::string> out = {
-        "Removed the link 'Loader' text -> 'Text layer' " + text_in + " (link #3): 'Speech' no longer gives paired "
-        "speech",
+        "Removed the link 'Loader' text -> 'Text layer' " + text_in + " (link #3): 'Speech' no longer gives "
+        "recordings with their texts",
         "Removed the link 'Loader' speaker -> 'Speaker layer' " + speaker_in + " (link #4): 'Speech' no longer gives "
-        "paired speech"};
+        "recordings with their texts"};
     Check(result.removed_links == out, "each removed link is named: " +
                                            (result.removed_links.empty() ? std::string("(none)")
                                                                          : result.removed_links.front()));
@@ -257,8 +263,8 @@ void CheckCategoryChange() {
     NodeById(nodes, 1)->parameters["file_category"] = "paired_speech";
     result = gui::SyncParameterDrivenPins(nodes, links, next_pin_id, /*category_changed=*/1);
     const std::vector<std::string> in = {"Removed the link 'Loader' Data -> 'Text layer' " + text_in +
-                                         " (link #8): 'Speech' now gives paired speech, whose parts leave by text, "
-                                         "speaker, audio and durations"};
+                                         " (link #8): 'Speech' now gives recordings with their texts, which have "
+                                         "pins of their own"};
     Check(result.removed_links == in && links.size() == 2 &&
               PinNames(NodeById(nodes, 3)->outputs) == "text, speaker, audio, durations",
           "Apply into paired speech: the Data link removed and named, the four parts given: " +

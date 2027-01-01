@@ -130,7 +130,7 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     std::string no_classes = graph.compiled ? WhyNoClasses(*graph.compiled) : std::string();
 
     loader_view::Facts facts;
-    RecordingColumns recordings;
+    std::string recorded;  // the columns of recordings with their texts, for the key
     facts.linked = input != nullptr;
     if (input) facts.source = input->name;
     facts.train_share = train_share;
@@ -148,14 +148,11 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         facts.loaded = true;
         facts.rows = static_cast<int64_t>(sounds->num_samples);
         if (sounds->paired) {
-            recordings = {sounds->filename_col, sounds->text_col, sounds->speaker_col, sounds->durations_col};
-            const auto add = [&](const std::string& column, const char* type) {
-                if (!column.empty()) facts.set.push_back({column, type, SetColumn::Known::Chosen, true, false});
-            };
-            add(recordings.audio, kSoundType);
-            add(recordings.text, kTextType);
-            add(recordings.speaker, kCategoryType);
-            add(recordings.durations, kNumberListType);
+            for (const DataPin& pin : RecordingPins(sounds->manifest ? sounds->manifest->columns : RecordingColumns{})) {
+                if (pin.columns.empty()) continue;
+                facts.set.push_back({pin.columns.front(), pin.type, SetColumn::Known::Chosen, true, false});
+                recorded += "\n" + pin.type + " " + pin.columns.front();
+            }
             no_classes.clear();
         } else {
             facts.set = FolderColumns(kSoundType, !sounds->Unlabeled());
@@ -169,8 +166,7 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     facts.no_classes = std::move(no_classes);
     key += "\n" + dataset + "\n" + std::to_string(facts.rows) + "\n" + std::to_string(train_share) + "\n" + facts.no_classes + "\n" +
            (random ? *random ? "random" : "fixed" : "") + "\n" + label_type + "\n" + weight_column + "\n" + look_key + "\n" + std::to_string(facts.set.size()) +
-           (facts.one_length ? "\none length" : "") + "\n" + recordings.audio + "\n" + recordings.text + "\n" + recordings.speaker + "\n" +
-           recordings.durations;
+           (facts.one_length ? "\none length" : "") + recorded;
 
     if (look_key != look_key_) {
         look_key_ = look_key;
@@ -218,7 +214,6 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
         }
     }
     facts_ = std::move(facts);
-    recordings_ = std::move(recordings);
     return true;
 }
 

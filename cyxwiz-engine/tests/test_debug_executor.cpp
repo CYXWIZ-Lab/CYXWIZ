@@ -6,6 +6,7 @@
 // exercises the golden path. A zero-weights variant exercises the
 // dead-subgraph warning path.
 
+#include "../src/core/data_parts.h"
 #include "../src/core/debug_executor.h"
 #include "../src/gui/panels/studio_sample_counts.h"
 #include "../src/core/debug_model_session.h"
@@ -4533,6 +4534,7 @@ void TestDebugExecutorRequiresNamedSample() {
     auto cfg = MakeTabularConfig();
     CompiledFieldPin text;
     text.name = "text";
+    text.type = cyxwiz::kTextType;
     text.pin_id = 12;
     text.role = FieldRole::Input;
     cfg.fields = {text};

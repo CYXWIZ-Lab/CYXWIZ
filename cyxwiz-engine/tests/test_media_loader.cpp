@@ -7,6 +7,7 @@
 
 #include "media_set_test_util.h"
 #include "oracle/training_oracle_test.h"
+#include "recordings_run_test_util.h"
 
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
@@ -14,7 +15,6 @@
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/speech_batcher.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 
@@ -166,10 +166,16 @@ std::vector<Media> AllMedia(const Sets& sets) {
         return batcher;
     };
     const auto speech = [&sets](const RowOrderSettings& settings, bool) {
-        auto batcher = std::make_shared<cyxwiz::SpeechBatcher>(sets.speech, test::SmallMel(), 9, kSplit, false, 17);
-        batcher->SetRoleTransform({});
+        cyxwiz::TrainingConfiguration run = test::RecordingsConfig(
+            sets.speech, {test::SmallMel(), settings.batch_size, kSplit, settings.shuffle, settings.seed});
+        run.loader = settings.loader;
+        run.drop_last = settings.drop_last;
+        run.balance_classes = settings.balance_mode != "none";
+        run.balance_mode = settings.balance_mode;
+        run.balance_target = settings.balance_target;
+        run.balance_seed = static_cast<int>(settings.balance_seed);
+        const auto batcher = cyxwiz::MakeRecordingsBatcher(sets.speech, run, settings.batch_size, kSplit);
         batcher->PrepareFittedSteps({}, true);
-        batcher->SetLoader(settings);
         return batcher;
     };
     std::vector<int> speakers;

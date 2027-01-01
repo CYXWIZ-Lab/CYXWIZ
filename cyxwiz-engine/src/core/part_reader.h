@@ -68,6 +68,9 @@ struct PartFormat {
     size_t longest = 1;  // the most steps of any row the run reads (after Cut after)
     size_t multiple = 1, above = 0;
     double filler = 0.0;  // what shorter rows are filled up with
+    // The values are ids from 0 to below this, for an Embedding or a loss that
+    // reads classes; 0: they are not ids, or how many there are is not known.
+    size_t ids = 0;
 
     size_t RowBytes() const;  // of one step, or of a row without steps
 };
@@ -85,9 +88,13 @@ struct PartSource {
     // uses them and fits none. Null: a Category's values are numbered from the
     // Train rows.
     std::shared_ptr<const LabelPolicy> classes;
-    TextEncoder encode;    // a Text pin's vocabulary
-    int32_t pad_id = 0;    // and what fills its shorter rows
-    // The run (a picture's size, a sound's features and Normalize); null in tests.
+    // A Text pin's vocabulary, and what fills its shorter rows. None: a text's
+    // characters, the vocabulary fitted on the Train rows (kTextCharacters).
+    TextEncoder encode;
+    int32_t pad_id = 0;
+    bool lowercase = true;  // the fitted characters are lowered first
+    // The run (a picture's size, a sound's features and Normalize), while the
+    // reader is made; null in tests.
     const TrainingConfiguration* run = nullptr;
 };
 
@@ -103,6 +110,10 @@ struct PartPreparation {
     // `may_fit` is false (a trained model's run): then it throws. Null: fit.
     std::vector<FittedStep>* fitted = nullptr;
     bool may_fit = true;
+    // All the steps the run was given, also those of no pin: a node that scales
+    // a pin keeps what it learned under its own name. A reader that uses one
+    // adds it to `fitted`. Null: none.
+    const std::vector<FittedStep>* given = nullptr;
     // The readers that were prepared before, by pin name.
     const std::map<std::string, const PartReader*>* prepared = nullptr;
 
@@ -128,8 +139,9 @@ public:
 
     // The pins whose readers must be prepared before this one.
     virtual std::vector<std::string> Reads() const { return {}; }
-    // The columns with missing cells, for the one refusal of the whole loader.
-    virtual void CountMissing(std::vector<MissingColumn>& /*missing*/) const {}
+    // The columns with missing cells in the rows the run reads, for the one
+    // refusal of the whole loader.
+    virtual void CountMissing(const PartPreparation& /*preparation*/, std::vector<MissingColumn>& /*missing*/) const {}
     // Everything that is done once for the run. False: it was stopped. Throws,
     // naming the pin, the column and the row, for data that cannot be read.
     virtual bool Prepare(const PartPreparation& preparation) = 0;
@@ -209,7 +221,8 @@ std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source);
 // (PartSource::classes): theirs. A binary loss's targets that are kept as
 // probabilities are no classes: Numbers reads them.
 std::unique_ptr<PartReader> MakeCategoryReader(const PartSource& source);
-// Text: each row's token ids, made once by PartSource::encode.
+// Text: each row's token ids, made once: by PartSource::encode, or one a
+// character of the vocabulary its Train rows give.
 std::unique_ptr<PartReader> MakeTextReader(const PartSource& source);
 // Number list: each row's numbers. Stored as whole numbers it refuses a
 // fraction instead of rounding it.

@@ -1,6 +1,7 @@
 // The Properties "AS COMPILED" card (TOFIX123) on real graphs: the NER
 // example (word + POS fusion) and the Berean full-data decoder, compiled and
 // built exactly as the Engine does, with no dataset loaded.
+#include "../src/core/data_parts.h"
 #include "../src/core/compiled_node_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
@@ -161,6 +162,7 @@ void CheckPaddedTargetLossCard() {
     config.loss_node_id = 4;
     cyxwiz::CompiledFieldPin durations;
     durations.name = "durations";
+    durations.type = cyxwiz::kNumberListType;
     durations.role = cyxwiz::FieldRole::Target;
     durations.lengths_padded = true;
     config.fields = {durations};
@@ -180,6 +182,7 @@ void CheckPaddedTargetLossCard() {
           "it compares with log(1 + durations): " + detail(card, "Target"));
 
     config.fields.front().name = "audio";
+    config.fields.front().type = cyxwiz::kSoundType;
     loss.parameters = {{"reduction", "sum"}};
     const auto audio = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
     Check(detail(audio, "Reduction") == "sum over real frames (the audio lengths)" &&
@@ -187,6 +190,7 @@ void CheckPaddedTargetLossCard() {
           "the audio loss sums over real frames: " + detail(audio, "Reduction") + ", " + detail(audio, "Target"));
 
     config.fields.front().name = "speaker";
+    config.fields.front().type = cyxwiz::kCategoryType;
     config.fields.front().lengths_padded = false;
     loss.type = gui::NodeType::CrossEntropyLoss;
     loss.parameters = {};
@@ -207,6 +211,7 @@ void CheckPaddedTargetLossCard() {
         cyxwiz::TrainingConfiguration made = config;
         cyxwiz::CompiledFieldPin text;
         text.name = "text";
+        text.type = cyxwiz::kTextType;
         text.role = cyxwiz::FieldRole::Input;
         text.lengths_padded = true;
         made.fields = {text};
@@ -491,7 +496,7 @@ void CheckImageSplitCard() {
           "a row per part");
     Check(card.show_split_link && card.no_shapes_text.empty(), "the link to Data Studio, no shapes text");
     bool left_out = false;
-    for (const auto& note : card.notes) left_out = left_out || note == "Left out before the split: 3 unreadable, 0 by the Quality node.";
+    for (const auto& note : card.notes) left_out = left_out || note == "Left out before the split: 3 unreadable, 0 by the graph's steps.";
     Check(left_out, "the unreadable images are noted");
 
     // A wired Test dataset is that part whole; more than six classes show totals.

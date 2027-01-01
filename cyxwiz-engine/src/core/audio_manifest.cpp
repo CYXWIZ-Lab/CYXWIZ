@@ -202,6 +202,7 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     if (CheckFiles(list, manifest->rows, progress, check) || !kept) Keep(path, *manifest);
     manifest->class_names = std::move(list.class_names);
     manifest->paired = list.paired;
+    manifest->columns = std::move(list.columns);
     manifest->file_of = std::move(list.file_of);
     if (!list.group_column.empty()) {
         // Numbered by name, not by row: the same CSV in another row order

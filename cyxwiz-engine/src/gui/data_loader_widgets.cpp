@@ -37,8 +37,7 @@ void TypeWord(const std::string& word, size_t place) {
     ImGui::TextUnformatted(word.c_str());
 }
 
-const char* WhyPinStays(const view::NodePins& node, size_t pins) {
-    if (node.fixed) return view::kFixedPinsNote;
+const char* WhyPinStays(size_t pins) {
     return pins < 2 ? "A Data Loader gives at least one pin." : nullptr;
 }
 

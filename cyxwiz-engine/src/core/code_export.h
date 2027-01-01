@@ -36,11 +36,16 @@ enum class CodeFramework {
 // batch too ("pitch", "voiced"): the forward takes what the Engine measured.
 struct ExportNamedInput {
     std::string name;
-    int pin_id = -1;  // the Data Loader's output pin, or a Pitch node's
+    std::string type{};  // of data (data_types.h); empty: a part no pin of a Data Loader gives
+    int pin_id = -1;     // the Data Loader's output pin, or a Pitch node's
     std::optional<int64_t> pad_id;
     std::vector<int> packed_layer_nodes{};
     std::vector<int> slot_reader_nodes{};
 };
+
+// The names of a Data Loader's pins as a script can write them, in their order:
+// letters, digits and '_', no word of the language or of the script, each once.
+std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins);
 
 // Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 28): a
 // Length Regulator's frames, each row's sum of its durations. The forward

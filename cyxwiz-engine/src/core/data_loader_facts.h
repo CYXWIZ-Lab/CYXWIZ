@@ -59,8 +59,6 @@ public:
     bool Refresh(const gui::MLNode& loader, const Graph& graph);
 
     const loader_view::Facts& Facts() const { return facts_; }
-    // The columns of recordings with their texts, for the four fixed pins.
-    const RecordingColumns& Recordings() const { return recordings_; }
 
 private:
     struct Look;
@@ -70,7 +68,6 @@ private:
 
     std::string key_;  // of what facts_ was made from
     loader_view::Facts facts_;
-    RecordingColumns recordings_;
 };
 
 }  // namespace cyxwiz

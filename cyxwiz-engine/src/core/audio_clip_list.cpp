@@ -442,6 +442,8 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
                                               "pick the column, or let the Engine align them");
     }
     list.paired = true;
+    const auto named = [&](size_t column) { return column == none ? std::string() : header[column]; };
+    list.columns = {named(audio_column), named(text_column), named(speaker_column), named(durations_column)};
     list.group_column = group_column == none ? std::string() : entry.group_col;
 
     // The cells that say what a file is: a file given another one is refused.

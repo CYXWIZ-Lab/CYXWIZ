@@ -3,7 +3,7 @@
 // (Durations from the durations pin, Predicted durations unwired) ->
 // Transformer Encoder -> Time Distributed 12 -> L1 Loss on the audio through
 // a Mel Spectrogram, compiled and built as the Engine builds it, fed batches
-// made here (the parts a speech batcher gives).
+// made here (the parts a recordings batcher gives).
 //
 // Checked: the regulator's made lengths are the audio part's lengths when
 // the durations sum to them; a row's real frames give the same output and
@@ -78,7 +78,7 @@ struct Row {
     int32_t audio_frames = 0;
 };
 
-// The parts a speech batcher gives: the text and the durations padded to the
+// The parts a recordings batcher gives: the text and the durations padded to the
 // longest text, the audio [rows, longest recording, bins] (zeros: only its
 // lengths are read here), each with its rows' lengths.
 cyxwiz::Batch MakeBatch(const std::vector<Row>& rows) {

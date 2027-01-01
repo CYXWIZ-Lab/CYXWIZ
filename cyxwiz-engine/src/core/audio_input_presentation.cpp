@@ -810,9 +810,19 @@ std::vector<Row> MatchingPairsLossRows(const ::gui::MLNode& node, const Training
         if (softmax) rows.push_back({"Guessing", "A model that guesses has a loss of " + std::string(guess) + " (ln " +
                                                      batch + ")."});
     }
-    rows.push_back({"Same item", std::string("Rows whose ") + kSameItemPart +
-                                     " is the same are left out of each other's wrong answers."});
+    std::string same = "text";
+    if (compiled)
+        for (const CompiledLoss& loss : compiled->losses)
+            if (loss.node_id == node.id && !loss.target_part.empty()) same = loss.target_part;
+    rows.push_back({"Same item", "Rows whose " + same + " is the same are left out of each other's wrong answers."});
     return rows;
+}
+
+// A Data Loader whose saved pins recordings with their texts leave by.
+bool GivesRecordings(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,
+                     const std::vector<::gui::NodeLink>& links) {
+    return node.type == ::gui::NodeType::DataLoader && ::gui::HasSavedPins(node) &&
+           ::gui::PairedSpeechSourceOf(node, nodes, links);
 }
 
 }  // namespace
@@ -820,7 +830,7 @@ std::vector<Row> MatchingPairsLossRows(const ::gui::MLNode& node, const Training
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                             const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
-    if (::gui::IsPairedSpeechDataLoader(node)) return PairedPinRows(node, compiled, nodes, links);
+    if (nodes && links && GivesRecordings(node, *nodes, *links)) return PairedPinRows(node, compiled, *nodes, *links);
     if (::gui::IsPairedSpeechDataInput(node)) {
         if (nodes && links) rows.push_back(PairedPartsRow(node, *nodes, *links));
         return rows;
@@ -1341,36 +1351,40 @@ std::string FrameLengthText(int hop, int rate) {
     return text;
 }
 
+namespace {
+
+// What the pin `name` gives of such a set, by its type (the words are M2's card).
+PairedPin PairedPinOf(const std::string& name, const std::string& type, const PairedSpeechSettings& settings) {
+    PairedPin pin;
+    pin.name = name;
+    pin.lengths = type != kCategoryType;
+    if (type == kTextType) {
+        pin.contract = "Int64 [batch, tokens] + lengths";
+    } else if (type == kCategoryType) {
+        pin.contract = "Int64 [batch]";
+    } else if (type == kSoundType) {
+        pin.contract = "Float32 [batch, frames, bins] + lengths, from the Mel node after it";
+    } else {
+        const bool align = settings.durations == AudioDurationsMode::Align;
+        pin.contract = std::string("Int32 [batch, tokens]") + kDot + (align ? "nothing in Align mode" : "from the column");
+        if (align) {
+            pin.tone = PinLabelTone::Disabled;
+            pin.hover_note = "Align: a Monotonic Alignment node in the graph finds each character's frames while "
+                             "training; this pin gives nothing in this mode.";
+        } else {
+            pin.hover_note = "From the column " +
+                             Quoted(settings.durations_column.empty() ? "durations" : settings.durations_column) + ".";
+        }
+    }
+    pin.line = pin.name + kDot + pin.contract;
+    return pin;
+}
+
+}  // namespace
+
 PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
     PairedOutputPinsView view;
-    const bool align = settings.durations == AudioDurationsMode::Align;
-    // The pins' order is the node's (gui::kPairedSpeechFieldPins); the words are M2's card.
-    for (const char* name : ::gui::kPairedSpeechFieldPins) {
-        PairedPin pin;
-        pin.name = name;
-        pin.lengths = pin.name != kSpeechSpeakerField;
-        if (pin.name == kSpeechTextField) {
-            pin.contract = "Int64 [batch, tokens] + lengths";
-        } else if (pin.name == kSpeechSpeakerField) {
-            pin.contract = "Int64 [batch]";
-        } else if (pin.name == kSpeechAudioField) {
-            pin.contract = "Float32 [batch, frames, bins] + lengths, from the Mel node after it";
-        } else {
-            pin.contract = std::string("Int32 [batch, tokens]") + kDot +
-                           (align ? "nothing in Align mode" : "from the column");
-            if (align) {
-                pin.tone = PinLabelTone::Disabled;
-                pin.hover_note = "Align: a Monotonic Alignment node in the graph finds each character's frames while "
-                                 "training; this pin gives nothing in this mode.";
-            } else {
-                pin.hover_note = "From the column " +
-                                 Quoted(settings.durations_column.empty() ? "durations" : settings.durations_column) +
-                                 ".";
-            }
-        }
-        pin.line = pin.name + kDot + pin.contract;
-        view.pins.push_back(std::move(pin));
-    }
+    for (const DataPin& pin : RecordingPins({})) view.pins.push_back(PairedPinOf(pin.name, pin.type, settings));
     if (loaders && !loaders->empty()) {
         std::string names;
         for (size_t i = 0; i < loaders->size(); ++i)
@@ -1390,9 +1404,7 @@ Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLN
     const auto named = [](const ::gui::MLNode* node) {
         return Quoted(node->name) + " (#" + std::to_string(node->id) + ")";
     };
-    std::vector<std::string> giving, plain;
-    for (const ::gui::MLNode* loader : ::gui::DataLoadersOf(data_input, nodes, links))
-        (::gui::IsPairedSpeechDataLoader(*loader) ? giving : plain).push_back(named(loader));
+    const std::vector<const ::gui::MLNode*> loaders = ::gui::DataLoadersOf(data_input, nodes, links);
     const auto joined = [](const std::vector<std::string>& names) {
         std::string text;
         for (size_t i = 0; i < names.size(); ++i)
@@ -1400,9 +1412,16 @@ Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLN
         return text;
     };
     std::string value;
-    if (!giving.empty()) value = "text, speaker, audio and durations leave by " + joined(giving);
-    for (const auto& name : plain)
-        value += (value.empty() ? "" : "; ") + name + " gives Data and Labels: unwire them, and it gives the four parts";
+    for (const ::gui::MLNode* loader : loaders) {
+        value += value.empty() ? "" : "; ";
+        if (::gui::HasSavedPins(*loader)) {
+            std::vector<std::string> pins;
+            for (const auto& pin : loader->outputs) pins.push_back(pin.name);
+            value += joined(pins) + (pins.size() == 1 ? " leaves by " : " leave by ") + named(loader);
+        } else {
+            value += named(loader) + " gives Data and Labels: unwire them, and it gives a pin for each column";
+        }
+    }
     if (value.empty())
         value = "text, speaker, audio and durations leave by the Data Loader it reaches: none is linked yet; link a "
                 "Data Split, then a Data Loader";
@@ -1413,41 +1432,28 @@ std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std
                                             const std::vector<::gui::NodeLink>& links) {
     std::vector<CanvasPinLabel> labels;
     if (node.type != ::gui::NodeType::DataLoader) return labels;
-    if (!::gui::IsPairedSpeechDataLoader(node)) {
+    if (!GivesRecordings(node, nodes, links)) {
         for (const auto& output : node.outputs) labels.push_back({output.name, PinLabelTone::Text, {}});
         return labels;
     }
-    // The durations' tone and note are the source's setting: none upstream,
-    // plain, and the hover says where the setting is.
-    const ::gui::MLNode* source = ::gui::PairedSpeechSourceOf(node, nodes, links);
-    const PairedOutputPinsView view =
-        PairedOutputPins(ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{}));
-    for (const auto& output : node.outputs) {
-        CanvasPinLabel label;
-        label.text = output.name;
-        for (const PairedPin& pin : view.pins) {
-            if (pin.name != output.name) continue;
-            label.tone = source ? pin.tone : PinLabelTone::Text;
-            label.hover_note = source || pin.name != kSpeechDurationsField
-                                   ? pin.hover_note
-                                   : "Where the durations come from is the paired speech Data Input's setting; none "
-                                     "reaches this Data Loader";
-        }
-        labels.push_back(std::move(label));
+    // The durations' tone and note are the source's setting.
+    const PairedSpeechSettings settings = ReadPairedSpeechSettings(::gui::PairedSpeechSourceOf(node, nodes, links)->parameters);
+    for (size_t i = 0; i < node.outputs.size(); ++i) {
+        const PairedPin pin = PairedPinOf(node.outputs[i].name, ::gui::SavedPinType(node, node.outputs[i].id), settings);
+        labels.push_back({pin.name, pin.tone, pin.hover_note});
     }
     return labels;
 }
 
 std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
-                               const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
+                               const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links) {
     std::vector<Row> rows;
     // What the compiled graph says holds for the node that carries its parts only.
     const bool known = compiled && compiled->HasFields() && compiled->field_node_id == node.id;
     const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
     const auto named = [&](int id) {
-        if (nodes)
-            for (const auto& n : *nodes)
-                if (n.id == id) return n.name + " (#" + std::to_string(id) + ")";
+        for (const auto& n : nodes)
+            if (n.id == id) return n.name + " (#" + std::to_string(id) + ")";
         return "#" + std::to_string(id);
     };
     const auto joined = [](const std::vector<std::string>& names) {
@@ -1456,23 +1462,18 @@ std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfigur
             text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
         return text;
     };
-    // The contracts follow the settings of the paired speech Data Input
-    // upstream; without the canvas, or with none upstream, the defaults.
-    const ::gui::MLNode* source = nodes && links ? ::gui::PairedSpeechSourceOf(node, *nodes, *links) : nullptr;
+    // The contracts follow the settings of the Data Input upstream.
+    const ::gui::MLNode* source = ::gui::PairedSpeechSourceOf(node, nodes, links);
     const PairedSpeechSettings settings =
         ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{});
-    for (const PairedPin& pin : PairedOutputPins(settings).pins) {
+    for (size_t at = 0; at < node.outputs.size(); ++at) {
+        const std::string type = ::gui::SavedPinType(node, node.outputs[at].id);
+        const PairedPin pin = PairedPinOf(node.outputs[at].name, type, settings);
         std::string value = pin.contract;
-        int pin_id = -1;
-        for (const auto& output : node.outputs)
-            if (output.name == pin.name) pin_id = output.id;
-        // What the pin is wired to, from the canvas (not said without it).
         std::vector<std::string> wired_to;
-        if (links)
-            for (const auto& link : *links)
-                if (pin_id >= 0 && link.from_pin == pin_id) wired_to.push_back(named(link.to_node));
-        if (links) value += kDot + (wired_to.empty() ? std::string("not wired") : "wired to " + joined(wired_to));
-        const bool may_be_read = !links || !wired_to.empty();
+        for (const auto& link : links)
+            if (link.from_pin == node.outputs[at].id) wired_to.push_back(named(link.to_node));
+        value += kDot + (wired_to.empty() ? std::string("not wired") : "wired to " + joined(wired_to));
 
         const CompiledFieldPin* field = nullptr;
         size_t index = 0;
@@ -1483,7 +1484,7 @@ std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfigur
                     index = f;
                 }
         if (!field) {
-            if (pin.lengths && may_be_read) value += kDot + std::string("its lengths: known when the graph compiles");
+            if (pin.lengths && !wired_to.empty()) value += kDot + std::string("its lengths: known when the graph compiles");
         } else if (field->role == FieldRole::Target) {
             value += kDot + std::string("feeds the loss's targets");
         } else if (field->role == FieldRole::Unwired) {
@@ -1497,7 +1498,7 @@ std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfigur
                     readers.push_back(compiled->layers[i].name + " (#" + std::to_string(compiled->layers[i].node_id) +
                                       ")");
             value += kDot + (readers.empty() ? "its lengths read by no layer: the padding after each row's " +
-                                                   std::string(pin.name == kSpeechAudioField ? "frames" : "text") +
+                                                   std::string(type == kSoundType ? "frames" : "text") +
                                                    " is read as values"
                                              : "its lengths read by " + joined(readers));
         }

@@ -233,46 +233,52 @@ length, or why it is left out. The **Preview** tab shows more of them.
 A paired speech set leaves by the Data Loader after its Data Input, as
 every graph's batches do. Link the Data Input's **Dataset** to a Data
 Split and the Split to a Data Loader, or the Data Input straight to a
-Data Loader. The Data Loader then gives four pins in place of
-**Data** and **Labels**, in this order. Every Data Loader writes its pins'
-names on its card while the zoom leaves them readable. Hover a pin for what it carries:
+Data Loader. The Data Loader then starts with a pin for each column of the
+file you chose, in place of **Data** and **Labels**:
 
-| Pin | Carries |
-| --- | --- |
-| **text** | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
-| **speaker** | The speaker's number in the Train rows' map |
-| **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
-| **durations** | Mel frames per character, from the durations column; nothing in Align mode, where a Monotonic Alignment node finds them |
+| Pin | Type of data | Carries |
+| --- | --- | --- |
+| **text** | Text | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
+| **speaker** | Category | The speaker's number among the Train rows' speakers |
+| **audio** | Sound | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
+| **durations** | Number list | Mel frames per character, from the durations column; nothing in Align mode, where a Monotonic Alignment node finds them |
+
+They are pins like any other table's: the **Pins** tab of the Data Loader's
+dialog and its **Properties** rename them, order them, remove one or add
+another on the same four columns (see
+[Data Split and Data Loader](../../main-window/data-split-and-loader-dialogs.md)).
+The names above are what the pins are called to begin with; what a pin gives
+follows from its type and its column, not from its name. Every Data Loader
+writes its pins' names on its card while the zoom leaves them readable.
+Hover a pin for what it carries.
 
 While **Align in the Engine** is chosen on the Data Input, the
 **durations** label is greyed and its hover says *Align: a Monotonic
 Alignment node in the graph finds each character's frames while training;
 this pin gives nothing in this mode*. The dialog's
-**Output pins** card, under **Speakers**, lists the four pins in the same
-order with their types, and its last line names the Data Loader they are on
+**Output pins** card, under **Speakers**, lists the pins a Data Loader starts
+with and their types, and its last line names the Data Loader they are on
 (*On the right edge of 'Loader', the Data Loader this set reaches, in this
 order.*), or says that none is linked yet.
 
-The Data Loader still sets the batch size, epochs and shuffling; its
-**Properties** says so above its settings: *A paired speech set leaves this Data Loader by its
-text, speaker, audio and durations pins; the batch size, epochs, shuffle
-and drop-last are set here.* The Data Input's **Properties** has a
-**Parts** row that names the Data Loader (*text, speaker, audio and
-durations leave by 'Loader' (#3)*), or says how to link one.
+The Data Loader still sets the batch size, epochs and shuffling. The Data
+Input's **Properties** has a **Parts** row that names the Data Loader and its
+pins (*text, speaker, audio and durations leave by 'Loader' (#3)*), or says how
+to link one.
 
-The four pins are there whatever the column settings: a setting never
-removes a pin, so it never removes a link. While none of its pins is wired,
-a Data Loader follows the Data Input upstream: linking a paired speech Data
-Input to it gives the four pins, and linking a table gives **Data** and
-**Labels**. Once a pin is wired, the pins stay when a link upstream is
-removed or changed, and Compile names a Data Loader whose pins do not fit
-its source; its **Properties** says the same in the warning colour.
+Only the pins with a wire are read: a pin nothing is wired to costs nothing,
+and its column is not looked at. While no pin is wired, linking a paired speech
+Data Input to a Data Loader with **Data** and **Labels** gives it these pins.
+Once a pin is wired, the pins stay when a link upstream is removed or changed,
+and Compile names a pin that does not fit its source; the Data Loader's
+**Properties** says the same in the warning colour. **Match to the data again**
+in the Data Loader makes the pins fit again.
 Switching the Data Input to another kind of data in its dialog remakes the
 pins of each Data Loader it reaches and removes their links. Each removed
 link is named under the data strip and in the log ("Removed the link
-'Loader' text -> 'Embed' Input (link #12): 'Speech' no longer gives paired
-speech"), and **Undo** (Ctrl+Z) puts back the setting, the pins and the
-links.
+'Loader' text -> 'Embed' Input (link #12): 'Speech' no longer gives
+recordings with their texts"), and **Undo** (Ctrl+Z) puts back the setting, the
+pins and the links.
 
 ## Compile a graph on the pins
 
@@ -312,6 +318,7 @@ Compile refuses, each by name:
 | --- | --- |
 | A **Voice Activity** node, and **Durations** set to **From a column** | Choose **Align**, or remove the node: the column counts the whole recordings |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
+| A wired pin whose column the file has not, or holds another type of data | Choose another column for the pin, or another type |
 | The **durations** pin wired in Align mode | Wire the Monotonic Alignment node's **Durations** where the pin goes, or choose **From a column** |
 | A Monotonic Alignment node, and the durations **From a column** | Choose **Align in the Engine**, or remove the Monotonic Alignment node |
 | The audio or durations as the target of a loss other than MSE, L1, Smooth L1 or Huber Loss (an extension loss too) | Use one of those four: they read each row's length and average over its real frames or tokens only; other losses would read the padding too |
@@ -321,9 +328,8 @@ Compile refuses, each by name:
 | **Targets** log(1 + target) on a target other than the durations | Set **Targets** to as they are |
 | One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it. The **Same item** pin of a Matching Pairs Loss may read what the model reads |
 | No Data Loader after the Data Input ("'Speech' is paired speech, and no Data Loader reaches it") | Link it to a Data Split and then a Data Loader, or straight to a Data Loader |
-| A Data Loader that gives **Data** and **Labels** under paired speech | Unwire them, and the Data Loader gives the four pins |
-| A Data Loader that gives the four pins under a Data Input of another kind | Unwire the four pins, and the Data Loader gives **Data** and **Labels** again |
-| A Data Loader that gives the four pins wired, and no Data Input reaches it | Link a paired speech Data Input to it, through a Data Split or straight |
+| A Data Loader that gives **Data** and **Labels** under paired speech | Choose **Match to the data again** in its Properties, then wire the pins |
+| A Data Loader with a wired sound pin under a table that is not read as paired speech | Choose **Paired speech** on the Data Input, or give the pin a column of another type |
 | A second Data Loader that gives the same set's pins wired | Read the pins from one Data Loader: the run batches by the first one the Data Input reaches |
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
 | The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
@@ -357,14 +363,15 @@ names the pin (*each row up to its text length*).
 
 **Train** reads each part on its pin: the Data Split's Train, Validation
 and Test rows, in the Data Loader's batches. When training starts, the
-character vocabulary and the speaker map are fitted on the Train rows and
-kept with the model, in every checkpoint, as Normalize's statistics are. A
+character vocabulary and the speakers' numbers are fitted on the Train rows and
+kept with the model under their pins' names, in every checkpoint, as Normalize's
+statistics are. A
 resumed run reads them from its checkpoint. If the file changed since
 Compile and Validation or Test now has a speaker with no Train rows, the
 run stops in Compile's words.
 
 **Run Test** reads the Data Split's Test rows with the model's vocabulary
-and speaker map, never fitting new ones, and reports the test loss and
+and speakers' numbers, never fitting new ones, and reports the test loss and
 accuracy (the loss, MAE and RMSE for a padded target: see
 [Train a durations model](#train-a-durations-model)). It keeps no per-row results: *Per-row results are not kept for a
 graph that reads several inputs*. Cross-validation and learning curves

@@ -1,6 +1,7 @@
 // The graph code export (core/code_export, TOFIX228 1.5a): GUI-free, the same
 // text for the same graph, the PyTorch module each node becomes, and the
 // refusals (empty graph, cycle, a layer the export cannot write).
+#include "../src/core/data_parts.h"
 #include "../src/core/code_export_checked.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/normalize_divisor.h"
@@ -2153,11 +2154,11 @@ cyxwiz::CodeExportOptions NamedOptions(NamedGraph& n, bool audio) {
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
     auto& g = n.g;
-    cyxwiz::ExportNamedInput text{"text", g.PinId(g.loader, "text", false), 0, {n.encoder, n.text_pool}};
-    cyxwiz::ExportNamedInput speaker{"speaker", g.PinId(g.loader, "speaker", false), std::nullopt, {}};
+    cyxwiz::ExportNamedInput text{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {n.encoder, n.text_pool}};
+    cyxwiz::ExportNamedInput speaker{"speaker", cyxwiz::kCategoryType, g.PinId(g.loader, "speaker", false), std::nullopt, {}};
     options.named_inputs = {text, speaker};
     if (audio)
-        options.named_inputs.push_back({"audio", g.PinId(g.loader, "audio", false), std::nullopt, {n.audio_pool}});
+        options.named_inputs.push_back({"audio", cyxwiz::kSoundType, g.PinId(g.loader, "audio", false), std::nullopt, {n.audio_pool}});
     return options;
 }
 
@@ -2266,6 +2267,9 @@ void CheckNamedInputsFromRun() {
     const auto field = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded, cyxwiz::DataType dtype) {
         cyxwiz::CompiledFieldPin f;
         f.name = name;
+        for (const auto& pin_of : cyxwiz::RecordingPins({}))
+            if (pin_of.name == name) f.type = pin_of.type;
+        if (f.type == cyxwiz::kTextType) f.pad_id = 0;  // as Compile gives it
         f.pin_id = pin;
         f.role = role;
         f.lengths_padded = padded;
@@ -2355,7 +2359,7 @@ void CheckMaskedTarget() {
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
+    options.named_inputs = {{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {}}};
     options.padded_targets = {"durations"};
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     Check(Contains(code, "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n") &&
@@ -2382,11 +2386,13 @@ void CheckMaskedTarget() {
     cyxwiz::TrainingConfiguration config;
     cyxwiz::CompiledFieldPin text;
     text.name = "text";
+    text.type = cyxwiz::kTextType;
     text.pin_id = 12;
     text.role = cyxwiz::FieldRole::Input;
     text.lengths_padded = true;
     cyxwiz::CompiledFieldPin durations;
     durations.name = "durations";
+    durations.type = cyxwiz::kNumberListType;
     durations.pin_id = 15;
     durations.role = cyxwiz::FieldRole::Target;
     durations.lengths_padded = true;
@@ -2410,7 +2416,7 @@ void CheckUnreadFeatureNode() {
         cyxwiz::CodeExportOptions options;
         options.timestamp = false;
         options.output_activation_left_out_node_id = -1;
-        options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
+        options.named_inputs = {{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {}}};
         options.padded_targets = {"durations"};
         return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     };
@@ -2467,7 +2473,7 @@ void CheckSeveralLosses() {
         cyxwiz::CodeExportOptions options;
         options.timestamp = false;
         options.output_activation_left_out_node_id = -1;
-        options.named_inputs = {{"text", graph.PinId(graph.loader, "text", false), 0, {}}};
+        options.named_inputs = {{"text", cyxwiz::kTextType, graph.PinId(graph.loader, "text", false), 0, {}}};
         options.padded_targets = {"durations"};
         return cyxwiz::ExportGraphCode(graph.nodes, graph.links, framework, options).code;
     };
@@ -2571,7 +2577,7 @@ void CheckPaddedTargetOnSecondLoss() {
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
+    options.named_inputs = {{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {}}};
     options.padded_targets = {"durations"};
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     Check(Contains(code, "    criterion_durations = nn.MSELoss(reduction='none')\n") &&
@@ -2670,8 +2676,8 @@ void CheckLengthRegulatorExport() {
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}, {regulator}},
-                            {"durations", g.PinId(g.loader, "durations", false), std::nullopt, {}, {}}};
+    options.named_inputs = {{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {}, {regulator}},
+                            {"durations", cyxwiz::kNumberListType, g.PinId(g.loader, "durations", false), std::nullopt, {}, {}}};
     options.made_lengths = {{regulator, "audio", {frame_encoder}}};
     options.padded_targets = {"audio"};
     const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
@@ -2750,8 +2756,8 @@ void CheckMonotonicAlignmentExport() {
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}, {a.aligner, a.prior, a.decoder}},
-                            {"audio", g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}}};
+    options.named_inputs = {{"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {}, {a.aligner, a.prior, a.decoder}},
+                            {"audio", cyxwiz::kSoundType, g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}}};
     options.made_lengths = {{a.prior, "audio", {}}, {a.decoder, "audio", {}}};
     options.padded_targets = {"audio"};
     const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
@@ -2838,10 +2844,10 @@ void CheckDurationAverageExport() {
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
     options.named_inputs = {
-        {"text", g.PinId(g.loader, "text", false), 0, {p.conv}, {a.aligner, a.prior, a.decoder, p.average}},
-        {"audio", g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}},
-        {"pitch", pin(g, p.pitch, 0), std::nullopt, {}, {}},
-        {"voiced", pin(g, p.pitch, 1), std::nullopt, {}, {}}};
+        {"text", cyxwiz::kTextType, g.PinId(g.loader, "text", false), 0, {p.conv}, {a.aligner, a.prior, a.decoder, p.average}},
+        {"audio", cyxwiz::kSoundType, g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}},
+        {"pitch", "", pin(g, p.pitch, 0), std::nullopt, {}, {}},
+        {"voiced", "", pin(g, p.pitch, 1), std::nullopt, {}, {}}};
     options.made_lengths = {{a.prior, "audio", {}}, {a.decoder, "audio", {}}};
     options.padded_targets = {"audio"};
     const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
@@ -2933,10 +2939,10 @@ void CheckDurationAverageExport() {
     cyxwiz::CodeExportOptions parts;
     parts.timestamp = false;
     parts.output_activation_left_out_node_id = -1;
-    parts.named_inputs = {{"text", alone.PinId(alone.loader, "text", false), 0, {}, {mean}},
-                          {"durations", alone.PinId(alone.loader, "durations", false), std::nullopt, {}, {}},
-                          {"pitch", pin(alone, pitch, 0), std::nullopt, {}, {}},
-                          {"voiced", pin(alone, pitch, 1), std::nullopt, {}, {}}};
+    parts.named_inputs = {{"text", cyxwiz::kTextType, alone.PinId(alone.loader, "text", false), 0, {}, {mean}},
+                          {"durations", cyxwiz::kNumberListType, alone.PinId(alone.loader, "durations", false), std::nullopt, {}, {}},
+                          {"pitch", "", pin(alone, pitch, 0), std::nullopt, {}, {}},
+                          {"voiced", "", pin(alone, pitch, 1), std::nullopt, {}, {}}};
     Check(Contains(cyxwiz::ExportGraphCode(alone.nodes, alone.links, cyxwiz::CodeFramework::PyTorch, parts).code,
                    "Loss: code export writes a loss on the Duration Average\\'s output only beside the loss that trains the "
                    "Mel (the one-loss loop has no target made by the model); train it in Studio"),

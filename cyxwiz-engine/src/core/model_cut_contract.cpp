@@ -576,7 +576,8 @@ private:
                 flow.value.dtype = field->dtype;
                 flow.value.sample_shape = KnownShape(field->sample_shape);
             }
-        const bool features = part == kInputPart || (part == kSpeechAudioField && UsesSoundTargets(config_));
+        const CompiledFieldPin* const sound = config_.SoundField();
+        const bool features = part == kInputPart || (sound && part == sound->name && UsesSoundTargets(config_));
         if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
@@ -659,7 +660,8 @@ private:
         const auto input = LayersSequenceLengthsInput(config_);
         const auto made_by = LayersMadeSequenceLengthsBy(config_);
         const auto fields = FieldsReachingLayers(config_);
-        const auto text = FieldIndex(config_, kSpeechTextField);
+        const CompiledFieldPin* const text_part = config_.FieldOfType(kTextType);
+        const auto text = FieldIndex(config_, text_part);
         for (const auto& [i, unit] : unit_of_layer_) {
             const CompiledLayer& layer = config_.layers[i];
             if (input[i]) ReadLengths(unit, config_.HasFields() ? config_.fields[*input[i]].name : kInputPart);
@@ -671,10 +673,10 @@ private:
             // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
-                for (const char* part : {kSpeechTextField, kSpeechAudioField})
-                    if (config_.FieldNamed(part)) ReadLengths(unit, part);
+                for (const CompiledFieldPin* part : {text_part, config_.SoundField()})
+                    if (part) ReadLengths(unit, part->name);
             } else if (layer.type == T::DurationAverage) {
-                if (text) ReadLengths(unit, kSpeechTextField);
+                if (text) ReadLengths(unit, text_part->name);
             } else if (layer.type == T::ApplyMask) {
                 if (config_.FieldNamed(kSoundPart)) ReadLengths(unit, kSoundPart);
             } else if (MakesSequenceLengths(config_, i)) {
@@ -724,7 +726,7 @@ private:
             loss.reads_target_lengths =
                 compiled.target_padded && (LossReadsTargetLengths(compiled.type) || LossComparesPairs(compiled.type));
             if (loss.reads_target_lengths)  // made durations are padded as the text is
-                ReadBatch(CutValueKind::Lengths, made ? std::string(kSpeechTextField) : loss.target_part,
+                ReadBatch(CutValueKind::Lengths, made ? made.lengths_part : loss.target_part,
                           {loss.unit, l, false});
             if (compiled.type != T::PluginCustom)
                 loss.needs_whole_batch = IsMetricLearningLossType(compiled.type) ||

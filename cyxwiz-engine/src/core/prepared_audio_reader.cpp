@@ -19,8 +19,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <string_view>
-#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -560,7 +558,7 @@ void PreparedAudioReader::RecordAugmentationDevice() {
 
 AudioEpochOrder::AudioEpochOrder(const DataRegistry::AudioDatasetEntry& entry, const SampleSplitSettings& split,
                                  int batch_size, bool shuffle, uint32_t shuffle_seed, const char* name)
-    : manifest_(entry.manifest), paired_(entry.paired),
+    : manifest_(entry.manifest),
       one_length_(entry.clip_mode != AudioClipMode::Whole && entry.max_duration > 0.0f),
       rows_(name, batch_size, shuffle, shuffle_seed),
       augmentation_seed_(shuffle_seed ^ 0x9E3779B9u)  // as image augmentation
@@ -571,32 +569,33 @@ AudioEpochOrder::AudioEpochOrder(const DataRegistry::AudioDatasetEntry& entry, c
     rows_.SetParts(SplitSamples(manifest_->UsableRows(), manifest_->Labels(), split, manifest_->Groups()));
 }
 
+std::vector<float> SecondsOfRows(const AudioManifest& manifest, const PreparedAudioSet* set, double step_seconds) {
+    std::vector<float> seconds;
+    seconds.reserve(manifest.rows.size());
+    for (const auto& row : manifest.rows) seconds.push_back(static_cast<float>(row.Seconds()));
+    if (set && set->Activity())
+        for (size_t i = 0; i < set->Count(); ++i)
+            seconds[static_cast<size_t>(set->RowId(i))] = static_cast<float>(set->Length(i) * step_seconds);
+    return seconds;
+}
+
 void AudioEpochOrder::SetLoader(const RowOrderSettings& settings) {
     classes_.clear();
     seconds_.clear();
-    if (settings.ReadsClasses() && !paired_) {
-        classes_ = manifest_->Labels();
-    } else if (settings.ReadsClasses()) {
-        std::unordered_map<std::string_view, int> speakers;
-        for (const auto& row : manifest_->rows)
-            classes_.push_back(row.speaker.empty() ? -1 : speakers.emplace(row.speaker, static_cast<int>(speakers.size())).first->second);
-    }
+    if (settings.ReadsClasses()) classes_ = manifest_->Labels();
     RowOrderSettings read = settings;
     if (one_length_) {
         // As many rows as ever, whatever length was asked for.
         read.loader.batch_by = LoaderSettings::CountBy::Rows;
     } else if (settings.ReadsLengths()) {
-        // The files' own counts, read when the entry was loaded.
-        seconds_.reserve(manifest_->rows.size());
-        for (const auto& row : manifest_->rows) seconds_.push_back(static_cast<float>(row.Seconds()));
+        seconds_ = SecondsOfRows(*manifest_, nullptr, 0.0);
     }
     rows_.SetLoader(read, {classes_, seconds_, {}});
 }
 
 void AudioEpochOrder::ReadPreparedLengths(const PreparedAudioSet& set, double step_seconds) {
     if (seconds_.empty() || !set.Activity()) return;
-    for (size_t i = 0; i < set.Count(); ++i)
-        seconds_[static_cast<size_t>(set.RowId(i))] = static_cast<float>(set.Length(i) * step_seconds);
+    seconds_ = SecondsOfRows(*manifest_, &set, step_seconds);
     rows_.SetLoader(rows_.Loader(), {classes_, seconds_, {}});
 }
 

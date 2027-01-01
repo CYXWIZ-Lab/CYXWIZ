@@ -1491,11 +1491,11 @@ std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     return std::make_unique<cyxwiz::SequenceBatcher>(std::move(samples), batcher);
 }
 
-// A named-parts fixture's rows as the speech batcher hands them out
-// (speech_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
+// A named-parts fixture's rows as the recordings batcher hands them out
+// (recordings_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
 // lengths, the speaker Int64 [B], the durations Int32 [B, steps] padded with
 // 0 and the text's lengths; in order, Train only. Every batch keeps the
-// fixture's width (the speech batcher pads to the batch's longest row; the
+// fixture's width (the recordings batcher pads to the batch's longest row; the
 // encoder and the loss read the same real tokens either way, and the output
 // keeps torch's shape).
 class NamedPartsBatches final : public cyxwiz::IBatcher {
@@ -1560,10 +1560,10 @@ private:
 
 // A speech-parts fixture's rows (speech_length_regulator, speech_aligner,
 // speech_conv_voice, speech_pitch) as
-// the speech batcher hands them out: the text Int64 [B, steps] padded with 0
+// the recordings batcher hands them out: the text Int64 [B, steps] padded with 0
 // and its lengths; the durations Int32 [B, steps] with the text's lengths,
 // where the fixture has them; the audio's features Float32 [B, frames, bins]
-// padded with 0 to the batch's longest recording (the speech batcher's
+// padded with 0 to the batch's longest recording (the recordings batcher's
 // padding: a Length Regulator's frame count is that width) and each
 // recording's frames; the pitch and voiced Float32 [B, frames, 1] on the same
 // frames, where the fixture has them; in order, Train only.

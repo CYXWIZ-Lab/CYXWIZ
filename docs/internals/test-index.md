@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 607 | 465 |
+| Engine tests | 609 | 467 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -401,7 +401,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_normalize_from_training` | Normalize from the training rows. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
+| `test_pins_batcher` | The batches of a Data Loader's pins (core/pins_batcher.h). | yes |
+| `test_pins_training` | The pins of a Data Loader are what trains (core/pins_compile.h, run_pins.h, pins_batcher.h). | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
+| `test_recordings_batcher` | The batches of recordings with their texts. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
 | `test_round_training_session` | One group-training round of the Engine against the PyTorch reference (tests/computation_truth/reference/round_training_reference.py). | yes |
 | `test_run_test_trained_labels` | Run Test reads the trained run's labels. | yes |
@@ -411,7 +414,6 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speaker_graph_training` | Training a graph that tells people apart. | yes |
-| `test_speech_batcher` | The paired speech batcher. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
 | `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
@@ -489,7 +491,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_excel_table_adapter` | Checks `core/data_convert_service.h` *(no description in the source yet)* | yes |
 | `test_explore_presentation` | Data Studio Explore tabs' words. | yes |
 | `test_filter_condition` | The Row Filter's condition as dialog rows: rows build the text the executor runs, and a saved condition reads back into rows. | yes |
-| `test_graph_executable_model` | Checks `core/graph_executable_model.h` *(no description in the source yet)* | no |
+| `test_graph_executable_model` | Checks `core/data_parts.h` *(no description in the source yet)* | no |
 | `test_grouped_split` | The split with rows kept together (split_partitioning.h, AssignGroupedSplitPartitions; SplitSamples with groups). | yes |
 | `test_groups_explore` | Data Studio's Explore tabs Groups and Projection, against scikit-learn and scipy on the Palmer penguins table (fixtures/generate_groups_fixtures.py). | yes |
 | `test_guided_sql` | Guided SQL steps: the operation library, JSON round trip, column tracking, errors, summaries and the shape of the generated SQL. | yes |

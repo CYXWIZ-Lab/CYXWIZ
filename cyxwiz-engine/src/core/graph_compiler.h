@@ -5,6 +5,7 @@
 #include "bert_encoder_contract.h"
 #include "class_part_counts.h"
 #include "compiled_graph_plan.h"
+#include "data_parts.h"
 #include "dataset_partitions.h"
 #include "fitted_step.h"
 #include "metric_learning_graph_contract.h"
@@ -137,6 +138,9 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // The named part of the batch it scales (TrainingConfiguration::fields);
+    // empty: the batch's one input.
+    std::string norm_part;
     // "training" (TOFIX253 Part B): measured at the start of each run on the
     // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
     // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
@@ -651,6 +655,7 @@ struct CompiledLoss {
         int node_id = -1;  // the node that makes it
         int pin_id = -1;   // its output pin
         std::string part;  // what it holds: kSpeechDurationsField or kSpeechPitchField
+        std::string lengths_part;  // the batch part it has a value a step of (the text the aligner reads)
         explicit operator bool() const { return node_id >= 0; }
         bool operator==(const MadeTarget&) const = default;
     };
@@ -665,6 +670,20 @@ struct CompiledLoss {
     std::string extension_name;
 
     bool operator==(const CompiledLoss&) const = default;
+};
+
+// How a table's named parts are read: the pins of the run's Data Loader, the
+// whole list, because what a pin reads depends on the others (ColumnsOfPin).
+// Empty: the batch is Data and Labels.
+struct LoaderPins {
+    std::vector<DataPin> pins;
+    std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    // The rows are a loaded set of recordings with their texts, whose sound its
+    // own reader prepares (recordings_batcher.h).
+    bool recordings = false;
+
+    bool Empty() const { return pins.empty(); }
+    bool OfTable() const { return !pins.empty() && !recordings; }
 };
 
 /**
@@ -704,6 +723,8 @@ struct TrainingConfiguration {
     // The node whose output pins carry those parts (the field node; also
     // graph_plan.field_node_id); -1 without parts.
     int field_node_id = -1;
+    // How a table's parts are read, when they are its Data Loader's pins.
+    LoaderPins loader_pins;
     // Their rows in Train, Validation and Test, as the Data Split divides
     // them; 0 until the data is loaded.
     std::array<size_t, 3> field_rows{};
@@ -1015,6 +1036,29 @@ struct TrainingConfiguration {
             if (field.name == name) return &field;
         return nullptr;
     }
+    // The part that holds `type` (data_types.h), whatever its pin is called: a
+    // wired one before one that is not; null when none does.
+    const CompiledFieldPin* FieldOfType(std::string_view type) const {
+        const CompiledFieldPin* found = nullptr;
+        for (const auto& field : fields)
+            if (field.type == type && (!found || (found->role == FieldRole::Unwired && field.role != FieldRole::Unwired)))
+                found = &field;
+        return found;
+    }
+    // The sound of a batch with several parts: a Sound pin's, or the one the
+    // Engine takes apart itself (noise_removal.h).
+    const CompiledFieldPin* SoundField() const {
+        const CompiledFieldPin* found = FieldOfType(kSoundType);
+        if (!found) found = FieldNamed("audio");
+        return found && (found->type.empty() || found->type == kSoundType) ? found : nullptr;
+    }
+    // `loss` learns how many steps each step of a text lasts: a Number list's,
+    // or those a Monotonic Alignment finds.
+    bool LearnsDurations(const CompiledLoss& loss) const {
+        if (loss.target_made_by) return loss.target_made_by.part == "durations";
+        const CompiledFieldPin* field = FieldNamed(loss.target_part);
+        return field && field->type == kNumberListType;
+    }
     // The model is a GraphExecutableModel, not a layer stack: graph
     // operations, layers with several inputs, a source with named parts, or
     // several losses (a prediction per loss).
@@ -1313,8 +1357,9 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
 // The Data Split's settings for the training dataset's audio rows: what the
-// audio and speech batchers split by (AudioEpochOrder), and what Compile
-// splits a paired speech set by to check its Train rows (TOFIX251 251.13).
+// audio batchers (AudioEpochOrder) and the recordings' table split by, and what
+// Compile splits a paired speech set by to check its Train rows (TOFIX251
+// 251.13).
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,

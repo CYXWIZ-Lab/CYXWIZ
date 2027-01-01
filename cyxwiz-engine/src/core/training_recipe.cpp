@@ -5,7 +5,10 @@
 #include "label_policy.h"
 #include "model_builder.h"
 #include "parquet_backed_dataset.h"
+#include "pins_batcher.h"
+#include "prefetch_batcher.h"
 #include "role_transform.h"
+#include "run_pins.h"
 #include "sequence_arrow_batcher.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
@@ -104,6 +107,44 @@ void RefuseOwnNumbering(const TestRoleBatcher& role, const std::string& table) {
                              std::to_string(policy->num_classes - 1));
 }
 
+// What a table gives a run whose Data Loader has pins with names: one batcher,
+// its Train, Validation and Test rows by phase.
+RoleBatchers PinsRoles(const TrainingConfiguration& run, const ArrowDataset& dataset, const std::string& label_column,
+                       int batch_size) {
+    RoleBatchers batchers;
+    std::shared_ptr<PinsBatcher> pins =
+        MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, batchers.labels);
+    if (!pins->HasPhase(BatcherPhase::Train)) throw std::runtime_error("the Data Split leaves no rows to train on");
+    const bool dev = pins->HasPhase(BatcherPhase::Val), test = pins->HasPhase(BatcherPhase::Test);
+    batchers.train = std::move(pins);
+    if (run.prefetch_factor > 0)
+        batchers.train = std::make_shared<PrefetchBatcher>(std::move(batchers.train),
+                                                           static_cast<size_t>(run.prefetch_factor), "pins");
+    if (dev) batchers.dev = batchers.train;
+    if (test) batchers.test = batchers.train;
+    return batchers;
+}
+
+// The same run's test rows, or with `whole` every row, read with what the
+// trained run fitted on its Train rows (never fitted on the rows tested).
+TestRoleBatcher PinsTestRole(const TrainingConfiguration& config, const ArrowDataset& dataset,
+                             const std::string& label_column, int batch_size, bool whole, const TrainedRun* trained,
+                             const std::function<bool()>& stopped) {
+    TestRoleBatcher role;
+    const auto batcher = MakePinsBatcher(config, dataset.GetArrowTable(), label_column, batch_size, role.labels, whole,
+                                         whole ? WholeTableLabels(trained) : nullptr);
+    if (whole && !trained) RefuseOwnNumbering(role, dataset.GetName());
+    if (!batcher->HasPhase(BatcherPhase::Test))
+        throw std::runtime_error(whole ? "the test table has no rows" : "no test rows: the Data Split's Test ratio is 0");
+    batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false, stopped);
+    batcher->SetPhase(BatcherPhase::Test);
+    batcher->Reset();
+    role.class_names = batcher->ClassNames();
+    role.source_dataset = dataset.GetName();
+    role.rows = batcher;
+    return role;
+}
+
 }  // namespace
 
 // The model's frozen vocabulary stays in the configuration: the caller
@@ -122,10 +163,12 @@ TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool w
 
 TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
     return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
-                                          const std::function<bool()>& /*stopped*/) {
+                                          const std::function<bool()>& stopped) {
         if (!dataset) throw std::runtime_error("the test table is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (!config.loader_pins.Empty())
+            return PinsTestRole(build, *dataset, label_column, batch_size, whole, trained, stopped);
         if (config.sequence_batch.enabled)
             return SequenceTestRole(BuildSequenceBatcherFromArrowDataset(dataset, build, batch_size), whole);
         auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size,
@@ -223,6 +266,9 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     if (a.has_normalization != b.has_normalization || a.norm_mean != b.norm_mean || a.norm_std != b.norm_std ||
         a.norm_channel_mean != b.norm_channel_mean || a.norm_channel_std != b.norm_channel_std)
         return "the Normalize node's settings changed";
+    if (trained.HasFields() != now.HasFields() || PinsText(trained.loader_pins.pins) != PinsText(now.loader_pins.pins) ||
+        ColumnTypesText(trained.loader_pins.column_types) != ColumnTypesText(now.loader_pins.column_types))
+        return "the pins of the Data Loader, or the types of their columns, changed";
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
         return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
@@ -267,6 +313,12 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
         "Training Model (Arrow)", "Training from Arrow Dataset",
         [dataset, label_column](TrainingConfiguration config, int,
                                 std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            if (!config.loader_pins.Empty())
+                return std::make_unique<TrainingExecutor>(
+                    std::move(config),
+                    RunBatchers::RolesFrom([dataset, label_column](const TrainingConfiguration& run, int batch_size) {
+                        return PinsRoles(run, *dataset, label_column, batch_size);
+                    }));
             if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
                                        dataset->GetNumColumns(), "Arrow", error))
                 return nullptr;

@@ -38,6 +38,7 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/part_reader.h"
 #include "../src/core/sequence_batcher.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
@@ -244,7 +245,7 @@ void TestPreparationRoundTrip() {
           "a split's group column round trips");
 
     // Fitted steps with lists of text (a paired speech source's character
-    // vocabulary and speaker map): read back whole; a step without any writes
+    // vocabulary and speakers): read back whole; a step without any writes
     // no "text" (the file every earlier run wrote), and such a file reads.
     cyxwiz::FittedStep characters;
     characters.kind = cyxwiz::kTextCharacters;
@@ -253,18 +254,17 @@ void TestPreparationRoundTrip() {
     characters.state = {{"version", {1.0}}, {"lowercase", {1.0}}};
     characters.text = {{"tokens", {"[PAD]", "[UNK]", "[BOS]", "[EOS]", "a", "\xC3\xA9", " ", "|"}}};
     cyxwiz::FittedStep speakers;
-    speakers.kind = cyxwiz::kSpeakerMap;
-    speakers.node = "Speech";
+    speakers.kind = cyxwiz::kCategoryValues;
+    speakers.node = "speaker";
     speakers.fitted_on = 3;
-    speakers.state = {{"version", {1.0}}};
-    speakers.text = {{"speakers", {"george", "lucas"}}};
+    speakers.text = {{"values", {"george", "lucas"}}};
     auto fitted = preparation;
     fitted.fitted_steps = {characters, speakers};
     const auto fitted_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(fitted), error);
     Check(fitted_read && fitted_read->fitted_steps.size() == 2 &&
               cyxwiz::CharacterVocabularyOf(fitted_read->fitted_steps[0]).tokens == characters.text.at("tokens") &&
-              cyxwiz::SpeakerMapOf(fitted_read->fitted_steps[1]) == speakers.text.at("speakers"),
-          "the character vocabulary and the speaker map round trip " + error);
+              fitted_read->fitted_steps[1].text == speakers.text,
+          "the character vocabulary and the speakers round trip " + error);
     cyxwiz::FittedStep numbers;
     numbers.kind = "audio_bin_statistics";
     numbers.state = {{"mean", {0.5}}};

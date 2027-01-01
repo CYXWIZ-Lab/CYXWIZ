@@ -2,7 +2,7 @@
 // tested (TOFIX251 251.13), through the Engine's own path: the Data Input's
 // set registered as the loader registers it, the graph compiled, and the
 // media recipe ResolveRun hands the Engine (AudioTrainingRecipe, the speech
-// recipe for a paired entry) building the speech batcher from the run.
+// recipe for a paired entry) building the recordings batcher from the run.
 //
 // The graph is the design's acceptance graph (Q4 (b),
 // paired_speech_graph_test_util.h): text -> Embedding -> Global Avg Pool,
@@ -41,6 +41,7 @@
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/audio_features.h"
+#include "../src/core/audio_input_presentation.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/executable_model.h"
@@ -49,7 +50,7 @@
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/speech_batcher.h"
+#include "../src/core/recordings_batcher.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
@@ -272,7 +273,7 @@ std::string StepsText(const std::vector<cyxwiz::FittedStep>& steps) {
 
 bool KeepsTextSteps(const std::vector<cyxwiz::FittedStep>& steps) {
     const cyxwiz::FittedStep* vocabulary = cyxwiz::FindFittedStep(steps, cyxwiz::kTextCharacters);
-    const cyxwiz::FittedStep* speakers = cyxwiz::FindFittedStep(steps, cyxwiz::kSpeakerMap);
+    const cyxwiz::FittedStep* speakers = cyxwiz::FindFittedStep(steps, cyxwiz::kCategoryValues, "speaker");
     return vocabulary && speakers && vocabulary->fitted_on == 8 && speakers->fitted_on == 8;
 }
 
@@ -322,6 +323,18 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     Check(KeepsTextSteps(steps), "the vocabulary and the speaker map, fitted on the 8 Train rows, are kept with the run: " +
                                      StepsText(steps));
 
+    // The Normalize node's Properties find its statistics by the node's name.
+    cyxwiz::TrainingConfiguration scaled = config;
+    scaled.epochs = 1;
+    scaled.preprocessing.has_normalization = true;
+    scaled.preprocessing.norm_statistics = "per_bin";
+    scaled.preprocessing.norm_node_name = "Scaling";
+    const Run normalized = TrainSpeech(entry, scaled, work / "scaled");
+    const std::string shown = cyxwiz::audio_input_view::NormalizeState(
+        "per_bin", "Scaling", normalized.trained ? &normalized.trained->config : nullptr, 0);
+    Check(normalized.error.empty() && Has(shown, "Fitted on 8 Train clips"),
+          "a Normalize per bin shows the statistics of the 8 Train rows after training: " + shown + normalized.error);
+
     const std::string inside = CheckpointInsideEpoch3(work / "straight");
     Check(!inside.empty(), "the straight run kept a checkpoint inside epoch 3");
     if (inside.empty()) return;
@@ -362,7 +375,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     refused.SetModel(straight.model);
     refused.SetTrainedRun(without);
     const std::string why = ThrownBy([&] { refused.Test(kBatch); });
-    Check(Has(why, "the model's character vocabulary was not kept with it: train again"),
+    Check(Has(why, "Pin 'text': the trained model does not say which characters its texts have. Train it again."),
           "Run Test reads the model's vocabulary, never fitting one on the test rows: " + why);
 }
 
@@ -410,7 +423,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
           "a durations model with an unread Mel compiles on the set: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
     const std::string fitted = ThrownBy([&] {
-        cyxwiz::MakeSpeechTrainingBatcher(entry, config, kBatch, cyxwiz::AudioTrainingSplit(config))->PrepareData({});
+        (void)cyxwiz::MakeRecordingsBatcher(entry, config, kBatch, cyxwiz::AudioTrainingSplit(config))->PrepareFittedSteps({}, true);
     });
     Check(fitted.empty(), "the durations fit the unread Mel's frames: " + fitted);
 
@@ -419,7 +432,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
         if (node.type == gui::NodeType::MelSpectrogram) node.parameters["hop_length"] = "64";
     const cyxwiz::TrainingConfiguration hop64 = paired::Compile(other);
     const std::string refused = ThrownBy([&] {
-        cyxwiz::MakeSpeechTrainingBatcher(entry, hop64, kBatch, cyxwiz::AudioTrainingSplit(hop64))->PrepareData({});
+        (void)cyxwiz::MakeRecordingsBatcher(entry, hop64, kBatch, cyxwiz::AudioTrainingSplit(hop64))->PrepareFittedSteps({}, true);
     });
     Check(Has(refused, "frames from their Mel frames (hop 64 samples at 8000 Hz)"),
           "with its hop at 64 they do not, and the batcher says so: " + refused);

@@ -83,6 +83,7 @@ void Install() {
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = "speech conv training";
+    manifest->columns = {"file", "text", "speaker", "durations"};
     const char* const texts[8] = {"the cat sat", "a cold day", "we lost it", "hello there",
                                   "red coast",   "shy bear",   "old tree",   "toy boat"};
     for (size_t i = 0; i < 8; ++i) {
@@ -118,7 +119,7 @@ void Install() {
     cyxwiz::SetGraphDatasetCatalog(catalog);
 }
 
-// The fixture's rows as a speech batcher gives them, padded to the longest;
+// The fixture's rows as a recordings batcher gives them, padded to the longest;
 // what follows a row's own characters and frames is `pad_id` and `pad_frame`.
 cyxwiz::Batch BatchOf(const json& rows, int64_t pad_id = cyxwiz::kSpeechTextPadId, float pad_frame = 0.0f) {
     const size_t n = rows.size(), bins = rows.at(0).at("audio").at("shape").at(1).get<size_t>();

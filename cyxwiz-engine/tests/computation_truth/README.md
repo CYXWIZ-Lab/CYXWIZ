@@ -245,7 +245,7 @@ writes), so the export is tested too:
   `forward(self, text, speaker)` and its loop `masked_loss`. The generator
   also holds the export against a model of torch's own modules and the
   masked mean written in Python (1e-5), and records the first step; the test
-  feeds the Engine the fixture's parts as the speech batcher's batches,
+  feeds the Engine the fixture's parts as the recordings batcher's batches,
   checks that first step (the output, the loss and every gradient, before
   clipping and the optimizer) within 1e-5, then the five steps as above. The
   running loss weighs each batch by its real tokens on both sides.
@@ -399,7 +399,7 @@ and the Mel set prepared through `PrepareAudioSet` (Features, Whole: each
 recording's own frames) against torchaudio's `MelSpectrogram` and
 `AmplitudeToDB` (top_db 80), within 1e-4 of the largest value.
 
-Then its batches (`SpeechBatcher`, `TestBatchesAgainstPython`): the same
+Then its batches (`RecordingsBatcher`, `TestBatchesAgainstPython`): the same
 file read with its durations column and Normalize per bin, each batch a set
 of named fields (text, speaker, durations, audio; `Batch::fields` in
 `dataset_batcher.h`). The generator ports the batcher: the durations fitted

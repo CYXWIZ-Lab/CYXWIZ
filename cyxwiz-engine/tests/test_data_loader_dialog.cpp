@@ -286,7 +286,7 @@ void TestPins(const Graph& graph) {
 }
 
 // The Data Input becomes one of recordings while a pin was being added.
-void TestPinsBecomeFixed(const Graph& graph) {
+void TestPinsOfOtherData(const Graph& graph) {
     std::cout << "The node takes other pins while the dialog is open\n";
     Screen s(graph, graph.loader);
     s.Frame();
@@ -299,11 +299,12 @@ void TestPinsBecomeFixed(const Graph& graph) {
     s.editor.GetNodeForConfiguration(input->id)->parameters["file_category"] = "paired_speech";
     s.editor.SyncParameterDrivenPins(input->id);
     const auto outputs = s.Node()->outputs;
-    Check(outputs.size() == 4 && s.Until([&] { return Has(s.text, "These four pins are the parts of the recordings"); }), "the four parts are shown");
+    const std::string pins = s.Node()->parameters.at("pins");
+    Check(outputs.size() == 4 && s.Until([&] { return Has(s.text, "durations"); }), "the recordings' pins are shown");
     s.dialog->Apply();
     s.Frame();
-    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == outputs[2].name && s.Node()->parameters.count("pins") == 0,
-          "and Apply does not put the older edit over them");
+    Check(s.Node()->outputs.size() == 4 && s.Node()->outputs[2].name == outputs[2].name && s.Node()->parameters.at("pins") == pins,
+          "and Apply does not put the older edit over them: " + s.Node()->parameters.at("pins"));
 }
 
 // The Data Loader alone in an expanded subgraph: its wires are on the subgraph's pins.
@@ -527,7 +528,8 @@ void TestRecordings(const fs::path& folder) {
     s.Frame();
     const Params before = s.Node()->parameters;
     s.Tab("Pins");
-    Check(Has(s.text, "These four pins are the parts of the recordings"), "the four pins are shown and say why they are fixed");
+    for (const char* word : {"text", "speaker", "audio", "durations", "Sound", "Number list"})
+        Check(Has(s.text, word), std::string("the pins of the recordings are listed with their types: ") + word);
     s.Tab("See a batch");
     const bool came = s.Until([&] { return Has(s.text, "Batch 1 of 4, training, 8 rows") && Has(s.text, "Filler in this batch"); });
     Check(came, came ? "the first of the four batches of 32 Train recordings, with its filler" : "no batch came: " + OnOneLine(s.text));
@@ -570,7 +572,7 @@ int main() {
         TestTabs(graph);
         TestApply(graph);
         TestPins(graph);
-        TestPinsBecomeFixed(graph);
+        TestPinsOfOtherData(graph);
         TestPinsInASubgraph(graph);
         TestLookStopped(graph);
         TestTargetsAndWeights();

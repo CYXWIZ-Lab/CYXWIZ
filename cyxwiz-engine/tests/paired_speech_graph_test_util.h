@@ -11,6 +11,7 @@
 // nothing else can use it.
 
 #include "../src/core/audio_manifest.h"
+#include "../src/core/data_parts.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
@@ -31,6 +32,10 @@ namespace cyxwiz::test::paired_graph {
 using T = ::gui::NodeType;
 using Params = std::map<std::string, std::string>;
 
+// The columns every set of these graphs has, by the names in its file; a set
+// without speakers or durations leaves theirs empty.
+inline const cyxwiz::RecordingColumns kColumns = {"file", "text", "speaker", "durations"};
+
 struct Graph {
     std::vector<::gui::MLNode> nodes;
     std::vector<::gui::NodeLink> links;
@@ -40,7 +45,7 @@ struct Graph {
     int Add(T type, const std::string& name, const Params& params = {}) {
         ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
         for (const auto& [key, value] : params) node.parameters[key] = value;
-        // A Data Loader's outputs follow its batch_parts, as a load builds them.
+        // A Data Loader's outputs follow its list of pins, as a load builds them.
         if (type == T::DataLoader) ::gui::BuildDataLoaderOutputs(node, next_pin);
         nodes.push_back(std::move(node));
         return nodes.back().id;
@@ -81,7 +86,7 @@ inline Graph PairedBase(const Params& speech_params = {}, const std::string& dat
     Params split = {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
                     {"shuffle", "false"},   {"stratified", "false"}};
     for (const auto& [key, value] : split_params) split[key] = value;
-    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {::gui::kBatchPartsParameter, ::gui::kPairedSpeechBatchParts}};
+    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {cyxwiz::kPinsParameter, cyxwiz::PinsText(cyxwiz::RecordingPins(kColumns))}};
     for (const auto& [key, value] : loader_params) loader[key] = value;
     g.speech = g.Add(T::DataInput, "Speech", params);
     g.split = g.Add(T::DataSplit, "Split", split);
@@ -290,14 +295,15 @@ inline MatchingPairs MatchingPairsGraph(const Params& settings = {}, const Param
 
 // A loaded paired set, whole clips, told to the compiler under any name: 8
 // rows, the longest text 11 characters, unless `rows` says more, whose texts are
-// one of the 8 and the row's number. No durations column, and speakers (A and B
-// in turn) only when asked for.
+// one of the 8 and the row's number. Speakers (A and B in turn) only when asked
+// for; no row has durations.
 inline void InstallPairedSpeechSet(const std::string& fingerprint, size_t rows = 8, bool speakers = false) {
     const char* const texts[] = {"the cat sat", "a dog ran", "we sing",  "hello there",
                                  "red sky",     "blue sea",  "old tree", "my hat"};
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = fingerprint;
+    manifest->columns = {"file", "text", speakers ? "speaker" : "", "durations"};
     for (size_t i = 0; i < rows; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";

@@ -3227,7 +3227,7 @@ static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context
 // Loader on the way, or after the Voice Activity there (the input's own node
 // when the pin is the loader's).
 static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
-                                  const MLNode** through = nullptr) {
+                                  const MLNode** through = nullptr, std::string* type = nullptr) {
     if (!context.links) return {};
     int at = node_id;
     int pin = pin_id;
@@ -3241,6 +3241,7 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         if (!from) return {};
         if (from->type == NodeType::DataLoader) {
             if (through) *through = CanvasNode(context, reader);
+            if (type) *type = SavedPinType(*from, link->from_pin);
             const NodePin* out = FindPin(*from, link->from_pin);
             return out ? out->name : std::string();
         }
@@ -3252,9 +3253,10 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
     return {};
 }
 
-// The part a loss compares with: the Data Loader pin its Targets read.
-static std::string LossTargetPart(const MLNode& loss, const NodeTruthContext& context) {
-    return loss.inputs.size() > 1 ? LoaderPartInto(loss.id, loss.inputs[1].id, context) : std::string();
+// The part a loss compares with: the Data Loader pin its Targets read, and the
+// type of data it gives.
+static std::string LossTargetPart(const MLNode& loss, const NodeTruthContext& context, std::string* type = nullptr) {
+    return loss.inputs.size() > 1 ? LoaderPartInto(loss.id, loss.inputs[1].id, context, nullptr, type) : std::string();
 }
 
 // A Length Regulator of the same Means a Monotonic Alignment reads (the
@@ -3378,10 +3380,11 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
     // Frames: the audio part through a feature node, no layer of the model on
     // the way.
     const MLNode* features = nullptr;
+    std::string type;
     const std::string part =
-        node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
+        node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features, &type) : std::string();
     const bool through_features = features && cyxwiz::IsAudioFeatureNode(features->type);
-    if (part == cyxwiz::kSpeechAudioField && through_features) {
+    if (type == cyxwiz::kSoundType && through_features) {
         AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
                             "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +
                                 "'; each row's own frames, the padding after them left out.",
@@ -3428,7 +3431,9 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
                 durations->from_pin != node.outputs.front().id)
                 continue;
             const MLNode* loss = FirstLossAfter(regulator.id, context);
-            if (loss && LossTargetPart(*loss, context) == cyxwiz::kSpeechAudioField) prior = loss;
+            std::string learns;
+            if (loss) LossTargetPart(*loss, context, &learns);
+            if (learns == cyxwiz::kSoundType) prior = loss;
         }
     }
     if (prior) {
@@ -3484,7 +3489,7 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
     if (context.nodes && context.links)
         for (const MLNode* loader : DataLoadersOf(node, *context.nodes, *context.links))
             for (const auto& pin : loader->outputs) {
-                if (pin.name != cyxwiz::kSpeechDurationsField) continue;
+                if (SavedPinType(*loader, pin.id) != cyxwiz::kNumberListType) continue;
                 durations_wired = durations_wired ||
                                   std::any_of(context.links->begin(), context.links->end(),
                                               [&pin](const NodeLink& link) { return link.from_pin == pin.id; });

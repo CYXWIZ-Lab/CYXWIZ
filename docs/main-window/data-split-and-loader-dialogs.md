@@ -104,13 +104,20 @@ The list is saved with the graph. A wire belongs to its pin, not to a place:
 it stays when the list is ordered again, when a pin is added and when a pin
 gets another name. Undo puts a removed pin and its wires back.
 
+Every wired pin trains: a run reads the columns of the wired pins and no
+others, so a pin nothing is wired to costs nothing. A graph can read several
+inputs and learn several answers of one table, with a loss for each answer.
+Values and characters are numbered on the training rows, and kept with the
+model.
+
 **Match to the data again** fits the list to data that has changed. It first
 lists what it would do, and does it when you choose **Match them**. A pin
 that is wired is never removed this way: when its column is gone, the row and
 Compile say so.
 
-A graph saved before pins could be chosen has **Data** and **Labels**, or the
-four parts of recordings with their text, and trains as before. Properties
+A graph saved before pins could be chosen has **Data** and **Labels**, and
+trains as before. Recordings with their texts start with a pin for each of their
+columns: see [Speech data](../user-guide/training/speech-data.md#the-data-loaders-pins). Properties
 shows the same list, without the columns that need a wide window.
 
 ### See a batch
@@ -223,6 +230,23 @@ says on the node what to change:
 
 Two settings that cannot both hold, and a value that is not one, are refused by
 name.
+
+Compile reads the data of the wired pins too, and stops with the reason, on the
+node where the fix is, when:
+
+| Of a wired pin | What to do |
+| --- | --- |
+| Its column is gone, or it has none | Choose another column, or **Match to the data again** |
+| Its type cannot read a cell, or nothing here reads the type: a plugin is missing, or the type is a picture or a sound in a table | Choose another type |
+| Its rows have lengths of their own and go into a layer that needs one size | End the steps with a recurrent layer or a pool, or set **shorter rows** to the longest of the set |
+| An Embedding has fewer rows than the pin has values or characters | Set the number the message names |
+| It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |
+| A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
+| It is the answer, and the model is given the same pin | Take one of the wires off |
+
+A graph with more pins than Data and Labels reads its table in memory, and takes
+its Validation and Test rows from the Data Split. Cross-validation, group
+training and the pair and triplet builders read Data and Labels only.
 
 ## Related
 

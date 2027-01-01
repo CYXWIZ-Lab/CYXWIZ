@@ -185,16 +185,15 @@ struct Inputs {
     const CompiledNodeInputs* compiled = nullptr;  // nullptr: no compile facts
     // Of a Data Loader (data_loader_facts.h); null: nothing is known of its data.
     const loader_view::Facts* loader_data = nullptr;
-    const RecordingColumns* recordings = nullptr;
 };
 
 View Build(const Inputs& inputs);
 
-// The settings note of a Data Loader that gives the parts of the paired
-// speech Data Input upstream (TOFIX251 251.13b: the batch leaves by its pins).
+// The settings note of a Data Loader that gives the recordings with their texts
+// of the Data Input upstream (TOFIX251 251.13b: the batch leaves by its pins).
 inline constexpr const char* kPairedSpeechLoaderNote =
-    "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
-    "epochs, shuffle and drop-last are set here.";
+    "A paired speech set leaves this Data Loader by its pins, a column each; the batch size, epochs, shuffle and "
+    "drop-last are set here.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {

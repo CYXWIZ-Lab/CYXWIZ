@@ -327,9 +327,8 @@ void TestAnyList() {
 }
 
 void TestRecordingPins() {
-    // The four pins of the saved speech graphs, where their links are.
     const auto pins = RecordingPins({"file", "text", "speaker", "durations"});
-    Check(NamesOf(pins) == Names(std::begin(gui::kPairedSpeechFieldPins), std::end(gui::kPairedSpeechFieldPins)), "the names and positions the node has today");
+    Check(NamesOf(pins) == std::vector<std::string>{"text", "speaker", "audio", "durations"}, "a pin a column");
     Check(PinsText(pins) == "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32", PinsText(pins));
     Check(PinsProblem(pins).empty(), "can be used");
     const auto fewer = RecordingPins({"wav", "line", "", ""});

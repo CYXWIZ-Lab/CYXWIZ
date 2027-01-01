@@ -412,11 +412,11 @@ void AddLoader(const Inputs& in, const gui::MLNode& node, View& view) {
         view.settings_note = std::move(problem);
         view.settings_note_warns = true;
     } else if (gui::IsDatasetContractDataLoader(node)) {
-        view.settings_note = gui::IsPairedSpeechDataLoader(node) ? kPairedSpeechLoaderNote : loader_view::kPinsNote;
+        view.settings_note = gui::PairedSpeechSourceOf(node, *in.nodes, *in.links) ? kPairedSpeechLoaderNote : loader_view::kPinsNote;
     }
     if (!gui::IsDatasetContractDataLoader(node)) return;
     LoaderPins& pins = view.loader_pins.emplace();
-    pins.node = loader_view::PinsOf(node, data, in.recordings ? *in.recordings : RecordingColumns{});
+    pins.node = loader_view::PinsOf(node, data);
     std::vector<int> outputs(pins.node.pins.size());
     std::iota(outputs.begin(), outputs.end(), 0);
     pins.view = loader_view::BuildPins(pins.node.pins, outputs, node, *in.nodes, *in.links, data, settings.Int("batch_size"));

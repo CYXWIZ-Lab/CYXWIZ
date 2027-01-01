@@ -123,7 +123,9 @@ TrainingRecipe MakeTrainingRecipe(
         make,
     TestRoleBuilder make_test = {});
 
-// In-memory and disk-backed tables, read by the executor's own batchers.
+// In-memory and disk-backed tables, read by the executor's own batchers; one in
+// memory whose Data Loader gives its rows by pins with names
+// (TrainingConfiguration::loader_pins) by pins_batcher.h's.
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
 // A table's test role: the run's own test part (the batchers training builds,

@@ -143,8 +143,8 @@ shows **Counted in**: **This Mel's frames**, **Other frames**, **Seconds** or
 **Mel targets** with **Sample rate**, and after Apply **Checked**,
 **Speakers**, **Output pins** and, with a Data Split after the input,
 **Parts**. **First rows** ends it, and with durations from a column a second
-table shows them as the model reads them. **Output pins** lists the four pins the
-set gives on the Data Loader after the input, with their types: *text · Int64
+table shows them as the model reads them. **Output pins** lists the pins a
+Data Loader after the input starts with, with their types: *text · Int64
 [batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
 [batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
 nothing in Align mode (greyed: a Monotonic Alignment node in the graph finds

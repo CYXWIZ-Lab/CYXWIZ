@@ -34,8 +34,8 @@ import torch
 EMBEDDING = (21, "Embedding")
 CONCATENATE = (46, "Concatenate")
 DATA_LOADER = (104, "DataLoader")
-# A paired speech Data Loader's pins, in their order.
-SPEECH_PINS = ("text", "speaker", "audio", "durations")
+# A pin of a Data Loader's saved list: its name and its type of data.
+PIN = re.compile(r"([^:;]+): (\w+)\([^)]*\)[^;]*(?:; |$)")
 LOOP_MARKER = "    # Example training loop:\n"
 
 
@@ -158,31 +158,41 @@ def synthetic_input(graph_json: dict, batch: int = 2):
     raise NoOfflineInput("the input width is set by preprocessing and unknown offline")
 
 
-def speech_parts(graph_json: dict) -> dict:
-    """A batch of three rows with the parts the graph reads from a paired speech
-    Data Loader, by the names the exported loop unpacks; empty for any other
-    graph. The last row says the first one's text again, and the second is
-    shorter: the text and the durations are padded with 0, and so is the audio,
-    a frame for each of its characters' durations, as wide as its Mel node."""
+def recorded_parts(graph_json: dict) -> dict:
+    """A batch of three rows with the parts the graph reads from the pins of a
+    Data Loader of recordings with their texts, by the names the exported loop
+    unpacks; empty for any other graph. The last row says the first one's text
+    again, and the second is shorter: the text and the numbers beside it are
+    padded with 0, and so is the sound, a frame for each of its characters'
+    durations, as wide as its Mel node."""
     nodes = {n["id"]: n for n in graph_json["nodes"]}
-    readers = {SPEECH_PINS[l.get("from_pin_index", 0)]: nodes[l["to_node"]] for l in graph_json["links"]
-               if nodes[l["from_node"]].get("type") in DATA_LOADER and
-               nodes[l["from_node"]]["parameters"].get("batch_parts") == "paired_speech" and
-               nodes[l["to_node"]].get("type") in EMBEDDING + (149, "MelSpectrogram")}
+    names, readers = {}, {}
+    for l in graph_json["links"]:
+        loader = nodes[l["from_node"]]
+        pins = PIN.findall(loader["parameters"].get("pins", "")) if loader.get("type") in DATA_LOADER else []
+        if not any(kind == "sound" for _, kind in pins):
+            continue
+        names = {kind: name for name, kind in pins}
+        name, kind = pins[l.get("from_pin_index", 0)]
+        if nodes[l["to_node"]].get("type") in EMBEDDING + (149, "MelSpectrogram"):
+            readers[kind] = (name, nodes[l["to_node"]]["parameters"])
     if "text" not in readers:
         return {}
+    text_name, listed = readers["text"][0], names.get("number_list", "durations")
     lengths = torch.tensor([6, 4, 6])
     real = torch.arange(6)[None, :] < lengths[:, None]
-    text = torch.randint(1, int(readers["text"]["parameters"]["num_embeddings"]), (3, 6)) * real
+    text = torch.randint(1, int(readers["text"][1]["num_embeddings"]), (3, 6)) * real
     text[2] = text[0]
     durations = torch.randint(1, 4, (3, 6)) * real
     frames = durations.sum(dim=1)
-    parts = {"text": text, "durations": durations, "durations_lengths": lengths, "audio_lengths": frames}
-    if "speaker" in readers:
-        parts["speaker"] = torch.randint(0, int(readers["speaker"]["parameters"]["num_embeddings"]), (3,))
-    if "audio" in readers:
+    parts = {text_name: text, listed: durations, f"{listed}_lengths": lengths, f"{names['sound']}_lengths": frames}
+    if "category" in readers:
+        name, parameters = readers["category"]
+        parts[name] = torch.randint(0, int(parameters["num_embeddings"]), (3,))
+    if "sound" in readers:
+        name, parameters = readers["sound"]
         real_frames = torch.arange(int(frames.max()))[None, :, None] < frames[:, None, None]
-        parts["audio"] = torch.randn(3, int(frames.max()), int(readers["audio"]["parameters"]["n_mels"])) * real_frames
+        parts[name] = torch.randn(3, int(frames.max()), int(parameters["n_mels"])) * real_frames
         parts["voiced"] = real_frames.float()
         parts["pitch"] = torch.randn(3, int(frames.max()), 1) * real_frames
     return parts
@@ -247,7 +257,7 @@ def check(graph: Path, bin_dir: Path, work: Path):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         torch.manual_seed(0)
-        if parts := speech_parts(load_graph(graph)):
+        if parts := recorded_parts(load_graph(graph)):
             model, y, loss = one_step(text, parts)
             # The Engine's sample shape of a paired set is its recordings' features.
             sample_shape = list(parts.get("audio", parts["text"]).shape[1:])

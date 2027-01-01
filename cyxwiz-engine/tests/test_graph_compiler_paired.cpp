@@ -24,7 +24,7 @@
 // of one set read from two Data Loaders); a wired Validation Dataset; a wired speaker with speakers
 // that have no Train rows; an Embedding smaller than the text's vocabulary or
 // the speaker count; a second loss (today's words); no feature node on the
-// audio, and an Audio Augmentation (the speech batcher's own words); metric
+// audio, and an Audio Augmentation (the recordings batcher's own words); metric
 // learning (a Pair or Triplet Dataset Builder).
 //
 // Each padded part's lengths reach the layers its pin feeds, and only those
@@ -57,6 +57,7 @@
 
 #include "paired_speech_graph_test_util.h"
 
+#include "../src/core/data_parts.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/extension_node_contract.h"
 #include "../src/core/extension_node_registry.h"
@@ -114,6 +115,7 @@ std::shared_ptr<const cyxwiz::AudioManifest> Manifest(bool speakers = true, size
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = "speakers " + std::to_string(speakers) + ", unseen " + std::to_string(unseen_last);
+    manifest->columns = {"file", "text", speakers ? "speaker" : "", "durations"};
     for (size_t i = 0; i < 16; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";
@@ -418,7 +420,7 @@ void CheckBothInputAndTarget() {
 }
 
 // A Data Loader whose pins do not fit its source (TOFIX251 251.13b, design
-// 4.1), refused on that Data Loader by its words: C1 Data and Labels from a
+// 4.1), refused by its words on the node to change: C1 Data and Labels from a
 // paired speech set; C2 the parts from a table; C3 the parts, wired, with no
 // Data Input upstream; C4 the parts of one set read from a second Data
 // Loader. The acceptance graph compiles through a Data Split and with its
@@ -431,7 +433,7 @@ void CheckLoaderParts() {
     // C1: Data into the model and Labels as the target, from a paired set.
     Graph data = PairedBase();
     auto& loader = data.Node(data.loader);
-    loader.parameters.erase(gui::kBatchPartsParameter);
+    loader.parameters.erase(cyxwiz::kPinsParameter);
     gui::BuildDataLoaderOutputs(loader, data.next_pin);
     const int mel = data.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
     const int pool = data.Add(T::GlobalAvgPool, "Audio pool");
@@ -442,9 +444,9 @@ void CheckLoaderParts() {
     data.Link(scores, data.loss, 0, 0);
     data.Link(data.loader, data.loss, 1, 1);
     const auto c1 = Compile(data);
-    Check(ErrorNode(c1, "'Loader' gives Data and Labels, and 'Speech' is paired speech: its parts leave the Data "
-                        "Loader by the text, speaker, audio and durations pins. Unwire Data and Labels, and the Data "
-                        "Loader gives the four pins") == "Loader",
+    Check(ErrorNode(c1, "'Loader' gives Data and Labels, and 'Speech' holds recordings with their texts, which "
+                        "leave the Data Loader by a pin each: choose Match to the data again in its Properties, then "
+                        "wire the pins") == "Loader",
           "C1: Data and Labels from a paired set refused on the Data Loader: " + ErrorsOf(c1));
     Check(!c1.HasFields() && c1.field_node_id == -1, "C1: no part is bound");
 
@@ -452,10 +454,9 @@ void CheckLoaderParts() {
     Acceptance table = AcceptanceGraph();
     table.g.Node(table.g.speech).parameters["file_category"] = "tabular";
     const auto c2 = Compile(table.g);
-    Check(ErrorNode(c2, "'Loader' gives the paired speech parts (text, speaker, audio and durations), and 'Speech' "
-                        "is not paired speech. Unwire the four pins, and the Data Loader gives Data and Labels "
-                        "again") == "Loader",
-          "C2: the parts from a table refused on the Data Loader: " + ErrorsOf(c2));
+    Check(ErrorNode(c2, "'Mel' reads the pin 'audio' of 'Loader', and a pin with a name goes straight to the model, to "
+                        "a loss or to a Normalize: remove it, or put it before the Data Split.") == "Mel",
+          "C2: a table's sound through a Mel after the Data Loader refused on the Mel: " + ErrorsOf(c2));
 
     // C3: the parts wired, and no Data Input upstream.
     Acceptance lone = AcceptanceGraph();
@@ -463,14 +464,14 @@ void CheckLoaderParts() {
                                       [&](const gui::NodeLink& link) { return link.from_node == lone.g.speech; }),
                        lone.g.links.end());
     const auto c3 = Compile(lone.g);
-    Check(ErrorNode(c3, "'Loader' gives the paired speech parts, and no Data Input reaches it: link a paired speech "
-                        "Data Input to it, through a Data Split or straight") == "Loader",
-          "C3: the parts with no source refused on the Data Loader: " + ErrorsOf(c3));
+    Check(ErrorNode(c3, "'Speech' is paired speech, and no Data Loader reaches it: its parts leave by a Data Loader. "
+                        "Link it to a Data Split and then a Data Loader, or straight to a Data Loader") == "Speech",
+          "C3: the parts with no source refused on the Data Input: " + ErrorsOf(c3));
 
     // C4: a second Data Loader gives the same set's parts, one of them wired.
     Acceptance two = AcceptanceGraph();
     const int second = two.g.Add(T::DataLoader, "Loader 2",
-                                 {{"batch_size", "4"}, {gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}});
+                                 {{"batch_size", "4"}, {cyxwiz::kPinsParameter, cyxwiz::PinsText(cyxwiz::RecordingPins(cyxwiz::test::paired_graph::kColumns))}});
     two.g.Link(two.g.split, second);
     const int extra = two.g.Add(T::Dense, "Extra", {{"units", "3"}});
     two.g.LinkPins(second, two.g.PinId(second, "speaker", false), extra, two.g.Node(extra).inputs.at(0).id);
@@ -604,7 +605,7 @@ void CheckTextEmbeddingSize() {
 }
 
 // The audio straight into the model (no feature node), or through an Audio
-// Augmentation before the Mel Spectrogram: the speech batcher refuses both,
+// Augmentation before the Mel Spectrogram: the recordings batcher refuses both,
 // and Compile refuses them first, in the same words.
 void CheckFeaturesAsTheBatcherReads() {
     std::cout << "the audio's features as the batcher reads them\n";
@@ -902,6 +903,8 @@ cyxwiz::TrainingConfiguration WalkConfig() {
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
+        for (const auto& pin_of : cyxwiz::RecordingPins({}))
+            if (pin_of.name == name) field.type = pin_of.type;
         field.pin_id = pin;
         field.role = role;
         field.lengths_padded = padded;
@@ -1047,6 +1050,8 @@ void CheckSpeakerBranchPoolsNoSteps() {
     const auto part = [](const char* name, int pin, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
+        for (const auto& pin_of : cyxwiz::RecordingPins({}))
+            if (pin_of.name == name) field.type = pin_of.type;
         field.pin_id = pin;
         field.role = cyxwiz::FieldRole::Input;
         field.lengths_padded = padded;

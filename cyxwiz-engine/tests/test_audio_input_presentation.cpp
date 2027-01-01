@@ -7,6 +7,7 @@
 // Pure strings, no device.
 
 #include "paired_speech_graph_test_util.h"
+#include "../src/core/data_parts.h"
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
@@ -34,6 +35,8 @@ void Check(bool condition, const std::string& message) {
     std::printf("  %s %s\n", condition ? "ok  " : "FAIL", message.c_str());
     if (!condition) ++failures;
 }
+
+const std::string kRecordingPins = cyxwiz::PinsText(cyxwiz::RecordingPins(cyxwiz::test::paired_graph::kColumns));
 
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
@@ -982,6 +985,8 @@ void TestPairedPinRows() {
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
+        for (const auto& pin_of : cyxwiz::RecordingPins({}))
+            if (pin_of.name == name) field.type = pin_of.type;
         field.pin_id = pin;
         field.role = role;
         field.lengths_padded = padded;
@@ -1056,7 +1061,7 @@ void TestPairedPinRows() {
     loader.id = 8;
     loader.type = gui::NodeType::DataLoader;
     loader.name = "Loader";
-    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    loader.parameters = {{cyxwiz::kPinsParameter, kRecordingPins}};
     gui::NodePin partitions;
     partitions.id = 81;
     partitions.name = "Partitions";
@@ -1132,10 +1137,11 @@ void TestPairedPinRows() {
               value(unknown, "text"));
     gui::MLNode other = loader;
     other.id = 9;
-    Check(Has(value(view::WhatItDoes(other, &compiled, &nodes, &links), "audio"), "known when the graph compiles"),
+    auto to_both = links;
+    to_both.push_back({5, 1, 11, 9, 81});
+    Check(Has(value(view::WhatItDoes(other, &compiled, &nodes, &to_both), "audio"), "known when the graph compiles"),
           "another Data Loader than the compiled one claims nothing");
-    Check(value(view::WhatItDoes(loader, nullptr), "speaker") == "Int64 [batch]",
-          "without the canvas nothing is said of the wiring: " + value(view::WhatItDoes(loader, nullptr), "speaker"));
+    Check(view::WhatItDoes(loader, nullptr).empty(), "without the canvas nothing says what its pins read");
     nodes[0].parameters["audio_durations"] = "column";
     Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "durations"), "from the column"),
           "the contracts follow the Data Input upstream's settings: " +
@@ -1209,7 +1215,9 @@ void TestPartsRow() {
     loader.id = 3;
     loader.name = "Loader";
     loader.type = gui::NodeType::DataLoader;
-    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    loader.parameters = {{cyxwiz::kPinsParameter, kRecordingPins}};
+    int next_pin = 32;
+    gui::BuildDataLoaderOutputs(loader, next_pin);
     std::vector<gui::MLNode> nodes = {speech, split, loader};
     std::vector<gui::NodeLink> links = {{1, 1, 11, 2, 21}, {2, 2, 22, 3, 31}};
     const auto value = [&]() {
@@ -1221,7 +1229,7 @@ void TestPartsRow() {
     Check(value() == "Parts: text, speaker, audio and durations leave by 'Loader' (#3); ",
           "the Data Loader the parts leave by, named: " + value());
     nodes[2].parameters.clear();
-    Check(value() == "Parts: 'Loader' (#3) gives Data and Labels: unwire them, and it gives the four parts; ",
+    Check(value() == "Parts: 'Loader' (#3) gives Data and Labels: unwire them, and it gives a pin for each column; ",
           "a Data Loader that still gives Data and Labels: " + value());
     links.pop_back();
     Check(value() == "Parts: text, speaker, audio and durations leave by the Data Loader it reaches: none is linked "
@@ -1249,7 +1257,7 @@ void TestCanvasPinLabels() {
     gui::MLNode loader;
     loader.id = 2;
     loader.type = gui::NodeType::DataLoader;
-    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    loader.parameters = {{cyxwiz::kPinsParameter, kRecordingPins}};
     loader.inputs.push_back({});
     loader.inputs.back().id = 21;
     int pin_id = 22;
@@ -1275,11 +1283,8 @@ void TestCanvasPinLabels() {
     const auto column = view::CanvasPinLabels(loader, nodes, links);
     Check(column.size() == 4 && column[3].tone == view::PinLabelTone::Text, "From a column: the durations as the rest");
     const auto alone = view::CanvasPinLabels(loader, nodes, {});
-    Check(alone.size() == 4 && alone[3].tone == view::PinLabelTone::Text &&
-              alone[3].hover_note == "Where the durations come from is the paired speech Data Input's setting; none "
-                                     "reaches this Data Loader",
-          "no Data Input upstream: plain, and the hover says where the setting is: " +
-              (alone.size() == 4 ? alone[3].hover_note : std::string("(no labels)")));
+    Check(alone.size() == 4 && alone[3].text == "durations" && alone[3].tone == view::PinLabelTone::Text && alone[3].hover_note.empty(),
+          "no Data Input upstream: the pins' names, plain");
     Check(view::CanvasPinLabels(speech, nodes, links).empty(), "the Data Input: no labels");
     gui::MLNode plain = loader;
     plain.parameters.clear();

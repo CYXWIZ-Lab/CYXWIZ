@@ -25,6 +25,7 @@
 #include "oracle/train_oracle_support.h"
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
+#include "recordings_run_test_util.h"
 
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
@@ -33,7 +34,7 @@
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/speech_batcher.h"
+#include "../src/core/recordings_batcher.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
@@ -126,11 +127,11 @@ void TestKnownPitches() {
     if (!built.ok()) throw std::runtime_error("it does not build: " + built.error_message);
     built.model->SetTraining(false);
     const auto batcher =
-        cyxwiz::MakeSpeechTrainingBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
-    (void)batcher->PrepareFittedSteps({}, true);
+        cyxwiz::MakeRecordingsBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
+    const auto learned = cyxwiz::test::LearnedBy(batcher->PrepareFittedSteps({}, true));
     batcher->PrepareData();
-    const cyxwiz::PitchStatistics& scale = *batcher->PitchScale();
-    const auto& names = batcher->Speakers();
+    const cyxwiz::PitchStatistics& scale = learned.pitch.value();
+    const auto& names = learned.scaled_speakers;
 
     struct Seen {
         size_t right = 0, count = 0;
@@ -353,7 +354,7 @@ struct HeldOut {
 };
 
 HeldOut Measure(const Entry& entry, const Run& run) {
-    const auto batcher = cyxwiz::MakeSpeechTrainingBatcher(entry, run.trained, run.trained.batch_size,
+    const auto batcher = cyxwiz::MakeRecordingsBatcher(entry, run.trained, run.trained.batch_size,
                                                            cyxwiz::AudioTrainingSplit(run.trained));
     (void)batcher->PrepareFittedSteps(run.trained.fitted_steps, false);
     auto mels = held_out::MelsOf(*run.model, run.trained, *batcher, cyxwiz::BatcherPhase::Test, 0);

@@ -107,8 +107,8 @@ std::string NormalizeState(const std::string& statistics, const std::string& nod
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
 // or Global Max Pool (what it pools and whether it reads each row's length),
 // the Conv1D section's layers, a Batch Norm inside that section (none
-// elsewhere), a Mel to Audio node, a Data Loader that gives a paired speech set's parts (one row
-// per part pin, labelled by the pin: PairedPinRows), a paired speech Data
+// elsewhere), a Mel to Audio node, a Data Loader whose saved pins read a
+// paired speech set (one row a pin, labelled by it: PairedPinRows), a paired speech Data
 // Input with the canvas (one row, Parts: the Data Loader its parts leave by,
 // or how to get one); empty for any other node. `compiled`: the graph's
 // configuration when it compiles (frames at the clips' length, the rate).
@@ -307,10 +307,10 @@ struct PairedPin {
     std::string line;       // M2's card line: "text \xC2\xB7 Int64 [batch, tokens] + lengths"
     PinLabelTone tone = PinLabelTone::Text;
     std::string hover_note; // what the pin's hover adds to its contract ("" when nothing)
-    bool lengths = false;   // the part carries each row's length (all but the speaker)
+    bool lengths = false;   // the part carries each row's length (all but a Category)
 };
 struct PairedOutputPinsView {
-    std::vector<PairedPin> pins;  // text, speaker, audio, durations: the Data Loader's pins, in pin order
+    std::vector<PairedPin> pins;  // text, speaker, audio, durations: the pins a Data Loader begins with
     std::string where;            // where the pins are: "On the right edge of the Data Loader ..."
 };
 // The four pins as M2's card has them; the durations' source follows the
@@ -323,11 +323,10 @@ PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings,
 
 // The labels a node's output pins carry on its card on the canvas, in pin
 // order. A Data Loader's pins follow its data, so it names each: Data and
-// Labels, or a paired speech set's parts (text, speaker, audio, durations),
-// these with the tone and hover note of PairedOutputPins for the settings of
-// the paired speech Data Input upstream (`nodes`, `links`: the canvas). With
-// none upstream the durations are plain and their hover says so. Any other
-// node: none (empty).
+// Labels, or its saved pins; those of a paired speech Data Input upstream
+// (`nodes`, `links`: the canvas) with the tone and hover note of
+// PairedOutputPins for its settings, by their types. Any other node: none
+// (empty).
 struct CanvasPinLabel {
     std::string text;
     PinLabelTone tone = PinLabelTone::Text;
@@ -336,20 +335,19 @@ struct CanvasPinLabel {
 std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,
                                             const std::vector<::gui::NodeLink>& links);
 
-// The Properties rows of a Data Loader that gives a paired speech set's
-// parts, one per part pin, labelled by the pin: its contract (for the
-// settings of the paired speech Data Input upstream, when the canvas is
-// given), what it is wired to ("wired to Embedding (#12)", "not wired"),
+// The Properties rows of a Data Loader whose saved pins read a paired speech
+// set, one a pin, labelled by it: its contract (by its type, for the
+// settings of the Data Input upstream), what it is wired to ("wired to Embedding (#12)", "not wired"),
 // and, once the graph compiles, the layers that read its lengths ("its
 // lengths read by Transformer Encoder (#14)") or that it feeds the loss's
 // targets.
 std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
-                               const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links);
+                               const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links);
 
-// A paired speech Data Input's Parts row: the Data Loaders its parts leave
-// by ("text, speaker, audio and durations leave by 'Loader' (#3)"), a Data
-// Loader it reaches that still gives Data and Labels and how it gives the
-// parts, or, with none linked, how to link one.
+// A paired speech Data Input's Parts row: the pins of each Data Loader it
+// reaches ("text, speaker, audio and durations leave by 'Loader' (#3)"), one
+// that still gives Data and Labels and how it gives the parts, or, with none
+// linked, how to link one.
 Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLNode>& nodes,
                    const std::vector<::gui::NodeLink>& links);
 

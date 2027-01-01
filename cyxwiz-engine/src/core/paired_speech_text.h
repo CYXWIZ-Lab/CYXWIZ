@@ -8,15 +8,17 @@
 // Unicode code point.
 //
 // Fitted on the Train rows and kept with the model (fitted_step.h): the
-// character vocabulary (kTextCharacters) and the speaker map (kSpeakerMap).
-// Their readers refuse a step of another version by name.
+// character vocabulary (kTextCharacters). Its reader refuses a step of another
+// version by name.
 
 #include "audio_clip_mode.h"
+#include "data_parts.h"
 #include "fitted_step.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -28,21 +30,15 @@ namespace cyxwiz {
 struct AudioManifest;
 struct SampleSplitSettings;
 
-// The batch fields of a paired speech set, in this order (Batch::fields).
-inline constexpr const char* kSpeechTextField = "text";
-inline constexpr const char* kSpeechSpeakerField = "speaker";
-inline constexpr const char* kSpeechDurationsField = "durations";
-inline constexpr const char* kSpeechAudioField = "audio";
 // The recording's pitch on the audio's frames, for a graph with a Pitch node.
 inline constexpr const char* kSpeechPitchField = "pitch";
 inline constexpr const char* kSpeechVoicedField = "voiced";
 // The text's id after each row's characters: [PAD], the vocabulary's first
-// token. The speech batcher pads the text with it, and the PyTorch export
-// counts each row's characters from it (TOFIX251 251.13).
+// token. The PyTorch export counts each row's characters from it (TOFIX251
+// 251.13).
 inline constexpr int64_t kSpeechTextPadId = 0;
 
 inline constexpr const char* kTextCharacters = "text_characters";
-inline constexpr const char* kSpeakerMap = "speaker_map";
 // Why Normalize Per clip and speech do not meet: refused for the batches, and
 // for a checkpoint asked to speak.
 inline constexpr const char* kSpeechPerClipRefusal =
@@ -91,6 +87,8 @@ struct CharacterVocabulary {
 // the step in messages.
 FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
                                   const std::string& node);
+// The same of the Train rows' cells themselves.
+FittedStep FitCharacterVocabulary(const std::vector<std::string>& train_texts, bool lowercase, const std::string& node);
 // Throws when the step is not a version 1 character vocabulary.
 CharacterVocabulary CharacterVocabularyOf(const FittedStep& step);
 // Why texts read with `lowercase` cannot use the model's vocabulary; empty
@@ -105,47 +103,42 @@ struct SpeechTokenIds {
 };
 // Characters the vocabulary does not have, by character: how often each was read as [UNK].
 using SpeechUnknownCharacters = std::map<std::string, size_t>;
+// A text's ids (no BOS / EOS, no padding) appended to `ids`; a character
+// `vocabulary` does not have is [UNK] and counted in `unknown` (may be null).
+std::function<void(std::string_view text, std::vector<int32_t>& ids)> CharacterEncoder(
+    const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown);
 
-// The texts of `rows` as ids of `vocabulary` (no BOS / EOS, no padding); a
-// character it does not have is [UNK] and counted in `unknown` (may be null).
-SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown);
-// One token a character (a Unicode code point), for texts that are in no file:
-// `texts` as the rows' above.
+// `texts` as ids of `vocabulary`, one token a character (a Unicode code point;
+// no BOS / EOS, no padding); one it does not have is [UNK] and counted in
+// `unknown` (may be null).
 SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const CharacterVocabulary& vocabulary,
                                 SpeechUnknownCharacters* unknown);
 // "Validation: 3 characters the Train rows do not have ('é' x2, 'ç' x1), read
 // as unknown"; empty when there are none.
 std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnknownCharacters& unknown);
 
-// --- The speaker map ----------------------------------------------------
+// --- The speakers -------------------------------------------------------
 
-// The Train rows' speakers, in SortClassNames order: speaker i has id i.
-FittedStep FitSpeakerMap(const AudioManifest& manifest, const std::vector<size_t>& train_rows, const std::string& node);
-// Throws when the step is not a version 1 speaker map.
-std::vector<std::string> SpeakerMapOf(const FittedStep& step);
-// Each row's speaker id; -1 for a speaker the Train rows do not have (or none).
+// The speakers of `rows`, in SortClassNames order: as a category column of
+// their names is numbered, speaker i has id i.
+std::vector<std::string> SpeakerNames(const AudioManifest& manifest, const std::vector<size_t>& rows);
+// Each row's speaker id; -1 for a speaker `speakers` does not have (or none).
 std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const std::vector<std::string>& speakers);
-// The rows of `rows` whose speaker `speakers` (a speaker map) does not have,
-// or that have none: the ones SpeakerIds gives -1. A wired speaker pin
-// needs none (TOFIX251 251.13, Q2): Compile refuses it on the parts' rows.
-std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                      const std::vector<std::string>& speakers);
-// Why a wired speaker pin cannot read parts with `validation` and `test` such
-// rows ("3 Validation and 3 Test recordings have speakers with no Train rows
-// (id -1). ..."); empty when there are none. Compile refuses the graph in
-// these words, and the speech batcher the run when the file changed since.
+// Why a wired pin of the speakers cannot read parts with `validation` and
+// `test` rows whose speaker Train does not have ("3 Validation and 3 Test
+// recordings have speakers with no Train rows. ..."); empty when there are none
+// (TOFIX251 251.13, Q2).
 std::string UnseenSpeakersRefusal(size_t validation, size_t test);
 
 // --- What Compile checks of a set ---------------------------------------
 
 // What a paired speech set gives the graph, worked out as the run will: the
-// split's Train rows fit the speaker map and the character vocabulary.
+// split's Train rows give the speakers and the character vocabulary.
 struct PairedSpeechSetFacts {
     size_t longest_text = 1;  // characters of the longest usable row's text (1: none)
     bool has_speakers = false;
-    size_t speakers = 0;    // in the Train rows' speaker map
+    size_t speakers = 0;    // different ones in the Train rows
     size_t vocabulary = 0;  // the Train rows' characters and the 4 special tokens; 0 when not fitted
     size_t unseen_validation = 0, unseen_test = 0;  // rows whose speaker has no Train rows
     std::array<size_t, 3> rows{};  // in Train, Validation and Test
@@ -164,7 +157,7 @@ PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const
 size_t PairedSpeechSetFactsWorkedOut();
 
 // Why a graph with these steps cannot read paired speech; empty when it can.
-// The speech batcher refuses its set with it, and Compile the graph.
+// The recordings' batcher refuses its set with it, and Compile the graph.
 std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation);
 // Why a Voice Activity node cannot run on a set whose durations are read from a
 // column (TOFIX251 251.21b): Compile's words and the batcher's.

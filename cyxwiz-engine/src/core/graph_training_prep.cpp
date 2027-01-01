@@ -206,7 +206,8 @@ void ReconcileRuntimeTabularFeatureWidth(
     const std::string& dataset_name,
     const std::string& label_column,
     cyxwiz::TrainingConfiguration& config) {
-    if (config.sequence_batch.enabled || config.is_time_series) return;
+    // Pins with names have a width each.
+    if (config.sequence_batch.enabled || config.is_time_series || config.HasFields()) return;
 
     if (auto sparse_ds = GraphSparseDataset(dataset_name)) {
         const size_t feature_count = static_cast<size_t>(
