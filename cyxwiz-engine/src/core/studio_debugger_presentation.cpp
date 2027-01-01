@@ -233,7 +233,7 @@ SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config) {
         result.alternative = "Use Local Debug to inspect peers from one split. Train to evaluate the full risk set.";
         result.reason = "A bounded batch cannot guarantee complete Cox risk sets.";
     } else if (config.HasFields()) {
-        result.reason = "Named input parts need the paired training path.";
+        result.reason = "Smoke Run does not read a Data Loader's named pins.";
     }
     if (!result.reason.empty()) {
         result.supported = false;

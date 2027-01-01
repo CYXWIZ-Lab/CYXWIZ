@@ -196,13 +196,9 @@ std::string Scaling(const std::string& word) {
 
 }  // namespace
 
-std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
-    const auto& audio = config.audio_preprocessing;
-    // A feature node in a graph whose data is not audio computes nothing.
-    // Audio without a feature node: the model reads the raw waveform.
-    if (config.preprocessing_domain != PreprocessingDomain::Audio && (!audio.has_feature_node || audio.clip_samples == 0))
-        return std::nullopt;
-    if (audio.has_feature_node && audio.feature_type == AudioFeatureType::None) return std::nullopt;
+namespace {
+
+AudioPreparation PreparationOf(const AudioPreprocessingConfig& audio, std::string normalization) {
     AudioPreparation preparation;
     preparation.feature = audio.has_feature_node ? audio.feature_type : AudioFeatureType::None;
     preparation.spec = audio.spec;
@@ -211,11 +207,35 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.options = audio.options;
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
-    preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
+    preparation.normalization = std::move(normalization);
     preparation.pitch = audio.pitch;
     preparation.voice_activity = audio.voice_activity;
     preparation.level = audio.level;
     return preparation;
+}
+
+std::string Normalization(const TrainingConfiguration& config) {
+    return config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
+}
+
+}  // namespace
+
+std::optional<AudioPreparation> PinAudioPreparation(const TrainingConfiguration& config, const std::string& pin) {
+    const SoundSteps* const sounds = config.loader_pins.SoundsOf(pin);
+    if (!sounds) return std::nullopt;
+    return PreparationOf(sounds->features, config.preprocessing.norm_part == pin ? Normalization(config) : "none");
+}
+
+std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
+    const auto& audio = config.audio_preprocessing;
+    for (const auto& [pin, sounds] : config.loader_pins.sounds)
+        if (sounds.features.feature_node_id == audio.feature_node_id) return PinAudioPreparation(config, pin);
+    // A feature node in a graph whose data is not audio computes nothing.
+    // Audio without a feature node: the model reads the raw waveform.
+    if (config.preprocessing_domain != PreprocessingDomain::Audio && (!audio.has_feature_node || audio.clip_samples == 0))
+        return std::nullopt;
+    if (audio.has_feature_node && audio.feature_type == AudioFeatureType::None) return std::nullopt;
+    return PreparationOf(audio, Normalization(config));
 }
 
 std::string AudioPreparationChange(const AudioPreparation& trained, const AudioPreparation& now) {

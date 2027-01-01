@@ -189,11 +189,17 @@ std::vector<TrainedMelOutput> TrainedMelOutputs(const TrainingConfiguration& con
 
 SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
     const CompiledGraphPlan& plan = config.graph_plan;
-    const CompiledFieldPin* text = config.FieldOfType(kTextType);
-    if (!text || !config.FieldOfType(kSoundType) || !plan.available)
+    if (!config.FieldOfType(kTextType) || !config.FieldOfType(kSoundType) || !plan.available)
         CannotSpeak(kNotTrainedOnSpeech);
     MelOutput output = FindMelOutput(config);
     const Ancestors& needed = output.ancestors;
+    // Of several texts or categories, the one that the Mel is made from.
+    const auto read_of_type = [&](const char* type) {
+        const auto read = std::find_if(config.fields.begin(), config.fields.end(),
+                                       [&](const CompiledFieldPin& part) { return part.type == type && needed.parts.count(part.pin_id); });
+        return read == config.fields.end() ? config.FieldOfType(type) : &*read;
+    };
+    const CompiledFieldPin* const text = read_of_type(kTextType);
 
     SpeakPlan speak;
     speak.mel_output = NameOf(plan, output.link.from_node_id);
@@ -212,12 +218,13 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
         (regulator ? speak.regulators : speak.averages).push_back(*layer);
     }
     // Speaking gives one text and one speaker.
-    const CompiledFieldPin* const speaker = config.FieldOfType(kCategoryType);
+    const CompiledFieldPin* const speaker = read_of_type(kCategoryType);
     for (const CompiledFieldPin& part : config.fields) {
         const auto read = needed.parts.find(part.pin_id);
         if (read == needed.parts.end() || &part == text) continue;
         if (&part == speaker) {
             speak.reads_speaker = true;
+            speak.speaker = part.name;
             continue;
         }
         CannotSpeak(NameOf(plan, read->second) + " reads the " +
@@ -227,6 +234,7 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
                     " to make the Mel, and there is none when speaking. Lead only the text and the speaker into "
                     "the Mel output " + speak.mel_output + ", and train again");
     }
+    speak.text = text->name;
     if (speak.regulators.empty() || !needed.parts.count(text->pin_id))
         CannotSpeak("its Mel output " + speak.mel_output + " does not come from the text through a Length Regulator. "
                     "Add one after the text's layers and train again");

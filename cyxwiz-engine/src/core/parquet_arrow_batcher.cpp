@@ -419,6 +419,79 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
     return split;
 }
 
+std::shared_ptr<const ParquetRowSplit> BuildParquetGroupSplit(const ParquetBackedDataset& dataset, const std::string& group_column,
+                                                              const std::array<double, 3>& ratios, bool shuffle, uint32_t seed,
+                                                              std::string& error) {
+    auto split = UnassignedRowSplit(dataset);
+    const int row_groups = dataset.GetNumRowGroups();
+    SplitGroupCells cells(group_column);
+    std::vector<uint32_t> group_of;
+    arrow::Status read = arrow::Status::OK();
+    for (int g = 0; g < row_groups && read.ok(); ++g) {
+        group_of.clear();
+        read = cells.Add(dataset.ReadRowGroupColumn(g, group_column), group_of);
+    }
+    if (read.ok()) read = cells.Problem();
+    if (!read.ok()) {
+        error = read.message();
+        return nullptr;
+    }
+    const std::vector<SplitGroup> groups = cells.Groups();
+    const GroupParts parts = AssignGroupParts(groups, static_cast<float>(ratios[0]), static_cast<float>(ratios[1]), static_cast<float>(ratios[2]), shuffle, seed);
+    if (!split->bucket.empty()) error = GroupsRefusal(group_column, groups.size(), parts.asked);
+    if (!error.empty()) return nullptr;
+    split->classes = parts.groups;
+    for (int g = 0; g < row_groups; ++g) {
+        group_of.clear();
+        if (const auto again = cells.Again(dataset.ReadRowGroupColumn(g, group_column), group_of); !again.ok()) {
+            error = again.message();
+            return nullptr;
+        }
+        const auto first = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+        for (size_t i = 0; i < group_of.size(); ++i) {
+            const auto bucket = static_cast<uint8_t>(parts.part_of[group_of[i]]);
+            split->bucket[first + i] = bucket;
+            ++split->counts[bucket];
+        }
+    }
+    return split;
+}
+
+std::string GroupsAcrossClasses(const ParquetBackedDataset& dataset, const std::string& label_column, const std::string& group_column) {
+    SplitGroupCells cells(group_column);
+    std::unordered_map<std::string, uint32_t> ids;
+    std::vector<uint32_t> group_of, class_of;
+    std::vector<int64_t> seen;
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        group_of.clear();
+        class_of.clear();
+        if (const auto read = cells.Add(dataset.ReadRowGroupColumn(g, group_column), group_of); !read.ok()) return read.message();
+        const auto labels = dataset.ReadRowGroupColumn(g, label_column);
+        if (!labels) return "could not read the column '" + label_column + "' to split the rows";
+        for (const auto& chunk : labels->chunks()) AppendClassIds(*chunk, ids, class_of);
+        if (!OneValueAGroup(group_of, class_of, seen)) return GroupAcrossClassesRefusal(group_column);
+    }
+    const auto problem = cells.Problem();
+    return problem.ok() ? std::string() : problem.message();
+}
+
+std::string MarksPartGroups(const ParquetBackedDataset& dataset, const std::string& group_column, const ParquetRowSplit& marks) {
+    if (dataset.GetSchema()->GetFieldIndex(group_column) < 0) return {};
+    SplitGroupCells cells(group_column);
+    std::vector<uint32_t> group_of, part_of;
+    std::vector<int64_t> seen;
+    auto mark = marks.bucket.begin();
+    for (int g = 0; g < dataset.GetNumRowGroups(); ++g) {
+        group_of.clear();
+        if (const auto read = cells.Add(dataset.ReadRowGroupColumn(g, group_column), group_of); !read.ok()) return read.message();
+        part_of.assign(mark, mark + static_cast<std::ptrdiff_t>(group_of.size()));
+        mark += static_cast<std::ptrdiff_t>(group_of.size());
+        if (!OneValueAGroup(group_of, part_of, seen)) return MarksPartGroupRefusal(group_column);
+    }
+    const auto problem = cells.Problem();
+    return problem.ok() ? std::string() : problem.message();
+}
+
 std::shared_ptr<const ParquetRowSplit> ParquetRowSplitFromPartition(const ParquetBackedDataset& dataset,
                                                                     std::string& error) {
     auto split = UnassignedRowSplit(dataset);

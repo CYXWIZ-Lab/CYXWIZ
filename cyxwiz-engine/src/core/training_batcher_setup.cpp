@@ -118,7 +118,9 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  log_context,
                                  UsesContinuousTargetMetrics(config),
                                  SplitStrataColumn(config),
-                                 config.dataset_roles.policy.whole_classes};
+                                 config.dataset_roles.policy.whole_classes,
+                                 /*missing_is_group=*/false,
+                                 config.dataset_roles.policy.group_column};
     if (config.target.origin == TargetOrigin::Input) {
         // No loss reads the label: its shares as it is stored, an empty cell a
         // share of its own.
@@ -128,6 +130,12 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
         options.missing_is_group = true;
     }
     return options;
+}
+
+void RequireMarksKeepGroups(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table) {
+    const auto& roles = config.dataset_roles;
+    if (roles.policy.group_column.empty() || roles.dev.IsSupplied() || roles.test.IsSupplied()) return;
+    if (const auto kept = MarksKeepGroups(*table, roles.policy.group_column, PartitionValues(table)); !kept.ok()) throw std::runtime_error(kept.message());
 }
 
 namespace {
@@ -572,6 +580,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         dataset->GetArrowTable()->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
     const std::string partition_col = kSplitPartitionColumn;
     auto effective_dataset = dataset;
+    if (marked) RequireMarksKeepGroups(config, dataset->GetArrowTable());
     if (!marked && !config.is_time_series) {
         auto partitioned = AddSplitPartitionColumn(
             dataset ? dataset->GetArrowTable() : nullptr,
@@ -686,18 +695,24 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
                                      : shared.stratified ? (shared.stratify_column.empty() ? class_label : shared.stratify_column)
                                                          : std::string();
         std::string split_error;
-        const auto split = marked
-            ? ParquetRowSplitFromPartition(*dataset, split_error)
-            : BuildParquetRowSplit(*dataset, stratify,
-                                   std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
-                                   config.dataset_roles.policy.shuffle,
-                                   static_cast<uint32_t>(std::max(0, config.split_seed)), split_error,
-                                   quantile_bins, whole_classes, shared.missing_is_group);
-        if (!split) {
+        const std::array<double, 3> ratios{config.train_ratio, config.val_ratio, config.test_ratio};
+        const bool grouped = !marked && !whole_classes && !shared.group_column.empty();
+        if (!marked && whole_classes && !shared.group_column.empty())
+            split_error = GroupsAcrossClasses(*dataset, class_label, shared.group_column);
+        const auto split = !split_error.empty() ? std::shared_ptr<const ParquetRowSplit>()
+            : marked  ? ParquetRowSplitFromPartition(*dataset, split_error)
+            : grouped ? BuildParquetGroupSplit(*dataset, shared.group_column, ratios, shared.shuffle, shared.seed, split_error)
+                      : BuildParquetRowSplit(*dataset, stratify, ratios, shared.shuffle, shared.seed, split_error,
+                                             quantile_bins, whole_classes, shared.missing_is_group);
+        const auto& roles = config.dataset_roles;
+        if (split && marked && !shared.group_column.empty() && !roles.dev.IsSupplied() && !roles.test.IsSupplied())
+            split_error = MarksPartGroups(*dataset, shared.group_column, *split);
+        if (!split || !split_error.empty()) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
         spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
                      marked ? " as the data steps marked the rows"
+                            : grouped             ? " that keeps the rows of one '" + shared.group_column + "' together"
                             : stratify.empty()    ? ""
                             : whole_classes       ? " by whole classes of '" + stratify + "'"
                             : quantile_bins       ? " stratified by quantile bins of '" + stratify + "'"

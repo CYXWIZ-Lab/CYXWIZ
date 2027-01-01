@@ -42,7 +42,8 @@ struct ShortClipRefusal {
 // (one under the feature node's minimum is padded to it, as the batches pad
 // it) or its samples. `set` names the dataset and its part in the message, as
 // "'digits' (the training dataset)" or "'digits_val' (wired as validation)".
+// `pin`: the recordings are those of this pin of sounds (LoaderPins::sounds).
 std::optional<ShortClipRefusal> RefuseShortestClip(const TrainingConfiguration& config, const AudioSetLengths& lengths,
-                                                   const std::string& set);
+                                                   const std::string& set, const std::string& pin = {});
 
 }  // namespace cyxwiz

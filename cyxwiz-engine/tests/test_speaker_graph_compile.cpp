@@ -20,6 +20,7 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/speaker_layers.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <arrow/api.h>
@@ -468,6 +469,103 @@ void CheckTables(const fs::path& root) {
     registry.UnregisterTabularDataset("speaker_compile_parquet");
 }
 
+// A table whose rows a column keeps together: the Data Split's Keep together, or
+// the column of the Data Input with the use Group.
+void CheckKeptTogether(const fs::path& root) {
+    std::vector<double> a, b;
+    std::vector<int64_t> who, take, kind;
+    std::vector<std::string> two;
+    for (int row = 0; row < 120; ++row) {
+        a.push_back(row % 10 + 0.01 * row);
+        b.push_back(row % 7);
+        who.push_back((row * row + row / 7) % 12);
+        take.push_back(row % 30);
+        kind.push_back(row % 2);
+        two.push_back(row % 3 ? "x" : "y");
+    }
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("a", arrow::float64()), arrow::field("b", arrow::float64()), arrow::field("who", arrow::int64()),
+                       arrow::field("take", arrow::int64()), arrow::field("kind", arrow::int64()), arrow::field("two", arrow::utf8())}),
+        {ArrayOf<arrow::DoubleBuilder>(a), ArrayOf<arrow::DoubleBuilder>(b), ArrayOf<arrow::Int64Builder>(who), ArrayOf<arrow::Int64Builder>(take),
+         ArrayOf<arrow::Int64Builder>(kind), ArrayOf<arrow::StringBuilder>(two)});
+    const auto graph = [](const std::string& dataset, const std::string& roles, const Params& split_settings) {
+        Graph g;
+        const int data = g.Add(T::DataInput, "Table", {{"file_category", "tabular"}, {"dataset_name", dataset}, {"label_column", "kind"},
+                                                       {"column_roles", roles}, {"data_loaded", "true"}, {"configured", "true"}});
+        Params settings = {{"train_ratio", "0.6"}, {"val_ratio", "0.2"}, {"test_ratio", "0.2"}, {"stratified", "false"}};
+        for (const auto& [key, value] : split_settings) settings[key] = value;
+        const int split = g.Add(T::DataSplit, "Split", settings);
+        const int loader = g.Add(T::DataLoader, "Loader", {{"batch_size", "8"}});
+        const int dense = g.Add(T::Dense, "Numbers", {{"units", "2"}});
+        const int loss = g.Add(T::CrossEntropyLoss, "Loss");
+        const int adam = g.Add(T::Adam, "Adam");
+        g.Link(data, split);
+        g.Link(split, loader);
+        g.Link(loader, dense);
+        g.Link(dense, loss);
+        g.Link(loader, loss, 1, 1);
+        g.Link(loss, adam);
+        return g;
+    };
+    auto& registry = DataRegistry::Instance();
+    const std::string name = "kept_together_table", on_disk = "kept_together_parquet";
+    registry.RegisterArrowTable(table, name);
+    const fs::path file = root / "kept_together.parquet";
+    {
+        auto sink = arrow::io::FileOutputStream::Open(file.string()).ValueOrDie();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, 13).ok() && sink->Close().ok(), "the table is written");
+    }
+    registry.RegisterParquetBacked(on_disk, ParquetBackedDataset::Open(file.string(), on_disk));
+
+    const auto free = Compile(graph(name, "", {}));
+    Check(free.is_valid && free.dataset_roles.policy.group_column.empty() && !Has(TextOf(free, IssueLevel::Info), "in one part"),
+          "no such column: nothing is said of one " + ErrorsOf(free));
+    for (const std::string& dataset : {name, on_disk}) {
+        const auto chosen = Compile(graph(dataset, "", {{kSplitGroupColumnParameter, "who"}}));
+        Check(chosen.is_valid && chosen.dataset_roles.policy.group_column == "who" && chosen.dataset_roles.manifest.group_column == "who" &&
+                  Has(TextOf(chosen, IssueLevel::Info), "'who'"),
+              dataset + ": the Data Split's column: " + ErrorsOf(chosen) + TextOf(chosen, IssueLevel::Info));
+        const auto use = Compile(graph(dataset, R"({"who":"group"})", {}));
+        Check(use.is_valid && use.dataset_roles.policy.group_column == "who" &&
+                  Has(TextOf(use, IssueLevel::Info),
+                      "[Table] 'who' has the use Group on 'Table', so the split keeps the rows of each of its values in one part (an earlier version "
+                      "divided them row by row): give it another use to divide the rows freely; "),
+              dataset + ": the use Group, and what is new about it: " + ErrorsOf(use) + TextOf(use, IssueLevel::Info));
+        const auto both = Compile(graph(dataset, R"({"who":"group"})", {{kSplitGroupColumnParameter, "take"}}));
+        Check(both.is_valid && both.dataset_roles.policy.group_column == "take", dataset + ": the Data Split's choice comes first");
+        Refused(graph(dataset, "", {{kSplitGroupColumnParameter, "speaker"}}), "Split",
+                "'Split' keeps the rows of one 'speaker' together, and the data has no column 'speaker': choose another, or clear Keep together");
+        Refused(graph(dataset, "", {{kSplitGroupColumnParameter, "kind"}}), "Split",
+                "'Split' keeps the rows of one 'kind' together, which is the Label column: a class would be in one part only. Set the Data Split's "
+                "Parts are made of to Whole classes if that is meant, else clear Keep together");
+        Refused(graph(dataset, R"({"who":"group","take":"group"})", {}), "Table",
+                "The columns 'take' and 'who' of 'Table' both have the use Group, and the split keeps the rows of one column's values together: "
+                "give one of them another use");
+        const auto few = Compile(graph(dataset, "", {{kSplitGroupColumnParameter, "two"}}));
+        Check(!few.is_valid && Has(ErrorsOf(few), "Keeping 'two' together: 3 parts need 3 groups; 'two' has 2 values"),
+              dataset + ": fewer values than parts: " + ErrorsOf(few));
+        Refused(graph(dataset, "", {{kSplitGroupColumnParameter, "who"}, {kSplitPartsOfParameter, kSplitPartsOfClasses}}), "Split",
+                "'Split' keeps whole classes apart, and the rows of each 'who' stay together, and one of them has rows of two classes: keep no column "
+                "together, or set the Data Split's Parts are made of to Rows");
+    }
+    // Recordings in folders have no such column.
+    SpeakerGraph voices(kVoices, {.split = {{kSplitGroupColumnParameter, "who"}}});
+    Refused(voices.g, "Split",
+            "'Split' keeps the rows of one 'who' together, and the rows of these recordings are kept together by the group column of the Data Input "
+            "(choose it there): clear Keep together");
+    // The saved graph keeps the choice.
+    Graph g = graph(name, "", {{kSplitGroupColumnParameter, "who"}});
+    cyxwiz::test::paired_graph::Graph saved;
+    saved.nodes = g.nodes;
+    saved.links = g.links;
+    GraphDocument loaded;
+    std::string error;
+    Check(ParseGraphDocument(cyxwiz::test::paired_graph::SavedGraphJson(saved), loaded, error), "the saved graph loads: " + error);
+    Check(GraphCompiler{}.Compile(loaded.nodes, loaded.links, false).dataset_roles.policy.group_column == "who", "Keep together is saved with the graph");
+    registry.UnregisterTabularDataset(name);
+    registry.UnregisterTabularDataset(on_disk);
+}
+
 }  // namespace
 
 int main() {
@@ -485,6 +583,7 @@ int main() {
         CheckSideNodeRefusals();
         CheckExport();
         CheckTables(root);
+        CheckKeptTogether(root);
         DataRegistry::Instance().UnregisterAudioDataset(kVoices);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

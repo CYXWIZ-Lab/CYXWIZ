@@ -12,7 +12,6 @@
 #include "path_text.h"
 #include "prefetch_batcher.h"
 #include "prepared_image_set.h"
-#include "recordings_batcher.h"
 #include "sample_trace_partition.h"
 #include <type_traits>
 #include "training_batcher_setup.h"
@@ -57,11 +56,9 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
         std::vector<int8_t> parts(n, -1);
         std::vector<int64_t> counts;
         std::vector<std::vector<int64_t>> classes;
-        if constexpr (!std::is_same_v<Reader, RecordingsBatcher>) {
-            const size_t width = source->ClassNames().size();
-            if (width && width <= 128 && n <= 250000)
-                classes.assign(3, std::vector<int64_t>(width));
-        }
+        const size_t width = source->ClassNames().size();
+        if (width && width <= 128 && n <= 250000)
+            classes.assign(3, std::vector<int64_t>(width));
         for (auto phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test}) {
             const auto& rows = source->Part(phase);
             const size_t role = counts.size();
@@ -75,16 +72,14 @@ auto MediaAudit(std::shared_ptr<Reader> source, SampleSplitSettings split,
                         groups.Add(id, static_cast<int>(role));
                 }
             }
-            if constexpr (!std::is_same_v<Reader, RecordingsBatcher>) {
-                if (classes.empty() && !(split.whole_classes && n <= 250000)) continue;
-                const auto labels = source->ClassesOf(phase);
-                if (labels.size() != rows.size()) { classes.clear(); continue; }
-                for (int c : labels) {
-                    if (split.whole_classes) groups.Add(c, static_cast<int>(role));
-                    if (classes.empty()) continue;
-                    if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); continue; }
-                    ++classes[role][c];
-                }
+            if (classes.empty() && !(split.whole_classes && n <= 250000)) continue;
+            const auto labels = source->ClassesOf(phase);
+            if (labels.size() != rows.size()) { classes.clear(); continue; }
+            for (int c : labels) {
+                if (split.whole_classes) groups.Add(c, static_cast<int>(role));
+                if (classes.empty()) continue;
+                if (c < 0 || static_cast<size_t>(c) >= classes[role].size()) { classes.clear(); continue; }
+                ++classes[role][c];
             }
         }
         if constexpr (std::is_same_v<Reader, ImageDatasetBatcher>) {
@@ -186,7 +181,7 @@ void CheckTestGroups(const TrainingConfiguration& config, const TrainedRun* trai
                      const DataRegistry::AudioDatasetEntry& entry) {
     if (config.test_ratio <= 0.0f) return;
     const std::string kept = (trained ? trained->config : config).dataset_roles.policy.group_column;
-    if (std::string change = AudioSplitGroupChange(kept, AudioGroupColumn(entry)); !change.empty())
+    if (std::string change = SplitGroupChange(kept, AudioGroupColumn(entry)); !change.empty())
         throw std::runtime_error(change);
 }
 
@@ -198,79 +193,6 @@ void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfigurati
     if (!changed.empty())
         throw std::runtime_error("the recordings are not read as the model's were (" + changed +
                                  "); load them as they were, or train again");
-}
-
-// Recordings with their texts (TOFIX251 251.13): the wired pins of the Data
-// Loader, Train, Validation and Test from the Data Split's ratios (a wired
-// Validation or Test set is refused at Compile). The texts' characters and the
-// speakers are fitted on the Train rows
-// when training starts and kept with the model, as Normalize's statistics are
-// (the executor's PrepareFittedSteps, TrainingConfiguration::fitted_steps and
-// every checkpoint's preparation); Run Test and a resume read the model's.
-TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry) {
-    // A graph that reads the set as labelled clips (no named pins): refused by name.
-    const auto clips_refusal = [speech_entry](const TrainingConfiguration& config) {
-        return config.HasFields() ? std::string()
-                                  : AudioPairedSpeechRefusal(PathText(speech_entry.csv_path.filename()), speech_entry);
-    };
-    return MakeTrainingRecipe(
-        "Training Model (Paired speech)", "Training from Paired Speech",
-        [speech_entry, clips_refusal](TrainingConfiguration config, int batch_size,
-                                      std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            error = clips_refusal(config);
-            if (!error.empty()) return nullptr;
-            RecordEntryGroups(config, speech_entry);
-            std::shared_ptr<RecordingsBatcher> batcher;
-            try {
-                batcher = MakeRecordingsBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
-            } catch (const std::exception& e) {
-                error = e.what();
-                return nullptr;
-            }
-            if (batcher->GetNumSamples() == 0) {
-                error = "the Data Split leaves no recordings to train on";
-                return nullptr;
-            }
-            ApplyAudioInputShape(batcher->FeatureShape(), config);
-            spdlog::info("TrainingManager: paired speech {} train / {} validation / {} test recordings, features [up to "
-                         "{} frames x {} bins], split seed={}",
-                         batcher->Part(BatcherPhase::Train).size(), batcher->Part(BatcherPhase::Val).size(),
-                         batcher->Part(BatcherPhase::Test).size(), batcher->FeatureShape().frames,
-                         batcher->FeatureShape().bins, config.split_seed);
-
-            // One batcher, three parts by phase.
-            RoleBatchers batchers;
-            batchers.folder_fingerprints = [name = config.dataset_name, manifest = speech_entry.manifest] {
-                return std::map<std::string, std::string>{{name, manifest->fingerprint}};
-            };
-            batchers.train = RoleReader(batcher, config, "speech");
-            batchers.describe_split = MediaAudit(batcher, AudioTrainingSplit(config), speech_entry.manifest);
-            if (batcher->HasPhase(BatcherPhase::Val)) batchers.dev = batchers.train;
-            if (batcher->HasPhase(BatcherPhase::Test)) batchers.test = batchers.train;
-            return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Roles(std::move(batchers)));
-        },
-        // Run Test: the split's test recordings, read with the trained steps
-        // (ruling Q6: the loss and accuracy, no per-row results).
-        [speech_entry, clips_refusal](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
-                                      const std::function<bool()>& stopped) {
-            if (std::string refusal = clips_refusal(config); !refusal.empty()) throw std::runtime_error(refusal);
-            CheckTestGroups(config, trained, speech_entry);
-            auto batcher = MakeRecordingsBatcher(speech_entry, config, batch_size, AudioTrainingSplit(config));
-            if (!batcher->HasPhase(BatcherPhase::Test))
-                throw std::runtime_error("no test recordings: the Data Split's Test ratio is 0");
-            ApplyAudioInputShape(batcher->FeatureShape(), config);
-            batcher->PrepareData(stopped);
-            // The vocabulary, the speaker map and the statistics the model
-            // trained with (its run's, or its checkpoint's), never fitted on
-            // the recordings tested.
-            batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false);
-            CheckTrainedRecordings(trained, config);
-            batcher->SetPhase(BatcherPhase::Test);
-            batcher->Reset();
-            TestRoleBatcher role;
-            role.rows = std::move(batcher);
-            return role;
-        });
 }
 
 }  // namespace
@@ -374,8 +296,6 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, 
 }
 
 TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry, const TrainingConfiguration* run_config) {
-    // Recordings with their text train through the Data Loader's named pins.
-    if (audio_entry.paired) return SpeechTrainingRecipe(std::move(audio_entry));
     media_replay::Roles<media_replay::Audio> held(run_config, audio_entry, "audio", &DataRegistry::CopyAudioDatasetEntry);
     auto inputs = std::move(held.inputs);
     if (run_config && run_config->audio_preprocessing.has_augmentation) {

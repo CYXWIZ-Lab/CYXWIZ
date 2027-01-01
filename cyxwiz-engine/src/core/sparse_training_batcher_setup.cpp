@@ -136,6 +136,12 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
             "BuildSparseTrainingBatchers batch_size must be positive");
     }
     ValidateSparseTrainingContract(config, *dataset);
+    // The step that made the numbers left the table's other columns out: the
+    // rows are kept together by the marks made before it, or not at all.
+    if (const std::string& group = config.dataset_roles.policy.group_column; !group.empty() && dataset->GetPartition().empty())
+        throw std::runtime_error("the rows of one '" + group + "' cannot be kept together in the split: the rows were not marked before the steps that "
+                                 "made the sparse numbers, which is done for a table in memory. Raise the data budget so that the table is kept in "
+                                 "memory, or keep no column together");
 
     TrainingBatcherSet result;
     // The shared split rule over the run's three shares, with or without a

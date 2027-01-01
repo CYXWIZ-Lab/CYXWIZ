@@ -158,7 +158,9 @@ void CheckParameterSchema(const cyxwiz::NodeMetadata& metadata) {
             const std::string empty = cyxwiz::ColumnParameterEmptyChoice(metadata.type, parameter.name);
             const bool strata = parameter.name == "strata_column";
             const bool weights = metadata.type == gui::NodeType::DataLoader && parameter.name == "weight_column";
+            const bool together = metadata.type == gui::NodeType::DataSplit && parameter.name == "group_column";
             const char* want = weights ? "None"  // no weights, not another column
+                               : together ? "(the Data Input's Group column)"
                                : !strata ? "(the Data Input's label)"
                                : metadata.type == gui::NodeType::CoxLoss ? "(none)"
                                : metadata.type == gui::NodeType::CrossValidationNode ? "(the Cox Loss's strata column)"

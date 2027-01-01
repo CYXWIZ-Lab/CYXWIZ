@@ -114,6 +114,25 @@ stream of each pin's own. Where the Picture pins of a graph have different rando
 steps, each step draws from a stream of its own instead (`ReadStepByStep`), so that
 a step both have does the same to a row in both.
 
+A Sound pin's reader (`src/core/sound_reader.h`) is the Engine's own as well. It
+finds the different files of its column once and decodes each of them once
+(`SoundsOfColumn`, over `AudioManifest`), whatever number of rows, columns or
+checks ask for them. Its feature node and the steps before it are the pin's
+`SoundSteps` (`LoaderPins`). The prepared set (`PreparedAudioSet`) and the reader
+of it (`PreparedAudioReader`) are those of a set of recordings, so both give the
+same values for the same files. The values are made and scaled on the device
+(`WriteOnDevice`).
+
+A Number list that counts something in a sound (`counted_in` of its column) is read
+by `src/core/counted_list_reader.h`. It names the Sound pin in `Reads()`, so that
+pin is prepared first, and fits each row's numbers to the steps of its sound. The
+parts `pitch` and `voiced` of a Pitch node have no pin: the sound's reader makes
+their readers (`PartReader::MakePart`).
+
+A type can also check the cells of its columns (`TypeOfData::check`,
+`src/core/column_checks.h`): what the Data Input shows after Apply
+(`CheckColumns`) comes from there, for a plugin's type too.
+
 `BatchField::items` holds which pictures a batch's rows have, for a loss that
 compares rows by item.
 
@@ -122,47 +141,40 @@ checks the same things again before its first batch: an Embedding with fewer row
 than there are ids, a target wider than the model's output, two pins read step by
 step beside each other whose rows do not agree.
 
-## Recordings with their texts
+## The fields of a table of recordings
 
-A set of recordings with their texts is a table whose columns are sound, text,
-category and number list. `MakeRecordingsBatcher`
-(`src/core/recordings_batcher.h`) gives `PinsBatcher` that table and its readers;
-the order, the filling up, the resume and the prefetch are those of any other
-pins. A Data Loader on such a set starts with four pins (`RecordingPins`,
-`src/core/data_parts.h`), whose fields are:
+A table that names recordings, what is said in them, who speaks and how long each
+character lasts has nothing of its own: its order, filling up, resume and prefetch
+are those of any other pins. The fields of its four types of data are:
 
 | Field | Values | Lengths |
 | --- | --- | --- |
-| `text` | `Int64 [rows, longest text]`: character ids from the vocabulary fitted on the Train rows, `0` (`[PAD]`) after each row's text, `1` (`[UNK]`) for a character the vocabulary lacks | characters per row |
-| `speaker` | `Int64 [rows]`: the speaker's number among the Train rows' speakers, `-1` for one with no Train rows | none |
-| `audio` | `Float32 [rows, longest frames, bins]`: the recording's features, scaled when Normalize is on, `0` after each row's frames | frames per row |
-| `durations` | `Int32 [rows, longest text]`: Mel frames per character, fitted to the recording's frames, `0` after each row's text | the text's lengths |
+| Text | `Int64 [rows, longest text]`: character ids from the vocabulary fitted on the Train rows, `0` (`[PAD]`) after each row's text, `1` (`[UNK]`) for a character the vocabulary lacks | characters per row |
+| Category | `Int64 [rows]`: the value's number among the Train rows' values | none |
+| Sound | `Float32 [rows, longest frames, bins]`: the recording's features, scaled when Normalize is on, `0` after each row's frames | frames per row |
+| Number list, counted in the sound | `Int32 [rows, longest text]`: Mel frames per character, fitted to the recording's frames, `0` after each row's text | the text's lengths |
 
-The names are the pins'; code finds a field by its type (`FieldOfType`), never by
+The fields have the pins' names; code finds one by its type (`FieldOfType`), never by
 its name. An unwired pin has no field in the batch.
 
 Compile binds each wired pin on the Data Loader the run batches by, the first one
 the Data Input reaches (`TrainingConfiguration::field_node_id`):
 `CompileFieldBinding` in `graph_compiler.cpp` says for each whether it is an input
-of the model or a loss's target, and `CheckRecordingPins`
-(`src/core/pins_compile.h`) whether its column is there and of its type. A
+of the model or a loss's target. A
 configuration with fields always builds a `GraphExecutableModel`
-(`RunsOnGraphRuntime`), and its plan has no data pin. `ResolveRun` takes the host's
-media recipe for it (`AudioTrainingRecipe`, `media_training_recipe.cpp`), whose one
-batcher serves the Train, Validation and Test parts by phase. A host without one
-(the headless job) gets a recipe that names the set, never a table read in its
-place.
+(`RunsOnGraphRuntime`), and its plan has no data pin. `ResolveRun` takes the table's
+recipe for it (`src/core/training_recipe.h`), whose one batcher serves the Train,
+Validation and Test parts by phase.
 
 What is learned from the Train rows is a fitted step under its pin's name: the
 characters of a text (`kTextCharacters`), the values of a category
 (`kCategoryValues`). The per-bin statistics of a sound carry the name of the
 Normalize node, as they do for clips. The executor keeps them in
 `TrainingConfiguration::fitted_steps` and in every checkpoint's preparation; a
-resume and Run Test give them back with `may_fit` false. With the speaker's pin
-wired, Validation or Test speakers with no Train rows are refused in Compile's words
-(`UnseenSpeakersRefusal`).
+resume and Run Test give them back with `may_fit` false. A wired Category pin
+refuses Validation or Test rows whose value no Train row has.
 
-With `AudioPreprocessingConfig::pitch` set the batcher adds two fields on
+With `AudioPreprocessingConfig::pitch` set the batch has two more fields on
 the sound's frames, `pitch` and `voiced`. The recordings' pitch in Hz is a
 prepared audio set of its own (`PitchFeatureOf`, one value a frame, 0 where
 unvoiced), so the Mel's set and its key stay as they are. Its scale, the
@@ -243,8 +255,7 @@ An epoch is a function of its seed. `Batch(b)` is a view of 32-bit row numbers;
 after the first epoch neither an epoch nor a batch allocates memory.
 
 `SplitRowOrder` (`src/core/split_row_order.h`) puts it in the batchers that
-serve the three parts by phase: images, audio, named pins (recordings with their
-texts among them) and token sequences. Validation and Test are read once, in file order, in batches of
+serve the three parts by phase: images, audio, named pins and token sequences. Validation and Test are read once, in file order, in batches of
 `validation_batch_size` rows (`HeldOutOrder`). `LoaderRowOrder` reads the
 settings from a `TrainingConfiguration`.
 
@@ -304,12 +315,15 @@ a try of a batch size holds the room of as many (`RepeatedBatch`).
 | Images, audio and speech: rows and draws as recorded before the settings, views, lengths, batches made ahead bit for bit | `test_media_loader` |
 | A batch of pins: a part a pin, order, resume, refusals, a type registered by the test | `test_pins_batcher` |
 | A table whose cells name pictures gives the batches of the folder's batcher bit for bit: random steps, parts, resume; the same files in another order or by other names; files of every kind, missing or damaged; two runs at once | `test_picture_reader` |
+| A table whose cells name sounds gives the batches of a set of those sounds bit for bit; two Sound pins, numbers counted in a sound, pitch, names without extension, files that are missing | `test_sound_reader` |
+| The batches of six speech sets, as recorded before their sounds were read by a pin | `test_sound_batches_recorded` |
+| What each type finds in the cells of its columns | `test_column_check` |
 | Picture steps behind a pin, layers over height and width beside other pins, gradients against finite differences, no file asked for at Compile | `test_picture_pins` |
 | A pin that is the model's input and its answer: compile, train, resume, test, a model that hands a picture on has no error, two pins of one column | `test_input_as_answer` |
 | A graph's pins are what trains, resumes and is tested; a list of Data and Labels trains the same weights as none | `test_pins_training` |
 | A one-input audio batch has no fields | `test_audio_training` |
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |
-| The fields of recordings with their texts against their rows on their own | `test_recordings_batcher` |
+| Sounds beside their texts, speakers and durations against their rows on their own | `test_sounds_beside_texts` |
 | Every speech batch against Python reading the same file, with and without drop-last | `test_paired_speech_source` |
 | Each pin bound at Compile, and each refusal by its words | `test_graph_compiler_paired` |
 | A resumed run serves the straight run's rows and every field's values | `test_oracle_data` (replay) |

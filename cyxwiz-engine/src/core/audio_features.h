@@ -153,6 +153,11 @@ void ApplyAudioInputShape(const AudioFeatureShape& shape, TrainingConfiguration&
 // band holds one.
 std::string EmptyMelBandsWarning(const AudioPreprocessingConfig& config, int sample_rate);
 
+// Why a pin of sounds cannot be read with these nodes behind it; empty when it can.
+inline constexpr char kAugmentationBehindAPin[] =
+    "the Audio Augmentation is not read behind a pin of sounds: its gain, noise and masks would change the frames a model learns to make";
+std::string SoundNodesRefusal(const AudioPreprocessingConfig& sound);
+
 // Whether a batch reaches the model as [length, features] samples, not as rows:
 // audio features.
 inline bool ReadsFrameSequences(const TrainingConfiguration& config) {
@@ -190,5 +195,9 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
 
 // "MelSpectrogram": the feature node's kind, for the trace and the placement.
 const char* AudioFeatureName(AudioFeatureType type);
+// Every setting of the feature node, in words: another value is another
+// prepared set. The deltas and the options are named only when there are some,
+// so the sets made before them keep their keys.
+std::string AudioFeatureText(const AudioPreprocessingConfig& features);
 
 }  // namespace cyxwiz

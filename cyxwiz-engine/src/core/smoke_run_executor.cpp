@@ -301,7 +301,7 @@ SmokeRunResult SmokeRunExecutor::Run(
             batcher_source = "Training images";
         } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
             auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (!entry || entry->paired) throw std::runtime_error("Load a single-input audio dataset.");
+            if (!entry) throw std::runtime_error("Load the audio dataset " + config.dataset_name + ".");
             *entry = WithoutExcludedFiles(std::move(*entry), config.dataset_name, config);
             stage = "Prepare audio features";
             auto audio = MakeAudioTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config), &label_policy);

@@ -83,7 +83,7 @@ Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers
         for (const CompiledFieldPin& field : config.fields) out.parts = MemorySum(out.parts, ElementCount(field.sample_shape));
         out.unknown.push_back("the spectra that Apply Mask and the losses on the sound make for a moment, a few clips at a "
                               "time");
-    } else if (config.loader_pins.OfTable()) {
+    } else if (!config.loader_pins.Empty()) {
         for (const CompiledFieldPin& field : config.fields) {
             if (field.role == FieldRole::Unwired) continue;
             out.parts += std::max<uint64_t>(1, ElementCount(field.sample_shape));

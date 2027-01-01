@@ -175,6 +175,24 @@ void TestFiles() {
     Check(Has(Find("file", Texts({"gone/a.wav", "gone/b.wav"}), options).guess.warning, "none of the 2 files"), "files that are not are named as missing");
     Check(Find("file", Texts({"a.wav"})).guess.warning.empty(), "without a folder nothing is looked for");
     Check(Has(Find("file", Texts({"a.m4a", "b.m4a"})).guess.warning, "does not read .m4a"), "a sound the Engine cannot decode is said");
+
+    // Names without their extension (LJSpeech's metadata.csv).
+    const ColumnSample names = Sample("id", Texts({"a", "b"}), options);
+    Check(Find(names).id == kSoundType && Find(names).guess.warning.empty() &&
+              Find(names).guess.reason == "the cells name sound files without their extension (.wav, in 'wavs')",
+          "names without an extension are Sound when the files are there: " + Find(names).guess.reason);
+    Check(Describe(kSoundType, names) == "a: .wav files, all 2 looked for are there", "and it says what was found: " + Describe(kSoundType, names));
+    Check(Find("id", Texts({"wavs/a", "wavs/b"}), options).id == kSoundType, "so are names with their folder");
+    Check(Find("id", Texts({"a", "b", "gone"}), options).id == kSoundType, "one file that is missing does not hide the others");
+    const Found codes = Find("id", Texts({"x1", "x2"}), options);
+    Check(codes.id == kTextType && codes.Of(kSoundType) && Has(codes.Of(kSoundType)->warning, "no sound file of these names"),
+          "ids without files are Text, and Sound can be chosen for files that lie deeper");
+    Check(!Find("id", Texts({"a", "b"})).Of(kSoundType), "without a folder names alone are no files");
+    Check(!Find("who", Texts(Many(40, [](size_t i) { return std::string(i % 2 ? "a" : "b"); })), options).Of(kSoundType), "a category is not taken for files");
+    ColumnSampleOptions chosen = options;
+    chosen.label = "id";
+    Check(!Find("id", Texts({"a", "b"}), chosen).Of(kSoundType), "nor is the label");
+    Check(!Find("said", Texts({"a word", "b word"}), options).Of(kSoundType), "nor are texts");
     std::error_code ignored;
     std::filesystem::remove_all(folder, ignored);
 }

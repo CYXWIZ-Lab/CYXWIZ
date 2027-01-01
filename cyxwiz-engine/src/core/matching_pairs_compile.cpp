@@ -170,11 +170,11 @@ void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, co
     }
 
     // A pair is two parts of one row, and a third says which rows are the same.
-    if (!losses.empty() && dataset_node && !gui::IsPairedSpeechDataInput(*dataset_node) && config.loader_pins.Empty()) {
+    if (!losses.empty() && dataset_node && config.loader_pins.Empty()) {
         refuse(*losses.front(),
                Quoted(*losses.front()) + " learns which two parts of a row belong together, such as a recording and its "
-                   "text, and " + Quoted(*dataset_node) + " gives one part a row: open a table with both, or recordings "
-                   "with their texts as Paired speech, and give each part its own pin on the Data Loader",
+                   "text, and " + Quoted(*dataset_node) + " gives one part a row: open a table with a column for each, and "
+                   "give each its own pin on the Data Loader",
                errors::Compiler::InvalidConnectivity);
     } else if (!config.fields.empty()) {
         for (const gui::MLNode* layer : pairs) {
@@ -192,10 +192,8 @@ void GraphCompiler::CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, co
         for (const CompiledLoss& compiled : config.losses) {
             const gui::MLNode* loss = LossComparesPairs(compiled.type) ? NodeById(nodes, compiled.node_id) : nullptr;
             if (!loss || !LinkInto(links, LossTargetsPin(*loss))) continue;
-            // Rows of a table are the same thing by the values of any pin, two
-            // recordings by what is said in them.
-            const CompiledFieldPin* part = config.FieldNamed(compiled.target_part);
-            if (part && (config.loader_pins.OfTable() || part->type == kTextType)) continue;
+            // Rows are the same thing by the values of any pin.
+            if (config.FieldNamed(compiled.target_part)) continue;
             const CompiledFieldPin* text = config.FieldOfType(kTextType);
             refuse(*loss,
                    Quoted(*loss) + " \xC2\xB7 Same item says which rows are the same thing: wire the Data Loader's " +

@@ -23,11 +23,12 @@ namespace cyxwiz {
 // Whether a new Normalize reads audio. When `upstream_node_id` names the node
 // that feeds it (a step added after a node), what is upstream of that node
 // decides: an audio feature node (Spectrogram, Mel Spectrogram, MFCC, Audio
-// Augmentation) or an audio Data Input (audio or paired speech) there means
-// audio; a Data Input of another kind there, and none of audio, means not.
-// Otherwise (no upstream given, or nothing upstream says) the graph decides
-// as Compile does: the Data Input the run trains on (FindTrainingDataInput)
-// is audio; with none of known kind, the graph has an audio feature node.
+// Augmentation) or an audio Data Input there means audio; a Data Input of
+// another kind there, and none of audio, means not. Otherwise (no upstream
+// given, or nothing upstream says) the graph decides as Compile does: the Data
+// Input the run trains on (FindTrainingDataInput) is audio, or a table whose
+// sounds an audio feature node reads; with none of known kind, the graph has an
+// audio feature node.
 bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                             int upstream_node_id = -1);
 

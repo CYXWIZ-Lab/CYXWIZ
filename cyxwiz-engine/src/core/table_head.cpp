@@ -54,7 +54,8 @@ TableHead ReadCsvHead(const TableHeadSource& source) {
     parse.delimiter = source.format == "tsv" ? '\t' : source.delimiter;
     ApplyCsvQuoteChar(parse, source.quote_char);
     const auto reader = MakeStableCsvStreamingReader(
-        source.path, read, parse, MakeTabularCsvConvertOptions(ParseMissingValueTokens(source.missing_value_tokens), source.decimal_point));
+        source.path, read, parse,
+        MakeTabularCsvConvertOptions(ParseMissingValueTokens(source.missing_value_tokens), source.decimal_point, source.as_written));
     if (!reader.ok()) return Refused("The file cannot be read as a table: " + reader.status().message());
 
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches(1);

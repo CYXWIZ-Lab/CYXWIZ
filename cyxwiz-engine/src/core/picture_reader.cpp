@@ -14,13 +14,11 @@
 
 #include <algorithm>
 #include <array>
-#include <compare>
 #include <filesystem>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 namespace cyxwiz {
@@ -28,7 +26,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kUser = "PictureReader";
-constexpr uint32_t kNoPicture = std::numeric_limits<uint32_t>::max();
+constexpr uint32_t kNoPicture = kNoName;
 
 // The random steps of a pin of pictures, as words; empty when it has none.
 std::string RandomSteps(const PictureSteps& steps) {
@@ -46,19 +44,6 @@ bool AnotherPinDrawsOtherwise(const LoaderPins& pins, const PictureSteps& own) {
         const std::string other = RandomSteps(pin.second);
         return !other.empty() && other != mine;
     });
-}
-
-// A file as the column names it, in the order of its letters, large and small alike.
-struct NamedFile {
-    std::string letters, file;
-    uint32_t name = 0;
-    auto operator<=>(const NamedFile&) const = default;
-};
-
-// "A.png" and "a.png" are one file where the disk says so, which only such names ask.
-bool SameFile(const NamedFile& a, const NamedFile& b) {
-    std::error_code unknown;
-    return a.file == b.file || (a.letters == b.letters && std::filesystem::equivalent(PathFromText(a.file), PathFromText(b.file), unknown));
 }
 
 class PictureReader final : public TableReader {
@@ -165,41 +150,25 @@ public:
     }
 
 private:
-    // Each row's picture, and the files of the different ones, each once however
-    // its name is written and in an order of their own: tables and pins that name
-    // the same files share a prepared set. Opens no file.
+    // Each row's picture, and the files of the different ones (DifferentFiles).
+    // Opens no file.
     std::vector<std::string> NumberThePictures(const PartPreparation& preparation) {
-        std::unordered_map<std::string_view, uint32_t> numbers;
-        std::vector<std::string_view> names;
-        of_row_.assign(rows_, kNoPicture);
-        ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
-            if (!preparation.Uses(static_cast<size_t>(row))) return;
-            const std::string_view name = TrimmedCell(cell);
-            if (name.empty()) throw std::runtime_error(Here() + "row " + std::to_string(row) + " holds blanks and no name of a picture");
-            const auto [at, added] = numbers.try_emplace(name, static_cast<uint32_t>(names.size()));
-            if (added) names.push_back(at->first);
-            of_row_[static_cast<size_t>(row)] = at->second;
-        });
+        const std::vector<std::string_view> names = DifferentNames(Column(), preparation, of_row_);
+        if (preparation.stopped && preparation.stopped()) return {};
+        for (size_t row = 0; row < of_row_.size(); ++row)
+            if (of_row_[row] == kNoPicture && preparation.Uses(row))
+                throw std::runtime_error(Here() + "row " + std::to_string(row) + " holds blanks and no name of a picture");
         const std::filesystem::path folder = PathFromText(folder_);
-        std::vector<NamedFile> named(names.size());
-        for (uint32_t i = 0; i < named.size(); ++i) {
+        std::vector<std::string> paths(names.size());
+        for (size_t i = 0; i < names.size(); ++i) {
             const std::filesystem::path file = PathFromText(std::string(names[i]));
             if (folder_.empty() && !file.is_absolute())
                 throw std::runtime_error(Here() + "it names the picture '" + std::string(names[i].substr(0, 200)) +
                                          "', and the folder of the table's own file, where it is looked for, is not known. Write whole paths.");
-            NamedFile& one = named[i];
-            one.letters = one.file = PathText((folder / file).lexically_normal());
-            for (char& c : one.letters) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-            one.name = i;
+            paths[i] = PathText((folder / file).lexically_normal());
         }
-        std::sort(named.begin(), named.end());
-        std::vector<std::string> files;
-        std::vector<uint32_t> file_of(named.size());
-        const NamedFile* last = nullptr;
-        for (const NamedFile& one : named) {
-            if (!last || !SameFile(*last, one)) files.push_back(one.file), last = &one;
-            file_of[one.name] = static_cast<uint32_t>(files.size() - 1);
-        }
+        std::vector<uint32_t> file_of;
+        std::vector<std::string> files = DifferentFiles(std::move(paths), file_of);
         for (uint32_t& picture : of_row_)
             if (picture != kNoPicture) picture = file_of[picture];
         return files;

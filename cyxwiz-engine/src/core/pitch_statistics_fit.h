@@ -1,6 +1,6 @@
 #pragma once
 
-// Fitting the scale of a paired speech set's pitch on its recordings
+// Fitting the scale of the pitch of a set's recordings
 // (pitch_statistics.h). Apart from it because a saved model only reads the
 // scale back, and that needs no reader of recordings.
 

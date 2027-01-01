@@ -82,8 +82,8 @@ inline bool IsSoundLossType(gui::NodeType type) {
 }
 
 // The loss nodes that read each row's length (TOFIX251 251.14): MSE, L1,
-// Smooth L1 and Huber Loss take a padded target (a paired speech set's audio
-// or durations) and average over its real steps only. One list for Compile,
+// Smooth L1 and Huber Loss take a padded target (a Sound's or a Number list's
+// pin) and average over its real steps only. One list for Compile,
 // Properties and the code export; every other loss, extension losses too,
 // reads each position of its targets, the padding too. The sound losses
 // (251.21d) read each clip's own samples. The run finds them all by their SDK
@@ -98,13 +98,6 @@ inline bool LossReadsTargetLengths(gui::NodeType type) {
         default:
             return IsSoundLossType(type);
     }
-}
-
-// The words for a padded part's real steps: the audio's frames, a clean
-// clip's samples, the text's and the durations' tokens (the durations carry the
-// text's lengths).
-inline const char* PaddedPartStepsWord(const std::string& part) {
-    return part == "audio" ? "frames" : part == "clean" ? "samples" : "tokens";
 }
 
 // A regression loss node's `targets` parameter (TOFIX251 251.14, ruling Q4):

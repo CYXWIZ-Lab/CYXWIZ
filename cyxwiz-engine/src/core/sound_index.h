@@ -131,6 +131,22 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const DataRegistry::AudioDatas
                                                   const SoundIndexProgress& progress = {}, bool again = false,
                                                   int threads = 0, HeardSounds* heard = nullptr);
 
+// A table whose column `column` names the recordings (its type of data is
+// Sound); relative names lie in `folder`, the folder of the table's own file.
+struct TableSounds {
+    std::shared_ptr<arrow::Table> table;
+    std::string column;
+    std::string folder;
+    int sample_rate = 0;  // they are read at; 0: the one most of them have
+};
+// The index of the recordings that the rows name, each once, with the cells
+// beside it in the first row that names it: the columns of few values group the
+// recordings, and the first column of texts is what is said in them. A name
+// whose file is not there is a recording that cannot be read. Throws what
+// SoundsOfColumn does (sound_reader.h).
+std::shared_ptr<const SoundIndex> BuildSoundIndex(const TableSounds& sounds, const SoundIndexProgress& progress = {},
+                                                  bool again = false, int threads = 0);
+
 // The index as a table, a row per recording: path, file, label and label_name
 // (a set with classes), the other categories, text, seconds, sample_rate,
 // channels, level_db, peak_db, silence (the share of its length), clipped,

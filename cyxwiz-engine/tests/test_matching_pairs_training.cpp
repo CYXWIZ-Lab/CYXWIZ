@@ -1,6 +1,6 @@
 // A graph of two encoders that learns matching pairs trains, stops, resumes and
-// is tested (TOFIX222), through the Engine's own path: a paired speech set
-// registered as the loader registers it, the graph compiled, and the media
+// is tested (TOFIX222), through the Engine's own path: a table of sounds and
+// texts loaded as its Data Input loads it, the graph compiled, and the run's
 // recipe building the batcher and the run.
 //
 // The set and the graph are matching_pairs_run_test_util.h's: 64 tones whose
@@ -30,7 +30,6 @@
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/hyperparam_search_presentation.h"
 #include "../src/core/layer_capture_store.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/pair_recall_collector.h"
 #include "../src/core/run_measure.h"
@@ -70,7 +69,6 @@
 namespace fs = std::filesystem;
 namespace runs = cyxwiz::test::pair_runs;
 namespace paired = cyxwiz::test::paired_graph;
-using runs::Entry;
 using runs::Run;
 
 namespace {
@@ -101,7 +99,7 @@ cyxwiz::TrainingConfiguration Compiled(const std::string& form, const std::strin
     m.g.Node(m.g.speech).parameters["dataset_name"] = dataset;
     cyxwiz::TrainingConfiguration config = paired::Compile(m.g);
     Check(!config.HasErrors() && config.batch_size == batch && config.epochs == epochs,
-          form + " compiles on the registered set: " + paired::ErrorsOf(config));
+          form + " compiles on the loaded table: " + paired::ErrorsOf(config));
     config.early_stopping_patience = 0;
     config.save_best_checkpoint = false;  // the last weights, not a restored best
     return config;
@@ -287,13 +285,13 @@ bool Same(const std::vector<float>& resumed, const std::vector<float>& straight)
 // Best epoch and early stopping: a run whose recall gets no better (the texts
 // shuffled) ends early and gives back the epoch of the highest one, the first of
 // equal ones. Resumed one epoch after the best, it ends as it did.
-void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::path& folder) {
+void TestJudgedByRecall(const std::string& form, const fs::path& folder) {
     std::cout << form << ": judged by the mean recall of the Validation rows\n";
     auto config = Compiled(form, "shuffled", 30, kBatch);
     config.early_stopping_patience = 3;
     config.save_best_checkpoint = true;
     LogText log;
-    const Run run = runs::TrainPairs(entry, config, folder, [&](cyxwiz::TrainingExecutor& executor) {
+    const Run run = runs::TrainPairs(config, folder, [&](cyxwiz::TrainingExecutor& executor) {
         executor.SetRunFolder(folder / "run");
         executor.EnableResumeCheckpoints({"shuffled"}, 1000);
     });
@@ -342,7 +340,7 @@ void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::p
     fs::create_directories(folder / "resumed");
     for (const std::string& name : {after, kept})
         fs::copy(folder / "run" / name, folder / "resumed" / name, fs::copy_options::recursive);
-    const Run resumed = runs::TrainPairs(entry, config, folder, [&](cyxwiz::TrainingExecutor& executor) {
+    const Run resumed = runs::TrainPairs(config, folder, [&](cyxwiz::TrainingExecutor& executor) {
         executor.SetResumeFrom(folder / "resumed" / after);
         executor.EnableResumeCheckpoints({"shuffled"}, 1000);
     });
@@ -363,7 +361,7 @@ void TestJudgedByRecall(const std::string& form, const Entry& entry, const fs::p
 
 // A Stop after the training, in the held-out test: the run keeps its training and
 // has no test, neither a part of a loss nor "nothing to find".
-void TestStoppedInItsTest(const Entry& entry, const fs::path& folder) {
+void TestStoppedInItsTest(const fs::path& folder) {
     std::cout << "stopped in its held-out test\n";
     auto config = Compiled("sigmoid", "pairs", 2, kBatch);
     config.save_best_checkpoint = true;
@@ -376,7 +374,7 @@ void TestStoppedInItsTest(const Entry& entry, const fs::path& folder) {
     });
     auto& sinks = spdlog::default_logger()->sinks();
     sinks.push_back(stops);
-    const Run run = runs::TrainPairs(entry, config, folder, [&](cyxwiz::TrainingExecutor& executor) { running = &executor; });
+    const Run run = runs::TrainPairs(config, folder, [&](cyxwiz::TrainingExecutor& executor) { running = &executor; });
     sinks.erase(std::remove(sinks.begin(), sinks.end(), stops), sinks.end());
     const auto& m = run.metrics;
     size_t tested = 0, said = 0;
@@ -409,10 +407,10 @@ struct Hand {
 
 // The rows' mean loss of a part: every batch by a loss made for it alone, given
 // that batch's own lengths.
-Hand ByHand(const Run& run, const Entry& entry, const std::string& form, cyxwiz::BatcherPhase phase, int batch_size) {
+Hand ByHand(const Run& run, const std::string& form, cyxwiz::BatcherPhase phase, int batch_size) {
     Hand out;
     const auto& config = run.trained->config;
-    const auto batcher = runs::PairsBatcher(entry, config, batch_size);
+    const auto batcher = runs::PairsBatcher(config, batch_size);
     run.model->SetTraining(false);
     batcher->SetPhase(phase);
     batcher->Reset();
@@ -502,13 +500,13 @@ std::string SizesText(const Hand& hand) {
 
 // Batches of 6: Train ends with one of 2, Validation and Test with one of 4,
 // whose texts are shorter than those of the batch before it.
-void TestLossesByHand(const std::string& form, const Entry& entry, const fs::path& folder) {
+void TestLossesByHand(const std::string& form, const fs::path& folder) {
     std::cout << form << ": the validation and Run Test losses, counted by hand\n";
     const auto config = Compiled(form, "repeated", 3, 6);
-    const Run run = runs::TrainPairs(entry, config, folder);
+    const Run run = runs::TrainPairs(config, folder);
     if (!run.Completed() || !run.model) return Check(false, "it trains: " + run.Status());
-    const Hand validation = ByHand(run, entry, form, cyxwiz::BatcherPhase::Val, 6);
-    const Hand test = ByHand(run, entry, form, cyxwiz::BatcherPhase::Test, 6);
+    const Hand validation = ByHand(run, form, cyxwiz::BatcherPhase::Val, 6);
+    const Hand test = ByHand(run, form, cyxwiz::BatcherPhase::Test, 6);
     Check(validation.rows == 16 && validation.sizes.back() == 4 && test.rows == 16 && test.repeated == 2,
           "Validation in batches of " + SizesText(validation) + ", Test in " + SizesText(test) +
               ", two rows of one of its batches the same text");
@@ -523,7 +521,7 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
     CheckRecalls(run.metrics.val_measure, validation, "the last validation");
     CheckRecalls(run.metrics.test_measure, test, "the held-out test");
 
-    cyxwiz::TestExecutor tester(run.trained->config, cyxwiz::AudioTrainingRecipe(entry).make_test);
+    cyxwiz::TestExecutor tester(run.trained->config, cyxwiz::test::RecipeOf(run.trained->config).make_test);
     tester.SetModel(run.model);
     tester.SetTrainedRun(*run.trained);
     tester.Test(6);
@@ -575,10 +573,10 @@ void TestLossesByHand(const std::string& form, const Entry& entry, const fs::pat
 // compares the texts themselves on the device. Rows of numbers drawn here, not a
 // model's, scored twice: every row's loss must be the same, the last batch's too,
 // and a number of its own for each row must change it where a text repeats.
-void TestItemNumbers(const Entry& entry) {
+void TestItemNumbers() {
     std::cout << "the batcher's numbers of the same items\n";
     const auto config = Compiled("softmax", "repeated", 1, 6);
-    const auto batcher = runs::PairsBatcher(entry, config, 6);
+    const auto batcher = runs::PairsBatcher(config, 6);
     std::mt19937 random(3);
     std::vector<int64_t> all_rows;
     for (const auto phase : {cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
@@ -672,7 +670,7 @@ runs::Weights StateIn(const fs::path& checkpoint, const cyxwiz::TrainingConfigur
     return out;
 }
 
-void TestResumes(const std::string& form, const Entry& entry, const Run& straight, const fs::path& work) {
+void TestResumes(const std::string& form, const Run& straight, const fs::path& work) {
     std::cout << form << ": stopped and resumed\n";
     // Epoch 3 after its second step, and the end of epoch 2.
     std::string inside, boundary;
@@ -700,7 +698,7 @@ void TestResumes(const std::string& form, const Entry& entry, const Run& straigh
         const fs::path folder = work / ("from-" + name);
         fs::create_directories(folder);
         fs::copy(work / "straight" / name, folder / name, fs::copy_options::recursive);
-        const Run resumed = runs::TrainPairs(entry, config, folder, [&](cyxwiz::TrainingExecutor& executor) {
+        const Run resumed = runs::TrainPairs(config, folder, [&](cyxwiz::TrainingExecutor& executor) {
             executor.SetResumeFrom(folder / name);
             executor.EnableResumeCheckpoints({"pairs"}, 1000, 2);
         });
@@ -727,7 +725,7 @@ void TestResumes(const std::string& form, const Entry& entry, const Run& straigh
 
 // A trial of a hyperparameter search: Train's recipe on the graph, scored by the
 // mean recall of the epoch Train would keep.
-void TestTrial(const Entry& entry) {
+void TestTrial() {
     std::cout << "a trial of a hyperparameter search\n";
     paired::MatchingPairs m = runs::PairsGraph("softmax", 6, kBatch);
     m.g.Node(m.g.speech).parameters["dataset_name"] = "shuffled";
@@ -738,7 +736,7 @@ void TestTrial(const Entry& entry) {
     setup.launched.early_stopping_patience = 0;
     setup.launched.save_best_checkpoint = true;
     setup.launched.model_seed = setup.launched.dataloader_seed = 7;  // as TrainPairs sets them
-    setup.recipe = cyxwiz::AudioTrainingRecipe(entry);
+    setup.recipe = cyxwiz::test::RecipeOf(setup.launched);
     const auto choices = cyxwiz::search_presentation::Objectives(&setup.launched);
     cyxwiz::SearchConfig search;
     cyxwiz::search_presentation::StartObjective(search, choices, {});
@@ -762,7 +760,7 @@ void TestTrial(const Entry& entry) {
           "a trial has the recall and the loss of one of its epochs: " + shown + " " + trial.error);
     // The epoch Train keeps: the same run through Train's executor.
     auto config = setup.launched;
-    const Run run = runs::TrainPairs(entry, config, fs::temp_directory_path() / "cyxwiz_pairs_trial_run");
+    const Run run = runs::TrainPairs(config, fs::temp_directory_path() / "cyxwiz_pairs_trial_run");
     Check(run.metrics.best_val_measure == trial.score.val_measure &&
               run.metrics.best_measure_epoch > 0 &&
               losses[static_cast<size_t>(run.metrics.best_measure_epoch - 1)] == trial.score.val_loss &&
@@ -772,14 +770,13 @@ void TestTrial(const Entry& entry) {
     fs::remove_all(fs::temp_directory_path() / "cyxwiz_pairs_trial_run", ignored);
 }
 
-void TestForm(const std::string& form, const Entry& pairs, const Entry& shuffled, const Entry& repeated,
-              const fs::path& work) {
+void TestForm(const std::string& form, const fs::path& work) {
     const auto config = Compiled(form, "pairs", kEpochs, kBatch);
     Run straight;
     std::vector<std::string> log;
     {
         LogText text;
-        straight = runs::TrainPairs(pairs, config, work / "straight", [&](cyxwiz::TrainingExecutor& executor) {
+        straight = runs::TrainPairs(config, work / "straight", [&](cyxwiz::TrainingExecutor& executor) {
             cyxwiz::TrainingExecutor::LayerSnapshotSchedule snapshots;
             snapshots.every_epochs = kEpochs;
             snapshots.source_count = 4;
@@ -789,13 +786,13 @@ void TestForm(const std::string& form, const Entry& pairs, const Entry& shuffled
         });
         log = text.Lines();
     }
-    const Run chance = runs::TrainPairs(shuffled, Compiled(form, "shuffled", kEpochs, kBatch), work / "shuffled");
+    const Run chance = runs::TrainPairs(Compiled(form, "shuffled", kEpochs, kBatch), work / "shuffled");
     TestLearns(form, straight, chance);
     if (!straight.Completed()) return;
     TestNoAccuracy(form, straight, log, config, work / "straight");
-    TestJudgedByRecall(form, shuffled, work / "judged");
-    TestLossesByHand(form, repeated, work / "by_hand");
-    TestResumes(form, pairs, straight, work);
+    TestJudgedByRecall(form, work / "judged");
+    TestLossesByHand(form, work / "by_hand");
+    TestResumes(form, straight, work);
 }
 
 }  // namespace
@@ -810,14 +807,13 @@ int main() {
     const cyxwiz::ScopedDebugRunRootOverrideForTesting saved_runs(root / "saved_runs");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
-        const Entry pairs = runs::WritePairs(root / "pairs");
-        const Entry shuffled = runs::WritePairs(root / "shuffled", true);
-        const Entry repeated = runs::WritePairs(root / "repeated", false, true);
-        const runs::Registered a("pairs", pairs), b("shuffled", shuffled), c("repeated", repeated);
-        TestItemNumbers(repeated);
-        TestTrial(shuffled);
-        TestStoppedInItsTest(pairs, root / "stopped");
-        for (const std::string form : {"softmax", "sigmoid"}) TestForm(form, pairs, shuffled, repeated, root / form);
+        const runs::Registered pairs("pairs", runs::WritePairs(root / "pairs"));
+        const runs::Registered shuffled("shuffled", runs::WritePairs(root / "shuffled", true));
+        const runs::Registered repeated("repeated", runs::WritePairs(root / "repeated", false, true));
+        TestItemNumbers();
+        TestTrial();
+        TestStoppedInItsTest(root / "stopped");
+        for (const std::string form : {"softmax", "sigmoid"}) TestForm(form, root / form);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

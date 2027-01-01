@@ -434,12 +434,12 @@ int main(int argc, char** argv) {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "text" || category == "image" || category == "audio" || category == "paired_speech";
+        return category == "text" || category == "image" || category == "audio";
     };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
         if (category == "text") return cyxwiz::PreprocessingDomain::Text;
         if (category == "image") return cyxwiz::PreprocessingDomain::Image;
-        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        if (category == "audio") return cyxwiz::PreprocessingDomain::Audio;
         if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
         return cyxwiz::PreprocessingDomain::Tabular;
     };

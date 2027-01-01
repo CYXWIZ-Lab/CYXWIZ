@@ -483,7 +483,7 @@ void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts, bool who
     if (parts.empty()) return;
     if (const auto meta = field->metadata()) {
         const auto policy = meta->Get("cyxwiz.partition.method").ValueOr("");
-        if (policy == "By class" || policy == "Quantile bins" || policy == "Shuffled" || policy == "Ordered")
+        if (policy == "By class" || policy == "Quantile bins" || policy == "Shuffled" || policy == "Ordered" || policy == "Grouped")
             facts.policy = policy;
     }
     facts.assigned.assign(3, 0);

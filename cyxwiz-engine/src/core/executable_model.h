@@ -73,9 +73,8 @@ public:
     virtual ~IExecutableModel() = default;
 
     virtual Tensor Forward(const Tensor& input) = 0;
-    // A batch from a source with several named parts (Batch::fields, a
-    // paired speech set; TOFIX251 251.13): each part bound as an input on its
-    // own pin. A model that takes one input refuses it (Compile builds a graph
+    // A batch from a source with several named parts (Batch::fields, TOFIX251
+    // 251.13): each part bound as an input on its own pin. A model that takes one input refuses it (Compile builds a graph
     // model for such a source).
     virtual Tensor ForwardFields(const Batch& /*batch*/) {
         throw std::runtime_error("this model takes one input; the batch has named parts");

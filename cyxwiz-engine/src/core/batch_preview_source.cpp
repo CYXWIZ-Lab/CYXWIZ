@@ -6,6 +6,7 @@
 #include "audio_manifest.h"
 #include "data_loader_presentation.h"
 #include "data_registry.h"
+#include "data_types.h"
 #include "debug_sample_source.h"
 #include "graph_topology_utils.h"
 #include "image_batchers.h"
@@ -13,8 +14,8 @@
 #include "node_value_reader.h"
 #include "normalize_from_training.h"
 #include "parquet_backed_dataset.h"
+#include "part_reader.h"
 #include "path_text.h"
-#include "recordings_batcher.h"
 #include "run_pins.h"
 #include "sequence_arrow_batcher.h"
 #include "sparse_feature_dataset.h"
@@ -142,21 +143,15 @@ private:
         manifest_ = sounds.manifest;
         folder_ = sounds.folder_path;
         files_ = sounds.files;
-        if (sounds.paired) {
-            auto recordings = MakeRecordingsBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config));
-            ApplyAudioInputShape(recordings->FeatureShape(), config);
-            batcher_ = std::move(recordings);
-        } else {
-            std::shared_ptr<const LabelPolicy> labels;
-            auto clips = MakeAudioTrainingBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config), &labels);
-            if (clips->GetNumSamples() == 0) {
-                why = "The recordings hold none that training can read.";
-                return false;
-            }
-            ApplyAudioInputShape(clips->FeatureShape(), config);
-            (void)ReadAugmentationRecordings(*clips, config);
-            batcher_ = std::move(clips);
+        std::shared_ptr<const LabelPolicy> labels;
+        auto clips = MakeAudioTrainingBatcher(sounds, config, config.batch_size, AudioTrainingSplit(config), &labels);
+        if (clips->GetNumSamples() == 0) {
+            why = "The recordings hold none that training can read.";
+            return false;
         }
+        ApplyAudioInputShape(clips->FeatureShape(), config);
+        (void)ReadAugmentationRecordings(*clips, config);
+        batcher_ = std::move(clips);
         batcher_->PrepareData(stopped);
         (void)batcher_->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), stopped);
         return true;
@@ -178,7 +173,7 @@ private:
         const std::string& name = config.dataset_name;
         const std::string& label = config.dataset_roles.train.label_column;
         const auto memory = registry.GetArrowDataset(name);
-        if (config.loader_pins.OfTable()) return OpenPins(memory, label, stopped, why);
+        if (!config.loader_pins.Empty()) return OpenPins(memory, label, stopped, why);
         if (memory) {
             set_ = BuildArrowTrainingBatchers(config, memory, label, config.batch_size);
             // A run converts the whole table once and keeps it, on the device when
@@ -337,28 +332,22 @@ private:
             part.steps = shape[1];
             part.values_a_step = part.steps > 0 ? std::max<size_t>(1, a_row / part.steps) : 1;
         }
-        // The pin's type says how a cell is shown; a recording's features and a
-        // picture's pixels are shown as the file they come from.
-        const DataPin* pin = manifest_ && manifest_->paired ? PinNamed(name) : nullptr;
-        const auto holds = [&](const char* type) { return !label && pin && pin->type == type; };
+        // A recording's features and a picture's pixels are shown as the file
+        // they come from; a table's cell that names a file, as its type shows one.
         const DataPin* of_table = pins_ && !label ? PinNamed(name) : nullptr;
-        const PartReader* pictures = of_table && of_table->type == kPictureType ? pins_->Find(name) : nullptr;
-        const bool from_file = !label && (pictures || image_paths_ || (manifest_ && !manifest_->paired) || holds(kSoundType));
-        const bool words = holds(kTextType), speaker = holds(kCategoryType);
+        const auto type = of_table ? TypesOfData::Instance().Find(of_table->type) : nullptr;
+        const PartReader* named = type && (type->preview == Preview::Picture || type->preview == Preview::Sound) ? pins_->Find(name) : nullptr;
+        const bool from_file = !label && (named || image_paths_ || manifest_);
         const std::vector<std::string> texts = label ? std::vector<std::string>() : TextsOf(name, out.row_ids);
-        part.preview = from_file ? (pictures || image_paths_ ? Preview::Picture : Preview::Sound) : words || !texts.empty() ? Preview::Text : Preview::Value;
+        part.preview = from_file ? (named ? type->preview : image_paths_ ? Preview::Picture : Preview::Sound) : !texts.empty() ? Preview::Text : Preview::Value;
         // Read from the device only when a cell shows its numbers.
-        const void* data = shown > 0 && !from_file && !words && !speaker && texts.empty() ? values.ReadData() : nullptr;
+        const void* data = shown > 0 && !from_file && texts.empty() ? values.ReadData() : nullptr;
         for (size_t r = 0; r < shown; ++r) {
             const int64_t row = r < out.row_ids.size() ? out.row_ids[r] : -1;
-            const AudioManifestRow* recording = manifest_ && row >= 0 && static_cast<size_t>(row) < manifest_->rows.size()
-                                                    ? &manifest_->rows[static_cast<size_t>(row)] : nullptr;
             Cell cell;
             if (from_file) {
-                cell.file = pictures && row >= 0 ? PathFromText(pictures->FileOfRow(static_cast<size_t>(row))) : FileOf(row);
+                cell.file = named && row >= 0 ? PathFromText(named->FileOfRow(static_cast<size_t>(row))) : FileOf(row);
                 cell.text = r < texts.size() ? texts[r] : row < 0 ? std::string() : batcher_->SourceSampleName(static_cast<size_t>(row));
-            } else if (words || speaker) {
-                if (recording) cell.text = words ? recording->text : recording->speaker;
             } else if (!texts.empty()) {
                 if (r < texts.size()) cell.text = texts[r];
             } else {

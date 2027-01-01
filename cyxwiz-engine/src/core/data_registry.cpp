@@ -939,7 +939,8 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
     char decimal_point,
     bool use_threads,
     const CsvProgressCallback& progress_callback,
-    char quote_char) {
+    char quote_char,
+    const std::vector<std::string>& as_written) {
 
     std::string unique_name = GenerateUniqueName(name.empty() ? fs::path(path).stem().string() : name);
 
@@ -1002,7 +1003,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
         ApplyCsvQuoteChar(parse_options, quote_char);
 
         auto convert_options = MakeTabularCsvConvertOptions(
-            missing_value_tokens, decimal_point);
+            missing_value_tokens, decimal_point, as_written);
         convert_options.include_columns = selected_columns;
 
         // Handle header
@@ -1235,7 +1236,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
     const CsvProgressCallback& progress_callback,
     std::string* load_status,
     const std::string& cache_directory,
-    char quote_char) {
+    char quote_char,
+    const std::vector<std::string>& as_written) {
 
     if (load_status) load_status->clear();
 
@@ -1275,7 +1277,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
                 signature += std::to_string(column.size()) + ":" + column + ";";
             }
             return signature;
-        }();
+        }() +
+        (as_written.empty() ? std::string() : "|written=" + MissingValueTokensSignature(as_written));
     const std::string cache_path = ParquetBackedDataset::GetCacheFilePath(
         path, cache_signature, cache_directory);
     const bool cache_is_fresh =
@@ -1339,7 +1342,7 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
         auto dataset = LoadCSVToArrow(path, name, has_header, delimiter,
                                       skip_rows, max_rows, missing_value_tokens,
                                       selected_columns, decimal_point,
-                                      use_threads, progress_callback, quote_char);
+                                      use_threads, progress_callback, quote_char, as_written);
         if (!dataset) {
             // LoadCSVToArrow only publishes after parsing succeeds, so an
             // earlier valid registration remains available on failure.
@@ -1413,7 +1416,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
                                                        use_threads,
                                                        progress_callback,
                                                        quote_char,
-                                                       &observer)) {
+                                                       &observer,
+                                                       as_written)) {
             spdlog::error("LoadTabularCSV: CSV-to-Parquet conversion failed for '{}'", path);
             return TabularLoadBackend::Failed;
         }

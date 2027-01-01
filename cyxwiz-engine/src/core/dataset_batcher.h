@@ -67,8 +67,8 @@ struct BatchInspectionMetadata {
 
 /**
  * A named part of a batch from a source with several (TOFIX251 251.12, D7):
- * a paired speech set's "text", "speaker", "durations" and "audio". Its rows
- * are the batch's rows, in order; which field a graph reads as a model input
+ * what one pin of the Data Loader gives ("text", "speaker"). Its rows are the
+ * batch's rows, in order; which field a graph reads as a model input
  * and which as a target is the graph's (its pins), not the batcher's.
  */
 struct BatchField {
@@ -133,7 +133,7 @@ struct Batch {
     // when the batch was made.
     bool last = false;
     LoaderSample loader;
-    // A source with several named parts (paired speech) puts each here, with
+    // A source with several named parts (a table's pins) puts each here, with
     // its own lengths, and leaves data, labels and lengths empty. Empty for
     // every other batch, whose one input stays `data`.
     std::vector<BatchField> fields;
@@ -375,8 +375,8 @@ public:
         error = "this data is not read from a table by row";
         return false;
     }
-    // Which source rows are the same item by a named part (TOFIX222: a paired
-    // speech set's text): a number for each of `rows` (Batch::row_ids), equal
+    // Which source rows are the same item by a named part (TOFIX222: the texts
+    // of recordings): a number for each of `rows` (Batch::row_ids), equal
     // for rows whose values of `part` are equal, as a Matching Pairs Loss
     // compares them in a batch. False, with `error`, when the batcher does not
     // number that part or knows no such row.

@@ -266,14 +266,16 @@ set(ENGINE_SOURCES
     src/core/data_types.cpp
     src/core/data_parts.cpp
     src/core/part_reader.cpp
+    src/core/counted_list_reader.cpp
     src/core/picture_reader.cpp
+    src/core/sound_reader.cpp
+    src/core/column_check.cpp
     src/core/data_columns_presentation.cpp
     src/core/table_head.cpp
     src/core/data_loader_presentation.cpp
     src/core/data_loader_facts.cpp
     src/core/batch_view_presentation.cpp
     src/core/batch_preview_source.cpp
-    src/core/recordings_batcher.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
@@ -6726,6 +6728,22 @@ target_link_libraries(test_picture_reader PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_picture_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_picture_reader)
 
+# ===== Test: a column that names sound files, read by a Sound pin: the batches of a set of sounds, bit for bit; lists counted in a sound (TOFIX222) =====
+add_executable(test_sound_reader
+    tests/test_sound_reader.cpp
+)
+target_link_libraries(test_sound_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_reader)
+
+# ===== Test: what Apply finds in the cells of a table's columns, each type's own check, one of a type from outside (TOFIX222) =====
+add_executable(test_column_check
+    tests/test_column_check.cpp
+)
+target_link_libraries(test_column_check PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_column_check PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_column_check)
+
 # ===== Test: the batches of a Data Loader's pins: a part a pin, the order of the rows, resume, refusals, a type from outside (TOFIX222) =====
 add_executable(test_pins_batcher
     tests/test_pins_batcher.cpp
@@ -6850,12 +6868,21 @@ target_link_libraries(test_table_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} i
 configure_training_executor_harness(test_table_loader)
 
 # ===== Test: the batches of recordings with their texts: a table of Sound, Text, Category and Number list pins, order, resume, refusals (TOFIX251 251.12, TOFIX222) =====
-add_executable(test_recordings_batcher
-    tests/test_recordings_batcher.cpp
+add_executable(test_sounds_beside_texts
+    tests/test_sounds_beside_texts.cpp
 )
-target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-engine-lib)
-target_link_libraries(test_recordings_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
-configure_training_executor_harness(test_recordings_batcher)
+target_link_libraries(test_sounds_beside_texts PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sounds_beside_texts PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sounds_beside_texts)
+
+# ===== Test: the batches of the speech and matching-pairs examples, and of a file of one's own, as recorded (TOFIX222) =====
+add_executable(test_sound_batches_recorded
+    tests/test_sound_batches_recorded.cpp
+)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+target_compile_definitions(test_sound_batches_recorded PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+configure_training_executor_harness(test_sound_batches_recorded)
 
 # ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
 add_executable(test_speech_training
@@ -11479,6 +11506,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_data_parts
     test_part_reader
     test_picture_reader
+    test_sound_reader
+    test_column_check
     test_pins_batcher
     test_pins_training
     test_picture_pins
@@ -11494,7 +11523,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_row_order
     test_media_loader
     test_table_loader
-    test_recordings_batcher
+    test_sounds_beside_texts
+    test_sound_batches_recorded
     test_speech_training
     test_matching_pairs_training
     test_matching_pairs_model

@@ -1,5 +1,5 @@
-// The batches of recordings with their texts (TOFIX251 251.12, a table's pins
-// since TOFIX222): text, speaker, audio and durations, each filled up at the
+// The batches of a table of recordings and what is said in them (TOFIX251
+// 251.12, TOFIX222): text, speaker, audio and durations, each filled up at the
 // end to the batch's longest row with its own lengths, and the batch's
 // one-input parts (data, labels, lengths) left empty. Checked row by row
 // against what the parts give on their own: the text ids are
@@ -14,12 +14,10 @@
 // from the epoch's seed alone, a resumed epoch skipped by place (no row read)
 // and then as the straight run. The fitted steps in order (characters, speaker
 // names, per-bin statistics), given back to a batcher that may not fit, and
-// refused when missing or of another case. Refused by name: an entry that is
-// not paired, a clip mode other than Whole, no feature node, the Audio
-// Augmentation, Normalize per clip, durations more than 2 frames off (the
-// first rows by line), with a Monotonic Alignment in the graph a row with fewer
-// Mel frames than characters (A7, the first by line; TOFIX251 251.16a), and
-// with the speaker pin wired, a Validation or Test speaker the Train rows lack.
+// refused when missing or of another case. Refused by name: no feature node, the
+// Audio Augmentation, Normalize per clip, durations more than 2 frames off (the
+// first rows by number), and with the speaker pin wired, a Validation or Test
+// speaker the Train rows lack.
 //
 // With pitch (TOFIX251 251.20b): the two fields on the audio's frames, scaled
 // by the voiced frames of the Train rows, each speaker's or the whole set's,
@@ -31,11 +29,10 @@
 #include "oracle/oracle_test.h"
 #include "recordings_run_test_util.h"
 
-#include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_manifest.h"
-#include "../src/core/data_registry.h"
+#include "../src/core/counted_list_reader.h"
+#include "../src/core/data_types.h"
 #include "../src/core/fitted_step.h"
-#include "../src/core/media_row_filter.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
@@ -50,16 +47,18 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
-using Batcher = std::shared_ptr<cyxwiz::RecordingsBatcher>;
+using Batcher = std::shared_ptr<cyxwiz::PinsBatcher>;
+using cyxwiz::test::BatchesOf;
 using cyxwiz::test::LearnedBy;
 using cyxwiz::test::LearnedOfRecordings;
+using cyxwiz::test::Recordings;
 using cyxwiz::test::RecordingsOf;
 using cyxwiz::test::RecordingsRun;
 
@@ -84,6 +83,7 @@ std::string ThrownBy(const std::function<void()>& call) {
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
 constexpr int kRate = 8000;
+constexpr size_t kBins = 16;  // of the Mel
 const std::vector<std::string> kTexts = {"The cat", "a dog",    "Hello there", "ok",      "bird song", "Sea",
                                          "go home", "red",      "Blue sky",    "x y z",   "Mind",      "fin"};
 const std::vector<std::string> kSpeakers = {"ann", "bob", "cid", "dee"};
@@ -95,7 +95,7 @@ cyxwiz::AudioPreprocessingConfig Mel() {
     mel.spec.sample_rate = kRate;
     mel.spec.n_fft = 256;
     mel.spec.hop_length = 64;
-    mel.spec.n_mels = 16;
+    mel.spec.n_mels = static_cast<int>(kBins);
     mel.spec.power = 2.0f;
     mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
     mel.spec.top_db = 80.0f;
@@ -134,49 +134,39 @@ struct SetShape {
     bool speakers = true;
     bool durations = true;
     std::map<size_t, int> off;  // row -> frames its durations are off by (default: row 1 one short, row 2 two over)
-    cyxwiz::AudioDurationsCount count;  // what the column's numbers count
-    int per_frame = 1;                  // of them in a Mel frame
+    std::map<std::string, std::string> counted = {{"counted_in", "mel_frames"}};  // what the column's numbers count
+    int per_frame = 1;                                                            // of them in a Mel frame
     double sounding = 1.0;              // the part of each recording that sounds; the rest is silence
     size_t times = 1;                   // each text this many times over, and four times this many samples past 1
 };
 
 // Twelve tones at 8 kHz of 0.25 to 0.8 s with their texts, four speakers
-// (row r has speaker r % 4), in a pipe file with a header.
-Entry WriteSet(const fs::path& folder, const SetShape& shape) {
-    fs::create_directories(folder);
-    std::ofstream out(folder / "metadata.csv", std::ios::binary);
-    out << "file|text" << (shape.speakers ? "|speaker" : "") << (shape.durations ? "|durations" : "") << "\n";
+// (row r has speaker r % 4), whose rows stay together.
+Recordings WriteSet(const fs::path& folder, const SetShape& shape) {
+    Recordings set;
+    set.folder = folder;
+    set.rate = kRate;
+    set.counted = shape.counted;
     for (size_t r = 0; r < kTexts.size(); ++r) {
-        const std::string name = "wavs/r" + std::to_string(r) + ".wav";
+        set.files.push_back("wavs/r" + std::to_string(r) + ".wav");
         std::vector<float> sound = cyxwiz::test::Tone(Samples(r) * (shape.times > 1 ? 4 * shape.times : 1), ToneHz(r), kRate,
                                                       0.1 + 0.05 * static_cast<double>(r % 5));
         std::fill(sound.begin() + static_cast<std::ptrdiff_t>(shape.sounding * static_cast<double>(sound.size())), sound.end(), 0.0f);
-        cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate, sound);
-        out << name << '|';
-        for (size_t i = 0; i < shape.times; ++i) out << kTexts[r];
-        if (shape.speakers) out << '|' << kSpeakers[r % kSpeakers.size()];
+        cyxwiz::test::WriteAudio(folder / set.files.back(), cyxwiz::test::kWav, kRate, sound);
+        std::string said;
+        for (size_t i = 0; i < shape.times; ++i) said += kTexts[r];
+        set.texts.push_back(said);
+        if (shape.speakers) set.speakers.push_back(kSpeakers[r % kSpeakers.size()]);
         if (shape.durations) {
             const auto found = shape.off.find(r);
             const int off = found != shape.off.end() ? found->second : r == 1 ? -1 : r == 2 ? 2 : 0;
             std::vector<int32_t> cell = Durations(r, off);
             for (int32_t& d : cell) d *= shape.per_frame;
-            out << '|' << cyxwiz::SpeechDurationsText(cell);
+            set.durations.push_back(cyxwiz::SpeechDurationsText(cell));
         }
-        out << "\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = shape.durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
-    entry.durations_count = shape.count;
-    if (shape.speakers) entry.group_col = "speaker";
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    if (shape.speakers) set.group = "speaker";
+    return cyxwiz::test::Filled(std::move(set));
 }
 
 const cyxwiz::SampleSplitSettings kSplit{0.5f, 0.25f, 0.25f, false, 5};
@@ -227,19 +217,41 @@ size_t Width(size_t longest_row, size_t longest, size_t multiple, size_t above) 
 }
 
 // The texts of `rows` as the model reads them.
-cyxwiz::SpeechTokenIds Encoded(const cyxwiz::AudioManifest& manifest, const std::vector<size_t>& rows,
-                               const cyxwiz::CharacterVocabulary& vocabulary, cyxwiz::SpeechUnknownCharacters* unknown = nullptr) {
-    std::vector<std::string> texts;
-    for (const size_t row : rows) texts.push_back(manifest.rows[row].text);
+cyxwiz::SpeechTokenIds Encoded(const Recordings& set, const std::vector<size_t>& rows, const cyxwiz::CharacterVocabulary& vocabulary,
+                               cyxwiz::SpeechUnknownCharacters* unknown = nullptr) {
+    std::vector<std::string> texts = set.TextsOf(rows);
+    for (std::string& text : texts) text = cyxwiz::NormalizeSpeechText(text, set.lowercase);
     return cyxwiz::EncodeSpeechText(texts, vocabulary, unknown);
+}
+
+std::vector<size_t> EveryRow() {
+    std::vector<size_t> rows(kTexts.size());
+    std::iota(rows.begin(), rows.end(), size_t{0});
+    return rows;
+}
+
+// The rows' speakers by their place in `names`; -1: it is not there.
+std::vector<int32_t> SpeakerIds(const Recordings& set, const std::vector<size_t>& rows, const std::vector<std::string>& names) {
+    std::vector<int32_t> ids;
+    for (const size_t row : rows) {
+        const auto at = std::find(names.begin(), names.end(), set.speakers.empty() ? std::string() : set.speakers[row]);
+        ids.push_back(at == names.end() ? -1 : static_cast<int32_t>(at - names.begin()));
+    }
+    return ids;
+}
+
+const cyxwiz::PreparedAudioSet& SoundsIn(const cyxwiz::PinsBatcher& batcher) { return *cyxwiz::PreparedSoundsOf(batcher.Find(cyxwiz::kSpeechAudioField)); }
+const cyxwiz::PreparedAudioSet& PitchIn(const cyxwiz::PinsBatcher& batcher) { return *cyxwiz::PreparedPitchOf(batcher.Find(cyxwiz::kSpeechAudioField)); }
+// Where the prepared set has a row's recording.
+size_t Place(const cyxwiz::PreparedAudioSet& prepared, const Recordings& set, size_t row) {
+    return static_cast<size_t>(prepared.RowOf(set.Sounds()->of_row.at(row)));
 }
 
 // Every field of `b` against what its rows give on their own, by what the run
 // learned; `scale`: the per-bin statistics the audio was scaled by (null: as
 // prepared). Returns the first fault, empty when there is none.
-std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batcher, const LearnedOfRecordings& learned,
-                  const Entry& entry, const cyxwiz::AudioBinStatistics* scale) {
-    const cyxwiz::AudioManifest& manifest = *entry.manifest;
+std::string Fault(const cyxwiz::Batch& b, const cyxwiz::PinsBatcher& batcher, const LearnedOfRecordings& learned,
+                  const Recordings& recordings, const cyxwiz::AudioBinStatistics* scale) {
     const size_t n = b.size;
     if (n == 0 || b.row_ids.size() != n) return "no rows";
     if (!b.data.Shape().empty() || !b.labels.Shape().empty() || b.HasLengths()) return "the one-input parts are not empty";
@@ -257,13 +269,12 @@ std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batch
     const auto* text = b.FindField(cyxwiz::kSpeechTextField);
     const auto* audio = b.FindField(cyxwiz::kSpeechAudioField);
     std::vector<size_t> rows(b.row_ids.begin(), b.row_ids.end());
-    const auto ids = Encoded(manifest, rows, *learned.vocabulary);
+    const auto ids = Encoded(recordings, rows, *learned.vocabulary);
     size_t width = 0;
     for (size_t i = 0; i < n; ++i) width = std::max<size_t>(width, static_cast<size_t>(ids.offsets[i + 1] - ids.offsets[i]));
     size_t longest_text = 0;
-    const auto usable = manifest.UsableRows();
-    const auto all = Encoded(manifest, usable, *learned.vocabulary);
-    for (size_t i = 0; i < usable.size(); ++i)
+    const auto all = Encoded(recordings, EveryRow(), *learned.vocabulary);
+    for (size_t i = 0; i < recordings.texts.size(); ++i)
         longest_text = std::max<size_t>(longest_text, static_cast<size_t>(all.offsets[i + 1] - all.offsets[i]));
     width = Width(width, longest_text, 16, 64);
     if (text->values.Shape() != std::vector<size_t>({n, width}) || text->values.GetDataType() != cyxwiz::DataType::Int64)
@@ -283,18 +294,18 @@ std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batch
         if (speaker->values.Shape() != std::vector<size_t>({n}) || speaker->HasLengths() ||
             speaker->values.GetDataType() != cyxwiz::DataType::Int64)
             return "speaker is not Int64 [rows] without lengths";
-        const auto want = cyxwiz::SpeakerIds(manifest, rows, learned.speakers);
+        const auto want = SpeakerIds(recordings, rows, learned.speakers);
         const auto got = Read<int64_t>(speaker->values);
         for (size_t i = 0; i < n; ++i)
             if (got[i] != want[i]) return "row " + std::to_string(rows[i]) + ": speaker id";
     }
 
-    const cyxwiz::PreparedAudioSet& set = *batcher.PreparedSet();
-    const size_t bins = batcher.FeatureShape().bins;
+    const cyxwiz::PreparedAudioSet& set = SoundsIn(batcher);
+    const size_t bins = kBins;
     std::vector<int32_t> own_frames(n);
     size_t frames = 0;
     for (size_t i = 0; i < n; ++i) {
-        own_frames[i] = set.Length(static_cast<size_t>(set.RowOf(rows[i])));
+        own_frames[i] = set.Length(Place(set, recordings, rows[i]));
         frames = std::max<size_t>(frames, static_cast<size_t>(own_frames[i]));
     }
     size_t longest_frames = 0;
@@ -306,10 +317,12 @@ std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batch
             durations->values.GetDataType() != cyxwiz::DataType::Int32 || Read<int32_t>(durations->lengths) != text_lengths)
             return "durations are not Int32 [rows, longest text] with the text's lengths";
         const auto got = Read<int32_t>(durations->values);
+        cyxwiz::AudioDurationsCount count;
+        (void)cyxwiz::CountsInASound(recordings.counted, count);
         for (size_t i = 0; i < n; ++i) {
             const auto want = cyxwiz::FitSpeechDurations(
-                cyxwiz::SpeechDurationsToMelFrames(manifest.rows[rows[i]].durations, entry.durations_count, Mel().spec.HopLength(),
-                                                   entry.target_sr),
+                cyxwiz::SpeechDurationsToMelFrames(*cyxwiz::ParseSpeechDurations(recordings.durations[rows[i]], count.unit), count,
+                                                   Mel().spec.HopLength(), kRate),
                 own_frames[i]);
             int64_t sum = 0;
             for (size_t t = 0; t < width; ++t) {
@@ -325,7 +338,7 @@ std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batch
         return "audio is not Float32 [rows, longest frames, bins] with each row's own frames";
     const auto values = Read<float>(audio->values);
     for (size_t i = 0; i < n; ++i) {
-        const float* stored = set.Values(static_cast<size_t>(set.RowOf(rows[i])));
+        const float* stored = set.Values(Place(set, recordings, rows[i]));
         for (size_t f = 0; f < frames; ++f)
             for (size_t k = 0; k < bins; ++k) {
                 const float got = values[(i * frames + f) * bins + k];
@@ -351,10 +364,10 @@ std::string Fault(const cyxwiz::Batch& b, const cyxwiz::RecordingsBatcher& batch
                 field->values.GetDataType() != cyxwiz::DataType::Float32 || Read<int32_t>(field->lengths) != own_frames)
                 return field->name + " is not Float32 [rows, the audio's frames, 1] with the audio's lengths";
         const auto z = Read<float>(pitch->values), has = Read<float>(voiced->values);
-        const cyxwiz::PreparedAudioSet& hertz = *batcher.PreparedPitch();
-        const auto speaker = cyxwiz::SpeakerIds(manifest, rows, learned.scaled_speakers);
+        const cyxwiz::PreparedAudioSet& hertz = PitchIn(batcher);
+        const auto speaker = SpeakerIds(recordings, rows, learned.scaled_speakers);
         for (size_t i = 0; i < n; ++i) {
-            const float* stored = hertz.Values(static_cast<size_t>(hertz.RowOf(rows[i])));
+            const float* stored = hertz.Values(Place(hertz, recordings, rows[i]));
             const auto& scaled_by = learned.pitch->Of(speaker[i]);
             for (size_t f = 0; f < frames; ++f) {
                 const float hz = static_cast<int32_t>(f) < own_frames[i] ? stored[f] : 0.0f;
@@ -377,7 +390,7 @@ struct Pass {
     bool operator==(const Pass& o) const { return rows == o.rows && text == o.text && audio == o.audio; }
 };
 
-Pass Drain(cyxwiz::RecordingsBatcher& batcher, const LearnedOfRecordings& learned, const Entry& entry,
+Pass Drain(cyxwiz::PinsBatcher& batcher, const LearnedOfRecordings& learned, const Recordings& entry,
            const cyxwiz::AudioBinStatistics* scale = nullptr) {
     Pass pass;
     while (!batcher.IsEpochComplete()) {
@@ -400,9 +413,9 @@ std::set<int64_t> RowsOf(const Pass& pass) {
 
 void TestFields(const fs::path& root) {
     std::cout << "the fields, row by row\n";
-    const Entry entry = WriteSet(root / "fields", {});
+    const Recordings entry = WriteSet(root / "fields", {});
     const Batcher made = RecordingsOf(entry, Run(Mel()));
-    cyxwiz::RecordingsBatcher& batcher = *made;
+    cyxwiz::PinsBatcher& batcher = *made;
     const auto steps = batcher.PrepareFittedSteps({}, true);
     const LearnedOfRecordings learned = LearnedBy(steps);
     Check(Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters}) && steps[0].node == "text",
@@ -416,10 +429,10 @@ void TestFields(const fs::path& root) {
     Check(lowered && learned.vocabulary->lowercase, "the vocabulary is of the lowered texts");
     // Fitted on the Train rows only: a Validation row has a character they lack.
     cyxwiz::SpeechUnknownCharacters unknown;
-    (void)Encoded(*entry.manifest, val_rows, *learned.vocabulary, &unknown);
-    Check(learned.vocabulary->tokens ==
-                  cyxwiz::CharacterVocabularyOf(cyxwiz::FitCharacterVocabulary(*entry.manifest, train_rows, true, {})).tokens &&
-              !unknown.empty(),
+    (void)Encoded(entry, val_rows, *learned.vocabulary, &unknown);
+    cyxwiz::CharacterCounts counts;
+    for (const std::string& text : entry.TextsOf(train_rows)) counts.Add(cyxwiz::NormalizeSpeechText(text, true));
+    Check(learned.vocabulary->tokens == cyxwiz::CharacterVocabularyOf(counts.Fit(true, {})).tokens && !unknown.empty(),
           "the vocabulary is the Train rows' (a Validation row has a character they lack)");
 
     batcher.SetPhase(cyxwiz::BatcherPhase::Train);
@@ -437,9 +450,8 @@ void TestFields(const fs::path& root) {
     }
 
     // Every speaker in Train: their ids by name.
-    Entry mixed = entry;
-    mixed.group_col.clear();
-    cyxwiz::LoadAudioManifest(mixed);
+    Recordings mixed = entry;
+    mixed.group.clear();
     RecordingsRun all = Run(Mel());
     all.wired.push_back(cyxwiz::kSpeechSpeakerField);
     all.split = {0.75f, 0.25f, 0.0f, false, 5};
@@ -456,17 +468,16 @@ void TestFields(const fs::path& root) {
     few.wired = {cyxwiz::kSpeechTextField};
     const Batcher texts = RecordingsOf(entry, few);
     (void)texts->PrepareFittedSteps({}, true);
-    Check(Names(texts->GetNextBatch()) == std::vector<std::string>({cyxwiz::kSpeechTextField}) && !texts->PreparedSet(),
+    Check(Names(texts->GetNextBatch()) == std::vector<std::string>({cyxwiz::kSpeechTextField}) && !texts->Find(cyxwiz::kSpeechAudioField),
           "a model of the texts alone opens no recording");
 
     // The frames the durations are held against are the frames counted from
     // the recording: the prepared set's own frames are FrameCount's.
-    const cyxwiz::PreparedAudioSet& set = *batcher.PreparedSet();
+    const cyxwiz::PreparedAudioSet& set = SoundsIn(batcher);
     const auto spec = cyxwiz::AudioFeatureSpecOf(Mel(), kRate);
     bool same = true;
-    for (const size_t row : entry.manifest->UsableRows())
-        same = same && set.Length(static_cast<size_t>(set.RowOf(row))) ==
-                           cyxwiz::audio::FrameCount(spec, cyxwiz::RecordingSamples(entry.manifest->rows[row], kRate));
+    for (const size_t row : EveryRow())
+        same = same && set.Length(Place(set, entry, row)) == cyxwiz::audio::FrameCount(spec, cyxwiz::RecordingSamples(*entry.Sounds()->Of(row), kRate));
     Check(same, "each row's frames in the set are the frames counted from its recording");
 
     // By number, as Validation reads them.
@@ -485,10 +496,9 @@ void TestLongRowsRoundedUp(const fs::path& root) {
     SetShape shape;
     shape.durations = false;
     shape.times = 9;
-    const Entry entry = WriteSet(root / "long", shape);
+    const Recordings entry = WriteSet(root / "long", shape);
     const Batcher made = RecordingsOf(entry, Run(Mel(), 2, 3));
-    cyxwiz::RecordingsBatcher& batcher = *made;
-    batcher.PrepareData();
+    cyxwiz::PinsBatcher& batcher = *made;
     const LearnedOfRecordings learned = LearnedBy(batcher.PrepareFittedSteps({}, true));
     std::set<size_t> frames, characters;
     std::string fault;
@@ -509,17 +519,18 @@ void TestLongRowsRoundedUp(const fs::path& root) {
     Check(fault.empty(), "long rows: every field is its rows', the rounded-up steps 0 (" + fault + ")");
     Check(rounded > 0, "long rows: some batch is wider than its longest recording");
     size_t longest = 0;
-    for (size_t i = 0; i < batcher.PreparedSet()->Count(); ++i)
-        longest = std::max(longest, static_cast<size_t>(batcher.PreparedSet()->Length(i)));
+    for (size_t i = 0; i < SoundsIn(batcher).Count(); ++i) longest = std::max(longest, static_cast<size_t>(SoundsIn(batcher).Length(i)));
     bool few = *frames.rbegin() <= longest;
     for (const size_t f : frames) few = few && (f % 32 == 0 || f == longest);
     for (const size_t c : characters) few = few && (c % 16 == 0 || c == *characters.rbegin());
     Check(few, "long rows: the widths are multiples, never past the set's longest recording");
 }
 
+double SecondsOf(const Recordings& set, int64_t row) { return set.Sounds()->Of(static_cast<size_t>(row))->Seconds(); }
+
 void TestOrderAndResume(const fs::path& root) {
     std::cout << "the order from the epoch's seed; a resumed epoch\n";
-    const Entry entry = WriteSet(root / "order", {});
+    const Recordings entry = WriteSet(root / "order", {});
     LearnedOfRecordings learned;
     const auto make = [&] {
         Batcher b = RecordingsOf(entry, Run(Mel()));
@@ -562,12 +573,12 @@ void TestOrderAndResume(const fs::path& root) {
     const RecordingsRun by_speaker = Run(Mel());
     cyxwiz::TrainingConfiguration config = cyxwiz::test::RecordingsConfig(entry, by_speaker);
     config.loader.rows_per_class = 2;
-    const Batcher paired = cyxwiz::MakeRecordingsBatcher(entry, config, by_speaker.batch_size, by_speaker.split);
+    const Batcher paired = BatchesOf(entry, config);
     const auto steps = paired->PrepareFittedSteps({}, true);
     paired->SetPhase(cyxwiz::BatcherPhase::Train);
     paired->BeginEpoch(11);
     std::map<std::string, int> spoken;
-    for (const int64_t row : paired->GetNextBatch().row_ids) ++spoken[entry.manifest->rows[static_cast<size_t>(row)].speaker];
+    for (const int64_t row : paired->GetNextBatch().row_ids) ++spoken[entry.speakers[static_cast<size_t>(row)]];
     Check(spoken.size() == 2 && spoken.begin()->second == 2 && spoken.rbegin()->second == 2 &&
               Kinds(steps) == std::vector<std::string>{cyxwiz::kTextCharacters},
           "Rows per class takes rows of each speaker, and nothing is kept of speakers no pin gives");
@@ -577,14 +588,14 @@ void TestOrderAndResume(const fs::path& root) {
     const auto sorted_batches = [&](bool similar) {
         cyxwiz::TrainingConfiguration by_length = cyxwiz::test::RecordingsConfig(entry, by_speaker);
         by_length.loader.similar_lengths = similar;
-        const Batcher batcher = cyxwiz::MakeRecordingsBatcher(entry, by_length, by_speaker.batch_size, by_speaker.split);
+        const Batcher batcher = BatchesOf(entry, by_length);
         (void)batcher->PrepareFittedSteps({}, true);
         batcher->SetPhase(cyxwiz::BatcherPhase::Train);
         int sorted = 0;
         for (uint64_t seed = 1; seed <= 20; ++seed) {
             batcher->BeginEpoch(seed);
             std::vector<double> seconds;
-            for (const int64_t row : batcher->GetNextBatch().row_ids) seconds.push_back(entry.manifest->rows[static_cast<size_t>(row)].Seconds());
+            for (const int64_t row : batcher->GetNextBatch().row_ids) seconds.push_back(SecondsOf(entry, row));
             sorted += std::is_sorted(seconds.begin(), seconds.end()) || std::is_sorted(seconds.rbegin(), seconds.rend());
         }
         return sorted;
@@ -595,11 +606,11 @@ void TestOrderAndResume(const fs::path& root) {
 
     // Each recording counts as long as it is, not as another one.
     double longest = 0.0;
-    for (const auto& row : entry.manifest->rows) longest = std::max(longest, static_cast<double>(row.Seconds()));
+    for (const size_t row : EveryRow()) longest = std::max(longest, SecondsOf(entry, static_cast<int64_t>(row)));
     cyxwiz::TrainingConfiguration by_seconds = cyxwiz::test::RecordingsConfig(entry, by_speaker);
     by_seconds.loader.batch_by = cyxwiz::LoaderSettings::CountBy::Length;
     by_seconds.loader.batch_length = 2.0 * longest;
-    const Batcher counted = cyxwiz::MakeRecordingsBatcher(entry, by_seconds, by_speaker.batch_size, by_speaker.split);
+    const Batcher counted = BatchesOf(entry, by_seconds);
     (void)counted->PrepareFittedSteps({}, true);
     counted->SetPhase(cyxwiz::BatcherPhase::Train);
     double fullest = 0.0;
@@ -609,7 +620,7 @@ void TestOrderAndResume(const fs::path& root) {
         while (!counted->IsEpochComplete()) {
             const cyxwiz::Batch batch = counted->GetNextBatch();
             double of_batch = 0.0;
-            for (const int64_t row : batch.row_ids) of_batch = std::max(of_batch, static_cast<double>(entry.manifest->rows[static_cast<size_t>(row)].Seconds()));
+            for (const int64_t row : batch.row_ids) of_batch = std::max(of_batch, SecondsOf(entry, row));
             fullest = std::max(fullest, of_batch * static_cast<double>(batch.size));
             most_rows = std::max(most_rows, batch.size);
         }
@@ -618,42 +629,14 @@ void TestOrderAndResume(const fs::path& root) {
                                                                 std::to_string(2.0 * longest) + ", up to " + std::to_string(most_rows) + " recordings");
 }
 
-void TestLeftOut(const fs::path& root) {
-    std::cout << "recordings that a step of the graph leaves out\n";
-    const Entry whole = WriteSet(root / "left_out", {});
-    const RecordingsRun run = Run(Mel());
-    cyxwiz::TrainingConfiguration config = cyxwiz::test::RecordingsConfig(whole, run);
-    config.dataset_name = "speech";
-    config.excluded_files = {"wavs/r4.wav", "wavs/r9.wav"};
-    const Entry entry = cyxwiz::WithoutExcludedFiles(whole, "speech", config);
-    const Batcher batcher = cyxwiz::MakeRecordingsBatcher(entry, config, run.batch_size, run.split);
-    const LearnedOfRecordings learned = LearnedBy(batcher->PrepareFittedSteps({}, true));
-    std::set<int64_t> read;
-    size_t count = 0;
-    std::string fault;
-    for (const auto phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
-        batcher->SetPhase(phase);
-        batcher->BeginEpoch(5);
-        const Pass pass = Drain(*batcher, learned, entry);
-        const auto rows = RowsOf(pass);
-        read.insert(rows.begin(), rows.end());
-        count += rows.size();
-        if (fault.empty()) fault = pass.fault;
-    }
-    Check(fault.empty() && count == 10 && read == std::set<int64_t>{0, 1, 2, 3, 5, 6, 7, 8, 10, 11}, "are in no batch of any part " + fault);
-    Check(Has(ThrownBy([&] { (void)batcher->GetSourceSamples({4}); }), "'wavs/r4.wav') is left out of the data: a step of the graph leaves it out"),
-          "and one asked for by its number says why there is none");
-}
-
 // What a Train epoch uploads, by the loader's name: every host part once a
 // batch, with its lengths.
 void TestUploads(const fs::path& root) {
     std::cout << "a batch's uploads\n";
-    const Entry entry = WriteSet(root / "uploads", {});
+    const Recordings entry = WriteSet(root / "uploads", {});
     const Batcher made = RecordingsOf(entry, Run(Mel()));
-    cyxwiz::RecordingsBatcher& batcher = *made;
+    cyxwiz::PinsBatcher& batcher = *made;
     const LearnedOfRecordings learned = LearnedBy(batcher.PrepareFittedSteps({}, true));
-    batcher.PrepareData();
     auto& trace = cyxwiz::TrainingTraceCollector::Instance();
     trace.StartRun("recordings batcher uploads");
     batcher.SetPhase(cyxwiz::BatcherPhase::Train);
@@ -671,20 +654,20 @@ void TestUploads(const fs::path& root) {
 
 void TestNormalize(const fs::path& root) {
     std::cout << "Normalize: per bin on the Train rows' real frames, same, per clip refused\n";
-    const Entry entry = WriteSet(root / "normalize", {});
+    const Recordings entry = WriteSet(root / "normalize", {});
     const Batcher made = RecordingsOf(entry, Scaled("per_bin"));
-    cyxwiz::RecordingsBatcher& batcher = *made;
+    cyxwiz::PinsBatcher& batcher = *made;
     const auto steps = batcher.PrepareFittedSteps({}, true);
     Check(Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters, cyxwiz::kAudioBinStatistics}) && steps.back().node.empty(),
           "the steps: the text pin's characters, and per-bin statistics the run names after its Normalize node");
     const cyxwiz::AudioBinStatistics statistics = cyxwiz::AudioBinStatisticsOf(steps.back());
     // Fitted on the Train rows' own frames only, here in double.
-    const cyxwiz::PreparedAudioSet& set = *batcher.PreparedSet();
-    const size_t bins = batcher.FeatureShape().bins;
+    const cyxwiz::PreparedAudioSet& set = SoundsIn(batcher);
+    const size_t bins = kBins;
     std::vector<double> sum(bins, 0.0);
     double count = 0.0;
     for (const size_t row : batcher.Part(cyxwiz::BatcherPhase::Train)) {
-        const auto position = static_cast<size_t>(set.RowOf(row));
+        const size_t position = Place(set, entry, row);
         const float* values = set.Values(position);
         for (int32_t f = 0; f < set.Length(position); ++f)
             for (size_t k = 0; k < bins; ++k) sum[k] += values[static_cast<size_t>(f) * bins + k];
@@ -701,13 +684,13 @@ void TestNormalize(const fs::path& root) {
 
     Check(ThrownBy([&] { (void)RecordingsOf(entry, Scaled("same")); }).empty(), "Normalize Same is read");
     const std::string per_clip = ThrownBy([&] { (void)RecordingsOf(entry, Scaled("per_clip")); });
-    Check(Has(per_clip, "Normalize Per clip is not read for paired speech") && Has(per_clip, "Use Per bin or Same"),
+    Check(Has(per_clip, "Normalize Per clip is not read behind a pin of sounds") && Has(per_clip, "Use Per bin or Same"),
           "Normalize Per clip is refused, saying what to use: " + per_clip);
 }
 
 void TestStepsGiven(const fs::path& root) {
     std::cout << "the fitted steps, given back\n";
-    const Entry entry = WriteSet(root / "steps", {});
+    const Recordings entry = WriteSet(root / "steps", {});
     const Batcher trained = RecordingsOf(entry, Scaled("per_bin"));
     const auto steps = trained->PrepareFittedSteps({}, true);
 
@@ -720,7 +703,7 @@ void TestStepsGiven(const fs::path& root) {
     const std::string missing = ThrownBy([&] { (void)RecordingsOf(entry, Run(Mel()))->PrepareFittedSteps({}, false); });
     Check(Has(missing, "Pin 'text'") && Has(missing, "Train it again"), "without them it refuses: " + missing);
 
-    Entry upper = entry;
+    Recordings upper = entry;
     upper.lowercase = false;
     const std::string changed = ThrownBy([&] { (void)RecordingsOf(upper, Run(Mel()))->PrepareFittedSteps(steps, false); });
     Check(!changed.empty() && changed == cyxwiz::SpeechLowercaseChange(*LearnedBy(steps).vocabulary, false),
@@ -728,10 +711,10 @@ void TestStepsGiven(const fs::path& root) {
 }
 
 // ln Hz of the voiced frames of `rows`, in double.
-cyxwiz::PitchStatistics::Part VoicedPart(const cyxwiz::PreparedAudioSet& hertz, const std::vector<size_t>& rows) {
+cyxwiz::PitchStatistics::Part VoicedPart(const cyxwiz::PreparedAudioSet& hertz, const Recordings& set, const std::vector<size_t>& rows) {
     std::vector<double> logs;
     for (const size_t row : rows) {
-        const auto position = static_cast<size_t>(hertz.RowOf(row));
+        const size_t position = Place(hertz, set, row);
         for (int32_t f = 0; f < hertz.Length(position); ++f)
             if (hertz.Values(position)[f] > 0.0f) logs.push_back(std::log(static_cast<double>(hertz.Values(position)[f])));
     }
@@ -753,13 +736,12 @@ void TestPitch(const fs::path& root) {
     std::cout << "the pitch and voiced fields\n";
     SetShape shape;
     shape.sounding = 0.6;
-    const Entry entry = WriteSet(root / "pitch", shape);
+    const Recordings entry = WriteSet(root / "pitch", shape);
 
     // A run without pitch first: its Mel file, and nothing else.
     const Batcher unpitched = RecordingsOf(entry, Run(Mel()));
-    cyxwiz::RecordingsBatcher& plain = *unpitched;
+    cyxwiz::PinsBatcher& plain = *unpitched;
     const LearnedOfRecordings without_pitch = LearnedBy(plain.PrepareFittedSteps({}, true));
-    plain.PrepareData();
     const auto files = [] {
         std::set<std::string> names;
         for (const auto& file : fs::directory_iterator(cyxwiz::ProjectCacheDir("audio")))
@@ -767,27 +749,26 @@ void TestPitch(const fs::path& root) {
         return names;
     };
     const auto before = files();
-    Check(!plain.PreparedPitch() && !without_pitch.pitch, "without pitch none is measured");
+    Check(!cyxwiz::PreparedPitchOf(plain.Find(cyxwiz::kSpeechAudioField)) && !without_pitch.pitch, "without pitch none is measured");
 
     const Batcher made = RecordingsOf(entry, Run(MelAndPitch()));
-    cyxwiz::RecordingsBatcher& batcher = *made;
+    cyxwiz::PinsBatcher& batcher = *made;
     const auto steps = batcher.PrepareFittedSteps({}, true);
     const LearnedOfRecordings learned = LearnedBy(steps);
-    batcher.PrepareData();
     Check(Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters, cyxwiz::kCategoryValues, cyxwiz::kAudioPitchStatistics}) &&
               steps[1].node == "pitch" && steps[2].node == "pitch",
           "the steps: the characters, the speakers the pitch is scaled by, its statistics");
-    const cyxwiz::PreparedAudioSet& hertz = *batcher.PreparedPitch();
-    Check(files().size() == before.size() + 1 && batcher.PreparedSet()->Key() == plain.PreparedSet()->Key(),
+    const cyxwiz::PreparedAudioSet& hertz = PitchIn(batcher);
+    Check(files().size() == before.size() + 1 && SoundsIn(batcher).Key() == SoundsIn(plain).Key(),
           "pitch is one more file, and the Mel's is the one the run without pitch made");
 
     // The pitch itself: each row's tone where it sounds, none in the silence.
     std::string wrong;
-    for (const size_t row : entry.manifest->UsableRows()) {
-        const auto at = static_cast<size_t>(hertz.RowOf(row));
+    for (const size_t row : EveryRow()) {
+        const size_t at = Place(hertz, entry, row);
         const int32_t own = hertz.Length(at);
         const float middle = hertz.Values(at)[own * 3 / 10], end = hertz.Values(at)[own * 9 / 10];
-        if (own != batcher.PreparedSet()->Length(static_cast<size_t>(batcher.PreparedSet()->RowOf(row))) ||
+        if (own != SoundsIn(batcher).Length(Place(SoundsIn(batcher), entry, row)) ||
             std::abs(middle - ToneHz(row)) > 0.02 * ToneHz(row) || end != 0.0f)
             wrong += " " + std::to_string(row) + ":" + std::to_string(middle) + "/" + std::to_string(end);
     }
@@ -796,17 +777,17 @@ void TestPitch(const fs::path& root) {
     // The statistics: the Train rows' voiced frames, here in double.
     const auto& train = batcher.Part(cyxwiz::BatcherPhase::Train);
     const auto& scale = *learned.pitch;
-    const auto ids = cyxwiz::SpeakerIds(*entry.manifest, train, learned.scaled_speakers);
+    const auto ids = SpeakerIds(entry, train, learned.scaled_speakers);
     bool each = scale.speakers.size() == learned.scaled_speakers.size() && scale.speakers.size() == 2;
     for (size_t s = 0; each && s < scale.speakers.size(); ++s) {
         std::vector<size_t> own;
         for (size_t i = 0; i < train.size(); ++i)
             if (ids[i] == static_cast<int32_t>(s)) own.push_back(train[i]);
-        each = Near(scale.speakers[s], VoicedPart(hertz, own));
+        each = Near(scale.speakers[s], VoicedPart(hertz, entry, own));
     }
     Check(each, "each Train speaker's mean and std are over their own voiced frames");
-    const auto whole = VoicedPart(hertz, train);
-    Check(Near(scale.whole, whole) && !Near(scale.whole, VoicedPart(hertz, entry.manifest->UsableRows())),
+    const auto whole = VoicedPart(hertz, entry, train);
+    Check(Near(scale.whole, whole) && !Near(scale.whole, VoicedPart(hertz, entry, EveryRow())),
           "the whole set's are over the Train rows' voiced frames only");
 
     // Every batch, the unseen Validation speakers by the whole set's.
@@ -823,18 +804,17 @@ void TestPitch(const fs::path& root) {
     auto strict = MelAndPitch();
     strict.pitch->spec.threshold = 0.2f;
     const Batcher other = RecordingsOf(entry, Run(strict)), again = RecordingsOf(entry, Run(MelAndPitch()));
-    other->PrepareData();
-    again->PrepareData();
-    Check(other->PreparedPitch()->Key() != hertz.Key() && other->PreparedSet()->Key() == plain.PreparedSet()->Key() &&
-              again->PreparedPitch()->Key() == hertz.Key() && files().size() == before.size() + 2,
+    (void)other->PrepareFittedSteps({}, true);
+    (void)again->PrepareFittedSteps({}, true);
+    Check(PitchIn(*other).Key() != hertz.Key() && SoundsIn(*other).Key() == SoundsIn(plain).Key() && PitchIn(*again).Key() == hertz.Key() && files().size() == before.size() + 2,
           "another threshold is another pitch file and the same Mel file");
-    std::set<std::string> keys{hertz.Key(), other->PreparedPitch()->Key()};
+    std::set<std::string> keys{hertz.Key(), PitchIn(*other).Key()};
     for (const bool lowest : {true, false}) {
         auto range = MelAndPitch();
         (lowest ? range.pitch->spec.f_min : range.pitch->spec.f_max) = lowest ? 220.0f : 1900.0f;
         const Batcher ranged = RecordingsOf(entry, Run(range));
-        ranged->PrepareData();
-        keys.insert(ranged->PreparedPitch()->Key());
+        (void)ranged->PrepareFittedSteps({}, true);
+        keys.insert(PitchIn(*ranged).Key());
     }
     Check(keys.size() == 4, "so is another lowest or highest pitch (" + std::to_string(keys.size()) + " files of 4)");
 
@@ -853,7 +833,7 @@ void TestPitch(const fs::path& root) {
     SetShape lengthy = shape;
     lengthy.durations = false;
     lengthy.times = 9;
-    const Entry long_rows = WriteSet(root / "pitch_long", lengthy);
+    const Recordings long_rows = WriteSet(root / "pitch_long", lengthy);
     const Batcher rounded = RecordingsOf(long_rows, Run(MelAndPitch(), 2, 3));
     const LearnedOfRecordings of_long = LearnedBy(rounded->PrepareFittedSteps({}, true));
     rounded->SetPhase(cyxwiz::BatcherPhase::Train);
@@ -863,9 +843,9 @@ void TestPitch(const fs::path& root) {
 
     SetShape silent;
     silent.sounding = 0.0;
-    const Entry mute = WriteSet(root / "pitch_silent", silent);
+    const Recordings mute = WriteSet(root / "pitch_silent", silent);
     const std::string none = ThrownBy([&] { (void)RecordingsOf(mute, Run(MelAndPitch()))->PrepareFittedSteps({}, true); });
-    Check(none == "No Train recording has a voiced frame between 250 and 2000 Hz: check the pitch range.",
+    Check(Has(none, "No Train recording has a voiced frame between 250 and 2000 Hz: check the pitch range."),
           "no voiced frame in the Train rows refuses the run: " + none);
 }
 
@@ -874,11 +854,11 @@ void TestColumns(const fs::path& root) {
     SetShape plain;
     plain.speakers = false;
     plain.durations = false;
-    const Entry entry = WriteSet(root / "plain", plain);
+    const Recordings entry = WriteSet(root / "plain", plain);
     RecordingsRun every = Run(Mel());
     every.wired.push_back(cyxwiz::kSpeechSpeakerField);
     const Batcher made = RecordingsOf(entry, every);
-    cyxwiz::RecordingsBatcher& batcher = *made;
+    cyxwiz::PinsBatcher& batcher = *made;
     const auto steps = batcher.PrepareFittedSteps({}, true);
     batcher.SetPhase(cyxwiz::BatcherPhase::Train);
     batcher.BeginEpoch(3);
@@ -886,44 +866,17 @@ void TestColumns(const fs::path& root) {
     Check(Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters}) &&
               Names(b) == std::vector<std::string>({cyxwiz::kSpeechTextField, cyxwiz::kSpeechAudioField}) &&
               Fault(b, batcher, LearnedBy(steps), entry, nullptr).empty(),
-          "no speaker column, durations aligned: text and audio only, no speakers");
-
-    // A Monotonic Alignment in the graph (A7, TOFIX251 251.16a): a recording
-    // with fewer Mel frames than characters is refused before the first
-    // step, the first such row by line; without an aligner, or with a frame
-    // for every character, every row is read.
-    cyxwiz::AudioPreprocessingConfig coarse = Mel();
-    coarse.spec.n_fft = 512;
-    coarse.spec.hop_length = 512;
-    const int64_t coarse_frames = cyxwiz::audio::FrameCount(coarse.spec, static_cast<int64_t>(Samples(0)));
-    const auto refused_by = [&](const cyxwiz::AudioPreprocessingConfig& features, bool aligner) {
-        cyxwiz::TrainingConfiguration config = cyxwiz::test::RecordingsConfig(entry, Run(features));
-        if (aligner) {
-            cyxwiz::CompiledLayer layer;
-            layer.type = ::gui::NodeType::MonotonicAlignment;
-            config.layers.push_back(layer);
-        }
-        return ThrownBy([&] { cyxwiz::MakeRecordingsBatcher(entry, config, 4, kSplit)->PrepareData(); });
-    };
-    const std::string too_few = refused_by(coarse, true);
-    Check(coarse_frames < 7 &&
-              too_few == "line 2 ('wavs/r0.wav') has 7 characters and " + std::to_string(coarse_frames) +
-                             " Mel frames: Align gives every character at least one frame, so a recording needs at "
-                             "least as many frames as characters. Use a smaller hop length on the Mel node, or leave "
-                             "the row out.",
-          "A7: with an aligner, a row with fewer frames than characters is refused by line: " + too_few);
-    Check(refused_by(coarse, false).empty(), "A7: without an aligner the same rows are read");
-    Check(refused_by(Mel(), true).empty(), "A7: with a frame for every character every row is read");
+          "no speaker and no durations column: text and audio only, no speakers");
 
     SetShape off;
     off.off = {{4, 3}, {7, -3}};
-    const Entry shifted = WriteSet(root / "off", off);
+    const Recordings shifted = WriteSet(root / "off", off);
     const std::string why = ThrownBy([&] { (void)RecordingsOf(shifted, Run(Mel()))->PrepareFittedSteps({}, true); });
     Check(Has(why, "2 recordings have durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
-              Has(why, "line 6 ('wavs/r4.wav'): " + std::to_string(Frames(4) + 3) + " frames of durations for " +
+              Has(why, "row 4 ('r4.wav'): " + std::to_string(Frames(4) + 3) + " frames of durations for " +
                            std::to_string(Frames(4))) &&
-              Has(why, "line 9 ('wavs/r7.wav')"),
-          "durations 3 frames off refuse the run, naming the rows by line: " + why);
+              Has(why, "row 7 ('r7.wav')"),
+          "durations 3 frames off refuse the run, naming the rows by number: " + why);
     RecordingsRun untimed = Run(Mel());
     untimed.wired = {cyxwiz::kSpeechTextField, cyxwiz::kSpeechAudioField};
     Check(ThrownBy([&] { (void)RecordingsOf(shifted, untimed)->PrepareFittedSteps({}, true); }).empty(),
@@ -931,10 +884,9 @@ void TestColumns(const fs::path& root) {
 
     // The same durations counted otherwise (a Mel frame is 64 samples at
     // 8000 Hz, 8 ms): every batch carries the same frames (TOFIX251 251.16b).
-    const auto batches = [](const Entry& set) {
+    const auto batches = [](const Recordings& set) {
         const Batcher made = RecordingsOf(set, Run(Mel()));
-        cyxwiz::RecordingsBatcher& batcher = *made;
-        batcher.PrepareData();
+        cyxwiz::PinsBatcher& batcher = *made;
         (void)batcher.PrepareFittedSteps({}, true);
         std::vector<std::vector<int32_t>> read;
         for (const auto phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
@@ -947,43 +899,36 @@ void TestColumns(const fs::path& root) {
     };
     const auto as_mel = batches(WriteSet(root / "in_mel", {}));
     SetShape ms, frames;
-    ms.count.unit = cyxwiz::AudioDurationsUnit::Milliseconds;
+    ms.counted = {{"counted_in", "milliseconds"}};
     ms.per_frame = 8;
-    frames.count = {cyxwiz::AudioDurationsUnit::Frames, 32, 8000};
+    frames.counted = {{"counted_in", "frames"}, {"hop", "32"}, {"rate", "8000"}};
     frames.per_frame = 2;
-    const Entry in_ms = WriteSet(root / "in_ms", ms);
+    const Recordings in_ms = WriteSet(root / "in_ms", ms);
     Check(as_mel.size() >= 3 && batches(in_ms) == as_mel, "milliseconds: the same durations in every batch as Mel frames");
     Check(batches(WriteSet(root / "in_frames", frames)) == as_mel, "frames of another hop: the same durations in every batch");
-    Entry misread = in_ms;
-    misread.durations_count = {};
+    Recordings misread = in_ms;
+    misread.counted = {{"counted_in", "mel_frames"}};
     Check(Has(ThrownBy([&] { (void)batches(misread); }), "12 recordings have durations more than 2 frames"),
           "milliseconds read as Mel frames refuse the run");
 }
 
 void TestRefusals(const fs::path& root) {
     std::cout << "refused by name\n";
-    const Entry entry = WriteSet(root / "refusals", {});
-    const auto refusal = [&](const Entry& e, const cyxwiz::AudioPreprocessingConfig& config) {
-        return ThrownBy([&] { (void)RecordingsOf(e, Run(config)); });
+    const Recordings entry = WriteSet(root / "refusals", {});
+    const auto refusal = [&](const cyxwiz::AudioPreprocessingConfig& config) {
+        return ThrownBy([&] { (void)RecordingsOf(entry, Run(config)); });
     };
-    Entry not_paired = entry;
-    not_paired.paired = false;
-    Check(Has(refusal(not_paired, Mel()), "not paired speech"), "an entry that is not paired speech");
-    Entry head = entry;
-    head.clip_mode = cyxwiz::AudioClipMode::Head;
-    Check(Has(refusal(head, Mel()), "read as whole recordings, and this entry's clip mode is head"), "a clip mode other than Whole");
     cyxwiz::AudioPreprocessingConfig waveform;
-    Check(Has(refusal(entry, waveform), "link the Data Loader's audio pin to a Mel Spectrogram (or another feature node)"),
-          "no feature node");
+    Check(Has(refusal(waveform), "link the pin to a Mel Spectrogram (or another feature node)"), "no feature node");
     cyxwiz::AudioPreprocessingConfig augmented = Mel();
     augmented.has_augmentation = true;
-    Check(Has(refusal(entry, augmented), "the Audio Augmentation is not read for paired speech"), "the Audio Augmentation");
-    Check(refusal(entry, Mel()).empty(), "and the entry as the Data Input writes it is read");
+    Check(Has(refusal(augmented), "Audio Augmentation"), "the Audio Augmentation");
+    Check(refusal(Mel()).empty(), "and the table as the Data Input writes it is read");
 
     // The run's own settings: Normalize from its graph, and Drop last.
     cyxwiz::TrainingConfiguration config = cyxwiz::test::RecordingsConfig(entry, Scaled("per_bin"));
     config.drop_last = true;
-    const auto made = cyxwiz::MakeRecordingsBatcher(entry, config, 4, kSplit);
+    const auto made = BatchesOf(entry, config);
     Check(made->GetRoleTransform() && made->GetRoleTransform()->statistics == "per_bin" && made->GetNumBatches() == 1,
           "the run's Normalize and Drop last are the batcher's");
 
@@ -998,16 +943,16 @@ void TestRefusals(const fs::path& root) {
 }  // namespace
 
 int main() {
-    if (!cyxwiz::test::BeginOracleTest("test_recordings_batcher")) return 1;
+    if (!cyxwiz::test::BeginOracleTest("test_sounds_beside_texts")) return 1;
     const fs::path root = fs::temp_directory_path() /
-                          ("cyxwiz_recordings_batcher_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                          ("cyxwiz_sounds_beside_texts_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     cyxwiz::SetProjectCacheRoot(root / "project");
+    cyxwiz::TypesOfData::Instance().SetReader(cyxwiz::kSoundType, cyxwiz::MakeSoundReader);  // as the data registry does, which is not linked here
     try {
         TestFields(root);
         TestLongRowsRoundedUp(root);
         TestOrderAndResume(root);
-        TestLeftOut(root);
         TestUploads(root);
         TestNormalize(root);
         TestStepsGiven(root);

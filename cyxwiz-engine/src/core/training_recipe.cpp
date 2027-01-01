@@ -1,6 +1,7 @@
 #include "training_recipe.h"
 
 #include "arrow_dataset.h"
+#include "audio_preparation.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "input_as_answer.h"
 #include "label_column_resolver.h"
@@ -130,7 +131,7 @@ RoleBatchers PinsRoles(const TrainingConfiguration& run, const ArrowDataset& dat
     if (!pins->HasPhase(BatcherPhase::Train)) throw std::runtime_error("the Data Split leaves no rows to train on");
     const bool dev = pins->HasPhase(BatcherPhase::Val), test = pins->HasPhase(BatcherPhase::Test);
     // The files the table names are the run's data too: a resume compares them.
-    if (!run.loader_pins.pictures.empty())
+    if (!run.loader_pins.pictures.empty() || !run.loader_pins.sounds.empty())
         batchers.folder_fingerprints = [pins, name = run.loader_pins.set_name] {
             return std::map<std::string, std::string>{{name, pins->FilesRead()}};
         };
@@ -141,6 +142,14 @@ RoleBatchers PinsRoles(const TrainingConfiguration& run, const ArrowDataset& dat
     if (dev) batchers.dev = batchers.train;
     if (test) batchers.test = batchers.train;
     return batchers;
+}
+
+// Rows kept together by another column are other Test rows: some of them were
+// trained on.
+void RequireTrainedGroups(const TrainingConfiguration& config, const TrainedRun* trained, bool whole) {
+    if (!trained || whole || config.test_ratio <= 0.0f) return;
+    const std::string change = SplitGroupChange(trained->config.dataset_roles.policy.group_column, config.dataset_roles.policy.group_column);
+    if (!change.empty()) throw std::runtime_error(change);
 }
 
 // The same run's test rows, or with `whole` every row, read with what the
@@ -191,6 +200,7 @@ TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string
                                           const std::function<bool()>& stopped) {
         if (!dataset) throw std::runtime_error("the test table is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        RequireTrainedGroups(config, trained, whole);
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
         if (!config.loader_pins.Empty())
             return PinsTestRole(build, *dataset, label_column, batch_size, whole, trained, stopped);
@@ -211,6 +221,7 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
                                           const std::function<bool()>& /*stopped*/) {
         if (!dataset) throw std::runtime_error("the test file is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        RequireTrainedGroups(config, trained, whole);
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
         if (config.sequence_batch.enabled) {
             SequenceWindowSource source;
@@ -305,12 +316,21 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     if (trained.HasFields() != now.HasFields() || PinsText(trained.loader_pins.pins) != PinsText(now.loader_pins.pins) ||
         ColumnTypesText(trained.loader_pins.column_types) != ColumnTypesText(now.loader_pins.column_types))
         return "the pins of the Data Loader, or the types of their columns, changed";
+    if (ColumnReadingText(trained.loader_pins.readings) != ColumnReadingText(now.loader_pins.readings))
+        return "how a column of the Data Input is read (a sample rate, lower case, what its numbers count) changed";
     for (const auto& [pin, was] : trained.loader_pins.pictures) {
         const PictureSteps* is = now.loader_pins.PicturesOf(pin);
         if (!is || was.size.target_width != is->size.target_width || was.size.target_height != is->size.target_height ||
             was.size.resize_mode != is->size.resize_mode ||
             ImageChangesKey(was.changes, was.cv_steps) != ImageChangesKey(is->changes, is->cv_steps))
             return "what is done to the pictures of the pin '" + pin + "' changed";
+    }
+    for (const auto& [pin, was] : trained.loader_pins.sounds) {
+        const SoundSteps* is = now.loader_pins.SoundsOf(pin);
+        if (!is) return "the sounds of the pin '" + pin + "' are no longer read";
+        const auto was_read = PinAudioPreparation(trained, pin), is_read = PinAudioPreparation(now, pin);
+        if (std::string change = AudioPreparationChange(*was_read, *is_read); !change.empty())
+            return (trained.loader_pins.sounds.size() > 1 ? "for the pin '" + pin + "', " : std::string()) + change;
     }
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
         return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
@@ -320,6 +340,15 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
         return was_audio ? "the model trained on audio, and this graph reads none"
                          : "this graph reads audio, and the model trained without it";
     return {};
+}
+
+std::string SplitGroupChange(const std::string& kept, const std::string& now) {
+    if (kept == now) return {};
+    const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
+    const std::string is = now.empty() ? "has no group column" : "keeps each '" + now + "' in one part";
+    return "the model's Data Split " + was + ", and the Data Input now " + is +
+           ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
+           "train again";
 }
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {

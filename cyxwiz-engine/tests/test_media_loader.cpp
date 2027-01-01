@@ -1,20 +1,21 @@
-// The Data Loader's settings on pictures, sounds and speech (split_row_order.h
-// in their batchers): with none of them set, the rows, the batches and what is
-// drawn for each row are the ones recorded before the settings were read here;
-// class balancing, views, similar lengths, batches by length and the batch size
-// to validate do what they say; and batches made ahead are the batches read one
-// by one, bit for bit.
+// The Data Loader's settings on pictures, sounds and a table of recordings and
+// texts (split_row_order.h in their batchers): with none of them set, the rows,
+// the batches and what is drawn for each row are the ones recorded before the
+// settings were read here; class balancing, views, similar lengths, batches by
+// length and the batch size to validate do what they say; and batches made
+// ahead are the batches read one by one, bit for bit.
 
 #include "media_set_test_util.h"
 #include "oracle/training_oracle_test.h"
-#include "recordings_run_test_util.h"
 
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
+#include "../src/core/data_types.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/core/sound_reader.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 
@@ -130,7 +131,8 @@ struct Media {
 struct Sets {
     std::shared_ptr<const cyxwiz::PreparedImageSet> pictures;
     cyxwiz::DataRegistry::ImageDatasetEntry picture_files;
-    cyxwiz::DataRegistry::AudioDatasetEntry sounds, whole, speech;
+    cyxwiz::DataRegistry::AudioDatasetEntry sounds, whole;
+    test::Recordings speech;
 };
 
 // The settings come as a run gives them, after the constructor: what it was
@@ -174,12 +176,12 @@ std::vector<Media> AllMedia(const Sets& sets) {
         run.balance_mode = settings.balance_mode;
         run.balance_target = settings.balance_target;
         run.balance_seed = static_cast<int>(settings.balance_seed);
-        const auto batcher = cyxwiz::MakeRecordingsBatcher(sets.speech, run, settings.batch_size, kSplit);
+        const auto batcher = test::BatchesOf(sets.speech, run);
         batcher->PrepareFittedSteps({}, true);
         return batcher;
     };
     std::vector<int> speakers;
-    for (size_t row = 0; row < sets.speech.manifest->rows.size(); ++row) speakers.push_back(row < 7 ? 0 : row < 11 ? 1 : 2);
+    for (size_t row = 0; row < sets.speech.files.size(); ++row) speakers.push_back(row < 7 ? 0 : row < 11 ? 1 : 2);
     return {{"pictures", pictures, test::Flipped, sets.pictures->Labels()},
             {"sounds", sounds, test::WindowStart, sets.sounds.manifest->Labels()},
             {"sounds of their own length, changed", changed, {}, sets.whole.manifest->Labels()},
@@ -743,6 +745,7 @@ int main() {
     const fs::path root = fs::temp_directory_path() / "cyxwiz_test_media_loader";
     fs::remove_all(root);
     cyxwiz::SetProjectCacheRoot(root / "project");
+    cyxwiz::TypesOfData::Instance().SetReader(cyxwiz::kSoundType, cyxwiz::MakeSoundReader);
     try {
         Sets sets;
         sets.pictures = test::WritePictureSet(root / "pictures", &sets.picture_files);

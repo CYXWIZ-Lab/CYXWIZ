@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include "cyxwiz/portable_random.h"
+#include "datasets/class_order.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -58,6 +60,10 @@ struct SplitPartitionOptions {
     // training's own split of the steps' table: a missing label is refused,
     // naming the column.
     bool missing_is_group = false;
+    // The rows of one value of this column stay in one part (a speaker, a
+    // session), by AssignGroupParts, and `stratified` has no say. A row without
+    // a value is refused. Empty: none.
+    std::string group_column = {};
 };
 
 // Stratified with a continuous target (owner Q19, TOFIX242 2.4d): the rows
@@ -339,9 +345,11 @@ inline arrow::Result<std::vector<int64_t>> ReadLabels(
     return labels;
 }
 
+// `method`: the rule that assigned the rows, kept with the column (also by a
+// step that carries it on, as a tokenizer does). Null: not said.
 inline arrow::Result<std::shared_ptr<arrow::Table>> AppendPartitionColumn(
     const std::shared_ptr<arrow::Table>& table,
-    const std::vector<int8_t>& partitions) {
+    const std::vector<int8_t>& partitions, const char* method = nullptr) {
 
     arrow::Int8Builder builder;
     ARROW_RETURN_NOT_OK(builder.Reserve(
@@ -362,7 +370,8 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AppendPartitionColumn(
 
     return out->AddColumn(
         out->num_columns(),
-        arrow::field(kSplitPartitionColumn, arrow::int8()),
+        arrow::field(kSplitPartitionColumn, arrow::int8(), true,
+                     method ? arrow::key_value_metadata({"cyxwiz.partition.method"}, {method}) : nullptr),
         std::make_shared<arrow::ChunkedArray>(partition_array));
 }
 
@@ -698,6 +707,158 @@ inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::sh
     return ids;
 }
 
+// The groups of a column whose rows stay together in the split (a speaker, a
+// session), read a chunk at a time: a table on disk gives a row group at once. A
+// group is a cell's value without the spaces around it, as a labels file's is
+// read (audio_clip_list.cpp).
+class SplitGroupCells {
+public:
+    explicit SplitGroupCells(std::string column) : column_(std::move(column)) {}
+
+    // Adds the group of each cell to `ids`, numbered where it first appears.
+    arrow::Status Add(const std::shared_ptr<arrow::ChunkedArray>& cells, std::vector<uint32_t>& ids) {
+        return Read(cells, [&](std::string_view name) {
+            uint32_t id = 0;
+            if (name.empty()) {
+                if (empty_++ == 0) first_empty_ = rows_;
+            } else if (const auto at = number_of_.find(name); at != number_of_.end()) {
+                id = at->second;
+                ++groups_[id].rows;
+            } else {
+                id = static_cast<uint32_t>(groups_.size());
+                number_of_.emplace(std::string(name), id);
+                groups_.push_back({0, rows_, 1});
+            }
+            ids.push_back(id);
+            ++rows_;
+        });
+    }
+    // The same of cells that were added before.
+    arrow::Status Again(const std::shared_ptr<arrow::ChunkedArray>& cells, std::vector<uint32_t>& ids) const {
+        return Read(cells, [&](std::string_view name) {
+            const auto at = number_of_.find(name);
+            ids.push_back(at == number_of_.end() ? 0 : at->second);
+        });
+    }
+
+    // Left in, a row without a value could share its speaker with rows of
+    // another part. `before_steps`: the rows are marked before the data steps, so
+    // none of them can leave the row out.
+    arrow::Status Problem(bool before_steps = false) const {
+        if (empty_ == 0) return arrow::Status::OK();
+        return arrow::Status::Invalid("the rows of one '" + column_ + "' stay together in the split, and " + std::to_string(empty_) +
+                                      (empty_ == 1 ? " row has" : " rows have") + " no value in it (the first is row " + std::to_string(first_empty_ + 1) + ")" +
+                                      (before_steps ? "" : ". Fill the cells, leave the rows out with a Filter Rows, or keep no column together"));
+    }
+
+    // In order of first row. Their numbers are the places of their values in
+    // name order, so the same rows in another order split alike.
+    std::vector<SplitGroup> Groups() const {
+        std::vector<std::string> names(groups_.size());
+        for (const auto& [name, id] : number_of_) names[id] = name;
+        SortClassNames(names);
+        std::vector<SplitGroup> groups = groups_;
+        for (size_t place = 0; place < names.size(); ++place) groups[number_of_.find(names[place])->second].number = static_cast<int64_t>(place);
+        return groups;
+    }
+
+private:
+    struct Hash {
+        using is_transparent = void;
+        size_t operator()(std::string_view text) const { return std::hash<std::string_view>{}(text); }
+    };
+
+    template <typename Visit>
+    arrow::Status Read(std::shared_ptr<arrow::ChunkedArray> cells, Visit visit) const {
+        if (!cells) return arrow::Status::Invalid("the column '" + column_ + "', whose rows stay together in the split, is not in the table");
+        if (cells->type()->id() == arrow::Type::DICTIONARY) {
+            ARROW_ASSIGN_OR_RAISE(const auto values, arrow::compute::Cast(cells, static_cast<const arrow::DictionaryType&>(*cells->type()).value_type()));
+            cells = values.chunked_array();
+        }
+        ARROW_ASSIGN_OR_RAISE(const auto texts, arrow::compute::Cast(cells, arrow::large_utf8()));
+        for (const auto& chunk : texts.chunked_array()->chunks()) {
+            const auto& column = static_cast<const arrow::LargeStringArray&>(*chunk);
+            for (int64_t i = 0; i < column.length(); ++i) {
+                std::string_view text = column.IsNull(i) ? std::string_view() : column.GetView(i);
+                while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+                while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+                visit(text);
+            }
+        }
+        return arrow::Status::OK();
+    }
+
+    std::string column_;
+    std::unordered_map<std::string, uint32_t, Hash, std::equal_to<>> number_of_;
+    std::vector<SplitGroup> groups_;
+    size_t rows_ = 0, empty_ = 0, first_empty_ = 0;
+};
+
+// Why whole groups cannot fill the parts asked for; empty when they can.
+inline std::string GroupsRefusal(const std::string& column, size_t groups, const std::array<bool, 3>& asked) {
+    const auto parts = static_cast<size_t>(std::count(asked.begin(), asked.end(), true));
+    if (groups >= parts) return {};
+    return "Keeping '" + column + "' together: " + std::to_string(parts) + " parts need " + std::to_string(parts) + " groups; '" + column + "' has " +
+           std::to_string(groups) + (groups == 1 ? " value" : " values") + ". Set a part's ratio to 0, or pick another column to keep together";
+}
+
+// Whether the rows of each group have one value of `of_row` (a class). `seen`:
+// what the groups of earlier rows had, for a table on disk.
+inline bool OneValueAGroup(const std::vector<uint32_t>& group_of_row, const std::vector<uint32_t>& of_row, std::vector<int64_t>& seen) {
+    for (size_t row = 0; row < group_of_row.size() && row < of_row.size(); ++row) {
+        const uint32_t group = group_of_row[row];
+        if (group >= seen.size()) seen.resize(group + size_t{1}, -1);
+        if (seen[group] < 0) seen[group] = of_row[row];
+        else if (seen[group] != of_row[row]) return false;
+    }
+    return true;
+}
+inline std::string GroupAcrossClassesRefusal(const std::string& column) {
+    return "the rows of each '" + column + "' stay together, and one of them has rows of two classes: keep no column together, or set the Data Split's Parts "
+           "are made of to Rows";
+}
+
+inline std::string MarksPartGroupRefusal(const std::string& column) {
+    return "the rows are marked already as Train, Validation and Test rows, and the marks give the rows of one '" + column +
+           "' to two parts. Keep no column together, or leave the marks' column out of the data";
+}
+
+// Whether the marks that a table came with keep the rows of each value of `column`
+// in one part: the pipeline run's do, a file's own may not. A table whose steps
+// left the column out cannot say.
+inline arrow::Status MarksKeepGroups(const arrow::Table& table, const std::string& column, const std::vector<int8_t>& marks) {
+    const auto values = column.empty() ? nullptr : table.GetColumnByName(column);
+    if (!values) return arrow::Status::OK();
+    SplitGroupCells cells(column);
+    std::vector<uint32_t> ids;
+    std::vector<int64_t> seen;
+    ids.reserve(marks.size());
+    ARROW_RETURN_NOT_OK(cells.Add(values, ids));
+    ARROW_RETURN_NOT_OK(cells.Problem());
+    if (OneValueAGroup(ids, std::vector<uint32_t>(marks.begin(), marks.end()), seen)) return arrow::Status::OK();
+    return arrow::Status::Invalid(MarksPartGroupRefusal(column));
+}
+
+// The split of a table in memory that keeps the rows of one value together.
+inline arrow::Result<GroupedSplit> GroupedSplitOfColumn(const arrow::Table& table, const std::string& column, float train, float val, float test, bool shuffle,
+                                                        uint32_t seed, bool before_steps = false) {
+    SplitGroupCells cells(column);
+    std::vector<uint32_t> ids;
+    ids.reserve(static_cast<size_t>(table.num_rows()));
+    ARROW_RETURN_NOT_OK(cells.Add(table.GetColumnByName(column), ids));
+    ARROW_RETURN_NOT_OK(cells.Problem(before_steps));
+    const std::vector<SplitGroup> groups = cells.Groups();
+    const GroupParts parts = AssignGroupParts(groups, train, val, test, shuffle, seed);
+    GroupedSplit split;
+    split.rows = parts.rows;
+    split.groups = parts.groups;
+    split.asked = parts.asked;
+    split.group_count = groups.size();
+    split.partitions.reserve(ids.size());
+    for (const uint32_t id : ids) split.partitions.push_back(parts.part_of[id]);
+    return split;
+}
+
 inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     const std::shared_ptr<arrow::Table>& table,
     const SplitPartitionOptions& options) {
@@ -717,10 +878,27 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
         const std::string refusal =
             WholeClassesRefusal(split.group_count, split.asked, "the label column '" + options.label_column + "'");
         if (!refusal.empty()) return arrow::Status::Invalid(refusal);
+        if (!options.group_column.empty()) {
+            SplitGroupCells cells(options.group_column);
+            std::vector<uint32_t> ids;
+            std::vector<int64_t> seen;
+            ARROW_RETURN_NOT_OK(cells.Add(table->GetColumnByName(options.group_column), ids));
+            ARROW_RETURN_NOT_OK(cells.Problem(options.missing_is_group));
+            if (!OneValueAGroup(ids, class_of_row, seen)) return arrow::Status::Invalid(GroupAcrossClassesRefusal(options.group_column));
+        }
         spdlog::info("{}: whole classes of '{}': {} / {} / {} classes and {} / {} / {} rows in train / val / test",
                      options.log_context, options.label_column, split.groups[0], split.groups[1], split.groups[2],
                      split.rows[0], split.rows[1], split.rows[2]);
         return split_partition_detail::AppendPartitionColumn(table, split.partitions);
+    }
+    if (!options.group_column.empty()) {
+        ARROW_ASSIGN_OR_RAISE(const auto split, GroupedSplitOfColumn(*table, options.group_column, options.train_split, options.val_split, options.test_split,
+                                                                     options.shuffle, options.seed, options.missing_is_group));
+        if (const std::string refusal = GroupsRefusal(options.group_column, split.group_count, split.asked); total > 0 && !refusal.empty())
+            return arrow::Status::Invalid(refusal);
+        spdlog::info("{}: the rows of one '{}' stay together: {} / {} / {} groups and {} / {} / {} rows in train / val / test", options.log_context,
+                     options.group_column, split.groups[0], split.groups[1], split.groups[2], split.rows[0], split.rows[1], split.rows[2]);
+        return split_partition_detail::AppendPartitionColumn(table, split.partitions, "Grouped");
     }
     const bool by_column = !options.stratify_column.empty();
     if (options.stratified && options.quantile_bins && !by_column) {
@@ -745,14 +923,9 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
                  : options.quantile_bins ? std::string("stratified (target quantile bins) ")
                                          : std::string("stratified "),
                  counts[0], counts[1], counts[2]);
-    ARROW_ASSIGN_OR_RAISE(auto result, split_partition_detail::AppendPartitionColumn(table, partitions));
-    // Preserve which policy actually assigned these rows, including across a tokenizer.
-    const int index = result->schema()->GetFieldIndex(kSplitPartitionColumn);
-    const std::string applied = options.stratified ? (options.quantile_bins ? "Quantile bins" : "By class")
-                                                   : (options.shuffle ? "Shuffled" : "Ordered");
-    const auto field = result->field(index)->WithMetadata(arrow::key_value_metadata(
-        {"cyxwiz.partition.method"}, {applied}));
-    return result->SetColumn(index, field, result->column(index));
+    return split_partition_detail::AppendPartitionColumn(table, partitions,
+                                                         options.stratified ? (options.quantile_bins ? "Quantile bins" : "By class")
+                                                                            : (options.shuffle ? "Shuffled" : "Ordered"));
 }
 
 // The rows a step learns from (TOFIX178 S0-g3): the Train rows (partition

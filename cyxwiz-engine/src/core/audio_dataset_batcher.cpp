@@ -265,15 +265,6 @@ std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const Data
            "labelled clips";
 }
 
-std::string AudioSplitGroupChange(const std::string& kept, const std::string& now) {
-    if (kept == now) return {};
-    const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
-    const std::string is = now.empty() ? "has no group column" : "keeps each '" + now + "' in one part";
-    return "the model's Data Split " + was + ", and the Data Input now " + is +
-           ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
-           "train again";
-}
-
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                               const TrainingConfiguration& config, int batch_size,
                                                               const SampleSplitSettings& split,

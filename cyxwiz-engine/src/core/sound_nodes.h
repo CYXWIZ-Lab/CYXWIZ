@@ -26,4 +26,10 @@ inline bool IsRecordingStepNode(::gui::NodeType type) {
     return type == ::gui::NodeType::VoiceActivity || type == ::gui::NodeType::EvenLevel;
 }
 
+// Every node that changes sounds, or makes features of them, before a model
+// reads them.
+inline bool IsSoundStepNode(::gui::NodeType type) {
+    return IsAudioFeatureNode(type) || IsRecordingStepNode(type) || type == ::gui::NodeType::AudioAugmentation;
+}
+
 }  // namespace cyxwiz

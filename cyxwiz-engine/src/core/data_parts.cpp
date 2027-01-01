@@ -1,5 +1,7 @@
 #include "data_parts.h"
 
+#include "data_types.h"
+
 #include <arrow/type.h>
 #include <nlohmann/json.hpp>
 
@@ -384,6 +386,17 @@ bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>
     }
     types = std::move(read);
     return true;
+}
+
+std::vector<std::string> ColumnsAsWritten(const std::map<std::string, std::string>& data_input) {
+    std::vector<std::string> columns;
+    std::map<std::string, std::string> types;
+    std::string error;
+    const auto chosen = data_input.find(kColumnTypesParameter);
+    if (chosen == data_input.end() || !ReadColumnTypes(chosen->second, types, error)) return columns;
+    for (const auto& [column, type] : types)
+        if (const auto entry = TypesOfData::Instance().Find(type); entry && entry->as_written) columns.push_back(column);
+    return columns;
 }
 
 std::string ColumnReadingText(const ColumnReadings& readings) {

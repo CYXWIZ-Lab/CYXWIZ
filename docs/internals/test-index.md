@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 621 | 479 |
+| Engine tests | 624 | 482 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -405,19 +405,19 @@ its own program and exits with a non-zero code when a check fails.
 | `test_pins_batcher` | The batches of a Data Loader's pins (core/pins_batcher.h). | yes |
 | `test_pins_training` | The pins of a Data Loader are what trains (core/pins_compile.h, run_pins.h, pins_batcher.h). | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
-| `test_recordings_batcher` | The batches of recordings with their texts. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
 | `test_round_training_session` | One group-training round of the Engine against the PyTorch reference (tests/computation_truth/reference/round_training_reference.py). | yes |
 | `test_run_test_trained_labels` | Run Test reads the trained run's labels. | yes |
 | `test_scheduler_node_training` | Scheduler nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; SGD -&gt; scheduler node. | yes |
 | `test_sequence_batch_padding` | Sequence batches padded to their longest row, not the context (SequenceBatcherConfig::pad_to_longest_row). | yes |
 | `test_sequence_tag_metrics` | Sequence-tag metrics on the device. | yes |
+| `test_sound_batches_recorded` | A graph on a table with a Sound column reads the batches it read before its sounds were read by a pin. | yes |
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speaker_graph_training` | Training a graph that tells people apart. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
-| `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
+| `test_speech_training` | A graph on the named pins of a table of recordings and texts trains, resumes and is tested, through the Engine's own path. | yes |
 | `test_system_metrics` | What the machine and the process use, and the sampler that keeps a history. | yes |
 | `test_threshold_calibration` | Results &gt; Test &gt; Threshold and Calibration against scikit-learn / scipy (generate_threshold_calibration_fixtures.py, on the penguins predictions of fixtures/evaluation_sklearn.json). | yes |
 | `test_training_batcher_setup` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
@@ -455,6 +455,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_datasets_presentation` | The Cloud Browser's words and rules. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
+| `test_column_check` | What Apply finds when it reads the cells of a table's columns (core/column_check.h): each type of data checks its own (TypeOfData::check). | yes |
 | `test_column_transform_operators` | Fitted column transforms. | yes |
 | `test_csv_records` | CSV records (RFC 4180) for the Table Viewer: quoted commas, line breaks and quotes, as pandas writes the sentiment dataset. | yes |
 | `test_cyxql_parser` | Checks `gui/query/cyxql_examples.h` *(no description in the source yet)* | yes |
@@ -522,7 +523,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_label_column_resolver` | Checks `core/label_column_resolver.h` *(no description in the source yet)* | no |
 | `test_loaded_data_report` | What loaded data holds. | yes |
 | `test_materialization_cache` | Checks `core/materialization_cache.h` *(no description in the source yet)* | no |
-| `test_media_loader` | The Data Loader's settings on pictures, sounds and speech (split_row_order.h in their batchers). | yes |
+| `test_media_loader` | The Data Loader's settings on pictures, sounds and a table of recordings and texts (split_row_order.h in their batchers). | yes |
 | `test_media_row_filter` | A Row Filter over recordings or pictures: which files are in no part of the split, by the set's index. | yes |
 | `test_opencv_integration` | Tests all 4 phases of OpenCV integration. | no |
 | `test_paired_columns` | Scatter and correlation pairs come from the same row. | yes |
@@ -572,7 +573,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
 | `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
 | `test_graph_compiler_matching_pairs` | Two encoders that learn matching pairs, at Compile. | yes |
-| `test_graph_compiler_paired` | A paired speech set's parts bound at Compile. | yes |
+| `test_graph_compiler_paired` | A table of recordings and their texts on a Data Loader's pins, bound at Compile. | yes |
 | `test_graph_fingerprint` | The model fingerprint of a graph. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
@@ -726,7 +727,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_odd_readings_example` | The example of odd readings does what its README says. | yes |
-| `test_paired_speech_source` | A paired speech source. | yes |
+| `test_paired_speech_source` | Recordings with their transcripts, one row of a CSV / TSV / pipe file each, read into the audio manifest (ListAudioClips, LoadAudioManifest). | yes |
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
 | `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |
@@ -741,6 +742,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_sound_index` | The index of an audio dataset (sound_index.h). | yes |
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
+| `test_sound_reader` | A column whose cells name sound files, read by a Sound pin (core/sound_reader.h). | yes |
+| `test_sounds_beside_texts` | The batches of a table of recordings and what is said in them. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |
 | `test_studio_result_trace` | Checks saved result traversal, branch sums, ambiguity, failure evidence and compact rendering. | yes |

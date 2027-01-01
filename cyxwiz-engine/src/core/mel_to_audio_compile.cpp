@@ -34,14 +34,12 @@ const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, int node_
     return found == links.end() ? nullptr : &*found;
 }
 
-// The Data Input that shows the graph is no speech graph: one set to another
-// kind of data, with no paired speech one beside it. Null while no data is
-// chosen (nothing is known then).
+// The Data Input of a graph without a pin of sounds: the first one that is set
+// up. Null while no data is chosen (nothing is known then).
 const gui::MLNode* OtherData(const std::vector<gui::MLNode>& nodes) {
     const gui::MLNode* other = nullptr;
     for (const auto& node : nodes) {
         if (node.type != gui::NodeType::DataInput) continue;
-        if (gui::IsPairedSpeechDataInput(node)) return nullptr;
         const auto category = node.parameters.find("file_category");
         if (!other && category != node.parameters.end() && !category->second.empty()) other = &node;
     }
@@ -69,8 +67,12 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
 
     const AudioPreprocessingConfig& sound = config.audio_preprocessing;
     const gui::MLNode* feature = sound.has_feature_node ? NodeById(nodes, sound.feature_node_id) : nullptr;
-    const gui::MLNode* other_data = OtherData(nodes);
-    const bool speech = std::any_of(nodes.begin(), nodes.end(), gui::IsPairedSpeechDataInput);
+    const bool speech = std::any_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) {
+        return n.type == gui::NodeType::DataLoader && std::any_of(n.outputs.begin(), n.outputs.end(), [&n](const gui::NodePin& pin) {
+                   return gui::SavedPinType(n, pin.id) == kSoundType;
+               });
+    });
+    const gui::MLNode* other_data = speech ? nullptr : OtherData(nodes);
     // A graph that compiles with no Data Input at all (reinforcement learning).
     const bool no_data = !config.HasErrors() && std::none_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) {
         return n.type == gui::NodeType::DataInput;
@@ -128,7 +130,7 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
                    errors::Compiler::InvalidConnectivity);
         if (other_data)
             refuse(name + " needs a model trained on recordings with their text, and '" + other_data->name +
-                       "' is not paired speech. Delete the node, or load a table of recordings and their text.",
+                       "' gives no pin of type Sound. Delete the node, or load a table of recordings and their text.",
                    errors::Compiler::InvalidConnectivity);
         if (no_data)
             refuse(name + " needs a model trained on recordings with their text, and this graph has no Data Input. "
@@ -141,7 +143,7 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
         if (speech && no_mel)
             refuse(name + " reads its settings from a Mel Spectrogram node, and the recordings go through " +
                        (feature ? "'" + feature->name + "', which is none." : std::string("none.")) +
-                       " Put a Mel Spectrogram on the Data Loader's audio pin.",
+                       " Put a Mel Spectrogram on the Data Loader's pin of sounds.",
                    errors::Compiler::InvalidConnectivity);
         if (!from)
             refuse(name + " has nothing on its Mel pin: wire the layer trained against the Mel" + comma +

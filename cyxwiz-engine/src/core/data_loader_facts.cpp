@@ -131,7 +131,6 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     std::string no_classes = graph.compiled ? WhyNoClasses(*graph.compiled) : std::string();
 
     loader_view::Facts facts;
-    std::string recorded;  // the columns of recordings with their texts, for the key
     facts.linked = input != nullptr;
     if (input) facts.source = input->name;
     facts.train_share = train_share;
@@ -148,18 +147,9 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     } else if (const auto sounds = dataset.empty() ? std::nullopt : registry.CopyAudioDatasetEntry(dataset)) {
         facts.loaded = true;
         facts.rows = static_cast<int64_t>(sounds->num_samples);
-        if (sounds->paired) {
-            for (const DataPin& pin : RecordingPins(sounds->manifest ? sounds->manifest->columns : RecordingColumns{})) {
-                if (pin.columns.empty()) continue;
-                facts.set.push_back({pin.columns.front(), pin.type, SetColumn::Known::Chosen, true, false});
-                recorded += "\n" + pin.type + " " + pin.columns.front();
-            }
-            no_classes.clear();
-        } else {
-            facts.set = FolderColumns(kSoundType, !sounds->Unlabeled());
-            if (sounds->Unlabeled()) no_classes = "the recordings have no labels";
-            facts.one_length = sounds->clip_mode != AudioClipMode::Whole;
-        }
+        facts.set = FolderColumns(kSoundType, !sounds->Unlabeled());
+        if (sounds->Unlabeled()) no_classes = "the recordings have no labels";
+        facts.one_length = sounds->clip_mode != AudioClipMode::Whole;
     }
     // The files the graph leaves out are in no batch.
     if (!facts.table && graph.compiled && graph.compiled->dataset_name == dataset)
@@ -167,7 +157,7 @@ bool DataLoaderFacts::Refresh(const gui::MLNode& loader, const Graph& graph) {
     facts.no_classes = std::move(no_classes);
     key += "\n" + dataset + "\n" + std::to_string(facts.rows) + "\n" + std::to_string(train_share) + "\n" + facts.no_classes + "\n" +
            (random ? *random ? "random" : "fixed" : "") + "\n" + label_type + "\n" + weight_column + "\n" + look_key + "\n" + std::to_string(facts.set.size()) +
-           (facts.one_length ? "\none length" : "") + recorded;
+           (facts.one_length ? "\none length" : "");
 
     if (look_key != look_key_) {
         look_key_ = look_key;

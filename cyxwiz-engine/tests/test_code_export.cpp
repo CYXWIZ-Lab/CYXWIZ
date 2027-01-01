@@ -2281,8 +2281,7 @@ void CheckCyxTransformerDecoder() {
           "Cyx decoder: repeat 1 gives pycyxwiz no repeat argument");
 }
 
-// A graph on a paired speech set's named pins (TOFIX251 251.13; its Data
-// Loader's since 251.13b): text
+// A graph on the named pins of a table of recordings (TOFIX251 251.13): text
 // -> Embedding -> Transformer Encoder -> Global Avg Pool, plus the speaker's
 // Embedding (Add); audio -> Mel Spectrogram -> Global Avg Pool; Concatenate ->
 // Dense -> Cross Entropy. Without `audio`: text and speaker only.
@@ -2436,7 +2435,7 @@ void CheckNamedInputs() {
 // A compiled run's parts for the export (AddSequenceLengthsToExport, TOFIX251
 // 251.13): one per part bound as an input, in pin order, each with the layers
 // that read its own lengths; none of the one-input options. The config is the
-// compiler's: the paired Data Input (1) gives text on pin 12, speaker 13,
+// compiler's: the Data Input (1) gives text on pin 12, speaker 13,
 // audio 14, durations 15 (unwired); text -> Embedding (2) -> Transformer
 // Encoder (3); speaker -> Embedding (4); audio -> LSTM (5).
 void CheckNamedInputsFromRun() {
@@ -2445,8 +2444,8 @@ void CheckNamedInputsFromRun() {
     const auto field = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded, cyxwiz::DataType dtype) {
         cyxwiz::CompiledFieldPin f;
         f.name = name;
-        for (const auto& pin_of : cyxwiz::RecordingPins({}))
-            if (pin_of.name == name) f.type = pin_of.type;
+        const std::string part = name;
+        f.type = part == "text" ? cyxwiz::kTextType : part == "speaker" ? cyxwiz::kCategoryType : part == "audio" ? cyxwiz::kSoundType : cyxwiz::kNumberListType;
         if (f.type == cyxwiz::kTextType) f.pad_id = 0;  // as Compile gives it
         f.pin_id = pin;
         f.role = role;
@@ -2525,7 +2524,7 @@ void CheckNamedInputsFromRun() {
 // a loss that reads each row's length only.
 void CheckMaskedTarget() {
     using T = gui::NodeType;
-    auto g = cyxwiz::test::paired_graph::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    auto g = cyxwiz::test::paired_graph::PairedBase({}, "speech", {}, {}, T::MSELoss);
     g.Node(g.loss).parameters["targets"] = "log1p";
     g.Node(g.loss).parameters["reduction"] = "sum";
     const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
@@ -2627,7 +2626,7 @@ void CheckUnreadFeatureNode() {
 void CheckSeveralLosses() {
     using T = gui::NodeType;
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, T::MSELoss);
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     g.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
     int adam = -1;
@@ -2734,7 +2733,7 @@ void CheckSeveralLosses() {
 void CheckPaddedTargetOnSecondLoss() {
     using T = gui::NodeType;
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech");
+    paired::Graph g = paired::PairedBase({}, "speech");
     int adam = -1;
     for (const auto& node : g.nodes)
         if (node.type == T::Adam) adam = node.id;
@@ -2836,7 +2835,7 @@ void CheckOneLossWeight() {
 void CheckLengthRegulatorExport() {
     using T = gui::NodeType;
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, T::L1Loss);
     const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
     const int regulator = g.Add(T::LengthRegulator, "Regulator");
     const int frame_encoder = g.Add(T::TransformerEncoder, "Frame encoder",
@@ -2914,7 +2913,7 @@ void CheckLengthRegulatorExport() {
     rows.Connect(lone, frames);
     rows.Connect(frames, loss);
     Check(Contains(PyTorchOf(rows), "Lone regulator: code export writes the Length Regulator only in a graph on a Data "
-                                    "Loader\\'s named pins (a paired speech set); train it in Studio"),
+                                    "Loader\\'s named pins; train it in Studio"),
           "PyTorch: a Length Regulator off a Data Loader's named pins is refused by name");
 }
 
@@ -3100,7 +3099,7 @@ void CheckDurationAverageExport() {
           "two Duration Averages: two targets, each by its node's id; Predicted unwired: None");
 
     // Its loss alone: the one-loss loop has no target made by the model.
-    paired::Graph alone = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    paired::Graph alone = paired::PairedBase({}, "speech", {}, {}, T::MSELoss);
     const int text = alone.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
     const int head = alone.Add(T::TimeDistributed, "Pitch head", {{"units", "1"}});
     const int pitch = alone.Add(T::Pitch, "Pitch");
@@ -3137,7 +3136,7 @@ void CheckDurationAverageExport() {
     rows.Connect(lone, frames);
     rows.Connect(frames, loss);
     Check(Contains(PyTorchOf(rows), "Lone average: code export writes the Duration Average only in a graph on a Data "
-                                    "Loader\\'s named pins (a paired speech set); train it in Studio"),
+                                    "Loader\\'s named pins; train it in Studio"),
           "PyTorch: a Duration Average off a Data Loader's named pins is refused by name");
     Check(Contains(cyxwiz::ExportGraphCode(rows.nodes, rows.links, cyxwiz::CodeFramework::Keras, {}).code,
                    "Lone average: Keras export does not support the Duration Average; export to PyTorch, or train it in "

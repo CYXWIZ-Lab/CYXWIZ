@@ -10,7 +10,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +27,19 @@ inline constexpr int64_t kRowsBetweenStops = 4096;
 inline bool IsText(const arrow::ChunkedArray& column) {
     return column.type()->id() == arrow::Type::STRING || column.type()->id() == arrow::Type::LARGE_STRING;
 }
+
+// A column of names as texts; any other one as it is.
+std::shared_ptr<arrow::ChunkedArray> WithoutDictionary(const std::shared_ptr<arrow::ChunkedArray>& column);
+
+// A setting of how a column's cells are read (ColumnReadings) that is a whole
+// number of 1 or more; nullopt: it is not set. Throws, naming it, for another text.
+std::optional<int> WholeNumberReading(const std::map<std::string, std::string>& reading, const char* setting);
+
+// f(row, numbers, cell) for every row the run reads of a column of number lists,
+// stored as lists or written as text; `numbers` is null for a `cell` that is no
+// list of numbers, and reused from row to row. False: the run was stopped.
+bool ForEachNumberList(const arrow::ChunkedArray& column, const PartPreparation& preparation,
+                       const std::function<void(size_t row, const std::vector<double>* numbers, std::string_view text)>& f);
 
 // f(row, cell) for every cell of a text column, a view that holds as long as the
 // column; a cell without a value is an empty text. False: the run was stopped.
@@ -39,6 +56,17 @@ bool ForEachText(const arrow::ChunkedArray& column, const PartPreparation& prepa
     }
     return true;
 }
+
+inline constexpr uint32_t kNoName = std::numeric_limits<uint32_t>::max();
+// The different names a text column gives the rows a run reads, without the
+// blanks around them, in the order they come: views that hold as long as the
+// column. `of_row`: each row's, by its place; kNoName for a row that is not read
+// or holds only blanks.
+std::vector<std::string_view> DifferentNames(const arrow::ChunkedArray& column, const PartPreparation& preparation, std::vector<uint32_t>& of_row);
+// The files that `paths` name, each once however its path is written, in an
+// order of their own: columns that name the same files share what is prepared
+// of them. `of`: each path's, by its place.
+std::vector<std::string> DifferentFiles(std::vector<std::string> paths, std::vector<uint32_t>& of);
 
 class TableReader : public PartReader {
 public:

@@ -21,10 +21,12 @@
     "source_type": "file",
     "file_path": "examples/datasets/tiny_speech/utterances.csv",
     "file_type": "csv",
-    "file_category": "paired_speech",
+    "file_category": "tabular",
     "has_header": "true",
-    "sample_rate": "8000",
-    "audio_lowercase": "true"
+    "label_column": "",
+    "column_types": "{\"file\":\"sound\",\"speaker\":\"category\",\"text\":\"text\"}",
+    "column_roles": "{\"durations\":\"ignore\"}",
+    "column_reading": "{\"file\":{\"sample_rate\":\"8000\"}}"
    }
   },
   {
@@ -49,7 +51,7 @@
    "pos_x": 560,
    "pos_y": 240,
    "parameters": {
-    "pins": "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32",
+    "pins": "text: text(text); speaker: category(speaker); audio: sound(file)",
     "batch_size": "32",
     "epochs": "60",
     "shuffle": "true",

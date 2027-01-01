@@ -470,7 +470,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                                                     (several ? " (the total is each loss times its weight)"
                                                              : " (the run trains and reports weight x loss)"));
         }
-        // A loss on a named part of a paired speech set (TOFIX251 251.14):
+        // A loss on a pin of the Data Loader (TOFIX251 251.14):
         // what it averages over, and what it compares with. Each loss of the
         // graph has its own card (251.15).
         if (config->HasFields() && loss->target_part == kCleanPart) {
@@ -480,8 +480,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Reduction", IsSoundLossType(node->type)
                                                        ? std::string("mean over the clips, each over its own samples")
                                                        : (reduction.empty() ? std::string("mean") : reduction) +
-                                                             " over real " + PaddedPartStepsWord(kCleanPart) +
-                                                             " (each clip's own)");
+                                                             " over real samples (each clip's own)");
             const auto maker = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
                 const CompiledFieldPin* clean = config->FieldNamed(kCleanPart);
                 return clean && n.type == gui::NodeType::AudioAugmentation && !n.inputs.empty() &&
@@ -495,15 +494,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         } else if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
             const std::string reduction = Param(node->parameters, "reduction");
             const std::string over =
-                !target->lengths_padded || !LossReadsTargetLengths(node->type)
-                    ? std::string(" over every row")
-                : config->loader_pins.OfTable()
-                    ? std::string(" over the real steps of each row")
-                    : std::string(" over real ") + PaddedPartStepsWord(target == config->SoundField() ? "audio" : "text") +
-                          " (the " + (target == config->SoundField() ? "audio" : "text") + " lengths)";
+                !target->lengths_padded || !LossReadsTargetLengths(node->type) ? " over every row" : " over the real steps of each row";
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) + over);
-            const gui::MLNode* source =
-                NodeById(nodes, config->loader_pins.OfTable() ? config->field_node_id : config->data_source_node_id);
+            const gui::MLNode* source = NodeById(nodes, config->field_node_id);
             card.details.emplace_back(LossComparesPairs(node->type) ? "Same item" : "Target",
                                       "'" + target->name + "' of '" +
                                           (source ? source->name : std::string("the Data Input")) + "'" +
@@ -519,7 +512,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             // one per character, over the text's lengths.
             const std::string reduction = Param(node->parameters, "reduction");
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) +
-                                                       " over real " + PaddedPartStepsWord("text") +
+                                                       " over real tokens"
                                                        " (the text lengths)");
             const gui::MLNode* maker = NodeById(nodes, loss->target_made_by.node_id);
             const bool pitch = loss->target_made_by.part == kSpeechPitchField;
@@ -659,10 +652,12 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
     } else {
         const bool on_path = std::any_of(config->graph_plan.nodes.begin(), config->graph_plan.nodes.end(),
                                          [&](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        // A paired speech feature node the model does not read (TOFIX251
-        // 251.14): Compile reads its settings for the frames all the same.
-        const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
-                                  config->audio_preprocessing.feature_node_id == node_id;
+        // A feature node behind a pin of sounds that the model does not read
+        // (TOFIX251 251.14): Compile reads its settings for the frames all the same.
+        const auto makes_frames = [&](const AudioPreprocessingConfig& sound) { return sound.has_feature_node && sound.feature_node_id == node_id; };
+        const bool gives_frames = !on_path && (makes_frames(config->audio_preprocessing) ||
+                                               std::any_of(config->loader_pins.sounds.begin(), config->loader_pins.sounds.end(),
+                                                           [&](const auto& sound) { return makes_frames(sound.second.features); }));
         card.role = on_path        ? "On the training path; not a model layer"
                     : node->type == gui::NodeType::MelToAudio ? "Speak only"
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "

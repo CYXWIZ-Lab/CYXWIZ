@@ -142,6 +142,14 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (source_count == 1) policy.training_input = source_input->id;
     if (policy.label_column.empty()) policy.label_column = common_label;
     else if (source_count == 1) policy.label_column = SourceColumn(policy.label_column, feeder, nodes, links);
+    // Keep together as the source names it; a name the steps make stays, so that
+    // the marking says that the source has no such column.
+    if (const std::string group = DeclaredColumn(*split, kSplitGroupColumnParameter); !group.empty()) {
+        policy.group_column = source_count == 1 ? SourceColumn(group, feeder, nodes, links) : group;
+        if (policy.group_column.empty()) policy.group_column = group;
+    } else if (source_count == 1) {
+        policy.group_column = GroupColumnOf(*source_input, nullptr);
+    }
     if (time_to_event) {
         policy.continuous_target = false;
         policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : DeclaredColumn(*split, "event_column");
@@ -200,9 +208,10 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         if (policy.validation_input >= 0) policy.val = 0.0f;
         if (policy.test_input >= 0) policy.test = 0.0f;
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
+        if (policy.validation_input >= 0 && policy.test_input >= 0) policy.group_column.clear();  // no row is divided
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && !in_order_too) {
+    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && policy.group_column.empty() && !in_order_too) {
         // Ordered data can wait for the batcher to split it only if no
         // preceding step learns from the rows. Otherwise mark the very
         // same ordered shares before fitting and include them in the cache key.

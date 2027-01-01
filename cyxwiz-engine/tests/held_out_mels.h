@@ -11,7 +11,7 @@
 #include "../src/core/executable_model.h"
 #include "../src/core/normalize_divisor.h"
 #include "../src/core/paired_speech_text.h"
-#include "../src/core/recordings_batcher.h"
+#include "../src/core/pins_batcher.h"
 #include "../src/core/training_pass.h"
 
 #include <arrayfire.h>
@@ -33,11 +33,10 @@ struct Mel {
 // Every recording of `phase` (the first `most` of them) through `model`; `loss`
 // is the index in config.losses of the one on the audio whose prediction is
 // wanted. The batcher's fitted steps are prepared.
-inline std::vector<Mel> MelsOf(IExecutableModel& model, const TrainingConfiguration& config, RecordingsBatcher& batcher,
+inline std::vector<Mel> MelsOf(IExecutableModel& model, const TrainingConfiguration& config, PinsBatcher& batcher,
                                BatcherPhase phase, size_t loss, size_t most = static_cast<size_t>(-1)) {
     std::vector<Mel> mels;
     model.SetTraining(false);
-    batcher.PrepareData();
     batcher.SetPhase(phase);
     batcher.Reset();
     TrainingPassBatches batches(batcher, config);

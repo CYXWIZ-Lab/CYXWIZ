@@ -115,8 +115,8 @@ cyxwiz::CompiledFieldPin Field(const char* name, int pin, cyxwiz::FieldRole role
                                cyxwiz::DataType dtype) {
     cyxwiz::CompiledFieldPin field;
     field.name = name;
-    for (const auto& pin_of : cyxwiz::RecordingPins({}))
-        if (pin_of.name == name) field.type = pin_of.type;
+    const std::string part = name;
+    field.type = part == "text" ? cyxwiz::kTextType : part == "speaker" ? cyxwiz::kCategoryType : part == "audio" ? cyxwiz::kSoundType : cyxwiz::kNumberListType;
     field.pin_id = pin;
     field.role = role;
     field.lengths_padded = padded;

@@ -2067,8 +2067,8 @@ void CheckLengthsPerPartAtRunTime() {
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
-        for (const auto& pin_of : cyxwiz::RecordingPins({}))
-            if (pin_of.name == name) field.type = pin_of.type;
+        const std::string part = name;
+        field.type = part == "text" ? cyxwiz::kTextType : part == "speaker" ? cyxwiz::kCategoryType : part == "audio" ? cyxwiz::kSoundType : cyxwiz::kNumberListType;
         field.pin_id = pin;
         field.role = role;
         field.lengths_padded = padded;
@@ -2157,7 +2157,7 @@ void CheckLengthsPerPartAtRunTime() {
     std::cout << "  each part's lengths reach the modules routed to it\n";
 }
 
-// One batch with named parts: what Run Test reads from a paired speech set
+// One batch with named parts: what Run Test reads from a table of recordings
 // (TOFIX251 251.13).
 class OneNamedBatch final : public cyxwiz::IBatcher {
 public:

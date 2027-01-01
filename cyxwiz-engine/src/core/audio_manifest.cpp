@@ -151,6 +151,18 @@ void Keep(const fs::path& path, const AudioManifest& manifest) {
     PruneAudioCache(path.parent_path());
 }
 
+// The rate most recordings have, of two as common the higher; 0: none can be used.
+int UsualRate(const AudioManifest& manifest) {
+    std::map<int, size_t> files;
+    for (const auto& row : manifest.rows)
+        if (row.Usable()) ++files[row.sample_rate];
+    int usual = 0;
+    size_t most = 0;
+    for (const auto& [rate, count] : files)
+        if (count >= most) usual = rate, most = count;
+    return usual;
+}
+
 // Decodes every listed file that is not known yet once (a file several rows
 // name, once) and fills what each holds. Whether one of them can be used.
 bool CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
@@ -220,6 +232,7 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
             if (!list.clips[i].group.empty()) manifest->rows[i].group = index_of.at(list.clips[i].group);
     }
 
+    if (entry.target_sr <= 0) entry.target_sr = UsualRate(*manifest);
     // Not a fact of the file but of the sample rate asked for.
     size_t usable = 0;
     for (auto& row : manifest->rows) {

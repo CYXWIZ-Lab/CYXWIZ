@@ -247,9 +247,9 @@ int main() {
         const Graph audio = Chain(1, "audio", true);
         Check(StatisticsOfNew(FreshNormalize(99), audio.nodes, audio.links) == "per_bin",
               "a new Normalize on an audio graph starts at per_bin");
-        const Graph speech = Chain(1, "paired_speech", true);
-        Check(StatisticsOfNew(FreshNormalize(99), speech.nodes, speech.links) == "per_bin",
-              "a paired speech graph is audio");
+        const Graph sounds = Chain(1, "tabular", true);
+        Check(StatisticsOfNew(FreshNormalize(99), sounds.nodes, sounds.links) == "per_bin",
+              "a table whose sounds a Mel Spectrogram reads is audio");
         const Graph raw = Chain(1, "audio", false);
         Check(StatisticsOfNew(FreshNormalize(99), raw.nodes, raw.links) == "per_bin",
               "an audio Data Input alone makes the graph audio");

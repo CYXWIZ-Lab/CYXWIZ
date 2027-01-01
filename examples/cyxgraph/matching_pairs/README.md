@@ -154,8 +154,9 @@ python examples/datasets/make_ljspeech_voice.py
 ```
 
 1. Double-click **Tiny speech** and choose
-   `examples/datasets/ljspeech/utterances.csv`. **Sample rate** 8000 can stay: the
-   recordings are brought to it, at telephone quality. Select **Apply**.
+   `examples/datasets/ljspeech/utterances.csv`. The **Sample rate** of its column
+   `file` can stay at 8000: the recordings are brought to it, at telephone quality.
+   Select **Apply**. The file has no speakers, and neither graph wires that pin.
 2. Set **Epochs** to 40 on the Data Loader and select **Train**. An epoch has 126
    batches, and the split keeps 502 recordings for Test, so luck gives a mean
    recall of 1.1 %, and the lengths alone 5.6 %.

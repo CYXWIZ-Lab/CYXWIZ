@@ -1136,7 +1136,7 @@ private:
     // leaves it out too and both train one model. -1: none.
     int left_out_node_id_ = -1;
 
-    // A graph on a Data Loader's named pins (a paired speech set, TOFIX251
+    // A graph on a Data Loader's named pins (TOFIX251
     // 251.13, 251.13b): that Data Loader, and the parts the model reads in pin
     // order (CodeExportOptions::named_inputs, else from one compile here).
     const MLNode* named_source_ = nullptr;
@@ -2452,7 +2452,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         return BlockedCodegenConfiguration("PyTorch", *error);
     if (const auto error = FindLayerSettingError(sorted_ids)) return BlockedCodegenConfiguration("PyTorch", *error);
     // The Length Regulator, Monotonic Alignment, the Duration Average, Paired
-    // Embeddings and Pitch read a paired speech set's parts (TOFIX251 251.16 /
+    // Embeddings and Pitch read a Data Loader's named parts (TOFIX251 251.16 /
     // 251.16a / 251.20b, TOFIX222):
     // nowhere else can they be written.
     const auto has_type = [&](NodeType type) {
@@ -2470,7 +2470,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) + " only in a graph " +
                         (node->type == NodeType::ApplyMask
                              ? "whose losses compare its sound with the clean clips; compile the graph to see what is missing"
-                             : "on a Data Loader's named pins (a paired speech set); train it in Studio"));
+                             : "on a Data Loader's named pins; train it in Studio"));
 
     std::string code;
 

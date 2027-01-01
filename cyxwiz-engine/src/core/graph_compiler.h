@@ -96,7 +96,8 @@ struct CompiledLayer {
 
     // A Length Regulator (TOFIX251 251.16): the padded part whose frames its
     // output matches (the losses after it read it as their targets); its
-    // lengths give the frame count. Empty for every other layer.
+    // lengths give the frame count. A Monotonic Alignment: the sound its Frames
+    // come from. Empty for every other layer.
     std::string frames_part;
     // A Length Regulator that only trains a Monotonic Alignment (251.16a, the
     // aligner's prior): it repeats the Means the aligner reads, and another
@@ -645,8 +646,8 @@ struct CompiledLoss {
     std::map<std::string, std::string> params;
     float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
     int prediction_pin_id = -1;   // the loss node's Predictions pin
-    // The named part its targets read (a paired speech set's); empty: the
-    // Data Input's labels. kDataPart in a batch without named parts: the
+    // The named part its targets read (a pin's name); empty: the Data
+    // Input's labels. kDataPart in a batch without named parts: the
     // rows the model reads (TOFIX222).
     std::string target_part;
     bool target_padded = false;   // that part (or the made target) is padded after each row's steps
@@ -690,24 +691,37 @@ struct PictureSteps {
     std::vector<std::string> ChannelNames() const;
 };
 
+// What is made of the sounds of one pin before the model or a loss reads them, by
+// the sound nodes its wires go through: what is done to every recording whole (a
+// Voice Activity, an Even Out the Level), the feature node, and a Pitch node
+// beside it.
+struct SoundSteps {
+    AudioPreprocessingConfig features;
+    std::vector<int> node_ids;  // the nodes, in the order of the wires
+    int64_t shortest = 0;       // of its sounds, in samples; 0: not known. The longest is features.clip_samples
+};
+
 // How a table's named parts are read: the pins of the run's Data Loader, the
 // whole list, because what a pin reads depends on the others (ColumnsOfPin).
 // Empty: the batch is Data and Labels.
 struct LoaderPins {
     std::vector<DataPin> pins;
     std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    ColumnReadings readings;                          // and how their cells are read, by column
     std::map<std::string, PictureSteps> pictures;     // of each wired pin of pictures, by its name
+    std::map<std::string, SoundSteps> sounds;         // of each pin of sounds that is read, by its name
     std::string folder;    // of the table's own file, where its cells' relative names lie; empty: not known
     std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
-    // The rows are a loaded set of recordings with their texts, whose sound its
-    // own reader prepares (recordings_batcher.h).
-    bool recordings = false;
 
     bool Empty() const { return pins.empty(); }
-    bool OfTable() const { return !pins.empty() && !recordings; }
+    bool OfTable() const { return !Empty(); }
     const PictureSteps* PicturesOf(const std::string& pin) const {
         const auto found = pictures.find(pin);
         return found == pictures.end() ? nullptr : &found->second;
+    }
+    const SoundSteps* SoundsOf(const std::string& pin) const {
+        const auto found = sounds.find(pin);
+        return found == sounds.end() ? nullptr : &found->second;
     }
 };
 
@@ -739,8 +753,8 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
-    // A source with named parts (a paired speech set on its Data Loader's
-    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // A source with named parts (the Data Loader's pins, TOFIX251 251.13,
+    // 251.13b): each part's pin, what Compile bound it
     // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
     // input. Such a graph always runs on the graph runtime
     // (RunsOnGraphRuntime).
@@ -1077,6 +1091,11 @@ struct TrainingConfiguration {
         if (!found) found = FieldNamed("audio");
         return found && (found->type.empty() || found->type == kSoundType) ? found : nullptr;
     }
+    // The sound whose frames a Monotonic Alignment gives to the characters.
+    const CompiledFieldPin* AlignedSound(const CompiledLayer& aligner) const {
+        const CompiledFieldPin* found = aligner.frames_part.empty() ? nullptr : FieldNamed(aligner.frames_part);
+        return found ? found : SoundField();
+    }
     // `loss` learns how many steps each step of a text lasts: a Number list's,
     // or those a Monotonic Alignment finds.
     bool LearnsDurations(const CompiledLoss& loss) const {
@@ -1387,9 +1406,7 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
 // The Data Split's settings for the training dataset's audio rows: what the
-// audio batchers (AudioEpochOrder) and the recordings' table split by, and what
-// Compile splits a paired speech set by to check its Train rows (TOFIX251
-// 251.13).
+// audio batchers (AudioEpochOrder) split by.
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,
@@ -1500,7 +1517,7 @@ private:
     // A node of the model (a layer, activation, pooling, normalisation,
     // attention, recurrent, shape or merge op, upsampling, regularisation, or
     // a trainable extension layer), by its registered category: what Labels
-    // may not reach, and what makes a paired speech part a model input.
+    // may not reach, and what makes a pin's part a model input.
     bool IsModelNode(const gui::MLNode& node) const;
 
     // Check if node is an activation function
@@ -1560,26 +1577,6 @@ private:
         TrainingConfiguration& config
     ) const;
 
-    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
-    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
-    // 251.13b): each pin bound to a model input, a loss's targets or nothing
-    // (config.fields, in pin order; each loss's target part in
-    // config.losses, 251.15), and what a run cannot read refused by name: a
-    // part the set lacks, durations in Align mode, a loss whose prediction is
-    // made from its own target, a padded target into a loss that reads every
-    // position, a wired Validation or Test Dataset, a wired speaker with
-    // speakers not in Train, an Embedding smaller than the text's vocabulary
-    // or the speaker count. Returns the text, durations and
-    // speaker pins' sample shapes (the audio pin's comes from its feature
-    // node). Nothing for any other source.
-    std::map<int, std::vector<size_t>> CompileFieldBinding(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links,
-        const gui::MLNode* dataset_node,
-        const gui::MLNode* field_node,
-        TrainingConfiguration& config
-    ) const;
-
     // A Length Regulator in the shape walk (TOFIX251 251.16): its inputs
     // checked (R1 Durations unwired, R4 Encodings not one vector per
     // character, R5 Encodings or Durations not from the text's rows, R6
@@ -1602,9 +1599,9 @@ private:
     std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                                   const std::vector<gui::NodeLink>& links,
                                                   const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
-                                                  TrainingConfiguration& config) const;
+                                                  TrainingConfiguration& config, CompiledLayer& layer) const;
 
-    // The Pitch node of a graph on a paired speech set's parts (TOFIX251
+    // The Pitch node of a graph on a pin of sounds (TOFIX251
     // 251.20b): config.audio_preprocessing.pitch, its two outputs as parts
     // "pitch" and "voiced" on the node's own pins, and what a run cannot read
     // refused by name. Its outputs go to a Duration Average only: the one way

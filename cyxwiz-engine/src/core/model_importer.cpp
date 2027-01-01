@@ -177,7 +177,7 @@ static std::vector<std::string> ExtensionWarnings(const TrainingConfiguration& c
 // whose size follows from how long a sample is (a Flatten), with the data set
 // that says it not loaded. Empty for any other model.
 static std::string WhatItsDataSetSays(const TrainingConfiguration& config) {
-    if (config.preprocessing_domain != PreprocessingDomain::Audio) return {};
+    if (config.preprocessing_domain != PreprocessingDomain::Audio && config.loader_pins.sounds.empty()) return {};
     for (const CompiledLayer& layer : config.layers)
         if (layer.input_shape.empty() && !ReadsAnyStepCount(config, layer.type, layer.parameters) &&
             layer.type != gui::NodeType::Reshape && layer.type != gui::NodeType::View)  // its own settings say it

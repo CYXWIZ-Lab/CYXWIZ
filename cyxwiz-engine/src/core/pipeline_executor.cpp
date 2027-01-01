@@ -38,6 +38,7 @@
 #include "data_convert_service.h"
 #include "data_input_parameters.h"
 #include "data_input_formats.h"
+#include "data_parts.h"
 #ifdef CYXWIZ_HAS_HDF5
 #include "hdf5_source_load_task.h"
 #endif
@@ -4319,7 +4320,7 @@ bool PipelineExecutor::ExecuteDataInput(const Node& node, ExecutionContext& ctx)
                     [this](float, const std::string&) {
                         return !cancel_requested_.load();
                     },
-                    &load_status, ingestion_cache_root_, quote_char);
+                    &load_status, ingestion_cache_root_, quote_char, ColumnsAsWritten(node.parameters));
                 if (backend ==
                     DataRegistry::TabularLoadBackend::InMemory) {
                     arrow_dataset =
@@ -5802,8 +5803,10 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         }
         // The way out at the Data Split: parts of whole classes need a class
         // in every row whatever Stratified says.
-        const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
-                                                              : "turn the Data Split's Stratified off";
+        const char* const at_the_split = policy.whole_classes           ? "set the Data Split's Parts are made of to Rows"
+                                         : !policy.group_column.empty() ? "keep no column together: clear the Data Split's Keep together, and give no "
+                                                                          "column of the Data Input the use Group"
+                                                                        : "turn the Data Split's Stratified off";
         // A step after it that learns from the Train rows would learn from
         // every row, the Validation and Test rows too: the run stops with the
         // reason. With none, the rows go on unmarked (training splits the

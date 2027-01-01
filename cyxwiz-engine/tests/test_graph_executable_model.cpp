@@ -1192,8 +1192,8 @@ cyxwiz::CompiledFieldPin FieldPin(const char* name, int pin, cyxwiz::FieldRole r
                                   cyxwiz::DataType dtype) {
     cyxwiz::CompiledFieldPin field;
     field.name = name;
-    for (const auto& pin_of : cyxwiz::RecordingPins({}))
-        if (pin_of.name == name) field.type = pin_of.type;
+    const std::string part = name;
+    field.type = part == "text" ? cyxwiz::kTextType : part == "speaker" ? cyxwiz::kCategoryType : part == "audio" ? cyxwiz::kSoundType : cyxwiz::kNumberListType;
     field.pin_id = pin;
     field.role = role;
     field.lengths_padded = padded;
@@ -1201,7 +1201,7 @@ cyxwiz::CompiledFieldPin FieldPin(const char* name, int pin, cyxwiz::FieldRole r
     return field;
 }
 
-// The paired speech Data Input (1): Dataset pin 11, text 12, speaker 13,
+// The Data Input of recordings and texts (1): Dataset pin 11, text 12, speaker 13,
 // audio 14, durations 15, in pin order. A plan from the data node to `loss`
 // (4, predictions on pin 41, targets on 42) and SGD (5); the speaker is the
 // loss's targets.
@@ -1327,7 +1327,7 @@ void CheckEachPinGetsItsPart() {
 
 // The parts on a Data Loader's pins (7: text 72, speaker 73, audio 74,
 // durations 75), after a Data Split (8) from the Data Input (1, Dataset pin
-// 11), as a paired speech set gives them (TOFIX251 251.13b): text -> Tensor
+// 11), as a table's pins give them (TOFIX251 251.13b): text -> Tensor
 // Abs (2), audio -> Tensor Pow (3), of another width, joined by Concatenate
 // (6) -> MSE; the speaker is the loss's targets.
 cyxwiz::TrainingConfiguration LoaderPinConfig() {

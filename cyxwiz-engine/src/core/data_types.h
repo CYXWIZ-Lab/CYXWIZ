@@ -33,6 +33,8 @@
 namespace cyxwiz {
 
 class PartReader;
+struct ColumnCheck;
+struct ColumnToCheck;
 struct PartSource;
 
 inline constexpr const char* kNumbersType = "numbers";
@@ -132,6 +134,9 @@ struct TypeOfData {
     // Whether the stored type alone says that a column is of this type, so a
     // run knows it without a look at the cells. Empty: never.
     std::function<bool(const std::shared_ptr<arrow::DataType>&)> told_by_storage;
+    // Its cells are texts, or names: a column given this type is loaded from a
+    // delimited file as it is written, "007" and "nan" too (ColumnsAsWritten).
+    bool as_written = false;
     // All of the type's columns come from one pin (the number columns).
     bool columns_together = false;
 
@@ -149,6 +154,11 @@ struct TypeOfData {
     // and a wired pin of it is refused.
     std::function<std::unique_ptr<PartReader>(const PartSource&)> make_reader;
 
+    // What Apply finds in all its cells (column_checks.h): the facts a screen
+    // shows, and in `usable`, one a row of the table, false for a row that the
+    // column has nothing for. On a worker thread. Empty: nothing is checked.
+    std::function<void(const ColumnToCheck& column, std::vector<bool>& usable, ColumnCheck& found)> check;
+
     std::string provider;  // the plugin that registered it; empty: built in
 
     const ShorterRows* FindShorterRows(std::string_view fill) const;  // empty: the first; null: not one of them
@@ -164,9 +174,10 @@ public:
     // or `stored_as`, or whose id is taken.
     bool Register(TypeOfData type, std::string* error = nullptr);
     size_t RemoveByProvider(const std::string& provider);
-    // The reader of a built-in type that only some programs have the libraries
-    // for: the Engine reads pictures, a compute node does not.
+    // The reader, and the check, of a built-in type that only some programs have
+    // the libraries for: the Engine reads pictures, a compute node does not.
     void SetReader(std::string_view id, std::function<std::unique_ptr<PartReader>(const PartSource&)> make_reader);
+    void SetCheck(std::string_view id, std::function<void(const ColumnToCheck&, std::vector<bool>&, ColumnCheck&)> check);
 
     std::shared_ptr<const TypeOfData> Find(std::string_view id) const;  // null: not registered
     std::vector<std::shared_ptr<const TypeOfData>> All() const;
@@ -176,6 +187,7 @@ public:
 
 private:
     TypesOfData();
+    void Change(std::string_view id, const std::function<void(TypeOfData&)>& change);
 
     mutable std::shared_mutex mutex_;
     std::vector<std::shared_ptr<const TypeOfData>> types_;

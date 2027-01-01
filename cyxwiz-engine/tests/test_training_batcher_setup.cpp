@@ -875,6 +875,98 @@ std::vector<int64_t> RowsOfPart(const std::vector<int8_t>& partitions, int8_t pa
     return rows;
 }
 
+// A table whose rows a column keeps together (Keep together, or the use Group)
+// trains, in memory and on disk, on the same rows, no speaker in two parts;
+// marks that part a speaker are refused, and a file without that column is not
+// asked. Without such a column each row's part is what it was.
+void TestRowsKeptTogether(const std::filesystem::path& work_dir) {
+    constexpr int kRows = 400;
+    std::vector<float> ids, noise;
+    std::vector<int32_t> labels, who;
+    std::vector<int8_t> by_row, by_speaker;
+    for (int i = 0; i < kRows; ++i) {
+        ids.push_back(static_cast<float>(i));
+        noise.push_back(static_cast<float>(i % 7));
+        labels.push_back(i % 2);
+        who.push_back((i * i + i / 7) % 23);
+        by_row.push_back(static_cast<int8_t>(i % 10 < 6 ? 0 : i % 10 < 8 ? 1 : 2));
+        by_speaker.push_back(static_cast<int8_t>(who.back() < 15 ? 0 : who.back() < 19 ? 1 : 2));
+    }
+    const auto table_of = [&](const std::vector<int8_t>* marks) {
+        std::vector<std::shared_ptr<arrow::Field>> fields = {arrow::field("x0", arrow::float32()), arrow::field("x1", arrow::float32()),
+                                                             arrow::field("label", arrow::int32()), arrow::field("who", arrow::int32())};
+        std::vector<std::shared_ptr<arrow::Array>> columns = {FinishFloatArray(ids), FinishFloatArray(noise), FinishIntArray(labels), FinishIntArray(who)};
+        if (marks) fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8())), columns.push_back(FinishInt8Array(*marks));
+        return arrow::Table::Make(arrow::schema(fields), columns, kRows);
+    };
+    auto config = MakeConfig();
+    config.has_data_split = true;
+    config.train_ratio = 0.6f;
+    config.val_ratio = config.test_ratio = 0.2f;
+    config.split_seed = 17;
+    config.dataset_roles.policy.shuffle = true;
+    config.excluded_feature_columns = {"who"};
+    const auto path = work_dir / "cyxwiz_rows_kept_together.parquet";
+    const auto parts = [&](const std::shared_ptr<arrow::Table>& table, const cyxwiz::TrainingConfiguration& run) {
+        const auto memory = std::make_shared<cyxwiz::ArrowDataset>(table, "kept_together");
+        WriteParquetWithRowGroupSize(*memory, path.string(), 64);
+        const auto disk = cyxwiz::ParquetBackedDataset::Open(path.string(), "kept_together_disk");
+        Check(disk != nullptr, "the fixture opens");
+        auto in_memory = cyxwiz::BuildArrowTrainingBatchers(run, memory, "label", 32);
+        auto on_disk = cyxwiz::BuildParquetTrainingBatchers(run, disk, "label", 32);
+        std::array<std::vector<int64_t>, 3> rows = {SourceRowsOf(in_memory.train), SourceRowsOf(in_memory.val), SourceRowsOf(in_memory.test)};
+        Check(rows[0] == SourceRowsOf(on_disk.train) && rows[1] == SourceRowsOf(on_disk.val) && rows[2] == SourceRowsOf(on_disk.test),
+              "the same rows in the same parts in memory and on disk");
+        return rows;
+    };
+    const auto speakers_apart = [&](const std::array<std::vector<int64_t>, 3>& rows) {
+        std::vector<int> part(23, -1);
+        size_t served = 0;
+        for (int p = 0; p < 3; ++p)
+            for (const int64_t row : rows[p]) {
+                ++served;
+                int& of = part[static_cast<size_t>(who[static_cast<size_t>(row)])];
+                if (of >= 0 && of != p) return false;
+                of = p;
+            }
+        return served == static_cast<size_t>(kRows);
+    };
+    const auto alone = parts(table_of(nullptr), config);
+    Check(!speakers_apart(alone) && alone[0].size() == 240 && alone[1].size() == 80, "without a column kept together the rows are drawn one by one");
+    config.dataset_roles.policy.group_column = "who";
+    const auto together = parts(table_of(nullptr), config);
+    Check(speakers_apart(together) && !together[1].empty() && !together[2].empty(), "each speaker's rows are in one part, and every row is served");
+    config.stratified = true;
+    Check(parts(table_of(nullptr), config) == together, "Stratified has no say then");
+    config.stratified = false;
+
+    // Rows marked before the data steps.
+    const auto marked = parts(table_of(&by_speaker), config);
+    Check(speakers_apart(marked) && marked[0] == RowsOfPart(by_speaker, 0), "marks that keep each speaker in one part are taken");
+    const auto refusal = [](const auto& run) -> std::string {
+        try {
+            run();
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+        return {};
+    };
+    const std::string words = "the marks give the rows of one 'who' to two parts";
+    const auto foreign = std::make_shared<cyxwiz::ArrowDataset>(table_of(&by_row), "kept_together_marked");
+    WriteParquetWithRowGroupSize(*foreign, path.string(), 64);
+    {
+        const auto disk = cyxwiz::ParquetBackedDataset::Open(path.string(), "kept_together_marked_disk");
+        const std::string in_memory = refusal([&] { cyxwiz::BuildArrowTrainingBatchers(config, foreign, "label", 32); });
+        const std::string on_disk = refusal([&] { cyxwiz::BuildParquetTrainingBatchers(config, disk, "label", 32); });
+        Check(in_memory.find(words) != std::string::npos && on_disk.find(words) != std::string::npos,
+              "marks that part a speaker are refused: " + in_memory + " | " + on_disk);
+        config.dataset_roles.policy.group_column = "left_out";
+        Check(refusal([&] { cyxwiz::BuildParquetTrainingBatchers(config, disk, "label", 32); }).empty(), "a step that left the column out is no reason to stop");
+    }
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
 // The split is its own setting, and never a silent fallback (TOFIX242 2.3c;
 // TRN-11, TRN-12). 1,000 rows sorted by class (700 of class 0, then 300 of
 // class 1), in memory and in a file of 10 row groups:
@@ -3495,6 +3587,7 @@ int main(int argc, char** argv) {
     TestAnalysisClassTargets();
     TestSplitCountsAcrossClasses();
     TestParquetRowSplit(fs::temp_directory_path());
+    TestRowsKeptTogether(fs::temp_directory_path());
     TestSplitShuffleIsItsOwnSetting(fs::temp_directory_path());
     TestRuntimeLabelIsNeverGuessed();
     TestParquetClassBalancing(fs::temp_directory_path());

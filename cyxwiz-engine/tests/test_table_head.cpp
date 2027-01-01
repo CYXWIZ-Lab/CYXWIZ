@@ -4,7 +4,9 @@
 #include "data_column_test_util.h"
 
 #include "core/arrow_dataset.h"
+#include "core/data_parts.h"
 #include "core/data_registry.h"
+#include "core/path_text.h"
 #include "core/table_head.h"
 
 #include <arrow/io/file.h>
@@ -80,6 +82,51 @@ void TestCsv() {
     Check(!head.table && Has(head.problem, "open"), "and one that is gone: " + head.problem);
     head = ReadTableHead(Csv(Write("odd.csv", "a,b\n1,2\n1,2,3\n")));
     Check(!head.table && Has(head.problem, "3"), "rows of another width are refused: " + head.problem);
+}
+
+// The texts of a column, a missing cell as "(none)".
+std::string CellsSaid(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
+    const auto column = table ? table->GetColumnByName(name) : nullptr;
+    if (!column) return "no column";
+    if (column->type()->id() != arrow::Type::STRING) return "stored as " + column->type()->ToString();
+    std::string text;
+    for (const auto& chunk : column->chunks())
+        for (int64_t i = 0; i < chunk->length(); ++i)
+            text += (text.empty() ? "" : " ") + (chunk->IsNull(i) ? "(none)" : static_cast<const arrow::StringArray&>(*chunk).GetString(i));
+    return text;
+}
+
+// A column whose type reads texts is loaded as it is written, by the look, the
+// load in memory and the load to disk; the other columns as before.
+void TestColumnsAsWritten() {
+    TableHeadSource source = Csv(Write("written.csv", "said,also,code,n\nmu naf,NA,007,1\nnan,nan,010,\n,x,3,3\n?,y,4,nan\n"));
+    source.missing_value_tokens = "?";
+    TableHead head = ReadTableHead(source);
+    Check(CellsSaid(head.table, "said") == "mu naf (none) (none) (none)" && CellsSaid(head.table, "code").starts_with("stored as int"),
+          "a column without a chosen type loses the word nan and the zeros before a number: " + CellsSaid(head.table, "said") + "; " + CellsSaid(head.table, "code"));
+
+    source.as_written = ColumnsAsWritten({{"column_types", R"({"code":"text","gone":"sound","n":"numbers","said":"text"})"}});
+    Check(source.as_written == std::vector<std::string>{"code", "gone", "said"}, "the types that read texts are the ones loaded as written");
+    Check(ColumnsAsWritten({}).empty() && ColumnsAsWritten({{"column_types", "text"}}).empty(), "no choices, and ones that cannot be read, name no column");
+    const auto as_written = [](const std::shared_ptr<arrow::Table>& table) {
+        const auto numbers = table ? table->GetColumnByName("n") : nullptr;
+        return CellsSaid(table, "said") == "mu naf nan (none) (none)" && CellsSaid(table, "code") == "007 010 3 4" && CellsSaid(table, "also") == "(none) (none) x y" &&
+               numbers && numbers->null_count() == 2;
+    };
+    head = ReadTableHead(source);
+    Check(as_written(head.table), "a Text column keeps the word nan and its zeros, an empty cell and the Data Input's own words are missing: " +
+                                      CellsSaid(head.table, "said") + "; " + CellsSaid(head.table, "code") + "; " + CellsSaid(head.table, "also"));
+
+    auto& registry = DataRegistry::Instance();
+    const auto load = [&](const std::string& name, bool on_disk, const std::vector<std::string>& written) {
+        registry.LoadTabularCSV(source.path, name, true, ',', 0, 0, on_disk, {"?"}, {}, '.', false, {}, nullptr, PathText(folder / "cache"), '"', written);
+        return registry.ReadTablePreview(name, 100);
+    };
+    Check(as_written(load("written_memory", false, source.as_written)) && as_written(load("written_disk", true, source.as_written)),
+          "the load gives the same, in memory and on disk");
+    const auto before = load("written_before", false, {}), again = load("written_again", false, source.as_written);
+    Check(CellsSaid(before, "said") == "mu naf (none) (none) (none)" && as_written(again), "a file loaded both ways keeps the two apart, in the cache as well");
+    for (const char* name : {"written_memory", "written_disk", "written_before", "written_again"}) registry.UnregisterTabularDataset(name);
 }
 
 // A load that stops after some rows finds its types in its first block, so the
@@ -211,6 +258,7 @@ int main() {
     fs::create_directories(folder);
     try {
         TestCsv();
+        TestColumnsAsWritten();
         TestCsvStoppedEarly();
         TestLongCsv();
         TestParquetAndArrow();

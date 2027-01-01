@@ -81,6 +81,8 @@ struct CompiledFieldPin {
     // Rows of ids: the one that fills up a shorter row, so a row's own steps
     // can be counted from its ids.
     std::optional<int64_t> pad_id{};
+    // Of a part no pin gives: the pin it is made of (PartReader::MakePart).
+    std::string made_of{};
 
     bool operator==(const CompiledFieldPin&) const = default;
 };
@@ -112,8 +114,8 @@ struct CompiledGraphPlan {
     int field_node_id = -1;
 
     int data_node_id = -1;
-    // -1 for a dataset.v2 Data Input (its one output is Dataset; a paired
-    // speech set's parts leave by its Data Loader, field_pins).
+    // -1 for a dataset.v2 Data Input (its one output is Dataset; the parts
+    // leave by its Data Loader, field_pins).
     int data_pin_id = -1;
     int label_pin_id = -1;
     // Every loss node, in the losses' order (TrainingConfiguration::losses):

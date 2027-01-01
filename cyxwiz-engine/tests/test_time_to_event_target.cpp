@@ -466,7 +466,7 @@ void CheckCompile() {
     {
         // Images and audio are not a table's rows: refused by name at Compile.
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(Table(Times(), Events()), "tte_not_a_table");
-        for (const std::string category : {"image", "audio", "paired_speech"}) {
+        for (const std::string category : {"image", "audio"}) {
             Graph g = MakeGraph("tte_not_a_table", "event", gui::NodeType::CoxLoss, 1);
             g.Node(g.data).parameters["file_category"] = category;
             const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);

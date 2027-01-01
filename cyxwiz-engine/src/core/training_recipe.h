@@ -53,6 +53,10 @@ struct TrainedRun {
 // trains: not compared (its Run Test checks the vocabulary); its
 // ignore_index (RunIgnoreIndex) is.
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);
+// Why a model trained with a split that keeps the rows of each value of `kept`
+// together cannot be tested on one that keeps those of `now` (its test part
+// would hold rows it trained on, or lack some); empty when they are the same.
+std::string SplitGroupChange(const std::string& kept, const std::string& now);
 
 // The batcher a run's held-out test reads, for Run Test (TOFIX242 2.3e): the
 // recipe's own test role, built as the run's batchers are, so Run Test scores

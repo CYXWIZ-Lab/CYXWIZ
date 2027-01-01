@@ -185,8 +185,8 @@ void CheckWiring() {
     speech.Link(head, speech.loss, 0, 0);
     speech.Field("audio", speech.loss, 1);
     Refuses(speech, "Loss",
-            "'Loss' compares the prediction with clean clips, and its Targets come from 'Loader', which gives paired "
-            "speech: open the recordings as Audio, and wire Targets from what feeds an Audio Augmentation's Audio pin");
+            "'Loss' compares the prediction with clean clips, and its Targets come from 'Loader', which gives a "
+            "table's columns: open the recordings as Audio, and wire Targets from what feeds an Audio Augmentation's Audio pin");
 
     n = NoiseRemovalGraph();
     Rewire(n.g, n.mask, 1, n.loader);

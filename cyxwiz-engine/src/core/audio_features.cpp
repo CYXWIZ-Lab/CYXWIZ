@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <string_view>
 
@@ -569,6 +570,87 @@ const char* AudioFeatureName(AudioFeatureType type) {
         case AudioFeatureType::None: break;
     }
     return "None";
+}
+
+namespace {
+
+std::string Number(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.9g", value);
+    return text;
+}
+
+const char* OnOff(bool on) { return on ? "1" : "0"; }
+
+// The options that are on, each named only then: the sets made before them
+// keep their keys.
+std::string OptionsText(const AudioFeatureOptions& options) {
+    std::string text;
+    if (options.preemphasis != 0.0f) text += " preemphasis=" + Number(options.preemphasis);
+    if (options.pcen) {
+        const audio::PcenSpec& p = *options.pcen;
+        text += " pcen_gain=" + Number(p.gain) + " pcen_bias=" + Number(p.bias) + " pcen_power=" + Number(p.power) +
+                " pcen_time_constant=" + Number(p.time_constant) + " pcen_epsilon=" + Number(p.epsilon);
+    }
+    const auto values = AudioFrameValueFlags(options.frame_values);
+    for (size_t i = 0; i < values.size(); ++i)
+        if (values[i]) text += std::string(" add=") + kAudioFrameValueWords[i];
+    if (options.frame_values.rolloff) text += " rolloff_share=" + Number(options.frame_values.rolloff_share);
+    return text;
+}
+
+}  // namespace
+
+std::string SoundNodesRefusal(const AudioPreprocessingConfig& sound) {
+    if (!sound.has_feature_node)
+        return "it gives sounds, and nothing says what is read of them: link the pin to a Mel Spectrogram (or another feature node). When the model "
+               "reads only what is counted in the sound's frames, that node's output can stay unlinked; the raw waveform is not read from a pin";
+    return sound.has_augmentation ? kAugmentationBehindAPin : std::string();
+}
+
+std::string AudioFeatureText(const AudioPreprocessingConfig& features) {
+    const audio::AudioFeatureSpec& s = features.spec;
+    if (features.feature_type == AudioFeatureType::Pitch) {
+        // Of the Mel only what places the frames: another Mel on the same
+        // frames has the same pitch.
+        const audio::PitchSpec& p = features.pitch.value().spec;
+        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+               " hop=" + std::to_string(s.HopLength()) + " center=" + (s.center ? "1" : "0") +
+               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " f_min=" + Number(p.f_min) +
+               " f_max=" + Number(p.f_max) + " threshold=" + Number(p.threshold) +
+               " pitch_version=" + std::to_string(p.pitch_version);
+    }
+    if (features.feature_type == AudioFeatureType::KaldiFilterbank) {
+        const audio::KaldiFbankSpec& k = features.options.kaldi;
+        return std::string("feature=") + AudioFeatureName(features.feature_type) +
+               " frame_length_ms=" + Number(k.frame_length_ms) + " frame_shift_ms=" + Number(k.frame_shift_ms) +
+               " window=" + kAudioKaldiWindowWords.at(static_cast<size_t>(k.window)) +
+               " preemphasis=" + Number(k.preemphasis) + " remove_dc_offset=" + OnOff(k.remove_dc_offset) +
+               " round_to_power_of_two=" + OnOff(k.round_to_power_of_two) + " snip_edges=" + OnOff(k.snip_edges) +
+               " n_mels=" + std::to_string(k.n_mels) + " f_min=" + Number(k.f_min) + " f_max=" + Number(k.f_max) +
+               " power=" + OnOff(k.use_power) + " log=" + OnOff(k.use_log) +
+               " sixteen_bit=" + OnOff(features.options.kaldi_sixteen_bit);
+    }
+    if (features.feature_type == AudioFeatureType::Chroma)
+        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+               " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
+               " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + OnOff(s.center) +
+               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) +
+               " classes=" + std::to_string(features.options.chroma_classes) +
+               " tuning=" + Number(features.options.chroma_tuning);
+    const std::string deltas = features.deltas == AudioDeltas::None
+                                   ? std::string()
+                                   : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
+                                         " delta_win_length=" + std::to_string(features.delta_win_length);
+    return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+           " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
+           " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + (s.center ? "1" : "0") +
+           " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " power=" + Number(s.power) +
+           " n_mels=" + std::to_string(s.n_mels) + " f_min=" + Number(s.f_min) + " f_max=" + Number(s.f_max) +
+           " mel_scale=" + kAudioMelScaleWords.at(static_cast<size_t>(s.mel_scale)) +
+           " mel_norm=" + kAudioMelNormWords.at(static_cast<size_t>(s.mel_norm)) +
+           " scale=" + kAudioScaleWords.at(static_cast<size_t>(s.scale)) + " floor=" + Number(s.floor) +
+           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas + OptionsText(features.options);
 }
 
 }  // namespace cyxwiz
