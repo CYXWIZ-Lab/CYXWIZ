@@ -273,7 +273,18 @@ struct Recorded {
     std::array<uint64_t, kPasses> whole;
 };
 const std::vector<Recorded> kRecorded = {
-    // RECORDED WHOLE
+    {"tiny_tts", false, {0xb24bf6b0bec07053ull, 0x53aed31bcad4e271ull, 0xb6f05db5624c261bull, 0x979502a2b749078aull}},
+    {"tiny_tts", true, {0x77eff9bd89a5a7abull, 0x5886a08a119e9b03ull, 0xb6f05db5624c261bull, 0x979502a2b749078aull}},
+    {"tiny_tts_pitch", false, {0x1b5829f4b6a60e9full, 0x4e3d8b5e47a13e97ull, 0x9c2f91b8359910b7ull, 0x7717d12ee903090cull}},
+    {"tiny_tts_pitch", true, {0x51ce3dee880ba07dull, 0x2bfc29f257191261ull, 0x9c2f91b8359910b7ull, 0x7717d12ee903090cull}},
+    {"matching_pairs_softmax", false, {0x21661f5699ca9d55ull, 0x7701867577545d57ull, 0xbed5889321057bb6ull, 0x4e83b35e0b7db64full}},
+    {"matching_pairs_softmax", true, {0xdeb1bf137cdcd9a5ull, 0xf311b0ab43d51632ull, 0xbed5889321057bb6ull, 0x4e83b35e0b7db64full}},
+    {"matching_pairs_sigmoid", false, {0x21661f5699ca9d55ull, 0x7701867577545d57ull, 0xbed5889321057bb6ull, 0x4e83b35e0b7db64full}},
+    {"matching_pairs_sigmoid", true, {0xdeb1bf137cdcd9a5ull, 0xf311b0ab43d51632ull, 0xbed5889321057bb6ull, 0x4e83b35e0b7db64full}},
+    {"real_voice on a small set", false, {0x5f08ed1cad68bc12ull, 0xccf23d3898ba438bull, 0xf9957efb41640d8cull, 0xf372d5e793cb5daeull}},
+    {"real_voice on a small set", true, {0xa4720eeb1b3daedaull, 0x1a601a89139d0d6bull, 0xf9957efb41640d8cull, 0xf372d5e793cb5daeull}},
+    {"a file of one's own", false, {0x29bb424ef347d637ull, 0x8196e1ebc3255dd5ull, 0x3bfc1f21eb205df2ull, 0x00966cb370434628ull}},
+    {"a file of one's own", true, {0x110ce194067a4345ull, 0x27a8cda3f128e1abull, 0x3bfc1f21eb205df2ull, 0x00966cb370434628ull}},
 };
 
 struct RecordedDecimals {
@@ -283,7 +294,18 @@ struct RecordedDecimals {
     std::array<uint64_t, kPasses> decimal;
 };
 const std::vector<RecordedDecimals> kRecordedDecimals = {
-    // RECORDED DECIMAL
+    {0x93137265c533bc39ull, "tiny_tts", false, {0x8759fa07440342c5ull, 0xc488e774295f6c71ull, 0xc02f7556c29ec3c9ull, 0xe0db7dbaaa9b0deeull}},
+    {0x93137265c533bc39ull, "tiny_tts", true, {0xfae2d4d2c11a4061ull, 0x228eca97b1cf4211ull, 0xc02f7556c29ec3c9ull, 0xe0db7dbaaa9b0deeull}},
+    {0x93137265c533bc39ull, "tiny_tts_pitch", false, {0xb17cb1c76ea9f16bull, 0x755b17dc18e9ac97ull, 0xb1ca5aede0899a48ull, 0x32174eab5b48a1c2ull}},
+    {0x93137265c533bc39ull, "tiny_tts_pitch", true, {0x88e88db18eba831full, 0x05bafe0717b15a5bull, 0xb1ca5aede0899a48ull, 0x32174eab5b48a1c2ull}},
+    {0x93137265c533bc39ull, "matching_pairs_softmax", false, {0x0169bfeccc3adbc5ull, 0x65fed84e8dfaabf1ull, 0x22d906c487fd6ac9ull, 0xbdf4c876c759e96eull}},
+    {0x93137265c533bc39ull, "matching_pairs_softmax", true, {0x9a93349722491c6dull, 0x2a8bd2e28436e79dull, 0x22d906c487fd6ac9ull, 0xbdf4c876c759e96eull}},
+    {0x93137265c533bc39ull, "matching_pairs_sigmoid", false, {0x0169bfeccc3adbc5ull, 0x65fed84e8dfaabf1ull, 0x22d906c487fd6ac9ull, 0xbdf4c876c759e96eull}},
+    {0x93137265c533bc39ull, "matching_pairs_sigmoid", true, {0x9a93349722491c6dull, 0x2a8bd2e28436e79dull, 0x22d906c487fd6ac9ull, 0xbdf4c876c759e96eull}},
+    {0x93137265c533bc39ull, "real_voice on a small set", false, {0xa3fe29b5fd0a8669ull, 0x2130be8b4d8c77d5ull, 0x4f860a83ff4d3059ull, 0xfb9c177d2b758287ull}},
+    {0x93137265c533bc39ull, "real_voice on a small set", true, {0x1940835108989b81ull, 0xc0a135e212c80be1ull, 0x4f860a83ff4d3059ull, 0xfb9c177d2b758287ull}},
+    {0x93137265c533bc39ull, "a file of one's own", false, {0x177027031b438bc7ull, 0xefd049bc7df004e7ull, 0x85226187a02d1d48ull, 0x0d7d02cba56045d3ull}},
+    {0x93137265c533bc39ull, "a file of one's own", true, {0xae8b3385d1ebf3ebull, 0x119a71606a997813ull, 0x85226187a02d1d48ull, 0x0d7d02cba56045d3ull}},
 };
 
 void TestRecorded() {
