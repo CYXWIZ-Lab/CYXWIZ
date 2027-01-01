@@ -170,6 +170,21 @@ def _whole_again(values: pa.ChunkedArray, recorded: pa.DataType) -> pa.ChunkedAr
     return values if whole is None else whole
 
 
+def _with_missing_texts(table: pa.Table, settings: dict) -> pa.Table:
+    """The table with the missing cells of its text columns.
+
+    In a column whose type was chosen to read texts, "nan" is a text: only an
+    empty cell is missing there, and the words the graph's Data Input names.
+    """
+    for place, name in enumerate(table.column_names):
+        values = table.column(place)
+        if pa.types.is_string(values.type):
+            words = settings["missing_as_written" if name in settings["as_written"] else "missing"]
+            missing = pc.is_in(values, value_set=pa.array(words, pa.string()))
+            table = table.set_column(place, name, pc.if_else(missing, pa.scalar(None, values.type), values))
+    return table
+
+
 def _open_csv(file, settings: dict):
     """A CSV file's column names, and a function that reads columns in given types. `file`: its path or its bytes."""
     in_memory = isinstance(file, pa.Buffer)
@@ -183,12 +198,15 @@ def _open_csv(file, settings: dict):
     def opened():
         return pa.BufferReader(file) if in_memory else file
 
+    as_written = settings.get("as_written", ())
+
     def read(columns):
-        return pacsv.read_csv(
+        table = pacsv.read_csv(
             opened(), read_options=read_options, parse_options=parse_options,
             convert_options=pacsv.ConvertOptions(
                 column_types=dict(columns), include_columns=[name for name, _ in columns],
-                null_values=settings["missing"], strings_can_be_null=True, decimal_point=settings["decimal"]))
+                null_values=settings["missing"], strings_can_be_null=not as_written, decimal_point=settings["decimal"]))
+        return _with_missing_texts(table, settings) if as_written else table
 
     with pacsv.open_csv(opened(), read_options=read_options, parse_options=parse_options) as start:
         return start.schema.names, read

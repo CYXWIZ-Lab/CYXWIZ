@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -21,6 +22,7 @@ struct TableHeadSource {
     char decimal_point = '.';
     char quote_char = '"';  // '\0': quotes are ordinary characters
     std::string missing_value_tokens;
+    std::vector<std::string> as_written;  // ColumnsAsWritten
     // Of a CSV or TSV file; another is read whole.
     int skip_rows = 0;
     int64_t max_rows = 0;  // the load stops there; 0: it reads every row

@@ -825,7 +825,8 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
                                                  bool use_threads,
                                                  const CsvProgressCallback& progress_callback,
                                                  char quote_char,
-                                                 const CsvSourceObserver* source_observer) {
+                                                 const CsvSourceObserver* source_observer,
+                                                 const std::vector<std::string>& as_written) {
     spdlog::info(
         "ParquetBackedDataset::ConvertCsvToParquet: {} -> {} (max_rows={})",
         csv_path,
@@ -884,7 +885,7 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
         ApplyCsvQuoteChar(parse_options, quote_char);
 
         auto convert_options = MakeTabularCsvConvertOptions(
-            missing_value_tokens, decimal_point);
+            missing_value_tokens, decimal_point, as_written);
         convert_options.include_columns = selected_columns;
 
         const bool preflight_widen_integers =

@@ -206,6 +206,18 @@ def check_reads(work: Path) -> str:
     return f"64 columns, four of them no 16-bit whole number as they stand, in {reads} reads"
 
 
+def check_texts_as_written(work: Path) -> str:
+    """A column whose type was chosen to read texts keeps the word "nan", and another column's is a missing value."""
+    source = source_of({"said": "string", "also": "string", "code": "string", "n": "int64"})
+    source["csv"].update(missing=["", "nan", "?"], as_written=["said", "code"], missing_as_written=["?", ""])
+    (work / "rows.csv").write_text("said,also,code,n\nmu naf,x,007,1\nnan,nan,010,nan\n,?,3,3\n?,,4,4\n", encoding="utf-8")
+    (table, _), _, _ = prepare.read_source(source, str(work / "rows.csv"))
+    found = {name: table.column(name).to_pylist() for name in ("said", "also", "code", "n")}
+    require(found == {"said": ["mu naf", "nan", None, None], "also": ["x", None, None, None], "code": ["007", "010", "3", "4"],
+                      "n": [1, None, 3, 4]}, f"the texts are read as {found}")
+    return "the word nan in a column of texts, and the missing cells beside it"
+
+
 def check_whole_numbers(work: Path) -> str:
     """Whole numbers that a Parquet file holds as doubles are whole again, unless a double may have changed them."""
     file = work / "rows.parquet"
@@ -377,7 +389,7 @@ def check_times_as_utc(work: Path) -> str:
     return "the hour, the day and the text of a time, by UTC"
 
 
-CHECKS = (check_reads, check_whole_numbers, check_misfits, check_header_alone, check_forest_memory, check_output_kept,
+CHECKS = (check_reads, check_texts_as_written, check_whole_numbers, check_misfits, check_header_alone, check_forest_memory, check_output_kept,
           check_tables_released, check_faulty_library, check_times_as_utc)
 
 

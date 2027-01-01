@@ -97,6 +97,10 @@ inline constexpr const char* kColumnTypesParameter = "column_types";  // of the 
 // with a sentence, for a text that is not such an object.
 std::string ColumnTypesText(const std::map<std::string, std::string>& types);
 bool ReadColumnTypes(const std::string& text, std::map<std::string, std::string>& types, std::string& error);
+// The columns whose chosen type reads texts or names (TypeOfData::as_written):
+// what the load of the Data Input's file is told. None where the choices cannot
+// be read, which Compile says.
+std::vector<std::string> ColumnsAsWritten(const std::map<std::string, std::string>& data_input);
 
 inline constexpr const char* kColumnReadingParameter = "column_reading";  // of the Data Input
 // How the cells of a column are read, by column, then by setting; only what the

@@ -526,7 +526,8 @@ public:
                                        const CsvProgressCallback& progress_callback = {},
                                        std::string* load_status = nullptr,
                                        const std::string& cache_directory = {},
-                                       char quote_char = '"');
+                                       char quote_char = '"',
+                                       const std::vector<std::string>& as_written = {});  // TabularConvertOptions
 
     /**
      * Parquet loader with the same dispatch as LoadTabularCSV (TOFIX154): a
@@ -596,7 +597,8 @@ public:
                                                         char decimal_point = '.',
                                                         bool use_threads = true,
                                                         const CsvProgressCallback& progress_callback = {},
-                                                        char quote_char = '"');
+                                                        char quote_char = '"',
+                                                        const std::vector<std::string>& as_written = {});
     std::shared_ptr<class ArrowDataset> LoadParquetToArrow(const std::string& path, const std::string& name);
     std::shared_ptr<class ArrowDataset> LoadJSONToArrow(const std::string& path, const std::string& name, bool json_lines = false);
     std::shared_ptr<class ArrowDataset> LoadMLDatasetToArrow(const std::string& ml_type, const std::string& name);

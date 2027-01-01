@@ -597,6 +597,7 @@ std::vector<TypeOfData> BuiltInTypes() {
     text.how_found = "everything else that is written in letters";
     text.recognise = GuessText;
     text.describe = DescribeText;
+    text.as_written = true;
     text.join = Join::Fill;
     text.axes = {"tokens"};
     text.stored_as = {DataType::Int64, DataType::Int32};
@@ -630,6 +631,7 @@ std::vector<TypeOfData> BuiltInTypes() {
     picture.how_found = "the cells name picture files";
     picture.recognise = [](const ColumnSample& s) { return GuessByExtension(s, image_formats::IsImageExtension, "picture files"); };
     picture.describe = [](const ColumnSample& s) { return DescribeFiles(s, "picture files"); };
+    picture.as_written = true;
     picture.axes = {"height", "width", "channels"};
     picture.stored_as = {DataType::Float32};
     picture.preview = Preview::Picture;
@@ -641,6 +643,7 @@ std::vector<TypeOfData> BuiltInTypes() {
     sound.how_found = "the cells name sound files";
     sound.recognise = GuessSound;
     sound.describe = DescribeSound;
+    sound.as_written = true;
     sound.join = Join::Fill;
     sound.axes = {"steps", "bands"};
     sound.stored_as = {DataType::Float32};

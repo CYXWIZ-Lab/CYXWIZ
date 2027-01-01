@@ -134,6 +134,9 @@ struct TypeOfData {
     // Whether the stored type alone says that a column is of this type, so a
     // run knows it without a look at the cells. Empty: never.
     std::function<bool(const std::shared_ptr<arrow::DataType>&)> told_by_storage;
+    // Its cells are texts, or names: a column given this type is loaded from a
+    // delimited file as it is written, "007" and "nan" too (ColumnsAsWritten).
+    bool as_written = false;
     // All of the type's columns come from one pin (the number columns).
     bool columns_together = false;
 

@@ -38,6 +38,7 @@
 #include "data_convert_service.h"
 #include "data_input_parameters.h"
 #include "data_input_formats.h"
+#include "data_parts.h"
 #ifdef CYXWIZ_HAS_HDF5
 #include "hdf5_source_load_task.h"
 #endif
@@ -4319,7 +4320,7 @@ bool PipelineExecutor::ExecuteDataInput(const Node& node, ExecutionContext& ctx)
                     [this](float, const std::string&) {
                         return !cancel_requested_.load();
                     },
-                    &load_status, ingestion_cache_root_, quote_char);
+                    &load_status, ingestion_cache_root_, quote_char, ColumnsAsWritten(node.parameters));
                 if (backend ==
                     DataRegistry::TabularLoadBackend::InMemory) {
                     arrow_dataset =
