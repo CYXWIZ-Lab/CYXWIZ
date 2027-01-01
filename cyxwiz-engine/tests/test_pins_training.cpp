@@ -749,6 +749,54 @@ void TestExport() {
     Check(error.empty() && Has(text, "def forward(self, picture, text"), "a picture with its text " + error);
 }
 
+// What the rows of a pin are is kept for the next Compile, and never given for
+// another question than the one it answers.
+void TestKeptFormats() {
+    Model m = On("all: numbers(*); text: text(t); Labels: category(*label)");
+    const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({m.OnPin("all", T::Dense, "Hidden", {{"units", "6"}}), read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    const auto config = Compiled(m);
+    const auto table = Set()->GetArrowTable();
+    const auto formats = cyxwiz::PinFormatsOf(config, table, "label");
+    if (config.HasErrors() || !formats->problem.empty() || !formats->pins[0]) return Check(false, "the formats of a compiled graph are known" + Errors(config) + formats->problem);
+    using Config = cyxwiz::TrainingConfiguration;
+    const std::vector<std::pair<std::string, std::function<void(Config&)>>> changes = {
+        {"another seed of the split", [](Config& c) { ++c.split_seed; }},
+        {"other shares", [](Config& c) { c.train_ratio = 0.5f, c.val_ratio = 0.3f; }},
+        {"rows as they come", [](Config& c) { c.dataset_roles.policy.shuffle = false; }},
+        {"not by the label", [](Config& c) { c.stratified = false; }},
+        {"whole classes", [](Config& c) { c.dataset_roles.policy.whole_classes = true; }},
+        {"a column kept out", [](Config& c) { c.excluded_feature_columns.push_back("a"); }},
+        {"a column read as another type", [](Config& c) { c.loader_pins.column_types["a"] = cyxwiz::kCategoryType; }},
+        {"another event", [](Config& c) { c.target.event_column = "often"; }},
+        {"a pin cut", [](Config& c) { c.loader_pins.pins[1].cut_after = 2; }},
+        {"a pin no longer wired", [](Config& c) { c.fields[1].role = cyxwiz::FieldRole::Unwired; }},
+        {"a loss of numbers", [](Config& c) { c.losses[0].continuous = true; }},
+        {"the loss of another plugin", [](Config& c) { c.losses[0].extension_type_id = "another.loss"; }},
+        {"a loss of another pin", [](Config& c) { c.losses[0].target_part = "all"; }},
+    };
+    std::string mixed;
+    for (const auto& [name, change] : changes) {
+        Config other = config;
+        change(other);
+        if (cyxwiz::PinFormatsOf(other, table, "label") == formats) mixed += " " + name + ";";
+        if (cyxwiz::PinFormatsOf(config, table, "label") != formats) mixed += " the first again after " + name + ";";
+    }
+    if (cyxwiz::PinFormatsOf(config, table->Slice(0), "label") == formats) mixed += " another table;";
+    Check(mixed.empty(), "one graph's formats are not taken for another's:" + mixed);
+
+    // Tables that come and go at one place in memory.
+    bool own = true;
+    for (int i = 0; i < 40; ++i) {
+        auto wide = table;
+        for (int more = 0; more < 1 + i % 3; ++more)
+            wide = wide->AddColumn(0, arrow::field("more" + std::to_string(more), arrow::float64()), wide->GetColumnByName("a")).ValueOrDie();
+        const auto of = cyxwiz::PinFormatsOf(config, wide, "label");
+        own = own && of->pins[0] && of->pins[0]->row == std::vector<size_t>{formats->pins[0]->row[0] + static_cast<size_t>(1 + i % 3)};
+    }
+    Check(own, "nor are those of a table that is gone");
+}
+
 void TestRefusals() {
     const auto with = [](Model m, const std::string& pins) {
         m.g.Node(m.g.loader).parameters[cyxwiz::kPinsParameter] = pins;
@@ -855,6 +903,7 @@ int main() {
         TestResume(work);
         TestRunTest();
         TestShown();
+        TestKeptFormats();
         TestExport();
         TestRefusals();
         TestLoaderSettings();

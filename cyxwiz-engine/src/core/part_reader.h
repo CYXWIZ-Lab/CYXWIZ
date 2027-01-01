@@ -116,6 +116,9 @@ struct PartPreparation {
     const std::vector<FittedStep>* given = nullptr;
     // The readers that were prepared before, by pin name.
     const std::map<std::string, const PartReader*>* prepared = nullptr;
+    // Compile asks only what the rows are: a reader that knows it from the run
+    // leaves the files its cells name unread.
+    bool format_only = false;
 
     int PartOf(size_t row) const { return parts.empty() ? 0 : parts[row]; }
     bool Uses(size_t row) const { return PartOf(row) >= 0 && PartOf(row) <= 2; }

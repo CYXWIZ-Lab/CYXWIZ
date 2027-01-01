@@ -260,7 +260,7 @@ public:
             });
             if (!whole) return false;
         }
-        return KeepRows(preparation);
+        return preparation.format_only || KeepRows(preparation);
     }
 
     void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {

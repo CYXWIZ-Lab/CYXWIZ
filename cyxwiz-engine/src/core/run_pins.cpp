@@ -356,7 +356,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
     const std::vector<bool> wired = WiredPins(config);
     for (const bool one : wired) key += one ? '1' : '0';
     for (const std::string& column : config.excluded_feature_columns) key += "\n" + column;
-    for (const CompiledLoss& loss : config.losses) key += "\n" + std::to_string(static_cast<int>(loss.type)) + " " + loss.target_part;
+    for (const CompiledLoss& loss : config.losses) key += "\n" + std::to_string(static_cast<int>(loss.type)) + " " + loss.extension_type_id + (loss.continuous ? " numbers " : " ") + loss.target_part;
 
     struct Kept {
         std::string key;
@@ -393,6 +393,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         for (const auto& reader : readers) read.push_back(reader.get());
         PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()));
         PartPreparation preparation;
+        preparation.format_only = true;
         const std::vector<int8_t> parts = RunRowParts(as, table, label);
         for (const int8_t part : parts)
             if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
