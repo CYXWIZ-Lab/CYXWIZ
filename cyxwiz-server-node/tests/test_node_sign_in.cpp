@@ -599,6 +599,10 @@ TEST_CASE("The node hears what tickets are checked with, and when that changes",
     CHECK_FALSE(node.TakePart({}, &refusal));
     CHECK(refusal.find("older than this node") != std::string::npos);
     CHECK_FALSE(central.service.offered);
+    CHECK_FALSE(central.service.registered_offered);  // not for a moment either
+    CHECK(node.Link().too_old);
+    CHECK(node.KeepsItsAccount());  // it isn't the account that the server does not take
+    CHECK_FALSE(node.SignIn(Token("bob")));
 
     central.service.SignWith({"third"});  // it was updated
     REQUIRE(node.TakePart({}));

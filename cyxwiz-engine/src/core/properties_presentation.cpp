@@ -8,6 +8,7 @@
 #include "graph_topology_utils.h"
 #include "noise_removal.h"
 #include "parameter_visibility.h"
+#include "path_text.h"
 #include "prepared_audio_set.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_presentation.h"
@@ -530,9 +531,11 @@ View Build(const Inputs& in) {
         if (file.empty()) file = ParamOr(node, "folder_path");
         const bool cloud = ParamOr(node, "source_type") == "cloud";
         if (cloud) file = ParamOr(node, "cloud_file_name");
-        if (!file.empty()) {
-            const std::filesystem::path path(file);
-            fact.label = (path.has_filename() ? path : path.parent_path()).filename().string();
+        if (cloud && !file.empty()) {
+            fact.label = file;  // others may have written it: text, no path of this computer
+        } else if (!file.empty()) {
+            const std::filesystem::path path = PathFromText(file);
+            fact.label = PathText((path.has_filename() ? path : path.parent_path()).filename());
         } else if (in.dataset && !in.dataset->dataset_name.empty()) {
             fact.label = in.dataset->dataset_name;
         } else {
@@ -558,8 +561,10 @@ View Build(const Inputs& in) {
         } else {
             fact.loaded = false;
             fact.note = file.empty() ? "Open the dialog to choose the data."
-                        : cloud      ? "In CyxCloud: a server node reads it from there."
-                                     : "Not loaded: press Apply in the dialog to read it.";
+                        : !cloud     ? "Not loaded: press Apply in the dialog to read it."
+                        : ParamOr(node, "dataset_name").empty()
+                            ? "In CyxCloud, and not applied yet: press Apply in the dialog to finish."
+                            : "In CyxCloud: a server node reads it from there.";
         }
         v.data = std::move(fact);
     }

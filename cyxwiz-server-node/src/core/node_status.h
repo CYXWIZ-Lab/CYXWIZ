@@ -23,6 +23,7 @@ struct ServerLink {
     State state = State::NotJoined;
     std::string reason;      // the server's or the network's own words
     std::int64_t since = 0;  // when this state began, in seconds since 1970; 0: from the start
+    bool too_old = false;    // Refused for what the server is, not for whose node this is
     bool operator==(const ServerLink&) const = default;
 };
 

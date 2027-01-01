@@ -110,7 +110,8 @@ inline void OwnFirst(std::vector<CloudDatasetInfo>& datasets) {
 
 // The datasets the account can read, but not other people's public ones: the
 // newest first, and at most kMost. What others share is left out first, and
-// then its own come first.
+// then its own come first. From an older gateway, which answers 100 at a time,
+// it is the newest kMost, whoever owns them.
 struct AccountDatasets {
     static constexpr size_t kMost = 5000;
     std::vector<CloudDatasetInfo> datasets;

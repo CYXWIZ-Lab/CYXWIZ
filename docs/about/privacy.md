@@ -78,7 +78,11 @@ central server:
 - its registration: a node name, the number of CPU cores, total and free
   memory, its local network address, each device's model and memory, the
   shares you lend, and its measured benchmark;
-- heartbeats with its status and free memory;
+- heartbeats with its status and free memory. The status also says when you use
+  the lent graphics card yourself, never with which program, and people who look
+  for a machine then see "Busy with its owner's own work". Go offline, or keep the
+  machine on offer meanwhile (`cyxwiz-node set offer-while-in-use yes`), and it is
+  not said;
 - the result of each job and the end of each reservation.
 
 After a restart it does so by itself, until you lend none of its devices or

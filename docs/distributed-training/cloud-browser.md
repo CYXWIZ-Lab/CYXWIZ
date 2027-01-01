@@ -38,11 +38,11 @@ you. **Who can see it** says:
 | --- | --- |
 | Only you | You |
 | You and 2 people | You and the people you share it with |
-| Shared with you | It belongs to another account |
+| Shared with you | You, its owner and whoever else it is shared with |
 | Everyone, undo for 5 hours | Every signed-in account; you can still take it back |
 | Everyone, undo may be over | Every signed-in account; this computer's clock says the 24 hours are over, but CyxCloud's clock counts |
-| Everyone with an account | Every signed-in account; it stays public |
-| Not known | This CyxCloud server is older and does not say |
+| Everyone with an account | Every signed-in account; it stays public. Also for a dataset that its owner shared with you and made public |
+| Not known | The Engine cannot tell: this CyxCloud server is older than the Engine, or newer |
 
 **Trust** says what is known about where the data comes from: **Self** is
 your own upload, **Signed**, **Verified** and **Attested** were checked, and
@@ -54,7 +54,8 @@ that only when you trust the account that uploaded it.
   your own datasets.
 - The list holds up to 5,000 datasets. With more, a line above it says how
   many are left out; search and filters do not look at those. What others
-  share with you is left out first.
+  share with you is left out first; with an older CyxCloud server it is the
+  oldest datasets, your own too.
 - Click a column title to sort; click it again to turn the order around, and
   a third time to go back to the server's order.
 - **Actions** (or a right-click on the row) opens the row's menu. **View

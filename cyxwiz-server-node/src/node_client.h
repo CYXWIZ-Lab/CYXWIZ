@@ -233,7 +233,7 @@ private:
     void SignInRefused(const std::string& token, const std::string& reason);
     // A refused sign-in stays the node's state until there is a new one: a
     // server that goes away meanwhile does not hide it.
-    void SetLink(core::ServerLink::State state, const std::string& reason = {});
+    void SetLink(core::ServerLink::State state, const std::string& reason = {}, bool too_old = false);
     struct EndReport {
         std::variant<protocol::ReportJobCompleteFromNodeRequest, protocol::ReportReservationEndFromNodeRequest> request;
         std::int64_t until = 0;  // Unix time
@@ -241,7 +241,7 @@ private:
     void KeepReport(EndReport report);
     void ReportLoop();
     bool Send(EndReport report, grpc::ClientContext& context);  // false: it did not reach the server
-    void StoreLink(core::ServerLink::State state, const std::string& reason = {});  // with token_mutex_ held
+    void StoreLink(core::ServerLink::State state, const std::string& reason = {}, bool too_old = false);  // with token_mutex_ held
 
     std::string central_server_address_;
     // Where the sign-in is renewed (the daemon's yaml or --server). It was

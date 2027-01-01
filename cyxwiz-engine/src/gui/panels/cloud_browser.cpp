@@ -200,14 +200,15 @@ void CloudBrowserPanel::AskPublic() {
     });
 }
 
-void CloudBrowserPanel::Take(MineAnswer answer) {
-    if (answer.number <= mine_number_) return;
+bool CloudBrowserPanel::Take(MineAnswer answer) {
+    if (answer.number <= mine_number_) return true;
     mine_number_ = answer.number;
     mine_result_ = std::move(answer.result);
     if (!mine_result_) {
         // The rows that are there stay, with a word that they may be old.
-        if (!mine_.empty()) Say("Your datasets could not be refreshed. " + view::Sentence(mine_result_), true, List::Mine);
-        return;
+        if (mine_.empty()) return true;
+        Say("Your datasets could not be refreshed. " + view::Sentence(mine_result_), true, List::Mine);
+        return false;
     }
     mine_ = std::move(answer.all.datasets);
     mine_left_out_ = answer.all.left_out;
@@ -218,6 +219,7 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
         if (dataset.owned) own_ids_.insert(dataset.id);
     rows_changed_ = true;
     if (notice_old_ == List::Mine) Say({});
+    return true;
 }
 
 void CloudBrowserPanel::Take(PublicAnswer answer) {
@@ -273,7 +275,10 @@ void CloudBrowserPanel::DialogClosed() {
 }
 
 void CloudBrowserPanel::Finish(uint64_t dialog, Outcome outcome) {
-    if (outcome.mine) Take(std::move(*outcome.mine));
+    // What was done is said together with that the row does not show it yet
+    std::string old_rows;
+    if (outcome.mine && !Take(std::move(*outcome.mine))) old_rows = " " + notice_;
+    const List old = old_rows.empty() ? List::None : List::Mine;
     if (outcome.public_too) RefreshPublic();
     const bool open = IsOpen(dialog);
     if (open) dialog_.busy = false;
@@ -281,11 +286,11 @@ void CloudBrowserPanel::Finish(uint64_t dialog, Outcome outcome) {
     if (!outcome.error.empty()) {
         // Beside what was typed, or on the screen when the dialog is closed.
         if (open) dialog_.error = std::move(outcome.error);
-        else Say(std::move(outcome.error), true);
+        else Say(std::move(outcome.error), true);  // stays, whatever list comes next
         return;
     }
     if (open) CloseDialog();
-    Say(std::move(outcome.notice));
+    Say(outcome.notice + old_rows, old != List::None, old);
 }
 
 void CloudBrowserPanel::UseForTraining(const std::string& id, const std::string& name) {
@@ -351,19 +356,19 @@ void CloudBrowserPanel::AskWhoCanSee(const network::CloudDatasetInfo& dataset) {
     if (dataset.visibility.empty()) return Say(view::Sentence({network::CloudProblem::Unsupported, {}}), true);
     Say({});
     // The list may be old: the dataset may have been published or shared from elsewhere.
-    Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
+    Start([this, id = dataset.id, ask = ++asked_](const Cloud& cloud) -> Apply {
         network::CloudDatasetInfo now;
         std::vector<network::CloudFileInfo> files;
         std::vector<network::DatasetShare> shares;
         auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.reads.get());
         if (result) result = cloud.client->ListDatasetShares(id, shares, cloud.reads.get());
         if (!result) return [this, result] { Say(view::Sentence(result), true); };
-        if (std::string changed = view::StillPublicNotice(now); !changed.empty()) {
+        if (std::string changed = view::NotPrivateNotice(now); !changed.empty()) {
             Outcome outcome{std::move(changed), {}, FetchMine(cloud), true, {}};
             return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
         }
-        return [this, now = std::move(now), shares = std::move(shares)]() mutable {
-            if (AnyOpen()) return;  // another one was opened meanwhile
+        return [this, ask, now = std::move(now), shares = std::move(shares)]() mutable {
+            if (!StillWanted(ask)) return;
             OpenDialog(DialogKind::Access, now);
             dialog_.form = view::FirstForm(now);
             dialog_.shares = std::move(shares);
@@ -396,7 +401,7 @@ void CloudBrowserPanel::SaveWhoCanSee() {
                 network::CloudDatasetInfo now;
                 std::vector<network::CloudFileInfo> files;
                 if (result) result = cloud.client->GetDatasetInfo(id, now, files, reads);
-                outcome.error = result ? view::StillPublicNotice(now) : view::Sentence(result);
+                outcome.error = result ? view::NotPrivateNotice(now) : view::Sentence(result);
                 break;
             }
             case view::SaveStep::Share: {
@@ -438,14 +443,15 @@ void CloudBrowserPanel::StopSharing(const network::DatasetShare& share) {
         const auto listed = cloud.client->ListDatasetShares(id, left, cloud.reads.get());
         return [this, serial, result, listed, name, share, left = std::move(left),
                 mine = FetchMine(cloud)]() mutable {
-            Take(std::move(mine));
+            const std::string old_rows = Take(std::move(mine)) ? "" : " " + notice_;
+            const List old = old_rows.empty() ? List::None : List::Mine;
             if (IsOpen(serial)) {
                 dialog_.busy = false;
                 dialog_.error = view::Sentence(result);
                 if (listed) dialog_.shares = std::move(left);
                 else if (result) std::erase_if(dialog_.shares, [&share](const auto& s) { return s.id == share.id; });
             }
-            if (result) Say(view::StoppedSharingNotice(name, view::MakeShareRow(share).who));
+            if (result) Say(view::StoppedSharingNotice(name, view::MakeShareRow(share).who) + old_rows, old != List::None, old);
             else if (!IsOpen(serial)) Say(view::Sentence(result), true);
         };
     });
@@ -468,13 +474,13 @@ void CloudBrowserPanel::MakePrivateAgain(const network::CloudDatasetInfo& datase
 void CloudBrowserPanel::AskRemove(const network::CloudDatasetInfo& dataset) {
     Say({});
     // What a deletion does depends on the gateway's clock, and the list may be old.
-    Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
+    Start([this, id = dataset.id, ask = ++asked_](const Cloud& cloud) -> Apply {
         network::CloudDatasetInfo now;
         std::vector<network::CloudFileInfo> files;
         const auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.reads.get());
-        return [this, result, now = std::move(now)] {
+        return [this, ask, result, now = std::move(now)] {
             if (!result) return Say(view::Sentence(result), true);
-            if (AnyOpen()) return;  // another one was opened meanwhile
+            if (!StillWanted(ask)) return;
             OpenDialog(DialogKind::Removal, now);
             dialog_.removal = view::MakeRemoval(now, storage_.limit_bytes);
         };

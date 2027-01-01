@@ -48,7 +48,8 @@ class FakeCentral final : public cyxwiz::protocol::NodeService::Service {
 public:
     std::string good;
     std::atomic<bool> takes_every_token{false};
-    std::atomic<bool> offered{false};  // the last heartbeat said that the node takes jobs
+    std::atomic<bool> offered{false};  // what the node said last: it takes jobs
+    std::atomic<bool> registered_offered{false};  // the same, when it registered last
     std::atomic<int> accepted{0};
     std::atomic<int> refused{0};
     std::atomic<bool> other_owner{false};  // the machine belongs to another account
@@ -70,6 +71,8 @@ public:
             address = request->info().ip_address();
         }
         ++registrations;
+        registered_offered = request->info().is_online();
+        offered = registered_offered.load();
         if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
         forgot = false;
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);

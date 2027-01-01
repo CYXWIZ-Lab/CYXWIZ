@@ -105,6 +105,13 @@ void CheckRows() {
     theirs_public.undo_until = kNow + kHour;
     Check(!MakeRow(theirs_public, kNow).can_make_private && !MakeRow(theirs_public, kNow).can_remove,
           "somebody else's public row cannot be taken back");
+    Same(MakeRow(theirs_public, kNow).who.text, "Everyone with an account");  // not only those it is shared with
+    Check(MakeRow(theirs_public, kNow).who.help.find("another account") != std::string::npos, "and that it is not one's own");
+    for (const size_t i : {size_t{0}, size_t{3}}) {
+        auto other_word = all[i];
+        other_word.visibility = "organization";
+        Same(MakeRow(other_word, kNow).who.text, "Not known");  // a newer server: never "Only you"
+    }
 }
 
 void CheckUndo() {
@@ -459,7 +466,10 @@ void CheckSentences() {
 void CheckNotices() {
     auto d = Datasets()[0];
     Same(SavedNotice(d.name, SaveStep::OnlyMe, ""), "factory-valves is private.");
-    Same(StillPublicNotice(d), "");
+    Same(NotPrivateNotice(d), "");
+    d.visibility = "organization";  // a newer server's word: it is never called private
+    Same(NotPrivateNotice(d), "The Engine cannot tell who can see " + d.name + ": this CyxCloud server is newer than it. Update the Engine.");
+    d.visibility = "private";
     Same(SavedNotice(d.name, SaveStep::Share, " ana@example.com "), "factory-valves is shared with ana@example.com.");
     Same(PrivateAgainNotice(d), "factory-valves is private again.");
     d.share_count = 1;
@@ -467,10 +477,10 @@ void CheckNotices() {
     d.visibility = "public";
     d.undo_until = kNow + 24 * kHour;
     Same(PublishedNotice(d, kNow), "factory-valves is public. You can undo this for 24 hours.");
-    Same(StillPublicNotice(d), "factory-valves is public. To take it back, choose Actions > Make private again on its row.");
+    Same(NotPrivateNotice(d), "factory-valves is public. To take it back, choose Actions > Make private again on its row.");
     d.undo_until = 0;
     Same(PublishedNotice(d, kNow), "factory-valves is public.");
-    Same(StillPublicNotice(d), "factory-valves is public, and it stays public. Only CYXWIZ can take it down.");
+    Same(NotPrivateNotice(d), "factory-valves is public, and it stays public. Only CYXWIZ can take it down.");
 }
 
 // A path inside a dataset starts with the bucket's name on an older gateway

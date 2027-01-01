@@ -51,7 +51,7 @@ extension, are checked the same way.
 never leaves it. A node gets the public key when it registers, and again with
 every heartbeat. That key checks tokens and cannot make one, so the owner of one
 node has nothing that opens another. Connect the node to the server over
-`https://`: without it, somebody in between could give the node a key of their own.
+`https://`, so that the key comes from your server.
 
 **Sign-in.** The daemon signs itself in with your CyxWiz account: with a code
 that you allow on the website, so that no password is typed on the machine, or

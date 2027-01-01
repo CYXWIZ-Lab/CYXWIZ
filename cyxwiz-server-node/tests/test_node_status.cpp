@@ -83,6 +83,12 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
         kind = NodeStep::OtherAccount;
     }
+    SECTION("the server is too old") {
+        facts.link = {Link::Refused, "It has to be updated", kNow, true};
+        text = "cloud.example.com refused this node: It has to be updated.";
+        step = "Whoever runs the server updates it. The node asks again every minute.";
+        kind = NodeStep::None;
+    }
     SECTION("nobody signed in") {
         facts.signed_in = false;
         facts.link = {};
@@ -138,7 +144,8 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         facts.disk_problem = "the disk of this node is full, up to what it keeps free for its owner";
         title = "Needs attention";
         text = "Nobody can reserve this machine: the disk of this node is full, up to what it keeps free for its owner.";
-        step = "Make room on the disk with the jobs' data, or name another folder for it (CYXWIZ_NODE_DATA_DIR).";
+        step = "Make room on the disk with the jobs' data, connect it again if it is away, or name another folder for the data "
+               "(CYXWIZ_NODE_DATA_DIR).";
         kind = NodeStep::None;
     }
     const auto status = StatusOf(facts, kNow);

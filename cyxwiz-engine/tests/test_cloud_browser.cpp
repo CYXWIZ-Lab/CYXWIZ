@@ -53,6 +53,7 @@ struct CloudBrowserTestAccess {
             if (d.id == id) return &d;
         return nullptr;
     }
+    void Show(bool visible) { p.SetVisible(visible); }
     std::string Who(const std::string& id) const {
         const auto* d = Find(id);
         return d ? view::WhoCell(*d, std::time(nullptr)).text : "(not listed)";
@@ -86,7 +87,12 @@ struct CloudBrowserTestAccess {
 // The CyxCloud part of a Data Input's dialog.
 struct CloudLifetimeTestAccess {
     DataInputDialog& d;
-    void List() { d.RefreshCloudDatasets(); }
+    void List() {
+        d.CheckCloudAccount();
+        d.RefreshCloudDatasets();
+    }
+    bool CanApply() const { return d.cloud_can_apply_; }
+    const std::string& WhyNot() const { return d.cloud_apply_blocked_reason_; }
     bool Listed() {
         d.PollCloudLists();
         return !d.cloud_datasets_task_ && !d.cloud_files_task_;
@@ -94,7 +100,10 @@ struct CloudLifetimeTestAccess {
     cyxwiz::cloud_source_view::View View() const { return cyxwiz::cloud_source_view::Build(d.CloudInput()); }
     const std::vector<cyxwiz::cloud_source_view::DatasetRow>& Rows() const { return d.cloud_datasets_; }
     const std::string& Chosen() const { return d.cloud_selected_dataset_; }
-    void Draw() { d.RenderCloudSource(); }
+    void Draw() {
+        d.CheckCloudAccount();
+        d.RenderCloudSource();
+    }
     void Choose(const std::string& dataset, const std::string& file) {
         d.cloud_selected_dataset_ = dataset;
         d.cloud_selected_file_ = file;
@@ -529,9 +538,26 @@ void Publishing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     });
     Drawn(panel);
 
+    gateway.service.Refuse("ListDatasets", grpc::StatusCode::UNAVAILABLE, "Socket closed");
     a.MakePrivate("valves");
-    Settle(panel, "undo");
-    Same(a.Notice(), "factory-valves is private again.", "after the undo");
+    Settle(panel, "an undo, and no list after it");
+    Check(Has(a.Notice(), "factory-valves is private again. Your datasets could not be refreshed."),
+          "it is said that the row shows what was before: " + a.Notice());
+    Same(a.Who("valves"), "Everyone, undo for 24 hours", "the row is old");
+    a.RefreshMine();
+    Settle(panel, "refresh");
+    Same(a.Notice(), "", "and the words go with the next list");
+    for (const char* call : {"SetDatasetVisibility", "ListDatasets"})
+        gateway.service.Refuse(call, grpc::StatusCode::UNAVAILABLE, "Socket closed");
+    a.MakePrivate("valves");
+    Settle(panel, "a change that fails, and no list after it");
+    const std::string failed = a.Notice();
+    a.RefreshMine();
+    Settle(panel, "refresh");
+    Check(a.Bad() && !failed.empty(), "a change that failed is said");
+    Same(a.Notice(), failed, "and a list that arrives does not take that back");
+    a.Refresh();
+    Settle(panel, "refresh");
     Same(a.Who("valves"), "Only you", "the row after the undo");
     Check(a.Public().size() == 2, "the public list lost it");
 
@@ -963,21 +989,23 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
     gateway.service.With([&](auto& g) { g.datasets = before; });
 }
 
+void DrawDataInput(gui::CloudLifetimeTestAccess& input) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(900, 500));
+    ImGui::Begin("###DataInput");
+    ImGui::TextUnformatted("Source");
+    input.Draw();
+    ImGui::End();
+    ImGui::Render();
+}
+
 // The Data Input's dataset field with a long list: it opens, and the row that is
 // clicked is the one that is chosen.
 void PickFirst(gui::CloudBrowserPanel& panel, gui::CloudLifetimeTestAccess& input) {
     const std::string dataset = input.Rows().at(0).id, name = input.Rows()[0].name;
     Check(input.Chosen() != dataset, "another one is chosen before");
-    const auto draw = [&] {
-        ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(900, 500));
-        ImGui::Begin("###DataInput");
-        ImGui::TextUnformatted("Source");
-        input.Draw();
-        ImGui::End();
-        ImGui::Render();
-    };
+    const auto draw = [&] { DrawDataInput(input); };
     draw();
     const ImGuiID table = ImHashStr("##cloud_pick", 0, ImGui::FindWindowByName("###DataInput")->ID);
     ImGui::ActivateItemByID(ImHashStr("##cloud_dataset", 0, table));
@@ -1066,6 +1094,27 @@ void Removing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Settle(panel, "delete data from Drive");
     Same(a.Notice(), "example-notes is deleted. Its files are still in your Drive.", "after deleting it");
     Closed(panel);
+
+    // The dialog comes for the last question only, and not when the panel was closed meanwhile.
+    gateway.service.Hold("GetDatasetInfo");
+    a.AskRemove("words");
+    Check(Until(panel, [&] { return gateway.service.Waiting(); }), "the answer takes its time");
+    a.Show(false);
+    gateway.service.Release();
+    Settle(panel, "an answer for nobody");
+    Check(!a.Open(Kind::Removal), "no dialog waits in a closed panel");
+    a.Show(true);
+    gateway.service.Hold("GetDatasetInfo");
+    a.AskRemove("words");
+    Check(Until(panel, [&] { return gateway.service.Waiting(); }), "the first question is held");
+    a.AskRemove("valves");
+    Check(Until(panel, [&] { return a.Open(Kind::Removal); }), "the second one is answered");
+    Same(a.Dialog().dataset.id, "valves", "with its own dialog");
+    a.Close();
+    Closed(panel);
+    gateway.service.Release();
+    Settle(panel, "the first answer comes late");
+    Check(!a.Open(Kind::Removal), "and opens nothing");
 
     a.AskRemove("words");
     Settle(panel, "ask to remove public data");
@@ -1226,6 +1275,18 @@ void OtherAccount(Accounts& accounts, cloud_fixture::Server& gateway, gui::Cloud
     Settle(panel, "refresh");
     Same(gateway.service.LastToken(), "Bearer " + AuthClient::Instance().GetJwtToken(), "the renewed token is sent");
 
+    // A Data Input's dialog that stays open over the change of account
+    gui::MLNode node = DataInputFor("leaves", "f4");
+    gui::DataInputDialog dialog(&node);
+    gui::CloudLifetimeTestAccess input{dialog};
+    const auto has = [&](const std::string& id) {
+        return std::any_of(input.Rows().begin(), input.Rows().end(), [&](const auto& row) { return row.id == id; });
+    };
+    DrawDataInput(input);
+    Check(Until(panel, [&] { return input.Listed(); }), "the Data Input's lists arrive");
+    DrawDataInput(input);
+    Check(has("valves") && !input.Chosen().empty() && input.View().can_apply, "the first account's own data is there");
+
     a.AskWho("valves");
     Settle(panel, "ask who can see it");
     a.Dialog().form.email = "somebody@example.com";
@@ -1236,6 +1297,9 @@ void OtherAccount(Accounts& accounts, cloud_fixture::Server& gateway, gui::Cloud
     a.Update();
     Check(a.Mine().empty() && a.Public().empty() && a.Idle(), "signing out empties the lists at once");
     Check(!a.Open(Kind::Access) && a.Dialog().form.email.empty(), "and closes the dialog with what was typed");
+    DrawDataInput(input);
+    Check(input.Rows().empty() && input.Chosen().empty() && !input.CanApply(), "the Data Input forgets them too");
+    Check(!input.WhyNot().empty(), "and the grey Apply says why");
     gateway.service.Release();
     std::this_thread::sleep_for(50ms);
     Settle(panel, "nothing");
@@ -1248,6 +1312,9 @@ void OtherAccount(Accounts& accounts, cloud_fixture::Server& gateway, gui::Cloud
     Settle(panel, "the other account");
     Check(a.Find("pumps") && !a.Find("valves"), "only the other account's data");
     Check(a.Dialog().kind == Kind::None || a.Dialog().close, "no dialog of the last account");
+    DrawDataInput(input);
+    Check(Until(panel, [&] { return input.Listed(); }), "the Data Input asks again");
+    Check(has("pumps") && !has("valves"), "and lists the other account's data only");
     AuthClient::Instance().Logout();
     a.Update();
 }

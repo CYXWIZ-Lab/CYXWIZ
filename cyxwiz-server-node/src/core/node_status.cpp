@@ -221,12 +221,17 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
     }
     if (!facts.disk_problem.empty()) {
         status.text = "Nobody can reserve this machine: " + Sentence(facts.disk_problem);
-        status.next_step = "Make room on the disk with the jobs' data, or name another folder for it (CYXWIZ_NODE_DATA_DIR).";
+        status.next_step = "Make room on the disk with the jobs' data, connect it again if it is away, or name another folder "
+                           "for the data (CYXWIZ_NODE_DATA_DIR).";
         status.since = 0;
         return status;
     }
     if (link.state == Link::Refused) {
         status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
+        if (link.too_old) {
+            status.next_step = "Whoever runs the server updates it. The node asks again every minute.";
+            return status;
+        }
         status.next_step = "If this machine belongs to another account, sign in with that one. The node asks again every minute.";
         status.step = NodeStep::OtherAccount;
         return status;

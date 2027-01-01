@@ -85,7 +85,7 @@ View Build(const Input& in) {
             v.datasets_hint = "The dataset of this Data Input is not available. " + in.missing +
                               (in.left_out.empty() ? "" : " " + in.left_out);
         } else if (in.datasets.empty()) {
-            v.datasets_hint = "No datasets yet. Upload files in the Cloud browser, then Refresh.";
+            v.datasets_hint = "No datasets yet. Upload a folder with the command cyxcloud dataset put, then Refresh.";
         } else {
             v.datasets_hint = (in.left_out.empty() ? "Your datasets and the ones shared with you;" : in.left_out) +
                               " Refresh after an upload. Public datasets: Cloud Browser, Use for training.";

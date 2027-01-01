@@ -1160,6 +1160,7 @@ TEST_CASE("An error on the way ends the job, not the node", "[p2p][data]") {
         const DataDir none({});
         const NoTempFolder gone;
         REQUIRE(engine.Until(files, Ended));
+        CHECK(cyxwiz::servernode::DiskProblem() == "the disk for the data of jobs does not answer");
     }
     REQUIRE(engine.update.has_error());
     CHECK(engine.update.error().error_code() == "INTERNAL");
@@ -1964,6 +1965,58 @@ TEST_CASE("A node whose disk is full takes no job", "[p2p][job]") {
     cyxwiz::servernode::LookAtDisk() = look;
     CHECK(problem == "the disk of this node is full, up to what it keeps free for its owner");
     CHECK(refusal.find("This node cannot train now: " + problem) != std::string::npos);
+}
+
+TEST_CASE("A full disk keeps nobody out who has the machine", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files, others;
+    const auto config = FreshRemoteJob("fills_the_disk", 2, files);
+    const auto other = FreshRemoteJob("comes_new", 2, others);
+    REQUIRE(SendJobAs(test, config) == "");
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [](const std::filesystem::path&, std::error_code&) {
+        return std::filesystem::space_info{100ull << 30, 9ull << 30, 9ull << 30};
+    });
+    const auto again = SendJobAs(test, config);  // its Engine lost the connection
+    const auto new_one = SendJobAs(test, other);
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(again == "");
+    CHECK(new_one.find("the disk of this node is full") != std::string::npos);
+}
+
+TEST_CASE("A disk at its limit does not come and go", "[job]") {
+    using cyxwiz::servernode::DiskKeepsItOffOffer;
+    std::uint64_t room = 1ull << 30;
+    bool there = true, root_made = true;
+    const auto look = std::exchange(cyxwiz::servernode::LookAtDisk(), [&](const std::filesystem::path& at, std::error_code& ec) {
+        ec = {};
+        if (!there) ec = std::make_error_code(at == cyxwiz::servernode::NodeDataRoot() ? std::errc::io_error : std::errc{});
+        else if (!root_made && at == cyxwiz::servernode::NodeDataRoot()) ec = std::make_error_code(std::errc::no_such_file_or_directory);
+        return std::filesystem::space_info{100ull << 30, (10ull << 30) + room, (10ull << 30) + room};
+    });
+    DiskKeepsItOffOffer();  // whatever it was before, it is not full now
+    room = 5ull << 20;
+    const auto enough = DiskKeepsItOffOffer();
+    room = 0;
+    const auto full = DiskKeepsItOffOffer();
+    room = 5ull << 20;
+    const auto a_little = DiskKeepsItOffOffer();
+    const auto for_the_renter = cyxwiz::servernode::DiskProblem();
+    room = 1ull << 30;
+    const auto spare = DiskKeepsItOffOffer();
+    root_made = false;  // the folder comes with the first job
+    const auto no_folder = DiskKeepsItOffOffer();
+    there = false;  // the disk mounted there fails; the one above it does not answer for it
+    const auto gone = DiskKeepsItOffOffer();
+    there = root_made = true;
+    DiskKeepsItOffOffer();
+    cyxwiz::servernode::LookAtDisk() = look;
+    CHECK(enough == "");
+    CHECK(full == cyxwiz::servernode::kDiskIsFull);
+    CHECK(a_little == cyxwiz::servernode::kDiskIsFull);
+    CHECK(for_the_renter == "");  // the machine was reserved before
+    CHECK(spare == "");
+    CHECK(no_folder == "");
+    CHECK(gone == "the disk for the data of jobs does not answer");
 }
 
 TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
