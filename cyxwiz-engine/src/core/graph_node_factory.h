@@ -33,14 +33,15 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 // outputs follow its saved pins (BuildDataLoaderOutputs).
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id);
 
-// The Data Input holds recordings with their texts, one row of its file each.
+// The Data Input is of a graph saved when recordings with their texts were a
+// kind of file of their own. Training refuses it: it is a table now.
 bool IsPairedSpeechDataInput(const MLNode& node);
 // A saved parameter the node's own pins are built from (the data nodes' pin
 // contract and migration mark, a Data Loader's pins): current state, though no
 // metadata declares it.
 bool IsPinContractParameter(const MLNode& node, const std::string& key);
 // A Data Loader of the dataset.v2 contract (its input is the Partitions
-// Dataset pin): its pins follow its data. A legacy one keeps its preserved pins.
+// Dataset pin): its pins follow its saved list. A legacy one keeps its preserved pins.
 bool IsDatasetContractDataLoader(const MLNode& node);
 // A Data Loader whose pins are the list it saved (cyxwiz::kPinsParameter,
 // core/data_parts.h).
@@ -48,24 +49,13 @@ bool HasSavedPins(const MLNode& node);
 // The type of data (data_types.h) its output pin of the id `pin` gives by them;
 // "" when it is none of them.
 std::string SavedPinType(const MLNode& node, int pin);
-// The Data Input upstream of `node`: the paired speech one when one is, else
-// the first in node order; null when none is.
+// The Data Input upstream of `node`, the first in node order; null when none is.
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
                                   const std::vector<NodeLink>& links);
-// The paired speech Data Input upstream of `node` (a Data Loader's source);
-// null when none is. Compile and Properties read it.
-const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,
-                                   const std::vector<NodeLink>& links);
 // The Data Loaders `data_input` reaches (through a Data Split or straight),
 // in node order.
 std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::vector<MLNode>& nodes,
                                          const std::vector<NodeLink>& links);
-// Why a Data Loader without saved pins does not fit its source, in Compile's
-// words: Data and Labels from recordings with their texts. "" when it does.
-// Compile refuses it on the Data Loader; its Properties say the same. Saved
-// pins are matched column by column instead (WiredPinProblems).
-std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
-                                    const std::vector<NodeLink>& links);
 // A dataset.v2 Data Loader's outputs: its saved pins, else Data and Labels (also
 // for a list that cannot be read).
 // Outputs only, with new ids: its Partitions input and the link into it stay.
@@ -99,22 +89,15 @@ std::vector<RemovedPin> SyncNamedInputPins(MLNode& node, int& next_pin_id);
 std::string RemoveNamedInput(MLNode& node, size_t index, RemovedPin& removed);
 
 // Every parameter-driven pin set brought in line, every frame in the editor:
-// a SQL step's inputs and named inputs with their parameters; a Data Loader's outputs with its
-// saved pins, by their names (a preset or a reset changed the parameter). A
-// dataset.v2 Data Loader without saved pins that recordings with their texts
-// reach saves theirs (RecordingPins) while none of its outputs is linked: a
-// wired one keeps its pins and Compile names a mismatch; pins made before the
-// file's columns were known get them. `category_changed`: the Data Input whose
-// category the dialog's Apply just changed; every Data Loader it reaches starts
-// with the pins of its new data even when wired. A link on a removed pin is
-// removed and named, one line each: "Removed the link 'Loader' text -> 'Embed'
-// Input (link #12): 'Speech' no longer gives recordings with their texts".
-// Running it again changes nothing.
+// a SQL step's inputs and named inputs with their parameters; a Data Loader's
+// outputs with its saved pins, by their names (a preset or a reset changed the
+// parameter). A link on a removed pin is removed and named, one line each:
+// "Removed the link 'Orders' Dataset -> 'Join' users (link #7): the query of
+// 'Join' no longer reads table 'users'". Running it again changes nothing.
 struct PinSyncResult {
     bool pins_changed = false;
     std::vector<std::string> removed_links;
 };
-PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id,
-                                      int category_changed = -1);
+PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id);
 
 }  // namespace gui

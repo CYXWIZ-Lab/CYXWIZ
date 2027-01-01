@@ -785,7 +785,7 @@ void TestOldRecordings(const std::string& utterances) {
     std::printf("A graph of recordings with their texts, saved before they were columns\n");
     Graph g = TableGraph({{"file_category", "paired_speech"}, {"file_path", utterances}, {"file_type", "csv"}, {"sample_rate", "8000"}, {"audio_durations", "column"},
                           {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}});
-    g.Node(g.loader).parameters["pins"] = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
+    g.Node(g.loader).parameters["pins"] = "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
     Screen s(g);
     const Params before = s.Saved();
     const std::string pins = s.Pins();

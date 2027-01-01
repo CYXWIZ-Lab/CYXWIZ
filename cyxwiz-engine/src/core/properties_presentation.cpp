@@ -405,15 +405,11 @@ void AddLoader(const Inputs& in, const gui::MLNode& node, View& view) {
     }
     if (!in.nodes || !in.links) return;
 
-    // Pins that do not fit the source: Compile's words for it (TOFIX251 251.13b).
-    if (std::string problem = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !problem.empty()) {
-        view.settings_note = std::move(problem);
-        view.settings_note_warns = true;
-    } else if (problem = loader_view::Conflict(settings); !problem.empty()) {
+    if (std::string problem = loader_view::Conflict(settings); !problem.empty()) {
         view.settings_note = std::move(problem);
         view.settings_note_warns = true;
     } else if (gui::IsDatasetContractDataLoader(node)) {
-        view.settings_note = gui::PairedSpeechSourceOf(node, *in.nodes, *in.links) ? kPairedSpeechLoaderNote : loader_view::kPinsNote;
+        view.settings_note = loader_view::kPinsNote;
     }
     if (!gui::IsDatasetContractDataLoader(node)) return;
     LoaderPins& pins = view.loader_pins.emplace();

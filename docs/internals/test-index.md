@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 624 | 482 |
+| Engine tests | 623 | 481 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -472,7 +472,6 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_input_dialog` | The Data Input's window drawn without one. | yes |
 | `test_data_input_presentation` | The Data Input dialog's data strip. | yes |
 | `test_data_loader_dialog` | The Data Loader's dialog drawn without a window. | yes |
-| `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
 | `test_data_loader_pins` | The pins of a Data Loader are the list it saved. | yes |
 | `test_data_loader_presentation` | The Data Loader as Properties and its dialog show it (core/data_loader_presentation.h). | yes |
 | `test_data_parts` | The pins of a Data Loader as data (core/data_parts.h). | yes |

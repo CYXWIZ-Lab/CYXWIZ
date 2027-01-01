@@ -211,13 +211,9 @@ struct RecordingColumns {
     std::string audio, text, speaker, durations;
     bool operator==(const RecordingColumns&) const = default;
 };
-// The pins its Data Loader starts with, in this order, and their names.
+// The names of its parts.
 inline constexpr const char* kSpeechTextField = "text";
 inline constexpr const char* kSpeechSpeakerField = "speaker";
 inline constexpr const char* kSpeechAudioField = "audio";
 inline constexpr const char* kSpeechDurationsField = "durations";
-std::vector<DataPin> RecordingPins(const RecordingColumns& columns);
-// Each column's type of data.
-std::map<std::string, std::string> RecordingColumnTypes(const RecordingColumns& columns);
-
 }  // namespace cyxwiz

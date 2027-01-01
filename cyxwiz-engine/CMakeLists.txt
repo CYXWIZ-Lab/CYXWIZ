@@ -11036,11 +11036,6 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
-# ===== Test: a paired speech set's parts on its Data Loader, on load and as its source and category change; removed links named (TOFIX251 251.13, 251.13b) =====
-add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
-target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
-add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
-
 # ===== Test: a Data Loader's pins from its saved list, on load and through every change of it, with their links (TOFIX222) =====
 add_executable(test_data_loader_pins tests/test_data_loader_pins.cpp)
 target_link_libraries(test_data_loader_pins PRIVATE cyxwiz-training-core)

@@ -729,27 +729,4 @@ std::vector<std::string> WiredPinProblems(const std::vector<DataPin>& pins, cons
     return problems;
 }
 
-std::vector<DataPin> RecordingPins(const RecordingColumns& columns) {
-    const auto pin = [](const char* name, const char* type, const std::string& column) {
-        DataPin made;
-        made.name = name;
-        made.type = type;
-        if (!column.empty()) made.columns = {column};
-        return made;
-    };
-    std::vector<DataPin> pins = {
-        pin(kSpeechTextField, kTextType, columns.text), pin(kSpeechSpeakerField, kCategoryType, columns.speaker),
-        pin(kSpeechAudioField, kSoundType, columns.audio), pin(kSpeechDurationsField, kNumberListType, columns.durations)};
-    pins[3].stored_as = DataType::Int32;  // whole frames
-    return pins;
-}
-
-std::map<std::string, std::string> RecordingColumnTypes(const RecordingColumns& columns) {
-    std::map<std::string, std::string> types;
-    for (const auto& [column, type] : {std::pair{columns.audio, kSoundType}, std::pair{columns.text, kTextType},
-                                       std::pair{columns.speaker, kCategoryType}, std::pair{columns.durations, kNumberListType}})
-        if (!column.empty()) types.emplace(column, type);
-    return types;
-}
-
 }  // namespace cyxwiz

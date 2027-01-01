@@ -2,14 +2,18 @@
 // the graph's file before the links find their pins by position, a change of
 // the list moves each link with its pin and takes only a removed pin's own, and
 // a graph saved without a list is loaded, kept in line and saved as it was.
+// What reaches the node never changes them. A SQL step's removed inputs are
+// named as a Data Loader's removed pins are.
 // Links only cyxwiz-training-core: the server node loads the same graphs.
 
 #include "../src/core/data_parts.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/sql_step_contract.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -246,7 +250,7 @@ void TestParameterChangedAnotherWay() {
 void TestOldGraph() {
     std::cout << "A graph saved without a list is what it was\n";
     for (const bool parts : {false, true}) {
-        const json before = Graph(parts ? json{{cyxwiz::kPinsParameter, cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}))}} : json::object(), parts);
+        const json before = Graph(parts ? json{{cyxwiz::kPinsParameter, "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32"}} : json::object(), parts);
         Loaded g = Load(before);
         const auto outputs = g.Loader().outputs;
         if (parts) g.Node(1).parameters["file_category"] = "paired_speech";
@@ -259,6 +263,68 @@ void TestOldGraph() {
     }
 }
 
+void TestAnotherSource() {
+    std::cout << "The pins are the node's own, whatever reaches it\n";
+    for (const bool list : {false, true}) {
+        Loaded g = Load(Graph(list ? json{{"pins", kPins}} : json::object(), list));
+        const std::string names = g.Names(), wires = g.Wires(), which = list ? "a list" : "Data and Labels";
+        const auto outputs = g.Loader().outputs;
+        const auto kept = [&](const std::string& when) {
+            const auto synced = gui::SyncParameterDrivenPins(g.graph.nodes, g.graph.links, g.graph.next_pin_id);
+            Check(!synced.pins_changed && synced.removed_links.empty() && Same(outputs, g.Loader().outputs) && g.Wires() == wires,
+                  which + " " + when + ": " + g.Names() + " | " + g.Wires());
+        };
+        for (const char* category : {"audio", "paired_speech", "images", ""}) {
+            g.Node(1).parameters["file_category"] = category;
+            kept(std::string("stays with a file of another kind, '") + category + "'");
+        }
+        std::erase_if(g.graph.links, [](const gui::NodeLink& link) { return link.to_node == 2; });
+        kept("stays with no data");
+        std::erase_if(g.graph.links, [](const gui::NodeLink& link) { return link.from_node == 3; });
+        const auto synced = gui::SyncParameterDrivenPins(g.graph.nodes, g.graph.links, g.graph.next_pin_id);
+        Check(!synced.pins_changed && g.Names() == names, "and with none of its pins wired");
+        // Copied, it brings its pins.
+        std::vector<gui::MLNode> pasted = {g.Loader()};
+        std::vector<gui::NodeLink> none;
+        Check(!gui::SyncParameterDrivenPins(pasted, none, g.graph.next_pin_id).pins_changed && Same(pasted[0].outputs, outputs), "a copy has the same");
+    }
+    // The pins of an unmigrated graph's node are not built from a list.
+    int next_pin_id = 1;
+    std::vector<gui::MLNode> nodes(1);
+    nodes[0].id = 1;
+    nodes[0].type = gui::NodeType::DataLoader;
+    nodes[0].parameters["pins"] = kPins;
+    gui::RebuildDataBoundaryPins(nodes[0], /*legacy_contract=*/true, next_pin_id);
+    const auto before = nodes[0].outputs;
+    std::vector<gui::NodeLink> none;
+    Check(!gui::SyncParameterDrivenPins(nodes, none, next_pin_id).pins_changed && Same(before, nodes[0].outputs), "an unmigrated Data Loader keeps its pins");
+}
+
+void TestSqlInputRemoved() {
+    std::cout << "A SQL step's inputs follow its tables\n";
+    int next_node_id = 1, next_pin_id = 1;
+    std::vector<gui::MLNode> nodes;
+    nodes.push_back(gui::CreateGraphNode(gui::NodeType::DataInput, "Orders", next_node_id, next_pin_id));
+    nodes.push_back(gui::CreateGraphNode(gui::NodeType::SQLQuery, "Join", next_node_id, next_pin_id));
+    nodes[1].parameters[cyxwiz::kSqlInputAliasesParameter] = "orders, users";
+    std::vector<gui::NodeLink> links;
+    gui::SyncParameterDrivenPins(nodes, links, next_pin_id);
+    Check(nodes[1].inputs.size() == 2 && nodes[1].inputs[1].name == "users", "two tables give two inputs");
+    if (nodes[1].inputs.size() != 2) return;
+    gui::NodeLink link;
+    link.id = 7;
+    link.from_node = nodes[0].id;
+    link.from_pin = nodes[0].outputs.front().id;
+    link.to_node = nodes[1].id;
+    link.to_pin = nodes[1].inputs[1].id;
+    links.push_back(link);
+    nodes[1].parameters[cyxwiz::kSqlInputAliasesParameter] = "orders";
+    const auto removed = gui::SyncParameterDrivenPins(nodes, links, next_pin_id).removed_links;
+    Check(links.empty() && removed == std::vector<std::string>{"Removed the link 'Orders' Dataset -> 'Join' users (link #7): the query of 'Join' no "
+                                                               "longer reads table 'users'"},
+          "the link of an input that went is named: " + (removed.empty() ? std::string("(none)") : removed.front()));
+}
+
 }  // namespace
 
 int main() {
@@ -267,6 +333,8 @@ int main() {
     TestChanges();
     TestParameterChangedAnotherWay();
     TestOldGraph();
+    TestAnotherSource();
+    TestSqlInputRemoved();
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << " (" << g_failures << " failures)\n";
     return g_failures == 0 ? 0 : 1;
 }

@@ -326,17 +326,6 @@ void TestAnyList() {
     Check(spoilt == 0, "and a list that can be used stays one, " + std::to_string(spoilt) + " do not");
 }
 
-void TestRecordingPins() {
-    const auto pins = RecordingPins({"file", "text", "speaker", "durations"});
-    Check(NamesOf(pins) == std::vector<std::string>{"text", "speaker", "audio", "durations"}, "a pin a column");
-    Check(PinsText(pins) == "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32", PinsText(pins));
-    Check(PinsProblem(pins).empty(), "can be used");
-    const auto fewer = RecordingPins({"wav", "line", "", ""});
-    Check(fewer.size() == 4 && fewer[1].columns.empty() && Parsed(PinsText(fewer)) == fewer, "a table without speakers and durations keeps their positions");
-    Check(WiredPinProblems(fewer, {Col("wav", "sound"), Col("line", "text")}, {true, false, true, false}).empty(), "and nothing is said while they are not wired");
-    Check(WiredPinProblems(fewer, {Col("wav", "sound"), Col("line", "text")}, {true, true, true, false}).size() == 1, "one that is wired is named");
-}
-
 void TestColumnTypes() {
     std::map<std::string, std::string> types = {{"a \"b\"", "category"}, {"Gr\xC3\xB6\xC3\x9F" "e", "text"}}, back;
     std::string error;
@@ -376,7 +365,6 @@ int main() {
         TestMatch();
         TestMatchData();
         TestAnyList();
-        TestRecordingPins();
         TestColumnTypes();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());

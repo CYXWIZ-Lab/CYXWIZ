@@ -201,16 +201,13 @@ int main() {
         Check(v.settings_note.empty(), "a Data Loader that keeps pins of its own has no note: " + v.settings_note);
     }
 
-    // ---- Data Loader of recordings with their texts ------------------------
+    // ---- Data Loader: what its pins say without data ------------------------
     {
         NodeMetadata meta(gui::NodeType::DataLoader, gui::NodeCategory::DataPipeline, "Data Loader", "D");
         meta.parameters = {Param("batch_size", "int", "32", "Batch Size", "Training")};
-        auto speech = MakeNode(1, gui::NodeType::DataInput, "Speech");
-        speech.parameters["file_category"] = "paired_speech";
-        std::vector<gui::MLNode> nodes{speech, MakeNode(2, gui::NodeType::DataSplit, "Split"),
+        std::vector<gui::MLNode> nodes{MakeNode(1, gui::NodeType::DataInput, "Table"), MakeNode(2, gui::NodeType::DataSplit, "Split"),
                                        MakeNode(3, gui::NodeType::DataLoader, "Loader")};
-        const std::string list = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
-        nodes[2].parameters[cyxwiz::kPinsParameter] = list;
+        nodes[2].parameters[cyxwiz::kPinsParameter] = "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
         nodes[2].inputs.push_back({});
         nodes[2].inputs.back().id = 30;
         nodes[2].inputs.back().type = gui::PinType::Dataset;
@@ -221,28 +218,13 @@ int main() {
         in.nodes = &nodes;
         in.links = &links;
         in.has_dialog = true;
-        Check(Build(in).settings_note ==
-                  "A paired speech set leaves this Data Loader by its pins, a column each; the batch size, epochs, "
-                  "shuffle and drop-last are set here.",
-              "a Data Loader of recordings says the set leaves by its pins: " +
-                  Build(in).settings_note);
-        Check(!Build(in).settings_note_warns, "that note in the dim text colour");
-        // Pins that do not fit the source: Compile's words.
-        nodes[2].parameters.erase(cyxwiz::kPinsParameter);
-        Check(Build(in).settings_note ==
-                  "'Loader' gives Data and Labels, and 'Speech' holds recordings with their texts, which leave the Data "
-                  "Loader by a pin each: choose Match to the data again in its Properties, then wire the pins",
-              "a Data Loader that gives Data and Labels under recordings: Compile's words: " +
-                  Build(in).settings_note);
-        Check(Build(in).settings_note_warns, "Compile's words in the warning colour");
-        nodes[2].parameters[cyxwiz::kPinsParameter] = list;
+        Check(Build(in).settings_note == cyxwiz::loader_view::kPinsNote && !Build(in).settings_note_warns, "with a list: what pins are");
         links.clear();
         Check(!Build(in).settings_note_warns && Build(in).loader_pins && Build(in).loader_pins->node.pins.size() == 4 &&
                   Build(in).loader_pins->view.note.find("Link a Data Input") != std::string::npos,
               "a Data Loader with no source upstream: the pins say what to link");
-        // A Data Loader under a table that gives Data and Labels, and one that nothing reaches.
+        // A Data Loader that gives Data and Labels, and one that nothing reaches.
         nodes[2].parameters.erase(cyxwiz::kPinsParameter);
-        nodes[0].parameters["file_category"] = "table";
         links = {{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
         Check(Build(in).settings_note == cyxwiz::loader_view::kPinsNote && !Build(in).settings_note_warns,
               "Data and Labels under a table: what pins are: " + Build(in).settings_note);
