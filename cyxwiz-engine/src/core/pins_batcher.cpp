@@ -221,10 +221,11 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
         preparation.may_fit = true;
         whole(classes_->Prepare(preparation));
     }
-    if (fewer || AsksThePins()) {
-        ReadRowFacts();
-        PassOver(passed_);
-    }
+    // The batches already passed over are, once more: which rows they have and
+    // what those draw is known now.
+    if (fewer || AsksThePins()) ReadRowFacts();
+    else order_.GoBack();
+    PassOver(passed_);
     prepared_ = true;
     return steps_;
 }

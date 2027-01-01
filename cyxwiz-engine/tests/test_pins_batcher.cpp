@@ -17,8 +17,11 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <map>
+#include <memory>
 #include <numeric>
+#include <random>
 #include <set>
 
 using namespace cyxwiz;
@@ -396,6 +399,154 @@ public:
     }
 };
 
+// One that draws from the epoch's own generator, as many numbers a row as it
+// learns when it is prepared.
+class ShakenReader final : public PartReader {
+public:
+    explicit ShakenReader(const PartSource& source) : PartReader(source) { format_.row = {1}; }
+    bool Prepare(const PartPreparation&) override {
+        a_row_ = 3;
+        return true;
+    }
+    bool Draws() const override { return true; }
+    void PassOver(size_t rows, std::mt19937& draws) const override { draws.discard(rows * a_row_); }
+    void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch&) const override {
+        for (size_t i = 0; i < batch.rows.size(); ++i) {
+            float drawn = -1.0f;
+            for (size_t k = 0; batch.draws && k < a_row_; ++k) drawn = static_cast<float>((*batch.draws)() % 100000u);
+            reinterpret_cast<float*>(out)[i] = drawn;
+        }
+    }
+
+private:
+    size_t a_row_ = 0;
+};
+
+// An epoch is gone on with in its middle with the changes it would have had,
+// whether the batches are passed over before the data is read or after.
+void TestDraws() {
+    TypeOfData shaken;
+    shaken.id = "shaken";
+    shaken.word = "Shaken";
+    shaken.recognise = [](const ColumnSample&) { return TypeGuess{}; };
+    shaken.axes = {"shaken"};
+    shaken.stored_as = {DataType::Float32};
+    shaken.provider = "test";
+    shaken.make_reader = [](const PartSource& source) -> std::unique_ptr<PartReader> { return std::make_unique<ShakenReader>(source); };
+    TypesOfData::Instance().Register(shaken);
+    bool alike = true;
+    const auto rest = [&](PinsBatcher& batcher) {
+        std::vector<float> values;
+        while (!batcher.IsEpochComplete()) {
+            const Batch batch = batcher.GetNextBatch();
+            const auto one = Of<float>(batch.fields[0].values);
+            alike = alike && one == Of<float>(batch.fields[1].values);
+            values.insert(values.end(), one.begin(), one.end());
+            for (const int64_t row : batch.row_ids) values.push_back(static_cast<float>(row));
+        }
+        return values;
+    };
+    for (const bool by_class : {false, true}) {
+        Given given{"", {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1}, Order(4, true), "who"};
+        if (by_class) given.order.loader.rows_per_class = 2;
+        const auto make = [&] { return Batches(People(), "one: shaken(t); two: shaken(t); who: category(who)", given); };
+        const std::string rows = by_class ? ", rows by class" : "";
+        const auto whole = make();
+        whole->PrepareFittedSteps({}, true);
+        whole->BeginEpoch(7);
+        whole->GetNextBatch();
+        const std::vector<float> expected = rest(*whole);
+        const auto after = make(), before = make();
+        after->PrepareFittedSteps({}, true);
+        after->BeginEpoch(7);
+        after->SkipBatches(1);
+        before->BeginEpoch(7);
+        before->SkipBatches(1);
+        before->PrepareFittedSteps({}, true);
+        Check(!expected.empty() && rest(*after) == expected, "an epoch gone on with in its middle draws what it would have drawn" + rows);
+        Check(rest(*before) == expected, "and so when the batches are passed over before the data is read" + rows);
+        whole->SetPhase(BatcherPhase::Val);
+        whole->Reset();
+        const Batch held_out = whole->GetNextBatch();
+        Check(held_out.size == 2 && Of<float>(held_out.fields[0].values) == std::vector<float>{-1.0f, -1.0f}, "Validation draws nothing" + rows);
+        whole->SetPhase(BatcherPhase::Train);
+        whole->BeginEpoch(7);
+        whole->GetNextBatch();
+        Check(rest(*whole) == expected, "and the epoch begun again with its seed is the same" + rows);
+        whole->BeginEpoch(8);
+        whole->GetNextBatch();
+        Check(rest(*whole) != expected, "another one is not" + rows);
+    }
+    Check(alike, "two pins draw alike for a row");
+    TypesOfData::Instance().RemoveByProvider("test");
+}
+
+// One that finds out as it is prepared that it cannot give some rows.
+class HolesReader final : public PartReader {
+public:
+    explicit HolesReader(const PartSource& source) : PartReader(source) { format_.row = {1}; }
+    bool Prepare(const PartPreparation&) override { return true; }
+    std::vector<uint32_t> RowsNotRead(std::string& why) const override {
+        why = "the thing of row 2 is gone";
+        return {2, 5, 9, 11};
+    }
+    void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch&) const override {
+        for (size_t i = 0; i < batch.rows.size(); ++i) reinterpret_cast<float*>(out)[i] = static_cast<float>(batch.rows[i]);
+    }
+};
+
+// Rows that leave their part when the data is read: the batches are those of a
+// split that never had them, whatever the Data Loader is set to.
+void TestRowsLeftOut() {
+    TypeOfData holes;
+    holes.id = "holes";
+    holes.word = "Holes";
+    holes.recognise = [](const ColumnSample&) { return TypeGuess{}; };
+    holes.axes = {"holes"};
+    holes.stored_as = {DataType::Float32};
+    holes.provider = "test";
+    holes.make_reader = [](const PartSource& source) -> std::unique_ptr<PartReader> { return std::make_unique<HolesReader>(source); };
+    TypesOfData::Instance().Register(holes);
+    const std::vector<std::pair<std::string, std::function<void(Given&)>>> settings = {
+        {"in file order", [](Given& g) { g.order.shuffle = false; }},
+        {"mixed", [](Given&) {}},
+        {"the short batch left out", [](Given& g) { g.order.drop_last = true; }},
+        {"half the rows", [](Given& g) { g.order.loader.rows = LoaderSettings::Rows::Share, g.order.loader.rows_share = 0.5; }},
+        {"one batch", [](Given& g) { g.order.loader.rows = LoaderSettings::Rows::OneBatch; }},
+        {"rows by class", [](Given& g) { g.order.loader.rows_per_class = 2, g.order.batch_size = 4; }},
+        {"classes evened out", [](Given& g) { g.order.balance_mode = "oversample"; }},
+        {"similar lengths", [](Given& g) { g.order.loader.similar_lengths = true; }},
+        {"counted by length", [](Given& g) { g.order.loader.batch_by = LoaderSettings::CountBy::Length, g.order.loader.batch_length = 8; }},
+        {"by weight", [](Given& g) { g.weights = "w"; }},
+        {"views and a number of batches", [](Given& g) { g.order.loader.views_per_row = 2, g.order.loader.batches_per_epoch = 5; }},
+    };
+    std::string other;
+    for (const auto& [name, set] : settings) {
+        Given given{"", {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0}, Order(3, true), "who"};
+        set(given);
+        Given without = given;
+        for (const size_t row : {2, 5, 9, 11}) without.parts[row] = -1;
+        const auto found = Batches(People(), "h: holes(t); t: text(t); who: category(who)", given);
+        const auto never = Batches(People(), "x: numbers(x); t: text(t); who: category(who)", without);
+        found->PrepareFittedSteps({}, true);
+        never->PrepareFittedSteps({}, true);
+        for (const uint64_t seed : {3, 4}) {
+            found->BeginEpoch(seed), never->BeginEpoch(seed);
+            if (found->GetNumBatches() != never->GetNumBatches() || found->GetNumSamples() != never->GetNumSamples() || Pass(*found) != Pass(*never)) other += " " + name + ";";
+        }
+        const auto late = Batches(People(), "h: holes(t); t: text(t); who: category(who)", given);
+        late->BeginEpoch(4), never->BeginEpoch(4);
+        late->SkipBatches(1), never->SkipBatches(1);
+        late->PrepareFittedSteps({}, true);
+        if (Pass(*late) != Pass(*never)) other += " " + name + ", gone on with;";
+        found->SetPhase(BatcherPhase::Val);
+        found->Reset();
+        if (Together(Pass(*found)) != Ids{8}) other += " " + name + ", Validation;";
+    }
+    Check(other.empty(), "rows that cannot be read leave the batches of a split without them:" + other);
+    TypesOfData::Instance().RemoveByProvider("test");
+}
+
 void TestTypeFromOutside() {
     TypeOfData dice;
     dice.id = "dice";
@@ -743,6 +894,8 @@ int main() {
         TestFitted();
         TestItems();
         TestTypeFromOutside();
+        TestDraws();
+        TestRowsLeftOut();
         TestAgainstTheCells();
         TestSpeed();
     } catch (const std::exception& e) {
