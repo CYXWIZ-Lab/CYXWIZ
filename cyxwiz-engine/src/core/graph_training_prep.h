@@ -68,7 +68,7 @@ std::string ReadTrainedTable(TrainingConfiguration& config, const std::string& d
 // A table model's inputs by name, in training order: the numeric columns the
 // Arrow or Parquet training batchers of `config` read from the loaded dataset
 // (TrainingFeatureColumnNames); empty when the dataset is not loaded or has no
-// such label.
+// such label, or when the model reads the pins of a Data Loader.
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const TrainingConfiguration& config);
 
