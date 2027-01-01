@@ -537,6 +537,9 @@ int main(int argc, char** argv) {
         // test_matching_pairs_example trains them.
         root / "matching_pairs" / "matching_pairs_softmax.cyxgraph",
         root / "matching_pairs" / "matching_pairs_sigmoid.cyxgraph",
+        // Which picture a caption describes; test_pictures_and_texts_example
+        // trains it.
+        root / "pictures_and_texts" / "pictures_and_texts.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",

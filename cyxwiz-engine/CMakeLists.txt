@@ -6853,6 +6853,14 @@ target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_matching_pairs_example)
 
+# ===== Test: the example of pictures and texts: a caption finds its picture and a picture its caption; --measure prints the README's figures (TOFIX222) =====
+add_executable(test_pictures_and_texts_example
+    tests/test_pictures_and_texts_example.cpp
+)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pictures_and_texts_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -11380,6 +11388,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_tiny_tts_pitch_example
     test_noise_removal_example
     test_matching_pairs_example
+    test_pictures_and_texts_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile

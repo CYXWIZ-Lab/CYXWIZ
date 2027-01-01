@@ -1,0 +1,401 @@
+file,caption,shape
+pictures/000.png,a small purple cross on the left,cross
+pictures/000.png,left: little cross in purple,cross
+pictures/001.png,a small blue cross on the right,cross
+pictures/001.png,right: little cross in blue,cross
+pictures/002.png,a small purple circle at the top,circle
+pictures/002.png,top: little circle in purple,circle
+pictures/003.png,a large green triangle on the right,triangle
+pictures/003.png,right: big triangle in green,triangle
+pictures/004.png,a small yellow circle on the left,circle
+pictures/004.png,left: little circle in yellow,circle
+pictures/005.png,a large blue cross at the top,cross
+pictures/005.png,top: big cross in blue,cross
+pictures/006.png,a small white cross at the top,cross
+pictures/006.png,top: little cross in white,cross
+pictures/007.png,a large white triangle at the bottom,triangle
+pictures/007.png,bottom: big triangle in white,triangle
+pictures/008.png,a large white triangle on the left,triangle
+pictures/008.png,left: big triangle in white,triangle
+pictures/009.png,a large white square at the top,square
+pictures/009.png,top: big square in white,square
+pictures/010.png,a large red triangle at the top,triangle
+pictures/010.png,top: big triangle in red,triangle
+pictures/011.png,a large purple cross at the bottom,cross
+pictures/011.png,bottom: big cross in purple,cross
+pictures/012.png,a large yellow circle at the top,circle
+pictures/012.png,top: big circle in yellow,circle
+pictures/013.png,a small yellow square on the left,square
+pictures/013.png,left: little square in yellow,square
+pictures/014.png,a small blue triangle at the top,triangle
+pictures/014.png,top: little triangle in blue,triangle
+pictures/015.png,a large white circle at the bottom,circle
+pictures/015.png,bottom: big circle in white,circle
+pictures/016.png,a small white circle in the middle,circle
+pictures/016.png,middle: little circle in white,circle
+pictures/017.png,a large blue circle on the left,circle
+pictures/017.png,left: big circle in blue,circle
+pictures/018.png,a small purple square at the top,square
+pictures/018.png,top: little square in purple,square
+pictures/019.png,a large white circle on the right,circle
+pictures/019.png,right: big circle in white,circle
+pictures/020.png,a small red cross on the left,cross
+pictures/020.png,left: little cross in red,cross
+pictures/021.png,a large yellow circle on the left,circle
+pictures/021.png,left: big circle in yellow,circle
+pictures/022.png,a large yellow circle in the middle,circle
+pictures/022.png,middle: big circle in yellow,circle
+pictures/023.png,a large white square at the bottom,square
+pictures/023.png,bottom: big square in white,square
+pictures/024.png,a large green cross at the top,cross
+pictures/024.png,top: big cross in green,cross
+pictures/025.png,a large red cross at the top,cross
+pictures/025.png,top: big cross in red,cross
+pictures/026.png,a small red circle on the left,circle
+pictures/026.png,left: little circle in red,circle
+pictures/027.png,a small yellow triangle on the right,triangle
+pictures/027.png,right: little triangle in yellow,triangle
+pictures/028.png,a small white circle at the bottom,circle
+pictures/028.png,bottom: little circle in white,circle
+pictures/029.png,a large green cross on the left,cross
+pictures/029.png,left: big cross in green,cross
+pictures/030.png,a small white cross in the middle,cross
+pictures/030.png,middle: little cross in white,cross
+pictures/031.png,a large green triangle in the middle,triangle
+pictures/031.png,middle: big triangle in green,triangle
+pictures/032.png,a small blue square at the bottom,square
+pictures/032.png,bottom: little square in blue,square
+pictures/033.png,a small green circle at the bottom,circle
+pictures/033.png,bottom: little circle in green,circle
+pictures/034.png,a large purple triangle at the top,triangle
+pictures/034.png,top: big triangle in purple,triangle
+pictures/035.png,a small white triangle on the left,triangle
+pictures/035.png,left: little triangle in white,triangle
+pictures/036.png,a small red square at the top,square
+pictures/036.png,top: little square in red,square
+pictures/037.png,a small white square on the right,square
+pictures/037.png,right: little square in white,square
+pictures/038.png,a large purple cross on the left,cross
+pictures/038.png,left: big cross in purple,cross
+pictures/039.png,a small blue circle in the middle,circle
+pictures/039.png,middle: little circle in blue,circle
+pictures/040.png,a small purple square on the left,square
+pictures/040.png,left: little square in purple,square
+pictures/041.png,a large white square on the right,square
+pictures/041.png,right: big square in white,square
+pictures/042.png,a large red square on the right,square
+pictures/042.png,right: big square in red,square
+pictures/043.png,a large green circle at the top,circle
+pictures/043.png,top: big circle in green,circle
+pictures/044.png,a small yellow triangle on the left,triangle
+pictures/044.png,left: little triangle in yellow,triangle
+pictures/045.png,a small blue square on the right,square
+pictures/045.png,right: little square in blue,square
+pictures/046.png,a small blue triangle at the bottom,triangle
+pictures/046.png,bottom: little triangle in blue,triangle
+pictures/047.png,a small yellow triangle at the bottom,triangle
+pictures/047.png,bottom: little triangle in yellow,triangle
+pictures/048.png,a large red circle in the middle,circle
+pictures/048.png,middle: big circle in red,circle
+pictures/049.png,a large purple circle on the right,circle
+pictures/049.png,right: big circle in purple,circle
+pictures/050.png,a small blue triangle on the right,triangle
+pictures/050.png,right: little triangle in blue,triangle
+pictures/051.png,a large yellow square on the right,square
+pictures/051.png,right: big square in yellow,square
+pictures/052.png,a small yellow triangle in the middle,triangle
+pictures/052.png,middle: little triangle in yellow,triangle
+pictures/053.png,a large blue cross on the right,cross
+pictures/053.png,right: big cross in blue,cross
+pictures/054.png,a large purple square on the right,square
+pictures/054.png,right: big square in purple,square
+pictures/055.png,a large yellow cross at the top,cross
+pictures/055.png,top: big cross in yellow,cross
+pictures/056.png,a small yellow circle in the middle,circle
+pictures/056.png,middle: little circle in yellow,circle
+pictures/057.png,a small blue cross at the bottom,cross
+pictures/057.png,bottom: little cross in blue,cross
+pictures/058.png,a large red cross at the bottom,cross
+pictures/058.png,bottom: big cross in red,cross
+pictures/059.png,a small white triangle in the middle,triangle
+pictures/059.png,middle: little triangle in white,triangle
+pictures/060.png,a large blue triangle at the top,triangle
+pictures/060.png,top: big triangle in blue,triangle
+pictures/061.png,a small red triangle in the middle,triangle
+pictures/061.png,middle: little triangle in red,triangle
+pictures/062.png,a small yellow cross on the left,cross
+pictures/062.png,left: little cross in yellow,cross
+pictures/063.png,a large white circle on the left,circle
+pictures/063.png,left: big circle in white,circle
+pictures/064.png,a large blue cross on the left,cross
+pictures/064.png,left: big cross in blue,cross
+pictures/065.png,a small yellow circle at the bottom,circle
+pictures/065.png,bottom: little circle in yellow,circle
+pictures/066.png,a large blue triangle on the left,triangle
+pictures/066.png,left: big triangle in blue,triangle
+pictures/067.png,a small white triangle at the bottom,triangle
+pictures/067.png,bottom: little triangle in white,triangle
+pictures/068.png,a small yellow circle on the right,circle
+pictures/068.png,right: little circle in yellow,circle
+pictures/069.png,a small yellow cross on the right,cross
+pictures/069.png,right: little cross in yellow,cross
+pictures/070.png,a small red cross at the bottom,cross
+pictures/070.png,bottom: little cross in red,cross
+pictures/071.png,a small purple cross on the right,cross
+pictures/071.png,right: little cross in purple,cross
+pictures/072.png,a large green triangle at the top,triangle
+pictures/072.png,top: big triangle in green,triangle
+pictures/073.png,a small green square at the bottom,square
+pictures/073.png,bottom: little square in green,square
+pictures/074.png,a small red triangle on the right,triangle
+pictures/074.png,right: little triangle in red,triangle
+pictures/075.png,a small green circle on the right,circle
+pictures/075.png,right: little circle in green,circle
+pictures/076.png,a small green square in the middle,square
+pictures/076.png,middle: little square in green,square
+pictures/077.png,a small red circle on the right,circle
+pictures/077.png,right: little circle in red,circle
+pictures/078.png,a small green cross in the middle,cross
+pictures/078.png,middle: little cross in green,cross
+pictures/079.png,a small green cross on the right,cross
+pictures/079.png,right: little cross in green,cross
+pictures/080.png,a small purple triangle at the bottom,triangle
+pictures/080.png,bottom: little triangle in purple,triangle
+pictures/081.png,a large blue circle in the middle,circle
+pictures/081.png,middle: big circle in blue,circle
+pictures/082.png,a large blue square at the top,square
+pictures/082.png,top: big square in blue,square
+pictures/083.png,a large blue square at the bottom,square
+pictures/083.png,bottom: big square in blue,square
+pictures/084.png,a large blue cross in the middle,cross
+pictures/084.png,middle: big cross in blue,cross
+pictures/085.png,a small blue triangle in the middle,triangle
+pictures/085.png,middle: little triangle in blue,triangle
+pictures/086.png,a large red square at the top,square
+pictures/086.png,top: big square in red,square
+pictures/087.png,a large purple square at the bottom,square
+pictures/087.png,bottom: big square in purple,square
+pictures/088.png,a small purple cross at the bottom,cross
+pictures/088.png,bottom: little cross in purple,cross
+pictures/089.png,a large white square in the middle,square
+pictures/089.png,middle: big square in white,square
+pictures/090.png,a small purple circle on the left,circle
+pictures/090.png,left: little circle in purple,circle
+pictures/091.png,a small purple triangle on the right,triangle
+pictures/091.png,right: little triangle in purple,triangle
+pictures/092.png,a small green square on the right,square
+pictures/092.png,right: little square in green,square
+pictures/093.png,a large white triangle on the right,triangle
+pictures/093.png,right: big triangle in white,triangle
+pictures/094.png,a small purple square on the right,square
+pictures/094.png,right: little square in purple,square
+pictures/095.png,a large white cross at the top,cross
+pictures/095.png,top: big cross in white,cross
+pictures/096.png,a large purple circle in the middle,circle
+pictures/096.png,middle: big circle in purple,circle
+pictures/097.png,a large yellow triangle on the right,triangle
+pictures/097.png,right: big triangle in yellow,triangle
+pictures/098.png,a small red cross on the right,cross
+pictures/098.png,right: little cross in red,cross
+pictures/099.png,a large red triangle on the right,triangle
+pictures/099.png,right: big triangle in red,triangle
+pictures/100.png,a small white triangle at the top,triangle
+pictures/100.png,top: little triangle in white,triangle
+pictures/101.png,a small blue square in the middle,square
+pictures/101.png,middle: little square in blue,square
+pictures/102.png,a small purple cross at the top,cross
+pictures/102.png,top: little cross in purple,cross
+pictures/103.png,a large red cross on the right,cross
+pictures/103.png,right: big cross in red,cross
+pictures/104.png,a small blue circle at the bottom,circle
+pictures/104.png,bottom: little circle in blue,circle
+pictures/105.png,a small red square in the middle,square
+pictures/105.png,middle: little square in red,square
+pictures/106.png,a large white cross on the left,cross
+pictures/106.png,left: big cross in white,cross
+pictures/107.png,a small red triangle on the left,triangle
+pictures/107.png,left: little triangle in red,triangle
+pictures/108.png,a large red square in the middle,square
+pictures/108.png,middle: big square in red,square
+pictures/109.png,a large blue triangle in the middle,triangle
+pictures/109.png,middle: big triangle in blue,triangle
+pictures/110.png,a large red cross on the left,cross
+pictures/110.png,left: big cross in red,cross
+pictures/111.png,a large yellow cross on the right,cross
+pictures/111.png,right: big cross in yellow,cross
+pictures/112.png,a large purple square in the middle,square
+pictures/112.png,middle: big square in purple,square
+pictures/113.png,a large yellow cross at the bottom,cross
+pictures/113.png,bottom: big cross in yellow,cross
+pictures/114.png,a large purple triangle on the right,triangle
+pictures/114.png,right: big triangle in purple,triangle
+pictures/115.png,a small white square on the left,square
+pictures/115.png,left: little square in white,square
+pictures/116.png,a large yellow circle at the bottom,circle
+pictures/116.png,bottom: big circle in yellow,circle
+pictures/117.png,a small red circle at the bottom,circle
+pictures/117.png,bottom: little circle in red,circle
+pictures/118.png,a large yellow triangle on the left,triangle
+pictures/118.png,left: big triangle in yellow,triangle
+pictures/119.png,a small yellow square at the top,square
+pictures/119.png,top: little square in yellow,square
+pictures/120.png,a large white cross in the middle,cross
+pictures/120.png,middle: big cross in white,cross
+pictures/121.png,a large yellow square at the top,square
+pictures/121.png,top: big square in yellow,square
+pictures/122.png,a small green circle on the left,circle
+pictures/122.png,left: little circle in green,circle
+pictures/123.png,a small green cross at the bottom,cross
+pictures/123.png,bottom: little cross in green,cross
+pictures/124.png,a small green circle in the middle,circle
+pictures/124.png,middle: little circle in green,circle
+pictures/125.png,a small red circle at the top,circle
+pictures/125.png,top: little circle in red,circle
+pictures/126.png,a small green circle at the top,circle
+pictures/126.png,top: little circle in green,circle
+pictures/127.png,a small blue circle on the right,circle
+pictures/127.png,right: little circle in blue,circle
+pictures/128.png,a small yellow cross at the bottom,cross
+pictures/128.png,bottom: little cross in yellow,cross
+pictures/129.png,a large blue triangle on the right,triangle
+pictures/129.png,right: big triangle in blue,triangle
+pictures/130.png,a small blue cross on the left,cross
+pictures/130.png,left: little cross in blue,cross
+pictures/131.png,a small green cross at the top,cross
+pictures/131.png,top: little cross in green,cross
+pictures/132.png,a large purple circle at the bottom,circle
+pictures/132.png,bottom: big circle in purple,circle
+pictures/133.png,a small red square on the right,square
+pictures/133.png,right: little square in red,square
+pictures/134.png,a large purple triangle at the bottom,triangle
+pictures/134.png,bottom: big triangle in purple,triangle
+pictures/135.png,a small white cross on the right,cross
+pictures/135.png,right: little cross in white,cross
+pictures/136.png,a large purple cross on the right,cross
+pictures/136.png,right: big cross in purple,cross
+pictures/137.png,a small purple triangle at the top,triangle
+pictures/137.png,top: little triangle in purple,triangle
+pictures/138.png,a small green triangle at the top,triangle
+pictures/138.png,top: little triangle in green,triangle
+pictures/139.png,a large blue circle at the bottom,circle
+pictures/139.png,bottom: big circle in blue,circle
+pictures/140.png,a large yellow circle on the right,circle
+pictures/140.png,right: big circle in yellow,circle
+pictures/141.png,a large white cross at the bottom,cross
+pictures/141.png,bottom: big cross in white,cross
+pictures/142.png,a small blue square on the left,square
+pictures/142.png,left: little square in blue,square
+pictures/143.png,a large blue square in the middle,square
+pictures/143.png,middle: big square in blue,square
+pictures/144.png,a large blue triangle at the bottom,triangle
+pictures/144.png,bottom: big triangle in blue,triangle
+pictures/145.png,a large purple square on the left,square
+pictures/145.png,left: big square in purple,square
+pictures/146.png,a small red triangle at the top,triangle
+pictures/146.png,top: little triangle in red,triangle
+pictures/147.png,a small purple cross in the middle,cross
+pictures/147.png,middle: little cross in purple,cross
+pictures/148.png,a small yellow cross in the middle,cross
+pictures/148.png,middle: little cross in yellow,cross
+pictures/149.png,a large yellow square at the bottom,square
+pictures/149.png,bottom: big square in yellow,square
+pictures/150.png,a large green square in the middle,square
+pictures/150.png,middle: big square in green,square
+pictures/151.png,a large green square on the right,square
+pictures/151.png,right: big square in green,square
+pictures/152.png,a large green square at the top,square
+pictures/152.png,top: big square in green,square
+pictures/153.png,a large green circle on the left,circle
+pictures/153.png,left: big circle in green,circle
+pictures/154.png,a large yellow cross in the middle,cross
+pictures/154.png,middle: big cross in yellow,cross
+pictures/155.png,a small purple square in the middle,square
+pictures/155.png,middle: little square in purple,square
+pictures/156.png,a small white square in the middle,square
+pictures/156.png,middle: little square in white,square
+pictures/157.png,a large white cross on the right,cross
+pictures/157.png,right: big cross in white,cross
+pictures/158.png,a small blue cross in the middle,cross
+pictures/158.png,middle: little cross in blue,cross
+pictures/159.png,a large yellow cross on the left,cross
+pictures/159.png,left: big cross in yellow,cross
+pictures/160.png,a small purple circle at the bottom,circle
+pictures/160.png,bottom: little circle in purple,circle
+pictures/161.png,a large green triangle on the left,triangle
+pictures/161.png,left: big triangle in green,triangle
+pictures/162.png,a small white cross at the bottom,cross
+pictures/162.png,bottom: little cross in white,cross
+pictures/163.png,a large red square on the left,square
+pictures/163.png,left: big square in red,square
+pictures/164.png,a large red circle on the left,circle
+pictures/164.png,left: big circle in red,circle
+pictures/165.png,a large red square at the bottom,square
+pictures/165.png,bottom: big square in red,square
+pictures/166.png,a small yellow square on the right,square
+pictures/166.png,right: little square in yellow,square
+pictures/167.png,a large blue square on the left,square
+pictures/167.png,left: big square in blue,square
+pictures/168.png,a small blue cross at the top,cross
+pictures/168.png,top: little cross in blue,cross
+pictures/169.png,a large green cross on the right,cross
+pictures/169.png,right: big cross in green,cross
+pictures/170.png,a small blue circle on the left,circle
+pictures/170.png,left: little circle in blue,circle
+pictures/171.png,a large red triangle at the bottom,triangle
+pictures/171.png,bottom: big triangle in red,triangle
+pictures/172.png,a large green triangle at the bottom,triangle
+pictures/172.png,bottom: big triangle in green,triangle
+pictures/173.png,a small yellow triangle at the top,triangle
+pictures/173.png,top: little triangle in yellow,triangle
+pictures/174.png,a small purple triangle in the middle,triangle
+pictures/174.png,middle: little triangle in purple,triangle
+pictures/175.png,a small blue triangle on the left,triangle
+pictures/175.png,left: little triangle in blue,triangle
+pictures/176.png,a small purple triangle on the left,triangle
+pictures/176.png,left: little triangle in purple,triangle
+pictures/177.png,a small yellow square in the middle,square
+pictures/177.png,middle: little square in yellow,square
+pictures/178.png,a small red cross at the top,cross
+pictures/178.png,top: little cross in red,cross
+pictures/179.png,a small green triangle in the middle,triangle
+pictures/179.png,middle: little triangle in green,triangle
+pictures/180.png,a large yellow triangle at the bottom,triangle
+pictures/180.png,bottom: big triangle in yellow,triangle
+pictures/181.png,a small purple circle on the right,circle
+pictures/181.png,right: little circle in purple,circle
+pictures/182.png,a small white circle on the right,circle
+pictures/182.png,right: little circle in white,circle
+pictures/183.png,a large yellow triangle at the top,triangle
+pictures/183.png,top: big triangle in yellow,triangle
+pictures/184.png,a large yellow square on the left,square
+pictures/184.png,left: big square in yellow,square
+pictures/185.png,a large purple circle at the top,circle
+pictures/185.png,top: big circle in purple,circle
+pictures/186.png,a small green triangle at the bottom,triangle
+pictures/186.png,bottom: little triangle in green,triangle
+pictures/187.png,a large white triangle at the top,triangle
+pictures/187.png,top: big triangle in white,triangle
+pictures/188.png,a large yellow triangle in the middle,triangle
+pictures/188.png,middle: big triangle in yellow,triangle
+pictures/189.png,a small purple circle in the middle,circle
+pictures/189.png,middle: little circle in purple,circle
+pictures/190.png,a small green cross on the left,cross
+pictures/190.png,left: little cross in green,cross
+pictures/191.png,a large purple triangle on the left,triangle
+pictures/191.png,left: big triangle in purple,triangle
+pictures/192.png,a large purple circle on the left,circle
+pictures/192.png,left: big circle in purple,circle
+pictures/193.png,a small yellow circle at the top,circle
+pictures/193.png,top: little circle in yellow,circle
+pictures/194.png,a small blue square at the top,square
+pictures/194.png,top: little square in blue,square
+pictures/195.png,a large green square on the left,square
+pictures/195.png,left: big square in green,square
+pictures/196.png,a small blue circle at the top,circle
+pictures/196.png,top: little circle in blue,circle
+pictures/197.png,a large red triangle in the middle,triangle
+pictures/197.png,middle: big triangle in red,triangle
+pictures/198.png,a large purple cross in the middle,cross
+pictures/198.png,middle: big cross in purple,cross
+pictures/199.png,a large purple triangle in the middle,triangle
+pictures/199.png,middle: big triangle in purple,triangle

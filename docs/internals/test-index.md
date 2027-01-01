@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 611 | 469 |
+| Engine tests | 612 | 470 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 28 | 28 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -722,6 +722,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
 | `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |
+| `test_pictures_and_texts_example` | The example of pictures and texts does what its README says. | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_row_order` | Which rows make which batch (core/row_order.h). | yes |
