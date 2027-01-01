@@ -3,14 +3,19 @@
 #include "data_types.h"
 #include "graph_compiler.h"
 #include "image_channel_stats.h"
+#include "image_cv_steps.h"
 #include "path_text.h"
 #include "prepared_image_rows.h"
 #include "prepared_image_set.h"
+#include "split_row_order.h"
 #include "table_part_reader.h"
 
 #include <arrayfire.h>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -23,6 +28,24 @@ namespace {
 constexpr const char* kUser = "PictureReader";
 constexpr uint32_t kNoPicture = std::numeric_limits<uint32_t>::max();
 
+// The random steps of a pin of pictures, as words; empty when it has none.
+std::string RandomSteps(const PictureSteps& steps) {
+    image::ImageAugmentation random;
+    std::copy_if(steps.changes.ops.begin(), steps.changes.ops.end(), std::back_inserter(random.ops),
+                 [](const image::ImageOp& op) { return image::IsRandomImageOp(op.kind); });
+    return random.ops.empty() ? std::string() : ImageChangesKey(random, {});
+}
+
+// Pins with the same random steps draw the same from one generator of the epoch.
+// Where another pin has other ones, one generator would run apart after them.
+bool AnotherPinDrawsOtherwise(const LoaderPins& pins, const PictureSteps& own) {
+    const std::string mine = RandomSteps(own);
+    return !mine.empty() && std::any_of(pins.pictures.begin(), pins.pictures.end(), [&](const auto& pin) {
+        const std::string other = RandomSteps(pin.second);
+        return !other.empty() && other != mine;
+    });
+}
+
 class PictureReader final : public TableReader {
 public:
     explicit PictureReader(const PartSource& source) : TableReader(source), folder_(source.folder), pictures_(nullptr, kUser) {
@@ -33,6 +56,7 @@ public:
             throw std::runtime_error("Pin '" + pin_.name + "' gives pictures, and nothing says how large they are: put a Resize after the pin.");
         spec_ = PreparedImageSpecFrom(steps->size);
         steps_ = SplitFixedImageTransforms(steps->changes, steps->cv_steps);
+        step_by_step_ = AnotherPinDrawsOtherwise(source.run->loader_pins, *steps);
         const image::ImageShape shape = steps->Shape();
         format_.row = {shape.height, shape.width, shape.channels};
         threads_ = source.run->num_workers;
@@ -57,7 +81,9 @@ public:
     }
 
     bool Draws() const override { return !steps_.per_batch.ops.empty(); }
-    void PassOver(size_t rows, std::mt19937& draws) const override { pictures_.PassOver(rows, draws); }
+    void PassOver(size_t rows, std::mt19937& draws) const override {
+        if (!step_by_step_) pictures_.PassOver(rows, draws);
+    }
     bool SetNormalize(const RoleTransform& transform) override {
         pictures_.SetNormalize(transform);
         return true;
@@ -108,7 +134,11 @@ public:
     bool WriteOnDevice(const BatchRows& batch, std::span<const int32_t>, size_t, Tensor& values) const override {
         if (!pictures_.Images()) throw std::logic_error(Here() + "its pictures were not prepared");
         std::mt19937 none;
-        const Tensor rows = pictures_.Read(PicturesOf(batch.rows), batch.draws != nullptr, batch.draws ? *batch.draws : none);
+        const std::array<uint32_t, 4> which = {ChangesSeed(batch.round), static_cast<uint32_t>(batch.round >> 32), static_cast<uint32_t>(batch.first),
+                                               static_cast<uint32_t>(batch.first >> 32)};
+        const Tensor rows = batch.draws && step_by_step_
+                                ? pictures_.ReadStepByStep(PicturesOf(batch.rows), which)
+                                : pictures_.Read(PicturesOf(batch.rows), batch.draws != nullptr, batch.draws ? *batch.draws : none);
         // Worked out where the batch is made, not when the model first reads it.
         af::array pixels = rows.GetRowMajorFlatArray();
         pixels.eval();
@@ -162,6 +192,7 @@ private:
     const std::string folder_;
     PreparedImageSpec spec_;
     ImageTransformSplit steps_;
+    bool step_by_step_ = false;  // each random step draws on its own (AnotherPinDrawsOtherwise)
     int threads_ = 0;
     std::vector<uint32_t> of_row_;  // the picture of each row
     PreparedImageRows pictures_;

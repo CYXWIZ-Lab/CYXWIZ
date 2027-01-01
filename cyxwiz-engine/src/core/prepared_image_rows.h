@@ -46,6 +46,11 @@ public:
     // The rows, one after another, [n, Shape().Size()]; a mix mixes `labels`,
     // one-hot rows, alike.
     Tensor Read(std::span<const uint32_t> rows, bool training, std::mt19937& draws, Tensor* labels = nullptr) const;
+    // A Train batch's rows where each random step draws from a generator of its
+    // own, begun from `batch` (any numbers that name the batch), the kind of the
+    // step and which of that kind it is: two sets of steps that flip and crop
+    // do so alike, whatever other steps either has. Nothing to pass over.
+    Tensor ReadStepByStep(std::span<const uint32_t> rows, std::span<const uint32_t> batch) const;
     // What a Train batch of `rows` rows without labels draws, drawn and left.
     void PassOver(size_t rows, std::mt19937& draws) const;
 
