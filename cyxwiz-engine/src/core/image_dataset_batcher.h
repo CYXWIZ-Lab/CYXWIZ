@@ -49,7 +49,7 @@ public:
     bool IsEpochComplete() const override { return order_.Complete(); }
     size_t GetNumBatches() const override { return order_.Batches(); }
     // The images of the current phase's part.
-    size_t GetNumSamples() const override { return Part(order_.Phase()).size(); }
+    size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
 
     // The role transform: the target form (images' classes as int class
     // indices, one-hot rows, or their numbers for a continuous loss) and

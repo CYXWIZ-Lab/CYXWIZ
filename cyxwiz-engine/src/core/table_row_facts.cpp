@@ -8,33 +8,44 @@
 
 #include <arrow/api.h>
 
-#include <map>
 #include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
 
-std::vector<int> NumberClasses(std::span<const int64_t> labels, std::span<const size_t> rows) {
-    std::map<int64_t, int> number;
-    for (const size_t row : rows) number.try_emplace(labels[row], 0);
+arrow::Status NumberedClasses::Read(const arrow::ChunkedArray& labels, std::span<const size_t> rows, std::span<int> classes) {
+    const auto column = std::make_shared<arrow::ChunkedArray>(labels.chunks(), labels.type());
+    std::vector<char> missing;
+    ARROW_ASSIGN_OR_RAISE(const auto values, ReadNumericLabelColumn(
+        arrow::Table::Make(arrow::schema({arrow::field(column_, labels.type())}), {column}), column_, &missing));
+    for (const size_t row : rows) {
+        if (missing[row]) return arrow::Status::Invalid("the label column '", column_, "' has an empty cell");
+        classes[row] = numbers_.try_emplace(values[row], static_cast<int>(numbers_.size())).first->second;
+    }
+    return arrow::Status::OK();
+}
+
+void NumberedClasses::Finish(std::span<int> classes) const {
+    std::vector<int> rising(numbers_.size());
     int next = 0;
-    for (auto& entry : number) entry.second = next++;
-    std::vector<int> classes(labels.size(), -1);
-    for (const size_t row : rows) classes[row] = number.find(labels[row])->second;
-    return classes;
+    for (const auto& [label, number] : numbers_) rising[static_cast<size_t>(number)] = next++;
+    for (int& c : classes)
+        if (c >= 0) c = rising[static_cast<size_t>(c)];
 }
 
 arrow::Result<std::vector<int>> TableRowClasses(const std::shared_ptr<arrow::Table>& table, int label_column,
                                                 const LabelPolicy* policy, std::span<const size_t> rows,
                                                 std::string_view role) {
+    std::vector<int> classes(static_cast<size_t>(table->num_rows()), -1);
     if (!policy) {
-        ARROW_ASSIGN_OR_RAISE(const auto labels, ReadNumericLabelColumn(table, table->field(label_column)->name()));
-        return NumberClasses(labels, rows);
+        NumberedClasses numbered(table->field(label_column)->name());
+        ARROW_RETURN_NOT_OK(numbered.Read(*table->column(label_column), rows, classes));
+        numbered.Finish(classes);
+        return classes;
     }
     const std::vector<int64_t> asked(rows.begin(), rows.end());
     std::vector<int32_t> found(rows.size(), -1);
     ClassesOfRows(*policy, *table->column(label_column), asked.data(), asked.size(), found.data(), role);
-    std::vector<int> classes(static_cast<size_t>(table->num_rows()), -1);
     for (size_t i = 0; i < rows.size(); ++i) classes[rows[i]] = found[i];
     return classes;
 }

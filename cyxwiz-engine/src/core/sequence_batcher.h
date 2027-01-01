@@ -248,7 +248,7 @@ public:
 
     bool IsEpochComplete() const override { return !sequence_length_ || !begun_ || order_.Complete(); }
     size_t GetNumBatches() const override { return sequence_length_ ? order_.Batches(order_.Phase()) : 0; }
-    size_t GetNumSamples() const override { return order_.Part(order_.Phase()).size(); }
+    size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
 
     // The length every batch is padded to: the batcher's (the context).
     size_t SequenceLength() const { return sequence_length_; }

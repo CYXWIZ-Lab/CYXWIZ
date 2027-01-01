@@ -82,7 +82,7 @@ public:
     }
     bool IsEpochComplete() const override { return order_.Complete(); }
     size_t GetNumBatches() const override { return order_.Batches(); }
-    size_t GetNumSamples() const override { return Part(order_.Phase()).size(); }
+    size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
     void SetPhase(BatcherPhase phase) override { order_.SetPhase(phase); }
     bool HasPhase(BatcherPhase phase) const override { return !Part(phase).empty(); }
     void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }

@@ -258,6 +258,23 @@ void TestBalancingAsTables() {
           "one class cannot be balanced: every row once, and it says so");
     one_class.SetRows(rows);
     Check(!one_class.Note().empty(), "nor rows without classes");
+
+    // A word that is no way to balance, as a graph changed by hand may hold.
+    settings.balance_target = "9";
+    const auto oversampled = Epoch(settings, rows, {classes, {}, {}}, 5);
+    settings.balance_mode = "more";
+    RowOrder other(settings);
+    other.SetRows(rows, {classes, {}, {}});
+    other.BeginEpoch(5);
+    Check(Read(other) == oversampled && other.Note().find("'more'") != std::string::npos, "an unknown way to balance oversamples, and says so");
+    settings.balance_target = "2000000000";
+    bool refused = false;
+    try {
+        RowOrder(settings).SetRows(rows, {classes, {}, {}});
+    } catch (const std::overflow_error&) {
+        refused = true;
+    }
+    Check(refused, "and refuses an epoch of more rows than it can number, before it is drawn");
 }
 
 void TestEverythingOff() {

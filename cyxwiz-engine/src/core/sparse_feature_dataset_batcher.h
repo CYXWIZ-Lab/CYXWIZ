@@ -139,7 +139,6 @@ private:
     BatcherPhase split_phase_ = BatcherPhase::Train;
 
     std::vector<size_t> part_rows_;  // this part's rows, in file order
-    std::vector<int> row_classes_;   // by the row's number, when the order reads them
     RowOrder order_;
     size_t next_batch_ = 0;
 

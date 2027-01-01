@@ -245,7 +245,7 @@ bool AudioDatasetBatcher::IsEpochComplete() const { return order_.Rows().Complet
 
 size_t AudioDatasetBatcher::GetNumBatches() const { return order_.Rows().Batches(); }
 
-size_t AudioDatasetBatcher::GetNumSamples() const { return Part(order_.Rows().Phase()).size(); }
+size_t AudioDatasetBatcher::GetNumSamples() const { return order_.Rows().RowsRead(order_.Rows().Phase()); }
 
 const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const { return order_.Rows().Part(phase); }
 

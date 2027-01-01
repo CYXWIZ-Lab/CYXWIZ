@@ -50,12 +50,18 @@ struct RowOrderSettings {
 };
 
 // What is known of the rows, each by the row's number in its set; empty: not
-// known. The owner keeps them for as long as the order reads them.
+// known. SetRows alone reads the classes and the weights; the owner keeps the
+// lengths, which every epoch reads, for as long as the order.
 struct RowFacts {
     std::span<const int> classes;    // below 0: none
     std::span<const float> lengths;  // 0 or more, in the unit batch_length is counted in
     std::span<const float> weights;  // how often a row is drawn, against the others
 };
+
+// Throw, in words for the user, for a weight no row can be drawn by, and when
+// every Train row's is 0.
+void CheckWeight(float weight, const std::string& column, uint64_t row);
+[[noreturn]] void ThrowNoWeight(const std::string& column);
 
 class RowOrder {
 public:
@@ -100,7 +106,6 @@ private:
     void ChooseRows();
     void GroupByClass();
     void WeighRows();
-    [[noreturn]] void ThrowNoWeight() const;
 
     void CountEpoch();
     size_t RoundBatches() const;

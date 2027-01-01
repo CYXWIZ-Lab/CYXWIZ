@@ -303,6 +303,30 @@ void TestViews(const std::vector<Media>& all) {
     }
 }
 
+// What the run says it trains on.
+void TestRowsCounted(const std::vector<Media>& all) {
+    for (const Media& media : all) {
+        const auto batcher = media.make(Loader([](auto& s) {
+            s.loader.rows = cyxwiz::LoaderSettings::Rows::Share;
+            s.loader.rows_share = 0.5;
+        }), false);
+        const auto whole = media.make(Loader(), false);
+        const auto read = [](cyxwiz::IBatcher& b) {
+            size_t rows = 0;
+            for (const auto& batch : Batches(test::ReadPass(b).rows)) rows += batch.size();
+            return rows;
+        };
+        const size_t counted = batcher->GetNumSamples(), rows = read(*batcher), every = read(*whole);
+        Check(counted == rows && rows < every && whole->GetNumSamples() == every,
+              media.name + ": of half the rows, those are counted (" + std::to_string(counted) + ", " + std::to_string(rows) +
+                  " read, of " + std::to_string(every) + ")");
+        batcher->SetPhase(BatcherPhase::Val);
+        whole->SetPhase(BatcherPhase::Val);
+        Check(batcher->GetNumSamples() == whole->GetNumSamples() && whole->GetNumSamples() > 0,
+              media.name + ": and every row of Validation");
+    }
+}
+
 void TestValidationBatchSize(const std::vector<Media>& all) {
     for (const Media& media : all) {
         const auto rows = [&](const RowOrderSettings& settings) {
@@ -730,6 +754,7 @@ int main() {
         TestBalancing(all);
         TestViews(all);
         TestValidationBatchSize(all);
+        TestRowsCounted(all);
         TestLengths(all, root);
         TestMadeAhead(all);
         TestBesideTheModel(all);

@@ -32,6 +32,17 @@ void ShuffleAll(Vector& values, std::mt19937& rng) {
 
 }  // namespace
 
+void CheckWeight(float weight, const std::string& column, uint64_t row) {
+    if (weight >= 0.0f && std::isfinite(weight)) return;
+    throw std::invalid_argument("the Weight column '" + column + "' holds " +
+                                (std::isnan(weight) ? "no number" : std::to_string(weight)) + " in row " +
+                                std::to_string(row) + ": a weight is a number, 0 or more.");
+}
+
+void ThrowNoWeight(const std::string& column) {
+    throw std::invalid_argument("the Weight column '" + column + "' is 0 for every Train row: no row would be drawn.");
+}
+
 RowOrder::RowOrder(RowOrderSettings settings)
     : settings_(std::move(settings)), rng_(settings_.seed), balance_rng_(settings_.balance_seed) {}
 
@@ -69,7 +80,12 @@ void RowOrder::SetRows(std::span<const size_t> rows, const RowFacts& facts) {
             std::vector<size_t> counts(Classes());
             for (size_t c = 0; c < counts.size(); ++c) counts[c] = class_start_[c + 1] - class_start_[c];
             class_target_ = BalanceTargetCount(std::move(counts), settings_.balance_target);
-            if (settings_.balance_mode == "oversample") (void)OversampledRowCount(Classes(), class_target_, kMostRows);
+            // Any other word oversamples (DrawBalanced).
+            if (settings_.balance_mode != "undersample" && settings_.balance_mode != "weighted_sampler") {
+                (void)OversampledRowCount(Classes(), class_target_, kMostRows);
+                if (settings_.balance_mode != "oversample")
+                    note_ = "'" + settings_.balance_mode + "' is no way to balance the classes: they are oversampled.";
+            }
         } else {
             class_rows_.clear();
             note_ = "Balance training classes changes nothing: the Train rows have fewer than two classes.";
@@ -88,6 +104,8 @@ void RowOrder::SetRows(std::span<const size_t> rows, const RowFacts& facts) {
         }
         lengths_vary_ = least < most;
     }
+    facts_.classes = {};
+    facts_.weights = {};
 }
 
 // By class where the classes are known, each class's rows drawn evenly in one
@@ -108,7 +126,7 @@ void RowOrder::ChooseRows() {
         if (c >= left.size()) left.resize(c + 1, 0);
         ++left[c];
     }
-    if (left.empty()) ThrowNoWeight();
+    if (left.empty()) ThrowNoWeight(loader.weight_column);
 
     std::seed_seq seed{settings_.seed, uint32_t{1}};
     std::mt19937 rng(seed);
@@ -181,23 +199,16 @@ void RowOrder::GroupByClass() {
         if (const int c = class_of(i); c >= 0) class_rows_[at[static_cast<size_t>(c)]++] = RowAt(i);
 }
 
-void RowOrder::ThrowNoWeight() const {
-    throw std::invalid_argument("the Weight column '" + settings_.loader.weight_column +
-                                "' is 0 for every Train row: no row would be drawn.");
-}
-
 void RowOrder::WeighRows() {
-    const std::string column = "the Weight column '" + settings_.loader.weight_column + "'";
+    const std::string& column = settings_.loader.weight_column;
     const size_t n = Count();
     double sum = 0.0;
     for (size_t i = 0; i < n; ++i) {
         const float weight = facts_.weights[RowAt(i)];
-        if (!(weight >= 0.0f) || !std::isfinite(weight))
-            throw std::invalid_argument(column + " holds " + (std::isnan(weight) ? "no number" : std::to_string(weight)) +
-                                        " in row " + std::to_string(RowAt(i)) + ": a weight is a number, 0 or more.");
+        CheckWeight(weight, column, RowAt(i));
         sum += weight;
     }
-    if (!(sum > 0.0)) ThrowNoWeight();
+    if (!(sum > 0.0)) ThrowNoWeight(column);
 
     // Vose's table: each row below the mean is filled up by one above it.
     std::vector<double> share(n);
