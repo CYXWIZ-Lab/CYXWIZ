@@ -65,6 +65,65 @@ std::vector<std::string> NamesOf(const std::vector<std::unique_ptr<PartReader>>&
     return names;
 }
 
+// Rows whose values are equal are one item: its number, by row. Of an item its
+// hash and its first row are kept, and two rows of one hash are read again and
+// compared: the values of every text would be larger than the texts.
+std::vector<int32_t> NumberItems(const PartReader& reader, size_t rows) {
+    constexpr size_t kBytesAtOnce = size_t{4} << 20;  // one long row makes no block of thousands as long
+    const PartFormat& format = reader.Format();
+    PartScratch scratch;
+    std::vector<int32_t> lengths, length(1);
+    std::vector<std::byte> values, first;
+    const auto read = [&](std::span<const uint32_t> of, std::span<const int32_t> steps_of, size_t steps, std::vector<std::byte>& into) {
+        into.resize(of.size() * std::max<size_t>(1, steps) * format.RowBytes());
+        reader.Write({of}, steps_of, steps, into.data(), scratch);
+    };
+    const auto text = [](const std::byte* from, size_t bytes) { return std::string_view(reinterpret_cast<const char*>(from), bytes); };
+    std::vector<int32_t> numbered(rows);
+    std::vector<uint32_t> firsts;                             // each item's first row
+    std::unordered_multimap<size_t, int32_t> items_of_hash;
+    ForEveryRow(rows, [&](size_t start, const BatchRows& block) {
+        const size_t n = block.rows.size();
+        if (format.steps) {
+            lengths.resize(n);
+            reader.Lengths(block, lengths.data());
+        }
+        for (size_t from = 0, to = 0; from < n; from = to) {
+            size_t steps = 0, most = 0;
+            for (; to < n; ++to) {
+                most = format.steps ? std::max<size_t>({1, steps, static_cast<size_t>(lengths[to])}) : 0;
+                if (to > from && (to - from + 1) * std::max<size_t>(1, most) * format.RowBytes() > kBytesAtOnce) break;
+                steps = most;
+            }
+            read(block.rows.subspan(from, to - from), format.steps ? std::span<const int32_t>(lengths).subspan(from, to - from) : std::span<const int32_t>(), steps, values);
+            const size_t stride = std::max<size_t>(1, steps) * format.RowBytes();
+            for (size_t i = from; i < to; ++i) {
+                const std::string_view value = text(values.data() + (i - from) * stride, format.steps ? static_cast<size_t>(lengths[i]) * format.RowBytes() : stride);
+                const size_t hash = std::hash<std::string_view>{}(value);
+                int32_t item = -1;
+                const auto [begin, end] = items_of_hash.equal_range(hash);
+                for (auto same = begin; same != end && item < 0; ++same) {
+                    const uint32_t row = firsts[static_cast<size_t>(same->second)];
+                    const std::span<const uint32_t> one(&row, 1);
+                    if (format.steps) {
+                        reader.Lengths({one}, length.data());
+                        if (length[0] != lengths[i]) continue;
+                    }
+                    read(one, format.steps ? std::span<const int32_t>(length) : std::span<const int32_t>(), format.steps ? std::max<size_t>(1, static_cast<size_t>(length[0])) : 0, first);
+                    if (text(first.data(), value.size()) == value) item = same->second;
+                }
+                if (item < 0) {
+                    item = static_cast<int32_t>(firsts.size());
+                    firsts.push_back(static_cast<uint32_t>(start + i));
+                    items_of_hash.emplace(hash, item);
+                }
+                numbered[start + i] = item;
+            }
+        }
+    });
+    return numbered;
+}
+
 SampleSplitParts PartsOf(const std::vector<int8_t>& parts) {
     SampleSplitParts of;
     std::vector<size_t>* const each[] = {&of.train, &of.val, &of.test};
@@ -330,29 +389,9 @@ bool PinsBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<i
         error = "the batch has no part '" + part + "'";
         return false;
     }
-    std::vector<int32_t>& numbered = items_[part];
-    if (numbered.empty()) {
-        numbered.reserve(parts_.size());
-        std::unordered_map<std::string, int32_t> numbers;
-        const PartFormat& format = reader->Format();
-        std::vector<std::byte> values;
-        std::vector<int32_t> lengths;
-        PartScratch scratch;
-        ForEveryRow(parts_.size(), [&](size_t, const BatchRows& block) {
-            const size_t n = block.rows.size();
-            lengths.assign(format.steps ? n : 0, 0);
-            if (format.steps) reader->Lengths(block, lengths.data());
-            const size_t steps = format.steps ? std::max<size_t>(1, static_cast<size_t>(*std::max_element(lengths.begin(), lengths.end()))) : 0;
-            const size_t bytes = format.RowBytes() * std::max<size_t>(1, steps);
-            values.resize(n * bytes);
-            reader->Write(block, lengths, steps, values.data(), scratch);
-            for (size_t i = 0; i < n; ++i) {
-                const size_t own = format.steps ? static_cast<size_t>(lengths[i]) * format.RowBytes() : bytes;
-                numbered.push_back(numbers.try_emplace(std::string(reinterpret_cast<const char*>(values.data() + i * bytes), own),
-                                                       static_cast<int32_t>(numbers.size())).first->second);
-            }
-        });
-    }
+    auto found = items_.find(part);
+    if (found == items_.end()) found = items_.emplace(part, NumberItems(*reader, parts_.size())).first;
+    const std::vector<int32_t>& numbered = found->second;
     items.clear();
     items.reserve(rows.size());
     for (const int64_t row : rows) {

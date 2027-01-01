@@ -361,6 +361,20 @@ void TestItems() {
     Check(batcher->ItemNumbersAtRows("t", {0, 1, 2, 3}, items, error) && items == std::vector<int32_t>{0, 1, 0, 2}, "rows of one text are one item");
     Check(batcher->ItemNumbersAtRows("x", {3, 2, 1, 0}, items, error) && items == std::vector<int32_t>{0, 1, 1, 0}, "and so are rows of one number");
     Check(!batcher->ItemNumbersAtRows("who", {0}, items, error) && Has(error, "who"), "a part that is not there is refused");
+
+    // Thousands of short texts and a very long one: the short ones take no room for its length.
+    std::vector<std::optional<std::string>> texts;
+    std::vector<int32_t> expected;
+    for (int i = 0; i < 5000; ++i) {
+        texts.push_back(i == 2500 ? std::string(3000000, 'a') : "text " + std::to_string(i % 1000));
+        expected.push_back(i < 1000 ? i : i == 2500 ? 1000 : i % 1000);
+    }
+    std::vector<int64_t> every(texts.size());
+    std::iota(every.begin(), every.end(), int64_t{0});
+    auto many = Batches(TableOf({{"t", Texts(texts)}}), "t: text(t)", {"", {}, Order(2)});
+    many->PrepareFittedSteps({}, true);
+    const std::string stopped = Refusal([&] { many->ItemNumbersAtRows("t", every, items, error); });
+    Check(stopped.empty() && items == expected, "and a long text among short ones is one more " + stopped);
 }
 
 // A type from outside: three numbers a row, drawn anew every epoch.
