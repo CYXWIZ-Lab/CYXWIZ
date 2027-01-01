@@ -132,10 +132,10 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
     return options;
 }
 
-void RequireMarksKeepGroups(const TrainingConfiguration& config, const arrow::Table& table) {
+void RequireMarksKeepGroups(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table) {
     const auto& roles = config.dataset_roles;
     if (roles.policy.group_column.empty() || roles.dev.IsSupplied() || roles.test.IsSupplied()) return;
-    if (const auto kept = MarksKeepGroups(table, roles.policy.group_column, PartitionValues(table)); !kept.ok()) throw std::runtime_error(kept.message());
+    if (const auto kept = MarksKeepGroups(*table, roles.policy.group_column, PartitionValues(table)); !kept.ok()) throw std::runtime_error(kept.message());
 }
 
 namespace {
@@ -580,7 +580,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
         dataset->GetArrowTable()->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0;
     const std::string partition_col = kSplitPartitionColumn;
     auto effective_dataset = dataset;
-    if (marked) RequireMarksKeepGroups(config, *dataset->GetArrowTable());
+    if (marked) RequireMarksKeepGroups(config, dataset->GetArrowTable());
     if (!marked && !config.is_time_series) {
         auto partitioned = AddSplitPartitionColumn(
             dataset ? dataset->GetArrowTable() : nullptr,

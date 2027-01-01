@@ -324,7 +324,7 @@ LabelReading ReadsLabel(const TrainingConfiguration& config) {
 std::vector<int8_t> RunRowParts(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table,
                                 const std::string& label) {
     if (table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
-        RequireMarksKeepGroups(config, *table);
+        RequireMarksKeepGroups(config, table);
         return PartitionValues(table);
     }
     SplitPartitionOptions options = SharedSplitOptions(config, label, "Data Loader");
