@@ -117,9 +117,10 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     std::vector<size_t> input_shape;  // one row, as the Data node gives it
     bool image_rows = false;          // rows are [H, W, C] images; torch takes them [C, H, W]
     int token_ids = 0;                // > 0: rows are token ids below it (torch takes them as integers)
-    // "classification" (an integer label per row), "regression", or
-    // "token_classification" (a label per token; the Engine trains it through
-    // the sequence batcher, padded positions carry the ignore index)
+    // "classification" (an integer label per row), "regression", "own_input" (no
+    // label: the model learns the rows it reads), or "token_classification" (a
+    // label per token; the Engine trains it through the sequence batcher, padded
+    // positions carry the ignore index)
     std::string task;
     int classes = 0;                  // classification
     // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
@@ -801,13 +802,54 @@ ZooModel WindowBranches() {
     return With(g, model);
 }
 
+// The model's Data on the loss's Targets too: no label anywhere (TOFIX222).
+ZooModel LearnsItsRows(GraphBuilder& g, const std::vector<size_t>& shape, const std::vector<int>& layers) {
+    const int loader = g.Chain(g.Data(shape), {g.Add(NodeType::DataLoader, "Loader")});
+    const int loss = g.Add(NodeType::MSELoss, "Loss"), adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.02"}});
+    g.Connect(g.Chain(loader, layers), loss, 0, 0);
+    g.Connect(loader, loss, 0, 1);
+    g.Connect(loss, adam);
+    ZooModel model;
+    model.input_shape = shape;
+    model.task = "own_input";
+    model.rows = 40;
+    model.batch_size = 8;
+    model = With(g, model);
+    for (gui::MLNode& node : model.nodes)
+        if (node.type == NodeType::DataInput) node.outputs.resize(1);  // no label to give
+    return model;
+}
+ZooModel OwnRows() {
+    GraphBuilder g;
+    const auto dense = [&g](const std::string& name, const char* units) { return g.Add(NodeType::Dense, name, {{"units", units}}); };
+    const std::vector<int> layers = {dense("Wide", "7"), g.Add(NodeType::Tanh, "Tanh"), dense("Narrow", "2"), dense("Out", "5")};
+    ZooModel model = LearnsItsRows(g, {5}, layers);
+    model.name = "own_rows";
+    model.summary = "rows of 5 numbers, Dense 7 + Tanh, Dense 2, Dense 5; mean squared error against the rows themselves; Adam";
+    return model;
+}
+// Height, width and channels all differ: a value compared with another's is seen.
+ZooModel OwnPictures() {
+    GraphBuilder g;
+    const auto conv = [&g](const std::string& name, const char* filters) {
+        return g.Add(NodeType::Conv2D, name, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "same"}});
+    };
+    const std::vector<int> layers = {conv("Look", "4"), g.Add(NodeType::Tanh, "Tanh"), conv("Narrow", "1"), conv("Draw", "3")};
+    ZooModel model = LearnsItsRows(g, {4, 5, 3}, layers);
+    model.name = "own_pictures";
+    model.summary = "4 x 5 x 3 images, Conv 4 + Tanh, Conv 1, Conv 3; mean squared error against the images themselves; Adam";
+    model.image_rows = true;
+    return model;
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
             MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
             Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded(), LstmWindows(),
             TextCnnBranches(),       Conv1DResidual(),        Conv1DFlattenBranches(),  Conv1DLstm(),
-            Conv1DAttention(),       EncoderConv1DRecurrent(), WindowBranches()};
+            Conv1DAttention(),       EncoderConv1DRecurrent(), WindowBranches(),
+            OwnRows(),               OwnPictures()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging
@@ -1432,7 +1474,8 @@ std::shared_ptr<arrow::Array> IntColumn(const std::vector<int64_t>& values) {
     return array;
 }
 
-// The fixture's rows as a table: one float column per input value, then "label".
+// The fixture's rows as a table: one float column per input value, then "label"
+// where the rows have one.
 std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     const auto x = c.at("x").at("values").get<std::vector<float>>();
     const size_t rows = c.at("rows").get<size_t>();
@@ -1450,7 +1493,7 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     if (c.at("task") == "classification") {
         fields.push_back(arrow::field("label", arrow::int64()));
         columns.push_back(IntColumn(c.at("y").get<std::vector<int64_t>>()));
-    } else {
+    } else if (c.contains("y")) {
         const bool windows = c.value("window_rows", false);
         fields.push_back(arrow::field(windows ? "y" : "label", arrow::float32()));
         columns.push_back(FloatColumn(c.at("y").get<std::vector<float>>()));
@@ -1766,7 +1809,7 @@ std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingCon
     }
     if (c.at("task") == "token_classification")
         return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Sequence(TokenRows(c, batch_size), TagNames(c)));
-    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), "label"));
+    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), c.contains("y") ? "label" : ""));
 }
 
 struct Trajectory {

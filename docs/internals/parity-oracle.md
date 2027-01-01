@@ -177,7 +177,8 @@ code export, write the exports with `test_oracle_train --write-exports
 <fixtures>/data_parity`), rerun the matching generator, then update the
 manifest. The generator rewrites every model, and PyTorch's results move in
 the last bits with its thread count: keep the committed records of the
-models you did not change. The folder's `README.md` lists every current test
+models you did not change (`generate_train_trajectory_fixtures.py --only
+<model> ...` keeps them for you). The folder's `README.md` lists every current test
 and case.
 
 ## Related

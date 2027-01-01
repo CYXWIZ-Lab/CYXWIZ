@@ -61,7 +61,7 @@ start is moved by rounding (rounding_nudge.py); those models run on one thread.
 Output: fixtures/train_trajectory_pytorch.json (torch layouts; the Engine
 test converts them with its own weight matcher).
 
-    py -3.12 generate_train_trajectory_fixtures.py [--steps N]
+    py -3.12 generate_train_trajectory_fixtures.py [--steps N] [--only MODEL...]
 """
 
 from __future__ import annotations
@@ -258,7 +258,7 @@ def first_step(spec: dict[str, Any], model: torch.nn.Module, namespace: dict[str
     return record
 
 
-def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.Tensor, torch.Tensor | None]:
     rows = spec["rows"]
     if spec["task"] == "token_classification":
         # Up to input_shape[0] tokens a row (ids 1..), then padding: token 0,
@@ -284,6 +284,8 @@ def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.T
         x = torch.randint(0, spec["token_ids"], (rows, *spec["input_shape"]), generator=generator).to(torch.float32)
     else:
         x = torch.randn(rows, *spec["input_shape"], generator=generator)
+    if spec["task"] == "own_input":  # the rows are their own target
+        return x, None
     if spec["task"] == "classification":
         y = torch.randint(0, spec["classes"], (rows,), generator=generator)
     else:
@@ -296,7 +298,7 @@ class RecordingLoader:
     Before each next batch (and at the end) it records the step just done.
     `x` a list of parts: each batch is the parts' rows and the target, a
     tuple in the parts' order, then the target's `lengths` when it has them
-    (a padded target)."""
+    (a padded target). `y` None: a batch is its rows alone."""
 
     def __init__(self, x, y, batch_size, namespace, steps, token_weighted=False, lengths=None):
         self.x, self.y, self.batch_size = x, y, batch_size
@@ -345,6 +347,8 @@ class RecordingLoader:
                        self.lengths[lo:lo + self.batch_size])
             elif parts:
                 yield (*(p[lo:lo + self.batch_size] for p in parts), self.y[lo:lo + self.batch_size])
+            elif self.y is None:
+                yield (self.x[lo:lo + self.batch_size],)
             else:
                 yield self.x[lo:lo + self.batch_size], self.y[lo:lo + self.batch_size]
         self.record()
@@ -467,7 +471,7 @@ def run_one_model(name: str, steps: int) -> dict[str, Any]:
         "batch_size": spec["batch_size"],
         "init_weights": init_name,
         "x": plain(x[: steps * spec["batch_size"]].reshape(steps * spec["batch_size"], -1)),
-        "y": y[: steps * spec["batch_size"]].tolist(),
+        **({"y": y[: steps * spec["batch_size"]].tolist()} if y is not None else {}),
         **({"nudged": nudge_record(apart)} if apart is not None else {}),
         "steps": loader.records,
         "noise_mask": noise_mask,
@@ -1567,16 +1571,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--steps", type=int, default=DEFAULT_STEPS)
+    parser.add_argument("--only", nargs="+", metavar="MODEL", help="train these, and keep the others as --output has them")
     args = parser.parse_args()
     names = sorted(p.stem for p in MODELS_DIR.glob("*.json"))
     if not names:
         raise SystemExit(f"no exports in {MODELS_DIR}: run test_oracle_train --write-exports there first")
+    kept = {m["name"]: m for m in json.loads(args.output.read_text(encoding="utf-8"))["models"]} if args.only else {}
     fixture = {
         "schema_version": SCHEMA_VERSION,
         "torch_version": torch.__version__,
         "seed": SEED,
         "tolerance": TOLERANCE,
-        "models": [run_model(name, args.steps) for name in names],
+        "models": [kept[name] if args.only and name not in args.only else run_model(name, args.steps) for name in names],
     }
     args.output.write_text(json.dumps(fixture, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {args.output}")

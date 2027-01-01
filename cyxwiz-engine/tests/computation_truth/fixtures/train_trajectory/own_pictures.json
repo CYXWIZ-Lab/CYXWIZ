@@ -1,0 +1,29 @@
+{
+  "batch_size": 8,
+  "classes": 0,
+  "image_rows": true,
+  "input_shape": [
+    4,
+    5,
+    3
+  ],
+  "model": "own_pictures",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Look"
+    },
+    {
+      "module": "layer1",
+      "node": "Narrow"
+    },
+    {
+      "module": "layer2",
+      "node": "Draw"
+    }
+  ],
+  "rows": 40,
+  "summary": "4 x 5 x 3 images, Conv 4 + Tanh, Conv 1, Conv 3; mean squared error against the images themselves; Adam",
+  "task": "own_input",
+  "token_ids": 0
+}

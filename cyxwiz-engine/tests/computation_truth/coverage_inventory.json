@@ -2231,7 +2231,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them; masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them; masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean; level 2: rows of numbers and small images learned as their own target, a trajectory through TrainingExecutor vs PyTorch running the Engine's export",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -2259,6 +2259,14 @@
      "fixture": "role_transform_pytorch.json",
      "cases": [
       "cases/mse_image_ages"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/own_pictures",
+      "models/own_rows"
      ]
     }
    ],
