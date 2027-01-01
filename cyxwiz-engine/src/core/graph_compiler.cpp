@@ -4183,11 +4183,12 @@ bool HasSeveralValues(const TrainingConfiguration& config, const std::string& pa
     const auto dataset = pin == pins.end() || pin->columns.empty() ? nullptr : GraphArrowDataset(config.dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
     const auto column = table ? table->GetColumnByName(pin->columns.front()) : nullptr;
-    if (!column || column->length() == 0) return false;
-    const auto first = column->GetScalar(0);
-    for (int64_t row = 1; first.ok() && row < column->length(); ++row) {
-        const auto value = column->GetScalar(row);
-        if (value.ok() && !(*value)->Equals(**first)) return true;
+    const arrow::Array* first = nullptr;
+    for (const auto& chunk : column ? column->chunks() : arrow::ArrayVector{}) {
+        if (chunk->length() == 0) continue;
+        if (!first) first = chunk.get();
+        // Each value beside the one after it: Arrow stops at the first pair that differs.
+        if (!chunk->RangeEquals(0, chunk->length() - 1, 1, *chunk) || !chunk->RangeEquals(0, 1, 0, *first)) return true;
     }
     return false;
 }
