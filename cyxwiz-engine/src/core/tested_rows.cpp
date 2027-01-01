@@ -5,6 +5,7 @@
 #include "normalize_divisor.h"
 #include "part_reader.h"
 #include "sequence_length_readers.h"
+#include "studio_capture_device.h"
 #include "test_executor.h"
 #include "training_pass.h"
 
@@ -134,7 +135,11 @@ std::shared_ptr<TestedRows::Opened> TestedRows::Open(const std::function<bool()>
     }
     const TrainingRecipe recipe = sources_.recipe(config_);
     if (!recipe.make_test) throw std::runtime_error(recipe.error.empty() ? "the data has no test part" : recipe.error);
-    auto opened = std::make_shared<Opened>();
+    // Its rows can lie on the device: whoever lets go of it last does so there.
+    const std::shared_ptr<Opened> opened(new Opened, [device = device_](Opened* gone) {
+        const DeviceOnThread there(device);
+        delete gone;
+    });
     opened->config = config_;
     opened->rows = recipe.make_test(opened->config, batch_size_, trained_ ? &*trained_ : nullptr, stopped).rows;
     if (!opened->rows) throw std::runtime_error("the data gives no rows");
@@ -155,6 +160,11 @@ RowsReadAgain TestedRows::Read(const std::vector<int64_t>& rows, const std::vect
     const auto is_stopped = [&stopped] { return stopped && stopped(); };
     try {
         if (is_stopped()) return failed(kStopped);
+        // A worker starts on ArrayFire's default backend; the weights live on the
+        // model's, and so must the rows.
+        if (device_)
+            if (const auto active = Device(device_->type, device_->device_id).ActivateExact(false); !active.success)
+                return failed("The device that holds the model cannot be used: " + active.message);
         // Opening the data can take a while: Train may start meanwhile.
         const std::shared_ptr<Opened> opened = Open(is_stopped);
         if (is_stopped()) return failed(kStopped);
@@ -165,10 +175,6 @@ RowsReadAgain TestedRows::Read(const std::vector<int64_t>& rows, const std::vect
         const std::shared_ptr<void> let_go(nullptr, [this](void*) { has_model_ = false; });
         const std::shared_ptr<IExecutableModel> model = Model();
         if (!model) return failed(kOtherModel);
-        // A worker starts on ArrayFire's default backend; the weights live on the model's.
-        if (device_)
-            if (const auto active = Device(device_->type, device_->device_id).ActivateExact(false); !active.success)
-                return failed("The device that holds the model cannot be used: " + active.message);
         RouteSequenceLengths(*model, opened->config);
         GiveNodeEnds(*model, opened->config);
         model->SetTraining(false);

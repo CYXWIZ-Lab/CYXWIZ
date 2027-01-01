@@ -182,6 +182,10 @@ void TestChanges() {
     const auto pictures = Test(OfPictures(true, kMeasured, Maps), nullptr, 4);
     const auto before = Page(*pictures);
     if (!Whole(before, 12)) return Check(false, "pictures before they change" + Said(*pictures, before));
+    // A graphics card holds them: another thread, which starts on another device, lets go of them and opens them again.
+    cyxwiz::RowsReadAgain elsewhere;
+    std::thread([&] { pictures->rows->Close(), elsewhere = Page(*pictures); }).join();
+    Check(Whole(elsewhere, 12) && elsewhere.rows[3].pictures.row == before.rows[3].pictures.row, "pictures opened on another thread" + Said(*pictures, elsewhere));
     const int first = static_cast<int>(pictures->metrics.row_ids[1]) % kPictures, second = static_cast<int>(pictures->metrics.row_ids[6]) % kPictures;
     WritePicture(first, 60);
     fs::remove(root / PictureName(second));
