@@ -324,10 +324,15 @@ bool FitHistory(SplitSelection& s, const History* h, const st::Facts& facts) {
             Fact("All roles, observed mean", Number(f.pooled.mean));
             Note("This illustrates the effect of including held-out values. It does not describe the actual fit.");
         }
-        if (!c.bins.empty()) {
+        if (c.bins.size() == debug_prep::kBins) {
             Note("Observed Train distribution");
-            const std::vector<float> bins(c.bins.begin(), c.bins.end());
-            ImGui::PlotHistogram("##train", bins.data(), int(bins.size()), 0, nullptr, 0.f, FLT_MAX, {-1, 50});
+            // Validated counts are at most kRows. Convert into fixed storage for ImGui.
+            static_assert(debug_prep::kRows <= (1u << 24));
+            static_assert(debug_prep::kBins <= (std::numeric_limits<int>::max)());
+            std::array<float, debug_prep::kBins> bins;
+            for (size_t i = 0; i < bins.size(); ++i) bins[i] = static_cast<float>(c.bins[i]);
+            ImGui::PlotHistogram("##train", bins.data(), static_cast<int>(bins.size()), 0, nullptr,
+                                 0.f, FLT_MAX, {-1, 50});
             Fact("Range", Number(c.low) + " to " + Number(c.high));
         }
         Note("Equal statistics cannot identify the exact rows used to fit. Missing values are excluded from the observed mean.");

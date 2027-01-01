@@ -11,6 +11,7 @@
 #include "../../core/project_manager.h"
 #include "../../core/studio_recording.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>

@@ -980,6 +980,17 @@ int main(int argc, char** argv) {
     early_stop_config.learning_rate = 0.0f;
     early_stop_config.save_best_checkpoint = true;
     early_stop_config.early_stopping_patience = 1;
+    // Export must retain the graph at launch, even if another graph replaces
+    // the editor document while the worker runs.
+    const std::string trained_json = R"({"nodes":[{"id":1,"name":"Dense","parameters":{"units":"2"}}],"links":[]})";
+    cyxwiz::TrainingManager::RunCheckpointPlan canvas;
+    canvas.identity.graph_json = trained_json;
+    canvas.graph_path = "train.cyxgraph";
+    canvas.graph_hash = 42;
+    manager.SetNextRunCheckpoints(canvas);
+    canvas.identity.graph_json = R"({"nodes":[],"links":[]})";
+    canvas.graph_path = "other.cyxgraph";
+    canvas.graph_hash = 43;
     auto early_stop_panel = std::make_shared<cyxwiz::TrainingPlotPanel>();
     const bool early_stop_started = StartArrow(manager, 
         early_stop_config,
@@ -1060,6 +1071,10 @@ int main(int argc, char** argv) {
     Check(manager.HasTrainedModel(),
           "manager should preserve the early-stopped model");
     const auto early_stop_model = manager.GetActiveModelInfo();
+    const auto trained_graph = early_stop_model.export_graph;
+    Check(trained_graph && trained_graph->json == trained_json &&
+              trained_graph->path == "train.cyxgraph" && trained_graph->hash == 42,
+          "training publishes the original graph, name and revision with its weights");
     Check(early_stop_model.origin ==
               cyxwiz::ActiveModelOrigin::TrainedInSession &&
               early_stop_model.checkpoint_path ==
@@ -1084,15 +1099,21 @@ int main(int argc, char** argv) {
           "checkpoint load rejects unavailable selected device before model construction");
     Check(manager.GetActiveModel() == preserved_model,
           "device failure preserves the existing active model");
+    Check(manager.GetActiveModelSnapshot().info->export_graph == trained_graph,
+          "a rejected checkpoint keeps the existing model's source graph");
     cyxwiz::Device::RecordProcessDevice(owner.type, owner.device_id);
     cyxwiz::CheckpointEvaluationLoadResult loaded;
+    const auto checkpoint_graph = std::make_shared<const cyxwiz::ModelExportGraph>(
+        cyxwiz::ModelExportGraph{trained_json, "reload.cyxgraph", 44});
     std::thread checkpoint_worker([&] {
         loaded = manager.LoadCheckpointForEvaluation(
-            early_stop_config, MakeDataset(), early_stop_metrics.checkpoint_used);
+            early_stop_config, MakeDataset(), early_stop_metrics.checkpoint_used, "", {}, checkpoint_graph);
     });
     checkpoint_worker.join();
     Check(loaded.success, "checkpoint loads on selected device from a separate worker: " + loaded.error_message);
     const auto reloaded = manager.GetActiveModelInfo();
+    Check(reloaded.export_graph == checkpoint_graph && trained_graph->path == "train.cyxgraph",
+          "a checkpoint publishes its own graph without changing an earlier export");
     Check(reloaded.model_device && reloaded.model_device->type == owner.type &&
               reloaded.model_device->device_id == owner.device_id,
           "checkpoint load publishes the actual weight owner for later testing");
@@ -1107,6 +1128,7 @@ int main(int argc, char** argv) {
         Check(manager.SetActiveModelDecision(decision).empty(), "a decision is kept with the loaded model");
         const auto again = manager.LoadCheckpointForEvaluation(early_stop_config, MakeDataset(), early_stop_metrics.checkpoint_used);
         const auto info = manager.GetActiveModelInfo();
+        Check(!info.export_graph, "a load without a captured graph cannot inherit another model's document");
         Check(again.success && info.evaluation_config && info.evaluation_config->decision.temperature == 0.776 &&
                   info.evaluation_config->decision.calibration == cyxwiz::ModelDecision::Calibration::Temperature,
               "the checkpoint brings the kept temperature back");

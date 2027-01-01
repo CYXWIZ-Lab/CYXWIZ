@@ -7,7 +7,6 @@
 #include "../core/pipeline_type_names.h"
 #include "../core/image_quality_analysis.h"
 #include "../core/prepared_image_set.h"
-#include "../core/training_export_metadata.h"
 #include "separate_windows.h"
 // Windows header order fix - must come first to prevent winsock conflicts
 #ifdef _WIN32
@@ -1779,9 +1778,9 @@ MainWindow::MainWindow()
                 probe,
                 result.success && inspection_supported);
 
-            const bool is_cyxmodel_directory =
-                is_cyxmodel &&
-                std::filesystem::is_directory(result.output_path);
+            std::error_code directory_error;
+            const bool is_cyxmodel_directory = result.success && is_cyxmodel &&
+                std::filesystem::is_directory(result.output_path, directory_error);
             input.expected.manifest_expected = is_cyxmodel_directory;
             input.expected.training_config_expected = is_cyxmodel_directory;
             input.expected.weights_manifest_expected = is_cyxmodel_directory;
@@ -4929,6 +4928,17 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         const bool editor_graph = !marked || marked->editor_graph;
         config.graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, editor_graph) : std::string();
 
+        // A deferred launch can carry a copy of the original nodes. Check it
+        // before recording any run data. A direct launch already hashed the
+        // editor's own vectors above.
+        const bool direct_launch = node_editor_ && &nodes == &node_editor_->GetNodes() &&
+                                   &links == &node_editor_->GetLinks();
+        if (!other_runner && !direct_launch &&
+            (!node_editor_ || current_graph_hash != cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()))) {
+            refused("the graph changed during preparation. Start training again");
+            return;
+        }
+
         spdlog::info("Graph compiled successfully: {} layers, input={}, output={}",
                      config.layers.size(), config.input_size, config.output_size);
 
@@ -4982,21 +4992,19 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             }
             tm.SetNextLayerSnapshots(std::move(snapshots));
         }
-        // Resume checkpoints and the run's identity (TOFIX242 2.6h): Train
-        // keeps the Data Loader's number at epoch ends; Resume a run
-        // continues the checkpoint picked (not for a cross-validation, nor
-        // for Train on all rows: a resume would continue on the graph's own
-        // split, not on its rows). Read, not taken: a wait below comes back
-        // here with it; the launch's end clears it.
+        // Keep the document and its name for every run that can become the
+        // active model. Train on all rows cannot resume on the graph's split,
+        // so it captures the graph but keeps no resume checkpoints.
         {
             const std::filesystem::path resume_from = pending_resume_from_;
-            if (marked) {
+            if (other_runner) {
                 tm.SetNextRunCheckpoints(std::nullopt);
             } else {
                 cyxwiz::TrainingManager::RunCheckpointPlan plan;
-                plan.identity = cyxwiz::GraphRunIdentity(node_editor_ ? node_editor_->GetGraphJson() : std::string(),
-                                                         nodes, links, project.GetProjectRoot());
-                if (studio_debugger_panel_ && studio_debugger_panel_->current_graph) {
+                plan.graph_path = node_editor_->GetCurrentFilePath();
+                plan.graph_hash = current_graph_hash;
+                plan.identity = cyxwiz::GraphRunIdentity(node_editor_->GetGraphJson(), nodes, links, project.GetProjectRoot());
+                if (!all_rows && studio_debugger_panel_ && studio_debugger_panel_->current_graph) {
                     auto frozen = studio_debugger_panel_->current_graph();
                     if (frozen.revision == current_graph_hash) {
                         plan.studio_graph = frozen.Encode();
@@ -5010,9 +5018,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                         }
                     }
                 }
-                plan.keep = config.keep_resume_checkpoints;
-                plan.every_minutes = config.resume_checkpoint_every_minutes;
-                plan.resume_from = resume_from;
+                if (!all_rows) {
+                    plan.keep = config.keep_resume_checkpoints;
+                    plan.every_minutes = config.resume_checkpoint_every_minutes;
+                    plan.resume_from = resume_from;
+                }
                 if (!resume_from.empty() &&
                     (!config.initialize_from_checkpoint.empty() || !config.initialize_from_weights_file.empty())) {
                     // The checkpoint holds the weights (Q-6h6).
@@ -7614,7 +7624,11 @@ void MainWindow::LoadCheckpointForTesting() {
         return;
     }
 
-    const std::string graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, true) : std::string();
+    const std::string graph_fingerprint = node_editor_->ModelFingerprint(nodes, links, true);
+    // The editor can change while the checkpoint is loading. Capture the
+    // document that supplied the compiled configuration before dispatch.
+    auto export_graph = std::make_shared<const cyxwiz::ModelExportGraph>(cyxwiz::ModelExportGraph{
+        node_editor_->GetGraphJson(), node_editor_->GetCurrentFilePath(), cyxwiz::ModelGraphHash(nodes, links)});
     const std::string selected_path = *selected;
     const cyxwiz::StepRunRoots step_roots{project.GetProjectRoot(), project.GetArtifactsPath(),
                                           project.GetExportsPath(), project.GetIngestionCachePath()};
@@ -7626,7 +7640,7 @@ void MainWindow::LoadCheckpointForTesting() {
     cyxwiz::AsyncTaskManager::Instance().RunAsync(
         "Load checkpoint for testing",
         [config = std::move(config), nodes = std::move(nodes), links = std::move(links), selected_path,
-         graph_fingerprint, load_result,
+         graph_fingerprint, export_graph, load_result,
          step_roots](cyxwiz::LambdaTask& task) {
             auto& evaluation_config = *config;
             task.ReportProgress(0.05f,
@@ -7673,7 +7687,7 @@ void MainWindow::LoadCheckpointForTesting() {
                     cyxwiz::DataRegistry::Instance().GetArrowDataset(
                         evaluation_config.dataset_name),
                     selected_path, graph_fingerprint,
-                    [&task]() { return task.IsCancelRequested(); });
+                    [&task]() { return task.IsCancelRequested(); }, export_graph);
             if (task.IsCancelRequested()) {
                 return;
             }
@@ -7718,27 +7732,34 @@ void MainWindow::LoadCheckpointForTesting() {
 
 void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
     if (export_dialog_) {
+        if (export_dialog_->IsExporting()) {
+            export_dialog_->Open(requested_format);
+            return;
+        }
         const auto active = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
         if (active.model) {
             const auto& trained = *active.info;
+            const auto& graph = trained.export_graph;
             cyxwiz::ExportOptions options;
-            if (trained.evaluation_config) {
-                options = cyxwiz::TrainingExportMetadata(*trained.evaluation_config);
-                if (const auto modules = cyxwiz::ModulesUpToEmbedding(*trained.evaluation_config))
-                    options.custom_metadata[cyxwiz::kEmbeddingModulesKey] = std::to_string(*modules);
+            try {
+                if (trained.evaluation_config) {
+                    options = cyxwiz::TrainingExportMetadata(*trained.evaluation_config);
+                    if (const auto modules = cyxwiz::ModulesUpToEmbedding(*trained.evaluation_config))
+                        options.custom_metadata[cyxwiz::kEmbeddingModulesKey] = std::to_string(*modules);
+                }
+            } catch (const std::exception& e) {
+                export_dialog_->Close();
+                ShowOperationError("Cannot export model", e.what());
+                return;
             }
-            export_dialog_->SetModelData(
-                active.model, active.optimizer, active.metrics,
-                node_editor_ ? node_editor_->GetGraphJson() : std::string{},
-                node_editor_ ? cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) : 0,
-                std::move(options), trained.model_device);
+            export_dialog_->SetModelData(active.model, active.optimizer, active.metrics, graph,
+                                         std::move(options), trained.model_device);
             spdlog::info("Loaded trained model into Export dialog");
         } else {
-            export_dialog_->SetModelData(nullptr, nullptr, nullptr, {}, 0);
+            export_dialog_->SetModelData(nullptr, nullptr, nullptr, nullptr);
             spdlog::warn("No trained model available for export");
         }
 
-        if (node_editor_) export_dialog_->SetSourceGraph(node_editor_->GetCurrentFilePath());
         export_dialog_->Open(requested_format);
         spdlog::info("Opened Export Model dialog ({})", cyxwiz::GetFormatName(requested_format));
     }

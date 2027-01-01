@@ -61,6 +61,7 @@ size_t CountExportTensor(ExportResult& result, const Tensor& tensor) {
 
 struct InferredSequenceConfig {
     bool enabled = false;
+    std::optional<int64_t> loss_ignore_index;
     bool batch_first = true;
     bool create_causal_lm_targets = false;
     size_t max_sequence_length = 0;
@@ -345,9 +346,6 @@ bool InferSequenceAssetsFromGraph(
             return false;
         };
 
-        // The loss's ignore_index is the run's one value (RunIgnoreIndex,
-        // TOFIX242 2.4f): it wins over a builder's or Data Loader's.
-        std::optional<int64_t> loss_ignore_index;
         for (const auto& node : graph["nodes"]) {
             if (!node.contains("parameters") || !node["parameters"].is_object()) {
                 continue;
@@ -358,7 +356,10 @@ bool InferSequenceAssetsFromGraph(
             if (type == gui::NodeType::CrossEntropyLoss || type == gui::NodeType::NLLLoss ||
                 type == gui::NodeType::PreferencePairLoss) {
                 int64_t loss_ignore = 0;
-                if (ReadInt64Param(params, "ignore_index", loss_ignore)) loss_ignore_index = loss_ignore;
+                // Loss nodes also occur on plain tables. Their label sentinel
+                // can override a real sequence's settings but cannot create one.
+                if (ReadInt64Param(params, "ignore_index", loss_ignore)) out_config.loss_ignore_index = loss_ignore;
+                continue;
             }
             const std::string node_name =
                 node.contains("name") && node["name"].is_string()
@@ -480,10 +481,6 @@ bool InferSequenceAssetsFromGraph(
                 }
             };
             infer_vocab_for_node();
-        }
-        if (loss_ignore_index) {
-            out_config.tag_ignore_index = *loss_ignore_index;
-            out_config.target_ignore_index = *loss_ignore_index;
         }
 
         return out_config.enabled;
@@ -938,6 +935,13 @@ ExportResult ModelExporter::WriteCyxModel(
                 inferred_sequence_config.target_ignore_index;
         }
 
+        // Match RunIgnoreIndex even when the sequence layout came from the
+        // trained options and the graph contains no sequence builder.
+        if (inferred_sequence_config.loss_ignore_index) {
+            resolved_options.sequence_tag_ignore_index = *inferred_sequence_config.loss_ignore_index;
+            resolved_options.sequence_target_ignore_index = *inferred_sequence_config.loss_ignore_index;
+        }
+
         InferredBertEncoderConfig inferred_bert_config;
         const bool has_bert_encoder_config =
             InferBertEncoderConfigFromGraph(graph_json, inferred_bert_config);
@@ -987,7 +991,7 @@ ExportResult ModelExporter::WriteCyxModel(
         }
         if (resolved_options.include_sequence_assets) {
             manifest.has_sequence =
-                inferred_sequence_config.enabled ||
+                inferred_sequence_config.enabled || resolved_options.sequence_create_causal_lm_targets ||
                 !resolved_options.sequence_token_vocabulary_path.empty() ||
                 !resolved_options.sequence_pos_vocabulary_path.empty() ||
                 !resolved_options.sequence_tag_vocabulary_path.empty() ||
