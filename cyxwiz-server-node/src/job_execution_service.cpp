@@ -5,7 +5,6 @@
 #include "node_data_dir.h"
 #include "node_job_timing.h"
 #include "node_job_route.h"
-#include "core/checkpoint_manifest.h"
 #include "core/execution_device_preferences.h"
 #include "core/path_text.h"
 #include "core/route_qualification_snapshot.h"
@@ -480,7 +479,8 @@ cyxwiz::protocol::JobEnd WhoseFailure(cyxwiz::TrainingFailureKind failure, bool 
     // What the job said it needs fitted when the node took it: out of memory
     // before it ran, its owner lends less now; while it ran, it needs more.
     const bool too_large = failure == Kind::OutOfMemory && ran;
-    return failure == Kind::Refused || failure == Kind::DataError || too_large
+    // Crashed: its program had the device, and was at work on the graph and the data
+    return failure == Kind::Refused || failure == Kind::DataError || failure == Kind::Crashed || too_large
                ? cyxwiz::protocol::JOB_END_JOB_AT_FAULT
                : cyxwiz::protocol::JOB_END_NODE_AT_FAULT;
 }
@@ -1128,7 +1128,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         // node wrote. The weights stay on the node (resume, and the final
         // download); the update names the checkpoint and its model hash.
         job_callbacks.checkpoint =
-            [&, current_job_id](const std::string&, const std::filesystem::path& checkpoint, int epoch, int next_batch) {
+            [&, current_job_id](const std::string&, const std::string& model_sha256, int epoch, int next_batch) {
                 cyxwiz::protocol::TrainingUpdate update;
                 update.set_job_id(current_job_id);
                 update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
@@ -1136,16 +1136,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 ckpt->set_epoch(epoch);
                 ckpt->set_compression_type("none");
                 ckpt->set_weights_size(0);
-                std::string error;
-                if (const auto manifest = cyxwiz::LoadCheckpointManifestV2(checkpoint, error)) {
-                    for (const auto& payload : manifest->payloads) {
-                        if (payload.kind == cyxwiz::CheckpointPayloadKind::ModelParameters) {
-                            ckpt->set_checkpoint_hash(payload.sha256);
-                        }
-                    }
-                }
+                ckpt->set_checkpoint_hash(model_sha256);
                 (*ckpt->mutable_metrics_at_checkpoint())["next_batch"] = next_batch;
                 std::lock_guard<std::mutex> lock(queue_mutex);
+                if (update_queue.size() >= 1000) return;  // its Engine does not listen
                 update_queue.push(std::move(update));
                 queue_cv.notify_one();
             };
@@ -1155,8 +1149,10 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             decision = CountMemory(*session, job_id, bytes);
         };
 
-        // Before the job counts as finished: without its model it is not
-        job_callbacks.save = [&, current_job_id](const std::string&, std::string& problem) {
+        // Before the job counts as finished: without its model it is not. Of a stopped
+        // one only its Engine gets what there is, when it is the one that stopped it.
+        job_callbacks.save = [&, current_job_id](const std::string&, bool finished, std::string& problem) {
+            if (!finished && (!session->should_stop || session->stopped_by_owner || session->reservation_expired)) return;
             const auto save_start = std::chrono::steady_clock::now();
             const auto path = SaveModel(current_job_id, problem);
             if (!problem.empty()) {
@@ -1172,14 +1168,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         job_callbacks.completion =
             [&, current_job_id](const std::string&, bool success, const std::string& error_msg) {
                 const auto run_timing = job_executor_->GetJobRunTiming(current_job_id);
-                // What its Engine stopped it with, now: the executor drops the
-                // job's model right after this callback.
-                if (!success && session->should_stop && !session->stopped_by_owner && !session->reservation_expired) {
-                    std::string problem;
-                    const auto path = SaveModel(current_job_id, problem);
-                    std::lock_guard<std::mutex> lock(error_mutex);
-                    saved_weights_path = path;
-                }
                 const auto run_failure = job_executor_->GetJobFailure(current_job_id);
                 {
                     std::lock_guard<std::mutex> lock(error_mutex);
@@ -2032,14 +2020,10 @@ fs::path JobExecutionServiceImpl::SaveModel(const std::string& job_id, std::stri
             problem = PathText(folder) + " cannot be made (" + ec.message() + ")";
         } else {
             file = folder / ("model_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".weights");
-            std::ofstream out(file, std::ios::binary);
-            const bool written = out && job_executor_->SaveWeights(job_id, out, problem);
-            if (written) out.close();
-            if (written && out) {
+            if (job_executor_->SaveModel(job_id, file, problem)) {
                 spdlog::info("Job {}: model saved as {}", job_id, PathText(file));
                 return file;
             }
-            if (problem.empty()) problem = cyxwiz::servernode::WhyNotWritten();
         }
     } catch (const std::exception& e) {
         problem = e.what();

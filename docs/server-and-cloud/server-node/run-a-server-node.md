@@ -26,7 +26,7 @@ listed for others to reserve.
 
 > **Experimental.** Run nodes only on machines and networks you control:
 > some of the node's services accept calls without a sign-in, and jobs run
-> inside the daemon with no sandbox. See [Security notes](../security.md).
+> with the daemon's rights and no sandbox. See [Security notes](../security.md).
 
 ## What the node needs
 
@@ -238,6 +238,10 @@ is away the log says so once, and then once an hour.
    whole, from the Engine or from CyxCloud, and trains them with the same
    training code as the Engine. See
    [How data reaches the node](../../distributed-training/data-shipping.md).
+   The training runs in a program of its own, `cyxwiz-node-job`, which the daemon
+   starts for this job and ends with it; on Windows the Task Manager lists it as "CyxWiz Server
+   Node (training job)". A job whose program breaks off ends alone: the node and its
+   other jobs go on.
 4. Jobs run until the reservation ends. When time runs out mid-job, the node
    saves a checkpoint at the batch the job stops on (any kind of data),
    stops the job and tells the Engine "Reservation ended". The checkpoint
@@ -274,6 +278,18 @@ the node has then [left the reservation early](#leaving-a-reservation-early).
 again. A job keeps one at each epoch end, and inside a long epoch as often as the
 Data Loader's [Checkpoint every (minutes)](../../user-guide/training/checkpoints-and-early-stopping.md)
 says, 15 minutes unless it was changed.
+
+**What a training said** is in a log of its own, one file for each run of a job.
+The node's log names the file when the job starts:
+
+```text
+Job 7f3a2c trains in a program of its own (process 11840); its log: /home/node/.cache/cyxwiz-node/logs/7f3a2c-20270101-101500-042.log
+```
+
+The node's log keeps the start and the end of the job and its epochs. What the
+training itself says, such as a warning about the graph or a layer that runs on
+another compute path, is in the job's file. `logging.level` counts for both. The node
+deletes these files after seven days.
 
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
@@ -394,6 +410,8 @@ stopped this job".
 | The node says "Busy with your own work", and you want it offered | The program that it names uses the card. Close it and wait 5 minutes, or [offer the machine all the same](#when-you-use-the-machine-yourself). |
 | A job is refused "This node is offline by its owner's choice" | Nobody new gets in until its owner [goes online](#online-or-offline) again. |
 | Engine: "The training finished, but this node could not save the model: the disk of this node is full" | Make room on the disk that holds the node's data folder. Then the person who sent the job sends it again: it goes on from its last checkpoint. |
+| Engine: "Crashed", "the program that trained this job broke off" | The training failed in a way it could not report. The end of the job's [log](#how-a-reserved-job-runs) may say where. The node goes on, and the job can be sent again: it goes on from its last checkpoint. When it happens to every job, check the devices (`cyxwiz-node check-devices`). |
+| A job fails with "this node could not start the program that trains jobs", or the log says that this program is not there | `cyxwiz-node-job` is not in the folder of `cyxwiz-server-daemon`, or something keeps it from starting, such as a virus scanner. Put it there, or build the node again. |
 | The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
 | `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |

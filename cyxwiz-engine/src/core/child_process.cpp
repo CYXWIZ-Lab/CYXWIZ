@@ -10,7 +10,12 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <spawn.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -19,9 +24,20 @@ extern char** environ;
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 
 namespace cyxwiz::core {
+
+namespace {
+
+// What is left of a time that ends at `until`, in milliseconds.
+int Left(std::chrono::steady_clock::time_point until) {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+    return static_cast<int>(std::clamp<long long>(left, 0, 1'000'000'000));
+}
+
+}  // namespace
 
 #ifdef _WIN32
 
@@ -130,17 +146,21 @@ struct OwnedHandle {
     }
 };
 
+std::string Narrow(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int length = static_cast<int>(text.size());
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), length, nullptr, 0, nullptr, nullptr);
+    std::string narrow(static_cast<size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), length, narrow.data(), size, nullptr, nullptr);
+    return narrow;
+}
+
 std::string WindowsError(DWORD code) {
     wchar_t* text = nullptr;
     const DWORD size = FormatMessageW(
         FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
         reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::string message;
-    if (size > 0) {
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(size), nullptr, 0, nullptr, nullptr);
-        message.resize(static_cast<size_t>(bytes));
-        WideCharToMultiByte(CP_UTF8, 0, text, static_cast<int>(size), message.data(), bytes, nullptr, nullptr);
-    }
+    std::string message = Narrow({text, size});
     if (text) LocalFree(text);
     while (!message.empty() && (message.back() == '\n' || message.back() == '\r' || message.back() == ' '))
         message.pop_back();
@@ -155,18 +175,20 @@ struct NameLess {
     }
 };
 
-// This process's environment with the additions, as CreateProcessW takes it.
-std::wstring EnvironmentBlock(const std::vector<std::pair<std::string, std::string>>& added) {
+// What the program gets of this process's environment, with the additions, as CreateProcessW takes it.
+std::wstring EnvironmentBlock(const ChildProgramStart& start) {
     std::map<std::wstring, std::wstring, NameLess> values;
     if (wchar_t* block = GetEnvironmentStringsW()) {
         for (const wchar_t* entry = block; *entry; entry += std::char_traits<wchar_t>::length(entry) + 1) {
             const std::wstring text = entry;
             const size_t equals = text.find(L'=', 1);  // a drive's folder is named "=C:"
-            if (equals != std::wstring::npos) values[text.substr(0, equals)] = text.substr(equals + 1);
+            if (equals == std::wstring::npos) continue;
+            const std::wstring name = text.substr(0, equals);
+            if (!start.passes_on || start.passes_on(Narrow(name))) values[name] = text.substr(equals + 1);
         }
         FreeEnvironmentStringsW(block);
     }
-    for (const auto& [name, value] : added) values.insert_or_assign(Widen(name), Widen(value));
+    for (const auto& [name, value] : start.environment) values.insert_or_assign(Widen(name), Widen(value));
     std::wstring result;
     for (const auto& [name, value] : values) result += name + L'=' + value + L'\0';
     result += L'\0';
@@ -194,11 +216,47 @@ std::vector<HWND> MainWindows(DWORD process_id) {
     return search.windows;
 }
 
+// A pipe to the program, or from it. Our end can wait for a limited time; the program's is
+// an ordinary one, and the only one that ever gets in: nobody else can open the pipe.
+bool MakePipe(bool to_program, OwnedHandle& ours, OwnedHandle& programs) {
+    static std::atomic<unsigned> made{0};
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const std::wstring name = L"\\\\.\\pipe\\cyxwiz-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                              std::to_wstring(++made) + L"-" + std::to_wstring(now.QuadPart);
+    constexpr DWORD kBuffer = 64 * 1024;
+    const HANDLE pipe = CreateNamedPipeW(
+        name.c_str(),
+        (to_program ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, kBuffer, kBuffer, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    ours.value = pipe;
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    const HANDLE other = CreateFileW(name.c_str(), to_program ? GENERIC_READ : GENERIC_WRITE, 0, &inherit, OPEN_EXISTING,
+                                     0, nullptr);
+    if (other == INVALID_HANDLE_VALUE) return false;
+    programs.value = other;
+    return true;
+}
+
+// The end of a read or write over our end of a pipe that may still go on. False: the
+// program closed its end. `moved` is 0 when nothing went over in `limit`.
+bool Finish(HANDLE pipe, OVERLAPPED& operation, BOOL done, int limit, DWORD& moved) {
+    moved = 0;
+    if (!done) {
+        if (GetLastError() != ERROR_IO_PENDING) return false;
+        if (WaitForSingleObject(operation.hEvent, static_cast<DWORD>(limit)) != WAIT_OBJECT_0) CancelIoEx(pipe, &operation);
+    }
+    // Also after the cancel: it may have come just before
+    return GetOverlappedResult(pipe, &operation, &moved, TRUE) || GetLastError() == ERROR_OPERATION_ABORTED;
+}
+
 }  // namespace
 
 struct ChildProgram::State {
     OwnedHandle process;
     OwnedHandle job;  // only of a program that ends with its parent
+    OwnedHandle to, from, moved;  // only with pipes: ours, and the event of their transfers
     DWORD process_id = 0;
 };
 
@@ -210,7 +268,7 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     std::vector<std::wstring> wide{start.program.wstring()};
     for (const auto& argument : start.arguments) wide.push_back(Widen(argument));
     std::wstring command = WindowsCommandLine(wide);
-    std::wstring environment = EnvironmentBlock(start.environment);
+    std::wstring environment = EnvironmentBlock(start);
 
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     const std::wstring output_name = start.output_file.empty() ? L"NUL" : start.output_file.wstring();
@@ -221,15 +279,27 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         error = "its output file cannot be written: " + WindowsError(GetLastError());
         return nullptr;
     }
-    OwnedHandle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0,
-                                  nullptr));
-    if (!input.value) {
-        error = WindowsError(GetLastError());
-        return nullptr;
+    auto state = std::make_unique<State>();
+    OwnedHandle input, answers;
+    if (start.pipes) {
+        state->moved.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!state->moved.value || !MakePipe(true, state->to, input) || !MakePipe(false, state->from, answers)) {
+            error = WindowsError(GetLastError());
+            return nullptr;
+        }
+    } else {
+        const HANDLE nothing = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                           OPEN_EXISTING, 0, nullptr);
+        if (nothing == INVALID_HANDLE_VALUE) {
+            error = WindowsError(GetLastError());
+            return nullptr;
+        }
+        input.value = nothing;
     }
 
-    // Only these two handles are inherited, whatever else this process holds.
-    HANDLE inherited[] = {input.value, output.value};
+    // Only these handles are inherited, whatever else this process holds.
+    HANDLE inherited[] = {input.value, output.value, answers.value};
+    const SIZE_T inherited_size = sizeof(HANDLE) * (start.pipes ? 3 : 2);
     SIZE_T list_size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
     std::vector<unsigned char> list_memory(list_size);
@@ -242,13 +312,12 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         LPPROC_THREAD_ATTRIBUTE_LIST list;
         ~FreeList() { DeleteProcThreadAttributeList(list); }
     } free_list{list};
-    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr,
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, inherited_size, nullptr,
                                    nullptr)) {
         error = WindowsError(GetLastError());
         return nullptr;
     }
 
-    auto state = std::make_unique<State>();
     if (start.ends_with_parent) {
         state->job.value = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -264,7 +333,7 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = input.value;
-    startup.StartupInfo.hStdOutput = output.value;
+    startup.StartupInfo.hStdOutput = start.pipes ? answers.value : output.value;
     startup.StartupInfo.hStdError = output.value;
     startup.lpAttributeList = list;
     const std::wstring folder = start.working_directory.wstring();
@@ -305,6 +374,38 @@ int ChildProgram::ExitCode() {
     DWORD code = 0;
     if (Running() || !GetExitCodeProcess(state_->process.value, &code)) return -1;
     return static_cast<int>(code);
+}
+
+int ChildProgram::Signal() { return 0; }
+
+std::uint32_t ChildProgram::Id() const { return state_->process_id; }
+
+bool ChildProgram::Write(const void* data, std::size_t size, std::chrono::milliseconds limit) {
+    if (!state_->to.value) return false;
+    const auto until = std::chrono::steady_clock::now() + limit;
+    const char* next = static_cast<const char*>(data);
+    while (size > 0) {
+        const DWORD part = static_cast<DWORD>(std::min<std::size_t>(size, 64 * 1024));
+        OVERLAPPED operation{};
+        operation.hEvent = state_->moved.value;
+        DWORD moved = 0;
+        const BOOL done = WriteFile(state_->to.value, next, part, nullptr, &operation);
+        if (!Finish(state_->to.value, operation, done, Left(until), moved) || moved == 0) return false;
+        next += moved;
+        size -= moved;
+    }
+    return true;
+}
+
+std::ptrdiff_t ChildProgram::Read(void* data, std::size_t size, std::chrono::milliseconds limit) {
+    if (!state_->from.value) return -1;
+    OVERLAPPED operation{};
+    operation.hEvent = state_->moved.value;
+    DWORD moved = 0;
+    const DWORD most = static_cast<DWORD>(std::min<std::size_t>(size, 64 * 1024));
+    const BOOL done = ReadFile(state_->from.value, data, most, nullptr, &operation);
+    const int wait = Left(std::chrono::steady_clock::now() + limit);
+    return Finish(state_->from.value, operation, done, wait, moved) ? static_cast<std::ptrdiff_t>(moved) : -1;
 }
 
 bool ChildProgram::Show() {
@@ -383,9 +484,14 @@ int RunHidden(const std::vector<std::string>& args, std::string* output) {
 
 struct ChildProgram::State {
     pid_t pid = 0;
+    int talk = -1;  // only with pipes: both ways
     bool ends_with_parent = true;
     bool ended = false;
     int exit_code = -1;
+    int signal = 0;
+    ~State() {
+        if (talk >= 0) close(talk);
+    }
 };
 
 std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start, std::string& error) {
@@ -397,7 +503,9 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     for (char** entry = environ; entry && *entry; ++entry) {
         const std::string text = *entry;
         const size_t equals = text.find('=');
-        if (equals != std::string::npos) values[text.substr(0, equals)] = text.substr(equals + 1);
+        if (equals == std::string::npos) continue;
+        const std::string name = text.substr(0, equals);
+        if (!start.passes_on || start.passes_on(name)) values[name] = text.substr(equals + 1);
     }
     for (const auto& [name, value] : start.environment) values.insert_or_assign(name, value);
     std::vector<std::string> environment;
@@ -428,19 +536,52 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     fcntl(report[0], F_SETFD, FD_CLOEXEC);
     fcntl(report[1], F_SETFD, FD_CLOEXEC);
 #endif
+    // Sockets, not pipes: a write to a program that has ended fails, where one to a pipe
+    // would end this process.
+    int talk[2] = {-1, -1};
+    if (start.pipes) {
+#ifdef __linux__
+        const bool made = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, talk) == 0;
+#else
+        const bool made = socketpair(AF_UNIX, SOCK_STREAM, 0, talk) == 0;
+#endif
+        if (!made) {
+            error = std::strerror(errno);
+            close(report[0]);
+            close(report[1]);
+            return nullptr;
+        }
+#ifndef __linux__
+        fcntl(talk[0], F_SETFD, FD_CLOEXEC);
+        fcntl(talk[1], F_SETFD, FD_CLOEXEC);
+#endif
+#ifdef SO_NOSIGPIPE
+        const int on = 1;
+        setsockopt(talk[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+    }
     const std::string output = start.output_file.empty() ? "/dev/null" : start.output_file.string();
     const std::string folder = start.working_directory.string();
     const long open_limit = sysconf(_SC_OPEN_MAX);
     const int handles = static_cast<int>(open_limit < 0 ? 1024 : std::min(open_limit, 65536L));
 
+#ifdef __linux__
+    const pid_t parent = getpid();
+#endif
     const pid_t pid = fork();
     if (pid == 0) {
         // Only calls that are safe between fork and exec. Its own group, so
         // ending it ends what it started, and Ctrl+C in our terminal does not.
         setpgid(0, 0);
-        const int in = open("/dev/null", O_RDONLY);
+#ifdef __linux__
+        if (start.pipes && start.ends_with_parent) {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != parent) _exit(126);  // it ended before that
+        }
+#endif
+        const int in = start.pipes ? talk[1] : open("/dev/null", O_RDONLY);
         const int out = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (in >= 0 && out >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(out, STDOUT_FILENO) >= 0 &&
+        if (in >= 0 && out >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(start.pipes ? talk[1] : out, STDOUT_FILENO) >= 0 &&
             dup2(out, STDERR_FILENO) >= 0 && (folder.empty() || chdir(folder.c_str()) == 0)) {
             for (int fd = STDERR_FILENO + 1; fd < handles; ++fd) {
                 if (fd != report[1]) close(fd);
@@ -453,6 +594,9 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     }
     const int fork_error = errno;
     close(report[1]);
+    auto state = std::make_unique<State>();
+    state->talk = talk[0];
+    if (start.pipes) close(talk[1]);
     if (pid < 0) {
         close(report[0]);
         error = std::strerror(fork_error);
@@ -469,7 +613,6 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         error = std::strerror(reason);
         return nullptr;
     }
-    auto state = std::make_unique<State>();
     state->pid = pid;
     state->ends_with_parent = start.ends_with_parent;
     return std::unique_ptr<ChildProgram>(new ChildProgram(std::move(state)));
@@ -488,10 +631,58 @@ bool ChildProgram::Running() {
     if (done == 0 || (done < 0 && errno == EINTR)) return true;
     state_->ended = true;
     state_->exit_code = done > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    state_->signal = done > 0 && WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     return false;
 }
 
 int ChildProgram::ExitCode() { return Running() ? -1 : state_->exit_code; }
+
+int ChildProgram::Signal() { return Running() ? 0 : state_->signal; }
+
+std::uint32_t ChildProgram::Id() const { return static_cast<std::uint32_t>(state_->pid); }
+
+namespace {
+
+// Whether the socket can take or give something now, waiting at most `limit`.
+bool Ready(int socket, short event, int limit) {
+    pollfd asked{socket, event, 0};
+    return poll(&asked, 1, limit) > 0;
+}
+
+}  // namespace
+
+bool ChildProgram::Write(const void* data, std::size_t size, std::chrono::milliseconds limit) {
+    if (state_->talk < 0) return false;
+#ifdef MSG_NOSIGNAL
+    constexpr int kFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
+#else
+    constexpr int kFlags = MSG_DONTWAIT;
+#endif
+    const auto until = std::chrono::steady_clock::now() + limit;
+    const char* next = static_cast<const char*>(data);
+    while (size > 0) {
+        const ssize_t sent = send(state_->talk, next, size, kFlags);
+        if (sent > 0) {
+            next += sent;
+            size -= static_cast<std::size_t>(sent);
+        } else if (sent < 0 && errno == EINTR) {
+            continue;
+        } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            return false;
+        } else if (!Ready(state_->talk, POLLOUT, Left(until)) && Left(until) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::ptrdiff_t ChildProgram::Read(void* data, std::size_t size, std::chrono::milliseconds limit) {
+    if (state_->talk < 0) return -1;
+    if (!Ready(state_->talk, POLLIN, Left(std::chrono::steady_clock::now() + limit))) return 0;
+    const ssize_t got = recv(state_->talk, data, size, MSG_DONTWAIT);
+    if (got < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
+    return got == 0 ? -1 : got;
+}
 
 bool ChildProgram::Show() { return false; }
 

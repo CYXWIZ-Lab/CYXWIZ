@@ -134,7 +134,7 @@ The root wrappers are the simplest build interface:
 | --- | --- |
 | `--debug` | Debug instead of the default Release configuration |
 | `--engine` | Configure the Engine and build only `cyxwiz-engine` |
-| `--server-node` | Configure the Server Node and build `cyxwiz-server-daemon`, `cyxwiz-server-gui` and `cyxwiz-node` |
+| `--server-node` | Configure the Server Node and build `cyxwiz-server-daemon`, `cyxwiz-server-gui`, `cyxwiz-node` and `cyxwiz-node-job` |
 | `--build-dir PATH` | Reuse a compatible CMake tree or choose a custom build directory |
 | `--clean` | Delete the wrapper build tree before configuring; only when a clean rebuild is necessary |
 | `-j N` | Up to `N` parallel jobs, for the vcpkg libraries too; without it Windows uses 8 for CyxWiz, Linux/macOS auto-detect, and vcpkg uses every processor. To give the libraries another number, set `VCPKG_MAX_CONCURRENCY` |
@@ -262,6 +262,7 @@ A native build can produce:
 - `cyxwiz-engine`: the desktop application;
 - `cyxwiz-server-gui`: the Server Node graphical application;
 - `cyxwiz-server-daemon`: the Server Node daemon;
+- `cyxwiz-node-job`: what the daemon starts for each training job, from its own folder;
 - `cyxwiz-node`: the commands that show and control it from a terminal;
 - `cyxwiz-tests`: the Catch2 test executable (with `CYXWIZ_BUILD_TESTS=ON`).
 

@@ -35,7 +35,7 @@ contain the Engine only; a server node is built from the source tree.
 
 1. In a terminal at the repository root, run the wrapper with
    `--server-node`. It configures the build and builds only the node's three
-   programs:
+   programs and [the files that belong to them](index.md#three-programs):
 
    ```powershell
    .\build.bat --server-node -j 8
@@ -47,7 +47,8 @@ contain the Engine only; a server node is built from the source tree.
 
 2. The programs land in the build tree: `build/windows-release/bin/Release/`
    on Windows, `build/linux-release/bin/` or `build/macos-release/bin/` on
-   Linux and macOS.
+   Linux and macOS. When you copy them elsewhere, take `cyxwiz-node-job` along: the
+   daemon looks for it in its own folder, and without it every job fails.
 3. Optional: build and run the node's tests. On Windows:
 
    ```powershell
@@ -64,7 +65,7 @@ contain the Engine only; a server node is built from the source tree.
    Linux. Set the variable to a drive with room for your largest datasets.
    The node cleans `cyxwiz-node` when it starts, unless another node on this
    computer uses it, and leaves what lies beside it alone. The checkpoints of
-   unfinished jobs stay for seven days.
+   unfinished jobs and the logs of all jobs stay for seven days.
 2. **Open the P2P port** (50052) in the firewall for the machines whose
    Engines will train on this node. Keep every other node port closed to
    other machines; [Ports](../ports.md) says why for each one.

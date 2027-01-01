@@ -209,4 +209,5 @@ section, which never had an effect.
 | What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |
 | Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files of remote jobs (deleted when the job ends), their models (until five minutes after the reservation) and the checkpoints of unfinished ones (seven days) | `cyxwiz-node` in `CYXWIZ_NODE_DATA_DIR`; when that is not set, in `%TEMP%` on Windows, `~/Library/Caches` on macOS, `~/.cache` (or `XDG_CACHE_HOME`) on Linux |
+| The log of each run of a job (seven days): what its training said | `logs` in that same `cyxwiz-node` folder, one file for each run, named after the job and the time it started |
 | Device verification results | Shared with the Engine on the same machine |

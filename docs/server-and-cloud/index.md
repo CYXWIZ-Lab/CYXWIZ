@@ -22,7 +22,7 @@ on, storing datasets in CyxCloud, and running those machines yourself.
 
 > **Experimental.** Remote training is not ready for public use. A server
 > node accepts some jobs without checking who sent them and runs every job
-> inside its own process, with no sandbox. Run server nodes only on machines
+> with its own rights, with no sandbox. Run server nodes only on machines
 > and networks you control. See [Security notes](security.md).
 
 ## The parts

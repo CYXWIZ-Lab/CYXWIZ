@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <string>
@@ -96,6 +97,23 @@ inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
     return NodeDataRoot() / "models" / NodeJobFolder(job_id);
 }
 
+// The log of the program that trains a job: one for each run, so that a job sent again does
+// not take away what its last run ended with.
+inline std::filesystem::path NewJobLogFile(const std::string& job_id) {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &seconds);
+#else
+    localtime_r(&seconds, &local);
+#endif
+    char when[32] = {};
+    std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", &local);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+    return NodeDataRoot() / "logs" / (NodeJobFolder(job_id) + "-" + when + "-" + std::to_string(1000 + ms).substr(1) + ".log");
+}
+
 // Why a write to one of the node's files failed, for whoever sent the job. Ask at
 // once: the next call to the system forgets it.
 inline std::string WhyNotWritten() {
@@ -159,7 +177,8 @@ inline std::string DiskKeepsItOffOffer() {
 // So much is written between two looks at the disk
 inline constexpr std::uint64_t kBetweenLooksAtDisk = 64ull << 20;
 
-// How long a job that did not finish can still go on from its checkpoints here.
+// How long a job that did not finish can still go on from its checkpoints here, and how long
+// the logs of its runs stay.
 inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};
 
 // The job came back: its checkpoints are not among those that nobody comes back for.
@@ -168,7 +187,7 @@ inline void UseJobCheckpoints(const std::string& job_id) {
     std::filesystem::last_write_time(NodeJobCheckpointDir(job_id), std::filesystem::file_time_type::clock::now(), none_yet);
 }
 
-// Deletes checkpoints nobody came back for. `starting`: no job runs yet, so
+// Deletes checkpoints nobody came back for, and old logs. `starting`: no job runs yet, so
 // what a crash left of fetched data and models belongs to no job any more.
 inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting) {
     namespace fs = std::filesystem;
@@ -178,12 +197,15 @@ inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starti
     }
     const auto oldest = fs::file_time_type::clock::now() - kNodeCheckpointsKept;
     std::vector<fs::path> old;
-    for (fs::directory_iterator job(root / "checkpoints", ec), end; !ec && job != end; job.increment(ec)) {
-        std::error_code unread;
-        const auto changed = fs::last_write_time(job->path(), unread);
-        if (!unread && changed < oldest) old.push_back(job->path());
+    for (const char* folder : {"checkpoints", "logs"}) {
+        ec.clear();
+        for (fs::directory_iterator kept(root / folder, ec), end; !ec && kept != end; kept.increment(ec)) {
+            std::error_code unread;
+            const auto changed = fs::last_write_time(kept->path(), unread);
+            if (!unread && changed < oldest) old.push_back(kept->path());
+        }
     }
-    for (const auto& folder : old) fs::remove_all(folder, ec);
+    for (const auto& path : old) fs::remove_all(path, ec);
 }
 
 }  // namespace cyxwiz::servernode

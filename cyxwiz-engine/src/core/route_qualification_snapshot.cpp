@@ -622,14 +622,26 @@ RouteQualificationLoadResult LoadAndInstallRouteQualificationSnapshot(
     return result;
 }
 
-bool SaveRouteQualificationSnapshotAtomic(
-    const std::filesystem::path& path,
+bool ParseRouteQualificationSnapshotJson(
+    std::string_view text,
+    RouteQualificationSnapshot& snapshot,
+    std::string& error) {
+    try {
+        snapshot = ParseSnapshot(nlohmann::json::parse(text));
+        return true;
+    } catch (const std::exception& exception) {
+        error = exception.what();
+        return false;
+    }
+}
+
+std::string RouteQualificationSnapshotJson(
     const RouteQualificationSnapshot& snapshot,
     std::string& error) {
     error.clear();
     if (snapshot.schema != 1 || snapshot.matrix_id.empty()) {
         error = "qualification snapshot is incomplete";
-        return false;
+        return {};
     }
 
     nlohmann::json document = {
@@ -668,13 +680,13 @@ bool SaveRouteQualificationSnapshotAtomic(
         if (const std::string validation = ValidateRouteRecord(route);
             !validation.empty()) {
             error = validation;
-            return false;
+            return {};
         }
         const auto key = std::make_pair(route.type, route.device_id);
         if (std::find(seen_routes.begin(), seen_routes.end(), key) !=
             seen_routes.end()) {
             error = "Qualification snapshot contains a duplicate route";
-            return false;
+            return {};
         }
         seen_routes.push_back(key);
         nlohmann::json record = {
@@ -737,7 +749,7 @@ bool SaveRouteQualificationSnapshotAtomic(
             for (const auto& evidence : route.compute_paths) {
                 if (evidence.family.empty() || evidence.provider_id.empty()) {
                     error = "Qualification compute path requires family and provider_id";
-                    return false;
+                    return {};
                 }
                 paths.push_back(ComputePathToJson(evidence));
             }
@@ -771,6 +783,21 @@ bool SaveRouteQualificationSnapshotAtomic(
         }
         document["routes"].push_back(std::move(record));
     }
+    try {
+        return document.dump(2);
+    } catch (const std::exception& exception) {
+        error = "qualification cache save failed: " +
+                std::string(exception.what());
+        return {};
+    }
+}
+
+bool SaveRouteQualificationSnapshotAtomic(
+    const std::filesystem::path& path,
+    const RouteQualificationSnapshot& snapshot,
+    std::string& error) {
+    const std::string document = RouteQualificationSnapshotJson(snapshot, error);
+    if (document.empty()) return false;
 
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
@@ -789,7 +816,7 @@ bool SaveRouteQualificationSnapshotAtomic(
             error = "could not open temporary qualification cache";
             return false;
         }
-        output << document.dump(2) << '\n';
+        output << document << '\n';
         output.flush();
         if (!output.good()) {
             error = "could not write temporary qualification cache";

@@ -175,6 +175,9 @@ void CheckFailureAndProgress() {
     Check(expired.title == "Reservation ended" &&
               expired.next == "Reserve a node again, then resume from the last checkpoint.",
           "the node's reservation-ended code has its own words");
+    const auto crashed = cyxwiz::BuildFailureCardFromCode("CRASHED", "The program broke off (code 3).", 12);
+    Check(crashed.title == "Crashed" && crashed.next.rfind("Resume from the last checkpoint.", 0) == 0,
+          "a job whose program broke off can go on");
     const auto older = cyxwiz::BuildFailureCardFromCode("TRAINING_FAILED", "x", 0);
     Check(older.title == "Training failed" && older.when.empty(), "an older node's code reads as a plain failure");
     const auto device = cyxwiz::BuildFailureCardFromRejection(

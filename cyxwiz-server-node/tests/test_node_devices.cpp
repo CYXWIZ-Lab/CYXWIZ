@@ -2,13 +2,22 @@
 // processor that is lent, and the check of the devices while the node runs.
 #include "core/node_devices.h"
 
+#include "core/child_process.h"
+#include "core/own_programs.h"
 #include "core/processor.h"
 #include "device_check.h"
 #include "job_limits.h"
 
 #include <catch2/catch_test_macros.hpp>
 
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
+
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -185,6 +194,27 @@ TEST_CASE("The card that is lent is found among those of the machine", "[devices
     CHECK(LentCard({DeviceType::OPENCL, 0, true, 0, 0}, chosen, {}).empty());
 }
 
+namespace {
+
+// How many of the processor's threads another program may use
+int ThreadsOf(std::uint32_t program) {
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, program);
+    DWORD_PTR its = 0, all = 0;
+    GetProcessAffinityMask(process, &its, &all);
+    CloseHandle(process);
+    return std::popcount(static_cast<std::uint64_t>(its));
+#elif defined(__linux__)
+    cpu_set_t its;
+    sched_getaffinity(static_cast<pid_t>(program), sizeof(its), &its);
+    return CPU_COUNT(&its);
+#else
+    return static_cast<int>(program);  // no such limit there
+#endif
+}
+
+}  // namespace
+
 TEST_CASE("The node keeps to the threads that are lent", "[processor]") {
     CHECK_FALSE(ProcessorName().empty());
     const int all = ProcessorThreads();
@@ -197,6 +227,27 @@ TEST_CASE("The node keeps to the threads that are lent", "[processor]") {
     CHECK(UseThreads(1) == "");
     CHECK(ProcessorThreads() == all);  // the machine has as many as before
     CHECK(UsedThreads() == 1);
+    {
+        // So does a program that trains one of its jobs already
+        CHECK(UseThreads(0) == "");
+        cyxwiz::core::ChildProgramStart start;
+#ifdef _WIN32
+        start.program = std::getenv("ComSpec");
+        start.arguments = {"/d", "/c", "ping -n 60 127.0.0.1 >nul"};
+#else
+        start.program = "/bin/sleep";
+        start.arguments = {"60"};
+#endif
+        std::string error;
+        const auto program = cyxwiz::core::ChildProgram::Start(start, error);
+        INFO(error);
+        REQUIRE(program);
+        const OwnProgram job(program->Id());
+        CHECK(ThreadsOf(program->Id()) == all);
+        CHECK(UseThreads(1) == "");
+        CHECK(ThreadsOf(program->Id()) == 1);
+    }
+    CHECK(UseThreads(1) == "");  // it has ended
     CHECK(UseThreads(all - 1) == "");  // more again
     CHECK(UsedThreads() == all - 1);
     CHECK(UseThreads(0) == "");

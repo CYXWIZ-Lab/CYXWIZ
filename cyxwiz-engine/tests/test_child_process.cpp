@@ -7,11 +7,18 @@
 #include "../src/core/child_process.h"
 
 #ifdef _WIN32
+#define NOMINMAX
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -64,6 +71,88 @@ bool ProcessRuns(unsigned long id) {
     return runs;
 }
 #endif
+
+// Talking with a program over its stdin and stdout.
+void TestPipes(const std::filesystem::path& self, const std::filesystem::path& folder) {
+    using cyxwiz::core::ChildProgram;
+    using cyxwiz::core::ChildProgramStart;
+    using std::chrono::milliseconds;
+    std::string error;
+    ChildProgramStart start;
+    start.program = self;
+    start.arguments = {"--echo", "1048576", (folder / "heard").string()};
+    start.output_file = folder / "errors.txt";
+    start.pipes = true;
+
+    auto program = ChildProgram::Start(start, error);
+    Check(program != nullptr, "a program with pipes starts: " + error);
+    if (!program) return;
+    char part[5000];
+    auto before = std::chrono::steady_clock::now();
+    Check(program->Read(part, sizeof(part), milliseconds(200)) == 0 && program->Running(), "nothing came in that time");
+    Check(std::chrono::steady_clock::now() - before >= milliseconds(150), "it waited for that time");
+    // More than a pipe holds, with every byte there is, both ways
+    std::string sent;
+    for (int i = 0; i < 1048576; ++i) sent += static_cast<char>(i * 7 + i / 256);
+    std::string came;
+    for (std::size_t at = 0; at < sent.size(); at += 16384) {
+        Check(program->Write(sent.data() + at, std::min<std::size_t>(16384, sent.size() - at), milliseconds(20000)),
+              "the program takes what we write");
+        Eventually([&] {
+            const auto got = program->Read(part, sizeof(part), milliseconds(20));
+            if (got > 0) came.append(part, static_cast<std::size_t>(got));
+            return got < 0 || came.size() >= std::min(sent.size(), at + 16384);
+        });
+    }
+    Check(came.compare(0, sent.size(), sent) == 0, "all came back as it was sent: " + std::to_string(came.size()) + " bytes");
+    Check(program->Id() != 0, "it has a process id");
+    came.erase(0, sent.size());
+    std::ptrdiff_t got = 0;
+    Eventually([&] {
+        got = program->Read(part, sizeof(part), milliseconds(20));
+        if (got > 0) came.append(part, static_cast<std::size_t>(got));
+        return got < 0;
+    });
+    Check(got == -1 && came == "bye", "what it wrote before its end is read before the end is said; got: " + came);
+    Check(Eventually([&] { return !program->Running(); }) && program->ExitCode() == 5 && program->Signal() == 0,
+          "its exit code comes back");
+    Check(!program->Write("too late", 8, milliseconds(200)), "nobody takes what is written after its end");
+    Check(program->Read(part, sizeof(part), milliseconds(0)) == -1, "its end stays the end");
+    Check(FileText(folder / "errors.txt").find("to stderr") == 0, "its stderr is in the file, and nothing else");
+
+    // One that takes nothing
+    start.arguments = {"--wait-for", (folder / "go").string(), (folder / "went").string()};
+    program = ChildProgram::Start(start, error);
+    before = std::chrono::steady_clock::now();
+    Check(program && !program->Write(sent.data(), sent.size(), milliseconds(300)) && program->Running(),
+          "a write that nobody takes ends in its time");
+    Check(std::chrono::steady_clock::now() - before < milliseconds(5000), "and not much later");
+    program.reset();
+
+    // Our end closes with the object: a program that stays hears it
+    start.arguments = {"--echo", "10", (folder / "heard").string()};
+    start.ends_with_parent = false;
+    program = ChildProgram::Start(start, error);
+    Check(program && program->Running(), "a program that stays starts with pipes: " + error);
+    program.reset();
+    Check(Eventually([&] { return std::filesystem::exists(folder / "heard"); }), "it hears that nobody writes any more");
+
+    // Only what it may know of our environment, and what we add
+    start = {};
+    start.program = self;
+    start.arguments = {"--report"};
+    start.output_file = folder / "known.txt";
+    start.environment = {{"CYXWIZ_TEST_ADDED", "a value"}};
+    start.passes_on = [](std::string_view name) { return name != "CYXWIZ_TEST_REPLACED"; };
+    program = ChildProgram::Start(start, error);
+    Check(program && Eventually([&] { return !program->Running(); }) &&
+              WithoutCarriageReturns(FileText(folder / "known.txt")).find("added=a value\nreplaced=\n") == 0,
+          "it gets only the variables that are passed on: " + error);
+
+    // Without pipes there is nothing to read or write
+    Check(program && !program->Write("x", 1, milliseconds(0)) && program->Read(part, 1, milliseconds(0)) == -1,
+          "a program without pipes has none");
+}
 
 // `folder` is empty when it starts.
 void TestChildProgram(const std::filesystem::path& self, const std::filesystem::path& folder) {
@@ -177,6 +266,31 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 3 && std::strcmp(argv[1], "--exit") == 0) return std::atoi(argv[2]);
+    // Writes back as many bytes as it was told to and then "bye"; the file says that its stdin ended before.
+    if (argc >= 4 && std::strcmp(argv[1], "--echo") == 0) {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        std::cerr << "to stderr\n";
+        char part[4096];
+        for (long left = std::atol(argv[2]); left > 0;) {
+#ifdef _WIN32
+            const auto got = _read(0, part, static_cast<unsigned>(std::min(left, 4096L)));
+#else
+            const auto got = read(0, part, static_cast<std::size_t>(std::min(left, 4096L)));
+#endif
+            if (got <= 0) {
+                std::ofstream(argv[3]) << "heard";
+                return 0;
+            }
+            std::fwrite(part, 1, static_cast<std::size_t>(got), stdout);
+            std::fflush(stdout);
+            left -= static_cast<long>(got);
+        }
+        std::fputs("bye", stdout);
+        return 5;
+    }
     if (argc >= 2 && std::strcmp(argv[1], "--report") == 0) {
         const char* added = std::getenv("CYXWIZ_TEST_ADDED");
         const char* replaced = std::getenv("CYXWIZ_TEST_REPLACED");
@@ -262,11 +376,12 @@ int main(int argc, char** argv) {
     setenv("CYXWIZ_TEST_REPLACED", "old", 1);
 #endif
     TestChildProgram(std::filesystem::absolute(self), folder);
+    TestPipes(std::filesystem::absolute(self), folder);
     std::error_code cleanup;
     std::filesystem::remove_all(folder, cleanup);
 
     if (failures) return 1;
     std::cout << "child process: arguments, stdout, exit code, missing program; a program beside us: output, "
-                 "environment, folder, end, stay. OK\n";
+                 "environment, folder, end, stay, pipes. OK\n";
     return 0;
 }

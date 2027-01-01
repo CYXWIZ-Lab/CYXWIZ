@@ -259,7 +259,7 @@ echo ""
 
 BUILD_TARGET_ARGS=()
 if [[ "$BUILD_TARGET" == "server-node" ]]; then
-    BUILD_TARGET_ARGS=(--target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node)
+    BUILD_TARGET_ARGS=(--target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node cyxwiz-node-job)
 elif [[ "$BUILD_TARGET" == "engine" ]]; then
     BUILD_TARGET_ARGS=(--target cyxwiz-engine)
 fi

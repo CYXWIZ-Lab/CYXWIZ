@@ -15,6 +15,7 @@ set(PROTO_FILES
     proto/deployment.proto
     proto/execution.proto
     proto/daemon.proto
+    proto/node_job.proto
     proto/inference.proto
     proto/reservation.proto
     proto/datastream.proto

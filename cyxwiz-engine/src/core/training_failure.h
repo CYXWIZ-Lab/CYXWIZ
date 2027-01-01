@@ -20,6 +20,7 @@ enum class TrainingFailureKind {
     OutOfMemory,  // the device or host ran out of memory
     Cancelled,    // stopped on request
     ReservationEnded,  // the node's reservation ran out; a checkpoint was kept (TOFIX118 gap 6)
+    Crashed,      // the program that trained it on a node broke off, or made no sense any more
     Internal,     // anything else: a CyxWiz fault to report
 };
 
@@ -33,6 +34,7 @@ inline const char* TrainingFailureCode(TrainingFailureKind kind) {
         case TrainingFailureKind::OutOfMemory: return "OUT_OF_MEMORY";
         case TrainingFailureKind::Cancelled: return "CANCELLED";
         case TrainingFailureKind::ReservationEnded: return "RESERVATION_ENDED";
+        case TrainingFailureKind::Crashed: return "CRASHED";
         case TrainingFailureKind::Internal: return "INTERNAL";
     }
     return "INTERNAL";
@@ -47,6 +49,7 @@ inline const char* TrainingFailureLabel(std::string_view code) {
     if (code == "OUT_OF_MEMORY") return "Out of memory";
     if (code == "CANCELLED") return "Cancelled";
     if (code == "RESERVATION_ENDED") return "Reservation ended";
+    if (code == "CRASHED") return "Crashed";
     if (code == "INTERNAL") return "Internal error";
     return "Training failed";
 }

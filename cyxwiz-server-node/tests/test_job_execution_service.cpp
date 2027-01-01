@@ -24,6 +24,9 @@
 #include "ticket_key.h"
 #include "network/dataset_file_server.h"
 #include "core/arrow_dataset.h"
+#include "core/child_process.h"
+#include "core/graph_training_job.h"
+#include "core/path_text.h"
 #include "core/graph_compiler_dataset_hooks.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
 #include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
@@ -39,6 +42,7 @@
 #include "../src/core/lent_devices.h"
 #include "../src/core/metrics_collector.h"
 #include "../src/core/node_jobs.h"
+#include "../src/core/own_programs.h"
 #include "../src/node_job_route.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
@@ -50,6 +54,15 @@
 #include "node.grpc.pb.h"
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using namespace cyxwiz::server_node;
 using namespace cyxwiz::protocol;
@@ -136,7 +149,7 @@ public:
 
         // Create service instance
         service = std::make_unique<JobExecutionServiceImpl>();
-        executor = std::make_shared<cyxwiz::servernode::JobExecutor>("test_node");
+        executor = std::make_shared<cyxwiz::servernode::JobExecutor>("test_node", CYXWIZ_NODE_JOB);
 
         // Jobs train with the shared core; Central Server is not running.
         service->Initialize(executor, "localhost:50051", "test_node");
@@ -1593,6 +1606,7 @@ TEST_CASE("Whose doing a failed job is", "[p2p][job]") {
     for (const bool ran : {false, true}) {
         CHECK(WhoseFailure(Kind::Refused, ran) == JOB_END_JOB_AT_FAULT);
         CHECK(WhoseFailure(Kind::DataError, ran) == JOB_END_JOB_AT_FAULT);
+        CHECK(WhoseFailure(Kind::Crashed, ran) == JOB_END_JOB_AT_FAULT);
         CHECK(WhoseFailure(Kind::DeviceError, ran) == JOB_END_NODE_AT_FAULT);
         CHECK(WhoseFailure(Kind::Internal, ran) == JOB_END_NODE_AT_FAULT);
         CHECK(WhoseFailure(Kind::None, ran) == JOB_END_NODE_AT_FAULT);
@@ -2064,7 +2078,7 @@ TEST_CASE("A node's jobs end with it", "[job_executor]") {
     config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
     std::atomic<bool> training{false};
     {
-        cyxwiz::servernode::JobExecutor executor("test_node");
+        cyxwiz::servernode::JobExecutor executor("test_node", CYXWIZ_NODE_JOB);
         executor.SetJobCallbacks("ends_with_it", {[&](const std::string&, double, const auto&) { training = true; }, {}, {}});
         REQUIRE(executor.ExecuteJobAsync(config));
         for (int i = 0; i < 1500 && !training; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2438,20 +2452,29 @@ TEST_CASE("What jobs leave on the node's disk", "[job][data]") {
     for (const char* folder : {"jobs/a", "models/a", "groups/a", "checkpoints/yesterday", "checkpoints/last_month"}) {
         fs::create_directories(root / folder / "inside");
     }
-    fs::last_write_time(root / "checkpoints/yesterday", now - std::chrono::hours(24));
-    fs::last_write_time(root / "checkpoints/last_month", now - std::chrono::hours(24 * 30));
+    fs::create_directories(root / "logs");
+    for (const char* log : {"logs/yesterday.log", "logs/last_month.log"}) std::ofstream(root / log) << "it trained";
+    for (const char* kept : {"checkpoints/yesterday", "logs/yesterday.log"}) {
+        fs::last_write_time(root / kept, now - std::chrono::hours(24));
+    }
+    for (const char* old : {"checkpoints/last_month", "logs/last_month.log"}) {
+        fs::last_write_time(root / old, now - std::chrono::hours(24 * 30));
+    }
 
     DeleteLeftoversOfJobs(root, false);  // while jobs may run
     CHECK(fs::exists(root / "jobs/a"));
     CHECK(fs::exists(root / "models/a"));
     CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
     CHECK_FALSE(fs::exists(root / "checkpoints/last_month"));
+    CHECK(fs::exists(root / "logs/yesterday.log"));
+    CHECK_FALSE(fs::exists(root / "logs/last_month.log"));
 
     DeleteLeftoversOfJobs(root, true);
     CHECK_FALSE(fs::exists(root / "jobs"));
     CHECK_FALSE(fs::exists(root / "models"));
     CHECK_FALSE(fs::exists(root / "groups"));
     CHECK(fs::exists(root / "checkpoints/yesterday/inside"));
+    CHECK(fs::exists(root / "logs/yesterday.log"));
     fs::remove_all(work);
     DeleteLeftoversOfJobs(root, true);  // no folder yet: nothing to do
 }
@@ -2573,8 +2596,10 @@ struct JobOutcome {
 };
 
 // Runs one job on a fresh executor and waits for its completion callback.
-void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
-    cyxwiz::servernode::JobExecutor executor("test_node");
+// `prepare` can change the executor and the callbacks before.
+template <class Prepare>
+void RunLocalJob(const JobConfig& config, JobOutcome& outcome, const std::filesystem::path& program, Prepare prepare) {
+    cyxwiz::servernode::JobExecutor executor("test_node", program);
     cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
     callbacks.progress = [&outcome](const std::string&, double, const cyxwiz::servernode::TrainingMetrics& metrics) {
         std::lock_guard<std::mutex> lock(outcome.mutex);
@@ -2589,6 +2614,7 @@ void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
         outcome.failure = failure;
         outcome.done.notify_all();
     };
+    prepare(executor, callbacks);
     executor.SetJobCallbacks(config.job_id(), std::move(callbacks));
     REQUIRE(executor.ExecuteJobAsync(config));
     {
@@ -2601,6 +2627,10 @@ void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     REQUIRE(executor.GetActiveJobCount() == 0);
+}
+
+void RunLocalJob(const JobConfig& config, JobOutcome& outcome, const std::filesystem::path& program = CYXWIZ_NODE_JOB) {
+    RunLocalJob(config, outcome, program, [](auto&, auto&) {});
 }
 
 }  // namespace
@@ -2674,7 +2704,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
         bool checkpoints_cleaned = false;
     };
     const auto run_job = [&](Run& run, bool cancel_after_epoch_1) {
-        cyxwiz::servernode::JobExecutor executor("test_node");
+        cyxwiz::servernode::JobExecutor executor("test_node", CYXWIZ_NODE_JOB);
         cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
         callbacks.progress = [&](const std::string&, double, const cyxwiz::servernode::TrainingMetrics& m) {
             std::lock_guard<std::mutex> lock(run.mutex);
@@ -2685,7 +2715,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
                 run.checkpoints_cleaned = !fs::exists(checkpoints);
             }
         };
-        callbacks.checkpoint = [&](const std::string& id, const fs::path&, int, int) {
+        callbacks.checkpoint = [&](const std::string& id, const std::string&, int, int) {
             {
                 std::lock_guard<std::mutex> lock(run.mutex);
                 ++run.checkpoints_reported;
@@ -2764,6 +2794,407 @@ TEST_CASE("JobExecutor - refuses jobs the shared core cannot train", "[job_execu
             CHECK(outcome.last_epoch == 0);
         }
     }
+}
+
+// ===== Each job trains in a program of its own =====
+
+namespace {
+
+// A program of this test, or of one it started, has ended
+bool Gone(std::uint32_t id) {
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, id);
+    if (!process) return true;
+    const bool gone = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+    CloseHandle(process);
+    return gone;
+#else
+    return waitpid(static_cast<pid_t>(id), nullptr, WNOHANG) > 0 || (kill(static_cast<pid_t>(id), 0) != 0 && errno == ESRCH);
+#endif
+}
+
+bool GoneSoon(std::uint32_t id) {
+    for (int i = 0; i < 1000 && !Gone(id); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return Gone(id);
+}
+
+// As a fault in it would
+void BreakOff(std::uint32_t id) {
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, id);
+    REQUIRE(process);
+    TerminateProcess(process, 0xC0000005);
+    CloseHandle(process);
+#else
+    kill(static_cast<pid_t>(id), SIGSEGV);
+#endif
+}
+
+// A job for the program that misbehaves: `does` says how
+JobConfig Misbehaving(const std::string& does) {
+    JobConfig config;
+    config.set_job_id("misbehaves " + does);
+    config.set_model_definition(does);
+    return config;
+}
+
+// The file of a job's model as it was before its program wrote it
+std::string ModelFileOf(cyxwiz::IExecutableModel& model) {
+    std::ostringstream out;
+    const auto number = [&out](auto value) { out.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    const auto parameters = model.GetParameters();
+    out.write("CYXW", 4);
+    number(static_cast<std::uint32_t>(parameters.size()));
+    for (const auto& [name, tensor] : parameters) {
+        number(static_cast<std::uint32_t>(name.size()));
+        out << name;
+        number(static_cast<std::uint32_t>(tensor.Shape().size()));
+        for (const std::size_t dim : tensor.Shape()) number(static_cast<std::uint64_t>(dim));
+        const std::uint64_t bytes = tensor.NumElements() * sizeof(float);
+        number(bytes);
+        out.write(static_cast<const char*>(tensor.ReadData()), static_cast<std::streamsize>(bytes));
+    }
+    return out.str();
+}
+
+std::string FileBytes(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+TEST_CASE("A job whose program breaks off or makes no sense ends, and nothing else does", "[job_program]") {
+    using Kind = cyxwiz::TrainingFailureKind;
+    struct Case {
+        const char* does;
+        Kind failure;
+        const char* reason;
+    };
+#ifdef _WIN32
+    constexpr const char* kFault = "broke off (code 0xC0000005)";
+#else
+    constexpr const char* kFault = "broke off (signal 11)";
+#endif
+    const auto c = GENERATE_REF(values<Case>({
+        {"ends before it has its device", Kind::Internal, "before it had begun (code 9)"},
+        {"crash", Kind::Crashed, kFault},
+        {"no memory", Kind::OutOfMemory, "no memory left"},
+        {"a batch before the start", Kind::Crashed, "out of its turn"},
+        {"finished without a start", Kind::Crashed, "had not started"},
+        {"text", Kind::Crashed, "a message too long"},
+        {"a long message", Kind::Crashed, "a message too long"},
+        {"no message", Kind::Crashed, "no message"},
+        {"nothing said", Kind::Crashed, "the node does not know"},
+        {"a batch again", Kind::Crashed, "a batch that cannot be"},
+        {"an epoch too many", Kind::Crashed, "a batch that cannot be"},
+        {"no number", Kind::Crashed, "not a number"},
+        {"no end", Kind::Crashed, "not a number"},
+        {"a checkpoint without a hash", Kind::Crashed, "a checkpoint that cannot be"},
+        {"a model nobody asked for", Kind::Crashed, "nobody asked it"},
+        {"stopped by nobody", Kind::Crashed, "without being told"},
+        {"an unknown failure", Kind::Crashed, "no reason the node knows"},
+        {"says no more", Kind::Crashed, "stopped talking"},
+    }));
+    INFO(c.does);
+    JobOutcome outcome;
+    RunLocalJob(Misbehaving(c.does), outcome, CYXWIZ_MISBEHAVING_NODE_JOB);
+    INFO(outcome.error);
+    CHECK_FALSE(outcome.success);
+    CHECK(outcome.failure == c.failure);
+    CHECK(outcome.error.find(c.reason) != std::string::npos);
+    CHECK(outcome.error.find(cyxwiz::PathText(cyxwiz::servernode::NodeDataRoot())) == std::string::npos);
+    CHECK(Listed(Misbehaving(c.does).job_id()).phase == cyxwiz::servernode::core::JobPhase::Failed);
+    CHECK(cyxwiz::servernode::core::OwnPrograms().empty());
+}
+
+TEST_CASE("A program that cannot be started is the node's fault", "[job_program]") {
+    JobOutcome outcome;
+    RunLocalJob(Misbehaving("crash"), outcome, cyxwiz::servernode::NodeDataRoot() / "no_such_program");
+    INFO(outcome.error);
+    CHECK_FALSE(outcome.success);
+    CHECK(outcome.failure == cyxwiz::TrainingFailureKind::Internal);
+    CHECK(outcome.error.find("this node could not start the program that trains jobs: ") == 0);
+    CHECK(outcome.error.find("no_such_program") == std::string::npos);
+}
+
+TEST_CASE("A program that does not stop is ended in its time", "[job_program]") {
+    const bool with_checkpoint = GENERATE(false, true);
+    const auto config = Misbehaving("hang");
+    std::uint32_t id = 0;
+    JobOutcome outcome;
+    const auto start = std::chrono::steady_clock::now();
+    RunLocalJob(config, outcome, CYXWIZ_MISBEHAVING_NODE_JOB, [&](auto& executor, auto& callbacks) {
+        executor.SetStopLimits({std::chrono::milliseconds(300), std::chrono::milliseconds(600)});
+        callbacks.progress = [&](const std::string& job, double, const auto&) {
+            id = cyxwiz::servernode::core::OwnPrograms().at(0);
+            const cyxwiz::servernode::StopReason why{cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"};
+            with_checkpoint ? executor.StopJobWithCheckpoint(job, why) : executor.CancelJob(job, why);
+        };
+    });
+    const auto took = std::chrono::steady_clock::now() - start;
+    CHECK_FALSE(outcome.success);
+    CHECK(outcome.error == (with_checkpoint ? "Training failed" : "Job cancelled by user"));
+    CHECK(outcome.failure == cyxwiz::TrainingFailureKind::None);
+    CHECK(ListedState(config.job_id()) == "stopped: the test stopped it");
+    CHECK(took > std::chrono::milliseconds(with_checkpoint ? 600 : 300));
+    CHECK(took < std::chrono::seconds(20));
+    REQUIRE(id != 0);
+    CHECK(Gone(id));
+}
+
+TEST_CASE("A model is a file of the job's own", "[job_program]") {
+    namespace fs = std::filesystem;
+    struct Case {
+        const char* does;
+        const char* problem;
+    };
+    const auto c = GENERATE(values<Case>({{"model", ""},
+                                          {"model nowhere", "it is not there"},
+                                          {"model that is a folder", "it is not a file of its own"},
+                                          {"model of somebody else", "it is not a file of its own"},
+                                          {"model and no answer", "it took too long"}}));
+    INFO(c.does);
+    const auto config = Misbehaving(c.does);
+    const auto file = cyxwiz::servernode::NodeJobModelDir(config.job_id()) / "model.weights";
+    fs::create_directories(file.parent_path());
+    std::string problem = "not asked";
+    std::thread stop;
+    JobOutcome outcome;
+    RunLocalJob(config, outcome, CYXWIZ_MISBEHAVING_NODE_JOB, [&](auto& executor, auto& callbacks) {
+        executor.SetStopLimits({std::chrono::minutes(1), std::chrono::milliseconds(300)});
+        callbacks.save = [&](const std::string& job, bool finished, std::string& why) {
+            CHECK(finished);
+            if (std::string_view(c.does) == "model and no answer") {
+                stop = std::thread([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    executor.CancelJob(job, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
+                });
+            }
+            executor.SaveModel(job, file, why);
+            CHECK(cyxwiz::servernode::core::OwnPrograms().size() == 1);
+            problem = why;
+        };
+    });
+    if (stop.joinable()) stop.join();
+    CHECK(problem == c.problem);
+    CHECK(outcome.success == problem.empty());
+    CHECK(outcome.error == problem);
+    fs::remove_all(file.parent_path());
+}
+
+TEST_CASE("A model is not taken through a folder that leads elsewhere", "[job_program]") {
+    namespace fs = std::filesystem;
+    using cyxwiz::servernode::WrongWithModelFile;
+    const fs::path work = fs::temp_directory_path() / ("cyxwiz_model_file_" + std::to_string(std::random_device{}()));
+    fs::create_directories(work / "elsewhere");
+    std::ofstream(work / "elsewhere" / "model") << "the owner's";
+    CHECK(WrongWithModelFile(work / "elsewhere" / "model") == "");
+    CHECK(WrongWithModelFile(work / "nowhere" / "model") != "");
+#ifdef _WIN32
+    // A junction: every user can make one
+    const auto command = L"mklink /J \"" + (work / "link").wstring() + L"\" \"" + (work / "elsewhere").wstring() + L"\" >NUL";
+    REQUIRE(_wsystem(command.c_str()) == 0);
+#else
+    fs::create_directory_symlink(work / "elsewhere", work / "link");
+    fs::create_symlink(work / "elsewhere" / "model", work / "named");
+    CHECK(WrongWithModelFile(work / "named") == "it is not a file of its own");
+#endif
+    REQUIRE(fs::exists(work / "link" / "model"));
+    CHECK(WrongWithModelFile(work / "link" / "model") == "its folder is not the node's own");
+    fs::remove(work / "link");
+    fs::remove_all(work);
+}
+
+TEST_CASE("The program of a job knows nothing of the node's", "[job_program]") {
+    using cyxwiz::servernode::JobMayKnow;
+    for (const char* name : {"PATH", "Path", "SystemRoot", "CUDA_PATH", "AF_OPENCL_DEFAULT_DEVICE", "CYXWIZ_RUNTIME_SET_ID"}) {
+        CHECK(JobMayKnow(name));
+    }
+    for (const char* name : {"CYXWIZ_NODE_DATA_DIR", "USERNAME", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "AF_TOKEN", "=C:", ""}) {
+        CHECK_FALSE(JobMayKnow(name));
+    }
+
+    // In a data folder that only this test's environment names
+    const DataDir own(std::filesystem::temp_directory_path() / ("cyxwiz_knows_" + std::to_string(std::random_device{}())));
+    JobOutcome outcome;
+    RunLocalJob(Misbehaving("says what it knows"), outcome, CYXWIZ_MISBEHAVING_NODE_JOB);
+    INFO(outcome.error);
+    CHECK(outcome.error.find("CYXWIZ_DEBUG_RUN_ROOT\n") != std::string::npos);
+    CHECK(outcome.error.find("CYXWIZ_NODE_DATA_DIR") == std::string::npos);
+    CHECK(outcome.error.find("argument ") == std::string::npos);
+    std::filesystem::remove_all(cyxwiz::servernode::NodeDataRoot().parent_path());
+}
+
+TEST_CASE("The node answers how much memory a job may take", "[job_program]") {
+    std::uint64_t asked = 0;
+    JobOutcome outcome;
+    RunLocalJob(Misbehaving("much too much memory"), outcome, CYXWIZ_MISBEHAVING_NODE_JOB, [&](auto&, auto& callbacks) {
+        callbacks.memory = [&](const std::string&, std::uint64_t bytes, cyxwiz::AdmissionDecision& decision) {
+            asked = bytes;
+            decision = {false, cyxwiz::TrainingFailureKind::OutOfMemory, "so much is not there"};
+        };
+    });
+    CHECK(asked == std::numeric_limits<std::uint64_t>::max());
+    CHECK(outcome.failure == cyxwiz::TrainingFailureKind::OutOfMemory);
+    CHECK(outcome.error == "so much is not there");
+}
+
+TEST_CASE("A job whose program is gone leaves the others alone, and can go on", "[p2p][job_program]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RestoreJobLimits restore;
+    cyxwiz::servernode::SetJobLimits(true, 2);
+
+    RemoteGraphJob files, other_files;
+    const auto config = FreshRemoteJob("breaks_off", 40, files);
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "breaks_off");
+    REQUIRE(engine.Until(files, [](const TrainingUpdate& update) { return update.has_checkpoint(); }));
+    const auto programs = cyxwiz::servernode::core::OwnPrograms();
+    REQUIRE(programs.size() == 1);
+
+    grpc::Status status;
+    std::vector<TrainingUpdate> updates;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("goes_on", 3, other_files)) == "");
+    std::thread other([&] { updates = RunAsEngine(test, "goes_on", other_files, status, GenerateTestJwt("goes_on")); });
+    BreakOff(programs[0]);
+    const bool ended = engine.Until(files, Ended);
+    other.join();
+
+    REQUIRE(ended);
+    REQUIRE(engine.update.has_error());
+    CHECK(engine.update.error().error_code() == "CRASHED");
+    CHECK(engine.update.error().error_message().find("the program that trained this job broke off (") == 0);
+    CHECK(engine.update.error().recoverable());
+    CHECK(central.WaitFor("job breaks_off cannot train"));
+    CHECK(central.WaitFor("job goes_on done"));
+    CHECK(std::any_of(updates.begin(), updates.end(),
+                      [](const TrainingUpdate& update) { return update.complete().success(); }));
+
+    // Sent again, it goes on from its checkpoint
+    REQUIRE(engine.SendNext(config));
+    REQUIRE(engine.Until(files, Progress));
+    CHECK(engine.update.progress().current_epoch() > 1);
+    REQUIRE(engine.Until(files, Ended));
+    INFO(engine.update.error().error_message());
+    CHECK(engine.update.complete().success());
+}
+
+TEST_CASE("The program of a job ends when nobody is left to train for", "[job_program]") {
+    cyxwiz::core::ChildProgramStart start;
+    start.program = CYXWIZ_NODE_JOB;
+    start.pipes = true;
+    start.ends_with_parent = false;  // the system does not end it here: it has to hear it
+    std::string error;
+    auto program = cyxwiz::core::ChildProgram::Start(start, error);
+    INFO(error);
+    REQUIRE(program);
+    char ready[64];
+    CHECK(program->Read(ready, sizeof(ready), std::chrono::seconds(20)) > 0);
+    const auto id = program->Id();
+#ifndef _WIN32
+    // A service manager tells every program of the node to end: that is for the node to say
+    kill(static_cast<pid_t>(id), SIGTERM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+#endif
+    CHECK(program->Running());
+    program.reset();
+    CHECK(GoneSoon(id));
+}
+
+// Not one of the tests: what the next one starts, and ends in the middle of its job
+TEST_CASE("A node that is ended", "[.][node_that_is_ended]") {
+    const auto said = std::filesystem::path(std::getenv("CYXWIZ_TEST_SAYS_ID"));
+    const DataDir own(said.parent_path());  // the next one deletes it
+    JobOutcome outcome;
+    RunLocalJob(Misbehaving("hang"), outcome, CYXWIZ_MISBEHAVING_NODE_JOB, [&](auto&, auto& callbacks) {
+        callbacks.progress = [&](const std::string&, double, const auto&) {
+            std::ofstream(said) << cyxwiz::servernode::core::OwnPrograms().at(0) << "\n";
+        };
+    });
+}
+
+TEST_CASE("A node that is ended takes the programs of its jobs along", "[job_program]") {
+    const auto folder = std::filesystem::temp_directory_path() / ("cyxwiz_ended_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(folder);
+    cyxwiz::core::ChildProgramStart start;
+    start.program = CYXWIZ_THIS_TEST;
+    start.arguments = {"[node_that_is_ended]"};
+    start.environment = {{"CYXWIZ_TEST_SAYS_ID", (folder / "id").string()}};
+    start.ends_with_parent = false;  // the job's program belongs to it alone
+    std::string error;
+    const auto node = cyxwiz::core::ChildProgram::Start(start, error);
+    INFO(error);
+    REQUIRE(node);
+    std::string id;
+    for (int i = 0; i < 3000 && (id.empty() || id.back() != '\n'); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        id = FileBytes(folder / "id");
+    }
+    const auto program = static_cast<std::uint32_t>(std::strtoul(id.c_str(), nullptr, 10));
+    const bool ran = program != 0 && !Gone(program);
+    node->End();
+    REQUIRE(ran);
+    CHECK(GoneSoon(program));
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+}
+
+TEST_CASE("The model of a job is the same file as ever", "[job_program][training]") {
+    namespace fs = std::filesystem;
+    const fs::path root = CYXWIZ_SOURCE_ROOT;
+    const fs::path work = fs::temp_directory_path() / ("cyxwiz_same_model_" + std::to_string(std::random_device{}()));
+    fs::create_directories(work);
+    const DataDir data_dir(work);
+    const fs::path parquet = work / "tokens.parquet";
+    REQUIRE(cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8));
+    cyxwiz::test::InstallQualifiedRouteSnapshot();
+
+    JobConfig config;
+    config.set_job_id("same_model");
+    config.set_model_definition(cyxwiz::test::LoadTokenWindowGraph(root).dump());
+    config.set_dataset_uri("file://" + parquet.generic_string());
+    config.set_epochs(2);
+    const auto model_of_a_run = [&](const char* name) {
+        JobOutcome outcome;
+        RunLocalJob(config, outcome, CYXWIZ_NODE_JOB, [&](auto& executor, auto& callbacks) {
+            callbacks.save = [&](const std::string& job, bool, std::string& why) { executor.SaveModel(job, work / name, why); };
+        });
+        INFO(outcome.error);
+        CHECK(outcome.success);
+        CHECK(outcome.last_epoch == 2);
+        return FileBytes(work / name);
+    };
+    const auto trained = model_of_a_run("trained");
+    REQUIRE(trained.size() > 1000);
+
+    // The finished run taken up again has nothing left to train, so its model is that of the last checkpoint:
+    // in this process, written as the node did before, and in the job's own
+    cyxwiz::GraphTrainingJobRequest request;
+    request.graph_json = config.model_definition();
+    request.dataset_files["tiny_causal_lm_tokens"] = parquet.generic_string();  // the same words: it is the same data
+    request.epochs_override = 2;
+    request.resume_checkpoint_root = work / "here";
+    request.resume_from = "latest";
+    fs::copy(cyxwiz::servernode::NodeJobCheckpointDir("same_model"), work / "here", fs::copy_options::recursive);
+    const auto here = cyxwiz::RunGraphTrainingJob(request);
+    INFO(here.error);
+    REQUIRE(here.ok);
+    CHECK(here.timing.batches_trained == 0);
+    const auto expected = ModelFileOf(*here.model);
+    CHECK((model_of_a_run("again") == expected));
+    CHECK((trained == expected));
+
+    // Each run has its log, and leaves no records of its training
+    std::string logs;
+    for (const auto& log : fs::directory_iterator(cyxwiz::servernode::NodeDataRoot() / "logs")) logs += FileBytes(log);
+    CHECK(logs.find("No checkpoint to continue") != std::string::npos);
+    CHECK(logs.find("Resuming from ") != std::string::npos);
+    CHECK_FALSE(fs::exists(cyxwiz::servernode::NodeJobDataDir("same_model")));
+    std::error_code ec;
+    fs::remove_all(work, ec);
 }
 
 TEST_CASE("Remote jobs fetch the Engine's dataset files, then train", "[remote_dataset]") {

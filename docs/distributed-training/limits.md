@@ -21,8 +21,8 @@ of these limits.
 
 ## Safety
 
-- **Not for strangers yet.** A server node runs every job inside its own
-  process with no sandbox. Use remote training only between
+- **Not for strangers yet.** A server node runs every job with its own
+  rights and no sandbox. Use remote training only between
   machines and people you trust, on a network you control. The operator's
   view is in [Security notes](../server-and-cloud/security.md).
 - What *is* checked: the Engine's connection to a node carries a token the

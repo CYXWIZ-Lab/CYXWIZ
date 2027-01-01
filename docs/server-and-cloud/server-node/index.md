@@ -35,8 +35,14 @@ sends training jobs straight to it, peer to peer. A node can also
 | `cyxwiz-server-gui` | The window you use to sign in, choose what to lend, and watch jobs. It asks the daemon over a local connection (`localhost:50054`), and can start it. Closing the window does not end the node. |
 | `cyxwiz-node` | The same without a window: commands for a terminal and for scripts. See [Server node commands](commands.md). |
 
-On Windows a fourth file, `cyxwiz-node-starter`, lies beside them: it starts the
-daemon without a window when you sign in. You never start it yourself.
+Two more files lie beside them, and you never start them yourself. Keep them
+there:
+
+- `cyxwiz-node-job` trains one job. The daemon starts it for each training job and
+  ends it with the job, so you see one more program in the Task Manager for each
+  job that trains. See [How a reserved job runs](run-a-server-node.md#how-a-reserved-job-runs).
+- `cyxwiz-node-starter` (Windows) starts the daemon without a window when you
+  sign in.
 
 One daemon runs per machine. A second one refuses to start because the
 first already owns the node's ports.

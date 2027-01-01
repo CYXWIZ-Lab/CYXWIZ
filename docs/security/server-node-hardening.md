@@ -80,8 +80,9 @@ State these to anyone who sends jobs to your node:
   deployment and inference closed.
 - **The node's own ports have no TLS**, so jobs, data and tokens to and from
   the node travel unencrypted.
-- **No sandbox.** Jobs run inside the daemon's process with the daemon's
-  user rights. Jobs are graph descriptions and data, not code: a node cannot
+- **No sandbox.** Each job runs in a program of its own, `cyxwiz-node-job`, but
+  with the daemon's user rights: a job that breaks off does not take the node
+  along, and that is all the separate program does for you. Jobs are graph descriptions and data, not code: a node cannot
   run C++ plugin or Python nodes from a job.
 
 ## Harden the node now

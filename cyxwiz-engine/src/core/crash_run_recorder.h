@@ -157,7 +157,6 @@ private:
     RunMetric metric_ = RunMetric::Unknown;
     RunScore last_train_;
     std::string domain_;
-    std::string file_path_;
     std::vector<std::string> panel_events_;
 };
 

@@ -1,4 +1,5 @@
 #include "core/processor.h"
+#include "core/own_programs.h"
 
 #include <algorithm>
 #include <bit>
@@ -111,12 +112,16 @@ const cpu_set_t& Allowed() {
 }
 
 // A limit holds for one thread, and for those it starts later
-bool ForEveryThread(const cpu_set_t& threads) {
+bool ForEveryThread(const std::string& process, const cpu_set_t& threads) {
     std::error_code ec;
     bool any = false;
-    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/task", ec)) {
-        const auto id = static_cast<pid_t>(std::atoi(entry.path().filename().c_str()));
-        any = sched_setaffinity(id, sizeof(threads), &threads) == 0 || any;
+    // Twice: a thread can start one while the first round goes through them
+    for (int round = 0; round < 2; ++round) {
+        for (std::filesystem::directory_iterator entry("/proc/" + process + "/task", ec), end; !ec && entry != end;
+             entry.increment(ec)) {
+            const auto id = static_cast<pid_t>(std::atoi(entry->path().filename().c_str()));
+            any = sched_setaffinity(id, sizeof(threads), &threads) == 0 || any;
+        }
     }
     return any;
 }
@@ -166,6 +171,12 @@ std::string UseThreads(int threads) {
     }
     if (threads <= 0 || left > 0) chosen = all;  // it has no more than that
     if (!SetProcessAffinityMask(GetCurrentProcess(), chosen)) return "Windows error " + std::to_string(GetLastError());
+    for (const auto id : OwnPrograms()) {
+        const HANDLE program = OpenProcess(PROCESS_SET_INFORMATION, FALSE, id);
+        if (!program) continue;  // it has just ended
+        SetProcessAffinityMask(program, chosen);
+        CloseHandle(program);
+    }
     g_limited = chosen != all;
     return {};
 }
@@ -200,8 +211,8 @@ std::string UseThreads(int threads) {
             else CPU_CLR(i, &chosen);
         }
     }
-    // Twice: a thread can start one while the first round goes through them
-    if (!ForEveryThread(chosen) || !ForEveryThread(chosen)) return std::strerror(errno);
+    if (!ForEveryThread("self", chosen)) return std::strerror(errno);
+    for (const auto id : OwnPrograms()) ForEveryThread(std::to_string(id), chosen);
     g_limited = fewer;
     return {};
 }

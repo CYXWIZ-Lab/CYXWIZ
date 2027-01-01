@@ -113,6 +113,7 @@ split when you add a screen ([Add a panel](add-a-panel.md)).
 | `cyxwiz-installer`, `cyxwiz-backend-pack-installer`, `cyxwiz-route-probe` | `cyxwiz-engine/src/backend_pack_manager_main.cpp`, `backend_pack_installer_main.cpp` | `cmake/CyxWizInstallerTargets.cmake` |
 | `cyxwiz-server-daemon` | `cyxwiz-server-node/src/daemon_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
 | `cyxwiz-server-gui` (GUI, and TUI with FTXUI) | `cyxwiz-server-node/src/gui_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
+| `cyxwiz-node-job` (trains one job for the daemon) | `cyxwiz-server-node/src/node_job_main.cpp`; the daemon's side is `job_program.h` | `cyxwiz-server-node/CMakeLists.txt` |
 | `cyxwiz-node` (commands) | `cyxwiz-server-node/src/cli/node_main.cpp` | `cyxwiz-server-node/CMakeLists.txt` |
 | `pycyxwiz` | `cyxwiz-backend/python/bindings.cpp` | `cyxwiz-backend/CMakeLists.txt` |
 | Tools | `cyxwiz-graph-compile-check`, `cyxwiz-plugin-check`, `cyxwiz-training-profile` and the benchmarks | `cyxwiz-engine/CMakeLists.txt` |
