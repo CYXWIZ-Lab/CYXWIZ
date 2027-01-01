@@ -58,6 +58,11 @@ measure a model: point the graph's Data Input at the full dataset for that.
   `caption`, `shape`), 0.2 MB. Drawn by a program, so there is no licence to
   follow but the repository's. For the example of pictures and texts
   (`cyxgraph/pictures_and_texts/`, which picture a caption describes).
+- `tiny_pump_readings.csv` (`make_tiny_pump_readings.py`): 2,000 made-up rows of
+  six sensors on a water pump in the order of time, with 40 odd ones among the last
+  400 (`state` says which), 0.1 MB. Written by a program, so there is no licence to
+  follow but the repository's. For the example of odd readings
+  (`cyxgraph/odd_readings/`).
 - `noises_and_rooms/` (`make_noises_and_rooms.py`): seven made-up noises (hum,
   machine, rain, traffic) and four room responses (echoes of 0.2 to 0.9 s),
   16 kHz WAV, 0.4 MB. Nothing was recorded, so there is no licence to follow but
