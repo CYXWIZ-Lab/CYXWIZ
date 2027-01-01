@@ -77,8 +77,9 @@ bool SaveOptimizerPayloadV2(
 
 // The bytes SaveOptimizerPayloadV2 writes, given to `write` in order without a
 // file: `begin` gets their number first. One tensor at a time is copied from
-// the device and released once written. A callback that returns false stops it:
-// then this returns false with an empty `error`.
+// the device and released once written; one the optimizer keeps in the host's
+// memory is read where it is. A callback that returns false stops it: then this
+// returns false with an empty `error`.
 bool StreamOptimizerPayloadV2(
     const Optimizer& optimizer,
     const std::function<bool(std::uint64_t)>& begin,
@@ -86,11 +87,11 @@ bool StreamOptimizerPayloadV2(
     std::string& error);
 
 // The same bytes (`bytes` in all) taken back into `optimizer`, read in order:
-// `read` fills the buffer it is given. One tensor at a time is in the host's
-// memory when `take`, which gets each as soon as it is read, moves it to the
-// device; it may refuse one with an error. Nothing is imported unless all of it
-// was read and fits. When `read` returns false this does too, with an empty
-// `error`.
+// `read` fills the buffer it is given. `take` gets each tensor as soon as it is
+// read, in the host's memory: one at a time is there when it moves them to the
+// device; it may refuse one with an error. The optimizer then holds the tensors
+// read, not copies of them. Nothing is imported unless all of it was read and
+// fits. When `read` returns false this does too, with an empty `error`.
 bool ReadOptimizerPayloadV2(
     std::uint64_t bytes,
     const std::function<bool(char*, std::size_t)>& read,
