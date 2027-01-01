@@ -1,4 +1,5 @@
 #include "gradient_clipping_internal.h"
+#include "optimizer_norm.h"
 #include "../arrayfire_backend_utils.h"
 #include "../arrayfire_host_materialization.h"
 
@@ -29,10 +30,8 @@ ReducedNorm GlobalNorm(const std::map<std::string, Tensor>& gradients, bool wide
     // inputs even the sum of all finite squares fits in Float64.
     af::array total = af::constant(0.0, 1, wide ? f64 : f32);
     if (wide) {
-        for (const auto& [name, grad] : gradients) {
-            const af::array g = af::flat(grad.GetSemanticArray()).as(f64);
-            total = total + af::sum(g * g);
-        }
+        for (const auto& [name, grad] : gradients)
+            total = total + optimizer_detail::DeviceSquareSumF64(grad.GetSemanticArray());
         return {af::sqrt(total), {}};
     }
 
