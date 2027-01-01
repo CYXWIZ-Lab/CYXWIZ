@@ -33,6 +33,8 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <sstream>
+#include <tuple>
 
 namespace {
 
@@ -718,6 +720,30 @@ void TestExport() {
     Check(error.empty() && Has(code, "def forward(self, left_ear, right_ear"), "the PyTorch script's forward takes the pins, by names Python can read " + error);
     Check(!Has(code, "left ear") || Has(code, "# "), "a space in a pin's name stays out of its code");
     Check(cyxwiz::ExportPartNames({"text", "text lengths"}) == std::vector<std::string>{"text", "pin_text_lengths"}, "nor is a pin called as another's lengths are");
+
+    // The forward gives values to names of its own, and a pin's is read again after them.
+    Model named = On("mean: text(t); count: numbers(a, b); v5: numbers(a); v6: numbers(b); Labels: category(*label)");
+    const int words = named.After(named.OnPin("mean", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    int join = words;
+    for (const char* pin : {"count", "v5", "v6"}) join = named.Join({join, named.OnPin(pin, T::Dense, std::string("On ") + pin, {{"units", "4"}})});
+    named.Loss(T::CrossEntropyLoss, "Kind", named.After(join, T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    const std::string script = cyxwiz::ExportGraphCodeChecked(named.g.nodes, named.g.links, cyxwiz::CodeFramework::PyTorch, error);
+    std::istringstream lines(script);
+    std::string line, taken;
+    std::vector<std::string> given;
+    size_t given_values = 0;
+    while (std::getline(lines, line)) {
+        if (const size_t at = line.find("def forward(self, "); at != std::string::npos && Has(line, "count")) {
+            std::istringstream parts(line.substr(at + 18, line.rfind(')') - at - 18));
+            for (std::string part; std::getline(parts, part, ',');) given.push_back(part.substr(part.find_first_not_of(' ')));
+        } else if (!given.empty() && !line.empty() && line.compare(0, 8, "        ") != 0) {
+            break;
+        } else if (const size_t is = line.find(" = "); !given.empty() && is != std::string::npos && is > 8) {
+            ++given_values;
+            if (std::find(given.begin(), given.end(), line.substr(8, is - 8)) != given.end()) taken += " " + line.substr(8, is - 8);
+        }
+    }
+    Check(error.empty() && given.size() == 4 && given_values > 4 && taken.empty(), "no line of the forward takes the name of a pin:" + taken + " " + error);
     error.clear();
     const std::string text = cyxwiz::ExportGraphCodeChecked(PictureWithText().g.nodes, PictureWithText().g.links, cyxwiz::CodeFramework::PyTorch, error);
     Check(error.empty() && Has(text, "def forward(self, picture, text"), "a picture with its text " + error);

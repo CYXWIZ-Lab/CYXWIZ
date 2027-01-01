@@ -836,7 +836,10 @@ std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins) {
         "continue", "def",  "del",      "elif",   "else",     "except", "finally",   "for",   "from",      "global",
         "if",     "import", "in",       "is",     "lambda",   "nonlocal", "not",     "or",    "pass",      "raise",
         "return", "try",    "while",    "with",   "yield",    "self",   "torch",     "nn",    "np",        "F",
-        "x",      "model",  "optimizer", "criterion", "loss", "output", "target",    "epoch", "batch_idx", "train_loader"};
+        "x",      "model",  "optimizer", "criterion", "loss", "output", "target",    "epoch", "batch_idx", "train_loader",
+        // What the forward's own lines give values to, or call.
+        "valid",  "count",  "mean",     "real",   "own",      "steps",  "by_step",   "padded_steps", "h_n", "math",
+        "encode_steps", "attend_steps"};
     std::vector<std::string> names;
     for (const std::string& pin : pins) {
         std::string name;
@@ -845,8 +848,10 @@ std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins) {
             if (kept) name += c;
             else if (name.empty() || name.back() != '_') name += '_';
         }
-        // "<part>_lengths" is what the script calls a part's lengths.
-        if (name.empty() || (name.front() >= '0' && name.front() <= '9') || kTaken.count(name) > 0 || name == "_" || name.ends_with("_lengths"))
+        const auto digit = [&name](size_t at) { return at < name.size() && name[at] >= '0' && name[at] <= '9'; };
+        // "<part>_lengths" is what the script calls a part's lengths, and "v12"
+        // what node 12 gives.
+        if (name.empty() || digit(0) || (name.front() == 'v' && digit(1)) || kTaken.count(name) > 0 || name == "_" || name.ends_with("_lengths"))
             name = "pin_" + name;
         const std::string base = name;
         for (size_t n = 2; std::find(names.begin(), names.end(), name) != names.end(); ++n) name = base + "_" + std::to_string(n);
