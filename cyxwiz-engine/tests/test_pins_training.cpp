@@ -580,6 +580,28 @@ void TestLabelPins() {
           "a spare pin of the label as categories changes nothing for a loss of its numbers" + alone.error + beside.error);
 }
 
+// class_weight=balanced counts the classes of the label.
+void TestBalancedWeights() {
+    const auto graph = [](const std::string& kinds, const std::string& cities) {
+        Model m = On("a: numbers(a, b); city: category(city); Labels: category(*label)");
+        const int hidden = m.OnPin("a", T::Dense, "Hidden", {{"units", "6"}});
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(hidden, T::Dense, "Kinds", {{"units", "3"}}), "Labels", {{"class_weight", kinds}});
+        m.Loss(T::CrossEntropyLoss, "City", m.After(hidden, T::Dense, "Cities", {{"units", "3"}}), "city", {{"class_weight", cities}});
+        return m;
+    };
+    const Run label = Train(Compiled(graph("balanced", "none")), 2);
+    Check(label.error.empty(), "the label's classes are weighed by how often each comes" + label.error);
+    Refused(graph("balanced", "balanced"), "City", "class weight", "the classes of another pin, which would get the label's weights");
+    Refused(graph("none", "balanced"), "City", "class weight", "and where nothing counts them at all");
+
+    Model two = On("a: numbers(a, b); text: text(t); Labels: category(*label)");
+    const int hidden = two.OnPin("a", T::Dense, "Hidden", {{"units", "6"}}), read = two.After(two.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    two.Loss(T::CrossEntropyLoss, "One", two.After(hidden, T::Dense, "Ones", {{"units", "3"}}), "Labels");
+    two.Loss(T::CrossEntropyLoss, "Two", two.After(read, T::Dense, "Twos", {{"units", "3"}}), "Labels", {{"class_weight", "balanced"}});
+    const Run second = Train(Compiled(two), 2);
+    Check(second.error.empty(), "a second loss of the label may ask for them alone" + second.error);
+}
+
 void TestRunTest() {
     const auto config = Compiled(TwoCategories());
     const Run run = Train(config, 12);
@@ -773,6 +795,7 @@ int main() {
         TestNormalize();
         TestAnswerAsInput();
         TestLabelPins();
+        TestBalancedWeights();
         TestResume(work);
         TestRunTest();
         TestShown();

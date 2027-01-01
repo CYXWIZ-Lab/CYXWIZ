@@ -244,6 +244,7 @@ node where the fix is, when:
 | A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
 | It is the answer, and the model is given the same pin | Take one of the wires off |
 | It is the answer, and another pin gives the model the same column | Take the column out of that pin |
+| It is the answer of a Cross Entropy Loss whose **class_weight** is *balanced*, and not the label | Set the weight to *none* or *manual*, or make its column the label: the weights count the label's classes |
 
 A graph with more pins than Data and Labels reads its table in memory, and takes
 its Validation and Test rows from the Data Split. Cross-validation, group

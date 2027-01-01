@@ -162,6 +162,10 @@ bool ComparesRows(const gui::MLNode& loss, const std::vector<gui::MLNode>& nodes
     return LossComparesPairs(loss.type) || (source && source->type == gui::NodeType::PairedEmbeddings);
 }
 
+bool IsLabelPin(const std::vector<DataPin>& pins, const std::string& name) {
+    return std::any_of(pins.begin(), pins.end(), [&name](const DataPin& pin) { return pin.from == DataPin::From::Label && pin.name == name; });
+}
+
 }  // namespace
 
 void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<std::vector<std::string>>& columns,
@@ -212,6 +216,15 @@ void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts,
                 break;
             }
         }
+    }
+    for (const CompiledLoss& loss : config.losses) {
+        const gui::MLNode* node = AsksBalancedClassWeights(loss) && !loss.target_part.empty() ? NodeById(nodes, loss.node_id) : nullptr;
+        if (!node || IsLabelPin(config.loader_pins.pins, loss.target_part)) continue;
+        Report(config, *node,
+               Quoted(node->name) + " has the class weight balanced, which counts the classes of the label, and it learns the pin " + Quoted(loss.target_part) +
+                   ": set its class weight to none or manual" +
+                   (config.loader_pins.recordings ? "." : ", or choose the pin's column as the label on the Data Input and wire the label's pin."),
+               errors::Compiler::InvalidParameter);
     }
 }
 
@@ -540,7 +553,7 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         const CompiledFieldPin* field = config.FieldNamed(loss.target_part);
         if (!node || !field || loss.target_made_by || loss.target_padded || LossComparesPairs(loss.type)) continue;
         const std::string pin = "the pin " + Quoted(field->name) + " of " + quoted;
-        const bool is_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.name == field->name && p.from == DataPin::From::Label; });
+        const bool is_label = IsLabelPin(pins, field->name);
         const TrainingConfiguration as = AsLossReads(config, loss);
         const TargetForm form = RunTargetForm(as);
         if (IsSoundLossType(loss.type)) {
@@ -632,8 +645,7 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
         // The first loss's label is checked with every table's.
         for (size_t i = 1; i < config.losses.size(); ++i) {
             const CompiledLoss& loss = config.losses[i];
-            const bool of_label = std::any_of(pins.begin(), pins.end(), [&](const DataPin& p) { return p.from == DataPin::From::Label && p.name == loss.target_part; });
-            if (!of_label || config.dataset_roles.policy.whole_classes) continue;
+            if (!IsLabelPin(pins, loss.target_part) || config.dataset_roles.policy.whole_classes) continue;
             if (std::string refusal = CompileLabelRefusal(AsLossReads(config, loss), table, label); !refusal.empty())
                 config.issues.push_back({IssueLevel::Error, loss.node_id, loss.label, std::move(refusal), errors::Data::ClassLabelMismatch});
         }

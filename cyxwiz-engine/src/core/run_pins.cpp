@@ -238,6 +238,8 @@ LabelReading ReadsLabel(const TrainingConfiguration& config) {
             first = LossName(loss);
             reading.classes = classes;
             reading.as = std::move(as);
+        } else {
+            reading.as->losses.push_back(loss);
         }
     }
     return reading;
