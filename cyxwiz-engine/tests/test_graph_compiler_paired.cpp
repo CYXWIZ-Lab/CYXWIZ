@@ -468,6 +468,20 @@ void CheckLoaderParts() {
                         "Link it to a Data Split and then a Data Loader, or straight to a Data Loader") == "Speech",
           "C3: the parts with no source refused on the Data Input: " + ErrorsOf(c3));
 
+    // A recording is read whole: a cut of its steps would not be made. A text's is.
+    const auto cut = [](const char* type) {
+        std::vector<cyxwiz::DataPin> pins = cyxwiz::RecordingPins(cyxwiz::test::paired_graph::kColumns);
+        for (cyxwiz::DataPin& of : pins)
+            if (of.type == type) of.cut_after = 5;
+        Acceptance graph = AcceptanceGraph();
+        graph.g.Node(graph.g.loader).parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(pins);
+        return Compile(graph.g);
+    };
+    const auto sound = cut(cyxwiz::kSoundType), words = cut(cyxwiz::kTextType);
+    Check(ErrorNode(sound, "The pin 'audio' is cut after 5 steps, and recordings are read whole: set its Cut after to never.") == "Loader",
+          "a cut of the sound's pin is refused on the Data Loader: " + ErrorsOf(sound));
+    Check(!words.HasErrors(), "and a cut of the text's is not: " + ErrorsOf(words));
+
     // C4: a second Data Loader gives the same set's parts, one of them wired.
     Acceptance two = AcceptanceGraph();
     const int second = two.g.Add(T::DataLoader, "Loader 2",

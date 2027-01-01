@@ -318,7 +318,12 @@ void CheckRecordingPins(const gui::MLNode& loader, const SavedPins& saved, const
         // Texts and names are both text, and either type reads them.
         const auto words = [](const std::string& type) { return type == kCategoryType ? std::string(kTextType) : type; };
         const std::string& held = types.at(pin.columns.front());
-        if (pin.columns.size() == 1 && words(held) == words(pin.type)) continue;
+        if (pin.columns.size() == 1 && words(held) == words(pin.type)) {
+            if (pin.cut_after > 0 && pin.type != kTextType)
+                problems.push_back("The pin " + Quoted(pin.name) + " is cut after " + std::to_string(pin.cut_after) +
+                                   " steps, and recordings are read whole: set its Cut after to never.");
+            continue;
+        }
         problems.push_back("The pin " + Quoted(pin.name) + " reads one column of type " + TypesOfData::Instance().Find(pin.type)->word + ", and " +
                            (pin.columns.size() > 1 ? "it names " + std::to_string(pin.columns.size())
                                                    : Quoted(pin.columns.front()) + " holds " + TypesOfData::Instance().Find(held)->word) +

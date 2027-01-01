@@ -241,6 +241,7 @@ node where the fix is, when:
 | Its rows have lengths of their own and go into a layer that needs one size | End the steps with a recurrent layer or a pool, or set **shorter rows** to the longest of the set |
 | An Embedding has fewer rows than the pin has values or characters | Set the number the message names |
 | It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |
+| It gives recordings or their durations, and **cut after** has a number | Set it to *never*: recordings are read whole |
 | A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
 | It is the answer, and the model is given the same pin | Take one of the wires off |
 | It is the answer, and another pin gives the model the same column | Take the column out of that pin |
