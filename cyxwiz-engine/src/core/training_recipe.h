@@ -53,6 +53,9 @@ struct TrainedRun {
 // trains: not compared (its Run Test checks the vocabulary); its
 // ignore_index (RunIgnoreIndex) is.
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);
+// The recordings a test reads, once `config` knows their rate, against the trained
+// run's: the graph's own settings were compared before. Throws when they differ.
+void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfiguration& config);
 // Why a model trained with a split that keeps the rows of each value of `kept`
 // together cannot be tested on one that keeps those of `now` (its test part
 // would hold rows it trained on, or lack some); empty when they are the same.

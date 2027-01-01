@@ -29,6 +29,8 @@
 #include "oracle/oracle_test.h"
 #include "recordings_run_test_util.h"
 
+#include "../src/core/audio_clip_policy.h"
+#include "../src/core/audio_features.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/counted_list_reader.h"
 #include "../src/core/data_types.h"
@@ -194,6 +196,12 @@ std::vector<std::string> Kinds(const std::vector<cyxwiz::FittedStep>& steps) {
     std::vector<std::string> kinds;
     for (const auto& step : steps) kinds.push_back(step.kind);
     return kinds;
+}
+
+std::string Joined(const std::vector<std::string>& words) {
+    std::string all;
+    for (const std::string& word : words) all += (all.empty() ? "" : ", ") + word;
+    return all;
 }
 
 template <typename T>
@@ -580,8 +588,8 @@ void TestOrderAndResume(const fs::path& root) {
     std::map<std::string, int> spoken;
     for (const int64_t row : paired->GetNextBatch().row_ids) ++spoken[entry.speakers[static_cast<size_t>(row)]];
     Check(spoken.size() == 2 && spoken.begin()->second == 2 && spoken.rbegin()->second == 2 &&
-              Kinds(steps) == std::vector<std::string>{cyxwiz::kTextCharacters},
-          "Rows per class takes rows of each speaker, and nothing is kept of speakers no pin gives");
+              Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters, cyxwiz::kCategoryValues}) && steps.back().node == "speaker",
+          "Rows per class takes rows of each speaker, and how it numbers them is kept for a run that goes on: " + Joined(Kinds(steps)));
 
     // The recordings' seconds are their lengths: a batch of similar ones goes
     // from the shortest to the longest, or back.
@@ -647,9 +655,9 @@ void TestUploads(const fs::path& root) {
         if (group.category == "DataLoader") events[group.operation] += group.event_count;
     trace.FinishRun("completed");
     const uint64_t batches = train.rows.size();
-    bool once = batches == 2 && events.size() == 5;
-    for (const char* what : {"text", "text lengths", "durations", "durations lengths", "audio lengths"}) once = once && events[what] == batches;
-    Check(once, "the texts, the durations and every length go up once per batch each");
+    bool once = batches == 2 && events.size() == 6;
+    for (const char* what : {"text", "text lengths", "durations", "durations lengths", "audio lengths", "audio items"}) once = once && events[what] == batches;
+    Check(once, "the texts, the durations, every length and which sound a row has go up once per batch each");
 }
 
 void TestNormalize(const fs::path& root) {
@@ -658,9 +666,11 @@ void TestNormalize(const fs::path& root) {
     const Batcher made = RecordingsOf(entry, Scaled("per_bin"));
     cyxwiz::PinsBatcher& batcher = *made;
     const auto steps = batcher.PrepareFittedSteps({}, true);
-    Check(Kinds(steps) == std::vector<std::string>({cyxwiz::kTextCharacters, cyxwiz::kAudioBinStatistics}) && steps.back().node.empty(),
-          "the steps: the text pin's characters, and per-bin statistics the run names after its Normalize node");
-    const cyxwiz::AudioBinStatistics statistics = cyxwiz::AudioBinStatisticsOf(steps.back());
+    const cyxwiz::FittedStep* const scaled = cyxwiz::FindFittedStep(steps, cyxwiz::kAudioBinStatistics);
+    Check(steps.size() == 2 && cyxwiz::FindFittedStep(steps, cyxwiz::kTextCharacters, "text") && scaled && scaled->node.empty(),
+          "the steps: the text pin's characters, and per-bin statistics the run names after its Normalize node: " + Joined(Kinds(steps)));
+    if (!scaled) return;
+    const cyxwiz::AudioBinStatistics statistics = cyxwiz::AudioBinStatisticsOf(*scaled);
     // Fitted on the Train rows' own frames only, here in double.
     const cyxwiz::PreparedAudioSet& set = SoundsIn(batcher);
     const size_t bins = kBins;

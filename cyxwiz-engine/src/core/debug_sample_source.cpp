@@ -271,6 +271,7 @@ DebugSample PinsSample(TrainingConfiguration& config, const DebugSampleRequest& 
     std::shared_ptr<const LabelPolicy> labels;
     const auto batcher = MakePinsBatcher(config, table->GetArrowTable(), config.dataset_roles.train.label_column, 1, labels);
     config.fitted_steps = batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
+    batcher->TellRun(config);
     auto& pre = config.preprocessing;
     if (pre.has_normalization && pre.norm_statistics == "training") {
         std::string why;

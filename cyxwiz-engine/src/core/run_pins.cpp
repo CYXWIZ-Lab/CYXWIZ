@@ -1,6 +1,7 @@
 #include "run_pins.h"
 
 #include "audio_features.h"
+#include "audio_shortest_clip.h"
 #include "classification_decision.h"
 #include "data_types.h"
 #include "label_policy.h"
@@ -418,6 +419,13 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
             throw std::runtime_error(refusals.front().words);
         if (const auto refusals = AlignmentRefusals(compiled, TooFewFrames(by_pin, parts)); !refusals.empty())
             throw std::runtime_error(refusals.front().words);
+        // Compile asks the same of the sounds that were read by then.
+        for (const auto& [pin, sounds] : compiled.loader_pins.sounds) {
+            const PartReader* reader = readers.Find(pin);
+            const PartReader::TimeOfRows time = reader ? reader->Time() : PartReader::TimeOfRows{};
+            if (const auto refusal = RefuseShortestClip(compiled, {time.rate, time.shortest, time.longest}, "the pin '" + pin + "'", pin))
+                throw std::runtime_error(refusal->message);
+        }
     };
     source.parts = std::move(parts);
     return source;
@@ -462,6 +470,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
     for (const bool one : wired) key += one ? '1' : '0';
     for (const std::string& column : config.excluded_feature_columns) key += "\n" + column;
     key += "\n" + ColumnReadingText(config.loader_pins.readings) + "\n" + config.dataset_roles.policy.group_column;
+    if (!config.loader_pins.sounds.empty()) key += "\n" + std::to_string(FilesReadSoFar());  // what is known of them
     for (const auto& [name, steps] : config.loader_pins.sounds)
         key += "\n" + name + " " + AudioFeatureText(steps.features) + (steps.features.has_augmentation ? " changed" : "") +
                (steps.features.voice_activity ? " trimmed" : "") + (steps.features.pitch ? " measured" : "");
@@ -508,15 +517,20 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         auto asked = AskedOf(config, table, set, readers, std::move(measured));
         PartReaders all(std::move(readers), static_cast<size_t>(table->num_rows()), std::move(asked));
         PartPreparation preparation;
-        preparation.format_only = true;  // no value is kept and no picture read to compile a graph
+        preparation.format_only = true;  // no value is kept, and no picture or sound read, to compile a graph
         std::vector<int8_t> parts = RunRowParts(as, table, label);
         preparation.parts = parts;
         if (!read.empty()) all.Prepare(preparation);
-        TakeOutRowsNotRead(all, parts, formats->left_out);
+        std::string why;  // the run's log says it
+        TakeOutRowsNotRead(all, parts, why);
         for (const int8_t part : parts)
             if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
+        const auto unread = [&all](const DataPin& pin) { return std::find(all.Unread().begin(), all.Unread().end(), pin.name) != all.Unread().end(); };
+        for (size_t i = 0; i < wired.size(); ++i)
+            if (unread(config.loader_pins.pins[i])) formats->unread.push_back(i);
         std::vector<const PartReader*> by_pin(wired.size(), nullptr);
         for (size_t i = 0; i < read.size(); ++i) {
+            if (unread(read[i]->Pin())) continue;
             by_pin[at[i]] = read[i];
             formats->pins[at[i]] = read[i]->Format();
         }
@@ -525,7 +539,7 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         for (size_t i = 0; i < wired.size(); ++i)
             if (const PartReader* reader = all.Find(config.loader_pins.pins[i].name)) formats->times[i] = reader->Time();
         for (size_t i = 0; i < read.size(); ++i)
-            if (const std::span<const uint32_t> items = read[i]->Items(); !items.empty()) formats->shared.push_back(SharedBetweenParts(at[i], items, parts));
+            if (const std::span<const uint32_t> items = unread(read[i]->Pin()) ? std::span<const uint32_t>() : read[i]->Items(); !items.empty()) formats->shared.push_back(SharedBetweenParts(at[i], items, parts));
     } catch (const MissingValuesError&) {
         // Train offers to fill them, or to drop the rows: nothing is known until then.
         formats->pins.assign(wired.size(), std::nullopt);

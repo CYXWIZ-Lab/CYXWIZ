@@ -130,6 +130,11 @@ void TestTexts() {
     Check(check.usable == 3 && Fact(check, "said", "Checked") && Has(Fact(check, "said", "Checked")->value, "2 of 5 rows have an empty text") && Fact(check, "said", "Checked")->example == "row 2" &&
               Fact(check, "said", "Checked")->tone == CheckTone::Error,
           "a row without a text cannot be trained on, and it says what to do: " + said);
+    request.table = TableOf({{"said", Texts({" ab ", "  ", "c"})}});
+    check = CheckColumns(request);
+    Check(check.usable == 2 && Says(check, "said", "Length", "1 to 2 characters", CheckTone::Plain, said) && Has(Fact(check, "said", "Checked")->value, "1 of 3 rows has an empty text"),
+          "the blanks around a text are not read, and one of blanks alone is empty: " + said);
+    request.table = TableOf({{"said", Texts({"Mu Na", "mu", std::nullopt, "", "M"})}});
     request.readings = {{"said", {{kLowerCaseReading, "false"}}}};
     check = CheckColumns(request);
     Check(Says(check, "said", "Vocabulary", "6 characters, plus padding, unknown, start and end", CheckTone::Plain, said), "with capitals they are characters of their own: " + said);
@@ -138,7 +143,7 @@ void TestTexts() {
     Check(check.usable == 0 && check.columns.at("said").facts.size() == 1, "a column without a text has no vocabulary");
     request.table = TableOf({{"said", Names({"on", "off", "on"})}});
     check = CheckColumns(request);
-    Check(check.usable == 3 && Says(check, "said", "Vocabulary", "6 characters, plus padding, unknown, start and end", CheckTone::Plain, said), "texts stored as names are read too: " + said);
+    Check(check.usable == 3 && Says(check, "said", "Vocabulary", "3 characters, plus padding, unknown, start and end", CheckTone::Plain, said), "texts stored as names are read too: " + said);
 }
 
 void TestCategories() {
@@ -171,8 +176,9 @@ void TestNotThere() {
     Check(Says(check, "lasts", "Checked", "4 of 4 rows add up to their recording", CheckTone::Ok, said), "the numbers of those rows are counted in nothing: " + said);
     cells.files.assign(kRows, "gone.wav");
     check = CheckColumns(Request(cells.Table(), &mel));
-    Check(check.usable == 0 && Says(check, "file", "Checked", "0 of 1 file can be read", CheckTone::Error, said) && Fact(check, "lasts", "Checked")->tone == CheckTone::Error,
-          "a column without one sound has no usable row: " + said);
+    const bool none = Says(check, "file", "Checked", "0 of 1 file can be read", CheckTone::Error, said);
+    Check(none && check.usable == 0, "a column without one sound has no usable row: " + said);
+    Check(!Fact(check, "lasts", "Checked"), "and nothing is said of its numbers, which have no recording to add up to");
     cells = {};
     cells.files[3].reset();
     check = CheckColumns(Request(cells.Table(), &mel));
@@ -246,6 +252,14 @@ void TestStoppedAndOthers() {
     check = CheckColumns(request);
     Check(check.rows == 0 && check.usable == 0 && !check.stopped, "a table without rows has no usable one");
     Check(CheckColumns({}).columns.empty(), "no table, no columns");
+
+    // A file that is put there after the first check.
+    Cells late;
+    late.files[0] = "late.wav";
+    request = Request(late.Table(), &mel);
+    const size_t before = CheckColumns(request).usable;
+    test::WriteAudio(root / "wavs" / "late.wav", test::kWav, kMediaRate, test::Tone(Samples(0), 180.0, kMediaRate));
+    Check(before == kRows - 1 && CheckColumns(request).usable == kRows, "each check looks at the files as they are then");
 
     // A type that the Engine does not know.
     TypeOfData even;

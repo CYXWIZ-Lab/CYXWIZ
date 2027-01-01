@@ -171,6 +171,8 @@ TestRoleBatcher PinsTestRole(const TrainingConfiguration& config, const ArrowDat
     if (!batcher->HasPhase(BatcherPhase::Test))
         throw std::runtime_error(whole ? "the test table has no rows" : "no test rows: the Data Split's Test ratio is 0");
     batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false, stopped);
+    batcher->TellRun(run);
+    if (!run.loader_pins.sounds.empty()) CheckTrainedRecordings(trained, run);
     batcher->SetPhase(BatcherPhase::Test);
     batcher->Reset();
     role.class_names = batcher->ClassNames();
@@ -340,6 +342,11 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
         return was_audio ? "the model trained on audio, and this graph reads none"
                          : "this graph reads audio, and the model trained without it";
     return {};
+}
+
+void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfiguration& config) {
+    const std::string changed = trained ? TrainedGraphChange(trained->config, config) : std::string();
+    if (!changed.empty()) throw std::runtime_error("the recordings are not read as the model's were (" + changed + "); load them as they were, or train again");
 }
 
 std::string SplitGroupChange(const std::string& kept, const std::string& now) {

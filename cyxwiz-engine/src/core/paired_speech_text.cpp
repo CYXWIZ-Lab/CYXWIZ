@@ -20,11 +20,6 @@ namespace cyxwiz {
 
 namespace {
 
-std::string_view Trimmed(std::string_view cell) {
-    const auto first = cell.find_first_not_of(" \t\r\n");
-    return first == std::string_view::npos ? std::string_view() : cell.substr(first, cell.find_last_not_of(" \t\r\n") - first + 1);
-}
-
 // The characters of `text` one after another as the Character tokenizer tells
 // them apart (a byte that starts no UTF-8 sequence is one of its own), each by
 // its bytes, which are at most 4: one number.
@@ -44,8 +39,13 @@ void ForEachCharacter(std::string_view text, Function&& f) {
 
 }  // namespace
 
+std::string_view TrimmedSpeechText(std::string_view cell) {
+    const auto first = cell.find_first_not_of(" \t\r\n");
+    return first == std::string_view::npos ? std::string_view() : cell.substr(first, cell.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 std::string NormalizeSpeechText(std::string_view cell, bool lowercase) {
-    const std::string text(Trimmed(cell));
+    const std::string text(TrimmedSpeechText(cell));
     return lowercase ? TextProcessing::ToLowercase(text) : text;
 }
 
@@ -140,7 +140,7 @@ FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vect
 
 void CharacterCounts::Add(std::string_view text) {
     ++texts_;
-    ForEachCharacter(Trimmed(text), [this](uint32_t character, std::string_view bytes) {
+    ForEachCharacter(TrimmedSpeechText(text), [this](uint32_t character, std::string_view bytes) {
         if (character < ascii_.size()) {
             ++ascii_[character];
             return;
@@ -203,7 +203,7 @@ std::function<void(std::string_view, std::vector<int32_t>&)> CharacterEncoder(co
     for (size_t c = 0; c < ascii.size(); ++c) ascii[c] = tokenizer->Encode(std::string(1, static_cast<char>(c))).at(0);
     return [tokenizer = std::move(tokenizer), lowercase = vocabulary.lowercase, unknown_id, unknown, ascii, others = std::unordered_map<uint32_t, int32_t>()](
                std::string_view text, std::vector<int32_t>& ids) mutable {
-        ForEachCharacter(Trimmed(text), [&](uint32_t character, std::string_view bytes) {
+        ForEachCharacter(TrimmedSpeechText(text), [&](uint32_t character, std::string_view bytes) {
             int32_t id;
             if (character < ascii.size()) {
                 id = ascii[character];

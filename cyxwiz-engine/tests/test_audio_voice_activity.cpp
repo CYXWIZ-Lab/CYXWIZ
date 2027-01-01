@@ -502,18 +502,18 @@ void TestRecord() {
     Check(lost.empty(), "every setting reads back from the file as it was " + lost);
 }
 
-// Eight recordings with their text, of two speakers, silent at both ends. The
-// table's file.
+// Eight recordings with their text, of two speakers, silent at both ends, and
+// the frames of each character, 76 in all. The table's file.
 fs::path WriteSpeech(const fs::path& folder) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
-    out << "file|text|speaker\n";
+    out << "file|text|speaker|durations\n";
     for (size_t i = 0; i < 8; ++i) {
         std::vector<float> sound = Noise(9600, 100 + static_cast<uint32_t>(i));
         AddTone(sound, 3200, 3200 + 80 * i, 200.0 + 20.0 * static_cast<double>(i));
         const std::string name = "wavs/s" + std::to_string(i) + ".wav";
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate, sound);
-        out << name << "|say " << static_cast<char>('a' + i) << "|" << (i % 2 ? "ann" : "bob") << "\n";
+        out << name << "|say " << static_cast<char>('a' + i) << "|" << (i % 2 ? "ann" : "bob") << "|16 15 15 15 15\n";
     }
     return folder / "metadata.csv";
 }

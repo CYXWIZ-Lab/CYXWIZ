@@ -73,17 +73,19 @@ public:
     void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override { whole_->CountMissing(preparation, missing); }
 
     bool Prepare(const PartPreparation& preparation) override {
-        const auto sound = preparation.prepared->find(sound_);
+        // Null: the sounds were not read yet. How many numbers a row has is known without them.
+        const PartReader* const sound = preparation.prepared->at(sound_);
         std::vector<bool> lost(rows_, false);  // its sound is, and says so itself
         std::string ignored;
-        for (const uint32_t row : sound->second->RowsNotRead(ignored)) lost[row] = true;
+        if (sound)
+            for (const uint32_t row : sound->RowsNotRead(ignored)) lost[row] = true;
         CountedCells read;
         if (!ReadCountedCells(Column(), text_.get(), count_.unit, preparation, lost, read)) return false;
         left_out_ = std::move(read.left_out);
         why_ = Here() + read.why;
         PartSource fitted;
         fitted.pin = pin_;
-        fitted.table = Lists(read.lists, InSteps(read.lists, *sound->second));
+        fitted.table = Lists(read.lists, sound ? InSteps(read.lists, *sound) : std::vector<int32_t>(read.lists.numbers.size(), 0));
         fitted.columns = {0};
         lists_ = MakeNumberListReader(fitted);
         const bool whole = lists_->Prepare(preparation);
@@ -132,15 +134,13 @@ private:
         arrow::LargeListBuilder builder(arrow::default_memory_pool(), numbers);
         Require(builder.Reserve(static_cast<int64_t>(rows_)));
         Require(numbers->Reserve(static_cast<int64_t>(lists.numbers.size())));
-        const std::vector<int32_t> none(values.empty() ? lists.numbers.size() : 0, 0);
-        const std::vector<int32_t>& all = values.empty() ? none : values;
         for (size_t row = 0, i = 0; row < rows_; ++row) {
             if (i == lists.rows.size() || lists.rows[i] != row) {
                 Require(builder.AppendNull());
                 continue;
             }
             Require(builder.Append());
-            Require(numbers->AppendValues(all.data() + lists.starts[i], static_cast<int64_t>(lists.starts[i + 1] - lists.starts[i])));
+            Require(numbers->AppendValues(values.data() + lists.starts[i], static_cast<int64_t>(lists.starts[i + 1] - lists.starts[i])));
             ++i;
         }
         std::shared_ptr<arrow::Array> made;
@@ -166,7 +166,7 @@ bool ReadCountedCells(const arrow::ChunkedArray& column, const arrow::ChunkedArr
     if (text) {
         characters.resize(static_cast<size_t>(text->length()));
         if (!ForEachText(*text, preparation, [&](int64_t row, std::string_view cell) {
-                characters[static_cast<size_t>(row)] = static_cast<int32_t>(SpeechCharacterCount(cell));
+                characters[static_cast<size_t>(row)] = static_cast<int32_t>(SpeechCharacterCount(TrimmedSpeechText(cell)));
             }))
             return false;
     }

@@ -61,11 +61,11 @@ ColumnFact MissingFact(const Missing& missing, size_t rows, const std::string& c
             "row " + std::to_string(missing.first), CheckTone::Error};
 }
 
-Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable) {
+Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable, bool spaces_are_empty = false) {
     Missing missing;
     if (IsText(cells)) {
         (void)ForEachText(cells, {}, [&](int64_t row, std::string_view cell) {
-            if (cell.empty()) missing.Add(static_cast<size_t>(row), usable);
+            if ((spaces_are_empty ? TrimmedSpeechText(cell) : cell).empty()) missing.Add(static_cast<size_t>(row), usable);
         });
         return missing;
     }
@@ -89,12 +89,12 @@ const std::map<std::string, std::string>& ReadingOf(const ColumnCheckRequest& re
 }
 
 // The sounds of the column `name`: decoded once, however many columns ask.
-std::shared_ptr<const ColumnSounds> SoundsNamed(const ColumnCheckRequest& request, const std::string& name) {
+std::shared_ptr<const ColumnSounds> SoundsNamed(const ColumnCheckRequest& request, const std::string& name, bool look_again = false) {
     const auto column = ColumnNamed(*request.table, name);
     if (!IsText(*WithoutDictionary(column)))
         throw std::runtime_error("'" + name + "' is stored as " + column->type()->ToString() + ", and Sound reads the names of sound files. Choose another type.");
     return SoundsOfColumn(column, request.folder, WholeNumberReading(ReadingOf(request, name), kSampleRateReading).value_or(0),
-                          [&](size_t, size_t) { return !(request.stopped && request.stopped()); });
+                          [&](size_t, size_t) { return !(request.stopped && request.stopped()); }, look_again);
 }
 
 // The table's one Sound column in use; none when there is another, or its
@@ -217,16 +217,17 @@ void CheckSoundCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnC
 void CheckTextCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnCheck& found) {
     const auto cells = WithoutDictionary(of.cells);
     if (!IsText(*cells)) throw std::runtime_error("It is stored as " + cells->type()->ToString() + ", and Text reads texts. Choose another type.");
-    const Missing missing = MissingCells(*cells, usable);
+    const Missing missing = MissingCells(*cells, usable, /*spaces_are_empty=*/true);
     const auto& reading = of.Reading();
     const auto lower = reading.find(kLowerCaseReading);
     const bool lowercase = lower == reading.end() || lower->second != "false";  // as a run reads it (run_pins.cpp)
     CharacterCounts counts;
     size_t shortest = static_cast<size_t>(-1), longest = 0;
     if (!ForEachText(*cells, EveryRow(of), [&](int64_t, std::string_view cell) {
-            if (cell.empty()) return;
-            counts.Add(cell);
-            const size_t length = SpeechCharacterCount(cell);
+            const std::string_view text = TrimmedSpeechText(cell);
+            if (text.empty()) return;
+            counts.Add(text);
+            const size_t length = SpeechCharacterCount(text);
             shortest = std::min(shortest, length);
             longest = std::max(longest, length);
         }))
@@ -330,6 +331,7 @@ void CheckNumberListCells(const ColumnToCheck& of, std::vector<bool>& usable, Co
     if (!read.left_out.empty())
         found.facts.push_back({kChecked, "The numbers of " + Counted(read.left_out.size(), "row", "rows") + " cannot be used; " + (read.left_out.size() == 1 ? "it is" : "they are") + " left out",
                                read.why, CheckTone::Warning});
+    if (read.lists.rows.empty()) return;  // the sounds' own check, or the fact above, says why
     const int rate = sounds->entry.target_sr;
     if (!feature || !feature->has_feature_node || rate < 1) {
         found.facts.push_back({kChecked, "Whether they add up to their recording is known with a Mel Spectrogram after the sounds", "", CheckTone::Plain});
@@ -346,6 +348,14 @@ TableCheck CheckColumns(const ColumnCheckRequest& request) {
     table.rows = static_cast<size_t>(request.table->num_rows());
     const auto stopped = [&] { return request.stopped && request.stopped(); };
     std::vector<bool> usable(table.rows, true), of_column;
+    // The files may be others than when they were read. Once, for every column that asks.
+    for (const SetColumn& column : request.columns) {
+        if (!column.in_use || column.type != kSoundType || !ColumnNamed(*request.table, column.name)) continue;
+        try {
+            (void)SoundsNamed(request, column.name, true);
+        } catch (const std::exception&) {  // the column's own check says it
+        }
+    }
     for (const SetColumn& column : request.columns) {
         const auto cells = column.in_use ? ColumnNamed(*request.table, column.name) : nullptr;
         const auto type = cells ? TypesOfData::Instance().Find(column.type) : nullptr;

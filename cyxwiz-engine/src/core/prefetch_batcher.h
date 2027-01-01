@@ -201,6 +201,7 @@ public:
         StopWorker();
         source_->PrepareData(stopped);
     }
+    void TellRun(TrainingConfiguration& config) const override { source_->TellRun(config); }
 
     void SetFlatten(bool flatten) override {
         StopWorker();

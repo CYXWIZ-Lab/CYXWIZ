@@ -1,5 +1,7 @@
 #include "pins_batcher.h"
 
+#include "audio_features.h"
+#include "graph_compiler.h"
 #include "label_policy.h"
 #include "path_text.h"
 #include "time_to_event_target.h"
@@ -217,6 +219,21 @@ bool PinsBatcher::LeaveOutRowsNotRead() {
         }
     }
     return true;
+}
+
+void PinsBatcher::TellRun(TrainingConfiguration& config) const {
+    for (auto& [name, sounds] : config.loader_pins.sounds) {
+        const PartReader* const reader = prepared_ ? readers_.Find(name) : nullptr;
+        const PartReader::TimeOfRows time = reader ? reader->Time() : PartReader::TimeOfRows{};
+        if (time.rate <= 0) continue;
+        if (sounds.shortest == 0)  // Compile, which says it, did not know the rate
+            if (const std::string warning = EmptyMelBandsWarning(sounds.features, time.rate); !warning.empty()) spdlog::warn("{}", warning);
+        sounds.SetTime(time.rate, time.shortest, time.longest);
+        AudioPreprocessingConfig& run = config.audio_preprocessing;  // one pin's
+        if (run.feature_node_id != sounds.features.feature_node_id) continue;
+        run.spec.sample_rate = sounds.features.spec.sample_rate;
+        run.clip_samples = sounds.features.clip_samples;
+    }
 }
 
 std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,

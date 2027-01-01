@@ -89,6 +89,30 @@ std::shared_ptr<arrow::Table> TableAtHand(const std::vector<gui::MLNode>& nodes,
     return table;
 }
 
+// A layer that ends the steps of rows with their own lengths reads each row's
+// own steps, but for the plain operations of numbers: those over the steps, or
+// of a step by its place past the first, which every row has.
+bool LeavesOutPaddedSteps(const CompiledLayer& layer) {
+    switch (layer.type) {
+        case gui::NodeType::TensorSum:
+        case gui::NodeType::TensorMean:
+        case gui::NodeType::TensorMax:
+        case gui::NodeType::TensorMin:
+        case gui::NodeType::TensorProd:
+        case gui::NodeType::TensorVar:
+        case gui::NodeType::TensorStd: return false;
+        case gui::NodeType::TensorIndexSelect: {
+            const auto picked = layer.parameters.find("indices");
+            return picked != layer.parameters.end() && picked->second == "0";
+        }
+        default: return true;
+    }
+}
+
+// What a graph is compiled for while nobody has read the sounds: a length no
+// layer finds too short.
+constexpr int kSecondsNotKnown = 10;
+
 // More rows than this are read for a compile only when it is to train.
 constexpr int64_t kRowsReadWhileDrawing = 200000;
 
@@ -524,9 +548,7 @@ void BindSounds(const PinFormats* formats, const std::vector<gui::MLNode>& nodes
         AudioPreprocessingConfig& sound = found->second.features;
         if (formats && i < formats->times.size() && formats->times[i].rate > 0) {
             const PartReader::TimeOfRows& time = formats->times[i];
-            sound.spec.sample_rate = time.rate;
-            sound.clip_samples = time.longest;
-            found->second.shortest = time.shortest;
+            found->second.SetTime(time.rate, time.shortest, time.longest);
             const gui::MLNode* node = NodeById(nodes, sound.feature_node_id);
             const gui::MLNode& on = node ? *node : loader;
             if (std::string warning = EmptyMelBandsWarning(sound, time.rate); !warning.empty())
@@ -563,6 +585,8 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         field.pin_id = saved.ids[i];
         field.lengths_padded = !is_label && type->join == TypeOfData::Join::Fill;
         field.dtype = pin.stored_as.value_or(type->stored_as.front());
+        // Of a text it is known before the data is there, as a model read back for use needs it.
+        if (!is_label && pin.type == kTextType) field.pad_id = kSpeechTextPadId;
         const PinReach reach = field.pin_id >= 0 ? ReachOfPin(field.pin_id, nodes, links, kinds) : PinReach{};
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         config.fields.push_back(std::move(field));
@@ -708,6 +732,18 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
     if (formats) config.field_rows = formats->rows;
     if (formats && !formats->problem.empty()) Report(config, loader, formats->problem, errors::Data::ColumnTypeMismatch);
     BindSounds(formats.get(), nodes, loader, config);
+    if (formats && !formats->unread.empty() && purpose == GraphCompiler::Purpose::Training) {
+        const std::vector<size_t>& unread = formats->unread;
+        std::string names;
+        for (size_t i = 0; i < unread.size(); ++i) names += (i == 0 ? "" : i + 1 < unread.size() ? ", " : " and ") + Quoted(pins[unread[i]].name);
+        const bool sounds = std::any_of(unread.begin(), unread.end(), [&](size_t pin) { return pins[pin].type == kSoundType; });
+        config.issues.push_back({IssueLevel::Info, data_input.id, data_input.name,
+                                 "How long the rows of the pin" + std::string(unread.size() == 1 ? " " : "s ") + names +
+                                     " are is not known yet: the files that the table names have not been read" +
+                                     (sounds ? ", and the shapes here are those of " + std::to_string(kSecondsNotKnown) + " seconds of sound" : "") + ". Apply on " +
+                                     Quoted(data_input.name) + " reads them, and a run reads them before its first batch.",
+                                 errors::Compiler::GenericIssue});
+    }
     if (formats)
         for (const PinFormats::Shared& shared : formats->shared) {
             if (shared.in_several_parts == 0) continue;
@@ -738,7 +774,10 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
         }
         if (const SoundSteps* sounds = config.loader_pins.SoundsOf(pins[i].name)) {
             // How long the sounds are is not known, how wide a step is their node says.
-            shape = field.sample_shape = {purpose == GraphCompiler::Purpose::Training ? size_t{1} : size_t{0}, AudioFeatureBins(sounds->features)};
+            // A run reads them first, and refuses the ones that are too short for a layer.
+            const int rate = sounds->features.spec.sample_rate;
+            const size_t steps = static_cast<size_t>(AudioFeatureFrames(sounds->features, rate, int64_t{kSecondsNotKnown} * rate));
+            shape = field.sample_shape = {purpose == GraphCompiler::Purpose::Training ? steps : size_t{0}, AudioFeatureBins(sounds->features)};
             // The files are named by rows that the steps still make: whether they
             // can be read, and how long they are, is said before a run, not in it.
             if (field.role != FieldRole::Unwired && config.training_data_needs_pipeline_run && !table && purpose == GraphCompiler::Purpose::Training)
@@ -758,6 +797,10 @@ std::map<int, std::vector<size_t>> CompilePins(const SavedPins& saved, const std
             purpose == GraphCompiler::Purpose::Training)
             Report(config, loader, "The pin " + Quoted(pins[i].name) + " is as wide as the data, which the steps before the Data Split still have to "
                                    "make: run the pipeline once, then train.");
+        if (field.role != FieldRole::Unwired && as_wide_as_the_data && formats && purpose == GraphCompiler::Purpose::Training &&
+            std::find(formats->unread.begin(), formats->unread.end(), i) != formats->unread.end())
+            Report(config, loader, "The pin " + Quoted(pins[i].name) + " is as wide as the longest row of the data, which is not known before the files "
+                                   "that the table names are read: select Apply on " + Quoted(data_input.name) + ", then train.");
     }
     // Number lists that are all of one length are rows of one size: they may be
     // their own answer.
@@ -817,19 +860,17 @@ void CheckPinsAgainstModel(const gui::MLNode& loader, TrainingConfiguration& con
         for (size_t i = 0; i < config.layers.size() && i < paths.inputs.size(); ++i) {
             const CompiledLayer& layer = config.layers[i];
             if (paths.inputs[i].origin != field.pin_id || KeepsSequenceAxis(config, i)) continue;
-            switch (layer.type) {
-                case gui::NodeType::LSTM:
-                case gui::NodeType::GRU:
-                case gui::NodeType::RNN:
-                case gui::NodeType::ApplyMask:
-                case gui::NodeType::AttentivePool:
-                case gui::NodeType::LengthRegulator:
-                case gui::NodeType::DurationAverage:
-                case gui::NodeType::MonotonicAlignment:
-                case gui::NodeType::CrossAttention: continue;
-                default: break;
+            if (layer.type == gui::NodeType::PairedEmbeddings) continue;  // it says so itself (matching_pairs_compile)
+            if (spatial::IsGlobalPoolLayer(layer.type) ? BuildsSequencePoolModule(config, i) : ReadsAnyStepCount(config, layer.type, layer.parameters)) {
+                // It gives rows of one size, and counts what fills the shorter ones up.
+                if (!LeavesOutPaddedSteps(layer))
+                    config.issues.push_back({IssueLevel::Warning, layer.node_id, layer.name,
+                                             Quoted(layer.name) + " also reads the steps that fill up the shorter rows of the pin " + Quoted(field.name) +
+                                                 ", so a row's result changes with the rows beside it. A Global Avg / Max Pool and an Attentive Pool read "
+                                                 "each row's own steps only.",
+                                             errors::Compiler::TensorShapeMismatch});
+                continue;
             }
-            if (spatial::IsGlobalPoolLayer(layer.type) && BuildsSequencePoolModule(config, i)) continue;
             config.issues.push_back({IssueLevel::Error, layer.node_id, layer.name,
                                      Quoted(layer.name) + " needs rows of one length, and each row of the pin " + Quoted(field.name) +
                                          " has its own: " + wide +

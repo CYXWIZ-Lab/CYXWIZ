@@ -83,7 +83,7 @@ inline TrainingConfiguration RecordingsConfig(const Recordings& set, const Recor
     config.dataset_roles.policy.shuffle = run.split.shuffle;
     config.dataset_roles.policy.group_column = set.group;
     config.preprocessing.has_normalization = !run.normalize.empty();
-    if (!run.normalize.empty()) config.preprocessing.norm_statistics = run.normalize;
+    if (!run.normalize.empty()) config.preprocessing.norm_statistics = run.normalize, config.preprocessing.norm_part = kSpeechAudioField;
     LoaderPins& loader = config.loader_pins;
     loader.folder = PathText(set.folder);
     if (set.rate > 0) loader.readings["file"][kSampleRateReading] = std::to_string(set.rate);

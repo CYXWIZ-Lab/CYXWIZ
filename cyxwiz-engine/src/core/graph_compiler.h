@@ -699,6 +699,12 @@ struct SoundSteps {
     AudioPreprocessingConfig features;
     std::vector<int> node_ids;  // the nodes, in the order of the wires
     int64_t shortest = 0;       // of its sounds, in samples; 0: not known. The longest is features.clip_samples
+
+    void SetTime(int rate, int64_t shortest_of_them, int64_t longest) {
+        features.spec.sample_rate = rate;
+        features.clip_samples = longest;
+        shortest = shortest_of_them;
+    }
 };
 
 // How a table's named parts are read: the pins of the run's Data Loader, the

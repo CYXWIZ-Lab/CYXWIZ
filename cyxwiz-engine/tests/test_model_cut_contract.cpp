@@ -515,9 +515,9 @@ void CheckSpeech() {
     Check(c.losses.size() == 2 && c.losses[0].reads_target_lengths && c.losses[1].reads_target_lengths,
           "both losses read their targets' lengths");
     CheckCrossing("speech", c, "Regulator",
-                  {"activation 'Text embedding' [11,8] gradient -> 'Regulator'", "input durations [?] -> 'Regulator'",
+                  {"activation 'Text embedding' [11,8] gradient -> 'Regulator'", "input durations [11] -> 'Regulator'",
                    "activation 'Duration head' [11,1] -> 'Regulator'", "lengths text [] -> 'Regulator'",
-                   "lengths audio [] -> 'Regulator', 'Frames head'", "target audio [?] -> 'Frames head'"});
+                   "lengths audio [] -> 'Regulator', 'Frames head'", "target audio [14,12] -> 'Frames head'"});
     const auto aligner_config = test::paired_graph::Compile(AlignerGraph().g);
     Check(!aligner_config.HasErrors(), "the aligner graph compiles: " + ErrorsOf(aligner_config));
     const auto a = Describe("aligner", aligner_config);

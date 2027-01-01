@@ -502,7 +502,7 @@ void TestNormalize() {
     Model wrong = On("text: text(t); Labels: category(*label)");
     const int scaled = wrong.OnPin("text", T::Normalize, "Scale");
     wrong.Loss(T::CrossEntropyLoss, "Kind", wrong.After(wrong.After(scaled, T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read"), "Labels");
-    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales numbers and pictures"), "and is refused after a text:" + Errors(Compiled(wrong)));
+    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales numbers, pictures and the features of sounds"), "and is refused after a text:" + Errors(Compiled(wrong)));
 }
 
 void TestResume(const fs::path& work) {
@@ -897,7 +897,7 @@ void TestRefusals() {
     Refused(with(PictureWithText(), "picture: numbers(t); text: text(t); Labels: category(*label)"), "Loader", "holds 'a", "numbers read from words");
     Refused(with(PictureWithText(), "picture: point_cloud(p); text: text(t); Labels: category(*label)"), "Loader", "plugin", "a type whose plugin is not there");
     const std::string unread = Errors(Compiled(with(PictureWithText(), "picture: sound(p); text: text(t); Labels: category(*label)")));
-    Check(Has(unread, "[Loader] Pin 'picture' is Sound, which this program has no reader for"), "a type this program has no reader for:" + unread);
+    Check(Has(unread, "[Loader] The pin 'picture' of 'Loader': it gives sounds, and nothing says what is read of them"), "a pin of sounds without a node that says what is read of them:" + unread);
     Refused(with(PictureWithText(), "picture: tile(p); text: text(t) as=float32; Labels: category(*label)"), "Loader", "float32", "a type stored as what it cannot be");
 
     // Rows that cannot join: a number a character, and there are not as many.
@@ -915,6 +915,25 @@ void TestRefusals() {
     Model flat = On("text: number_list(d); y: numbers(y)");
     flat.Loss(T::MSELoss, "Error", flat.OnPin("text", T::Dense, "Out", {{"units", "1"}}), "y");
     Refused(flat, "Out", "needs rows of one length", "rows of their own lengths into a Dense");
+
+    // An operation over the steps, which reads what fills the shorter rows up, and two that do not.
+    const auto ended_by = [](T type, const Params& params) {
+        Model m = On("text: text(t); y: numbers(y)");
+        const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), type, "Middle", params);
+        m.Loss(T::MSELoss, "Error", m.After(read, T::Dense, "Out", {{"units", "1"}}), "y");
+        return Compiled(m);
+    };
+    const auto warned = [](const cyxwiz::TrainingConfiguration& config) {
+        return std::count_if(config.issues.begin(), config.issues.end(), [](const auto& issue) {
+            return issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == "Middle" && Has(issue.message, "also reads the steps that fill up the shorter rows of the pin 'text'");
+        });
+    };
+    const auto mean = ended_by(T::TensorMean, {{"dim", "0"}});
+    const Run averaged = Train(mean, 1);
+    Check(!mean.HasErrors() && warned(mean) == 1 && averaged.error.empty() && averaged.losses.size() == 1, "a Tensor Mean over the steps trains, and a warning says what it reads" + Errors(mean) + averaged.error);
+    const auto pool = ended_by(T::GlobalAvgPool, {}), first = ended_by(T::TensorIndexSelect, {{"dim", "0"}, {"indices", "0"}}), second = ended_by(T::TensorIndexSelect, {{"dim", "0"}, {"indices", "1"}});
+    Check(!pool.HasErrors() && !first.HasErrors() && warned(pool) == 0 && warned(first) == 0 && warned(second) == 1,
+          "none of a pool or of the first step, which every row has" + Errors(pool) + Errors(first));
 
     // Shares of a label that is not there.
     Model shares = ListAsInput();

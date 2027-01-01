@@ -138,8 +138,9 @@ std::vector<const gui::MLNode*> FeatureNodesAfter(int pin, const std::vector<gui
             const gui::MLNode* node = NodeById(nodes, link.to_node);
             if (!node) continue;
             if (IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end()) found.push_back(node);
-            if (IsRecordingStepNode(node->type) && !node->outputs.empty() &&
-                std::find(pins.begin(), pins.end(), node->outputs.front().id) == pins.end())
+            // Past an Audio Augmentation too: it is refused by itself.
+            const bool on_sounds = IsRecordingStepNode(node->type) || node->type == gui::NodeType::AudioAugmentation;
+            if (on_sounds && !node->outputs.empty() && std::find(pins.begin(), pins.end(), node->outputs.front().id) == pins.end())
                 pins.push_back(node->outputs.front().id);
         }
     }

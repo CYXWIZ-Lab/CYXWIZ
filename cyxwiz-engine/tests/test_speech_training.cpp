@@ -45,6 +45,7 @@
 #include "../src/core/executable_model.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/loss_node_types.h"
+#include "../src/core/model_memory_estimate.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/test_executor.h"
@@ -104,17 +105,17 @@ size_t Samples(size_t row) { return 2000 + 500 * (row % 4); }
 // Row r: speaker r % 3, a tone at that speaker's pitch, 0.25 to 0.44 s. With
 // `durations`, a durations column made with that spec: each character the
 // row's frames over its characters, the remainder on the last. The table's file.
-fs::path WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* durations = nullptr) {
+fs::path WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* durations = nullptr, int rate = kRate) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
     out << "file|text|speaker" << (durations ? "|durations" : "") << "\n";
     for (size_t r = 0; r < kTexts.size(); ++r) {
         const size_t speaker = r % kSpeakers.size();
         const std::string name = "wavs/r" + std::to_string(r) + ".wav";
-        cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate,
+        cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, rate,
                                  cyxwiz::test::Tone(Samples(r), 250.0 + 450.0 * static_cast<double>(speaker) +
                                                                     5.0 * static_cast<double>(r),
-                                                    kRate, 0.3));
+                                                    rate, 0.3));
         out << name << '|' << kTexts[r] << '|' << kSpeakers[speaker];
         if (durations) {
             const int64_t frames = cyxwiz::audio::FrameCount(*durations, static_cast<int64_t>(Samples(r)));
@@ -179,7 +180,8 @@ Run TrainSpeech(cyxwiz::TrainingConfiguration config, const fs::path& folder, co
     out.metrics = executor->GetMetrics();
     if (resume_from.empty()) {
         const auto snapshots = executor->LayerSnapshots();
-        Check(snapshots.size() == static_cast<size_t>(config.epochs), "one named capture per epoch");
+        if (out.metrics.terminal_status == "completed")
+            Check(snapshots.size() == static_cast<size_t>(config.epochs), "one named capture per epoch");
         for (const auto& snapshot : snapshots) {
             bool outputs = false, gradients = false;
             if (snapshot.capture) {
@@ -277,6 +279,93 @@ void CheckNamedDebug(cyxwiz::TrainingConfiguration local) {
     }
 }
 
+std::string NoteOf(const cyxwiz::TrainingConfiguration& config) {
+    for (const auto& issue : config.issues)
+        if (issue.level == cyxwiz::IssueLevel::Info && Has(issue.message, "have not been read")) return issue.message;
+    return {};
+}
+
+// Nobody has read the recordings when the graph is compiled: that opens none of
+// them and says what it does not know, and the run reads them, learns the same
+// and refuses in Compile's words what Compile would have refused.
+void TestSoundsNotReadYet(const fs::path& root) {
+    std::cout << "a graph that is compiled before its recordings are read\n";
+    const auto graph = [](const std::string& set, const paired::Params& loader = {}) {
+        paired::Params params = {{"batch_size", std::to_string(kBatch)}, {"epochs", "1"}};
+        for (const auto& [key, value] : loader) params[key] = value;
+        return paired::AcceptanceGraph("speaker", {}, "64", paired::PairedBase({{cyxwiz::kColumnReadingParameter, "{}"}}, set, {}, params));
+    };
+    const cyxwiz::test::LoadedTable unread("unread", WriteSet(root / "unread"));
+    const paired::Acceptance a = graph("unread");
+    const uint64_t read = cyxwiz::FilesReadSoFar();
+    const cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
+    const std::string note = NoteOf(config);
+    Check(!config.HasErrors() && note == "How long the rows of the pin 'audio' are is not known yet: the files that the table names have not been read, and the "
+                                         "shapes here are those of 10 seconds of sound. Apply on 'Speech' reads them, and a run reads them before its first batch.",
+          "Compile says what it does not know: " + note + paired::ErrorsOf(config));
+    Check(cyxwiz::FilesReadSoFar() == read, "and reads no recording");
+    const auto does_not_know = [](const cyxwiz::TrainingConfiguration& of) {
+        const std::vector<std::string> unknown = cyxwiz::EstimateTrainingMemory(of).not_counted;
+        return std::find(unknown.begin(), unknown.end(), "how long the rows of 'audio' are") != unknown.end();
+    };
+    Check(does_not_know(config), "the memory estimate names it as well");
+
+    // The same with a layer that leaves the shortest recording nothing.
+    paired::Acceptance narrow = graph("unread");
+    const int conv = narrow.g.Add(paired::T::Conv1D, "Wide conv", {{"filters", "4"}, {"kernel_size", "20"}, {"padding", "valid"}});
+    paired::InsertAfter(narrow.g, paired::NodeNamed(narrow.g, "Mel"), conv);
+    const cyxwiz::TrainingConfiguration too_wide = paired::Compile(narrow.g);
+    Check(!too_wide.HasErrors(), "a window that may be too wide is not refused before that is known: " + paired::ErrorsOf(too_wide));
+
+    const Run first = TrainSpeech(config, root / "unread_first");
+    Check(first.error.empty() && first.metrics.terminal_status == "completed" && first.trained, "the run reads them: " + first.metrics.terminal_reason + first.error);
+    if (!first.trained) return;
+    const cyxwiz::SoundSteps& found = first.trained->config.loader_pins.sounds.at("audio");
+    const cyxwiz::AudioPreprocessingConfig& made = first.trained->config.audio_preprocessing;
+    Check(found.features.spec.sample_rate == kRate && found.shortest == 2000 && found.features.clip_samples == 3500 && made.spec.sample_rate == kRate && made.clip_samples == 3500,
+          "what it found is in its record: " + std::to_string(made.spec.sample_rate) + " Hz, " + std::to_string(found.shortest) + " to " + std::to_string(made.clip_samples) + " samples");
+
+    const std::string run_says = TrainSpeech(too_wide, root / "unread_narrow").metrics.terminal_reason;
+    const std::string compile_says = paired::ErrorsOf(paired::Compile(narrow.g));
+    Check(Has(compile_says, "leaves the shortest recording of the pin 'audio' no step") && Has(run_says, "leaves the shortest recording of the pin 'audio' no step"),
+          "a run refuses what Compile refuses once they are read: " + run_says + " | " + compile_says);
+
+    const cyxwiz::TrainingConfiguration known = paired::Compile(a.g);
+    Check(NoteOf(known).empty() && known.audio_preprocessing.clip_samples == 3500 && !does_not_know(known), "the next Compile knows how long they are");
+    const Run second = TrainSpeech(known, root / "unread_second");
+    const Gap gap = Compare(first.parameters, second.parameters);
+    Check(gap.differ == 0 && gap.compared > 0, "and what it trains is the same model (" + std::to_string(gap.differ) + " of " + std::to_string(gap.compared) + " numbers differ)");
+
+    // A test reads recordings of another rate: no Compile has seen them.
+    const cyxwiz::test::LoadedTable faster("faster", WriteSet(root / "faster", nullptr, 2 * kRate));
+    cyxwiz::TestExecutor other(known, cyxwiz::DataRegistry::Instance().GetArrowDataset("faster"), "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
+    other.SetModel(first.model);
+    other.SetTrainedRun(*first.trained);
+    const std::string why = ThrownBy([&] { other.Test(kBatch); });
+    Check(Has(why, "the recordings are not read as the model's were (the recordings' sample rate is now 16000 Hz; the model trained with 8000 Hz)"),
+          "Run Test on a table of recordings of another rate is refused: " + why);
+
+    // Not one recording is there.
+    std::ofstream(root / "nowhere.csv", std::ios::binary) << "file|text|speaker\ngone0.wav|a|ann\ngone1.wav|b|bob\ngone2.wav|c|ann\ngone3.wav|d|bob\n";
+    const cyxwiz::test::LoadedTable nowhere("nowhere", root / "nowhere.csv");
+    const cyxwiz::TrainingConfiguration lost = paired::Compile(graph("nowhere").g);
+    const Run none = TrainSpeech(lost, root / "nowhere");
+    Check(!lost.HasErrors() && Has(none.metrics.terminal_reason + none.error, "No row of the Train part can be read"),
+          "a run whose recordings are not there says so: " + none.metrics.terminal_reason + none.error + paired::ErrorsOf(lost));
+
+    // Numbers that count in the sounds, as wide as the longest of the set: the model is built for that width.
+    paired::Graph timed = paired::DurationsGraph({{paired::T::MelSpectrogram, "Mel"}}, paired::PairedBase({}, "unread2", {}, {{cyxwiz::kPinsParameter, "text: text(text) shorter=set; audio: sound(file); durations: number_list(durations) as=int32 shorter=set"}}, paired::T::MSELoss));
+    cyxwiz::AudioPreprocessingConfig mel;
+    for (const auto& node : timed.nodes)
+        if (node.type == paired::T::MelSpectrogram) cyxwiz::ReadAudioFeatureNode(node, mel);
+    const cyxwiz::audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(mel, kRate);
+    const cyxwiz::test::LoadedTable counted("unread2", WriteSet(root / "unread2", &spec));
+    const cyxwiz::TrainingConfiguration wide = paired::Compile(timed);
+    const Run of_wide = TrainSpeech(wide, root / "unread_wide");
+    Check(!NoteOf(wide).empty() && !wide.HasErrors() && of_wide.metrics.terminal_status == "completed",
+          "what counts in sounds that were not read trains too: " + paired::ErrorsOf(wide) + of_wide.error + of_wide.metrics.terminal_reason);
+}
+
 void TestTrainResumeAndRunTest(const fs::path& work) {
     std::cout << "the acceptance graph trains, resumes and is tested\n";
     paired::Acceptance a = paired::AcceptanceGraph(
@@ -312,6 +401,7 @@ void TestTrainResumeAndRunTest(const fs::path& work) {
     scaled.preprocessing.has_normalization = true;
     scaled.preprocessing.norm_statistics = "per_bin";
     scaled.preprocessing.norm_node_name = "Scaling";
+    scaled.preprocessing.norm_part = "audio";
     const Run normalized = TrainSpeech(scaled, work / "scaled");
     const std::string shown = cyxwiz::audio_input_view::NormalizeState(
         "per_bin", "Scaling", normalized.trained ? &normalized.trained->config : nullptr, 0);
@@ -500,6 +590,7 @@ int main() {
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     try {
+        TestSoundsNotReadYet(root);
         {
             const cyxwiz::test::LoadedTable speech("speech", WriteSet(root / "speech"));
             TestTrainResumeAndRunTest(root / "runs");

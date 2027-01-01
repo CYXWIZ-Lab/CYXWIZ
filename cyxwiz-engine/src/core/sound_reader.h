@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -38,6 +39,7 @@ struct ColumnSounds {
     // file that is there.
     DataRegistry::AudioDatasetEntry entry;
     std::vector<uint32_t> of_row;  // each row's file, by its place in them; kNoName: it names none that is there
+    std::vector<std::pair<std::string, uint32_t>> of_name;  // each different cell's
 
     // Row `row`'s file, when it can be read; null: it cannot.
     const AudioManifestRow* Of(size_t row) const {
@@ -51,12 +53,19 @@ struct ColumnSounds {
 // inside it, with or without its extension, or the bare name of a file anywhere
 // under it. `rate`: the samples a second they are read at; 0: the rate most of
 // them have. Files not known yet are decoded once, on every core, and the last
-// few columns asked about are kept; `look_again`: a run's, which asks whether
-// the files are still the same. Throws for names that fit more than one file,
+// few columns asked about are kept; `look_again`: asks whether the files are
+// still the same. Who asks for sounds that another caller is reading waits for
+// them, so this is for a worker. Throws for names that fit more than one file,
 // for a relative name when no folder is known, and "stopped" when `progress`
-// ends it.
+// ends it, also while it waits; what was decoded until then is kept.
 std::shared_ptr<const ColumnSounds> SoundsOfColumn(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate,
                                                    const AudioManifestProgress& progress = {}, bool look_again = false);
+// What SoundsOfColumn knows of them, at once and on any thread: no file is
+// looked at. A column that names some of the files of one it knows is known too
+// (the rows that a Row Filter left), but not to read its sounds by. Null: they
+// were not read yet, or are being read. Throws what SoundsOfColumn threw, other
+// than "stopped", when it was asked last.
+std::shared_ptr<const ColumnSounds> KnownSoundsOfColumn(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate);
 // Why row `row` of `column` has no sound that can be read ("row 3 names
 // 'a.wav', which is not there"); empty when it has one.
 std::string WhyNoSound(const ColumnSounds& sounds, const arrow::ChunkedArray& column, size_t row);

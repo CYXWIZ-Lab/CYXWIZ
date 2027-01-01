@@ -87,7 +87,7 @@ public:
     size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
     void SetPhase(BatcherPhase phase) override { order_.SetPhase(phase); }
     bool HasPhase(BatcherPhase phase) const override { return !Part(phase).empty(); }
-    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(settings_.drop_last = drop_last); }
     void SetFlatten(bool /*flatten*/) override {}  // a part keeps its shape
 
     // Normalize's part of it, on the pin it scales: the loss reads its targets
@@ -98,6 +98,7 @@ public:
     // or fitted here, then the order of the rows is known.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                const std::function<bool()>& stopped = {}) override;
+    void TellRun(TrainingConfiguration& config) const override;
 
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     std::optional<std::vector<size_t>> PhaseItems() const override { return Part(order_.Phase()); }

@@ -87,7 +87,8 @@ Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers
         for (const CompiledFieldPin& field : config.fields) {
             if (field.role == FieldRole::Unwired) continue;
             out.parts += std::max<uint64_t>(1, ElementCount(field.sample_shape));
-            if (field.lengths_padded && field.sample_shape.empty())
+            const SoundSteps* const sounds = config.loader_pins.SoundsOf(field.name);
+            if (field.lengths_padded && (field.sample_shape.empty() || (sounds && sounds->shortest == 0)))
                 out.unknown.push_back("how long the rows of '" + field.name + "' are");
         }
     } else if (config.HasFields()) {

@@ -68,7 +68,10 @@ struct PinFormats {
         size_t row = 0;
         int32_t steps[2] = {};  // equal: the rows agree, and are filled up differently
     };
-    std::vector<std::optional<PartFormat>> pins;
+    std::vector<std::optional<PartFormat>> pins;  // also none for the unread ones
+    // The pins, also one that only another pin reads, whose rows take files that
+    // nobody has read yet (PartReaders::Unread). A run reads them.
+    std::vector<size_t> unread;
     std::vector<Apart> apart;      // two pins whose rows have steps, that do not agree
     // The things (pictures) a pin's rows hold, and how many of them are in more
     // than one part of the split.
@@ -86,9 +89,10 @@ struct PinFormats {
     };
     std::vector<TooFew> too_few;
     std::array<size_t, 3> rows{};  // in Train, Validation and Test
-    std::string left_out;          // why the first row that leaves its part cannot be read; empty: none does
     std::string problem;           // why the rows cannot be read
 };
+// Asked by Compile, on the screen's thread too: it opens no file a cell names and
+// waits for no one who does.
 std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& config,
                                                const std::shared_ptr<arrow::Table>& table, const std::string& label);
 
