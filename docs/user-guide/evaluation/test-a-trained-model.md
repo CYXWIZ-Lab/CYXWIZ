@@ -113,11 +113,15 @@ mode, for example), the output width (the last layer's units, the One-Hot
 node's count), a batch mix (mixup, cutmix), the Normalize node's settings, the
 Data Input's column roles or, for recordings, the feature node's settings (or
 whether there is one: a model trained on the raw waveform reads no features)
-and the recordings' sample rate or length. The message names the change, for example
+and the recordings' sample rate or length, and the Data Loader's pins, or the pin
+a loss learns. The message names the change, for example
 *The graph changed since training (the loss is now NLL; the model trained
 with CrossEntropy). Train again, or load the matching checkpoint.* It also
 refuses when the training data's Train rows now give other classes than the
 model trained on (*the training data changed since training*), naming both.
+A pin that reads every number column gives the model the columns by their place,
+so a table with other number columns, or the same in another order, is refused
+by the first that differs.
 
 A checkpoint keeps the run's classes, their numbering and its class weights
 (`preparation.json`, see [Checkpoints](../../reference/user-files.md#checkpoints)):

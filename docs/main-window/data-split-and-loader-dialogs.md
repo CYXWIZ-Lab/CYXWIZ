@@ -128,7 +128,7 @@ pictures and the other columns of the same rows.
 
 - A name without a drive or folder of its own is looked for beside the table's
   file: `pictures/001.png` is in the folder `pictures` next to the CSV.
-- The same file may be in many rows. It is read once.
+- The same file may be in many rows, with its name written in any way. It is read once.
 - The steps for pictures go **after the pin**, before the first layer: a
   **Resize** first (pictures of one batch need one size), then any crop, flip,
   color or filter step and **Normalize**. They change only what that pin gives.
@@ -227,7 +227,7 @@ each once, in order; only **Batch size to validate** changes their batches.
 | **Views of a row** | A row stands in its batch so many times, each copy with random changes of its own |
 | **Weight column** | A row is drawn as often as its number says: 2 twice as often as 1, 0 never. An epoch keeps its length. The column is not an input of the model |
 | **Similar lengths together** | Rows of about one length share a batch, so less of it is filler |
-| **Count by: Length** | A batch holds as many rows as fit **Length of a batch**, filler included, and never more than **Batch size** |
+| **Count by: Length** | A batch holds as many rows as fit **Length of a batch**, filler included, and never more than **Batch size**. With several pins a row is as long as the longest of them |
 
 Not every kind of data can follow each one. *Refused* means that the run stops
 before it trains and says what to change:
@@ -279,8 +279,11 @@ node where the fix is, when:
 | Its rows have lengths of their own and go into a layer that needs one size | End the steps with a recurrent layer or a pool, or set **shorter rows** to the longest of the set |
 | An Embedding has fewer rows than the pin has values or characters | Set the number the message names |
 | It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |
+| It gives recordings or their durations, and **cut after** has a number | Set it to *never*: recordings are read whole |
 | A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
 | It is the answer, and the model is given the same pin | Take one of the wires off |
+| It is the answer, and another pin gives the model the same column, which is not one of pictures | Take the column out of that pin |
+| It is the answer of a Cross Entropy Loss whose **class_weight** is *balanced*, and not the label | Set the weight to *none* or *manual*, or make its column the label: the weights count the label's classes |
 
 A graph with more pins than Data and Labels reads its table in memory, and takes
 its Validation and Test rows from the Data Split. Cross-validation, group

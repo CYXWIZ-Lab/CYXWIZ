@@ -11388,6 +11388,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     const std::string quoted = "'" + source.name + "'";
     const GraphKinds kinds = KindsOf([this](const gui::MLNode& node) { return IsModelNode(node); });
     std::vector<std::pair<std::string, PinReach>> reached;  // of the parts, in the pins' order
+    std::vector<std::vector<std::string>> named;            // the columns each reads
     const SavedPins saved = ReadRecordingPins(links, *field_node, config);
     const std::vector<DataPin>& pins = saved.loader.pins;
     config.loader_pins = saved.loader;
@@ -11442,6 +11443,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                      source.id, source.name, errors::Compiler::InvalidConnectivity);
         }
         reached.emplace_back(of.name, reach);
+        named.push_back(of.columns);
         speaker_wired = speaker_wired || (wired && reads(i, kCategoryType, columns.speaker));
         config.fields.push_back(std::move(field));
     }
@@ -11464,7 +11466,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                          node.name, errors::Compiler::InvalidConnectivity);
     }
 
-    BindTargetParts(reached, nodes, links, config);
+    BindTargetParts(reached, named, nodes, links, config);
     CheckPaddedTargets(nodes, links, config);
 
     // The Validation and Test rows come from the Data Split's ratios.

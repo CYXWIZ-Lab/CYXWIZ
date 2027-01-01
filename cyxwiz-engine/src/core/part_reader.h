@@ -279,5 +279,8 @@ std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source);
 
 // The step a Category pin fits (fitted_step.h): its values by class number.
 inline constexpr const char* kCategoryValues = "category_values";
+// The step of a pin of every number column: their names, in the order the model
+// learned them by.
+inline constexpr const char* kNumberColumns = "number_columns";
 
 }  // namespace cyxwiz

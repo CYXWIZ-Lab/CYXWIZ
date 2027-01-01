@@ -11,6 +11,7 @@
 #include "core/label_policy.h"
 #include "core/missing_columns.h"
 #include "core/part_reader.h"
+#include "core/path_text.h"
 
 #include <chrono>
 #include <cmath>
@@ -151,6 +152,13 @@ void TestCategory() {
 
     const std::string latin = Refusal([] { Loader(TableOf({{"who", Texts({"caf\xE9", "bar"})}}), "who: category(who)"); });
     Check(Has(latin, "not UTF-8"), "a value the model's file cannot hold is refused before the run, not at its first checkpoint: " + latin);
+    const std::string character = Refusal([] { Loader(TableOf({{"t", Texts({"caf\xE9", "bar"})}}), "t: text(t)", "", {}, [](PartSource& source) { source.encode = nullptr; }); });
+    Check(Has(character, "not UTF-8"), "and so is a character: " + character);
+    bool as_json = true;  // the first and last characters of each length, and bytes that only look like one
+    for (const char* bytes : {"\xC2\x80", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF"}) as_json = as_json && IsUtf8(bytes);
+    for (const char* bytes : {"\xC0\x80", "\xC1\xBF", "\xE0\x9F\xBF", "\xED\xA0\x80", "\xED\xBF\xBF", "\xF0\x8F\xBF\xBF", "\xF4\x90\x80\x80"}) as_json = as_json && !IsUtf8(bytes);
+    const std::string half = Refusal([] { Loader(TableOf({{"who", Texts({"\xED\xA0\x80", "bar"})}}), "who: category(who)"); });
+    Check(as_json && Has(half, "not UTF-8"), "UTF-8 is what the model's file takes: " + half);
 
     // The label: the run's classes, by the policy every batcher has.
     const auto table = TableOf({{"y", InChunks(Whole({2, 0, 1, 2}), 3)}, {"name", Texts({"dog", "cat", "dog", "cat"})}});
