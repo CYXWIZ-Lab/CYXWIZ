@@ -8783,6 +8783,16 @@ TrainingConfiguration GraphCompiler::CompileRun(
             break;
         }
     }
+    // A pin's pictures come as they are, and a Dense reads rows of numbers.
+    if (!config.HasErrors() && !config.loader_pins.pictures.empty()) {
+        for (const auto& layer : config.layers) {
+            if (layer.type != gui::NodeType::Dense || layer.input_shape.size() != 3) continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + layer.name + "' reads rows of numbers, and it gets pictures as height x width x channels: put a Flatten before it",
+                     layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+            break;
+        }
+    }
     MarkPictureNodes(config);
     if (!config.HasErrors()) {
         // A global pool ends a spatial ([H,W,C]) or Conv1D ([L,C]) section,
@@ -8813,14 +8823,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 continue;
             }
             if (sequence_section && sequence_section->close_index == i) continue;
-            const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
-                                           [&](const CompiledGraphNode& n) { return n.node_id == layer.node_id; });
+            // Behind the pins of a Data Loader ResolveSpatialSequentialHead says where it may stand.
+            if (config.HasFields() && layer.input_shape.size() == 3) continue;
             const bool after_spatial =
-                config.HasFields() ? node != config.graph_plan.nodes.end() && node->on_pictures
-                : i == 0           ? UsesSpatialSequentialInput(config)
-                                   : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
+                i == 0 ? UsesSpatialSequentialInput(config)
+                       : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
-            if ((!config.HasFields() && !UsesSpatialSequentialInput(config)) || !after_spatial) {
+            if (!UsesSpatialSequentialInput(config) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
                          layer.name + " pools each channel of an [H,W,C] or [L,C] sample, or each feature of a "
                          "sequence over its steps: place it after a convolution, pooling or normalisation layer "

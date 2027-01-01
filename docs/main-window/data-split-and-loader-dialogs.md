@@ -276,6 +276,8 @@ node where the fix is, when:
 | Its type cannot read a cell, or nothing here reads the type: a plugin is missing, or the type is a sound in a table | Choose another type |
 | It gives pictures, and no Resize sets their size | Put a **Resize** after the pin |
 | A step for pictures is behind a pin that gives none | Take the step off that pin, or set the pin's type to **Picture** |
+| A Dense gets its pictures as they are, height x width x channels | Put a **Flatten** or a global pool before it |
+| A merge joins numbers to pictures | Make a row of the pictures first, with a **Flatten** or a global pool |
 | Its rows have lengths of their own and go into a layer that needs one size | End the steps with a recurrent layer or a pool, or set **shorter rows** to the longest of the set |
 | An Embedding has fewer rows than the pin has values or characters | Set the number the message names |
 | It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |

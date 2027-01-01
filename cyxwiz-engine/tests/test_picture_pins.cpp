@@ -20,6 +20,7 @@
 #include "../src/core/label_policy.h"
 #include "../src/core/layer_capture.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/path_text.h"
 #include "../src/core/pins_batcher.h"
 #include "../src/core/project_cache_dir.h"
@@ -321,6 +322,11 @@ void TestCompiled() {
     const Run run = Train(lost, 1);
     Check(Has(run.error, "cannot be read") && Has(run.error, "nowhere"), "a run does, and names the first that is not there: " + run.error);
 
+    // The table's own file is not known, and its pictures' names are short.
+    Model placeless = PictureWithText();
+    placeless.g.Node(placeless.data).parameters.erase("file_path");
+    Refused(placeless, "Loader", "Write whole paths", "a picture whose folder nobody knows");
+
     // The data is not loaded yet.
     Model later = PictureWithText();
     later.g.Node(later.data).parameters["dataset_name"] = "not_loaded";
@@ -391,12 +397,51 @@ void TestTrains() {
     bool right = true;
     for (size_t i = 0; i < one.fields.at(0).values.NumElements(); ++i) right = right && std::abs(to[i] - (from[i] - mean[i % 3]) / deviation[i % 3]) < 1e-4f;
     Check(right, "with the numbers the node names");
-    for (const char* per : {"all", "channel"}) {
-        Model measured = m;
-        for (auto& node : measured.g.nodes)
-            if (node.name == "Scale") node.parameters = {{"statistics", "training"}, {"per_value", per}};
-        Learns(measured, std::string("with what it measured on the Train pictures (") + per + ")");
-    }
+}
+
+std::vector<float> Values(const cyxwiz::Tensor& t) { return {t.ReadData<float>(), t.ReadData<float>() + t.NumElements()}; }
+
+// Measured on the Train rows alone: each once, however often the order repeats
+// it, none whose picture is lost, and no random step counted.
+void TestNormalizeMeasured() {
+    std::vector<std::optional<std::string>> files;
+    for (int i = 0; i < kRows; ++i) files.push_back(i % 9 == 4 ? "lost" + std::to_string(i) + ".ppm" : PictureName(i % kPictures));
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(Rows()->SetColumn(0, arrow::field("file", arrow::utf8()), Texts(files)).ValueOrDie(), "picture_pins_some_lost");
+    for (const std::string per : {"one", "channel"})
+        for (const bool flipped : {false, true}) {
+            Model m = On(kPins, {}, {{"dataset_name", "picture_pins_some_lost"}});
+            m.g.Node(m.g.loader).parameters["balance_classes"] = "true";
+            m.g.Node(m.g.loader).parameters["balance_mode"] = "oversample";
+            int at = m.OnPin("picture", T::Resize, "Resize", kResize);
+            if (flipped) at = m.After(at, T::HorizontalFlip, "Flip");
+            at = m.After(at, T::Normalize, "Scale", {{"statistics", "training"}, {"per", per}});
+            at = m.After(m.After(at, T::Flatten, "Flat"), T::Dense, "Seen", {{"units", "6"}});
+            m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({at, Read(m)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+            auto config = Compiled(m);
+            const Run run = Train(config, 2);
+            const std::string what = "Normalize, per " + per + (flipped ? ", behind a random flip" : "");
+            if (!run.error.empty()) {
+                Check(false, what + " trains: " + run.error);
+                continue;
+            }
+            auto plain = config;
+            plain.preprocessing.has_normalization = false;
+            plain.loader_pins.pictures["picture"].changes.ops.clear();
+            const auto pins = Batches(plain);
+            pins->PrepareFittedSteps({}, true);
+            const auto values = Values(pins->GetSourceSamples(pins->Part(cyxwiz::BatcherPhase::Train))->fields.at(0).values);
+            const size_t several = per == "one" ? 1 : 3;
+            std::vector<double> mean(several, 0.0);
+            for (size_t i = 0; i < values.size(); ++i) mean[i % several] += static_cast<double>(values[i]) * static_cast<double>(several) / static_cast<double>(values.size());
+            const auto& measured = run.executor->GetConfig().preprocessing;
+            const std::vector<float> kept = several == 1 ? std::vector<float>{measured.norm_mean} : measured.norm_channel_mean;
+            bool right = kept.size() == several && measured.norm_measured_samples == pins->Part(cyxwiz::BatcherPhase::Train).size();
+            for (size_t k = 0; right && k < several; ++k) right = std::abs(kept[k] - mean[k]) < 2e-5;
+            Check(right, what + " has the mean of the " + std::to_string(measured.norm_measured_samples) + " Train rows that can be read");
+            const std::string refused = cyxwiz::TakeTrainedNormalization(measured, config.preprocessing);
+            Check(refused.empty(), what + " is kept with the model " + refused);
+            (void)Tests(config, run, "    and Run Test with it");
+        }
 }
 
 // A model on one batch of its graph's pins.
@@ -423,7 +468,6 @@ struct OnBatch {
     }
     cyxwiz::Tensor Forward() { return cyxwiz::ForwardStep(*model, config, step); }
 };
-std::vector<float> Values(const cyxwiz::Tensor& t) { return {t.ReadData<float>(), t.ReadData<float>() + t.NumElements()}; }
 
 // Every kind of weight's gradient against the change the weight makes.
 void Differentiates(const Model& m, const std::string& what) {
@@ -694,6 +738,16 @@ void TestScript() {
     const std::string pin = at == std::string::npos ? "?" : pools.substr(at + 20, pools.find(' ', at + 20) - at - 20);
     Check(Has(pools, ", " + pin + "], dim=1)"), "pictures join a layer's maps by channel: " + pin);
     Check(Has(pools, "nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())"), "a pool right on the pin is one over height and width");
+
+    // A Reshape right on the pin reads its rows, beside a convolution.
+    Model steps = On(kPins);
+    const int seen = steps.OnPin("picture", T::Resize, "Resize", kResize);
+    const int walk = steps.After(steps.After(seen, T::Reshape, "Wide", {{"shape", "4,16,3"}}), T::Reshape, "Pixel by pixel", {{"shape", "[64, 3]"}});
+    const int flat = steps.After(steps.After(seen, T::Conv2D, "Look", Kernels("2")), T::Flatten, "Flat");
+    const int lines = steps.After(flat, T::Reshape, "Line by line", {{"shape", "8,16"}});
+    const Params last = {{"hidden_size", "4"}, {"return_sequences", "false"}};
+    steps.Loss(T::CrossEntropyLoss, "Kind", steps.After(steps.Join({steps.After(walk, T::LSTM, "Walk", last), steps.After(lines, T::LSTM, "Read", last), Read(steps)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    Differentiates(steps, "a pin read by a convolution and, pixel by pixel, by a recurrent layer");
 }
 
 void TestSamePicture() {
@@ -783,6 +837,30 @@ void TestRefusals() {
     const int lost = inside.After(dense, T::Grayscale, "Grey");
     inside.Loss(T::CrossEntropyLoss, "Kind", inside.After(inside.Join({lost, Read(inside)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
     Check(Has(Errors(Compiled(inside)), "[Grey] 'Grey' changes pictures before the model reads them"), "a picture step inside the model is refused:" + Errors(Compiled(inside)));
+
+    // What a layer of pictures and a layer of rows cannot take.
+    const auto with_text = [](Model& m, int seen) {
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({seen, Read(m)}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    };
+    for (const bool alone : {false, true}) {
+        Model whole = On(kPins);
+        const int straight = whole.After(whole.OnPin("picture", T::Resize, "Resize", kResize), T::Dense, "Straight", {{"units", "3"}});
+        if (alone) whole.Loss(T::CrossEntropyLoss, "Kind", straight, "Labels");
+        else with_text(whole, straight);
+        Refused(whole, "Straight", "put a Flatten before it", alone ? "a Dense on the model's one picture" : "a Dense on a picture beside a text");
+    }
+    Model gate = On(kPins);
+    const int look = gate.After(gate.OnPin("picture", T::Resize, "Resize", kResize), T::Conv2D, "Look", Kernels("4"));
+    const int scale = gate.After(gate.After(gate.After(look, T::GlobalAvgPool, "Squeeze"), T::Dense, "Excite", {{"units", "4"}}), T::Reshape, "As channels", {{"shape", "[1, 1, 4]"}});
+    const int times = gate.Add(T::Multiply, "Times");
+    gate.g.Link(look, times, 0, 0);
+    gate.g.Link(scale, times, 0, 1);
+    with_text(gate, gate.After(times, T::GlobalAvgPool, "Seen"));
+    Refused(gate, "As channels", "'Times' rows of numbers, and its other inputs are pictures", "numbers joined to pictures");
+    Model again = On(kPins);
+    const int flat = again.After(again.OnPin("picture", T::Resize, "Resize", kResize), T::Flatten, "Flat");
+    with_text(again, again.After(again.After(again.After(flat, T::Reshape, "Back", {{"shape", "[8, 8, 3]"}}), T::Conv2D, "Look", Kernels("4")), T::GlobalAvgPool, "Seen"));
+    Refused(again, "Look", "no picture reaches it", "a convolution on rows made of a picture");
 }
 
 }  // namespace
@@ -800,6 +878,7 @@ int main() {
         TestCompiled();
         TestStepsOfAPin();
         TestTrains();
+        TestNormalizeMeasured();
         TestOverHeightAndWidth();
         TestResume();
         TestRunTest();
