@@ -33,7 +33,7 @@ The **Manipulation** group of the node palette has 26 nodes: 22 run, 4 cannot ru
 | [Polynomial Features](../manipulation/polynomial-features.md) | Runs | Generate polynomial features for one numeric column. |
 | [Rename Columns](../manipulation/rename-columns.md) | Runs | Rename one or more columns. |
 | [Row Appender](../manipulation/row-appender.md) | Runs | Append rows from multiple tables (UNION) |
-| [Row Filter](../manipulation/row-filter.md) | Runs | Filter rows by condition. |
+| [Row Filter](../manipulation/row-filter.md) | Runs | Keeps the rows a condition is true for. |
 | [Row to Column Names](../manipulation/row-to-column-names.md) | Runs | Promote a row to column headers. |
 | [Rule Engine](../manipulation/rule-engine.md) | Runs | Apply if-then-else rules to create/modify columns. |
 | [Sorter](../manipulation/sorter.md) | Runs | Sort rows. |

@@ -29,7 +29,7 @@ Absolute-error loss for same-shaped regression values. A padded target (a paired
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Predictions** | Tensor | Yes | 1 | Numeric model predictions |
-| **Targets** | Labels | Yes | 1 | Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1) |
+| **Targets** | Labels | Yes | 1 | Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1) |
 
 ## Outputs
 

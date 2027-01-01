@@ -117,6 +117,7 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
 - `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger

@@ -17,7 +17,7 @@ The **Data Pipeline** group of the node palette has 2 nodes: all run.
 
 | Node | Status | What it does |
 | --- | --- | --- |
-| [Data Loader](../data-pipeline/data-loader.md) | Runs | Creates runtime batchers from resolved dataset partitions. |
+| [Data Loader](../data-pipeline/data-loader.md) | Runs | Gives the model its batches: a pin for each column it uses. |
 | [Data Split](../data-pipeline/data-split.md) | Runs | Resolves train, validation, and held-out test partition policy. |
 
 [All nodes](../index.md)
