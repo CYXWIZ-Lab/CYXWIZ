@@ -709,6 +709,10 @@ void TestExport() {
              {Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::MSELoss, 4), "(list,)", "criterion(output, list.view_as(output))"},
              // Each value beside its own: torch's layers hold a picture's channels first.
              {OfPictures([](Model& m, int from) { return m.After(m.After(from, T::Conv2D, "Draw", Filters(3)), T::Flatten, "Flat"); }), "(data,)", "criterion(output, data.flatten(1).view_as(output))"},
+             {OfPictures([](Model& m, int from) {
+                  const int scaled = m.After(from, T::Normalize, "Scale", {{"statistics", "manual"}, {"mean", "0.5"}, {"std", "0.25"}});
+                  return m.After(m.After(scaled, T::Reshape, "As it is", {{"shape", "4, 5, 3"}}), T::Conv2D, "Draw", Filters(3));
+              }), "(data,)", "criterion(output, data.movedim(1, -1).reshape(data.size(0), *[4, 5, 3]).permute(0, 3, 1, 2).view_as(output))"},
              {OfRows([](Model& m, int from) { return m.After(from, T::Conv2D, "Draw", Filters(3)); }), "(data,)", "criterion(output, data.reshape(data.size(0), *[1, 2, 3]).permute(0, 3, 1, 2).view_as(output))"}}) {
         const std::string script = code(graph);
         Check(Has(script, "for batch_idx, " + batch) && Has(script, compared), "a script compares " + batch + " with what the model makes of it " + error + Loop(script));

@@ -2134,8 +2134,8 @@ bool GraphCodeExporter::LearnsData(const MLNode& loss) const {
 std::string GraphCodeExporter::ComparedTarget(const MLNode& loss, const ModelSource& prediction, const std::string& part,
                                               const std::string& target) const {
     bool picture = LearnsData(loss);
-    // The target as the layers hold a picture: a table's rows are laid out as
-    // the model's first Reshape lays them out.
+    // The target as the layers hold a picture: the model's first Reshape lays
+    // out the rows it reads, and so the target.
     std::string pictured = target;
     for (const MLNode& node : nodes_) {
         if (!picture || (node.type != NodeType::Reshape && node.type != NodeType::View) || node.inputs.empty()) continue;
@@ -2143,7 +2143,7 @@ std::string GraphCodeExporter::ComparedTarget(const MLNode& loss, const ModelSou
         const MLNode* from = link ? FindNodeById(link->from_node) : nullptr;
         const std::string shape = CsvToPythonListLiteral(GetParamOrDefault(node, "shape", "-1"), "-1");
         if (from && (from->type == NodeType::DataLoader || from->type == NodeType::Normalize) && std::count(shape.begin(), shape.end(), ',') == 2)
-            pictured = target + ".reshape(" + target + ".size(0), *" + shape + ").permute(0, 3, 1, 2)";
+            pictured = target + (ReadsFeatureMap(node) ? ".movedim(1, -1)" : "") + ".reshape(" + target + ".size(0), *" + shape + ").permute(0, 3, 1, 2)";
     }
     if (named_source_) {
         std::vector<std::string> pins;
