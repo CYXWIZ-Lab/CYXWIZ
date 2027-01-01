@@ -7201,13 +7201,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             const int dim = spatial::ParseIntParam(node->parameters, "dim", 1);
             const int split_size = spatial::ParseIntParam(node->parameters, "split_size", 1);
             const auto axis = sample_axis(dim, current_shape.size());
-            if (spatial::IsSpatialLayer(config.layers.empty() ? gui::NodeType::Dense
-                                                              : config.layers.front().type) &&
-                current_shape.size() == 3) {
-                AddIssue(config, IssueLevel::Error,
-                         "Split runs on rows; in a CNN split after Flatten",
-                         node->id, node->name, errors::Compiler::TensorShapeMismatch);
-            } else if (!axis) {
+            if (!axis) {
                 AddIssue(config, IssueLevel::Error,
                          "Split dim " + std::to_string(dim) + " is outside the input [" +
                              ShapeListText(current_shape) + "]",
@@ -8773,6 +8767,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             break;
         }
     }
+    MarkPictureNodes(config);
     if (!config.HasErrors()) {
         // A global pool ends a spatial ([H,W,C]) or Conv1D ([L,C]) section,
         // or pools a sequence's steps (sequence_pool_layers.h).
@@ -8802,11 +8797,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 continue;
             }
             if (sequence_section && sequence_section->close_index == i) continue;
+            const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                           [&](const CompiledGraphNode& n) { return n.node_id == layer.node_id; });
             const bool after_spatial =
-                i == 0 ? UsesSpatialSequentialInput(config)
-                       : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
+                config.HasFields() ? node != config.graph_plan.nodes.end() && node->on_pictures
+                : i == 0           ? UsesSpatialSequentialInput(config)
+                                   : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
-            if (!UsesSpatialSequentialInput(config) || !after_spatial) {
+            if ((!config.HasFields() && !UsesSpatialSequentialInput(config)) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
                          layer.name + " pools each channel of an [H,W,C] or [L,C] sample, or each feature of a "
                          "sequence over its steps: place it after a convolution, pooling or normalisation layer "
@@ -8816,7 +8814,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             }
         }
     }
-    if (!config.HasErrors() && UsesSpatialSequentialInput(config)) {
+    if (!config.HasErrors()) {
         try {
             ResolveSpatialSequentialHead(config);
         } catch (const std::invalid_argument& error) {

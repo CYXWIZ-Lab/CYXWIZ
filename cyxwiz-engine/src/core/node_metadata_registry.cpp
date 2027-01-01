@@ -4240,7 +4240,7 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
          {"Output 2", PinType::Tensor, false, "The remaining entries along dim (may stay unconnected)"}},
         {{"split_size", "int", "2", "Entries in Output 1; Output 2 takes the rest", {}, "1-1048576",
           "Split size", "Split", true, false},
-         {"dim", "int", "1", "Batched dimension to split (1 = features; 0, the batch, is refused)", {}, "",
+         {"dim", "int", "1", "Batched dimension to split (1 = features; 3 = the channels of [batch, height, width, channel] pictures; 0, the batch, is refused)", {}, "",
           "Dimension", "Split", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4251,14 +4251,15 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
         "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds "
         "directly, with no layer between them, is refused, and Properties says what to rewire. "
         "Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 "
-        "(the channels side by side, when every branch keeps the same steps of every row).",
+        "(the channels side by side, when every branch keeps the same steps of every row). Branches of Conv2D layers join "
+        "their channels with dim = 3.",
         "Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
         {{"dim", "int", "1", "Batched dimension the inputs are joined on; they must agree on every other one. 1: the "
-          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: "
-          "the last dimension", {}, ""}},
+          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; 3: the "
+          "channels of [batch, height, width, channel] pictures; -1: the last dimension", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     // Add, Multiply and Average of branches on steps (sequence_paths.cpp

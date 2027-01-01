@@ -3137,9 +3137,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     if (source.node) parts.push_back(read(source));
                 std::string expr;
                 if (node->type == NodeType::Concatenate) {
+                    std::string dim = GetParamOrDefault(*node, "dim", "1");
+                    // Pictures are [batch, height, width, channel] for the node,
+                    // and torch's layers hold them channels first.
+                    const int at = ReadsFeatureMap(*node) ? spatial::ParseIntParam(node->parameters, "dim", 1) : 0;
+                    if (const int axis = at < 0 ? at + 4 : at; axis >= 1 && axis <= 3) dim = axis == 3 ? "1" : std::to_string(axis + 1);
                     expr = "torch.cat([";
                     for (size_t i = 0; i < parts.size(); ++i) expr += (i ? ", " : "") + parts[i];
-                    expr += "], dim=" + GetParamOrDefault(*node, "dim", "1") + ")";
+                    expr += "], dim=" + dim + ")";
                 } else {
                     const std::string op = node->type == NodeType::Multiply ? " * " : " + ";
                     for (size_t i = 0; i < parts.size(); ++i) expr += (i ? op : std::string()) + parts[i];

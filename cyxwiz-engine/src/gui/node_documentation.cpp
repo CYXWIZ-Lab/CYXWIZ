@@ -1448,12 +1448,12 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "branch; merge the branches again with Concatenate, Add, Multiply or Average.",
         {
             {"split_size", "Entries in Output 1 (at least 1, less than the dimension's size)"},
-            {"dim", "Batched dimension to split: 1 = features, -1 = last; 0 (the batch) is refused"}
+            {"dim", "Batched dimension to split: 1 = features, 3 = the channels of pictures, -1 = last; 0 (the batch) is refused"}
         },
         {
             "An unused output passes a zero gradient back",
             "Inverse of Concatenate on the same dim",
-            "In a CNN, split after Flatten"
+            "Among convolutions, dim 3 gives each branch some of the channels"
         },
         "Shape Operations"
     };
@@ -1465,12 +1465,13 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "All tensors must have same shape except in the concat dimension.",
         "Common for skip connections (DenseNet) and merging branches.",
         {
-            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, -1 the last"}
+            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, 3 the channels of pictures, -1 the last"}
         },
         {
             "Use for DenseNet-style skip connections",
             "Increases channel count",
-            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row"
+            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row",
+            "Conv2D branches: dim 3 puts their channels side by side, when their height and width agree"
         },
         "Merge Operations"
     };

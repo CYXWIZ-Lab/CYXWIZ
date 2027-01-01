@@ -1376,6 +1376,13 @@ void CheckPoolsAndUnwrittenLayers() {
     Check(Contains(merged_code, "nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten())") &&
               !Contains(merged_code, "x.mean(dim=1)"),
           "GlobalAvgPool after a Concatenate and an Identity of feature maps: a feature-map pool");
+    const auto joined = [&](const char* dim) {
+        for (auto& node : merged.nodes)
+            if (node.id == join) node.parameters["dim"] = dim;
+        return PyTorchOf(merged);
+    };
+    Check(Contains(joined("3"), "], dim=1)") && Contains(joined("-1"), "], dim=1)") && Contains(joined("1"), "], dim=2)"),
+          "a Concatenate of pictures: their channels (dim 3) come first in torch, their height (dim 1) after them");
 
     Graph image_rows;
     const int image_data = image_rows.Add(gui::NodeType::DataInput, "Images", {{"shape", "[8, 8, 3]"}});

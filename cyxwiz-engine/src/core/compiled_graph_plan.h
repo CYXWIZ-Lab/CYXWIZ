@@ -31,6 +31,10 @@ struct CompiledGraphNode {
     // 251.16: a Length Regulator's Predicted durations): a layer with several
     // inputs runs with an empty tensor there when nothing is wired.
     std::vector<int> optional_input_pin_ids{};
+    // It runs on pictures, [H, W, C, N]: a layer over height and width, a layer
+    // or a merge among them, the Flatten or global pool that makes rows of them
+    // (MarkPictureNodes).
+    bool on_pictures{};
 };
 
 struct CompiledGraphEdge {
@@ -44,6 +48,11 @@ struct CompiledGraphEdge {
     // layer that reads steps reads the data itself. Empty: the pin's tensor as
     // it is. One [L, C] for the whole plan.
     std::vector<size_t> rows_as_steps{};
+    // Rows as pictures (TOFIX222): the edge gives its node the rows [N, H, W, C]
+    // of a part of the batch as [H, W, C, N], this [H, W, C]. Set where a layer
+    // over height and width reads that part, or a node beside one does
+    // (MarkPictureNodes). Empty: the pin's tensor as it is.
+    std::vector<size_t> rows_as_picture{};
 };
 
 // What Compile bound a part of the batch to (TOFIX251 251.13, TOFIX222): a Data

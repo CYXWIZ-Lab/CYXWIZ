@@ -475,8 +475,8 @@ private:
         for (const auto& [i, u] : unit_of_layer_) {
             const CompiledLayer& layer = config_.layers[i];
             Width channels;
-            if (spatial_head && i < spatial_head->input_shapes.size() && spatial_head->input_shapes[i].size() == 3)
-                channels = Known(spatial_head->input_shapes[i][2]);
+            if (spatial_head && spatial_head->Inside(i) && spatial_head->layers[i].sample.size() == 3)
+                channels = Known(spatial_head->layers[i].sample[2]);
             if (section && i < section->input_shapes.size() && section->input_shapes[i].size() == 2 &&
                 (layer.type == T::Conv1D || IsSequenceSectionBatchNorm(*section, i)))
                 channels = Known(section->input_shapes[i][1]);
