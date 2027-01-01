@@ -7,7 +7,9 @@
 #include <imgui.h>
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace cyxwiz::model_images {
@@ -31,6 +33,11 @@ std::function<ImVec4(size_t)> InputPixels(const std::vector<float>& values, size
 
 // A model input as a picture about `side` px wide.
 Rgba InputPicture(const std::vector<float>& values, size_t height, size_t width, size_t channels, int side);
+
+// The pictures in a row, their tops on one line, `gap` px of `between` apart.
+Rgba SideBySide(std::span<const Rgba> pictures, int gap, const ImVec4& between);
+// False when the file cannot be written.
+bool SavePng(const Rgba& picture, const std::filesystem::path& path);
 
 // An OpenGL texture of a picture (0 when empty); free it with ReleaseTexture.
 unsigned int Upload(const Rgba& picture);

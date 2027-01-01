@@ -161,6 +161,7 @@ private:
     SoundGalleryView* recordings_ = nullptr;
     bool samples_shown_ = false;             // drawn in this frame
     bool prepare_shown_ = false;
+    bool results_shown_ = false;
     std::unique_ptr<MissingView> missing_;
     std::unique_ptr<OutliersView> outliers_;
     std::unique_ptr<CorrelationView> correlation_;

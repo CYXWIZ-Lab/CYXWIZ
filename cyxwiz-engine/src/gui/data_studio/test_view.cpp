@@ -11,6 +11,7 @@
 #include "../../core/file_dialogs.h"
 #include "../../core/project_manager.h"
 #include "../../core/test_results_export.h"
+#include "../../core/test_rows_table.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -20,8 +21,6 @@
 #include "../model_images.h"
 #include "../pair_scores_view.h"
 #include "../../core/test_predictions_metrics.h"
-
-#include <arrow/compute/api.h>
 
 #include <cyxwiz/data_transform.h>
 
@@ -35,6 +34,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -118,7 +118,7 @@ ImVec4 TestToneColour(test_report::Tone tone) {
     return t.text_dim;
 }
 
-void TestView::SetResults(TestingMetrics results) {
+void TestView::SetResults(TestingMetrics results, std::shared_ptr<TestedRows> rows) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (test_report::IsFailedRun(results)) {
         // The last successful results stay (and stay what Comparison compares).
@@ -127,6 +127,7 @@ void TestView::SetResults(TestingMetrics results) {
     } else {
         if (has_results_) comparison_ = test_report::CompareRuns(results_, results);
         results_ = std::move(results);
+        results_rows_ = std::move(rows);
         has_results_ = true;
         failure_.clear();
     }
@@ -209,6 +210,8 @@ void TestView::Rebuild() {
     keep_message_.clear();  // it spoke of the results before these
     by_value_.SetRows(nullptr);
     row_errors_loaded_ = false;
+    row_errors_.Leave();
+    row_shown_ = -1;
     if (!m) {
         view_ = test_report::View{};
         return;
@@ -287,7 +290,9 @@ void TestView::Render() {
             section("Predictions###predictions", [&] { RenderPredictions(*m); });
         } else if (m->regression_mode) {
             section("Plots###plots", [&] { RenderRegressionPlots(*m); });
-            section("Predictions###predictions", [&] { RenderRegressionRows(*m); });
+            if (!m->row_errors.empty()) section("Errors###row_errors", [&] { RenderRowErrors(*m); });
+            section("Predictions###predictions", [&] { RenderRegressionRows(*m); },
+                    go_to_row_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
         }
         if (!m->causal_lm_mode && (m->regression_mode ? !m->regression_truth.empty() : !m->ground_truth.empty())) {
             section("By column value###by_value", [&] {
@@ -1115,13 +1120,24 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
     ImGui::EndTable();
 }
 
+// Each row's error, its picture or its columns, for a model whose answer is a row.
+void TestView::RenderRowErrors(const TestingMetrics& m) {
+    row_errors_.show_in_table = [this](int row) {
+        row_shown_ = row;
+        go_to_row_ = true;
+    };
+    const bool latest = source_ == Source::Latest;
+    row_errors_.Render({m, view_.largest_errors, shown_version_, latest ? results_rows_ : nullptr,
+                        source_ == Source::Kept ? "A kept test holds its rows' errors, not the rows: run the test again to see them beside the model's answers."
+                        : latest                ? "The rows of this test cannot be read again."
+                                                : "The table holds the rows' errors, not the rows: run the test to see them beside the model's answers."});
+}
+
 void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
-                             m.regression_truth.size() % width == 0
-                         ? m.regression_truth.size() / width
-                         : 0;
+    size_t samples = test_report::RowsWithValues(m);
+    const bool go = std::exchange(go_to_row_, false);
     // Rows with an error of their own; their values are not kept when each has
     // many (regression_note).
     const bool row_errors = !m.row_errors.empty();
@@ -1151,11 +1167,19 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const bool largest = regression_rows_mode_ == 1 && view_.largest_errors.size() == samples;
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(samples));
+    int go_to = -1;  // the line of the row Errors showed
+    if (go) {
+        const std::vector<int>& order = view_.largest_errors;
+        go_to = largest ? static_cast<int>(std::find(order.begin(), order.end(), row_shown_) - order.begin()) : row_shown_;
+        clipper.IncludeItemByIndex(go_to);
+    }
     while (clipper.Step()) {
         for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
             const size_t i = largest ? static_cast<size_t>(view_.largest_errors[static_cast<size_t>(r)]) : static_cast<size_t>(r);
             ImGui::TableNextRow();
+            if (static_cast<int>(i) == row_shown_) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ui::ToU32(t.selection));
             ImGui::TableNextColumn();
+            if (r == go_to) ImGui::SetScrollHereY();
             ImGui::Text("%zu", i);
             if (by_dataset) {
                 ImGui::TableNextColumn();
@@ -1184,10 +1208,7 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
 void TestView::RenderRegressionPlots(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    const size_t samples = width && m.regression_truth.size() == m.regression_predictions.size() &&
-                                   m.regression_truth.size() % width == 0
-                               ? m.regression_truth.size() / width
-                               : 0;
+    const size_t samples = test_report::RowsWithValues(m);
     if (samples == 0) {
         Wrapped(t.text_dim, m.regression_note.empty() ? "No rows were kept for this run." : m.regression_note);
         return;
@@ -1313,6 +1334,7 @@ void TestView::RenderFooter(const TestingMetrics& m) {
         ImGui::Spacing();
         if (ui::DangerButton("Clear")) {
             results_ = TestingMetrics();
+            results_rows_.reset();
             comparison_ = {};
             has_results_ = false;
             failure_.clear();
@@ -1527,24 +1549,10 @@ void TestView::RenderErrors(const TestingMetrics& m) {
         explain_sample(first);
     ImGui::SameLine();
     if (ui::SecondaryButton("Save the wrong rows as a table")) {
-        std::shared_ptr<arrow::Table> rows = PredictionsTableFromMetrics(m);
-        if (rows) {
-            arrow::Int64Builder indices;
-            for (int i : view_.mistakes) (void)indices.Append(i);
-            std::shared_ptr<arrow::Array> take;
-            (void)indices.Finish(&take);
-            auto taken = arrow::compute::Take(rows, take);
-            if (taken.ok()) {
-                const auto table = taken->table();
-                DataRegistry::Instance().RegisterArrowTable(table, "test_wrong_rows");
-                errors_message_ = "Saved " + FormatCompiledCount(table->num_rows()) +
-                                  " wrong rows as the session table 'test_wrong_rows' (Data Studio lists it).";
-            } else {
-                errors_message_ = "Could not take the wrong rows: " + taken.status().ToString();
-            }
-        } else {
-            errors_message_ = "This run kept no rows to save.";
-        }
+        errors_message_ = SaveTestRows(m, view_.mistakes, "test_wrong_rows");
+        if (errors_message_.empty())
+            errors_message_ = "Saved " + FormatCompiledCount(static_cast<long long>(view_.mistakes.size())) +
+                              " wrong rows as the session table 'test_wrong_rows' (Data Studio lists it).";
     }
     if (!errors_message_.empty()) Wrapped(t.text_dim, errors_message_);
 

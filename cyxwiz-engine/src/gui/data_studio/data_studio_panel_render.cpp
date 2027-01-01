@@ -54,10 +54,11 @@ void SameLineOrWrap(float width, float right_edge) {
 void DataStudioPanel::Render() {
     if (query_editor_) query_editor_->RenderWindows();
     if (text_) text_->RenderWindows();  // the word map (Explore > Text > Embeddings)
-    samples_shown_ = prepare_shown_ = false;
+    samples_shown_ = prepare_shown_ = results_shown_ = false;
     if (visible_) RenderWindow();
     if (!samples_shown_) samples_->Leave();
     if (!prepare_shown_) prepare_->Leave();
+    if (!results_shown_ && results_) results_->Leave();
 }
 
 void DataStudioPanel::RenderWindow() {
@@ -354,7 +355,10 @@ void DataStudioPanel::RenderJobBody() {
             }
             break;
         case studio::Job::Publish: if (publish_) publish_->Render(); break;
-        case studio::Job::Results: if (results_) results_->Render(); break;
+        case studio::Job::Results:
+            results_shown_ = true;
+            if (results_) results_->Render();
+            break;
     }
 }
 
