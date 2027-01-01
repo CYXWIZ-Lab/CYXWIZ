@@ -262,7 +262,13 @@ void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector
         const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
         if (!loss || !target || ComparesRows(*loss, nodes, links)) continue;
         const auto reduction = loss->parameters.find("reduction");
-        if (!LossReadsTargetLengths(loss->type)) {
+        if (!LossReadsTargetLengths(loss->type) && target->type == kNumberListType) {
+            // So for lists of one length too: which those are is not known yet.
+            Report(config, *loss,
+                   "'" + loss->name + "' does not learn number lists, whatever their lengths, and the pin '" + target->name +
+                       "' gives one a row: choose an MSE, L1, Smooth L1 or Huber Loss, or give each number a column of its own "
+                       "and the pin the type Numbers");
+        } else if (!LossReadsTargetLengths(loss->type)) {
             const std::string after = target == config.SoundField()      ? "frames"
                                       : config.loader_pins.OfTable()     ? "own steps"
                                                                          : "text";

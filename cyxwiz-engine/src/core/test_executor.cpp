@@ -8,6 +8,7 @@
 #include "spatial_sequential_head.h"
 #include "classification_decision.h"
 #include "input_as_answer.h"
+#include "part_reader.h"
 #include "label_policy.h"
 #include "model_builder.h"
 #include "training_pass.h"
@@ -349,6 +350,17 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         spdlog::info("TestExecutor: stopped while the data was being prepared");
         if (complete_cb) complete_cb(GetMetrics());
         return;
+    }
+    // The model knows a table's columns by their place: others, or the same in
+    // another order, would be tested as the ones it learned. A run that kept no
+    // names, and rows that give none, are tested as before.
+    const FittedStep* learned = trained_ && role.rows && !config_.HasFields()
+                                    ? FindFittedStep(trained_->config.fitted_steps, kNumberColumns)
+                                    : nullptr;
+    if (const auto names = learned ? role.rows->FeatureColumnNames() : std::vector<std::string>{}; !names.empty()) {
+        const std::string table = role.source_dataset.empty() ? "the test table" : "'" + role.source_dataset + "'";
+        const std::string refusal = NumberColumnsRefusal("Run Test reads the number columns of " + table, *learned, names);
+        if (!refusal.empty()) throw std::runtime_error(refusal);
     }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);

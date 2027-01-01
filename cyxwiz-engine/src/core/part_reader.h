@@ -282,8 +282,13 @@ std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source);
 
 // The step a Category pin fits (fitted_step.h): its values by class number.
 inline constexpr const char* kCategoryValues = "category_values";
-// The step of a pin of every number column: their names, in the order the model
-// learned them by.
+// The step of a pin of every number column, and of a table's Data: the columns'
+// names, in the order the model learned them by.
 inline constexpr const char* kNumberColumns = "number_columns";
+// Nullopt for no names, and for one that is not UTF-8, which a checkpoint cannot hold.
+std::optional<FittedStep> NumberColumnsStep(const std::string& pin, const std::vector<std::string>& names);
+// Why a model that learned `step`'s columns cannot read `names`; `reads` begins
+// the sentence and says who does. Empty: they are the same.
+std::string NumberColumnsRefusal(const std::string& reads, const FittedStep& step, const std::vector<std::string>& names);
 
 }  // namespace cyxwiz

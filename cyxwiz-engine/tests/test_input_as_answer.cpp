@@ -23,6 +23,7 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/part_reader.h"
 #include "../src/core/path_text.h"
 #include "../src/core/pins_batcher.h"
 #include "../src/core/project_cache_dir.h"
@@ -37,6 +38,7 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_input_graph.h"
 #include "../src/core/training_input_preparation.h"
+#include "../src/core/training_manager.h"
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -223,6 +225,7 @@ void Copies(const Model& m, bool can, const std::string& what) {
 
 cyxwiz::RunDatasets Data() {
     cyxwiz::RunDatasets data;
+    data.parquet = [](const std::string& name) { return cyxwiz::DataRegistry::Instance().GetParquetBackedDataset(name); };
     data.arrow = [](const std::string& name) { return cyxwiz::DataRegistry::Instance().GetArrowDataset(name); };
     data.media = [](const cyxwiz::TrainingConfiguration&, const std::string& name) -> std::optional<cyxwiz::TrainingRecipe> {
         if (auto pictures = cyxwiz::DataRegistry::Instance().CopyImageDatasetEntry(name)) return cyxwiz::ImageTrainingRecipe(std::move(*pictures));
@@ -300,12 +303,13 @@ Run Learns(const Model& m, const std::string& what, int epochs = 12, float share
 }
 
 // Run Test of `model`; `trained`: the run that made it.
-cyxwiz::TestingMetrics Tested(cyxwiz::TrainingConfiguration config, std::shared_ptr<cyxwiz::IExecutableModel> model, const Run* trained, std::string& failure, int batch = 8) {
-    if (trained) failure = cyxwiz::TakeTrainedNormalization(trained->executor->GetConfig().preprocessing, config.preprocessing);
+cyxwiz::TestingMetrics Tested(cyxwiz::TrainingConfiguration config, std::shared_ptr<cyxwiz::IExecutableModel> model, const std::optional<cyxwiz::TrainedRun>& trained, std::string& failure, int batch = 8) {
+    failure.clear();
+    if (trained) failure = cyxwiz::TakeTrainedNormalization(trained->config.preprocessing, config.preprocessing);
     if (!failure.empty()) return {};
     cyxwiz::TestExecutor tester(config, cyxwiz::ResolveRun(config, Data()).make_test);
     tester.SetModel(std::move(model));
-    if (trained) tester.SetTrainedRun({trained->executor->GetConfig(), trained->executor->GetLabelPolicy()});
+    if (trained) tester.SetTrainedRun(*trained);
     try {
         tester.Test(batch);
     } catch (const std::exception& e) {
@@ -314,6 +318,11 @@ cyxwiz::TestingMetrics Tested(cyxwiz::TrainingConfiguration config, std::shared_
     auto metrics = tester.GetMetrics();
     if (!metrics.is_complete && failure.empty()) failure = metrics.status_message;
     return metrics;
+}
+cyxwiz::TestingMetrics Tested(cyxwiz::TrainingConfiguration config, std::shared_ptr<cyxwiz::IExecutableModel> model, const Run* trained, std::string& failure, int batch = 8) {
+    std::optional<cyxwiz::TrainedRun> run;
+    if (trained) run = cyxwiz::TrainedRun{trained->executor->GetConfig(), trained->executor->GetLabelPolicy()};
+    return Tested(std::move(config), std::move(model), run, failure, batch);
 }
 bool Near(double one, double other, double within = 1e-5) { return std::abs(one - other) <= within * (1.0 + std::abs(other)); }
 
@@ -343,6 +352,8 @@ void TestCompiled() {
     Refused(Squeezed(kData, "Data", "Data", 2, T::CrossEntropyLoss), "Error", "does not compare numbers with numbers", "a loss that learns classes on the Data");
     Refused(Squeezed(kData, "Data", "Data", 2, T::MSELoss, 4), "Out", "set the last layer's units to 6", "a last layer of 4 for a row of 6 on the Data");
     Refused(Beside(2, T::CrossEntropyLoss), "Error", "numbers", "a loss that learns classes on a pin with a name");
+    Refused(Squeezed("list: number_list(list) shorter=set; said: text(words)", "list", "list", 2, T::BCEWithLogits, 4), "Error", "does not learn number lists, whatever their lengths", "a BCE on lists that all have one length", 2);
+    Refused(Squeezed("list: number_list(uneven) shorter=set; said: text(words)", "list", "list", 2, T::BCEWithLogits, 4), "Error", "does not learn number lists, whatever their lengths", "a BCE on lists of several lengths", 2);
     Refused(Beside(2, T::MSELoss, 4), "Error \xC2\xB7 values", "set the last layer's units to 6", "a last layer of 4 for a row of 6 on a pin with a name");
     Model texts = On("said: text(words); list: number_list(list)");
     texts.Loss(T::MSELoss, "Error", texts.After(texts.OnPin("said", T::Embedding, "Characters", {{"num_embeddings", "16"}, {"embedding_dim", "4"}}), T::TimeDistributed, "Out", {{"units", "1"}}), "said");
@@ -861,6 +872,131 @@ void TestTablesOfTheirOwn() {
     }
 }
 
+// Run Test of a table whose number columns are not those the model learned:
+// refused by the first that differs, and never where a pin finds its columns by
+// name.
+using Names = std::vector<std::pair<std::string, std::string>>;  // a column, and the one of Rows() it holds
+std::shared_ptr<arrow::Table> Named(const Names& names, int rows = kRows, int from = 0) {
+    const auto all = Rows(from + rows)->Slice(from);
+    std::vector<std::pair<std::string, Column>> columns;
+    for (const auto& [name, of] : names) columns.push_back({name, all->GetColumnByName(of)});
+    return TableOf(columns);
+}
+void TestOtherColumns(const fs::path& work) {
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    auto& manager = cyxwiz::TrainingManager::Instance();
+    const std::string set = "own_answer_columns", file_set = "own_answer_columns_file", own_test = "own_answer_columns_test";
+    const Names learned = {{"a", "a"}, {"b", "b"}, {"c", "c"}, {"d", "d"}, {"e", "e"}, {"f", "f"}, {"y", "r"}, {"kind", "label"}};
+    struct Change { std::string what; Names names; std::string says; bool same_width; };
+    std::vector<Change> changes = {{"reordered", learned, "number 1 was 'a' when it learned, and is 'b' here", true}, {"renamed", learned, "number 3 was 'c' when it learned, and is 'price' here", true},
+                                   {"added at the end", learned, "number 7, 'more', was not there when it learned", false}, {"added first", learned, "number 1 was 'a' when it learned, and is 'more' here", false}, {"removed", learned, "number 6, 'f', is missing here", false}};
+    std::swap(changes[0].names[0], changes[0].names[1]), changes[1].names[2].first = "price", changes[2].names.push_back({"more", "s"}), changes[3].names.insert(changes[3].names.begin(), {"more", "s"}), changes[4].names.erase(changes[4].names.begin() + 5);
+
+    int files = 0;
+    const auto use = [&](const Names& names) {  // a file of its own each time: the one before may still be open
+        registry.RegisterArrowTable(Named(names), set), registry.RegisterArrowTable(Named(names, 20, 60), own_test);
+        registry.RegisterParquetBacked(file_set, cyxwiz::ParquetBackedDataset::Open(OnDisk(work / ("columns_" + std::to_string(files++) + ".parquet"), Named(names)).string(), file_set));
+    };
+    struct Graphed { std::string what, label, answer; T loss; int last; };
+    for (const Graphed& graph : std::vector<Graphed>{{"its own answer", "", "Data", T::MSELoss, 6}, {"a label of numbers", "y", "Labels", T::MSELoss, 1}, {"a label of classes", "kind", "Labels", T::CrossEntropyLoss, 2}})
+        for (const std::string& where : {std::string("in memory"), std::string("on disk"), std::string("a Test table of its own")}) {
+            const Params ignored = {{"column_roles", graph.label == "y" ? R"({"kind": "ignore"})" : R"({"y": "ignore"})"}};
+            Params input = ignored;
+            input["label_column"] = graph.label, input["dataset_name"] = where == "on disk" ? file_set : set;
+            Model m = Squeezed("", "Data", graph.answer, 2, graph.loss, graph.last, input);
+            if (where == "a Test table of its own") {
+                Params rows = {{"dataset_name", own_test}, {"label_column", graph.label}, {"file_category", "tabular"}, {"data_loaded", "true"}};
+                m.g.Link(m.Add(T::DataInput, "Test rows", rows), m.g.split, 0, 2);
+            }
+            const auto compiled = [&] {
+                auto config = Compiled(m);
+                config.dataset_roles.train.label_column = graph.label;  // as Train and Run Test set them
+                cyxwiz::NameSuppliedRoleLabels(m.g.nodes, config.dataset_roles);
+                cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+                return config;
+            };
+            use(learned);
+            const auto config = compiled();
+            auto identity = cyxwiz::GraphRunIdentity("{}", m.g.nodes, m.g.links, "");
+            identity.run_id = "own_answer_columns";
+            const fs::path folder = work / ("columns_" + std::to_string(static_cast<int>(graph.loss)) + graph.label + std::to_string(where.size()));
+            const Run cut = Train(config, 3, folder, {}, config.HasErrors() ? 0 : 5, identity);
+            fs::path checkpoint;  // where it stopped: a Test table of its own leaves Train more batches an epoch
+            if (fs::exists(folder))
+                for (const auto& entry : fs::directory_iterator(folder))
+                    if (entry.is_directory() && fs::exists(entry.path() / "manifest.json")) checkpoint = entry.path();
+            const Run whole = Train(config, 3), rest = Train(config, 3, {}, checkpoint, 0, identity);
+            const auto loaded = manager.LoadCheckpointForEvaluation(config, registry.GetArrowDataset(set), checkpoint.string());
+            const auto kept = manager.GetActiveModelSnapshot();
+            const std::string of = graph.what + ", " + where;
+            Check(whole.error.empty() && rest.error.empty() && loaded.success && !whole.losses.empty(), "a model of " + of + " trains, goes on and is loaded again " + Errors(config) + cut.error + whole.error + rest.error + loaded.error_message);
+            if (!whole.model || !rest.model || !loaded.success) continue;
+            const std::optional<cyxwiz::TrainedRun> session = cyxwiz::TrainedRun{whole.executor->GetConfig(), whole.executor->GetLabelPolicy()}, resumed = cyxwiz::TrainedRun{rest.executor->GetConfig(), rest.executor->GetLabelPolicy()},
+                                                    opened = cyxwiz::TrainedRunOf(*kept.info);
+            Check(opened.has_value(), "    the checkpoint keeps its run");
+            std::string failure;
+            for (const auto& [model, run] : std::vector<std::pair<std::shared_ptr<cyxwiz::IExecutableModel>, std::optional<cyxwiz::TrainedRun>>>{{whole.model, session}, {rest.model, resumed}, {kept.model, opened}}) {
+                const auto metrics = Tested(compiled(), model, run, failure);
+                Check(failure.empty() && metrics.is_complete, "    and is tested on the columns it learned " + failure);
+            }
+            for (const Change& change : changes) {
+                if (!change.same_width && graph.answer == "Data") continue;  // Compile asks for another last layer
+                use(change.names);
+                std::string first, second, third;
+                Tested(compiled(), whole.model, session, first), Tested(compiled(), rest.model, resumed, second), Tested(compiled(), kept.model, opened, third);
+                Check(Has(first, change.says) && Has(first, where == "on disk" ? file_set : where == "in memory" ? set : own_test) && second == first && third == first, "    and a table with a column " + change.what + " is refused: " + first + (second == first ? "" : " | resumed: " + second) + (third == first ? "" : " | checkpoint: " + third));
+                if (!change.same_width) continue;
+                auto older = *session;
+                std::erase_if(older.config.fitted_steps, [](const auto& step) { return step.kind == cyxwiz::kNumberColumns; });
+                const auto metrics = Tested(compiled(), whole.model, std::optional(older), failure);
+                Check(failure.empty() && metrics.is_complete, "    but a run that kept no names is tested as before " + failure);
+            }
+            manager.ClearTrainedModel();
+        }
+
+    // By name: a pin with a name that names its columns reads them wherever they
+    // stand; one of every number column does not. The Data pin of a list learned
+    // its own in the table's order, and Run Test says that the table changed it.
+    Names beside = learned;
+    beside.insert(beside.end(), {{"s", "s"}, {"t", "t"}});
+    Names turned(beside.rbegin(), beside.rend()), wider = beside;
+    wider.insert(wider.begin(), {"more", "s"});
+    const auto from_set = [&set](Model m) { return m.Set("Rows", "dataset_name", set), m; };
+    std::string failure;
+    for (const auto& [what, m, refused] : std::vector<std::tuple<std::string, Model, std::string>>{
+             {"a pin with a name and its columns", from_set(Beside()), ""},
+             {"a pin with a name of every number column", from_set(Squeezed("all: numbers(*); said: text(kind)", "all", "all", 2, T::MSELoss, 9)), "number 1 was 'a' when it learned, and is 't' here"},
+             {"the Data pin with its columns", from_set(Squeezed(kData, "Data", "Data")), "the table no longer has the columns of the pin 'Data' in the order the pin lists them"}}) {
+        use(beside);
+        const Run run = Train(Compiled(m), 3);
+        const auto straight = Tested(Compiled(m), run.model, &run, failure);
+        Check(run.error.empty() && failure.empty() && straight.is_complete, what + " trains and is tested " + run.error + failure);
+        use(turned);
+        const auto other = Tested(Compiled(m), run.model, &run, failure);
+        Check(refused.empty() ? failure.empty() && Near(other.test_loss, straight.test_loss) : Has(failure, refused), "    and on the same columns turned round " + (refused.empty() ? "gives the same loss " : std::string("is refused: ")) + failure + Errors(Compiled(m)));
+        if (!refused.empty()) continue;
+        use(wider);
+        const auto more = Tested(Compiled(m), run.model, &run, failure);
+        Check(failure.empty() && Near(more.test_loss, straight.test_loss), "    and a column it does not name changes nothing " + failure);
+    }
+
+    // Many columns are kept and compared at once.
+    std::vector<std::string> many;
+    for (int i = 0; i < 10000; ++i) many.push_back("measurement_" + std::to_string(i));
+    cyxwiz::PreparationManifest kept;
+    kept.fitted_steps.push_back(*cyxwiz::NumberColumnsStep(cyxwiz::kDataPart, many));
+    const auto started = std::chrono::steady_clock::now();
+    const std::string text = cyxwiz::PreparationManifestJson(kept);
+    failure.clear();
+    const auto read = cyxwiz::PreparationManifestFromJson(text, failure);
+    auto last = many;
+    last.back() = "other";
+    const bool right = read && cyxwiz::NumberColumnsRefusal("It", read->fitted_steps.at(0), many).empty() && Has(cyxwiz::NumberColumnsRefusal("It", read->fitted_steps.at(0), last), "number 10000 was 'measurement_9999' when it learned, and is 'other' here");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    Check(right && text.size() < 400000 && ms < 2000.0, "10000 names are kept, read and compared: " + std::to_string(text.size() / 1024) + " KB, " + std::to_string(ms) + " ms " + failure);
+    Check(!cyxwiz::NumberColumnsStep("Data", {}) && !cyxwiz::NumberColumnsStep("Data", {"a", "\xff"}), "a table with no names, or one that a checkpoint cannot hold, keeps none");
+}
+
 // --- The other ways to run it ----------------------------------------------
 
 void TestSmokeRun() {
@@ -939,6 +1075,115 @@ void TestExport() {
     file.Set("Rows", "source_type", "file"), file.Set("Rows", "file_type", "csv");
     const std::string whole = code(file);
     Check(Has(whole, "def load_csv(") && Has(whole, "\"columns\": [\n        \"a\",\n        \"b\",") && Has(whole, "\"f\"\n    ]"), "a script that reads the file takes the columns the pin names, and no other " + error);
+    // Wherever the list has the pin that the model reads: Labels first, or a pin
+    // nothing is wired to.
+    const std::string named = "Data: numbers(a, b)", rest = "Data: numbers(*)", labels = "Labels: category(*label)", idle = "idle: numbers(c)";
+    for (const bool own : {true, false})
+        for (const auto& list : std::vector<std::vector<std::string>>{{named, labels}, {labels, named}, {idle, labels, named}, {rest, labels, idle}, {labels, rest, idle}, {idle, rest, labels}}) {
+            std::string pins;
+            for (const std::string& pin : list) pins += (pins.empty() ? "" : "; ") + pin;
+            const bool by_name = pins.find(named) != std::string::npos;
+            const size_t read = by_name ? 2 : 7;  // of nine numbers, all but c and the label
+            Model m = Squeezed(pins, "Data", own ? "Data" : "Labels", 1, T::MSELoss, own ? static_cast<int>(read) : 1, {{"label_column", "r"}});
+            m.Set("Rows", "source_type", "file"), m.Set("Rows", "file_type", "csv"), m.Set("Split", "stratified", "false");
+            const std::string script = code(m);
+            const auto kept_out = [&script](const std::string& column) { return Has(script, "\"" + column + "\",\n            \"pin\""); };
+            const bool right = by_name ? Has(script, "\"columns\": [\n        \"a\",\n        \"b\"\n    ]") && !kept_out("c")
+                                       : !Has(script, "\"columns\": [") && kept_out("c") && !kept_out("a");
+            const auto run = Compiled(m);
+            Check(Has(script, "def load_csv(") && right && Has(script, "\"answer\": \"input\"") == own && run.input_shape == std::vector<size_t>{read}, std::string("    and so it does for ") + pins + (own ? ", its own answer " : ", with a label ") + error + Errors(run));
+        }
+    // A column chosen as a Category is no number of Data's.
+    Model chosen = Squeezed("", "Data", "Labels", 2, T::MSELoss, 1, {{"label_column", "r"}, {cyxwiz::kColumnTypesParameter, R"({"c": "category"})"}});
+    chosen.Set("Rows", "source_type", "file"), chosen.Set("Rows", "file_type", "csv"), chosen.Set("Split", "stratified", "false");
+    const std::string without = code(chosen);
+    Check(Has(without, "def load_csv(") && Has(without, "\"c\",\n            \"type\"") && Compiled(chosen).input_shape == std::vector<size_t>{7}, "    nor does it, as the Engine, read a column that was chosen as another type " + error);
+}
+
+// The example loop scales the data as the graph's Normalize does, before the
+// model and its loss read it, or asks for the numbers.
+void TestExportNormalize() {
+    using cyxwiz::CodeFramework;
+    std::string error;
+    const auto code = [&error](const Model& m, CodeFramework framework = CodeFramework::PyTorch, const cyxwiz::GraphPreprocessingConfig* trained = nullptr) {
+        cyxwiz::CodeExportOptions options;
+        options.trained_preprocessing = trained;
+        return cyxwiz::ExportGraphCodeChecked(m.g.nodes, m.g.links, framework, error, options);
+    };
+    // `pin` through a Normalize to the model; its answer is `answer`, empty: what the Normalize gives.
+    const auto scaled = [](Model m, const std::string& pin, const std::string& answer, int last, const Params& settings, T loss = T::MSELoss) {
+        const int scale = m.OnPin(pin, T::Normalize, "Scale", settings);
+        const int error_of = m.Loss(loss, "Error", m.After(m.After(scale, T::Dense, "Narrow", Units(2)), T::Dense, "Out", Units(last)), answer);
+        if (answer.empty()) m.g.Link(scale, error_of, 0, 1);
+        return m;
+    };
+    const Params same = {{"statistics", "same"}, {"mean", "0.5"}, {"std", "0.25"}}, one = {{"statistics", "training"}}, each = {{"statistics", "training"}, {"per", "column"}};
+    const Params labelled = {{"label_column", "label"}};
+    const auto pictures = [](const Params& settings) { return OfPictures([&settings](Model& m, int from) { return m.After(m.After(m.After(from, T::Normalize, "Scale", settings), T::Conv2D, "Draw", Filters(3)), T::Flatten, "Flat"); }); };
+    const std::string by_hand = "data = (data - 0.5) / 0.25  # Normalize 'Scale'\n";
+    Model two = scaled(On("values: numbers(a, b, c, d, e, f); more: numbers(s, t)"), "values", "values", 6, same);
+    two.Loss(T::MSELoss, "More", two.OnPin("values", T::Dense, "Out of more", Units(2)), "more");
+    for (const auto& [what, m, line] : std::vector<std::tuple<std::string, Model, std::string>>{
+             {"a table that learns itself", scaled(On(kData), "Data", "Data", 6, same), by_hand},
+             {"    its answer through the Normalize too", scaled(On(kData), "Data", "", 6, same), by_hand},
+             {"a table with classes", scaled(On("", labelled), "Data", "Labels", 2, same, T::CrossEntropyLoss), by_hand},
+             {"a pin with a name", scaled(On("values: numbers(a, b, c); more: numbers(r)"), "values", "more", 1, same), "values = (values - 0.5) / 0.25  # Normalize 'Scale'\n"},
+             {"several losses", two, "values = (values - 0.5) / 0.25  # Normalize 'Scale'\n"},
+             {"pictures", pictures(same), "data = (data - 0.5) / 0.25  # Normalize 'Scale' on pixels of 0 to 1\n"},
+             {"pictures by ImageNet", pictures({{"statistics", "imagenet"}}), "data = (data - torch.tensor([0.485, 0.456, 0.406]).view(-1, 1, 1)) / torch.tensor([0.229, 0.224, 0.225]).view(-1, 1, 1)  # Normalize 'Scale' on pixels of 0 to 1\n"},
+             {"the training rows, not measured yet", scaled(On(kData), "Data", "Data", 6, one), "data = (data - mean) / std  # Normalize 'Scale': put its mean and std here; a run measures them on the training rows\n"},
+             {"    for each column", scaled(On(kData), "Data", "Data", 6, each), "put its mean and std here, a pair for each column; a run measures"},
+             {"    for each channel", pictures({{"statistics", "training"}, {"per", "channel"}}), "put its mean and std here, a pair for each channel; a run measures"}}) {
+        const std::string script = code(m);
+        const size_t at = script.find(line), unpacked = script.find("for batch_idx"), read = script.find(" = model(", unpacked);
+        Check(at != std::string::npos && at > unpacked && at < read, "the script scales " + what + " before the model reads it " + error + Loop(script) + Errors(Compiled(m)));
+    }
+
+    // Measured by the model in use: its numbers, and only for this Normalize as it is set now.
+    for (const Params& settings : {one, each}) {
+        const Model m = scaled(On(kData), "Data", "Data", 6, settings);
+        const Run run = Train(Compiled(m), 1);
+        const auto& kept = run.executor->GetConfig().preprocessing;
+        const std::string script = code(m, CodeFramework::PyTorch, &kept);
+        std::string numbers;
+        const size_t from = script.find("data = (data - "), to = script.find('\n', from);
+        if (from != std::string::npos) numbers = script.substr(from, to - from);
+        std::vector<float> read;
+        for (size_t i = 15; i < numbers.size() && numbers[i] != '#'; ++i)
+            if (std::isdigit(static_cast<unsigned char>(numbers[i])) || (numbers[i] == '-' && i + 1 < numbers.size() && std::isdigit(static_cast<unsigned char>(numbers[i + 1])))) {
+                size_t used = 0;
+                read.push_back(std::stof(numbers.substr(i), &used));
+                i += used;
+            }
+        std::vector<float> expected = kept.norm_per_column ? kept.norm_channel_mean : std::vector<float>{kept.norm_mean};
+        const auto& divisors = kept.norm_channel_std;
+        if (kept.norm_per_column) expected.insert(expected.end(), divisors.begin(), divisors.end());
+        else expected.push_back(kept.norm_std);
+        Check(run.error.empty() && kept.norm_measured && read == expected && Has(numbers, "torch.tensor") == kept.norm_per_column && !Has(numbers, "view") && Has(numbers, "as the trained model measured them"), "the script has the numbers the trained model keeps: " + numbers + run.error);
+        const std::string other = code(scaled(On(kData), "Data", "Data", 6, settings == one ? each : one), CodeFramework::PyTorch, &kept);
+        Check(Has(other, "put its mean and std here"), "    and not those of a Normalize that is set another way");
+        Model moved = m;
+        for (auto& node : moved.g.nodes)
+            if (node.name == "Scale") node.id += 500;
+        for (auto& link : moved.g.links) {
+            const int scale = [&m] { for (const auto& node : m.g.nodes) if (node.name == "Scale") return node.id; return -1; }();
+            if (link.from_node == scale) link.from_node += 500;
+            if (link.to_node == scale) link.to_node += 500;
+        }
+        Check(Has(code(moved, CodeFramework::PyTorch, &kept), "put its mean and std here"), "    nor those of another Normalize");
+        Check(Has(code(scaled(On(kData), "Data", "Data", 6, same), CodeFramework::PyTorch, &kept), by_hand), "    nor in place of numbers set by hand");
+    }
+
+    // The other frameworks, and a script that reads the file, scale it once.
+    const Model plain = scaled(On(kData), "Data", "Data", 6, same);
+    Check(Has(code(plain, CodeFramework::TensorFlow), "# x_train = (x_train - 0.5) / 0.25  # Normalize 'Scale'\n"), "TensorFlow's example scales it too " + error);
+    Check(Has(code(plain, CodeFramework::Keras), "# x_train = (x_train - 0.5) / 0.25  # Normalize 'Scale'\n"), "and Keras's " + error);
+    Check(Has(code(plain, CodeFramework::PyCyxWiz), "# your_data = (your_data - 0.5) / 0.25  # Normalize 'Scale'\n"), "and PyCyxWiz's " + error);
+    Model file = plain;
+    file.Set("Rows", "source_type", "file"), file.Set("Rows", "file_type", "csv");
+    const std::string reads = code(file);
+    Check(Has(reads, "def load_csv(") && !Has(reads, "# Normalize 'Scale'"), "a script that reads the file scales it itself, once " + error);
+    Check(!Has(code(Squeezed(std::string("in: numbers(") + kSix + "); said: text(words)", "in", "in")), "Normalize"), "a graph without a Normalize says nothing of one");
 }
 
 }  // namespace
@@ -969,10 +1214,12 @@ int main() {
         TestUnreadLabel(work);
         TestStepsBeforeSplit(work);
         TestTablesOfTheirOwn();
+        TestOtherColumns(work);
         TestSmokeRun();
         TestBalance();
         TestKeptRows();
         TestExport();
+        TestExportNormalize();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());
     }

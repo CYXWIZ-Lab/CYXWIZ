@@ -230,22 +230,12 @@ private:
     void KeepColumns(const PartPreparation& preparation) const {
         if (pin_.from != DataPin::From::Together || !preparation.fitted) return;
         if (const FittedStep* given = FindFittedStep(*preparation.fitted, kNumberColumns, pin_.name)) {
-            const auto learned = given->text.find("columns");
-            if (learned == given->text.end() || learned->second == names_) return;
-            const std::vector<std::string>& was = learned->second;
-            const auto at = static_cast<size_t>(std::mismatch(names_.begin(), names_.end(), was.begin(), was.end()).first - names_.begin());
-            throw std::runtime_error("Pin '" + pin_.name + "' reads every number column, and the model knows them by their place: " +
-                                     (at < names_.size() && at < was.size()
-                                          ? "number " + std::to_string(at + 1) + " was '" + was[at] + "' when it learned, and is '" + names_[at] + "' here"
-                                          : "it learned " + std::to_string(was.size()) + ", and here are " + std::to_string(names_.size())) +
-                                     ". Give the table the same number columns in the same order, or train again.");
+            const std::string refusal = NumberColumnsRefusal("Pin '" + pin_.name + "' reads every number column", *given, names_);
+            if (!refusal.empty()) throw std::runtime_error(refusal);
+            return;
         }
-        if (!preparation.may_fit || !std::all_of(names_.begin(), names_.end(), [](const std::string& name) { return IsUtf8(name); })) return;
-        FittedStep fitted;
-        fitted.kind = kNumberColumns;
-        fitted.node = pin_.name;
-        fitted.text["columns"] = names_;
-        preparation.fitted->push_back(std::move(fitted));
+        if (!preparation.may_fit) return;
+        if (auto step = NumberColumnsStep(pin_.name, names_)) preparation.fitted->push_back(std::move(*step));
     }
 
     void Gather(const std::vector<int64_t>& rows, float* values) const {
@@ -841,6 +831,28 @@ std::vector<BatchField> PartReaders::Read(const BatchRows& batch) {
 const PartReader* PartReaders::Find(const std::string& pin) const {
     const auto found = std::find_if(readers_.begin(), readers_.end(), [&](const auto& reader) { return reader->Pin().name == pin; });
     return found == readers_.end() ? nullptr : found->get();
+}
+
+std::optional<FittedStep> NumberColumnsStep(const std::string& pin, const std::vector<std::string>& names) {
+    if (names.empty() || !std::all_of(names.begin(), names.end(), [](const std::string& name) { return IsUtf8(name); })) return std::nullopt;
+    FittedStep step;
+    step.kind = kNumberColumns;
+    step.node = pin;
+    step.text["columns"] = names;
+    return step;
+}
+
+std::string NumberColumnsRefusal(const std::string& reads, const FittedStep& step, const std::vector<std::string>& names) {
+    const auto learned = step.text.find("columns");
+    if (learned == step.text.end() || learned->second == names) return {};
+    const std::vector<std::string>& was = learned->second;
+    const auto at = static_cast<size_t>(std::mismatch(names.begin(), names.end(), was.begin(), was.end()).first - names.begin());
+    const std::string number = "number " + std::to_string(at + 1);
+    return reads + ", and the model knows them by their place: " +
+           (at == names.size()  ? number + ", '" + was[at] + "', is missing here"
+            : at == was.size() ? number + ", '" + names[at] + "', was not there when it learned"
+                               : number + " was '" + was[at] + "' when it learned, and is '" + names[at] + "' here") +
+           ". Give the table the same number columns in the same order, or train again.";
 }
 
 std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) {

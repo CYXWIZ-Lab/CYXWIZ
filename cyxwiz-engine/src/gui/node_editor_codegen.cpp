@@ -9,6 +9,7 @@
 #include "../core/file_dialogs.h"
 #include "../core/project_manager.h"
 #include "../core/studio_toolbar_presentation.h"
+#include "../core/training_manager.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <fstream>
@@ -59,6 +60,8 @@ std::string GenerateForEditor(const std::vector<MLNode>& nodes, const std::vecto
         compiler.Compile(nodes, links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::CodeExport);
     options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
     if (framework == cyxwiz::CodeFramework::PyTorch) cyxwiz::AddSequenceLengthsToExport(config, options);
+    const auto trained = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
+    if (trained && trained->evaluation_config) options.trained_preprocessing = &trained->evaluation_config->preprocessing;
     return cyxwiz::ExportGraphCodeChecked(nodes, links, framework, error, options);
 } catch (const std::exception& e) {
     error = e.what();
