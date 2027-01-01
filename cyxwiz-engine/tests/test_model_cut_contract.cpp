@@ -207,7 +207,16 @@ void CheckExamples() {
             const auto config = Compile(example.nodes, example.links);
             ModelCutContract contract;
             if (!DescribeModelCuts(config, contract, error)) {
-                // Standalone Cox fits (including blends) run in the pipeline without a neural loss.
+                // The named SQL join and standalone Cox fits are pipeline
+                // examples. Only their expected lack of a neural loss is OK.
+                if (name == "cyxgraph/sql_inputs/sql_inputs.cyxgraph" && config.HasErrors() &&
+                    error.find("Graph must have a loss function") != std::string::npos &&
+                    std::any_of(example.nodes.begin(), example.nodes.end(), [](const auto& node) {
+                        return node.type == T::SQLQuery;
+                    })) {
+                    outcome["SQL pipeline"].push_back(name);
+                    continue;
+                }
                 if (config.HasErrors() && error.find("Graph must have a loss function") != std::string::npos &&
                     std::any_of(example.nodes.begin(), example.nodes.end(), [](const auto& node) {
                         return node.type == T::CoxModel;
@@ -223,16 +232,23 @@ void CheckExamples() {
             std::string not_built;
             const auto differences = Differences(config, contract, tally, not_built);
             if (!differences) {
+                // The same example may also be installed inside a local project.
+                // Check the actual missing asset, so duplicate copies do not
+                // change coverage or hide an unrelated construction failure.
+                if (path.filename() == "sentiment_analysis_lstm_word_vectors.cyxgraph" &&
+                    not_built.find("could not open embedding weights file") != std::string::npos &&
+                    not_built.find("sentiment_word_vectors.vec") != std::string::npos) {
+                    outcome["missing word vectors"].push_back(name);
+                    continue;
+                }
+                Check(name.starts_with("cyxgraph/audio/") &&
+                          not_built.find("input rows' length is not known yet") != std::string::npos,
+                      name + ": unexpected construction failure: " + not_built);
                 outcome["not built"].push_back(name + ": " + not_built);
                 continue;
             }
-            // The builder sizes this example's classifier for every step's
-            // features, not the one step selected before it: its forward pass
-            // throws, and the contract's shape is the right one.
-            const bool known = name == "cyxgraph/task51_bert_encoder_contracts/bert_sequence_classifier_contract.cyxgraph";
-            Check(*differences == (known ? "layer5.weight is [2,256], not [2,32]" : ""),
-                  name + ": the built model differs: " + *differences);
-            outcome[known ? "known to differ" : "compared"].push_back(name);
+            Check(differences->empty(), name + ": the built model differs: " + *differences);
+            outcome["compared"].push_back(name);
         } catch (const std::exception& e) {
             outcome["threw"].push_back(name + ": " + e.what());
         }
@@ -243,13 +259,15 @@ void CheckExamples() {
             for (const auto& name : names) std::cout << "    " << name << "\n";
     }
     // A new example may add to these; one that stops being covered fails.
-    Check(outcome["compared"].size() >= 56, "56 examples or more are compared with their models");
+    Check(outcome["compared"].size() >= 57, "57 examples or more are compared with their models");
     Check(outcome["reinforcement learning"].size() >= 9, "the 9 reinforcement learning examples are refused as such");
     Check(outcome["not loaded"].empty() && outcome["threw"].empty() && outcome["refused"].empty(),
           "every example loads, and one that compiles has a contract");
-    // Three need the length of a loaded clip, one the word vectors file.
-    Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
-    Check(outcome["Cox pipeline"].size() == 3, "the 3 Cox pipeline examples have no neural loss");
+    // Three need the length of a loaded clip. Keep the other refusal
+    // thresholds independent of new, deliberately non-neural examples.
+    Check(outcome["not built"].size() <= 3, "at most 3 audio examples need the loaded clip length");
+    Check(outcome["Cox pipeline"].size() == 3, "the three Cox pipeline examples have no neural loss");
+    Check(outcome["SQL pipeline"].size() == 1, "the named SQL join has no neural loss");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
     // six audio graphs whose clips are not loaded.
     Check(outcome["does not compile"].size() <= 18, "at most 18 examples do not compile without their data");
@@ -294,6 +312,13 @@ void CheckEveryLayer() {
         CheckConvShapesKnown(name, contract);
     }
     CheckConvShapesKnown("text CNN", DescribeExample("branching/text_cnn_word_order.cyxgraph"));
+    const auto selected = Describe("last of three steps", Chain("[3, 5]", {
+        {T::TensorIndexSelect, {{"dim", "0"}, {"indices", "2"}}},
+        {T::Squeeze, {{"dim", "0"}}},
+        {T::Dense, {{"units", "2"}}},
+    }));
+    Check(ShapeText(StateNamed(selected, selected.units.back().name, ".weight").shape) == "[2,5]",
+          "the final projection reads five features from the selected step");
     // Two layers open on flat rows cut into steps: a reshaping module or two come first.
     auto rows = Chain("[16]", {{T::LSTM, {{"hidden_size", "5"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}});
     rows.sequence_input_shape = {8, 2};
@@ -460,6 +485,22 @@ void CheckCrossAttention() {
     CheckCrossing("cross attention", c, "Cross Attention",
                   {"activation 'Split K / V'#1 [2,8] -> 'Cross Attention'", "activation 'Split K / V' [2,8] -> 'Cross Attention'",
                    "activation 'Split' [2,8] -> 'Cross Attention'", "target labels [?] -> 'Head'"});
+
+    auto features = test::cross_attention_graph::CrossAttentionGraph({2, 24}, {8, 8}, 8, 2, 3, true);
+    for (auto& node : features.nodes)
+        if (node.type == T::Split) node.parameters["dim"] = "2";
+    auto padded = Compile(features.nodes, features.links);
+    auto& plan = padded.graph_plan;
+    padded.field_node_id = plan.field_node_id = plan.data_node_id;
+    padded.fields = plan.field_pins = {{"memory", 111, FieldRole::Input, true, DataType::Float32, -1, {2, 24}}};
+    const auto masked = Describe("padded cross attention", padded);
+    const auto cross = UnitNamed(masked, "Cross Attention");
+    const auto& crossing = masked.cuts.at(cross - 1).crossing;
+    Check(masked.units[cross].reads_lengths &&
+              std::count_if(crossing.begin(), crossing.end(), [cross](const CutValue& value) {
+                  return value.kind == CutValueKind::Lengths && value.part == "memory" &&
+                         value.read_by == std::vector<size_t>{cross};
+              }) == 1, "a cut before Cross Attention sends its shared Key / Value lengths once");
 }
 
 void CheckSpeech() {

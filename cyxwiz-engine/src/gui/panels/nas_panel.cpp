@@ -213,7 +213,7 @@ void NASPanel::Mutate(MutationType type) {
     links_ = std::move(links);
     Rescore();
     change_note_.clear();
-    steps_.push_back({change, score_.overall_score});
+    steps_.push_back({change, score_.success ? np::ScoreText(score_.overall_score) : "-"});
 }
 
 void NASPanel::ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links) {
@@ -390,6 +390,11 @@ void NASPanel::RenderHeader() {
 void NASPanel::RenderScoreCard() {
     const ui::Tokens& t = ui::CurrentTokens();
     ui::BeginCard("##nas_score");
+    if (!score_.success) {
+        Wrapped(np::ScoreSummary(score_, nodes_, links_), t.caution);
+        ui::EndCard();
+        return;
+    }
     {
         ui::FontScope big(ui::Font::Heading);
         ImGui::TextUnformatted(np::ScoreText(score_.overall_score).c_str());
@@ -448,7 +453,7 @@ void NASPanel::RenderChange() {
             ImGui::TextUnformatted(steps_[i].text.c_str());
             ImGui::PopTextWrapPos();
             ImGui::TableNextColumn();
-            ImGui::TextColored(t.text_dim, "%s", np::ScoreText(steps_[i].score).c_str());
+            ImGui::TextColored(t.text_dim, "%s", steps_[i].score_text.c_str());
         }
         ImGui::EndTable();
     }
@@ -537,7 +542,7 @@ void NASPanel::RenderVersions() {
     }
 
     ui::BeginCard("##nas_versions");
-    ImGui::TextColored(t.text_dim, "%d rounds%s, %d versions scored, %zu different kept", summary.total_generations,
+    ImGui::TextColored(t.text_dim, "%d rounds%s, %d versions checked, %zu different kept", summary.total_generations,
                        summary.stopped ? " (stopped)" : "", summary.total_evaluations, kept);
     ImGui::Spacing();
     if (train_stage_ == TrainStage::Idle) {

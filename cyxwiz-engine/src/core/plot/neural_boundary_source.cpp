@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <limits>
+#include <stdexcept>
 
 namespace cyxwiz::plot {
 
@@ -359,21 +361,26 @@ BoundaryModel NeuralBoundaryModel(std::shared_ptr<IExecutableModel> model, const
         // chunk at a time (PredictRows, decision_boundary.cpp).
         labels.clear();
         probabilities.clear();
+        error.clear();
         const size_t n = rows.size();
         if (n == 0) return true;
-        labels.reserve(n);
-        probabilities.reserve(n);
         try {
-            std::vector<float> flat(n * d);
-            for (size_t r = 0; r < n; ++r)
-                for (size_t f = 0; f < d; ++f) flat[r * d + f] = static_cast<float>(rows[r][f]);
-            const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({n, d}, flat.data()), names);
-            RowPredictions p = ClassesFromOutputs(trained, outputs);
+            if (!model || !d || n > (std::numeric_limits<size_t>::max)() / sizeof(float) / d)
+                throw std::invalid_argument("Decision boundary needs a model and a valid input size");
+            Tensor input({n, d});
+            float* flat = input.MutableData<float>();
             for (size_t r = 0; r < n; ++r) {
-                labels.push_back(p.classes[r]);
-                probabilities.emplace_back(p.probabilities[r].begin(), p.probabilities[r].end());
+                if (rows[r].size() != d)
+                    throw std::invalid_argument("Decision boundary row width differs from the model inputs");
+                for (size_t f = 0; f < d; ++f) flat[r * d + f] = ModelInputFloat(rows[r][f]);
             }
+            const Tensor outputs = ModelOutputsForRows(*model, trained, input, names);
+            RowPredictions p = ClassesFromOutputs(trained, outputs);
+            probabilities.reserve(n);
+            for (const auto& row : p.probabilities) probabilities.emplace_back(row.begin(), row.end());
+            labels = std::move(p.classes);
         } catch (const std::exception& e) {
+            probabilities.clear();
             error = e.what();
             return false;
         }

@@ -3,6 +3,7 @@
 #include "graph_topology_utils.h"
 #include "input_as_answer.h"
 #include "loss_node_types.h"
+#include "model_parameter_count.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "rl_graph_compile.h"
@@ -12,8 +13,11 @@
 #include "sequence_fusion_presentation.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 
 namespace cyxwiz {
 
@@ -26,19 +30,32 @@ std::string Param(const std::map<std::string, std::string>& params, const char* 
     return it == params.end() ? std::string{} : it->second;
 }
 
-long long ParseCount(const std::string& value) {
+size_t ParseCount(const std::string& value) {
+    size_t count = 0;
+    const char* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, count);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? count : 0;
+}
+
+std::optional<uint64_t> EmbeddingCount(size_t vocab, size_t dim) {
+    if (!vocab || !dim) return std::nullopt;
     try {
-        return value.empty() ? 0 : std::stoll(value);
-    } catch (...) {
-        return 0;
+        return CheckedParameterProduct(vocab, dim);
+    } catch (const std::overflow_error&) {
+        return std::nullopt;
     }
 }
 
-unsigned long long Elements(const std::vector<size_t>& shape) {
-    if (shape.empty()) return 0;
-    unsigned long long count = 1;
-    for (size_t d : shape) count *= d;
-    return count;
+std::string OutputMemory(size_t batch, const std::vector<size_t>& shape, uint64_t bytes = kBytesPerElement) {
+    if (shape.empty()) return "-";
+    if (!batch || std::find(shape.begin(), shape.end(), 0) != shape.end()) return FormatCompiledBytes(0);
+    try {
+        bytes = CheckedParameterProduct(bytes, batch);
+        for (size_t axis : shape) bytes = CheckedParameterProduct(bytes, axis);
+    } catch (const std::overflow_error&) {
+        return "out of range";
+    }
+    return FormatCompiledBytes(bytes);
 }
 
 std::vector<size_t> WithBatch(size_t batch, std::vector<size_t> shape) {
@@ -64,17 +81,24 @@ void SetShapes(CompiledNodeCard& card, size_t batch, const std::vector<size_t>& 
     card.output_sample = shape(out, out);
     card.input_batch = shape(in, WithBatch(batch, in));
     card.output_batch = shape(out, WithBatch(batch, out));
-    card.output_memory = out.empty() ? "-" : FormatCompiledBytes(Elements(WithBatch(batch, out)) * kBytesPerElement);
+    card.output_memory = OutputMemory(batch, out);
 }
 
-void SetParameters(CompiledNodeCard& card, const CompiledNodeInputs& inputs, bool known, long long count) {
+void SetParameters(CompiledNodeCard& card, const CompiledNodeInputs& inputs, bool known, uint64_t count) {
     if (!known) {
         card.parameters = inputs.parameters_counting ? "counting..." : "not counted";
         card.parameter_memory = "-";
         return;
     }
-    card.parameters = FormatCompiledCount(count);
-    card.parameter_memory = FormatCompiledBytes(static_cast<unsigned long long>(count) * kBytesPerElement);
+    card.parameters = FormatParameterCount(count);
+    card.parameter_memory = count > (std::numeric_limits<uint64_t>::max)() / kBytesPerElement
+                                ? "out of range" : FormatCompiledBytes(count * kBytesPerElement);
+}
+
+std::string GroupThousands(std::string digits) {
+    const size_t start = digits.front() == '-' ? 1 : 0;
+    for (size_t end = digits.size(); end > start + 3; end -= 3) digits.insert(end - 3, 1, ',');
+    return digits;
 }
 
 // The OpenCV step of node `node_id` with the picture steps it is one of: those of
@@ -100,17 +124,9 @@ std::optional<CvStep> CvStepAt(const TrainingConfiguration& config, int node_id)
 
 }  // namespace
 
-std::string FormatCompiledCount(long long value) {
-    const bool negative = value < 0;
-    std::string digits = std::to_string(negative ? -value : value);
-    std::string out;
-    const size_t lead = digits.size() % 3;
-    for (size_t i = 0; i < digits.size(); ++i) {
-        if (i != 0 && i >= lead && (i - lead) % 3 == 0) out += ',';
-        out += digits[i];
-    }
-    return negative ? "-" + out : out;
-}
+std::string FormatCompiledCount(long long value) { return GroupThousands(std::to_string(value)); }
+
+std::string FormatParameterCount(uint64_t value) { return GroupThousands(std::to_string(value)); }
 
 std::string FormatCompiledBytes(unsigned long long bytes) {
     char buffer[32];
@@ -150,7 +166,11 @@ std::map<size_t, long long> CountParametersPerLayer(
         while (end < name.size() && name[end] >= '0' && name[end] <= '9') ++end;
         if (end == 5) continue;
         const auto layer = layer_of_module.find(static_cast<size_t>(std::stoull(name.substr(5, end - 5))));
-        if (layer != layer_of_module.end()) per_layer[layer->second] += count;
+        if (layer == layer_of_module.end()) continue;
+        auto& total = per_layer[layer->second];
+        if (count < 0 || count > (std::numeric_limits<long long>::max)() - total)
+            throw std::overflow_error("Invalid or overflowing parameter count for " + name);
+        total += count;
     }
     return per_layer;
 }
@@ -365,15 +385,16 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             packed.push_back(2);
             SetShapes(card, batch, packed, layer.output_shape);
             card.input_note = "Input: word and POS ids packed per token.";
-            const long long word = ParseCount(Param(layer.parameters, "word_num_embeddings")) *
-                                   ParseCount(Param(layer.parameters, "word_embedding_dim"));
-            const long long pos = ParseCount(Param(layer.parameters, "pos_num_embeddings")) *
-                                  ParseCount(Param(layer.parameters, "pos_embedding_dim"));
-            card.parameter_note = "Word " + FormatCompiledCount(ParseCount(Param(layer.parameters, "word_num_embeddings"))) +
-                                  " x " + Param(layer.parameters, "word_embedding_dim") + " (" + FormatCompiledCount(word) +
-                                  ") + POS " + FormatCompiledCount(ParseCount(Param(layer.parameters, "pos_num_embeddings"))) +
-                                  " x " + Param(layer.parameters, "pos_embedding_dim") + " (" + FormatCompiledCount(pos) +
-                                  "). Sizes follow the data at launch.";
+            const auto embedding = [&](const char* vocab_key, const char* dim_key) {
+                const size_t vocab = ParseCount(Param(layer.parameters, vocab_key));
+                const size_t dim = ParseCount(Param(layer.parameters, dim_key));
+                const auto count = EmbeddingCount(vocab, dim);
+                if (!count) return std::string("not counted");
+                return FormatParameterCount(vocab) + " x " + std::to_string(dim) + " (" + FormatParameterCount(*count) + ")";
+            };
+            card.parameter_note = "Word " + embedding("word_num_embeddings", "word_embedding_dim") +
+                                  " + POS " + embedding("pos_num_embeddings", "pos_embedding_dim") +
+                                  ". Sizes follow the data at launch.";
             card.details.emplace_back("Compiled layer", "SequenceFeatureFusion");
         } else {
             card.role = position + ": " + (inputs.type_label.empty() ? layer.name : inputs.type_label);
@@ -381,8 +402,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Compiled layer", inputs.type_label.empty() ? layer.name : inputs.type_label);
         }
         const auto counted = inputs.layer_parameters.find(index);
-        SetParameters(card, inputs, counted != inputs.layer_parameters.end() || inputs.parameters_counted,
-                      counted == inputs.layer_parameters.end() ? 0 : counted->second);
+        const auto count = counted == inputs.layer_parameters.end() ? 0 : counted->second;
+        SetParameters(card, inputs, count >= 0 && (counted != inputs.layer_parameters.end() || inputs.parameters_counted),
+                      count < 0 ? 0 : static_cast<uint64_t>(count));
         // A frozen layer keeps its weights: they are counted, not learned.
         if (Param(layer.parameters, frozen::kFrozen) == "true" && counted != inputs.layer_parameters.end() &&
             counted->second > 0) {
@@ -408,17 +430,18 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                     " (word + POS fusion); the layer is built on " + (concat ? concat->name : "the Concatenate");
         card.select_node_id = fused->node_id;
         card.select_label = "Select " + (concat ? concat->name : std::string("the Concatenate"));
-        const long long vocab = ParseCount(Param(fused->parameters, (prefix + "num_embeddings").c_str()));
-        const long long dim = ParseCount(Param(fused->parameters, (prefix + "embedding_dim").c_str()));
+        const size_t vocab = ParseCount(Param(fused->parameters, (prefix + "num_embeddings").c_str()));
+        const size_t dim = ParseCount(Param(fused->parameters, (prefix + "embedding_dim").c_str()));
         std::vector<size_t> out = fused->input_shape;
-        out.push_back(static_cast<size_t>(std::max<long long>(dim, 0)));
+        out.push_back(dim);
         SetShapes(card, batch, fused->input_shape, out);
         card.input_note = fused_role == "word"
             ? "Input: word ids (Concatenate Input 1)."
             : "Input: POS ids (Concatenate Input 2).";
-        SetParameters(card, inputs, true, vocab * dim);
-        card.parameter_note = "Vocabulary " + FormatCompiledCount(vocab) + " x " + std::to_string(dim) +
-                              " (set from the data at launch).";
+        const auto count = EmbeddingCount(vocab, dim);
+        SetParameters(card, inputs, count.has_value(), count.value_or(0));
+        if (count) card.parameter_note = "Vocabulary " + FormatParameterCount(vocab) + " x " + std::to_string(dim) +
+                                         " (set from the data at launch).";
         card.details.emplace_back("Compiled into", "layer " + std::to_string(fused_index) + " SequenceFeatureFusion");
         card.details.emplace_back("Role", fused_role == "word" ? "word ids (Input 1)" : "POS ids (Input 2)");
     } else if (node_id == config->data_source_node_id) {
@@ -428,7 +451,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.batch = batch;
             card.output_sample = FormatCompiledShape(config->input_shape);
             card.output_batch = FormatCompiledShape(WithBatch(batch, config->input_shape));
-            card.output_memory = FormatCompiledBytes(Elements(WithBatch(batch, config->input_shape)) * kBytesPerElement);
+            card.output_memory = OutputMemory(batch, config->input_shape);
             card.input_sample = card.input_batch = "-";
             card.input_note = "Output: one model input per sample.";
             SetParameters(card, inputs, true, 0);
@@ -552,7 +575,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         card.batch = batch;
         card.input_sample = card.output_sample = FormatCompiledShape(config->input_shape);
         card.input_batch = card.output_batch = FormatCompiledShape(WithBatch(batch, config->input_shape));
-        card.output_memory = FormatCompiledBytes(Elements(WithBatch(batch, config->input_shape)) * kBytesPerElement);
+        card.output_memory = OutputMemory(batch, config->input_shape);
         SetParameters(card, inputs, true, 0);
         if (per_channel) {
             std::string mean, std_dev;
@@ -589,7 +612,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         card.input_batch = FormatCompiledShape(WithBatch(batch, in_shape));
         card.output_sample = FormatCompiledShape(out_shape);
         card.output_batch = FormatCompiledShape(WithBatch(batch, out_shape));
-        card.output_memory = FormatCompiledBytes(out.Size() * static_cast<size_t>(batch));  // uint8 in the prepared set
+        card.output_memory = OutputMemory(batch, out_shape, 1);  // uint8 in the prepared set
         card.input_note = "Stored as uint8 in the prepared images; a new setting prepares them again.";
         card.details.emplace_back("Done once", CvImageStepText(*step));
         SetParameters(card, inputs, true, 0);

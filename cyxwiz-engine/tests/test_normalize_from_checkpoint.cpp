@@ -24,6 +24,7 @@
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/table_feature_order.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_manager.h"
@@ -349,8 +350,24 @@ int main() {
     fs::remove_all(root);
     fs::create_directories(root);
     // Far from 0: unscaled rows would be values the model never trained on.
-    const auto dataset = cyxwiz::test::MoonsDataset(200, 3, 50.0);
-    const auto config = cyxwiz::test::MoonsMlpConfig(dataset->GetName());
+    // The numeric ID is explicitly excluded. The text column is nonnumeric.
+    // Neither belongs in the saved model order or its pooled statistics.
+    auto table = cyxwiz::test::MoonsDataset(200, 3, 50.0)->GetArrowTable();
+    arrow::Int64Builder ids;
+    arrow::StringBuilder notes;
+    for (int64_t i = 0; i < table->num_rows(); ++i) {
+        (void)ids.Append(1000000 + i);
+        (void)notes.Append(i % 2 ? "first" : "second");
+    }
+    const auto add = [&](int at, const std::string& name, const std::shared_ptr<arrow::Array>& values) {
+        table = table->AddColumn(at, arrow::field(name, values->type()),
+                                 std::make_shared<arrow::ChunkedArray>(values)).ValueOrDie();
+    };
+    add(1, "row_id", ids.Finish().ValueOrDie());
+    add(3, "note", notes.Finish().ValueOrDie());
+    const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "moons");
+    auto config = cyxwiz::test::MoonsMlpConfig(dataset->GetName());
+    config.excluded_feature_columns = {"row_id"};
 
     std::cout << "the run keeps Normalize's measured values with its checkpoints\n";
     fs::path checkpoint;
@@ -379,6 +396,9 @@ int main() {
         const cyxwiz::FittedStep* in_checkpoint = view ? NormalizeStep(view->Preparation().fitted_steps) : nullptr;
         Check(in_checkpoint && in_checkpoint->state == kept->state && in_checkpoint->fitted_on == kept->fitted_on,
               "the checkpoint keeps the values, number for number " + error);
+        const auto* names = view ? cyxwiz::CheckedTableFeatureOrder(view->Preparation().fitted_steps) : nullptr;
+        Check(names && *names == std::vector<std::string>({"x1", "x2"}),
+              "a single shared scale still keeps both features in model order");
     }
 
     // The checkpoint's mean moved by 1000: a reader that takes it shows it.
@@ -405,6 +425,9 @@ int main() {
               ", not one it measured: " + resumed.metrics.terminal_reason);
     Check(resumed_count == 1 && resumed_step && Near(resumed_step->state.at("mean").front(), moved_mean),
           "and keeps that one step for its own checkpoints");
+    const auto* resumed_names = cyxwiz::CheckedTableFeatureOrder(resumed.config.fitted_steps);
+    Check(resumed_names && *resumed_names == std::vector<std::string>({"x1", "x2"}),
+          "a matching resume keeps exactly one table order");
     Check(!resumed_checkpoint.empty() && Near(TransformMean(resumed_checkpoint), moved_mean),
           "the batchers scaled by it: the resumed run's checkpoint records mean " +
               std::to_string(TransformMean(resumed_checkpoint)));
@@ -424,6 +447,24 @@ int main() {
     Check(!warm_checkpoint.empty() && Near(TransformMean(warm_checkpoint), moved_mean),
           "the batchers scaled by it: the warm-started run's checkpoint records mean " +
               std::to_string(TransformMean(warm_checkpoint)));
+
+    // With one shared scale the statistics still fit the reversed table,
+    // but column i would reach another feature's weights.
+    const auto reversed = std::make_shared<cyxwiz::ArrowDataset>(
+        table->SelectColumns({2, 1, 0, 3, 4}).ValueOrDie(), dataset->GetName());
+    const Run swapped_resume = Train(config, reversed, 3, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetRunFolder(root / "reversed");
+        run.SetResumeFrom(moved);
+        run.EnableResumeCheckpoints(Identity(), 10);
+    });
+    const Run swapped_warm = Train(warm_config, reversed, 1);
+    for (const Run* bad : {&swapped_resume, &swapped_warm}) {
+        const auto& status = bad->metrics;
+        Check(status.terminal_status == "failed" && status.optimizer_step_count == 0 &&
+                  Has(status.terminal_reason, "Training feature column 1") &&
+                  Has(status.terminal_reason, "x1") && Has(status.terminal_reason, "x2"),
+              "reordered features stop a resume or warm start before any update: " + status.terminal_reason);
+    }
 
     std::cout << "a checkpoint without the values is refused, never measured again\n";
     const fs::path bare = WithPreparation(checkpoint, root / "bare" / checkpoint.filename(), [](json& preparation) {
@@ -449,11 +490,23 @@ int main() {
     auto load_config = config;
     load_config.is_valid = true;
     const cyxwiz::CheckpointModel loaded = cyxwiz::BuildModelFromCheckpoint(load_config, dataset, moved.string(), {});
+    Check(cyxwiz::TrainedFeatureNames(loaded.prepared) == std::vector<std::string>({"x1", "x2"}),
+          "Run Test restores feature order even when Normalize has a single shared scale");
+    const fs::path duplicate = WithPreparation(checkpoint, root / "duplicate" / checkpoint.filename(),
+                                               [](json& preparation) {
+        for (auto& step : preparation.at("fitted_steps"))
+            if (step.at("kind") == cyxwiz::kTableFeatureOrder) step["text"]["columns"] = {"x1", "x1"};
+    });
+    const auto malformed = cyxwiz::BuildModelFromCheckpoint(load_config, dataset, duplicate.string(), {});
+    Check(!malformed.model && Has(malformed.error_message, "more than one feature named 'x1'"),
+          "a malformed checkpoint cannot silently bind two positions to the same name: " + malformed.error_message);
     Check(loaded.error_message.empty() && loaded.model && loaded.prepared.preprocessing.norm_measured &&
               Near(loaded.prepared.preprocessing.norm_mean, moved_mean),
           "the loaded model's Normalize is the checkpoint's mean " +
               std::to_string(loaded.prepared.preprocessing.norm_mean) + " " + loaded.error_message);
     const cyxwiz::CheckpointModel loaded_bare = cyxwiz::BuildModelFromCheckpoint(load_config, dataset, bare.string(), {});
+    Check(cyxwiz::TrainedFeatureNames(loaded_bare.prepared).empty(),
+          "an older checkpoint without names keeps its positional behavior");
     Check(loaded_bare.error_message.empty() && loaded_bare.model &&
               !loaded_bare.prepared.preprocessing.norm_measured &&
               !cyxwiz::ModelInputNormalizationRefusal(loaded_bare.prepared.preprocessing).empty(),
@@ -557,6 +610,8 @@ int main() {
           "a checkpoint loaded for testing (Run Test) scales each column by the checkpoint's values " +
               columns_loaded.error_message);
 
+    const auto device_error = cyxwiz::test::TrainingDeviceProblem();
+    Check(device_error.empty(), device_error);
     std::error_code ec;
     fs::remove_all(root, ec);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " (" << failures << " failures)\n";

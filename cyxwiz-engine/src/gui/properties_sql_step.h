@@ -8,6 +8,7 @@
 #include "code_editor.h"
 #include "node_editor.h"
 #include "properties.h"
+#include "properties_named_inputs.h"
 #include "table_grid.h"
 
 #include <string>
@@ -24,10 +25,13 @@ struct Properties::SqlStepView {
     bool details_open = false;
     bool about_open = false;
 
-    // Neighbours in the executable graph, refreshed every 2 s and after a run.
+    // Neighbours in the executable graph, refreshed every 2 s, after a run and
+    // when a link to the step or one of its inputs comes or goes.
     NodeEditor::DataStepContext context;
     double context_time = -1.0;
     bool was_running = false;
+    InputWiring wiring;
+    NamedInputsState inputs;
 
     // First rows of the output, read from the registry once per run.
     std::string preview_key;  // dataset + finish time

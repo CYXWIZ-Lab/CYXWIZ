@@ -88,14 +88,15 @@ struct ModuleMemory {
     std::string node_name;
     uint64_t kept = 0;            // Module::CachedElementsPerSample
     uint64_t working = 0;         // Module::BackwardWorkingElementsPerSample
-    // An attention layer's for a sequence of one step, where the
-    // [heads, steps, steps] weights are next to nothing; else 0.
-    uint64_t kept_a_step = 0;
-    uint64_t working_a_step = 0;
+    // Attention storage on a fused route, per full sample. Key and query
+    // lengths may differ. Only the regular route needs a score matrix.
+    uint64_t fused_kept = 0;
+    uint64_t fused_working = 0;
     // Whatever the batch: TransformerDecoderModule::PassGradientElements, and a
     // recurrent module's GradientSumElements
     uint64_t pass_gradients = 0;
     uint64_t gradient_sums = 0;
+    bool unfused_overflow = false;
 };
 
 // A configuration's modules and tensors as a build would make them.

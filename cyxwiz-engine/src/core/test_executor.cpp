@@ -3,6 +3,7 @@
 #include "run_execution_device.h"
 #include "sequence_length_readers.h"
 #include "class_part_counts.h"
+#include "table_feature_order.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
@@ -351,16 +352,13 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         if (complete_cb) complete_cb(GetMetrics());
         return;
     }
-    // The model knows a table's columns by their place: others, or the same in
-    // another order, would be tested as the ones it learned. A run that kept no
-    // names, and rows that give none, are tested as before.
-    const FittedStep* learned = trained_ && role.rows && !config_.HasFields()
-                                    ? FindFittedStep(trained_->config.fitted_steps, kNumberColumns)
-                                    : nullptr;
-    if (const auto names = learned ? role.rows->FeatureColumnNames() : std::vector<std::string>{}; !names.empty()) {
-        const std::string table = role.source_dataset.empty() ? "the test table" : "'" + role.source_dataset + "'";
-        const std::string refusal = NumberColumnsRefusal("Run Test reads the number columns of " + table, *learned, names);
-        if (!refusal.empty()) throw std::runtime_error(refusal);
+    // The model knows a table's columns by their place. A run that kept no
+    // names, and rows that give none (sparse features), are tested as before;
+    // pins with names keep their own (part_reader.h).
+    if (role.rows && !config_.HasFields()) {
+        const auto& names = TrainedFeatureNames(trained_ ? trained_->config : config_);
+        const auto given = names.empty() ? std::vector<std::string>{} : role.rows->FeatureColumnNames();
+        if (!given.empty()) CheckTableFeatureOrder(names, given, role.source_dataset.empty() ? "Test" : "Test table '" + role.source_dataset + "'");
     }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);
@@ -742,10 +740,15 @@ void TestExecutor::WatchLayerFeatures(bool on) {
 bool TestingMetrics::KeepsMoreValues(size_t more, const char* note) {
     if (!regression_note.empty()) return false;
     if (more <= kMaxRegressionValues && regression_truth.size() <= kMaxRegressionValues - more) return true;
-    regression_truth = {};
-    regression_predictions = {};
-    regression_note = note;
+    DropValues(note);
     return false;
+}
+
+void TestingMetrics::DropValues(const char* note) {
+    std::vector<float>().swap(regression_truth);
+    std::vector<float>().swap(regression_predictions);
+    regression_width = 0;
+    regression_note = note;
 }
 
 void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions) {
@@ -824,11 +827,13 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
     if (UsesContinuousTargetMetrics(config_)) {
         // MAE / RMSE are the pass's device sums; the rows are read only
         // while the per-row table keeps them.
-        const size_t value_count = batch.size * output_width;
+        if (output_width == 0) throw std::invalid_argument("Run Test needs a positive regression output width");
+        constexpr size_t most = TestingMetrics::kMaxRegressionValues;
+        const size_t value_count = batch.size <= most / output_width ? batch.size * output_width : most + 1;
         bool keep = false;
         UpdateMetrics([&](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            keep = m.KeepsMoreValues(value_count, "Per-row results skipped: the test set has too many values to keep");
+            keep = m.KeepsMoreValues(value_count, "Per-row results skipped because the test set has too many values to keep");
         });
         if (!keep) return;
         const float* pred_data = predictions.Data<float>();
@@ -839,9 +844,16 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
             const RegressionTargetTransform& transform = config_.regression_target_transform;
             m.regression_width = static_cast<int>(output_width);
             for (size_t i = 0; i < value_count; ++i) {
-                m.regression_truth.push_back(static_cast<float>(transform.InverseValue(target_data[i], i % output_width)));
-                m.regression_predictions.push_back(
-                    static_cast<float>(transform.InverseValue(pred_data[i], i % output_width)));
+                const double truth = transform.InverseValue(target_data[i], i % output_width);
+                const double predicted = transform.InverseValue(pred_data[i], i % output_width);
+                constexpr double limit = (std::numeric_limits<float>::max)();
+                if (!(std::abs(truth) <= limit && std::abs(predicted) <= limit)) {
+                    m.DropValues("Per-row results skipped because a value in the original units is not finite "
+                                 "or exceeds the Float32 range");
+                    return;
+                }
+                m.regression_truth.push_back(static_cast<float>(truth));
+                m.regression_predictions.push_back(static_cast<float>(predicted));
             }
         });
         return;
@@ -858,6 +870,9 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
 
     const auto decision_mode =
         ClassificationDecisionModeForLoss(config_.loss_type);
+    const auto score_form = ModelPredictionForm(config_);
+    std::vector<float> probabilities;
+    probabilities.reserve(std::max<size_t>(output_width, 2));
 
     // Inputs Explain can use: not token ids (an Embedding's input).
     const bool token_ids = !config_.layers.empty() && (config_.layers.front().type == gui::NodeType::Embedding ||
@@ -877,19 +892,13 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
             ? static_cast<int>(target_classes[b])
             : ClassificationTargetClass(target_data + b * output_width, output_width, decision_mode);
 
-        // Get confidence
-        float confidence = ClassificationConfidence(
-            sample_pred, output_width, pred_class, decision_mode);
-
-        // Class probabilities for the ROC / PR curves
-        std::vector<float> probabilities;
+        // Curves, thresholds and confidence all refer to the same distribution.
+        probabilities.clear();
         const size_t classes = ClassificationClassProbabilities(
-            sample_pred, output_width, decision_mode, probabilities);
-        // The model's kept threshold and calibration (Results > Test).
-        if (!config_.decision.Empty() && classes >= 2) {
+            sample_pred, output_width, decision_mode, probabilities, score_form);
+        if (!config_.decision.Empty() && classes >= 2)
             pred_class = ApplyModelDecision(config_.decision, probabilities);
-            confidence = probabilities[static_cast<size_t>(pred_class)];
-        }
+        const float confidence = probabilities.at(static_cast<size_t>(pred_class));
 
         // Update metrics
         UpdateMetrics([&, pred_class, true_class, confidence, classes](TestingMetrics& m) {

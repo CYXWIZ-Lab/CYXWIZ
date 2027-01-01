@@ -85,12 +85,10 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
         // Decoder-only blocks: causal self-attention (TransformerDecoderModule).
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::CyxTransformerDecoder:
-            return {true, true, true};
-        // Its keys and values come from its Key / Value inputs with no mask: a
-        // padded key there is attended by the real steps, so the padding is
-        // mixed into them and the lengths cannot say what is real after it.
+        // Cross Attention masks Key / Value separately and passes Query's
+        // steps on to downstream layers.
         case gui::NodeType::CrossAttention:
-            return {true, true, false};
+            return {true, true, true};
         // With return_sequences they read the lengths (packed: 0 past each
         // row's length); without, they give the last real step, not steps.
         case gui::NodeType::LSTM:
@@ -274,9 +272,12 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 // pin; the source node itself and its other pins carry nothing, nor does
 // another part's pin further on (the frames a Spectrogram makes of the sound,
 // TOFIX251 251.21d, are a part of their own).
+// A Cross Attention's output always follows its Query. To resolve its key
+// mask, inspect pin 1 (Key) or 2 (Value) instead of 0 (Query) at the layer,
+// without changing what reaches any later layer.
 template <class After>
 std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after,
-                                  int start_pin = -1) {
+                                  int start_pin = -1, size_t attention_pin = 0) {
     std::vector<bool> reaching(config.layers.size(), false);
     if (!config.RunsOnGraphRuntime()) {
         bool carried = at_input;
@@ -300,7 +301,8 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
     };
     std::map<int, bool> carries;  // node id -> what its outputs carry
     for (const auto& node : plan.nodes) {
-        bool has_input = false, carried = false;
+        const bool cross = node.type == gui::NodeType::CrossAttention;
+        bool has_input = false, carried = false, selected = false;
         const std::vector<size_t>* merged = nullptr;
         if (IsBroadcastingMerge(node.type)) {
             const auto shapes = config.graph_op_output_shapes.find(node.node_id);
@@ -314,17 +316,21 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
                 const std::vector<size_t>* shape = CompiledEdgeShape(config, edge);
                 if (shape && !shape->empty() && shape->front() == 1) continue;  // broadcast over the steps
             }
+            bool on_edge = false;
             if (start_pin >= 0 && edge.from_pin_id == start_pin) {
-                carried = carried || at_input;
-                continue;
+                on_edge = at_input;
+            } else if (start_pin < 0 || !is_part(edge.from_pin_id)) {
+                const auto from = carries.find(edge.from_node_id);
+                on_edge = from != carries.end() && from->second;
             }
-            if (start_pin >= 0 && is_part(edge.from_pin_id)) continue;
-            const auto from = carries.find(edge.from_node_id);
-            carried = carried || (from != carries.end() && from->second);
+            if (!on_edge) continue;
+            if (cross && attention_pin < node.input_pin_ids.size() &&
+                edge.to_pin_id == node.input_pin_ids[attention_pin]) selected = true;
+            if (!cross || (!node.input_pin_ids.empty() && edge.to_pin_id == node.input_pin_ids.front())) carried = true;
         }
         const auto layer = layer_at.find(node.node_id);
         if (layer != layer_at.end()) {
-            reaching[layer->second] = carried;
+            reaching[layer->second] = cross ? selected : carried;
             carries[node.node_id] = after(layer->second, carried);
         } else if (is_graph_op(node.node_id)) {
             carries[node.node_id] = carried && sequence_pool_detail::GraphOperationKeepsSequenceAxis(node);

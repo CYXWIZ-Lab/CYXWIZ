@@ -13,6 +13,9 @@
 #include <random>
 #include <algorithm>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
+#include <stdexcept>
 #include <sstream>
 #include <atomic>
 #include <chrono>
@@ -689,17 +692,47 @@ namespace {
 
 size_t SequenceLength(const std::vector<size_t>& shape) { return shape.size() >= 2 ? shape[0] : 1; }
 size_t FeatureCount(const std::vector<size_t>& shape) { return shape.empty() ? 0 : shape.back(); }
+
+// These counts are read by the Engine before it multiplies by batch and
+// element size. A wrapped count here would look like a small, valid cache.
+constexpr auto kEstimateLimit = (std::numeric_limits<size_t>::max)();
+constexpr auto kEstimateError = "Module memory estimate out of range";
+
+size_t Sum(std::initializer_list<size_t> terms) {
+    size_t total = 0;
+    for (const size_t term : terms) {
+        if (term > kEstimateLimit - total) throw std::overflow_error(kEstimateError);
+        total += term;
+    }
+    return total;
+}
+
+size_t Product(std::initializer_list<size_t> factors) {
+    if (std::find(factors.begin(), factors.end(), 0) != factors.end()) return 0;
+    size_t total = 1;
+    for (const size_t factor : factors) {
+        if (total > kEstimateLimit / factor) throw std::overflow_error(kEstimateError);
+        total *= factor;
+    }
+    return total;
+}
+
 size_t ElementCount(const std::vector<size_t>& shape) {
-    size_t n = shape.empty() ? 0 : 1;
-    for (size_t d : shape) n *= d;
+    if (shape.empty() || std::find(shape.begin(), shape.end(), 0) != shape.end()) return 0;
+    size_t n = 1;
+    for (size_t d : shape) n = Product({n, d});
     return n;
 }
 
 // A convolution's output length along one axis.
 size_t ConvOutput(size_t in, int kernel, int stride, int padding, int dilation = 1) {
-    const long long span = static_cast<long long>(dilation) * (kernel - 1) + 1;
-    const long long out = (static_cast<long long>(in) + 2LL * padding - span) / (std::max)(1, stride) + 1;
-    return out > 0 ? static_cast<size_t>(out) : 0;
+    if (kernel <= 0 || dilation <= 0 || padding < 0) throw std::overflow_error(kEstimateError);
+    const auto span = Sum({Product({static_cast<size_t>(dilation), static_cast<size_t>(kernel - 1)}), 1});
+    const auto padded = Sum({in, Product({2, static_cast<size_t>(padding)})});
+    const auto step = static_cast<size_t>((std::max)(1, stride));
+    // Preserve truncation toward zero when the numerator is negative.
+    if (padded < span) return span - padded < step ? 1 : 0;
+    return (padded - span) / step + 1;
 }
 
 }  // namespace
@@ -715,10 +748,10 @@ size_t Conv1DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>&
     // [length, channels]
     if (sample_input_shape.size() < 2) return 0;
     const size_t out = ConvOutput(sample_input_shape[0], kernel_size_, stride_, padding_, dilation_);
-    const size_t windows = 2 * static_cast<size_t>(in_channels_) * kernel_size_ * out;
+    const size_t windows = Product({2, static_cast<size_t>(in_channels_), static_cast<size_t>(kernel_size_), out});
     if (layer_->Axis() == SequenceTimeAxis::TimeFirst) return windows;
     // Batch first it turns the output's gradient, and the input's back.
-    return windows + static_cast<size_t>(out_channels_) * out + ElementCount(sample_input_shape);
+    return Sum({windows, Product({static_cast<size_t>(out_channels_), out}), ElementCount(sample_input_shape)});
 }
 
 size_t Conv2DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -726,26 +759,28 @@ size_t Conv2DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>&
     if (sample_input_shape.size() < 2) return 0;
     const size_t out_h = ConvOutput(sample_input_shape[0], kernel_size_, stride_, padding_);
     const size_t out_w = ConvOutput(sample_input_shape[1], kernel_size_, stride_, padding_);
-    return 2 * static_cast<size_t>(in_channels_) * kernel_size_ * kernel_size_ * out_h * out_w;
+    const size_t kernel = static_cast<size_t>(kernel_size_);
+    return Product({2, static_cast<size_t>(in_channels_), kernel, kernel, out_h, out_w});
 }
 
 size_t DepthwiseConv2DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     if (sample_input_shape.size() < 2) return 0;
     const size_t out_h = ConvOutput(sample_input_shape[0], kernel_size_, stride_, padding_);
     const size_t out_w = ConvOutput(sample_input_shape[1], kernel_size_, stride_, padding_);
-    return 2 * static_cast<size_t>(channels_) * kernel_size_ * kernel_size_ * out_h * out_w;
+    const size_t kernel = static_cast<size_t>(kernel_size_);
+    return Product({2, static_cast<size_t>(channels_), kernel, kernel, out_h, out_w});
 }
 
 size_t ConvTranspose2DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     // Each input position's k x k output patch, for every output channel.
     if (sample_input_shape.size() < 2) return 0;
-    return 2 * sample_input_shape[0] * sample_input_shape[1] * static_cast<size_t>(kernel_size_) * kernel_size_ *
-           static_cast<size_t>(out_channels_);
+    const size_t kernel = static_cast<size_t>(kernel_size_);
+    return Product({2, sample_input_shape[0], sample_input_shape[1], kernel, kernel, static_cast<size_t>(out_channels_)});
 }
 
 size_t Conv3DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     (void)sample_input_shape;  // the geometry is fixed at construction
-    return 2 * column_size_ * patches_;
+    return Product({2, column_size_, patches_});
 }
 
 namespace {
@@ -758,40 +793,47 @@ struct AttentionSizes {
     size_t scores = 0;    // [heads, seq, seq]
     size_t sums = 0;      // [heads, seq]: one per row of the scores
     size_t key_sums = 0;
-    bool dropout = false, qk_norm = false, grouped = false, cross = false;
+    bool dropout = false, bias = false, qk_norm = false, grouped = false;
 
-    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed, bool cross_attention = false) {
+    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed) {
         const size_t heads = static_cast<size_t>(layer.GetNumHeads());
         const size_t kv_heads = static_cast<size_t>(layer.GetNumKvHeads());
-        row = seq * embed;
-        key_row = row / heads * kv_heads;
-        scores = heads * seq * seq;
-        sums = heads * seq;
-        key_sums = kv_heads * seq;
+        if (!heads) throw std::overflow_error(kEstimateError);
+        row = Product({seq, embed});
+        key_row = Product({row / heads, kv_heads});
+        sums = Product({heads, seq});
+        scores = Product({sums, seq});
+        key_sums = Product({kv_heads, seq});
         dropout = layer.GetDropout() > 0.0f;
         qk_norm = layer.UsesQKNorm();
         grouped = kv_heads != heads;
-        cross = cross_attention;
     }
 
     // Q, K, V and the context; the weights, which are kept as the division
     // they come from (the exponentials and their row sums), and the dropout
-    // mask; and the key and value gradients cross attention's backward leaves.
+    // mask.
     size_t Kept() const {
-        return 2 * row + 2 * key_row + (dropout ? 2 : 1) * scores + sums + (cross ? 2 * row : 0);
+        return Sum({Product({2, row}), Product({2, key_row}),
+                    Product({dropout ? 2u : 1u, scores}), sums});
     }
 
-    // The larger pass is the backward one: the forward pass lets go of the last
-    // step's caches first, and makes fewer values beyond those it keeps.
+    // ClearForwardState releases the previous step before projecting Q/K/V.
+    // Kept already includes this step's projections, context, exponentials,
+    // denominator and optional mask. Count only the additional split heads,
+    // output work, scores, weights and row maximum here.
+    size_t Forward() const {
+        const size_t rows = bias ? 4 : 3;
+        return Sum({Product({rows, row}), Product({2, scores}), sums});
+    }
+
     // The gradient of the context and its split heads, the split Q, K and V,
     // and the gradients of the three (a grouped K's and V's also summed per
     // key head); the gradient of the weights and of the scores and the
-    // weights that were used. Less the input's gradient, and the key and value
-    // gradients Kept counts for cross attention, which are not made yet.
+    // weights that were used. Exclude the input gradient counted by the caller.
     size_t Backward() const {
-        const size_t heads = 6 * row + (grouped ? row + 2 * key_row : 2 * row);
-        const size_t norms = qk_norm ? row + key_row + sums + key_sums : 0;
-        return heads + norms - (cross ? 3 : 1) * row + 3 * scores;
+        const size_t rows = grouped ? 6 : 7;
+        const size_t norms = qk_norm ? Sum({row, key_row, sums, key_sums}) : 0;
+        return Sum({Product({rows, row}), grouped ? Product({2, key_row}) : 0, norms, Product({3, scores})});
     }
 };
 
@@ -831,20 +873,22 @@ struct RecurrentSizes {
     size_t Kept() const {
         size_t total = 0;
         for (size_t level = 0; level < levels; ++level) {
-            const size_t in = seq * (level == 0 ? input : (bidirectional ? 2 : 1) * hidden);
+            const size_t in = level == 0 ? Product({seq, input}) : Product({seq, bidirectional ? 2u : 1u, hidden});
             const bool dropped = dropout && level > 0;
             if (bidirectional) {
                 // Each direction its input in time order (the reverse one also
                 // as it got it, reversed), and above the first level the joined
                 // output of the level below. The final states are kept by the
                 // directions and by the layer.
-                total += 2 * seq * states * hidden + (level == 0 ? 3 : 4) * in + (finals + finals / 2) * 2 * hidden;
+                total = Sum({total, Product({2, seq, states, hidden}), Product({level == 0 ? 3u : 4u, in}),
+                             Product({finals + finals / 2, 2, hidden})});
             } else {
                 // Above the first level the input is a view of the states
                 // below, unless dropout made a new one.
-                total += seq * states * hidden + (level == 0 || dropped ? in : 0) + finals * hidden;
+                total = Sum({total, Product({seq, states, hidden}), level == 0 || dropped ? in : 0,
+                             Product({finals, hidden})});
             }
-            if (dropped) total += in;  // the mask
+            if (dropped) total = Sum({total, in});  // the mask
         }
         return total;
     }
@@ -852,41 +896,46 @@ struct RecurrentSizes {
     // The larger pass, beyond Kept() and the two gradients (or the output and
     // the input).
     size_t Working() const {
-        const size_t steps = seq * hidden, in = seq * input;
+        if (seq == 0) return 0;  // no step and no input width to recover from x / seq
+        const size_t steps = Product({seq, hidden}), in = Product({seq, input});
         // A step's values, with its input
-        const auto step = [&](size_t width) { return one_step * hidden + width; };
+        const auto step = [&](size_t width) { return Sum({Product({one_step, hidden}), width}); };
         const size_t dirs = bidirectional ? 2 : 1;
-        const size_t output = return_sequences ? dirs * steps : dirs * hidden;
+        const size_t output = Product({dirs, return_sequences ? steps : hidden});
         // Forward: the input projection of every step while a level's states
         // are filled, or the input in time order beside the last step's caches.
-        size_t forward = (std::max)(gates * steps, in);
+        size_t forward = (std::max)(Product({gates, steps}), in);
         size_t backward = 0;
         if (bidirectional) {
             // The other direction's output beside it; or both, joined; with
             // dropout the joined output, the random numbers and the product.
-            forward = (std::max)(forward + steps, 4 * steps);
-            if (dropout && levels > 1) forward = 6 * steps;
+            forward = dropout && levels > 1 ? Product({6, steps})
+                                             : (std::max)(Sum({forward, steps}), Product({4, steps}));
             for (size_t level = 0; level < levels; ++level) {
                 // The reverse direction's pass: the level's gradient (the
                 // caller's at the top), its half reversed, the forward
                 // direction's input gradient, its own, and the larger of its
                 // half in time order with a step's values and its input
                 // gradient in batch order.
-                const size_t x = level == 0 ? in : 2 * steps;
-                const size_t above = level + 1 == levels ? 0 : 2 * steps;
-                backward = (std::max)(backward, above + steps + 2 * x + (std::max)(steps + step(x / seq), x));
+                const size_t x = level == 0 ? in : Product({2, steps});
+                const size_t above = level + 1 == levels ? 0 : Product({2, steps});
+                const size_t peak = (std::max)(Sum({steps, step(x / seq)}), x);
+                backward = (std::max)(backward, Sum({above, steps, Product({2, x}), peak}));
             }
         } else {
             // The gradient of the output and of the input in time order, and a
             // step's values; at the end the latter also in batch order.
-            backward = (std::max)(steps + in + step(input), 2 * in);
+            backward = (std::max)(Sum({steps, in, step(input)}), Product({2, in}));
             // Above the first level the input is as wide as the output;
             // dropout makes its gradient again.
-            if (levels > 1) backward = (std::max)(backward, 2 * steps + (dropout ? steps : step(hidden)));
+            if (levels > 1)
+                backward = (std::max)(backward, Sum({Product({2, steps}), dropout ? steps : step(hidden)}));
         }
-        if (!return_sequences) backward += dirs * steps;  // the last step's gradient among zeros
+        if (!return_sequences) backward = Sum({backward, Product({dirs, steps})});  // the last step's gradient among zeros
+        if (backward < in) throw std::overflow_error(kEstimateError);
         backward -= in;
-        return (std::max)(backward, forward > in + output ? forward - in - output : 0);
+        const size_t shared = Sum({in, output});
+        return (std::max)(backward, forward > shared ? forward - shared : 0);
     }
 };
 
@@ -932,8 +981,8 @@ RecurrentSizes RnnSizes(const RNNLayer& layer, const std::vector<size_t>& shape,
 template <typename LayerT>
 size_t GradientSums(const LayerT& layer, size_t input, size_t gate_rows) {
     const size_t hidden = static_cast<size_t>(layer.GetHiddenSize());
-    const size_t above = layer.GetNumLayers() > 1 ? (layer.IsBidirectional() ? 2 : 1) * hidden : 0;
-    return 3 * gate_rows * hidden * ((std::max)(input, above) + hidden + 2);
+    const size_t above = layer.GetNumLayers() > 1 ? Product({layer.IsBidirectional() ? 2u : 1u, hidden}) : 0;
+    return Product({3, gate_rows, hidden, Sum({(std::max)(input, above), hidden, 2})});
 }
 
 }  // namespace
@@ -967,17 +1016,18 @@ size_t RNNModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sa
 }
 
 size_t TransformerEncoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
+    const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, d_model_});
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
     // Beside the attention: each norm's normalized input and the first one's
     // output, and the row-major copy the first Dense reads; each norm's scale a
     // step; the two dropouts' masks.
-    return AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() + 4 * row + 2 * seq +
-           ffn.kept * seq * dim_feedforward_ + (dropout_ > 0.0f ? 2 * row : 0);
+    return Sum({AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept(),
+                Product({dropout_ > 0.0f ? 6u : 4u, row}), Product({2, seq}),
+                Product({ffn.kept, seq, dim_feedforward_})});
 }
 
 size_t TransformerEncoderModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
+    const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, d_model_});
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
     // The attention's backward pass beside the gradients on the way to it: the
@@ -987,13 +1037,13 @@ size_t TransformerEncoderModule::BackwardWorkingElementsPerSample(const std::vec
     // feed-forward part, whose few seq x d_model values are left out: it is the
     // larger only when they are small beside it.
     const size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 4 : 3) : 5;
-    return (std::max)(attention.Backward() + residuals * row,
-                      (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_);
+    return (std::max)({attention.Forward(), Sum({attention.Backward(), Product({residuals, row})}),
+                       Product({(std::max)(ffn.forward, ffn.backward), seq, dim_feedforward_})});
 }
 
 size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     const TransformerBlockOptions& options = layer_->GetBlockOptions();
-    const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
+    const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, d_model_});
     const bool gated = options.ffn_type == TransformerFeedForwardType::Gated;
     const bool parallel = options.block_layout == TransformerBlockLayout::Parallel;
     const FeedForwardSizes ffn(gated, options.ffn_activation != ActivationType::ReLU,
@@ -1001,18 +1051,18 @@ size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_
     // As the encoder's. A parallel block has one norm, a sandwich block two
     // more; a gated feed-forward's two Dense layers read one input in two
     // layouts.
-    size_t block = AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() +
-                   (parallel ? 3 * row + seq : 4 * row + 2 * seq) + ffn.kept * seq * dim_feedforward_ +
-                   (dropout_ > 0.0f ? 2 * row : 0);
-    if (options.sandwich_norm) block += 2 * row + 2 * seq;
-    if (gated) block += row;
+    size_t block = Sum({AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept(),
+                        Product({parallel ? 3u : 4u, row}), Product({parallel ? 1u : 2u, seq}),
+                        Product({ffn.kept, seq, dim_feedforward_}), dropout_ > 0.0f ? Product({2, row}) : 0});
+    if (options.sandwich_norm) block = Sum({block, Product({2, row}), Product({2, seq})});
+    if (gated) block = Sum({block, row});
     // A looped block (repeat > 1) keeps one block's caches per pass.
-    return static_cast<size_t>(options.repeat) * block;
+    return Product({static_cast<size_t>(options.repeat), block});
 }
 
 size_t TransformerDecoderModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     const TransformerBlockOptions& options = layer_->GetBlockOptions();
-    const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
+    const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, d_model_});
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(options.ffn_type == TransformerFeedForwardType::Gated,
                                options.ffn_activation != ActivationType::ReLU, layer_->GetFeedForwardDropout() > 0.0f);
@@ -1027,8 +1077,8 @@ size_t TransformerDecoderModule::BackwardWorkingElementsPerSample(const std::vec
     size_t residuals = (norm_first_ ? (dropout_ > 0.0f ? 3 : 2) : 5) + more;
     if (options.block_layout == TransformerBlockLayout::Parallel) residuals -= 2;
     if (options.step_signal == TransformerStepSignal::InputInjection) ++residuals;
-    return (std::max)(attention.Backward() + residuals * row,
-                      (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_);
+    return (std::max)({attention.Forward(), Sum({attention.Backward(), Product({residuals, row})}),
+                       Product({(std::max)(ffn.forward, ffn.backward), seq, dim_feedforward_})});
 }
 
 size_t TransformerDecoderModule::PassGradientElements() const {
@@ -1037,7 +1087,9 @@ size_t TransformerDecoderModule::PassGradientElements() const {
     size_t block = 0;
     for (const auto& [name, value] : layer_->GetParameters())
         if (!name.starts_with("grad_") && name.find(".grad_") == std::string::npos && name != "step_embedding")
-            block += value.NumElements();
+            block = Sum({block, value.NumElements()});
+    // Each pass releases its gradients as soon as they enter the shared sum.
+    // Only the current pass's block overlaps that persistent gradient map.
     return block;
 }
 
@@ -1049,13 +1101,39 @@ size_t MultiHeadAttentionModule::BackwardWorkingElementsPerSample(const std::vec
     return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_).Backward();
 }
 
+CrossAttentionModule::TrainingMemory CrossAttentionModule::MemoryPerSample(size_t queries, size_t keys,
+                                                                           bool fused) const {
+    // Q and K are the projection sizes. V and both retained key/value
+    // gradients follow K, even when Key and Value share the same source.
+    const size_t q = Product({queries, embed_dim_});
+    const size_t k = Product({keys, embed_dim_});
+    const size_t rows = Product({num_heads_, queries});
+    if (fused) {
+        // Packed Q/K/V/O, context, row log-sum-exp and dK/dV. Backward
+        // holds dContext, its packed copy, dQ/dK/dV heads and a row scratch.
+        // No score matrix or dropout mask is materialized on this route.
+        return {Sum({Product({3, q}), Product({4, k}), rows}),
+                Sum({Product({3, q}), Product({2, k}), rows})};
+    }
+    const size_t scores = Product({rows, keys});
+    const size_t cached = Sum({Product({2, q}), Product({4, k}), rows,
+                               Product({layer_->GetDropout() > 0.0f ? 2u : 1u, scores})});
+    // Split heads and temporary scores in forward. In backward, exclude
+    // input gradients already included by the graph or retained above.
+    const size_t forward = Sum({Product({layer_->UsesBias() ? 2u : 1u, q}), Product({2, k}),
+                                Product({2, scores}), rows});
+    const size_t backward = Sum({Product({3, q}), Product({2, k}), Product({3, scores})});
+    return {cached, (std::max)(forward, backward)};
+}
+
 size_t CrossAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    // The key/value input is not in the shape; taken as long as the query.
-    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true).Kept();
+    const size_t steps = SequenceLength(sample_input_shape);
+    return MemoryPerSample(steps, steps, false).cached;
 }
 
 size_t CrossAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true).Backward();
+    const size_t steps = SequenceLength(sample_input_shape);
+    return MemoryPerSample(steps, steps, false).working;
 }
 
 size_t LinearAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1063,8 +1141,8 @@ size_t LinearAttentionModule::CachedElementsPerSample(const std::vector<size_t>&
     // the context; the denominator of each row; the [head_dim, head_dim]
     // key-value summary and the key sum, or the causal [seq, seq] weights.
     const size_t seq = SequenceLength(sample_input_shape);
-    return 8 * seq * embed_dim_ + num_heads_ * seq +
-           num_heads_ * (causal_ ? seq * seq : head_dim_ * head_dim_ + head_dim_);
+    const size_t summary = causal_ ? Product({seq, seq}) : Sum({Product({head_dim_, head_dim_}), head_dim_});
+    return Sum({Product({8, seq, embed_dim_}), Product({num_heads_, seq}), Product({num_heads_, summary})});
 }
 
 size_t LinearAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1074,9 +1152,9 @@ size_t LinearAttentionModule::BackwardWorkingElementsPerSample(const std::vector
     // and the five copies a projection's weight gradient makes of its operands
     // and result. Less the input's gradient. A causal one's weights' gradient
     // is made in three steps, beside the first three of those.
-    const size_t seq = SequenceLength(sample_input_shape), row = seq * embed_dim_;
-    const size_t causal = causal_ ? 2 * row + 3 * num_heads_ * seq * seq : 0;
-    return (std::max)(16 * row, causal) + num_heads_ * seq;
+    const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, embed_dim_});
+    const size_t causal = causal_ ? Sum({Product({2, row}), Product({3, num_heads_, seq, seq})}) : 0;
+    return Sum({(std::max)(Product({16, row}), causal), Product({num_heads_, seq})});
 }
 
 size_t AttentivePoolModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1085,7 +1163,8 @@ size_t AttentivePoolModule::CachedElementsPerSample(const std::vector<size_t>& s
     // is copied for; the tanh's output; and the statistics of both.
     const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
     const size_t context = layer_->Context() ? 1 : 0;
-    return (2 + context) * row + steps * layer_->AttentionSize() + (2 + 3 * context) * layer_->Channels();
+    return Sum({Product({2 + context, row}), Product({steps, layer_->AttentionSize()}),
+                Product({2 + 3 * context, layer_->Channels()})});
 }
 
 size_t AttentivePoolModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
@@ -1095,11 +1174,11 @@ size_t AttentivePoolModule::BackwardWorkingElementsPerSample(const std::vector<s
     // and after its slope.
     const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
     const size_t rows = 3 + (layer_->Context() ? 1 : 0) + (layer_->Axis() == SequenceTimeAxis::TimeFirst ? 1 : 0);
-    return rows * row + 2 * steps * layer_->AttentionSize();
+    return Sum({Product({rows, row}), Product({2, steps, layer_->AttentionSize()})});
 }
 
 size_t CosineDenseModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    return 2 * ElementCount(sample_input_shape);
+    return Product({2, ElementCount(sample_input_shape)});
 }
 
 size_t DropoutModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

@@ -2,6 +2,7 @@
 #include "cyxwiz/neural_provider.h"
 #include "cyxwiz/neural_provider_dispatch.h"
 #include "cyxwiz/tensor.h"
+#include "../../core/tensor_math_utils.h"
 #include "../arrayfire_backend_utils.h"
 #include "../arrayfire_eval.h"
 #include "optimizer_utils.h"
@@ -57,6 +58,22 @@ void ValidateRuntimeMoment(
         throw std::invalid_argument(
             std::string(optimizer_name) + " state does not match parameter '" +
             parameter_name + "'.");
+    }
+}
+
+// Tensor::Zeros validates the shape and materializes a flat device array.
+// Zero is invariant under every layout permutation. Give the flat storage
+// its semantic dimensions directly (moddims reshapes it without copying),
+// avoiding a first-step transpose or reorder for each new moment. Never
+// reinterpret nonzero state, including moments restored from a checkpoint.
+Tensor ZeroMoment(const std::vector<size_t>& shape) {
+    Tensor zero = Tensor::Zeros(shape, DataType::Float32);
+    if (shape.size() < 2 || shape.size() > 4 || zero.NumElements() == 0) return zero;
+    try {
+        const auto dimensions = tensor_math_utils::ArrayFireDims(shape);
+        return Tensor::FromSemanticArray(af::moddims(zero.GetRowMajorFlatArray(), dimensions), shape);
+    } catch (const af::exception& e) {
+        optimizer_detail::ThrowOptimizerDeviceError("Adam moment initialization", e);
     }
 }
 
@@ -223,8 +240,8 @@ void AdamOptimizer::StepImpl(
 
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
-            m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
-            v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
+            m_[name] = ZeroMoment(param.Shape());
+            v_[name] = ZeroMoment(param.Shape());
             parameter_steps_[name] = 0;
         }
 
@@ -430,9 +447,9 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
             // Allocate only for new parameters. Keep all input pointers
             // stable until dispatch, including when only some states are new.
             if (zeros.empty()) zeros.reserve(items.size() * 2);
-            zeros.push_back(Tensor::Zeros(it.parameter->Shape(), DataType::Float32));
+            zeros.push_back(ZeroMoment(it.parameter->Shape()));
             mt = &zeros.back();
-            zeros.push_back(Tensor::Zeros(it.parameter->Shape(), DataType::Float32));
+            zeros.push_back(ZeroMoment(it.parameter->Shape()));
             vt = &zeros.back();
         }
         inputs.insert(inputs.end(), {it.parameter, it.gradient, mt, vt});
@@ -750,8 +767,8 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
-            m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
-            v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
+            m_[name] = ZeroMoment(param.Shape());
+            v_[name] = ZeroMoment(param.Shape());
             parameter_steps_[name] = 0;
             mu_products_[name] = 1.0f;
         }

@@ -14,16 +14,34 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace cyxwiz {
 
-// NaN cells of a float32 / float64 column (0 for any other type).
-inline int64_t NanCells(const arrow::ChunkedArray& column) {
+// Keep NaN on the existing missing-value path. Only feature values must
+// already fit Float32. A target can be centered in double before narrowing.
+template <typename Number>
+inline bool MissingNumericCell(Number value, const std::string* feature) {
+    if (std::isnan(value)) return true;
+    if (!feature) return false;
+    if (std::abs(value) > (std::numeric_limits<float>::max)())
+        throw std::runtime_error("feature column '" + *feature + "' exceeds the finite Float32 range");
+    if constexpr (std::is_same_v<Number, double>) {
+        if (value != 0.0 && static_cast<float>(value) == 0.0f)
+            throw std::runtime_error("feature column '" + *feature + "' underflows Float32");
+    }
+    return false;
+}
+
+// NaN cells of a float32 / float64 column (0 for any other type). The
+// batcher checks raw feature values in this same scan before device upload.
+inline int64_t NanCells(const arrow::ChunkedArray& column, const std::string* feature = nullptr) {
     const auto id = column.type()->id();
     if (id != arrow::Type::FLOAT && id != arrow::Type::DOUBLE) return 0;
     int64_t nans = 0;
@@ -32,11 +50,11 @@ inline int64_t NanCells(const arrow::ChunkedArray& column) {
         if (id == arrow::Type::FLOAT) {
             const auto& values = static_cast<const arrow::FloatArray&>(*chunk);
             for (int64_t i = 0; i < length; ++i)
-                if (values.IsValid(i) && std::isnan(values.Value(i))) ++nans;
+                if (values.IsValid(i) && MissingNumericCell(values.Value(i), feature)) ++nans;
         } else {
             const auto& values = static_cast<const arrow::DoubleArray&>(*chunk);
             for (int64_t i = 0; i < length; ++i)
-                if (values.IsValid(i) && std::isnan(values.Value(i))) ++nans;
+                if (values.IsValid(i) && MissingNumericCell(values.Value(i), feature)) ++nans;
         }
     }
     return nans;

@@ -43,14 +43,17 @@ graph's shape:
 | Variety | Several kinds of trainable layer |
 | Skip links | Skip links and merge nodes (Add, Concatenate, ...) that join two paths |
 
-The line under the parts gives the parameter count, the model layers
-(layers, activations, merges; not the data nodes or the loss) and the skip
-connections, for example *Parameters 109,386 · model layers: 3x Dense, 2x
-ReLU · no skip connections*. The counts are those of the
-[Model window](../../main-window/model-window.md)'s Summary: each version is
-compiled the way the canvas compiles, its parameters come from the built
-model and its multiply-adds from each compiled layer (two FLOPs each). A
-version that does not compile is not scored, and the reason is shown.
+The summary shows total parameters, trainable parameters when different,
+matrix FLOPs per sample, layer counts and skip connections. Frozen weights
+contribute to model size. Only layers with trainable parameters contribute
+to depth and variety. As in the [Model window](../../main-window/model-window.md),
+each multiply-add counts as two FLOPs.
+
+If a layer's cost depends on an individual recording or a count exceeds
+the supported range, the card explains why the score is unavailable.
+Search excludes those versions from ranking and parent selection. A
+complete estimate says how the compiled model compares on these measures.
+Training still checks whether the model can run on your data and device.
 
 The quick score does not say how well a model will learn. Use **Train the
 best** to compare versions for real.

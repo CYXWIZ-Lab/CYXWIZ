@@ -1324,9 +1324,56 @@ void TestCrossEntropyAllValidRows() {
     }
 }
 
+void TestCrossEntropyCachedRowLogarithms() {
+    using namespace cyxwiz;
+    // At these offsets, adding log(2) to the row maximum in Float32
+    // would erase it. The last row also catches broadcasting one row's
+    // denominator to the others. Its class probabilities are 3/4 and 1/4.
+    const auto logits = DeviceFloatTensor({3, 2}, {5e7f, 5e7f, -5e7f, -5e7f, std::log(3.f), 0.f});
+    for (const bool masked : {false, true}) {
+        const int32_t ids[] = {0, masked ? -100 : 1, 1};
+        const Tensor labels({3}, ids, DataType::Int32);
+        for (const auto reduction : {Reduction::Mean, Reduction::Sum, Reduction::None}) {
+            CrossEntropyLoss loss(reduction);
+            const float divisor = reduction == Reduction::Mean ? (masked ? 2.f : 3.f) : 1.f;
+            const size_t before = g_host_sync_events->size();
+            const auto value = loss.Forward(logits, labels);
+            const auto cached = loss.Backward(logits, labels);
+            const auto repeated = loss.Backward(logits, labels);
+            Check(g_host_sync_events->size() == before, "CE cached or repeated backward read a tensor");
+            const auto actual = ReadBack(value, "CE offset loss");
+            if (reduction == Reduction::None) {
+                Check(value.Shape() == std::vector<size_t>{3}, "CE unreduced rows");
+                CheckNear(actual[0], std::log(2.f), 1e-6f, "CE positive offset");
+                CheckNear(actual[1], masked ? 0.f : std::log(2.f), 1e-6f, "CE negative offset");
+                CheckNear(actual[2], std::log(4.f), 1e-6f, "CE unequal logits");
+            } else {
+                Check(value.Shape() == std::vector<size_t>{1}, "CE scalar shape");
+                CheckNear(actual[0], (masked ? 3.f : 4.f) * std::log(2.f) / divisor, 1e-6f, "CE offset loss");
+            }
+            const float expected[] = {-.5f, .5f, masked ? 0.f : .5f, masked ? 0.f : -.5f, .75f, -.75f};
+            for (const auto* grad : {&cached, &repeated}) {
+                Check(grad->Shape() == logits.Shape(), "CE gradient shape");
+                const auto dx = ReadBack(*grad, "CE cached and repeated gradient");
+                for (size_t i = 0; i < dx.size(); ++i)
+                    CheckNear(dx[i], expected[i] / divisor, 1e-6f, "CE per-row gradient");
+            }
+        }
+    }
+    if (af::isDoubleAvailable(af::getDevice())) {
+        const Tensor wide = Tensor::Zeros({3, 2}, DataType::Float64);
+        const Tensor labels = Tensor::Zeros({3}, DataType::Int32);
+        CrossEntropyLoss loss;
+        Check(ThrownText([&] { loss.Forward(wide, labels); }).find("Float32 predictions") != std::string::npos &&
+                  ThrownText([&] { loss.Backward(wide, labels); }).find("Float32 predictions") != std::string::npos,
+              "CE rejects Float64 predictions instead of narrowing them for the row cache");
+    }
+}
+
 void TestCrossEntropyMatrixParity(const json& cases) {
     TestCrossEntropyLabelResidency();
     TestCrossEntropyAllValidRows();
+    TestCrossEntropyCachedRowLogarithms();
     const auto& matrix = cases.at("cross_entropy_matrix_f32");
     Check(matrix.is_array() && !matrix.empty(),
           "CrossEntropy matrix fixture must be non-empty");

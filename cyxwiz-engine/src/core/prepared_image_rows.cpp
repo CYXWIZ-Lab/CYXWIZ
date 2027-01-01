@@ -12,8 +12,10 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -52,8 +54,12 @@ void PreparedImageRows::SetTransforms(const image::ImageAugmentation& per_batch)
 }
 
 void PreparedImageRows::SetNormalize(const RoleTransform& transform) {
-    if (!transform.normalize) return;
-    plan_.normalize = true;
+    plan_.normalize = transform.normalize;
+    if (!transform.normalize) {
+        plan_.channel_mean.clear();
+        plan_.channel_std.clear();
+        return;
+    }
     plan_.mean = transform.norm_mean;
     plan_.std_dev = NormalizeDivisor(transform.norm_std);
     // One pair per channel (TOFIX178 1.4), or none: the transform's alone.
@@ -101,15 +107,27 @@ void PreparedImageRows::KeepOnDevice() {
 // uint8 gathered once into [n, H * W * C], then float in [0, 1] on the device.
 Tensor PreparedImageRows::Gather(std::span<const uint32_t> rows) const {
     const size_t n = rows.size(), row_bytes = images_->RowBytes();
+    constexpr size_t most = (std::min)(static_cast<size_t>((std::numeric_limits<dim_t>::max)()),
+                                       (std::numeric_limits<size_t>::max)() / sizeof(float));
+    if (n == 0 || row_bytes == 0 || n > most / row_bytes)
+        throw std::overflow_error(std::string(user_) + ": invalid or oversized Float32 pixel batch");
+    // Rows in the file's order (a preview, a Test part) lie together there and
+    // on the device.
+    const bool together = std::adjacent_find(rows.begin(), rows.end(), [](uint32_t a, uint32_t b) { return b != a + 1; }) == rows.end();
     af::array pixels;
-    if (resident_) {
+    if (resident_ && together) {
+        pixels = resident_->images(af::span, af::seq(static_cast<double>(rows.front()), static_cast<double>(rows.back())));
+    } else if (resident_) {
         const std::vector<int32_t> ids(rows.begin(), rows.end());
         RecordBatchUpload(user_, "row positions", BatchUploadReason::Index, {n}, DataType::Int32);
         pixels = af::lookup(resident_->images, af::array(static_cast<dim_t>(n), ids.data()), 1);
     } else {
-        std::vector<uint8_t> host(n * row_bytes);
-        for (size_t i = 0; i < n; ++i) std::memcpy(host.data() + i * row_bytes, images_->Row(rows[i]), row_bytes);
-        pixels = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), host.data());
+        std::unique_ptr<uint8_t[]> host;
+        if (!together) {
+            host = std::make_unique_for_overwrite<uint8_t[]>(n * row_bytes);
+            for (size_t i = 0; i < n; ++i) std::memcpy(host.get() + i * row_bytes, images_->Row(rows[i]), row_bytes);
+        }
+        pixels = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), host ? host.get() : images_->Row(rows.front()));
         RecordBatchUpload(user_, "images", BatchUploadReason::Batch, {n, row_bytes}, DataType::UInt8);
     }
     // One column per image is the row-major [n, H * W * C] order.

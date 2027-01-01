@@ -287,25 +287,6 @@ std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(
     return nullptr;
 }
 
-bool IsRoleFeatureType(const std::shared_ptr<arrow::DataType>& type) {
-    if (!type) return false;
-    switch (type->id()) {
-    case arrow::Type::DOUBLE:
-    case arrow::Type::FLOAT:
-    case arrow::Type::INT64:
-    case arrow::Type::INT32:
-    case arrow::Type::INT16:
-    case arrow::Type::INT8:
-    case arrow::Type::UINT64:
-    case arrow::Type::UINT32:
-    case arrow::Type::UINT16:
-    case arrow::Type::UINT8:
-        return true;
-    default:
-        return false;
-    }
-}
-
 bool IsInternalRoleColumn(const std::string& name) {
     return name.rfind("__", 0) == 0;
 }
@@ -319,22 +300,21 @@ std::shared_ptr<arrow::Field> ResolveRoleLabelField(
     return schema->GetFieldByName(requested_label);
 }
 
+// The same column selection as the numeric batchers. Extra targets follow
+// the label by contract, irrespective of their physical column positions.
 std::vector<std::shared_ptr<arrow::Field>> RoleFeatureFields(
-    const std::shared_ptr<arrow::Schema>& schema,
-    const std::string& label_name) {
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    if (!schema) return fields;
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        auto field = schema->field(i);
-        if (!field) continue;
-        const std::string& name = field->name();
-        if (name == label_name || IsInternalRoleColumn(name)) {
-            continue;
-        }
-        if (IsRoleFeatureType(field->type())) {
-            fields.push_back(field);
+    const std::shared_ptr<arrow::Schema>& schema, const std::string& label_name,
+    const TrainingConfiguration& config) {
+    std::vector<int> targets;
+    if (!label_name.empty()) {
+        for (const auto& name : TrainingTargetColumns(config, label_name)) {
+            const int index = schema->GetFieldIndex(name);
+            if (index >= 0) targets.push_back(index);
         }
     }
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    for (int index : NumericBatchFeatureColumns(schema, targets, kSplitPartitionColumn, config.excluded_feature_columns))
+        fields.push_back(schema->field(index));
     return fields;
 }
 std::string LowerAscii(std::string value) {
@@ -487,19 +467,17 @@ bool ScanDatasetKeys(const std::string& dataset, const std::string& id,
 }
 } // namespace
 
-std::vector<std::string> ExactRowSignatureColumns(
-    const std::vector<std::shared_ptr<arrow::Field>>& feature_fields,
-    const std::string& label_name) {
+std::vector<std::string> ExactRowSignatureColumns(const std::shared_ptr<arrow::Schema>& schema,
+                                                  const std::string& label_name,
+                                                  const TrainingConfiguration& config) {
     std::vector<std::string> columns;
-    columns.reserve(feature_fields.size() + 1);
-    for (const auto& field : feature_fields) {
-        if (field) columns.push_back(field->name());
-    }
-    if (!label_name.empty()) columns.push_back(label_name);
+    for (const auto& field : RoleFeatureFields(schema, label_name, config)) columns.push_back(field->name());
+    for (const auto& target : TrainingTargetColumns(config, label_name)) columns.push_back(target);
     return columns;
 }
 
 bool ValidateSuppliedRoleLeakage(
+    const TrainingConfiguration& config,
     const cyxwiz::ResolvedDatasetRole& train_role,
     const cyxwiz::ResolvedDatasetRole& role,
     const char* role_name,
@@ -548,10 +526,8 @@ bool ValidateSuppliedRoleLeakage(
             status_reason = "no shared stable identifier and exact-row scan limit exceeded";
             return true;
         }
-        train_columns = ExactRowSignatureColumns(
-            RoleFeatureFields(train_schema, train_label->name()), train_label->name());
-        role_columns = ExactRowSignatureColumns(
-            RoleFeatureFields(role_schema, role_label->name()), role_label->name());
+        train_columns = ExactRowSignatureColumns(train_schema, train_label->name(), config);
+        role_columns = ExactRowSignatureColumns(role_schema, role_label->name(), config);
     }
 
     OverlapScan scan;
@@ -595,6 +571,7 @@ bool ValidateSuppliedRoleLeakage(
 
 // `label_read`: a loss reads the label, so both tables hold it in one type.
 bool ValidateSuppliedRoleSchema(
+    const TrainingConfiguration& config,
     const cyxwiz::ResolvedDatasetRole& train_role,
     const cyxwiz::ResolvedDatasetRole& role,
     const char* role_name,
@@ -662,16 +639,36 @@ bool ValidateSuppliedRoleSchema(
         return false;
     }
 
-    const auto train_features = RoleFeatureFields(train_schema, train_label_name);
-    const auto role_features = RoleFeatureFields(role_schema, role_label_name);
+    const size_t targets = RegressionTargetWidth(config);
+    if ((train_label && targets > static_cast<size_t>(train_schema->num_fields())) ||
+        (role_label && targets > static_cast<size_t>(role_schema->num_fields()))) {
+        SetBlockedStatus(launch_result, std::string(role_name) + " dataset label mismatch",
+                         "The number of regression targets exceeds the number of columns.");
+        return false;
+    }
+    if (train_label && role_label) {
+        const auto train_targets = TrainingTargetColumns(config, train_label_name);
+        const auto role_targets = TrainingTargetColumns(config, role_label_name);
+        for (size_t i = 1; i < train_targets.size(); ++i) {
+            const auto original = train_schema->GetFieldByName(train_targets[i]);
+            const auto supplied = role_schema->GetFieldByName(role_targets.at(i));
+            if (!original || !supplied || !original->type()->Equals(supplied->type())) {
+                SetBlockedStatus(launch_result, std::string(role_name) + " dataset label mismatch",
+                                 "Check target columns '" + train_targets[i] + "' and '" + role_targets[i] +
+                                     "'. Both must be present with matching types.");
+                return false;
+            }
+        }
+    }
+    const auto train_features = RoleFeatureFields(train_schema, train_label_name, config);
+    const auto role_features = RoleFeatureFields(role_schema, role_label_name, config);
     if (train_features.size() != role_features.size()) {
         SetBlockedStatus(
             launch_result,
             std::string(role_name) + " dataset schema mismatch",
             std::string(role_name) + " Dataset '" + role.dataset_name +
                 "' has " + std::to_string(role_features.size()) +
-                " numeric feature columns after excluding label/internal "
-                "columns, but Training Dataset '" + train_role.dataset_name +
+                " numeric feature columns after applying column roles, but Training Dataset '" + train_role.dataset_name +
                 "' has " + std::to_string(train_features.size()) + ".");
         return false;
     }
@@ -796,7 +793,7 @@ bool ValidateSuppliedRolePreflight(
     if (test_joined) pairs.test.kind = PairCheck::Joined;
     if (!dev_joined) {
         if (!ValidateSuppliedRoleSchema(
-                roles.train, roles.dev, "Dev", label_read, launch_result)) {
+                config, roles.train, roles.dev, "Dev", label_read, launch_result)) {
             manifest.dev_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.dev_status_reason = launch_result.error_message;
@@ -806,7 +803,7 @@ bool ValidateSuppliedRolePreflight(
     }
     if (!test_joined) {
         if (!ValidateSuppliedRoleSchema(
-                roles.train, roles.test, "Test", label_read, launch_result)) {
+                config, roles.train, roles.test, "Test", label_read, launch_result)) {
             manifest.test_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.test_status_reason = launch_result.error_message;
@@ -815,12 +812,12 @@ bool ValidateSuppliedRolePreflight(
         manifest.test_compatibility = cyxwiz::PartitionCompatibility::Compatible;
     }
     if (!dev_joined && !ValidateSuppliedRoleLeakage(
-            roles.train, roles.dev, "Dev", launch_result,
+            config, roles.train, roles.dev, "Dev", launch_result,
             manifest.dev_leakage, manifest.dev_status_reason, pairs.validation)) {
         return false;
     }
     return test_joined || ValidateSuppliedRoleLeakage(
-        roles.train, roles.test, "Test", launch_result,
+        config, roles.train, roles.test, "Test", launch_result,
         manifest.test_leakage, manifest.test_status_reason, pairs.test);
 }
 

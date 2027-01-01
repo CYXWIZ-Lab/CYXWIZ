@@ -14,6 +14,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
 #include "simulation_runtime_capabilities.h"
+#include "sql_step_contract.h"
 #include "rl/run_keeping.h"
 #include "node_executors/gradient_boosting_trainer.h"
 #include "../gui/icons.h"
@@ -87,6 +88,12 @@ PinType ParseTemplatePinType(const std::string& type_name) {
 NodeMetadata WithPropertiesEditor(NodeMetadata metadata,
                                   NodePropertiesEditor editor) {
     metadata.properties_editor = editor;
+    return metadata;
+}
+
+// `inputs` must outlive the registry (a constant beside the node's contract).
+NodeMetadata WithNamedInputs(NodeMetadata metadata, const NamedInputsDefinition& inputs) {
+    metadata.named_inputs = &inputs;
     return metadata;
 }
 
@@ -958,6 +965,13 @@ const NodeMetadata* NodeMetadataRegistry::GetMetadata(NodeType type) const {
     return it != metadata_.end() ? &it->second : nullptr;
 }
 
+const NamedInputsDefinition* NamedInputsOf(NodeType type) {
+    auto& registry = NodeMetadataRegistry::Instance();
+    registry.Initialize();
+    const NodeMetadata* metadata = registry.GetMetadata(type);
+    return metadata ? metadata->named_inputs : nullptr;
+}
+
 std::vector<const NodeMetadata*> NodeMetadataRegistry::GetByCategory(NodeCategory category, bool include_templates) const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<const NodeMetadata*> result;
@@ -1536,24 +1550,27 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
           ParameterConsumption::UiOnly}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Dialog));
 
-    // SQL step (contract 1, TOFIX101 package C): one input table under a
-    // name, one read-only SELECT, one result table. Runs in a restricted
-    // DuckDB connection (no file/network access). Query Editor keeps scratch
-    // exploration; this is the reproducible, saved transform.
-    RegisterNode({NodeType::SQLQuery, NodeCategory::DataTransform, "SQL Query", ICON_FA_DATABASE,
+    // SQL step (contract 1, TOFIX101 package C): input tables under names the
+    // user gives them, one read-only SELECT, one result table. Runs in a
+    // restricted DuckDB connection (no file/network access). Query Editor
+    // keeps scratch exploration; this is the reproducible, saved transform.
+    RegisterNode(WithNamedInputs({NodeType::SQLQuery, NodeCategory::DataTransform, "SQL Query", ICON_FA_DATABASE,
         {"sql", "query", "select", "transform"}, 0, false,
         "Transform the input table with one read-only SQL SELECT", "", "",
-        {{"Input", PinType::Dataset, false, "Input table, named by input_alias in the query"}},
+        {{"Input", PinType::Dataset, false, "Input table. Its name in the query, and more inputs: Properties > Inputs"}},
         {{"Result", PinType::Dataset, true, "Query result"}},
         {{"query", "string", "SELECT * FROM input", "Read-only SELECT over the input table. In a graph with a Data Split a query that "
           "lists its columns must list __partition__ too (SELECT * has it): it holds each row's Train, Validation or Test "
           "mark, and without it the steps after this one learn from every row", {}, ""},
-         {"input_alias", "string", "input", "Table name for the input inside the query", {}, ""},
+         {"input_alias", "string", "input", "The table name inside the query while the step has one input. Edit it in "
+          "Properties > Inputs", {}, ""},
          {"input_aliases", "string", "",
-          "Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest)",
+          "The table names of two or more inputs (at most 8), separated by commas: one input pin each, in this order "
+          "(e.g. orders, customers). Edit them in Properties > Inputs, or drop a link on the step's free pin on the canvas "
+          "to add one. It wins over input_alias",
           {}, ""},
          {"sql_contract_version", "fixed", "1", "SQL step contract version (set by the engine)", {}, ""}},
-        NodeImplementationStatus::Implemented});
+        NodeImplementationStatus::Implemented}, kSqlNamedInputs));
 
     // Subgraph (TOFIX146 D5): made by grouping nodes, never from the palette.
     // A visual group only tidies the canvas; a Preparation Recipe

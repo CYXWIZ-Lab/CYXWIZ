@@ -665,6 +665,7 @@ private:
         const auto text = FieldIndex(config_, text_part);
         for (const auto& [i, unit] : unit_of_layer_) {
             const CompiledLayer& layer = config_.layers[i];
+            if (layer.type == T::CrossAttention) continue;  // two input slots below
             if (input[i]) ReadLengths(unit, config_.HasFields() ? config_.fields[*input[i]].name : kInputPart);
             if (made_by[i]) {
                 contract_.units[unit].reads_lengths = true;
@@ -687,6 +688,21 @@ private:
                     ReadLengths(unit, config_.fields[reads_text ? *text : reaching.front()].name);
                 ReadLengths(unit, layer.frames_part);
             }
+        }
+        for (const auto& cross : CrossAttentionLengthInputs(config_)) {
+            if (!cross.refusal.empty()) throw std::invalid_argument(cross.refusal);
+            const auto unit = unit_of_layer_.at(cross.layer);
+            contract_.units[unit].reads_lengths = true;
+            const auto read = [&](const SequenceLengthsDomain& source, size_t pin) {
+                const auto& part = config_.HasFields() ? config_.fields[source.field].name : kInputPart;
+                if (source.made_by)
+                    FlowFor(CutValueKind::Lengths, unit_of_layer_.at(*source.made_by), 0, part)
+                        .readers.push_back({unit, pin, false});
+                else
+                    ReadBatch(CutValueKind::Lengths, part, {unit, pin, false});
+            };
+            read(cross.key, 1);
+            read(cross.value, 2);
         }
     }
 

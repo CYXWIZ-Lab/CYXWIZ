@@ -123,7 +123,7 @@ model trained on (*the training data changed since training*), naming both.
 A table gives the model its number columns by their place, not by their names.
 Run Test therefore refuses a table whose columns were renamed, moved, added or
 removed since the model trained, a Test table of its own too, and names the
-first that differs (*number 1 was 'age' when it learned, and is 'height' here*).
+first that differs (*feature column 1 is 'height', but the model trained on 'age'*).
 Where a pin that you added to the Data Loader lists its columns, it finds them by
 name, and their order may change. A model trained in an older Engine kept no
 names, and is tested without this check.

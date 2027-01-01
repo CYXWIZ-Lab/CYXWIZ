@@ -7,9 +7,11 @@
 // for a letter the code page lacks. These two go through UTF-8 instead.
 
 #include <cstdint>
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -31,6 +33,10 @@ inline bool IsUtf8(std::string_view s) {
         i += n;
     }
     return true;
+}
+
+inline bool AllUtf8(const std::vector<std::string>& texts) {
+    return std::all_of(texts.begin(), texts.end(), [](const std::string& text) { return IsUtf8(text); });
 }
 
 // The path `text` names: UTF-8, or the platform's narrow encoding for text

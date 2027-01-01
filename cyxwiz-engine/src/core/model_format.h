@@ -181,7 +181,7 @@ struct ExportResult {
     int64_t export_time_ms = 0;
 
     // Statistics
-    int num_parameters = 0;
+    uint64_t num_parameters = 0;
     int num_layers = 0;
     size_t total_tensor_bytes = 0;
 };
@@ -197,7 +197,7 @@ struct ImportResult {
     std::string model_name;
     std::string model_family;
     std::string format_version;
-    int num_parameters = 0;
+    uint64_t num_parameters = 0;
     int num_layers = 0;
     std::vector<std::string> layer_names;
     bool supports_bert_encoder = false;
@@ -234,7 +234,7 @@ struct ProbeResult {
     std::string author;
     std::string description;
 
-    int num_parameters = 0;
+    uint64_t num_parameters = 0;
     int num_layers = 0;
     size_t file_size = 0;
     std::vector<int64_t> input_shape;  // that its training fed it, without the rows; empty: not recorded
@@ -376,7 +376,7 @@ struct ModelManifest {
     std::string bert_encoder_output_contract;
     bool bert_encoder_has_attention_mask = false;
     bool bert_encoder_requires_token_type_ids = false;
-    int num_parameters = 0;
+    uint64_t num_parameters = 0;
     int num_layers = 0;
 
     // Training summary

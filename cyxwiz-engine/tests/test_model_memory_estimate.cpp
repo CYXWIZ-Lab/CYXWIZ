@@ -22,6 +22,7 @@
 #include "../src/core/model_memory_estimate.h"
 #include "../src/core/optimizer_step.h"
 #include "../src/core/provider_placement.h"
+#include "../../cyxwiz-backend/src/algorithms/providers/neural_attention_contract.h"
 #include "../src/core/weight_start.h"
 
 #include <arrayfire.h>
@@ -34,7 +35,9 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <optional>
 #include <set>
 #include <string>
@@ -241,19 +244,12 @@ void CheckExamples() {
             continue;
         }
         const std::string differences = Differences(config, built);
-        if (name == "bert_sequence_classifier_contract.cyxgraph") {
-            // Its classifier is built for every step's features, not the one
-            // selected (test_model_cut_contract.cpp): the estimate has the
-            // right [2, 32], the model [2, 256].
-            Check(differences.find("tensor layer5.weight") != std::string::npos, name + " no longer differs");
-            continue;
-        }
         Check(differences.empty(), name + ": " + differences);
         ++compared;
     }
     std::cout << "  " << compared << " examples compared with their models, " << not_built << " not built, " << refused
               << " refused\n";
-    Check(compared >= 56, "56 examples or more are compared");
+    Check(compared >= 57, "57 examples or more are compared");
 }
 
 void CheckFamilies() {
@@ -288,6 +284,114 @@ void CheckFamilies() {
 }
 
 // What the step's settings add, on two Dense layers of 1000 x 1000.
+void CheckMemoryBounds() {
+    if constexpr (sizeof(size_t) < 8) return;
+    TrainingConfiguration config;
+    config.is_valid = true;
+    config.optimizer_type = gui::NodeType::SGD;
+    config.batch_size = 1;
+    ModelLayers layers;
+    layers.contract.emplace();
+    const auto estimate = [&](std::vector<size_t> shape) {
+        config.input_shape = std::move(shape);
+        return EstimateTrainingMemory(config, layers);
+    };
+    const auto unavailable = [](const ModelMemoryEstimate& result) {
+        return !result.available && !result.total_bytes &&
+               result.unavailable_reason.find("out of range") != std::string::npos;
+    };
+    const size_t wide = uint64_t{1} << 32;
+    const size_t large = uint64_t{1} << 61;
+    const auto valid = estimate({large});
+    Check(valid.available && valid.activation_bytes == (uint64_t{1} << 63), "large exact activation");
+    Check(unavailable(estimate({wide, wide})), "element product overflow");
+    Check(unavailable(estimate({large * 2})), "Float32 activation byte overflow");
+    const auto empty = estimate({large, 8, 0});
+    Check(empty.available && empty.activation_bytes == 0, "empty tensor even after a large dimension");
+    config.batch_size = 2;
+    Check(unavailable(estimate({large})), "batch activation byte overflow");
+    config.batch_size = 1;
+    config.layers.resize(1);
+    config.layers.front().type = gui::NodeType::ReLU;
+    layers.memory.emplace_back();
+    auto& module = layers.memory.front();
+    module.kept = (std::numeric_limits<uint64_t>::max)();
+    Check(unavailable(estimate({1})), "cached activations plus input overflow");
+    module.kept = 0;
+    module.pass_gradients = large * 2;
+    Check(unavailable(estimate({1})), "backward byte overflow");
+    module.pass_gradients = 5;
+    config.layers.resize(2);
+    config.layers.back().type = gui::NodeType::ReLU;
+    layers.memory.emplace_back();
+    layers.memory.back().compiled_layer_index = 1;
+    layers.memory.back().pass_gradients = 3;
+    Check(estimate({1}).backward_bytes == 5 * sizeof(float), "serialized blocks reuse pass gradient space");
+
+    // Exercise the module formulas before the training estimate combines them.
+    const auto limit = (std::numeric_limits<size_t>::max)();
+    const auto overflows = [](auto fn) {
+        try {
+            fn();
+        } catch (const std::overflow_error&) {
+            return true;
+        }
+        return false;
+    };
+    DropoutModule dropout(0.5f);
+    Check(dropout.CachedElementsPerSample({limit, 2, 0}) == 0 &&
+              overflows([&] { dropout.CachedElementsPerSample({limit, 2}); }), "dropout cache bounds");
+    MultiHeadAttentionModule attention(4, 2);
+    CrossAttentionModule plain(4, 2);
+    // Two query steps, three key steps, four features. R=4 rows, S=12 scores.
+    const auto rectangular = plain.MemoryPerSample(2, 3, false);
+    const auto packed = plain.MemoryPerSample(2, 3, true);
+    Check(rectangular.cached == 80 && rectangular.working == 84 &&
+              packed.cached == 76 && packed.working == 52,
+          "cross attention uses separate query and key extents on both routes");
+    const auto reverse = plain.MemoryPerSample(3, 2, false);
+    const auto cross_dropout = CrossAttentionModule(4, 2, 0.25f).MemoryPerSample(3, 2, false);
+    Check(reverse.cached == 74 && reverse.working == 88 &&
+              cross_dropout.cached == 86 && cross_dropout.working == reverse.working,
+          "transposed cross attention and the rectangular dropout mask");
+    Check(plain.CachedElementsPerSample({3, 4}) == plain.MemoryPerSample(3, 3, false).cached &&
+              plain.BackwardWorkingElementsPerSample({3, 4}) == plain.MemoryPerSample(3, 3, false).working,
+          "the one-input estimate retains its equal-length convention");
+    const size_t long_axis = static_cast<size_t>(uint64_t{1} << 32);
+    Check(overflows([&] { plain.MemoryPerSample(long_axis, long_axis, false); }) &&
+              plain.MemoryPerSample(long_axis, long_axis, true).cached == 30 * long_axis &&
+              overflows([&] { plain.MemoryPerSample(2, limit / 4 + 1, true); }),
+          "only unfused attention forms the score product, and all routes guard key projections");
+    Check(attention.CachedElementsPerSample({3, 4}) == 72 &&
+              overflows([&] { attention.CachedElementsPerSample({limit / 4, 4}); }),
+          "attention projection and score storage");
+    MultiHeadAttentionModule dropped(4, 2, 0.1f);
+    Check(dropped.CachedElementsPerSample({3, 4}) == 90 &&
+              dropped.BackwardWorkingElementsPerSample({3, 4}) == 138,
+          "attention counts one mask and releases the previous cache");
+    TransformerBlockOptions options;
+    options.repeat = 2;
+    TransformerDecoderModule twice(8, 2, 16, 0.0f, true, 0.0f, options);
+    options.repeat = 4;
+    TransformerDecoderModule four(8, 2, 16, 0.0f, true, 0.0f, options);
+    Check(twice.PassGradientElements() > 0 && twice.PassGradientElements() == four.PassGradientElements() &&
+              four.CachedElementsPerSample({3, 8}) == 2 * twice.CachedElementsPerSample({3, 8}),
+          "repeat multiplies saved activations but only one extra gradient block is live");
+    Conv1DModule conv(1, 1, 1);
+    Check(conv.BackwardWorkingElementsPerSample({3, 1}) == 6 &&
+              overflows([&] { conv.BackwardWorkingElementsPerSample({limit, 1}); }),
+          "Conv1D backward workspace bounds");
+    SqueezeExcitationModule gate(2, 1);
+    Check(gate.BackwardWorkingElementsPerSample({3, 4, 2}) == 72 &&
+              gate.BackwardWorkingElementsPerSample({limit, 2, 0}) == 0 &&
+              overflows([&] { gate.BackwardWorkingElementsPerSample({limit / 3 + 1, 1, 1}); }),
+          "squeeze-excitation gradient bounds");
+    LSTMModule recurrent(2, 2, 1, true);
+    Check(recurrent.BackwardWorkingElementsPerSample({0, 2}) == 0, "empty bidirectional sequence");
+    Check(overflows([&] { LayerByLayerStepBytes({{"layer0.weight", large * 4}}, 2, false, true); }),
+          "optimizer state product must not wrap");
+}
+
 void CheckStepSettings() {
     auto config = Chain("[1000]", {{T::Dense, {{"units", "1000"}}}, {T::Dense, {{"units", "1000"}}}});
     config.batch_size = 2;
@@ -558,7 +662,7 @@ void CheckMeasured() {
           with({{"dropout", "0"}, {"norm_first", "true"}, {"block_layout", "parallel"}}), many_steps, few_steps);
     twice("decoder, sandwich", T::CyxTransformerDecoder,
           with({{"dropout", "0"}, {"norm_first", "true"}, {"sandwich_norm", "true"}}), many_steps, few_steps);
-    // Its weights are most of it: the gradients of each pass
+    // A wide block exposes the cost of retaining more than one pass's gradients.
     const Layer wide{T::CyxTransformerDecoder,
                      {{"num_heads", "4"}, {"dim_feedforward", "2048"}, {"dropout", "0"}, {"norm_first", "true"}, {"repeat", "4"}}};
     cases.push_back({"decoder, 4 passes, wide", Chain("[8, 512]", {wide, flatten, head}), 4});
@@ -580,9 +684,10 @@ void CheckMeasured() {
         cross(s.steps, s.steps, s.width, s.batch);
         cases.back().at_most = 1.15;
     }
-    cross(48, 96, 64, 32);  // counted with 48 keys: named, and not held against the peak
-    cases.back().at_least = 0.0;
-    cases.back().not_counted = 1;
+    cross(48, 96, 64, 32);
+    cases.back().at_most = 1.15;
+    cross(96, 48, 64, 32);
+    cases.back().at_most = 1.15;
 
     const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
     std::printf("  %-46s %8s %8s %8s %8s %8s %8s %8s %8s\n", "MiB", "held", "passes", "step", "estimate", "in use",
@@ -693,6 +798,50 @@ void CheckProviderLayers() {
               provider.not_counted[0].find("provider") != std::string::npos,
           "attention on a provider: no [heads, steps, steps] weights, and what the provider holds is named");
 
+    config = Chain("[64, 8]", {{T::TransformerEncoder, {{"d_model", "8"}, {"num_heads", "2"},
+                                                        {"dim_feedforward", "16"}, {"dropout", "0.1"}}},
+                               {T::Flatten, {}}, head});
+    const auto [encoder_af, encoder_fused] = both(config);
+    Check(encoder_af.available && encoder_fused.available &&
+              encoder_af.activation_elements_per_sample - encoder_fused.activation_elements_per_sample ==
+                  2 * (weights - 2 * 64),
+          "a fused encoder does not retain square attention probabilities and a dropout mask");
+
+    const auto graph = test::cross_attention_graph::CrossAttentionGraph({160, 64}, {64}, 64, 4, 2, false);
+    auto cross = Compile(graph.nodes, graph.links);
+    const auto at = std::find_if(cross.layers.begin(), cross.layers.end(),
+                                 [](const auto& l) { return l.type == T::CrossAttention; });
+    const auto index = static_cast<size_t>(at - cross.layers.begin());
+    const auto requests = ProviderRequestsForLayer(cross, index, CaptureCurrentNeuralDeviceTarget(), true);
+    Check(requests.size() == 2 && requests[0].op == NeuralOp::AttentionForward &&
+              requests[1].op == NeuralOp::AttentionBackward && requests[0].seq == 64 &&
+              requests[0].kv_seq == 96 && requests[1].kv_seq == 96 && requests[0].heads == 4 &&
+              requests[0].kv_heads == 4 && !requests[0].causal && requests[0].key_lengths && requests[1].key_lengths,
+          "cross attention passes the key mask requirement to both provider requests");
+    auto padded = requests.at(0);
+    padded.kv_seq = size_t{1} << 24;
+    Check(attention_contract::Error(padded).empty(), "the largest consecutive Float32 key count is exact");
+    ++padded.kv_seq;
+    Check(attention_contract::Error(padded).find("precision") != std::string::npos,
+          "fused attention declines a padded length it would round");
+    padded.key_lengths = false;
+    Check(attention_contract::Error(padded).empty(), "the precision limit applies only to a padded key count");
+    const auto [cross_af, cross_fused] = both(cross);
+    Check(cross_af.available && cross_fused.available &&
+              cross_af.activation_elements_per_sample > cross_fused.activation_elements_per_sample,
+          "a fused cross-attention layer avoids materialized scores");
+    Check(cross_af.not_counted.empty() &&
+              cross_af.activation_elements_per_sample - cross_fused.activation_elements_per_sample ==
+                  4 * 64 * 96 - 64 * 64,
+          "unfused rectangular score storage replaces the extra fused context");
+    cross.output_pin_shapes.clear();
+    const auto missing = EstimateTrainingMemory(cross);
+    Check(!missing.available && missing.unavailable_reason.find("Key and Value") != std::string::npos,
+          "unknown cross attention pin shapes cannot silently fall back to a square estimate");
+    Check(!LayerProviderShapesKnown(cross, index) &&
+              ProviderRequestsForLayer(cross, index, CaptureCurrentNeuralDeviceTarget(), false).empty(),
+          "an unknown key shape cannot be inferred from the query");
+
     config = Chain("[8, 8, 3]", {{T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "1"}}}, {T::Flatten, {}}, head});
     config.batch_size = 4;
     const auto [conv_arrayfire, conv_provider] = both(config);
@@ -795,6 +944,7 @@ int main() {
             Check(false, std::string(what) + ": " + e.what());
         }
     };
+    run("checked memory arithmetic", CheckMemoryBounds);
     run("step settings", CheckStepSettings);
     run("layers on a provider", CheckProviderLayers);
     run("large images", CheckLargeImages);

@@ -75,3 +75,9 @@ In `cyxwiz`:
 
 - `LayerCost CountMultiplyAdds(const LayerCostInput& layer)`
 - `LayerCostInput ModuleCostInput(const Module& module, const std::vector<size_t>& input, const std::vector<size_t>& output)`: A SequentialModel module's sizes for the counter (CostInput of the convolution, dense, recurrent and attention modules), for one sample's input and output shapes. Other modules (pooling, activations, norms, reshapes, a Python module) give kind None.
+
+## Constants and variables
+
+In `cyxwiz`:
+
+- `constexpr const char* kMultiplyAddsOutOfRange = "multiply-add count out of range"`: Distinguish an unrepresentable cost from an operation without an estimate. Keep the existing LayerCost layout and the zero placeholder for both.

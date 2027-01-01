@@ -97,7 +97,7 @@ View BuildView(const ProbeResult& probe) {
     v.rows.emplace_back("Name", probe.model_name.empty() ? "Not named" : probe.model_name);
     if (!probe.author.empty()) v.rows.emplace_back("Author", probe.author);
     if (!probe.description.empty()) v.rows.emplace_back("Description", probe.description);
-    v.rows.emplace_back("Parameters", FormatCompiledCount(probe.num_parameters) + " in " +
+    v.rows.emplace_back("Parameters", FormatParameterCount(probe.num_parameters) + " in " +
                                           FormatCompiledCount(probe.num_layers) +
                                           (probe.num_layers == 1 ? " layer" : " layers"));
     const std::string trained = Trained(probe);

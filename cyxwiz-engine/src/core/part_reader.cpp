@@ -9,6 +9,7 @@
 #include "path_text.h"
 #include "role_transform.h"
 #include "split_row_order.h"
+#include "table_feature_order.h"
 #include "table_part_reader.h"
 
 #include <arrow/api.h>
@@ -230,12 +231,16 @@ private:
     void KeepColumns(const PartPreparation& preparation) const {
         if (pin_.from != DataPin::From::Together || !preparation.fitted) return;
         if (const FittedStep* given = FindFittedStep(*preparation.fitted, kNumberColumns, pin_.name)) {
-            const std::string refusal = NumberColumnsRefusal("Pin '" + pin_.name + "' reads every number column", *given, names_);
-            if (!refusal.empty()) throw std::runtime_error(refusal);
+            if (const auto learned = given->text.find("columns"); learned != given->text.end())
+                CheckTableFeatureOrder(learned->second, names_, "Pin '" + pin_.name + "'");
             return;
         }
-        if (!preparation.may_fit) return;
-        if (auto step = NumberColumnsStep(pin_.name, names_)) preparation.fitted->push_back(std::move(*step));
+        if (!preparation.may_fit || !AllUtf8(names_)) return;
+        FittedStep fitted;
+        fitted.kind = kNumberColumns;
+        fitted.node = pin_.name;
+        fitted.text["columns"] = names_;
+        preparation.fitted->push_back(std::move(fitted));
     }
 
     void Gather(const std::vector<int64_t>& rows, float* values) const {
@@ -676,7 +681,7 @@ void TableReader::CountMissing(const PartPreparation& preparation, std::vector<M
 }
 
 void TableReader::RefuseNotUtf8(const std::vector<std::string>& learned) const {
-    if (!std::all_of(learned.begin(), learned.end(), [](const std::string& text) { return IsUtf8(text); }))
+    if (!AllUtf8(learned))
         throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
 }
 
@@ -831,28 +836,6 @@ std::vector<BatchField> PartReaders::Read(const BatchRows& batch) {
 const PartReader* PartReaders::Find(const std::string& pin) const {
     const auto found = std::find_if(readers_.begin(), readers_.end(), [&](const auto& reader) { return reader->Pin().name == pin; });
     return found == readers_.end() ? nullptr : found->get();
-}
-
-std::optional<FittedStep> NumberColumnsStep(const std::string& pin, const std::vector<std::string>& names) {
-    if (names.empty() || !std::all_of(names.begin(), names.end(), [](const std::string& name) { return IsUtf8(name); })) return std::nullopt;
-    FittedStep step;
-    step.kind = kNumberColumns;
-    step.node = pin;
-    step.text["columns"] = names;
-    return step;
-}
-
-std::string NumberColumnsRefusal(const std::string& reads, const FittedStep& step, const std::vector<std::string>& names) {
-    const auto learned = step.text.find("columns");
-    if (learned == step.text.end() || learned->second == names) return {};
-    const std::vector<std::string>& was = learned->second;
-    const auto at = static_cast<size_t>(std::mismatch(names.begin(), names.end(), was.begin(), was.end()).first - names.begin());
-    const std::string number = "number " + std::to_string(at + 1);
-    return reads + ", and the model knows them by their place: " +
-           (at == names.size()  ? number + ", '" + was[at] + "', is missing here"
-            : at == was.size() ? number + ", '" + names[at] + "', was not there when it learned"
-                               : number + " was '" + was[at] + "' when it learned, and is '" + names[at] + "' here") +
-           ". Give the table the same number columns in the same order, or train again.";
 }
 
 std::unique_ptr<PartReader> MakeNumbersReader(const PartSource& source) {

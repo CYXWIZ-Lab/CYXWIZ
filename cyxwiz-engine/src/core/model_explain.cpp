@@ -4,6 +4,7 @@
 #include "spatial_sequential_head.h"
 #include "class_words.h"
 #include "model_decision.h"
+#include "classification_decision.h"
 #include "model_input_normalization.h"
 
 #include <cyxwiz/model_interpretability.h>
@@ -103,10 +104,12 @@ ExplainOutcome ExplainSample(IExecutableModel& model, const TrainingConfiguratio
         const size_t outputs = scores.NumElements();
         if (outputs == 0) throw std::runtime_error("The model gave no scores.");
         ModelDecision decision = config.decision;
-        decision.scores = DecisionScoresForLoss(config.loss_type);
+        decision.scores = DecisionScoresForModel(config);
         out.probabilities = DecisionProbabilities(decision, s, outputs);
         const size_t classes = out.probabilities.size();
-        out.predicted = ApplyModelDecision(decision, out.probabilities);
+        out.predicted = decision.Empty()
+            ? ClassificationPredictedClass(s, outputs, ClassificationDecisionModeForLoss(config.loss_type))
+            : ApplyModelDecision(decision, out.probabilities);
         out.target = request.target_class >= 0 ? request.target_class : out.predicted;
         if (out.target < 0 || out.target >= static_cast<int>(classes))
             throw std::invalid_argument("Class " + std::to_string(out.target) + " is outside the model's " +

@@ -44,6 +44,7 @@ ImageDatasetBatcher::ImageDatasetBatcher(
     : images_(std::move(images)), split_(split), order_(kUploader, batch_size, shuffle, shuffle_seed),
       rows_(images_, kUploader), changes_rng_(shuffle_seed ^ 0x9E3779B9u)
 {
+    if (batch_size <= 0) throw std::invalid_argument("ImageDatasetBatcher: batch size must be positive");
     if (!images_ || images_->Count() == 0) {
         spdlog::error("ImageDatasetBatcher: no prepared images");
         return;
@@ -335,6 +336,7 @@ void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
 }
 
 std::vector<std::string> ImageDatasetBatcher::ClassNames() const {
+    if (!images_) return {};
     return RunClassNames(targets_ ? targets_->labels.get() : nullptr, images_->ClassNames());
 }
 

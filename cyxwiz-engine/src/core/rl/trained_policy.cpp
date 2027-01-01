@@ -8,6 +8,7 @@
 #include "../graph_compiler.h"
 #include "../graph_document.h"
 #include "../model_builder.h"
+#include "../model_parameter_count.h"
 #include "../path_text.h"
 #include "engine_terms.h"
 
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -694,10 +696,13 @@ bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& 
         const auto add = [&out](const std::string& name, const Tensor& t) {
             TensorDType dtype;
             if (!ToDType(t.GetDataType(), dtype)) throw std::runtime_error("'" + name + "' has an unsupported type");
+            const auto total = CheckedParameterSum(out.parameters, t.NumElements());
+            if (t.Shape().size() == 2 && out.layers == (std::numeric_limits<int>::max)())
+                throw std::overflow_error("Too many policy layers");
             out.weights[name] = Bytes(t);
             out.shapes[name] = Shape(t);
             out.dtypes[name] = dtype;
-            out.parameters += static_cast<int64_t>(t.NumElements());
+            out.parameters = total;
             if (t.Shape().size() == 2) ++out.layers;
         };
         for (const auto& [role, network] : parts.networks) {
@@ -801,7 +806,7 @@ bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot,
         manifest.model_name = PathText(path.stem());
         manifest.model_type = std::string(RLAlgorithmName(config.algorithm)) + " policy";
         manifest.model_family = "rl_policy";
-        manifest.num_parameters = static_cast<int>(snapshot.parameters);
+        manifest.num_parameters = snapshot.parameters;
         manifest.num_layers = snapshot.layers;
         manifest.has_graph = true;
         manifest.has_rl_policy = true;

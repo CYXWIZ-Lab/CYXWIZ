@@ -111,7 +111,7 @@ void CheckHealth(int port, const char* address = "127.0.0.1") {
 struct ModelFixture {
     std::filesystem::path root;
     std::filesystem::path path;
-    explicit ModelFixture(bool tagger = false, bool batch_first = true) {
+    explicit ModelFixture(bool tagger = false, bool batch_first = true, bool classifier = false) {
         root = std::filesystem::temp_directory_path() /
             ("cyxwiz-serving-lifecycle-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
         std::filesystem::create_directory(root);
@@ -141,6 +141,7 @@ struct ModelFixture {
             graph["nodes"][2]["parameters"]["num_classes"] = "3";
             model.Add<cyxwiz::EmbeddingModule>(6, 3, -1);
         } else {
+            if (classifier) graph["nodes"][3] = node(4, gui::NodeType::CrossEntropyLoss, json::object());
             model.Add<cyxwiz::LinearModule>(2, 2, true);
         }
         auto parameters = model.GetModule(0)->GetParameters();
@@ -151,7 +152,11 @@ struct ModelFixture {
                 for (size_t i = 0; i < 18; ++i)
                     values[i] = i / 3 % 3 == i % 3 ? static_cast<float>(i / 3 + 1) : -1.0f;
             } else {
-                std::fill_n(values, parameter.NumElements(), name == "weight" ? 1.0f : 0.0f);
+                std::fill_n(values, parameter.NumElements(), name == "weight" && !classifier ? 1.0f : 0.0f);
+                if (classifier && name == "bias") {
+                    values[0] = 0.2f;
+                    values[1] = 0.8f;
+                }
             }
         }
         model.GetModule(0)->SetParameters(parameters);
@@ -160,6 +165,14 @@ struct ModelFixture {
         options.include_graph = true;
         options.include_training_history = false;
         options.include_optimizer_state = false;
+        if (classifier) {
+            cyxwiz::TrainingConfiguration trained;
+            trained.loss_type = gui::NodeType::CrossEntropyLoss;
+            trained.layers.emplace_back().type = gui::NodeType::Dense;
+            trained.decision.has_threshold = true;
+            trained.decision.threshold = 0.7;
+            options.custom_metadata = cyxwiz::TrainingExportMetadata(trained).custom_metadata;
+        }
         if (tagger) {
             const auto tags = root / "tags.txt";
             std::ofstream(tags) << "O\nB\nI\n";
@@ -209,6 +222,22 @@ void TestServingAssetsSnapshot() {
           "a later model does not inherit deployment assets");
 }
 
+void TestSavedScoreForm() {
+    ModelFixture classifier(false, true, true);
+    cyxwiz::LocalInferenceServer server;
+    Check(server.LoadModel(classifier.path.string()), "load classifier with threshold");
+    Check(server.Start(0), "start classifier");
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_read_timeout(30);
+    const auto response = client.Post("/v1/predict", R"({"input":[[1,2],[3,4]]})", "application/json");
+    Check(response && response->status == 200, "serve saved logits");
+    const auto result = nlohmann::json::parse(response->body);
+    Check(result.at("predicted") == nlohmann::json::array({0, 0}), "threshold applies to normalized logits");
+    for (const auto& row : result.at("probabilities"))
+        Check(std::abs(row.at(1).get<double>() - 0.6456563) < 1e-6, "served probability matches PyTorch");
+    server.Stop();
+}
+
 void TestSequenceRequests(bool batch_first) {
     using json = nlohmann::json;
     ModelFixture tagger(true, batch_first);
@@ -248,6 +277,36 @@ void TestSequenceRequests(bool batch_first) {
     input["sequence_lengths"] = {1, 2, 3, 4, 5};
     const auto wrong = predict();
     Check(wrong && wrong->status == 400, "one length per timestep is rejected");
+
+    const auto invalid = [&](const char* field, const json& value) {
+        input = {{"word_ids", words}};
+        input[field] = value;
+        const auto rejected = predict();
+        Check(rejected && rejected->status == 400,
+              std::string("expected HTTP 400 for ") + field + ", got " +
+                  (rejected ? std::to_string(rejected->status) + " " + rejected->body : "no response"));
+        const auto error = json::parse(rejected->body).at("error");
+        Check(error.at("code") == "invalid_input" &&
+                  error.at("message").get<std::string>().find(field) != std::string::npos,
+              std::string("invalid sequence response identifies ") + field);
+    };
+    invalid("word_ids", {1, 6});  // first ID outside the six-row table
+    invalid("word_ids", {-1, 2});
+    invalid("word_ids", {1, 2.5});
+    invalid("word_ids", {"1x", 2});
+    invalid("word_ids", json::array({json::array(), json{1, 2}}));
+    invalid("pos_ids", json::array({json::array(), words[1]}));
+    invalid("attention_mask", {{1, 1, 0, 0, 0}, {1, 1, 2, 1, 1}});
+    invalid("sequence_lengths", {-1, 5});
+    invalid("sequence_lengths", {2, 6});
+    input = {{"word_ids", {{1, 2, 3, 4, 99}, {5, 4, 3, 2, 1}}},
+             {"attention_mask", {{1, 1, 1, 1, 0}, {1, 1, 1, 1, 1}}}};
+    const auto masked = predict();
+    Check(masked && masked->status == 200, "padding replaces a masked ID outside the vocabulary");
+    input = {{"word_ids", words}, {"sequence_lengths", {2, 5}}};
+    const auto retry = predict();
+    Check(retry && retry->status == 200 && json::parse(retry->body).at("sequence") == decoded,
+          "a rejected sequence does not change the next valid prediction");
     server.Stop();
 }
 
@@ -601,6 +660,109 @@ json ChainGraph(const std::vector<std::pair<gui::NodeType, json>>& layers) {
     link(last - 1, loss);  // the last is the Output node
     link(node(gui::NodeType::Adam, {{"learning_rate", "0.001"}}), loss);
     return {{"nodes", nodes}, {"links", links}};
+}
+
+// X and Z have different scales. Swapping them or normalizing twice changes the answer.
+void TestTableInputs() {
+    TempFolder folder;
+    const json graph = ChainGraph({{gui::NodeType::DataInput, {{"shape", "[2]"}, {"dataset_name", "table_inputs"}}},
+                                   {gui::NodeType::Dense, {{"units", "2"}}},
+                                   {gui::NodeType::Output, {{"num_classes", "2"}}}});
+    cyxwiz::SequentialModel model;
+    model.Add<cyxwiz::LinearModule>(2, 2, true);
+    auto parameters = model.GetModule(0)->GetParameters();
+    const float weights[] = {2, 1, 1, -1};
+    std::copy_n(weights, 4, parameters.at("weight").MutableData<float>());
+    std::fill_n(parameters.at("bias").MutableData<float>(), 2, 0.0f);
+    model.GetModule(0)->SetParameters(parameters);
+
+    auto run = Compiled(graph);
+    auto& pre = run.preprocessing;
+    pre.has_normalization = pre.norm_measured = pre.norm_per_column = true;
+    pre.norm_statistics = "training";
+    pre.norm_channel_names = {"x", "z"};
+    pre.norm_channel_mean = {10, 100};
+    pre.norm_channel_std = {2, 4};
+    pre.norm_measured_samples = 2;
+    pre.norm_measured_total = 5;
+    pre.norm_measured_unit = "rows";
+    auto options = cyxwiz::TrainingExportMetadata(run);
+    cyxwiz::LocalInferenceServer server;
+    const auto serve = [&](const char* name, const cyxwiz::ExportOptions& metadata) {
+        server.Stop();
+        const auto path = SaveTokenPackage(folder.path, name, model, graph, metadata);
+        Check(server.LoadModel(path.string()), "load " + path.string() + ": " + server.GetLastError());
+        Check(server.Start(0), "serve " + path.string() + ": " + server.GetLastError());
+        return server.GetPort();
+    };
+    int port = serve("by_column", options);
+    const json ready = {{"input", {{2, 3}, {-1, -1}, {0, 0}}}};
+    const json raw = {{"input_mode", "raw"}, {"feature_names", {"z", "x"}},
+                      {"input", {{112, 14}, {96, 8}, {100, 10}}}};
+    const json expected = {7, -1, -3, 0, 0, 0};  // torch.nn.functional.linear on scaled rows
+    Check(Post(port, ready).at("output") == expected, "existing model-ready clients use no scaling");
+    const auto actual = Post(port, raw).at("output");
+    Check(actual == expected, "raw table scores after alignment and scaling: " + actual.dump());
+    const auto info = json::parse(httplib::Client("127.0.0.1", port).Get("/v1/model")->body);
+    Check(info.at("table_input").at("feature_names") == json::array({"x", "z"}) &&
+              info.at("table_input").at("width") == 2 && info.at("table_input").at("raw_supported") == true,
+          "GET model publishes the trained order");
+    auto explicit_ready = ready;
+    explicit_ready["input_mode"] = "model_ready";
+    Check(Post(port, explicit_ready).at("output") == expected, "explicit ready bypasses normalization");
+    const json ordered = {{"input_mode", "raw"}, {"feature_names", {"x", "z"}}, {"input", {14, 112}}};
+    Check(Post(port, ordered).at("output") == json::array({7, -1}), "ordered singleton input");
+    const auto embed = Post(port, raw, "/v1/embeddings").at("records");
+    Check(embed == Post(port, ready, "/v1/embeddings").at("records"), "embedding uses the saved scaling");
+    auto pair = raw;
+    pair["input_a"] = pair.at("input");
+    pair.erase("input");
+    pair["input_b"] = {{100, 10}, {100, 10}, {112, 14}};
+    const json paired = {{"input_a", ready.at("input")}, {"input_b", {{0, 0}, {0, 0}, {2, 3}}}};
+    Check(Post(port, pair, "/v1/pair-score").at("records") == Post(port, paired, "/v1/pair-score").at("records"),
+          "both branches share the saved order and normalization");
+    const auto reject = [&](const json& body, const char* route = "/v1/predict") {
+        Check(Post(port, body, route, 400).at("error").at("code") == "invalid_input",
+              "bad table request must give invalid_input");
+    };
+    for (const auto& change : {json{{"feature_names", {"x", "x"}}}, json{{"feature_names", {"x", "id"}}},
+                               json{{"feature_names", {"x"}}}, json{{"feature_names", {"x", 3}}},
+                               json{{"input", {1, 2, 3}}}, json{{"input", {{{1, 2}}}}}, json{{"shape", {3, 2}}},
+                               json{{"input_mode", "unknown"}}, json{{"input_mode", false}},
+                               json{{"input_mode", "model_ready"}}, json{{"input", "not a table"}}}) {
+        auto invalid = raw;
+        invalid.update(change);
+        reject(invalid);
+    }
+    auto unnamed = raw;
+    unnamed.erase("feature_names");
+    reject(unnamed);
+    reject(unnamed, "/v1/embeddings");
+    pair["feature_names"] = {"x", "unknown"};
+    reject(pair, "/v1/pair-score");
+    Check(Post(port, raw).at("output") == expected, "a failed request does not affect the next prediction");
+
+    auto legacy = options;
+    legacy.custom_metadata.erase("table_input");
+    port = serve("legacy_columns", legacy);
+    Check(Post(port, raw).at("output") == expected, "legacy measured feature names are authoritative");
+    options.custom_metadata["normalization"] = "bad metadata";
+    port = serve("corrupt", options);
+    reject(raw);
+    Check(Post(port, ready).at("output") == expected, "invalid raw metadata cannot change the ready path");
+    port = serve("older", {});
+    reject(raw);
+    Check(Post(port, ready).at("output") == expected, "replacement drops the old preprocessing");
+
+    pre = {};
+    pre.has_normalization = true;
+    pre.norm_mean = 10;
+    pre.norm_std = 2;
+    port = serve("typed", cyxwiz::TrainingExportMetadata(run));
+    Check(Post(port, {{"input_mode", "raw"}, {"input", {14, 16}}}).at("output") == json::array({7, -1}),
+          "positional input applies the manual scale exactly once");
+    reject(ordered);  // No saved column names to align against.
+    server.Stop();
 }
 
 // Pictures go to the model as its training gave them, whatever way the request holds them.
@@ -1051,6 +1213,8 @@ int main() {
         TestLengthsContract();
         TestGeneratedPartOfACharacter();
         TestServingAssetsSnapshot();
+        TestSavedScoreForm();
+        TestTableInputs();
         TestSequenceRequests(true);
         TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";

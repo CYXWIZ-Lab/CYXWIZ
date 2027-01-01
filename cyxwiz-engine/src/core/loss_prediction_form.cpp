@@ -1,4 +1,5 @@
 #include "loss_prediction_form.h"
+#include "graph_compiler.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -153,6 +154,41 @@ LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan, const Compi
         }
     }
     return out;
+}
+
+PredictionForm ModelPredictionForm(const TrainingConfiguration& config) {
+    using Type = gui::NodeType;
+    if (config.loss_type == Type::BCELoss) return PredictionForm::Probability;
+    if (config.loss_type == Type::BCEWithLogits || config.output_activation_left_out_node_id >= 0)
+        return PredictionForm::Scores;
+    PredictionForm last = PredictionForm::Unknown;
+    if (config.graph_plan.available && !config.graph_plan.heads.empty()) {
+        // A later layer in the plan can belong to a different loss.
+        last = FindLastPredictionOp(config.graph_plan, config.graph_plan.heads.front()).form;
+    } else {
+        for (auto it = config.layers.rbegin(); it != config.layers.rend(); ++it) {
+            if (IsShapeOnly(it->type)) continue;
+            last = PredictionFormOfNode(it->type);
+            break;
+        }
+    }
+    if (last == PredictionForm::Softmax) return last;
+    if (config.loss_type == Type::NLLLoss) return PredictionForm::LogSoftmax;
+    // CE and Focal apply softmax even to bounded inputs such as a Sigmoid.
+    if (config.loss_type == Type::CrossEntropyLoss || config.loss_type == Type::FocalLoss ||
+        config.loss_type == Type::PreferencePairLoss) return PredictionForm::Scores;
+    return last;
+}
+
+std::string DecisionScoresForModel(const TrainingConfiguration& config) {
+    if (config.loss_type == gui::NodeType::BCEWithLogits) return "sigmoid";
+    switch (ModelPredictionForm(config)) {
+        case PredictionForm::Probability:
+        case PredictionForm::Softmax: return "probabilities";
+        case PredictionForm::LogSoftmax: return "log_probabilities";
+        case PredictionForm::Scores: return "logits";
+        default: return config.decision.scores;
+    }
 }
 
 std::string LossDisplayName(gui::NodeType loss_type) {

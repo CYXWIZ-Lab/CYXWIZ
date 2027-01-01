@@ -35,7 +35,7 @@ public:
     /**
      * Export a trained model to the specified format
      *
-     * @param model Trained SequentialModel
+     * @param model Trained layer stack or executable graph
      * @param optimizer Optimizer state (optional, for resumable training)
      * @param training_metrics Training metrics (loss, accuracy history)
      * @param graph_json Node graph as JSON string (from NodeEditor)
@@ -80,7 +80,16 @@ public:
     );
 
     /**
-     * Export model to ONNX format (.onnx)
+     * Export a dense Float32 stack in inference mode with a dynamic batch.
+     * Supply trained_config.input_shape for multidimensional samples before
+     * Flatten. Without it the first Linear defines the input row width.
+     * LayerNorm requires opset 17 or later and normalizes a trailing suffix
+     * of the sample shape. The dynamic batch remains independent.
+     * For padded attention or branches, use Export with the executable
+     * and ModelFormat::ONNX to preserve length routes. Opsets 13 through
+     * 20 support fixed Float32 samples, dynamic batch and one prediction.
+     * Each consumed input length is an Int64 vector of valid step counts.
+     * Unsupported modules and options fail before the file is opened.
      * Note: Requires CYXWIZ_HAS_ONNX_EXPORT compile flag
      */
     ExportResult ExportONNX(
@@ -120,6 +129,9 @@ public:
      */
     static bool IsFormatSupported(ModelFormat format);
 
+    // Cheap format selection only. ValidateForExport checks the full plan.
+    static bool IsAttentionGraph(IExecutableModel& model);
+
     /**
      * Get file extension for a format
      */
@@ -141,7 +153,14 @@ public:
     bool ValidateForExport(
         SequentialModel& model,
         ModelFormat format,
-        std::string& error_message
+        std::string& error_message,
+        const ExportOptions& options = {}
+    );
+    bool ValidateForExport(
+        IExecutableModel& model,
+        ModelFormat format,
+        std::string& error_message,
+        const ExportOptions& options = {}
     );
 
     /**
@@ -152,8 +171,12 @@ public:
 private:
     std::string last_error_;
 
+    ExportResult WriteOnnx(SequentialModel* stack, IExecutableModel* graph,
+                           const std::string& output_path, const ExportOptions& options,
+                           ProgressCallback progress_cb);
+
     // Helper to extract tensor data to byte vector
-    std::vector<uint8_t> TensorToBytes(const Tensor& tensor);
+    std::vector<uint8_t> TensorToBytes(const Tensor& tensor, size_t num_bytes);
 
     // Helper to get tensor shape as int64 vector
     std::vector<int64_t> GetTensorShape(const Tensor& tensor);
@@ -173,9 +196,8 @@ private:
         ProgressCallback progress_cb
     );
 
-    // Create ModelManifest from the model's figures and options
+    // The weight pass fills in the manifest's parameter total.
     ModelManifest CreateManifest(
-        const std::map<std::string, Tensor>& params,
         size_t layer_count,
         bool layer_stack,
         const TrainingMetrics* metrics,

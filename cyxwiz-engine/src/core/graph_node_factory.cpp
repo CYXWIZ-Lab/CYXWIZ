@@ -8,8 +8,8 @@
 #include "data_parts.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
+#include "named_inputs.h"
 #include "node_metadata_registry.h"
-#include "sql_step_contract.h"
 #include "extension_node_registry.h"
 #include "fitted_state_link.h"
 
@@ -1977,29 +1977,55 @@ void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_i
     }
 }
 
-std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id) {
+std::vector<RemovedPin> SyncNamedInputPins(MLNode& node, int& next_pin_id) {
     std::vector<RemovedPin> removed;
-    if (node.type != NodeType::SQLQuery) return removed;
-    auto aliases = cyxwiz::SqlStepInputAliases(node.parameters);
-    if (aliases.size() > cyxwiz::kSqlMaxInputs) aliases.resize(cyxwiz::kSqlMaxInputs);
-    for (size_t i = 0; i < aliases.size(); ++i) {
-        if (i < node.inputs.size()) {
-            node.inputs[i].name = aliases[i];
-            continue;
+    const auto* declared = cyxwiz::NamedInputsOf(node.type);
+    if (!declared) return removed;
+    auto names = cyxwiz::NamedInputNames(node.parameters, *declared);
+    if (names.size() > declared->max_count) names.resize(declared->max_count);
+    if (node.inputs.size() > names.size()) {
+        // A shorter list that only left names out takes their pins, and every
+        // other pin keeps its link. One that changed other names too says
+        // nothing about which input went: the last ones go.
+        std::vector<NodePin> kept, gone;
+        for (const auto& pin : node.inputs) {
+            const bool stays = kept.size() < names.size() && pin.name == names[kept.size()];
+            (stays ? kept : gone).push_back(pin);
         }
-        NodePin pin;
-        pin.id = next_pin_id++;
-        pin.type = PinType::Dataset;
-        pin.name = aliases[i];
-        pin.is_input = true;
-        pin.description = "Table named '" + aliases[i] + "' inside the query";
-        node.inputs.push_back(std::move(pin));
+        if (kept.size() < names.size()) {
+            const auto end = node.inputs.begin() + static_cast<std::ptrdiff_t>(names.size());
+            kept.assign(node.inputs.begin(), end);
+            gone.assign(end, node.inputs.end());
+        }
+        for (const auto& pin : gone) removed.push_back({pin.id, pin.name, true});
+        node.inputs = std::move(kept);
     }
-    while (node.inputs.size() > aliases.size()) {
-        removed.push_back({node.inputs.back().id, node.inputs.back().name, true});
-        node.inputs.pop_back();
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i == node.inputs.size()) {
+            NodePin pin;
+            pin.id = next_pin_id++;
+            pin.type = declared->pin_type;
+            pin.is_input = true;
+            node.inputs.push_back(std::move(pin));
+        }
+        NodePin& pin = node.inputs[i];
+        if (pin.name == names[i]) continue;
+        pin.name = names[i];
+        pin.description = cyxwiz::NamedInputPinDescription(*declared, names[i]);
     }
     return removed;
+}
+
+std::string RemoveNamedInput(MLNode& node, size_t index, RemovedPin& removed) {
+    const auto* declared = cyxwiz::NamedInputsOf(node.type);
+    if (!declared) return "The inputs of '" + node.name + "' are fixed.";
+    if (std::string why = cyxwiz::RemoveNamedInput(node.parameters, *declared, index); !why.empty()) return why;
+    if (index < node.inputs.size()) {
+        const auto pin = node.inputs.begin() + static_cast<std::ptrdiff_t>(index);
+        removed = {pin->id, pin->name, true};
+        node.inputs.erase(pin);
+    }
+    return {};
 }
 
 PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id,
@@ -2009,8 +2035,9 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
     std::vector<MLNode*> loaders;
     for (auto& node : nodes) {
         const size_t inputs = node.inputs.size();
-        for (auto& pin : SyncSqlStepInputPins(node, next_pin_id))
-            gone.push_back({node.id, pin, "the query of '" + node.name + "' no longer reads table '" + pin.name + "'"});
+        for (auto& pin : SyncNamedInputPins(node, next_pin_id))
+            gone.push_back({node.id, pin,
+                            cyxwiz::NamedInputRemovedReason(*cyxwiz::NamedInputsOf(node.type), pin.name, node.name)});
         result.pins_changed = result.pins_changed || node.inputs.size() != inputs;
         // A fitting node's State pin follows its Mode: an output in Fit +
         // Transform, an input in Transform Only (fitted_state_link.h).

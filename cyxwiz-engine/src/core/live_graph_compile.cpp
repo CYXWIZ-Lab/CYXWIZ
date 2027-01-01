@@ -3,6 +3,7 @@
 #include "extension_node_registry.h"
 #include "model_builder.h"
 #include "graph_executable_model.h"
+#include "graph_parameter_count.h"
 #include "captured_node_name.h"
 #include "layer_capture.h"
 #include "normalize_from_training.h"
@@ -15,8 +16,6 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
-#include <functional>
-#include <numeric>
 #include <map>
 #include <string>
 #include <string_view>
@@ -300,8 +299,7 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                         shapes[module].emplace_back(key, *tensor.shape);
                         state[module].emplace(key, &tensor);
                         if (tensor.role == ModelStateRole::Statistic) continue;
-                        named.emplace_back(tensor.name, std::accumulate(tensor.shape->begin(), tensor.shape->end(), 1LL,
-                                                                        std::multiplies<>()));
+                        named.emplace_back(tensor.name, GraphParameterCount(*tensor.shape));
                     }
                     result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(layers.provenance));
                     result->weight_slots = ::cyxwiz::WeightSlots(shapes, layers.provenance);

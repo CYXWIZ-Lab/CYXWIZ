@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace cyxwiz::nas_presentation {
 
@@ -25,7 +26,7 @@ std::string NameOf(const std::vector<gui::MLNode>& nodes, const gui::MLNode& nod
     return repeated ? node.name + " #" + std::to_string(node.id) : node.name;
 }
 
-std::string Plural(int count, const char* one, const char* many) {
+std::string Plural(auto count, const char* one, const char* many) {
     return std::to_string(count) + " " + (count == 1 ? one : many);
 }
 
@@ -34,7 +35,7 @@ std::string Plural(int count, const char* one, const char* many) {
 GraphShape ReadShape(const TrainingConfiguration& compiled) {
     GraphShape shape;
     const auto& in = compiled.input_shape;
-    if (in.empty()) {
+    if (in.empty() || std::find(in.begin(), in.end(), size_t{0}) != in.end()) {
         shape.why = "The compile does not know the input size yet: load the graph's data (its Data Input). The "
                     "panel reads the graph again when the compile changes.";
         return shape;
@@ -43,15 +44,21 @@ GraphShape ReadShape(const TrainingConfiguration& compiled) {
         shape.why = "The compile found no output size: link the model's last layer to the loss.";
         return shape;
     }
+    size_t features = 1;
+    for (size_t d : in) {
+        if (d > (std::numeric_limits<size_t>::max)() / features) {
+            shape.why = "The graph's input feature count is out of range.";
+            return shape;
+        }
+        features *= d;
+    }
     const bool regression = UsesContinuousTargetMetrics(compiled);
-    shape.outputs = static_cast<int>(compiled.output_size);
+    shape.outputs = compiled.output_size;
     if (in.size() == 3) {
         shape.inputs_text = std::to_string(in[0]) + " x " + std::to_string(in[1]) + " x " + std::to_string(in[2]) +
                             " images";
         shape.task = regression ? "regression" : "image_classification";
     } else {
-        size_t features = 1;
-        for (size_t d : in) features *= d;
         shape.inputs_text = std::to_string(features) + " features";
         shape.task = regression ? "regression" : "classification";
     }
@@ -80,6 +87,7 @@ std::string HeadNote(const std::vector<gui::MLNode>& nodes, const std::vector<gu
 }
 
 std::vector<ScorePart> ScoreParts(const ArchitectureScore& score) {
+    if (!score.success) return {};
     return {
         {"Size", score.complexity_score, "Fewer parameters score higher (1 million: 0.25)."},
         {"Efficiency", score.efficiency_score, "Computation per parameter (50 operations per parameter: 1)."},
@@ -91,6 +99,7 @@ std::vector<ScorePart> ScoreParts(const ArchitectureScore& score) {
 
 std::string ScoreSummary(const ArchitectureScore& score, const std::vector<gui::MLNode>& nodes,
                          const std::vector<gui::NodeLink>& links) {
+    if (!score.success) return "Quick score unavailable. " + score.error_message;
     std::vector<std::pair<std::string, int>> counts;
     for (int index : NASEvaluator::ModelChain(nodes, links)) {
         const std::string kind = NASEvaluator::LayerKind(nodes[static_cast<size_t>(index)]);
@@ -101,6 +110,8 @@ std::string ScoreSummary(const ArchitectureScore& score, const std::vector<gui::
     std::string layers;
     for (const auto& [kind, count] : counts) layers += (layers.empty() ? "" : ", ") + std::to_string(count) + "x " + kind;
     std::string text = "Parameters " + Grouped(score.total_params);
+    if (score.trainable_params != score.total_params) text += " (" + Grouped(score.trainable_params) + " trainable)";
+    text += kDot + Grouped(score.total_flops) + " FLOPs per sample";
     text += kDot + std::string("model layers: ") + (layers.empty() ? "none" : layers);
     text += kDot + (score.skip_connections == 0 ? std::string("no skip connections")
                                                 : Plural(score.skip_connections, "skip connection", "skip connections"));
@@ -108,9 +119,10 @@ std::string ScoreSummary(const ArchitectureScore& score, const std::vector<gui::
 }
 
 std::string Grouped(int64_t value) {
-    std::string digits = std::to_string(value < 0 ? -value : value);
-    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<size_t>(i), ",");
-    return value < 0 ? "-" + digits : digits;
+    std::string digits = std::to_string(value);
+    const size_t sign = value < 0 ? 1 : 0;
+    for (size_t end = digits.size(); end > sign + 3; end -= 3) digits.insert(end - 3, ",");
+    return digits;
 }
 
 std::string ScoreText(double value) {

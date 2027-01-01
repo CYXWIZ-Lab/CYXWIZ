@@ -14,16 +14,24 @@ using json = nlohmann::json;
 constexpr size_t kMostDimensions = 8;
 
 void AppendNumber(const json& value, const std::string& path, std::vector<float>& data) {
-    if (!value.is_number()) {
+    if (value.is_number_integer()) {
+        // Both JSON integer types fit Float32's range. Convert directly to
+        // avoid rounding twice through double for large integers.
+        data.push_back(value.get<float>());
+        return;
+    }
+    if (!value.is_number_float()) {
         throw std::invalid_argument(path + " values must be numeric");
     }
     const double number = value.get<double>();
     if (!std::isfinite(number) || std::abs(number) > std::numeric_limits<float>::max()) {
         throw std::invalid_argument(path + " values must be finite Float32 numbers");
     }
-    // Preserve JSON's direct integer-to-Float32 conversion (avoiding an extra
-    // rounding step through double for large integer values).
-    data.push_back(value.get<float>());
+    const float narrowed = static_cast<float>(number);
+    if (number != 0.0 && narrowed == 0.0f) {
+        throw std::invalid_argument(path + " contains a nonzero value that underflows Float32");
+    }
+    data.push_back(narrowed);
 }
 
 void RequireNonemptyArray(const json& value, const std::string& path) {
@@ -45,7 +53,7 @@ void AppendList(const json& value, const std::string& path, size_t depth, Numeri
         (!of_lists && depth + 1 != parsed.shape.size())) {
         throw std::invalid_argument(path + " rows must have consistent feature dimensions");
     }
-    for (const auto& item : value) {
+    for (const auto& item : value.get_ref<const json::array_t&>()) {
         if (of_lists) AppendList(item, path, depth + 1, parsed);
         else AppendNumber(item, path, parsed.data);
     }

@@ -24,6 +24,7 @@
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/part_reader.h"
+#include "../src/core/table_feature_order.h"
 #include "../src/core/path_text.h"
 #include "../src/core/pins_batcher.h"
 #include "../src/core/project_cache_dir.h"
@@ -888,8 +889,8 @@ void TestOtherColumns(const fs::path& work) {
     const std::string set = "own_answer_columns", file_set = "own_answer_columns_file", own_test = "own_answer_columns_test";
     const Names learned = {{"a", "a"}, {"b", "b"}, {"c", "c"}, {"d", "d"}, {"e", "e"}, {"f", "f"}, {"y", "r"}, {"kind", "label"}};
     struct Change { std::string what; Names names; std::string says; bool same_width; };
-    std::vector<Change> changes = {{"reordered", learned, "number 1 was 'a' when it learned, and is 'b' here", true}, {"renamed", learned, "number 3 was 'c' when it learned, and is 'price' here", true},
-                                   {"added at the end", learned, "number 7, 'more', was not there when it learned", false}, {"added first", learned, "number 1 was 'a' when it learned, and is 'more' here", false}, {"removed", learned, "number 6, 'f', is missing here", false}};
+    std::vector<Change> changes = {{"reordered", learned, "feature column 1 is 'b', but the model trained on 'a'", true}, {"renamed", learned, "feature column 3 is 'price', but the model trained on 'c'", true},
+                                   {"added at the end", learned, "7 feature columns, but the model trained on 6: column 7 is 'more'", false}, {"added first", learned, "7 feature columns, but the model trained on 6: column 1 is 'more'", false}, {"removed", learned, "5 feature columns, but the model trained on 6: column 6, 'f', is missing", false}};
     std::swap(changes[0].names[0], changes[0].names[1]), changes[1].names[2].first = "price", changes[2].names.push_back({"more", "s"}), changes[3].names.insert(changes[3].names.begin(), {"more", "s"}), changes[4].names.erase(changes[4].names.begin() + 5);
 
     int files = 0;
@@ -948,14 +949,14 @@ void TestOtherColumns(const fs::path& work) {
                 if (!change.same_width) continue;
                 if (where != "a Test table of its own") {  // whose change leaves Train's as it was
                     const Run on = Train(compiled(), 3, {}, checkpoint, 0, identity);
-                    Check(Has(on.error, "resume_failed") && Has(on.error, change.says) && on.losses.empty(), "    the stopped run does not go on with it: " + on.error);
+                    Check(Has(on.error, change.says) && on.losses.empty(), "    the stopped run does not go on with it: " + on.error);
                     auto fresh = compiled();
                     fresh.initialize_from_checkpoint = checkpoint.string();
                     const Run started = Train(fresh, 1);
-                    Check(started.error.empty() && started.losses.size() == 1, "    a new run may start from its weights " + started.error);
+                    Check(Has(started.error, change.says) && started.losses.empty(), "    nor does a new run start from its weights: " + started.error);
                 }
                 auto older = *session;
-                std::erase_if(older.config.fitted_steps, [](const auto& step) { return step.kind == cyxwiz::kNumberColumns; });
+                std::erase_if(older.config.fitted_steps, [](const auto& step) { return step.kind == cyxwiz::kTableFeatureOrder; });
                 const auto metrics = Tested(compiled(), whole.model, std::optional(older), failure);
                 Check(failure.empty() && metrics.is_complete, "    but a run that kept no names is tested as before " + failure);
             }
@@ -973,7 +974,7 @@ void TestOtherColumns(const fs::path& work) {
     std::string failure;
     for (const auto& [what, m, refused] : std::vector<std::tuple<std::string, Model, std::string>>{
              {"a pin with a name and its columns", from_set(Beside()), ""},
-             {"a pin with a name of every number column", from_set(Squeezed("all: numbers(*); said: text(kind)", "all", "all", 2, T::MSELoss, 9)), "number 1 was 'a' when it learned, and is 't' here"},
+             {"a pin with a name of every number column", from_set(Squeezed("all: numbers(*); said: text(kind)", "all", "all", 2, T::MSELoss, 9)), "feature column 1 is 't', but the model trained on 'a'"},
              {"the Data pin with its columns", from_set(Squeezed(kData, "Data", "Data")), "the table no longer has the columns of the pin 'Data' in the order the pin lists them"}}) {
         use(beside);
         const Run run = Train(Compiled(m), 3);
@@ -992,17 +993,37 @@ void TestOtherColumns(const fs::path& work) {
     std::vector<std::string> many;
     for (int i = 0; i < 10000; ++i) many.push_back("measurement_" + std::to_string(i));
     cyxwiz::PreparationManifest kept;
-    kept.fitted_steps.push_back(*cyxwiz::NumberColumnsStep(cyxwiz::kDataPart, many));
+    auto& order = kept.fitted_steps.emplace_back();
+    order.kind = cyxwiz::kTableFeatureOrder, order.text["columns"] = many;
     const auto started = std::chrono::steady_clock::now();
     const std::string text = cyxwiz::PreparationManifestJson(kept);
     failure.clear();
     const auto read = cyxwiz::PreparationManifestFromJson(text, failure);
     auto last = many;
     last.back() = "other";
-    const bool right = read && cyxwiz::NumberColumnsRefusal("It", read->fitted_steps.at(0), many).empty() && Has(cyxwiz::NumberColumnsRefusal("It", read->fitted_steps.at(0), last), "number 10000 was 'measurement_9999' when it learned, and is 'other' here");
+    const auto says = [&](const std::vector<std::string>& names) -> std::string {
+        try {
+            return cyxwiz::CheckTableFeatureOrder(*cyxwiz::CheckedTableFeatureOrder(read->fitted_steps), names, "It"), "";
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    };
+    const bool right = read && says(many).empty() && Has(says(last), "It feature column 10000 is 'other', but the model trained on 'measurement_9999'");
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     Check(right && text.size() < 400000 && ms < 2000.0, "10000 names are kept, read and compared: " + std::to_string(text.size() / 1024) + " KB, " + std::to_string(ms) + " ms " + failure);
-    Check(!cyxwiz::NumberColumnsStep("Data", {}) && !cyxwiz::NumberColumnsStep("Data", {"a", "\xff"}), "a table with no names, or one that a checkpoint cannot hold, keeps none");
+
+    // A name that is not UTF-8 cannot be kept with the model, and its checkpoints are still written.
+    Names latin = learned;
+    latin[2].first = "caf\xe9";
+    use(latin);
+    Params input = {{"column_roles", R"({"kind": "ignore"})"}, {"label_column", "y"}, {"dataset_name", set}};
+    const Model m = Squeezed("", "Data", "Labels", 2, T::MSELoss, 1, input);
+    auto identity = cyxwiz::GraphRunIdentity("{}", m.g.nodes, m.g.links, "");
+    identity.run_id = "own_answer_latin";
+    const Run run = Train(Compiled(m), 2, work / "latin", {}, 0, identity);
+    size_t checkpoints = 0;
+    for (const auto& entry : fs::directory_iterator(work / "latin")) checkpoints += fs::exists(entry.path() / "manifest.json");
+    Check(run.error.empty() && checkpoints > 0 && cyxwiz::TrainedFeatureNames(run.executor->GetConfig()).empty(), "a name that is not UTF-8 is not kept, and the run is: " + std::to_string(checkpoints) + " checkpoints " + run.error);
 }
 
 // --- The other ways to run it ----------------------------------------------

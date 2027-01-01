@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <sstream>
 #include <string_view>
 
@@ -197,9 +198,12 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     r.tiles.push_back({std::to_string(c.layers), c.layers == 1 ? "layer" : "layers"});
     r.tiles.push_back({c.input_shape.empty() ? std::to_string(c.input_size) : Shape(c.input_shape), "input per sample"});
     r.tiles.push_back({std::to_string(c.output_size), "outputs"});
-    if (c.parameters >= 0)
-        r.tiles.push_back({FormatCompiledCount(c.parameters),
-                           "parameters, " + FormatCompiledBytes(static_cast<unsigned long long>(c.parameters) * 4ull)});
+    if (c.parameters >= 0) {
+        const auto count = static_cast<uint64_t>(c.parameters);
+        const std::string bytes = count <= (std::numeric_limits<uint64_t>::max)() / 4
+                                      ? FormatCompiledBytes(count * 4) : "float32 size out of range";
+        r.tiles.push_back({FormatParameterCount(count), "parameters, " + bytes});
+    }
     const ModelMemoryEstimate& m = c.memory;
     const bool too_large = m.available && m.device_memory_bytes > 0 && m.total_bytes > m.device_memory_bytes;
     if (m.available)
@@ -266,7 +270,7 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     if (m.available) {
         ConfigGroup memory{"Memory of a training step (estimate)", {}};
         memory.rows.emplace_back("Weights", FormatCompiledBytes(m.parameter_bytes) + " (" +
-                                                FormatCompiledCount(static_cast<long long>(m.trained_elements)) +
+                                                FormatParameterCount(m.trained_elements) +
                                                 " parameters)");
         memory.rows.emplace_back("Gradients", FormatCompiledBytes(m.gradient_bytes) +
                                                   (m.gradient_bytes > m.parameter_bytes

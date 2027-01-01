@@ -180,6 +180,7 @@ struct TestingMetrics {
     static constexpr size_t kMaxRegressionValues = 20'000'000;  // a side, about 80 MB
     // Room for `more` values a side. Past that none are kept and `note` says so.
     bool KeepsMoreValues(size_t more, const char* note);
+    void DropValues(const char* note);
     // Each row's own error, where the model's answer is a row of numbers or a
     // picture (TOFIX222): the root of its mean squared difference, so the mean
     // of their squares is test_rmse's. Kept for every row, its values (above)

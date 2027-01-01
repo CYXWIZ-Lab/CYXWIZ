@@ -15,6 +15,7 @@
 #include "training_trace_collector.h"
 
 #include <arrayfire.h>
+#include <cyxwiz/losses/classification.h>
 
 #include <algorithm>
 #include <cmath>
@@ -445,8 +446,8 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
-void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
-    if (sound_ || pairs_) return;
+std::optional<size_t> PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
+    if (sound_ || pairs_) return std::nullopt;
     if (step.Rows()) {
         if (time_to_event_) {
             concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
@@ -458,11 +459,9 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
             sums.AddRegression(InTargetUnits(config_.loss_type, predictions, values), *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
-            sums.AddCounts(BuildClassificationDecisionScalar(
-                               predictions, *step.targets, step.size, config_.output_size,
-                               ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
-                               ignore_index_, config_.pair_decision_threshold)
-                               .counts.GetSemanticArray());
+            return sums.AddClassification(predictions, *step.targets, step.size, config_.output_size,
+                                          ClassificationDecisionModeForLoss(config_.loss_type, config_.metric_mining),
+                                          ignore_index_, config_.pair_decision_threshold);
         }
     } else if (step.kind == StepKind::NextToken) {
         language_model_ = true;
@@ -471,6 +470,7 @@ void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, 
         AccumulateSequenceTagMetrics(
             tags, ComputeSequenceTagMetricsFromLogits(predictions, *step.targets, tag_labels_, step.ignore_index));
     }
+    return std::nullopt;
 }
 
 void PassMetrics::Restore(const MetricAccumulator::Totals& saved, const SequenceTagMetrics& saved_tags) {
@@ -684,9 +684,30 @@ LossAggregationWeightValue ObjectivePass::Add(const std::vector<Tensor>& batch_l
     if (gain_) gain_->Add(predictions.front(), *step.batch);
     // The weight after the loss: a Mean loss's denominator is its last forward's.
     if (parts_.size() == 1) {
-        const LossAggregationWeightValue weight = StepLossWeight(objective_.LossAt(0), step);
-        parts_.front()->AddLoss(batch_losses.front(), weight);
-        parts_.front()->Add(step, predictions.front(), counts);
+        const auto& loss = objective_.LossAt(0);
+        auto weight = StepLossWeight(loss, step);
+        auto& part = *parts_.front();
+        const auto valid = part.Add(step, predictions.front(), counts);
+        // Only plain index CE with the very same ignore policy uses the
+        // accuracy denominator. A caller can supply its own first loss.
+        if (valid && weight.device) {
+            const auto* ce = dynamic_cast<const CrossEntropyLoss*>(&loss);
+            if (ce && ce->GetClassWeights().empty() && ce->GetLabelSmoothing() == 0.f &&
+                part.UsesIgnoreIndex(ce->GetIgnoreIndex())) {
+                const float rows = static_cast<float>(*valid);
+                // Preserve the loss tensor for mixed-residency windows.
+                if (objective_.ViewOf(0).grad_accum_steps > 1) {
+                    weight.host = rows;
+                    weight.known_on_host = true;
+                }
+                // Empty means still need the device's 0/0 guard.
+                if (*valid != 0) {
+                    part.AddLoss(batch_losses.front(), {rows, nullptr});
+                    return weight;
+                }
+            }
+        }
+        part.AddLoss(batch_losses.front(), weight);
         return weight;
     }
     LossAggregationWeightValue first;

@@ -49,8 +49,8 @@
 #include "model_builder.h"
 #include "run_execution_device.h"
 #include "input_as_answer.h"
-#include "part_reader.h"
 #include "normalize_from_training.h"
+#include "table_feature_order.h"
 #include "normalize_statistics.h"
 #include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
@@ -200,6 +200,7 @@ void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int b
 }
 
 using training_detail::DeviceGradientWeights;
+using training_detail::HostGradientWeights;
 using training_detail::NextGradientWeights;
 
 Tensor EvaluatedGradient(af::array result, const Tensor& like) {
@@ -208,25 +209,24 @@ Tensor EvaluatedGradient(af::array result, const Tensor& like) {
 }
 
 // Fuse scaling and addition into one device expression per parameter.
-Tensor AddGradient(Tensor&& gradient, const Tensor* previous, float host_weight,
+Tensor AddGradient(Tensor&& gradient, const Tensor* previous, const HostGradientWeights* host,
                    const DeviceGradientWeights* device) {
-    if (!device && host_weight == 1.f) return previous ? *previous + gradient : std::move(gradient);
+    if (!device && !host) return previous ? *previous + gradient : std::move(gradient);  // Sum reduction
+    if (!previous && host && host->current == 1.f) return std::move(gradient);
     if (gradient.NumElements() == 0) return std::move(gradient);
     const af::array values = tensor_math_utils::ElementwiseArray(gradient);
-    af::array result = device ? device->ScaleCurrent(values) : values * host_weight;
     if (previous) {
         const af::array old = tensor_math_utils::ElementwiseArray(*previous);
-        result = (device ? device->ScalePrevious(old) : old) + result;
+        return EvaluatedGradient(device ? device->Combine(old, values) : host->Combine(old, values), gradient);
     }
-    return EvaluatedGradient(result, gradient);
+    return EvaluatedGradient(device ? device->ScaleCurrent(values) : values * host->current, gradient);
 }
 
-// Sum windows and unit-weight means need no final multiply. Keep a separate
+// Both reductions are already in optimizer units. Keep a separate
 // handle for the optimizer, which may replace gradients during clipping or
 // regularization. The window stays intact until the step succeeds. A Tensor
 // copy here would also duplicate any current host mirror.
-Tensor ScaleAccumulatedGradient(const Tensor& value, float scale) {
-    if (scale != 1.0f) return value * scale;
+Tensor GradientForStep(const Tensor& value) {
     if (value.NumElements() == 0) return Tensor(value.Shape(), value.GetDataType());
     return tensor_math_utils::FromElementwiseArray(tensor_math_utils::ElementwiseArray(value), value.Shape());
 }
@@ -1230,6 +1230,36 @@ void TrainingExecutor::Train(
                 [this] { return stop_requested_.load(); });
             if (checkpoint) source_steps = checkpoint->Preparation().fitted_steps;
             from_checkpoint = !source.empty();
+            // Compare the columns the batchers actually emit, after removing
+            // targets and excluded roles. Width alone cannot detect a swap.
+            // Pins with names keep their own (part_reader.h).
+            const bool pins = config_.HasFields();
+            auto names = pins ? std::vector<std::string>{} : active_train_ibatcher->FeatureColumnNames();
+            if (const auto* saved = pins ? nullptr : CheckedTableFeatureOrder(source_steps))
+                CheckTableFeatureOrder(*saved, names, "Training");
+            if (!names.empty()) {
+                ValidateTableFeatureNames(names);
+                // IBatcher returns an empty list when feature names are unavailable.
+                // Compare named roles only. A saved order still binds Training above.
+                const auto check_role = [&](const IBatcher* batcher, const char* role) {
+                    if (!batcher || batcher == active_train_ibatcher) return;
+                    const auto actual = batcher->FeatureColumnNames();
+                    if (!actual.empty()) CheckTableFeatureOrder(names, actual, role);
+                };
+                check_role(active_val_ibatcher, "Validation");
+                if (active_test_ibatcher != active_val_ibatcher) check_role(active_test_ibatcher, "Test");
+                std::erase_if(config_.fitted_steps, [](const FittedStep& s) { return s.kind == kTableFeatureOrder; });
+                if (AllUtf8(names)) {
+                    FittedStep& order = config_.fitted_steps.emplace_back();
+                    order.kind = kTableFeatureOrder;
+                    order.node = "Data Input";
+                    order.fitted_on = active_train_ibatcher->GetNumSamples();
+                    order.text["columns"] = std::move(names);
+                } else {
+                    spdlog::warn("TrainingExecutor: a column's name is not UTF-8 text, which a checkpoint cannot hold: "
+                                 "the model is saved without the names, and Run Test does not compare them");
+                }
+            }
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})
@@ -1309,23 +1339,6 @@ void TrainingExecutor::Train(
                      pre.norm_measured_unit, pre.norm_measured_total, values);
         // One value on columns of very different spreads: a note, not a stop.
         if (!pre.norm_scale_note.empty()) spdlog::warn("TrainingExecutor: Normalize: {}", pre.norm_scale_note);
-    }
-
-    // A table's columns by name, in the order the model learns them by: kept
-    // with it for Run Test. Pins with names keep their own (part_reader.h).
-    // A run that goes on does so with the columns it began with, also a table
-    // without a file (the resume plan compares files); a warm start may take
-    // another table on purpose, and the log says what differs.
-    if (active_train_ibatcher && !batchers_.sequences && !config_.HasFields()) {
-        const std::vector<std::string> names = active_train_ibatcher->FeatureColumnNames();
-        const FittedStep* learned = names.empty() ? nullptr : FindFittedStep(source_steps, kNumberColumns, kDataPart);
-        const std::string other = learned ? NumberColumnsRefusal("The run reads the number columns of its table", *learned, names) : std::string();
-        if (!other.empty() && !resume_from_.empty()) {
-            fail_run("resume_failed: " + other);
-            return;
-        }
-        if (!other.empty()) spdlog::warn("TrainingExecutor: the run starts from a checkpoint that learned other columns. {}", other);
-        if (auto step = NumberColumnsStep(kDataPart, names)) config_.fitted_steps.push_back(std::move(*step));
     }
 
     // A BCE on the rows the model reads (TOFIX222): a value outside 0 to 1
@@ -1756,7 +1769,7 @@ void TrainingExecutor::Train(
     snapshot_run_record_.epochs.clear();
     gradient_accumulator_.clear();
     gradient_accumulated_batches_ = 0;
-    gradient_accumulation_weight_ = 0.0f;
+    gradient_accumulation_weight_ = 0.0;
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
     joint_adam_ = AdamRoute{};
@@ -3329,13 +3342,10 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     }
 
     const bool mean_reduction = loss_->GetReduction() == Reduction::Mean;
-    if (mean_reduction && gradient_accumulated_batches_ > 0 &&
-        gradient_accumulation_device_weight_initialized_ !=
-            (device_gradient_weight != nullptr)) {
-        throw std::runtime_error(
-            "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
-    }
+    if (mean_reduction && gradient_accumulation_device_weight_initialized_ && !device_gradient_weight)
+        throw std::runtime_error("TrainingExecutor: missing device denominator in a gradient window");
     // Validate the entire incoming set before changing a partial window.
+    size_t matched = 0;
     for (const auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
@@ -3344,7 +3354,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         }
 
         const auto found = gradient_accumulator_.find(name);
-        if (found != gradient_accumulator_.end() && found->second.Shape() != grad.Shape()) {
+        if (found == gradient_accumulator_.end()) continue;
+        ++matched;
+        if (found->second.Shape() != grad.Shape()) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation shape mismatch for '" +
                 name + "'");
@@ -3353,31 +3365,44 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     }
 
     std::optional<DeviceGradientWeights> weights;
+    std::optional<HostGradientWeights> host;
     if (mean_reduction && device_gradient_weight) {
         const auto* ce = dynamic_cast<const CrossEntropyLoss*>(loss_.get());
-        weights = NextGradientWeights(*device_gradient_weight,
-            gradient_accumulation_device_weight_initialized_ ? &gradient_accumulation_device_weight_ : nullptr,
-            ce && !ce->GetClassWeights().empty());
-        if (!weights->previous.isempty()) {
-            // A parameter skipped by this batch still shares its denominator.
-            for (auto& [name, value] : gradient_accumulator_) {
-                if (!grads.count(name) && value.NumElements() != 0)
-                    value = EvaluatedGradient(weights->ScalePrevious(tensor_math_utils::ElementwiseArray(value)), value);
-            }
+        const Tensor* previous = gradient_accumulation_device_weight_initialized_
+            ? &gradient_accumulation_device_weight_ : nullptr;
+        std::optional<Tensor> prior_count;
+        if (gradient_accumulated_batches_ > 0 && !previous) {
+            // A batch whose IDs are device-only follows host-counted CE.
+            // Move the one accumulated count to the device, once per window.
+            if (!ce || !ce->GetClassWeights().empty() || ce->GetLabelSmoothing() != 0.f)
+                throw std::runtime_error("TrainingExecutor: inconsistent gradient window denominator");
+            prior_count.emplace(Tensor::FromSemanticArray(af::constant(gradient_accumulation_weight_, 1, f32), {1}));
+            previous = &*prior_count;
+        }
+        weights = NextGradientWeights(*device_gradient_weight, previous, ce && !ce->GetClassWeights().empty());
+    } else if (mean_reduction) {
+        host = training_detail::NextHostGradientWeights(gradient_weight, gradient_accumulation_weight_);
+    }
+    // A parameter skipped by this batch still shares its denominator.
+    if (matched != gradient_accumulator_.size() && (weights || (host && host->previous != 1.f))) {
+        for (auto& [name, value] : gradient_accumulator_) {
+            if (grads.count(name) || value.NumElements() == 0) continue;
+            const auto old = tensor_math_utils::ElementwiseArray(value);
+            value = EvaluatedGradient(weights ? weights->ScalePrevious(old) : old * host->previous, value);
         }
     }
     for (auto& [name, grad] : grads) {
         auto [position, inserted] = gradient_accumulator_.try_emplace(name);
         Tensor& accumulated = position->second;
         accumulated = AddGradient(std::move(grad), inserted ? nullptr : &accumulated,
-                                  mean_reduction ? gradient_weight : 1.f, weights ? &*weights : nullptr);
+                                  host ? &*host : nullptr, weights ? &*weights : nullptr);
     }
     ++gradient_accumulated_batches_;
     if (weights) {
         gradient_accumulation_device_weight_ = std::move(weights->total);
         gradient_accumulation_device_weight_initialized_ = true;
-    } else if (mean_reduction) {
-        gradient_accumulation_weight_ += gradient_weight;
+    } else if (host) {
+        gradient_accumulation_weight_ = host->total;
     }
     if (!steps_now) {
         record_accumulation();
@@ -3392,26 +3417,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
 }
 
 std::map<std::string, Tensor> TrainingExecutor::AverageGradientWindow() const {
-    const bool mean_reduction = loss_->GetReduction() == Reduction::Mean;
-    const bool device_weight = mean_reduction && gradient_accumulation_device_weight_initialized_;
-    const float host_scale = mean_reduction && !device_weight
-        ? (gradient_accumulation_weight_ > 0.0f
-               ? 1.0f / gradient_accumulation_weight_
-               : 0.0f)
-        : 1.0f;
-    // Only the scalar-count path still needs division. A weighted CE
-    // window already holds means. Guard zero without clipping valid values.
-    af::array divisor;
-    if (device_weight && gradient_accumulation_device_weight_.NumElements() == 1) {
-        const af::array count = gradient_accumulation_device_weight_.GetSemanticArray();
-        divisor = af::select(count == 0.f, 1.0, count);
-        divisor.eval();
-    }
     std::map<std::string, Tensor> averaged_grads;
     for (const auto& [name, accumulated] : gradient_accumulator_) {
-        averaged_grads.emplace(name, divisor.isempty() || accumulated.NumElements() == 0
-            ? ScaleAccumulatedGradient(accumulated, host_scale)
-            : EvaluatedGradient(tensor_math_utils::ElementwiseArray(accumulated) / divisor, accumulated));
+        averaged_grads.emplace(name, GradientForStep(accumulated));
     }
     return averaged_grads;
 }
@@ -3512,7 +3520,7 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
 void TrainingExecutor::ClearGradientWindow() {
     gradient_accumulator_.clear();
     gradient_accumulated_batches_ = 0;
-    gradient_accumulation_weight_ = 0.0f;
+    gradient_accumulation_weight_ = 0.0;
     gradient_accumulation_device_weight_ = Tensor();
     gradient_accumulation_device_weight_initialized_ = false;
 }
@@ -4680,8 +4688,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
         TrainingTraceCollector::Instance().RecordStageTiming(TrainingTraceStage::Metrics, metrics_ms);
 
+        // Stay on the device once a window has seen device-only labels.
+        const bool reuse_count = loss_weight.known_on_host && !gradient_accumulation_device_weight_initialized_;
         AccumulateGradientsAndMaybeStep(epoch, batch_num, total, current_loss, current_acc, loss_weight.host,
-                                        loss_weight.device, step.last || RoundBudgetReached(), should_report,
+                                        reuse_count ? nullptr : loss_weight.device,
+                                        step.last || RoundBudgetReached(), should_report,
                                         pair_step ? &pair_step->gradients : nullptr);
 
         UpdateMetrics([&](TrainingMetrics& m) {

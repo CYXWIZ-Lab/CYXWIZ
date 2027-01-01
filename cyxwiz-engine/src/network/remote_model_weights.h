@@ -15,7 +15,7 @@ namespace network {
 struct RemoteModelWeights {
     std::map<std::string, std::vector<uint8_t>> weights;
     std::map<std::string, std::vector<int64_t>> shapes;
-    int num_parameters = 0;
+    uint64_t num_parameters = 0;
 };
 
 // JobExecutor::SaveWeights writes native integers (including size_t)

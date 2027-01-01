@@ -1231,29 +1231,24 @@ void TestPluginBatchEndHasTheBatchLoss(const std::filesystem::path& work_dir) {
     }
 }
 
-// A NaN or infinite loss fails the run with the reason, for a classification
-// graph (loss summed on the device, checked where it is read) and a regression
-// graph (loss read every batch); it does not finish "completed" with NaN
-// weights (TOFIX223 0.6). One feature value is infinite (a NaN cell is a
-// missing value, refused before the first batch: TOFIX223 0.3).
+// Distinguish an invalid feature from a loss that becomes NaN during a
+// valid run (TOFIX223 0.6). Both heads must stop before stepping the bad batch.
 void TestNonFiniteLossFailsTheRun(const std::filesystem::path& work_dir) {
-    auto schema = arrow::schema({
+    const auto schema = arrow::schema({
         arrow::field("x0", arrow::float32()),
         arrow::field("x1", arrow::float32()),
         arrow::field("label", arrow::float32()),
     });
-    const float inf = std::numeric_limits<float>::infinity();
-    auto table = arrow::Table::Make(
-        schema,
-        {
-            FinishFloatArray({0.0f, 0.1f, 0.9f, 1.0f, 0.2f, 0.8f}),
-            FinishFloatArray({0.0f, 0.2f, inf, 1.0f, 0.1f, 0.9f}),
-            FinishFloatArray({0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f}),
-        },
-        6);
-    const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "non_finite_loss");
+    const auto dataset = [&](float feature) {
+        auto table = arrow::Table::Make(schema,
+            {FinishFloatArray({0.0f, 0.1f, 0.9f, 1.0f}),
+             FinishFloatArray({0.0f, 0.2f, feature, 1.0f}),
+             FinishFloatArray({0.0f, 1.0f, 0.0f, 1.0f})}, 4);
+        return std::make_shared<cyxwiz::ArrowDataset>(table, "non_finite_loss");
+    };
     for (const bool regression : {false, true}) {
-        auto config = MakeConfig(work_dir / (regression ? "non-finite-regression" : "non-finite-classification"));
+        const std::string head = regression ? "regression" : "classification";
+        auto config = MakeConfig(work_dir / ("non-finite-" + head));
         config.train_ratio = 1.0f;
         config.val_ratio = 0.0f;
         config.test_ratio = 0.0f;
@@ -1265,16 +1260,40 @@ void TestNonFiniteLossFailsTheRun(const std::filesystem::path& work_dir) {
             config.output_size = 1;
             config.layers.front().units = 1;
         }
-        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+        {
+            const auto invalid = dataset(std::numeric_limits<float>::infinity());
+            cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(invalid, "label"));
+            std::string error;
+            try {
+                executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            Check(error.find("feature column 'x1' exceeds the finite Float32 range") != std::string::npos &&
+                      executor.GetMetrics().optimizer_step_count == 0,
+                  head + ": an infinite feature fails before the first update (got '" + error + "')");
+        }
+
+        const auto finite = dataset(0.8f);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(finite, "label"));
+        bool injected = false;
         std::string error;
         try {
-            executor.Train(1, config.batch_size, nullptr, nullptr, nullptr);
+            executor.Train(1, config.batch_size, [&](int, int batch, int, float loss, float) {
+                if (batch != 1) return;
+                auto* model = executor.GetModel();
+                Check(model && std::isfinite(loss), head + ": first batch must have finite loss");
+                // The next logits or prediction are NaN for any initial weights.
+                const std::vector<float> bias(regression ? 1u : 2u, std::numeric_limits<float>::quiet_NaN());
+                model->SetParameters({{"layer0.bias", cyxwiz::Tensor({bias.size()}, bias.data())}});
+                injected = true;
+            }, nullptr, nullptr);
         } catch (const std::exception& e) {
             error = e.what();
         }
-        Check(error.find("training loss became") != std::string::npos,
-              std::string(regression ? "regression" : "classification") +
-                  ": a non-finite loss fails the run with the reason (got: '" + error + "')");
+        Check(injected && executor.GetMetrics().optimizer_step_count == 1 &&
+                  error.find("training loss became NaN in epoch 1, batch 2") != std::string::npos,
+              head + ": second batch fails at the loss check before its update (got '" + error + "')");
     }
 }
 

@@ -837,7 +837,7 @@ private:
         bool report,
         std::map<std::string, Tensor>* gradients = nullptr
     );
-    // The accumulated window's gradients divided by its summed weight.
+    // Independent optimizer handles to the accumulated means or sums.
     std::map<std::string, Tensor> AverageGradientWindow() const;
     // One optimizer step from the accumulated window, which it then empties.
     void StepGradientWindow(int epoch, int batch_num, int total_batches,
@@ -919,7 +919,7 @@ private:
     Tensor last_predictions_;
     std::map<std::string, Tensor> gradient_accumulator_;
     int gradient_accumulated_batches_ = 0;
-    float gradient_accumulation_weight_ = 0.0f;
+    double gradient_accumulation_weight_ = 0.0;
     Tensor gradient_accumulation_device_weight_;
     bool gradient_accumulation_device_weight_initialized_ = false;
     // The run's joint Adam route (optimizer_step.h): tried for a plain Adam

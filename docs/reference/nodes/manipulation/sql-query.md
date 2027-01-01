@@ -30,7 +30,7 @@ Transform the input table with one read-only SQL SELECT.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Input** | Dataset | No | 1 | Input table, named by input_alias in the query |
+| **Input** | Dataset | No | 1 | Input table. Its name in the query, and more inputs: Properties > Inputs |
 
 ## Outputs
 
@@ -43,8 +43,8 @@ Transform the input table with one read-only SQL SELECT.
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | query | `query` | Text | `SELECT * FROM input` |   | The run | Read-only SELECT over the input table. In a graph with a Data Split a query that lists its columns must list \_\_partition\_\_ too (SELECT \* has it): it holds each row's Train, Validation or Test mark, and without it the steps after this one learn from every row. |
-| input_alias | `input_alias` | Text | `input` |   | The run | Table name for the input inside the query. |
-| input_aliases | `input_aliases` | Text | (empty) |   | The run | Several inputs: comma-separated table names, one input pin each (e.g. chapters, manifest) |
+| input_alias | `input_alias` | Text | `input` |   | The run | The table name inside the query while the step has one input. Edit it in Properties > Inputs. |
+| input_aliases | `input_aliases` | Text | (empty) |   | The run | The table names of two or more inputs (at most 8), separated by commas: one input pin each, in this order (e.g. orders, customers). Edit them in Properties > Inputs, or drop a link on the step's free pin on the canvas to add one. It wins over input_alias. |
 | sql_contract_version | `sql_contract_version` | Fixed (set by the Engine) | `1` |   | The run | SQL step contract version (set by the engine) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

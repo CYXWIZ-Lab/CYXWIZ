@@ -154,6 +154,7 @@ public:
     // sequence_length_readers.h; TOFIX251 251.13: per input).
     void RouteSequenceLengths(std::vector<SequenceLengthsRoute> routes) { length_readers_ = std::move(routes); }
     bool ReadsSequenceLengths() const { return !length_readers_.empty(); }
+    const std::vector<SequenceLengthsRoute>& SequenceLengthRoutes() const { return length_readers_; }
     // A padded batch's lengths of input `field` to the modules routed to it,
     // before a forward: each uses them for its next forward only, so no other
     // forward inherits them. `field`: a part's index in
@@ -175,10 +176,14 @@ public:
     void HandOnMadeSequenceLengths(size_t maker_module) {
         const auto* maker = dynamic_cast<const SequenceLengthsMaker*>(LayerModule(maker_module));
         if (!maker) return;
-        for (const SequenceLengthsRoute& route : length_readers_)
-            if (route.made_by == maker_module)
-                if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(route.module_index)))
-                    reader->SetSequenceLengths(maker->MadeSequenceLengths());
+        for (const SequenceLengthsRoute& route : length_readers_) {
+            if (route.made_by != maker_module) continue;
+            Module* module = LayerModule(route.module_index);
+            if (auto* reader = dynamic_cast<SequenceLengthReader*>(module))
+                reader->SetSequenceLengths(maker->MadeSequenceLengths());
+            else if (auto* slots = dynamic_cast<SequenceLengthsBySlotReader*>(module))
+                slots->SetSequenceLengthsAt(route.slot, maker->MadeSequenceLengths());
+        }
     }
     // The one input's lengths (field 0): a run without named parts.
     void SetSequenceLengths(const std::shared_ptr<const SequenceLengths>& lengths) { SetSequenceLengths(0, lengths); }

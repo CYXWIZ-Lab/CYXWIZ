@@ -4,6 +4,9 @@
 #include "count_text.h"
 #include "dataset_batcher.h"
 #include "held_training_input.h"
+#include "model_row_prediction.h"
+#include "normalize_divisor.h"
+#include "path_text.h"
 #include "normalize_statistics.h"
 #include "parquet_backed_dataset.h"
 
@@ -79,7 +82,7 @@ std::string Fixed4(double value) {
 std::vector<float> ToFloats(const std::vector<double>& values) {
     std::vector<float> out;
     out.reserve(values.size());
-    for (const double v : values) out.push_back(static_cast<float>(v));
+    for (const double v : values) out.push_back(ModelInputFloat(v));
     return out;
 }
 
@@ -537,6 +540,10 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
         error = "Normalize found no training " + (unit.empty() ? std::string("rows") : unit) + " to measure";
         return false;
     }
+    if (std_dev.size() != mean.size()) {
+        error = "Normalize needs one std for each measured mean";
+        return false;
+    }
     if (pre.norm_per_channel && pre.norm_channels && mean.size() != pre.norm_channels) {
         error = "Normalize expected " + std::to_string(pre.norm_channels) + " channels but the training " + unit +
                 " have " + std::to_string(mean.size());
@@ -571,16 +578,23 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             return false;
         }
     }
-    if (pre.norm_per_channel || pre.norm_per_column) {
-        pre.norm_channel_mean = ToFloats(mean);
-        pre.norm_channel_std = ToFloats(std_dev);
-        if (pre.norm_per_column)
-            pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
-    } else {
-        pre.norm_mean = static_cast<float>(mean.front());
-        pre.norm_std = static_cast<float>(std_dev.front());
-        pre.norm_channel_mean.clear();
-        pre.norm_channel_std.clear();
+    try {
+        if (pre.norm_per_channel || pre.norm_per_column) {
+            auto checked_mean = ToFloats(mean);
+            pre.norm_channel_std = ToFloats(std_dev);
+            pre.norm_channel_mean = std::move(checked_mean);
+            if (pre.norm_per_column)
+                pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
+        } else {
+            const float checked_mean = ModelInputFloat(mean.front());
+            pre.norm_std = ModelInputFloat(std_dev.front());
+            pre.norm_mean = checked_mean;
+            pre.norm_channel_mean.clear();
+            pre.norm_channel_std.clear();
+        }
+    } catch (const std::invalid_argument& e) {
+        error = std::string("Normalize cannot store the measured mean or std: ") + e.what();
+        return false;
     }
     pre.norm_measured = true;
     pre.norm_measured_samples = samples;
@@ -629,62 +643,107 @@ std::string NormalizationJson(const GraphPreprocessingConfig& pre) {
     return j.dump();
 }
 
-bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre, std::string* error) {
-    const auto fail = [&](const std::string& message) {
-        if (error) *error = message;
-        return false;
-    };
-    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-    if (!j.is_object() || j.value("statistics", "") != "training" || !j.contains("mean") || !j.contains("std") ||
-        !j["mean"].is_array() || !j["std"].is_array())
-        return fail("not Normalize statistics");
-    std::vector<float> mean, std_dev;
-    try {
-        mean = j["mean"].get<std::vector<float>>();
-        std_dev = j["std"].get<std::vector<float>>();
-    } catch (const nlohmann::json::exception&) {
-        return fail("Normalize statistics hold something other than numbers");
-    }
-    const bool per_channel = j.value("per_channel", false);
-    const bool per_column = j.value("per", std::string()) == "column";
+namespace {
+
+bool RefuseStatistics(std::string* error, const std::string& reason) {
+    if (error) *error = reason;
+    return false;
+}
+
+// A package, checkpoint and Run Test all supply the same fitted values.
+// Validate the complete record before replacing any active model state.
+struct MeasuredNormalization {
+    bool per_channel = false;
+    bool per_column = false;
+    std::vector<float> means, stds;
     std::vector<std::string> columns;
-    if (per_column && j.contains("columns")) {
-        try {
-            columns = j["columns"].get<std::vector<std::string>>();
-        } catch (const nlohmann::json::exception&) {
-            return fail("Normalize statistics name their columns with something other than text");
+    size_t samples = 0, total = 0;
+    std::string unit, measured_at;
+
+    bool Apply(GraphPreprocessingConfig& pre, std::string* error) {
+        if (per_column && per_channel)
+            return RefuseStatistics(error, "Normalize cannot use both table columns and image channels");
+        if (means.empty() || means.size() != stds.size() || (!per_channel && !per_column && means.size() != 1) ||
+            (!columns.empty() && (!per_column || columns.size() != means.size())))
+            return RefuseStatistics(error, "Normalize statistics have the wrong number of values");
+        if (total && samples > total)
+            return RefuseStatistics(error, "Normalize measured more items than the recorded total");
+        for (size_t c = 0; c < means.size(); ++c)
+            if (!std::isfinite(means[c]) || !std::isfinite(stds[c]) || !(stds[c] > 0.0f))
+                return RefuseStatistics(error, "Normalize statistics hold a mean or std that cannot scale (a std must be a number above 0)");
+
+        // Keep descriptive channel names from the compiled image graph.
+        // Table names instead belong to the fitted statistics themselves.
+        if (!per_channel || pre.norm_per_column) pre.norm_channel_names = std::move(columns);
+        pre.has_normalization = true;
+        pre.norm_statistics = "training";
+        pre.norm_per_channel = per_channel;
+        pre.norm_per_column = per_column;
+        if (per_channel || per_column) {
+            pre.norm_channel_mean = std::move(means);
+            pre.norm_channel_std = std::move(stds);
+        } else {
+            pre.norm_mean = means.front();
+            pre.norm_std = stds.front();
+            pre.norm_channel_mean.clear();
+            pre.norm_channel_std.clear();
         }
+        pre.norm_measured = true;
+        pre.norm_measured_samples = samples;
+        pre.norm_measured_total = total;
+        pre.norm_measured_unit = std::move(unit);
+        pre.norm_measured_at = std::move(measured_at);
+        return true;
     }
-    if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && !per_column && mean.size() != 1) ||
-        (per_column && !columns.empty() && columns.size() != mean.size()))
-        return fail("Normalize statistics have the wrong number of values");
-    for (size_t c = 0; c < mean.size(); ++c)
-        if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c]) || !(std_dev[c] > 0.0f))
-            return fail("Normalize statistics hold a mean or std that cannot scale (a std must be a number above 0)");
-    pre.has_normalization = true;
-    pre.norm_statistics = "training";
-    pre.norm_per_channel = per_channel;
-    pre.norm_per_column = per_column;
-    if (per_channel || per_column) {
-        pre.norm_channel_mean = std::move(mean);
-        pre.norm_channel_std = std::move(std_dev);
-        if (per_column) pre.norm_channel_names = std::move(columns);
-    } else {
-        pre.norm_mean = mean.front();
-        pre.norm_std = std_dev.front();
-        pre.norm_channel_mean.clear();
-        pre.norm_channel_std.clear();
+};
+
+}  // namespace
+
+bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre, std::string* error) {
+    const auto j = nlohmann::json::parse(text, nullptr, false);
+    if (!j.is_object() || !j.contains("statistics") || j["statistics"] != "training" ||
+        !j.contains("mean") || !j.contains("std") || !j["mean"].is_array() || !j["std"].is_array())
+        return RefuseStatistics(error, "not Normalize statistics");
+    MeasuredNormalization values;
+    try {
+        values.per_channel = j.value("per_channel", false);
+        const auto per = j.value("per", std::string());
+        if (!per.empty() && per != "column")
+            return RefuseStatistics(error, "unknown Normalize statistics axis");
+        values.per_column = per == "column";
+        if (j.contains("columns")) values.columns = j["columns"].get<std::vector<std::string>>();
+        const auto count = [&](const char* key) -> size_t {
+            if (!j.contains(key)) return 0;
+            const auto& n = j[key];
+            if (!n.is_number_unsigned() || n.get<uint64_t>() > (std::numeric_limits<size_t>::max)())
+                throw std::invalid_argument(std::string(key) + " must be a nonnegative integer in range");
+            return n.get<size_t>();
+        };
+        values.samples = count("measured_on");
+        values.total = count("of");
+        values.unit = j.value("unit", std::string());
+        values.measured_at = j.value("measured_at", std::string());
+        const auto numbers = [](const nlohmann::json& list) {
+            std::vector<float> out;
+            out.reserve(list.size());
+            for (const auto& item : list) {
+                if (!item.is_number()) throw std::invalid_argument("expected numeric means and stds");
+                out.push_back(ModelInputFloat(item.get<double>()));
+            }
+            return out;
+        };
+        values.means = numbers(j["mean"]);
+        values.stds = numbers(j["std"]);
+    } catch (const nlohmann::json::exception&) {
+        return RefuseStatistics(error, "Normalize statistics have a field of the wrong type");
+    } catch (const std::invalid_argument& e) {
+        return RefuseStatistics(error, std::string("Invalid Normalize statistics: ") + e.what());
     }
-    pre.norm_measured = true;
-    pre.norm_measured_samples = j.value("measured_on", size_t{0});
-    pre.norm_measured_total = j.value("of", size_t{0});
-    pre.norm_measured_unit = j.value("unit", std::string());
-    pre.norm_measured_at = j.value("measured_at", std::string());
-    return true;
+    return values.Apply(pre, error);
 }
 
 std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre) {
-    if (NormalizationJson(pre).empty()) return std::nullopt;
+    if (!pre.has_normalization || pre.norm_statistics != "training" || !pre.norm_measured) return std::nullopt;
     const auto doubles = [](const std::vector<float>& values) { return std::vector<double>(values.begin(), values.end()); };
     FittedStep step;
     step.kind = kNormalizeTrainingStatistics;
@@ -697,7 +756,7 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
     if (pre.norm_per_column) {
         // Only when set: one value and each channel keep the step they kept.
         step.state["per_column"] = {1.0};
-        step.text["columns"] = pre.norm_channel_names;
+        if (AllUtf8(pre.norm_channel_names)) step.text["columns"] = pre.norm_channel_names;  // a checkpoint holds no other
     }
     step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
     step.text["unit"] = {pre.norm_measured_unit};
@@ -706,32 +765,42 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
 }
 
 bool RestoreNormalization(const FittedStep& step, GraphPreprocessingConfig& pre, std::string* error) {
-    if (step.kind != kNormalizeTrainingStatistics) {
-        if (error) *error = "not Normalize statistics";
-        return false;
-    }
+    if (step.kind != kNormalizeTrainingStatistics || !step.state.count("mean") || !step.state.count("std"))
+        return RefuseStatistics(error, "not Normalize statistics");
     const auto first = [&](const char* name) {
         const auto found = step.state.find(name);
-        return found == step.state.end() || found->second.empty() ? 0.0 : found->second.front();
+        if (found == step.state.end() || found->second.empty()) return 0.0;
+        if (found->second.size() != 1) throw std::invalid_argument(std::string(name) + " needs one value");
+        return found->second.front();
     };
     const auto word = [&](const char* name) {
         const auto found = step.text.find(name);
         return found == step.text.end() || found->second.empty() ? std::string() : found->second.front();
     };
-    nlohmann::json j;
-    j["statistics"] = "training";
-    j["per_channel"] = first("per_channel") != 0.0;
-    if (first("per_column") != 0.0) {
-        j["per"] = "column";
-        if (const auto columns = step.text.find("columns"); columns != step.text.end()) j["columns"] = columns->second;
+    MeasuredNormalization values;
+    try {
+        const auto flag = [&](const char* name) {
+            const double value = first(name);
+            if (value != 0 && value != 1) throw std::invalid_argument(std::string(name) + " must be 0 or 1");
+            return value == 1;
+        };
+        values.per_channel = flag("per_channel");
+        values.per_column = flag("per_column");
+        const double total = first("of");
+        // SIZE_MAX itself rounds up to 2^64 as a double on a 64-bit host.
+        if (!(total >= 0 && total < std::ldexp(1.0, std::numeric_limits<size_t>::digits)) || std::trunc(total) != total)
+            return RefuseStatistics(error, "Normalize item count must be a nonnegative integer in range");
+        values.total = static_cast<size_t>(total);
+        values.means = ToFloats(step.state.at("mean"));
+        values.stds = ToFloats(step.state.at("std"));
+    } catch (const std::invalid_argument& e) {
+        return RefuseStatistics(error, std::string("Invalid Normalize statistics: ") + e.what());
     }
-    j["mean"] = step.state.count("mean") ? step.state.at("mean") : std::vector<double>{};
-    j["std"] = step.state.count("std") ? step.state.at("std") : std::vector<double>{};
-    j["measured_on"] = step.fitted_on;
-    j["of"] = static_cast<size_t>(first("of"));
-    j["unit"] = word("unit");
-    j["measured_at"] = word("measured_at");
-    return RestoreNormalization(j.dump(), pre, error);
+    if (const auto columns = step.text.find("columns"); columns != step.text.end()) values.columns = columns->second;
+    values.samples = step.fitted_on;
+    values.unit = word("unit");
+    values.measured_at = word("measured_at");
+    return values.Apply(pre, error);
 }
 
 std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, GraphPreprocessingConfig& config) {
@@ -743,14 +812,33 @@ std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, Gr
             return "This model was trained on images with " + std::to_string(kept) + " channels at Normalize, but "
                    "these have " + std::to_string(config.norm_channels) + ": test it on images like the ones it "
                    "trained on";
-        const int node_id = config.norm_node_id >= 0 ? config.norm_node_id : trained.norm_node_id;
-        const size_t channels = config.norm_channels ? config.norm_channels : trained.norm_channels;
-        const auto names = config.norm_channel_names.empty() ? trained.norm_channel_names : config.norm_channel_names;
+        if (trained.norm_per_column && !config.norm_channel_names.empty() && !trained.norm_channel_names.empty()) {
+            if (config.norm_channel_names.size() != trained.norm_channel_names.size())
+                return "The model's Normalize values were measured on a different number of columns";
+            if (const auto change = ColumnNamesChange(trained.norm_channel_names, config.norm_channel_names);
+                !change.empty()) return change;
+        }
+        MeasuredNormalization values;
+        values.per_channel = trained.norm_per_channel;
+        values.per_column = trained.norm_per_column;
+        if (values.per_channel || values.per_column) {
+            values.means = trained.norm_channel_mean;
+            values.stds = trained.norm_channel_std;
+            if (values.per_column) values.columns = trained.norm_channel_names;
+        } else {
+            values.means = {trained.norm_mean};
+            values.stds = {trained.norm_std};
+        }
+        values.samples = trained.norm_measured_samples;
+        values.total = trained.norm_measured_total;
+        values.unit = trained.norm_measured_unit;
+        values.measured_at = trained.norm_measured_at;
         std::string error;
-        if (!RestoreNormalization(NormalizationJson(trained), config, &error)) return error;
-        config.norm_node_id = node_id;
-        config.norm_channels = channels;
-        config.norm_channel_names = names;
+        if (!values.Apply(config, &error)) return error;
+        if (config.norm_node_id < 0) config.norm_node_id = trained.norm_node_id;
+        if (!config.norm_channels) config.norm_channels = trained.norm_channels;
+        if (trained.norm_per_channel && config.norm_channel_names.empty())
+            config.norm_channel_names = trained.norm_channel_names;
         return {};
     }
     if (config.has_normalization && config.norm_statistics == "training")

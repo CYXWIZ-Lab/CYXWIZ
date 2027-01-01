@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-31
 related:
   - canvas.md
   - find-and-add-nodes.md
@@ -73,6 +73,11 @@ for.
   is allowed.
 - A normal input takes **one** link. The **Input 3+** pin of merge nodes
   such as Concatenate and Add takes any number.
+- An SQL step has a **free pin** under its last input, a dashed circle in the
+  accent colour, while it has fewer than 8 inputs. Drop a link on it to add an
+  input with that link; **Ctrl+Z** takes both back. You name and remove inputs
+  in Properties; see
+  [Add another input](../data-studio/sql-workbench.md#add-another-input).
 - A **State** pin takes only a State from a step of the same kind: a
   Standard Scaler's State goes to a Standard Scaler in *Transform Only*. A
   Tensor pin does not stand in for it. See
@@ -100,6 +105,7 @@ On the canvas a pin's colour shows the node's state, not its type:
 | Hollow, green | Compiled. |
 | Filled, green | Trained, or running now. |
 | Filled, red | The node failed during a run. |
+| Dashed, accent colour | A free pin: not an input yet. Drop a link on it to add one. |
 
 To see what a pin carries, hover it, or select the node and read the
 **Inputs** and **Outputs** in the **Info** panel, where each type has its
@@ -134,6 +140,12 @@ while you drag over the pin ("**Cannot link**") and for a few seconds after
 you let go, for example: "State takes the fitted values of a Standard
 Scaler, not rows. Link the State output of the Standard Scaler that fits on
 the training rows."
+
+A link that a **free pin** cannot take also says why, for any rule it
+breaks: while you drag over the pin ("**Cannot link**") and for a few seconds
+after you let go (a link from the step's own output only while you drag). No
+input is added. When the link can go there, the pin says "Drop a link here to
+add an input" instead.
 
 When a link breaks another rule, it snaps back. The canvas shows no
 message. The reason is written only to the log:

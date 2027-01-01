@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -132,9 +133,70 @@ void CheckReductionModule(cyxwiz::TensorReductionOp op,
     }
 }
 
+void CheckIndexSelection() {
+    cyxwiz::TrainingConfiguration config;
+    config.input_size = 6;
+    config.output_size = 2;
+    config.loss_type = gui::NodeType::MSELoss;
+    config.optimizer_type = gui::NodeType::Adam;
+    auto& select = config.layers.emplace_back();
+    select.type = gui::NodeType::TensorIndexSelect;
+    select.node_id = 1;
+    select.name = "Select";
+    select.input_shape = {2, 3};
+    select.output_shape = {1, 3};
+    const auto reject = [&](const std::string& dim, const std::string& indices) {
+        select.parameters = {{"dim", dim}, {"indices", indices}};
+        const auto built = cyxwiz::BuildSequentialFromConfig(config);
+        Check(!built.ok() && built.error_message.find("TensorIndexSelect") != std::string::npos,
+              "TensorIndexSelect should reject dim=" + dim + ", indices=" + indices + ": " + built.error_message);
+    };
+    for (const auto* dim : {"0oops", "0.1", "1e0", "nan", "2147483648", "-2147483648", "-3", "2"})
+        reject(dim, "0");
+    for (const auto* indices : {"", "[]", "0x", "0.9", "0 1", "0,,1", "0,", "[0", "[0][1]", "2147483648",
+                                "-2147483648", "-3", "2"})
+        reject("0", indices);
+
+    // Building just the selector allocates no input tensor. Even an extent
+    // that would narrow to the legal value 1 must fail before the cast.
+    constexpr size_t limit = (std::numeric_limits<int>::max)();
+    select.input_shape = {limit, 3};
+    select.parameters = {{"indices", "-2147483647"}};
+    Check(cyxwiz::BuildSequentialFromConfig(config).ok(), "the first negative index at INT_MAX is legal");
+    select.input_shape = {limit + 1, 3};
+    reject("0", "-1");
+    if constexpr (sizeof(size_t) > sizeof(unsigned int)) {
+        select.input_shape = {2 * limit + 3, 3};
+        reject("0", "0");
+    }
+
+    select.input_shape = {2, 3};
+    select.parameters = {{"dim", " -2 "}, {"indices", " [ -1 ] "}};
+    auto built = cyxwiz::BuildSequentialFromConfig(config);
+    Check(built.ok(), "a signed sample axis and index should build: " + built.error_message);
+    const auto output = built.model->Forward(MakeRangeTensor({2, 2, 3}));
+    CheckShape(output, {2, 1, 3}, "indexing the last step preserves both rows");
+    Check(output.At(0) == 3.0f && output.At(5) == 11.0f, "the last step is selected independently per row");
+
+    select.input_shape = {6};
+    select.output_shape = {2};
+    select.parameters = {{"indices", "[+00, -1]"}};
+    auto& dense = config.layers.emplace_back();
+    dense.type = gui::NodeType::Dense;
+    dense.name = "Head";
+    dense.node_id = 2;
+    dense.units = 2;
+    dense.input_shape = {2};
+    dense.output_shape = {2};
+    auto head = cyxwiz::BuildSequentialFromConfig(config);
+    Check(head.ok(), "a Dense reading two selected features should build: " + head.error_message);
+    CheckShape(head.model->Forward(MakeRangeTensor({2, 6})), {2, 2}, "Dense reads just the two selected features");
+}
+
 } // namespace
 
 int main() {
+    CheckIndexSelection();
     {
         cyxwiz::Tensor input = MakeRangeTensor({2, 6});
         cyxwiz::ReshapeModule reshape({2, 3});

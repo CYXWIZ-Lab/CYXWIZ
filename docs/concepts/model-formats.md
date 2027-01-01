@@ -137,19 +137,34 @@ channels first. Importing and exporting weights convert between the two.
 
 ## ONNX
 
-ONNX export (`.onnx`, for inference in other runtimes) exists in the code
-but is offered only when the Engine was built with the ONNX exporter. The
-released packages are built without it, so **File > Export Model** shows
-the CyxWiz package and weights only. Where ONNX is built in:
+Builds with the optional ONNX exporter can write Float32 inference models.
+Released packages without that exporter offer the CyxWiz package and
+weights only. The batch size can vary. Each sample has a fixed shape.
 
-- it is written from a plain stack of layers: a graph with branches is not
-  offered ONNX;
-- a model with an extension node (a plugin's or a Python node) is refused,
-  because ONNX cannot describe the extension's computation;
-- only Dense layers are written (as ONNX `Gemm`), with a `Relu` between
-  them whatever activation the graph uses, and an optional `Softmax` at the
-  end. Other layers (convolutions, normalisation, recurrent and attention
-  layers) are not written, so such a file does not match the graph.
+- Dense stacks use the trained weights, biases and supported activations.
+  LayerNorm requires opset 17 or later. For an input with several dimensions
+  before Flatten, keep the trained sample shape.
+- Attention and branched graphs use opsets 13 through 20. Split, Add,
+  Average, Multiply, Concatenate and Batch MatMul can feed a single
+  prediction. Feed every input the same nonempty batch.
+- Multi-Head Attention takes a sample shaped `[steps, embed_dim]`. The
+  exporter preserves causal masks, causal sliding windows and grouped
+  or shared Key and Value heads. Sliding windows with an explicit padding
+  route, rotary embeddings, ALiBi, QK normalization and logit softcaps
+  are unsupported.
+- Cross Attention can use a Split or separate named inputs. Query can
+  have a different number of steps from Key. Key and Value must have
+  the same shape and the same number of valid steps in every row.
+- When a layer reads padding lengths, supply an Int64 vector of shape
+  `[batch]` named `lengths` for a single input or `<field>_lengths` for
+  each named input it reads. For example, feed `key_lengths` and
+  `value_lengths` with `[3, 1]` for two rows with three and one real
+  context steps. Each length must be between one and the fixed number
+  of steps. Padding follows the real steps. The mask excludes padded
+  keys and leaves the number of query rows unchanged.
+- Export rejects unsupported operators, computed lengths, row conversion
+  to steps, extension nodes and arbitrary external masks. Use a CyxWiz
+  package to preserve the full graph for training.
 
 Opening an ONNX or GGUF file with **File > Open Model File** is not
 implemented: the dialog says the file could not be read.

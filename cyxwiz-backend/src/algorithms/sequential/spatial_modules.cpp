@@ -4,6 +4,8 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -440,9 +442,14 @@ std::map<std::string, Tensor> SqueezeExcitationModule::GetGradients() {
 }
 
 size_t SqueezeExcitationModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    size_t elements = 1;
-    for (const size_t dim : sample_input_shape) elements *= dim;
-    return 3 * elements;
+    if (std::find(sample_input_shape.begin(), sample_input_shape.end(), 0) != sample_input_shape.end()) return 0;
+    size_t elements = 3;
+    for (const size_t dim : sample_input_shape) {
+        if (elements > (std::numeric_limits<size_t>::max)() / dim)
+            throw std::overflow_error("Module memory estimate out of range");
+        elements *= dim;
+    }
+    return elements;
 }
 
 std::string SqueezeExcitationModule::GetName() const {

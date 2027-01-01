@@ -124,7 +124,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/activations/relu.h`](cyxwiz/activations/relu.md) | Declares `ReLU`. |
 | [`cyxwiz/activations/sigmoid.h`](cyxwiz/activations/sigmoid.md) | Declares `Sigmoid`. |
 | [`cyxwiz/activations/tanh.h`](cyxwiz/activations/tanh.md) | Declares `Tanh`. |
-| [`cyxwiz/layers/attention.h`](cyxwiz/layers/attention.md) | Declares `MultiHeadAttentionLayer`. |
+| [`cyxwiz/layers/attention.h`](cyxwiz/layers/attention.md) | Declares `MultiHeadAttentionLayer`, `Projection`, `ProjectionViews`. |
 | [`cyxwiz/layers/convolution.h`](cyxwiz/layers/convolution.md) | Declares `Conv1DLayer`, `Conv2DLayer`, `DepthwiseConv2DLayer`, `ConvTranspose2DLayer`. |
 | [`cyxwiz/layers/dense.h`](cyxwiz/layers/dense.md) | Declares `DenseLayer`. |
 | [`cyxwiz/layers/dropout.h`](cyxwiz/layers/dropout.md) | Declares `DropoutLayer`. |

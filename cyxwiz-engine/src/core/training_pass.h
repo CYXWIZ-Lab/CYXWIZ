@@ -200,6 +200,8 @@ public:
 struct LossAggregationWeightValue {
     float host = 1.0f;
     const Tensor* device = nullptr;
+    // The metric already counted this exact denominator on the host.
+    bool known_on_host = false;
 };
 LossAggregationWeightValue ResolveLossAggregationWeight(const Loss& loss, size_t observation_count);
 // The batch's weight in the pass's mean loss: the loss's mean denominator on
@@ -270,6 +272,7 @@ public:
     // recall is ObjectivePass's.
     bool Pairs() const { return pairs_; }
     bool Sequences() const { return sequences_; }
+    bool UsesIgnoreIndex(int index) const { return ignore_index_ == index; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
 
@@ -279,7 +282,7 @@ public:
     // counts: whether a language model's next-token counts are taken (a
     // training pass takes them on report batches: the argmax over the
     // vocabulary is ~10% of a step, owner decision 2026-09-26).
-    void Add(const TrainingStepInput& step, const Tensor& predictions, bool counts);
+    std::optional<size_t> Add(const TrainingStepInput& step, const Tensor& predictions, bool counts);
     void Restore(const MetricAccumulator::Totals& saved, const SequenceTagMetrics& saved_tags);
     void Read(std::string_view sums_operation, std::string_view counts_operation);
 

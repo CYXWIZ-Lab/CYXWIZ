@@ -104,6 +104,43 @@ The answer holds `output` (the values flat, in the order of `shape`), `shape`,
 `predicted`. The numbers are the 32-bit floats of the model, each with the digits it needs.
 Numbers in a wrong shape are refused with `invalid_input` and what the model takes.
 
+## Send numeric features before Normalize
+
+By default, send the numbers in the exact order and units the model consumes.
+This is also what `"input_mode": "model_ready"` means. If you have already
+scaled the features, keep this default.
+
+For a saved numeric table model, check `GET /v1/model`. When
+`table_input.raw_supported` is true, you can send one row or a batch of rows
+as they appeared immediately before the graph's Normalize step. Set
+`"input_mode": "raw"`. The server applies the saved scaling once, using the
+training statistics or the values entered on the node.
+
+For example, if `table_input.feature_names` lists `["x", "z"]` and your data
+lists `z` first, this request tells the server to swap the columns before scaling.
+
+```json
+{
+  "input_mode": "raw",
+  "feature_names": ["z", "x"],
+  "input": [[112, 14], [96, 8]]
+}
+```
+
+- When the package lists names, provide each name exactly once, in the order
+  of the values you send. Leave out labels, IDs and ignored columns.
+- When the list is empty, omit `feature_names` and use the original training
+  order. Each row must contain `table_input.width` numbers.
+- Use the same options on `/v1/embeddings` and `/v1/pair-score`. Both sides of
+  a pair share one column order. Omit `shape` for raw rows.
+- Apply any earlier preparation, including SQL, missing-value fills and
+  categorical encoding, before sending these rows. Raw table mode covers
+  feature ordering and Normalize only.
+
+If an older package lacks sufficient information, `raw_supported` is false.
+Send model-ready numbers or export the trained model again. An invalid raw
+request returns HTTP 400 with `invalid_input`.
+
 ## Compare with embeddings
 
 `POST /v1/embeddings` takes `input` as numbers, as above, and gives `records` with the

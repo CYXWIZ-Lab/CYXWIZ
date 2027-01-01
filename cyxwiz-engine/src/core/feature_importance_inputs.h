@@ -36,7 +36,7 @@ std::string ImportanceInputsRefusal(const TrainingConfiguration& trained, const 
 // device.
 FeatureImportanceAnalyzer::ModelForward ImportanceForward(std::shared_ptr<IExecutableModel> model,
                                                           const TrainingConfiguration& trained,
-                                                          std::vector<std::vector<double>> inputs,
+                                                          const std::vector<std::vector<double>>& inputs,
                                                           std::vector<size_t> scored, bool classes,
                                                           std::vector<std::string> names = {});
 

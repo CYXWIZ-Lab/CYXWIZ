@@ -18,8 +18,8 @@
 // reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
 // Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
 // fusion) and the attention blocks that read the lengths or are causal keep
-// the axis; Cross Attention keeps the steps but mixes its unmasked keys'
-// padding into them, so the lengths stop there (SequenceStepRuleAt in
+// the axis. Cross Attention masks its Key and Value steps and hands on
+// Query's lengths (SequenceStepRuleAt in
 // sequence_pool_layers.h is the one table). In a graph with branches the
 // walk follows the graph's edges: an element-wise merge (Add, Multiply,
 // Average) or a Concatenate / Split on the feature axis keeps the
@@ -127,19 +127,22 @@ inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
 // keep them apart, and the edges of a graph with branches in the plan's run
 // order (WalkLayerInputs). `start_pin` -1: the model's one input; otherwise
 // a part's pin (TOFIX251 251.13).
-inline std::vector<bool> PaddedRowsReaching(const TrainingConfiguration& config, int start_pin = -1) {
+inline std::vector<bool> PaddedRowsReaching(const TrainingConfiguration& config, int start_pin = -1,
+                                            size_t attention_pin = 0) {
     return WalkLayerInputs(
-        config, true, [&](size_t i, bool reaching) { return reaching && KeepsSequenceAxis(config, i); }, start_pin);
+        config, true, [&](size_t i, bool reaching) { return reaching && KeepsSequenceAxis(config, i); }, start_pin,
+        attention_pin);
 }
 
 // Per layer, the padded input parts whose rows reach it (their indices in
 // config.fields, in pin order): one walk per part (TOFIX251 251.13). Every
 // list is empty for a run without named parts.
-inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfiguration& config) {
+inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfiguration& config,
+                                                            size_t attention_pin = 0) {
     std::vector<std::vector<size_t>> reaching(config.layers.size());
     for (size_t f = 0; f < config.fields.size(); ++f) {
         if (!IsPaddedInputField(config.fields[f])) continue;
-        auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        auto padded = PaddedRowsReaching(config, config.fields[f].pin_id, attention_pin);
         // A Duration Average (TOFIX251 251.20b) gives one value per character
         // again: the text's rows go on from its output pin. So do the sound's
         // from an Apply Mask's (251.21d), which gives the same samples.
@@ -148,7 +151,7 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
             for (const CompiledGraphNode& node : config.graph_plan.nodes) {
                 const auto maker = sound ? gui::NodeType::ApplyMask : gui::NodeType::DurationAverage;
                 if (node.type != maker || node.output_pin_ids.empty()) continue;
-                const auto after = PaddedRowsReaching(config, node.output_pin_ids.front());
+                const auto after = PaddedRowsReaching(config, node.output_pin_ids.front(), attention_pin);
                 for (size_t i = 0; i < padded.size(); ++i) padded[i] = padded[i] || after[i];
             }
         for (size_t i = 0; i < padded.size(); ++i)
@@ -187,9 +190,10 @@ inline std::optional<size_t> FieldIndex(const TrainingConfiguration& config, con
 // Per layer, the domains whose rows reach it: the padded input parts'
 // (FieldsReachingLayers, in pin order), then the made ones in layer order.
 // A graph without a layer that makes lengths: exactly the parts'.
-inline std::vector<std::vector<SequenceLengthsDomain>> DomainsReachingLayers(const TrainingConfiguration& config) {
+inline std::vector<std::vector<SequenceLengthsDomain>> DomainsReachingLayers(const TrainingConfiguration& config,
+                                                                            size_t attention_pin = 0) {
     std::vector<std::vector<SequenceLengthsDomain>> reaching(config.layers.size());
-    const auto fields = FieldsReachingLayers(config);
+    const auto fields = FieldsReachingLayers(config, attention_pin);
     for (size_t i = 0; i < fields.size(); ++i)
         for (size_t f : fields[i]) reaching[i].push_back({f, std::nullopt});
     if (!config.RunsOnGraphRuntime() || !config.graph_plan.available) return reaching;
@@ -199,11 +203,47 @@ inline std::vector<std::vector<SequenceLengthsDomain>> DomainsReachingLayers(con
         const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
                                        [&](const CompiledGraphNode& n) { return n.node_id == config.layers[m].node_id; });
         if (!frames || node == config.graph_plan.nodes.end() || node->output_pin_ids.empty()) continue;
-        const auto made = PaddedRowsReaching(config, node->output_pin_ids.front());
+        const auto made = PaddedRowsReaching(config, node->output_pin_ids.front(), attention_pin);
         for (size_t i = 0; i < made.size(); ++i)
             if (made[i]) reaching[i].push_back({*frames, m});
     }
     return reaching;
+}
+
+// The two memory pins can come from different input parts or from a
+// shared branch. A single mask is valid only when both have lengths from
+// one unambiguous source per pin. The module checks the actual row counts.
+struct CrossAttentionLengths {
+    size_t layer;
+    SequenceLengthsDomain key, value;
+    std::string refusal;
+};
+
+inline std::vector<CrossAttentionLengths> CrossAttentionLengthInputs(const TrainingConfiguration& config) {
+    std::vector<CrossAttentionLengths> inputs;
+    if (!RunHasSequenceLengths(config) || !config.RunsOnGraphRuntime() ||
+        std::none_of(config.layers.begin(), config.layers.end(),
+                     [](const CompiledLayer& l) { return l.type == gui::NodeType::CrossAttention; })) return inputs;
+    const auto domains = [&](size_t pin) {
+        if (config.HasFields()) return DomainsReachingLayers(config, pin);
+        std::vector<std::vector<SequenceLengthsDomain>> result(config.layers.size());
+        const auto reaching = PaddedRowsReaching(config, -1, pin);
+        for (size_t i = 0; i < reaching.size(); ++i)
+            if (reaching[i]) result[i].push_back({0, std::nullopt});
+        return result;
+    };
+    const auto keys = domains(1);
+    const auto values = domains(2);
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        if (config.layers[i].type != gui::NodeType::CrossAttention || (keys[i].empty() && values[i].empty())) continue;
+        if (keys[i].size() != 1 || values[i].size() != 1) {
+            inputs.push_back({i, {}, {}, "Cross Attention needs one source of lengths each for Key and Value "
+                                         "when either is padded"});
+        } else {
+            inputs.push_back({i, keys[i].front(), values[i].front(), {}});
+        }
+    }
+    return inputs;
 }
 
 inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
@@ -213,11 +253,11 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
         const auto reaching = DomainsReachingLayers(config);
         for (size_t i = 0; i < config.layers.size(); ++i)
             reads[i] = !reaching[i].empty() && ReadsSequenceLengths(config, i);
-        return reads;
+    } else {
+        const auto padded = PaddedRowsReaching(config);
+        for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
     }
-    // The padded rows reach the model's input.
-    const auto padded = PaddedRowsReaching(config);
-    for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
+    for (const auto& cross : CrossAttentionLengthInputs(config)) reads[cross.layer] = cross.refusal.empty();
     return reads;
 }
 
@@ -507,6 +547,15 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
                                  routed);
     AddSlotSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
                                  routed);
+    // GraphExecutableModel maps each layer to its module at the same
+    // index. Keep the single-input reader flags and saved indices intact.
+    for (const auto& cross : CrossAttentionLengthInputs(config)) {
+        if (!cross.refusal.empty()) throw std::invalid_argument(cross.refusal);
+        if (cross.layer >= model.LayerCount() || !dynamic_cast<CrossAttentionModule*>(model.LayerModule(cross.layer)))
+            throw std::invalid_argument("Cross Attention cannot route Key and Value lengths to the compiled layer");
+        routed.push_back({cross.layer, cross.key.field, CrossAttentionModule::kKeyLengthsSlot, cross.key.made_by});
+        routed.push_back({cross.layer, cross.value.field, CrossAttentionModule::kValueLengthsSlot, cross.value.made_by});
+    }
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }

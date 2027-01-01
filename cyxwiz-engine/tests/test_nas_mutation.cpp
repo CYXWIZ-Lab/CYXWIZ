@@ -3,11 +3,14 @@
 // Before, both left the graph cut (a layer with no links / a broken chain).
 
 #include "core/nas_evaluator.h"
+#include "cross_attention_graph_test_util.h"
+#include "paired_speech_graph_test_util.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -151,6 +154,35 @@ int main() {
     const auto [nodes, links] = Chain();
     Check(Problem(nodes, links).empty(), "the starting chain is whole");
 
+    {
+        auto wide = nodes;
+        for (const char* invalid : {"32px", "-3", "999999999999999999999999999999"}) {
+            wide[1].parameters["units"] = invalid;
+            const auto changed = NASEvaluator::MutateArchitecture(wide, links, MutationType::ChangeUnits, 7);
+            Check(changed.first[1].parameters.at("units") == invalid, "refuse a malformed stored width");
+        }
+        const int largest = (std::numeric_limits<int>::max)();
+        wide[1].parameters["units"] = std::to_string(largest);
+        for (unsigned seed = 1; seed <= 4; ++seed) {
+            const auto changed = NASEvaluator::MutateArchitecture(wide, links, MutationType::ChangeUnits, seed);
+            Check(changed.first[1].parameters.at("units") == "1024", "bound scaled width before integer conversion");
+        }
+        auto full = nodes;
+        full.front().inputs.front().id = largest - 1;
+        Check(NASEvaluator::MutateArchitecture(full, links, MutationType::AddLayer, 7).first.size() == nodes.size(),
+              "avoid wrapping a pair of new pin IDs");
+        auto full_links = links;
+        full_links.front().id = largest;
+        Check(NASEvaluator::MutateArchitecture(nodes, full_links, MutationType::AddLayer, 7).first.size() == nodes.size(),
+              "avoid wrapping a new link ID");
+        full = nodes;
+        full.back().id = largest;
+        full_links = links;
+        full_links.back().to_node = largest;
+        Check(NASEvaluator::MutateArchitecture(full, full_links, MutationType::AddLayer, 7).first.size() == nodes.size(),
+              "avoid wrapping a new layer ID");
+    }
+
     for (unsigned seed = 1; seed <= 40; ++seed) {
         const auto [added_nodes, added_links] =
             NASEvaluator::MutateArchitecture(nodes, links, MutationType::AddLayer, seed);
@@ -212,6 +244,32 @@ int main() {
     const auto residual = NASEvaluator::ScoreArchitecture(Trainable(res_nodes, res_links).first, Trainable(res_nodes, res_links).second, config);
     Check(residual.connectivity_score > 0.0, "an Add joining two paths counts as a skip connection");
 
+    // Both inputs in cross_attention_graph_pytorch.json. PyTorch's matrix
+    // FLOP counter includes the 8 -> 3 head and excludes the bias additions.
+    for (bool separate : {false, true}) {
+        auto graph = test::cross_attention_graph::CrossAttentionGraph({separate ? 8u : 6u, 4}, {2, 3}, 4, 2, 3, separate);
+        const auto cross_score = NASEvaluator::ScoreArchitecture(graph.nodes, graph.links, config);
+        Check(cross_score.success && cross_score.HasCompleteFlops(), "cross estimate: " + cross_score.error_message);
+        auto invalid = config;
+        invalid.weight_complexity = std::numeric_limits<double>::quiet_NaN();
+        const auto nonfinite = NASEvaluator::ScoreArchitecture(graph.nodes, graph.links, invalid);
+        Check(!nonfinite.success && nonfinite.error_message.find("finite") != std::string::npos,
+              "non-finite scores cannot participate in ranking");
+        Check(cross_score.trainable_layer_count == 2 && cross_score.layer_type_counts.count(NodeType::CrossAttention) &&
+                  cross_score.layer_type_counts.count(NodeType::Dense), "score both the three-input block and its head");
+        Check(cross_score.total_flops == (separate ? 464 : 560),
+              "cross-attention and dense head FLOPs, got " + std::to_string(cross_score.total_flops));
+        Check(cross_score.total_params == 107 && cross_score.trainable_params == 107,
+              "four projections with bias plus the dense head");
+        for (auto& node : graph.nodes)
+            if (node.type == NodeType::CrossAttention) node.parameters["frozen"] = "true";
+        const auto frozen = NASEvaluator::ScoreArchitecture(graph.nodes, graph.links, config);
+        Check(frozen.success && frozen.total_flops == cross_score.total_flops && frozen.total_params == 107 &&
+                  frozen.trainable_params == 27 && frozen.trainable_layer_count == 1 &&
+                  !frozen.layer_type_counts.count(NodeType::CrossAttention),
+              "frozen projections still run, only the head trains: " + frozen.error_message);
+    }
+
     // Parameters: each layer sized by what reaches it, not by the input.
     // 784 -> 128 -> 64 -> 10: 100,480 + 8,256 + 650 (what the compiled model
     // holds). Before, every Dense counted 784 inputs: 158,570.
@@ -227,6 +285,12 @@ int main() {
         for (int i = 1; i < 7; ++i) mlp_links.push_back({i, i, i * 10 + 1, i + 1, (i + 1) * 10});
         const auto counted = NASEvaluator::ScoreArchitecture(Trainable(mlp, mlp_links).first, Trainable(mlp, mlp_links).second, config);
         Check(counted.total_params == 109386, "MLP parameters 109,386, got " + std::to_string(counted.total_params));
+        mlp[1].parameters["frozen"] = "true";
+        const auto [fine_nodes, fine_links] = Trainable(mlp, mlp_links);
+        const auto fine = NASEvaluator::ScoreArchitecture(fine_nodes, fine_links, config);
+        Check(fine.success && fine.total_params == 109386 && fine.trainable_params == 8906 &&
+                  fine.trainable_layer_count == 2 && fine.total_flops == 218368,
+              "exclude frozen weights from trainable count for a shape-only Dense layer: " + fine.error_message);
 
         // A 'same' convolution keeps 28 x 28: Conv2D 1 -> 32 (320), BatchNorm
         // (64 learnable), Flatten 25,088 -> Dense 10 (250,890).
@@ -239,6 +303,38 @@ int main() {
         for (int i = 1; i < 6; ++i) cnn_links.push_back({i, i, i * 10 + 1, i + 1, (i + 1) * 10});
         const auto conv = NASEvaluator::ScoreArchitecture(Trainable(cnn, cnn_links).first, Trainable(cnn, cnn_links).second, config);
         Check(conv.total_params == 320 + 64 + 250890, "CNN parameters 251,274, got " + std::to_string(conv.total_params));
+    }
+
+    {
+        NASSearchConfig search;
+        search.crossover_rate = std::numeric_limits<double>::quiet_NaN();
+        Check(!NASEvaluator::EvolveArchitecture(nodes, links, search).success, "reject NaN crossover rate");
+        search.crossover_rate = 0.5;
+        search.population_size = -1;
+        Check(!NASEvaluator::EvolveArchitecture(nodes, links, search).success, "reject negative population");
+        search.population_size = (std::numeric_limits<int>::max)();
+        search.generations = 2;
+        Check(!NASEvaluator::EvolveArchitecture(nodes, links, search).success, "reject evaluation count overflow");
+
+        // This valid aligner has a projection with known cost, but the
+        // recordings' real frame counts are unavailable at compile time.
+        test::paired_graph::InstallPairedSpeechSet("nas");
+        const auto speech = test::paired_graph::AlignerGraph();
+        const auto& g = speech.g;
+        const auto incomplete = NASEvaluator::ScoreArchitecture(g.nodes, g.links);
+        Check(!incomplete.success && !incomplete.HasCompleteFlops() && incomplete.overall_score == 0.0 &&
+                  incomplete.error_message.find("Aligner") != std::string::npos &&
+                  incomplete.error_message.find("frames") != std::string::npos,
+              "refuse a partial FLOP score and name the aligner: " + incomplete.error_message);
+        search.population_size = 1;
+        int callbacks = 0;
+        const auto result = NASEvaluator::EvolveArchitecture(g.nodes, g.links, search, [&](int, const ArchitectureScore&) {
+            ++callbacks;
+            return true;
+        });
+        Check(!result.success && result.ranked.empty() && callbacks == 0 && result.total_evaluations == 1 &&
+                  result.error_message == incomplete.error_message,
+              "never rank or breed a model with incomplete costs: " + result.error_message);
     }
 
     if (g_failures) {

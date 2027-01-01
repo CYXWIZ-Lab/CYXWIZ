@@ -15,6 +15,7 @@
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/model_export_presentation.h"
 #include "../src/core/model_open_presentation.h"
+#include "../src/gui/panels/artifact_parameter_count.h"
 #include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -878,6 +880,13 @@ void CheckExportModel() {
           "without the ONNX exporter: package and safetensors");
     Check(AvailableFormats(true).size() == 3 && !IsAvailable(cyxwiz::ModelFormat::GGUF, true),
           "ONNX when built; GGUF never offered");
+    Check(UnavailableReason(cyxwiz::ModelFormat::ONNX, false, true).find("build") != std::string::npos &&
+              UnavailableReason(cyxwiz::ModelFormat::ONNX, true, false).find("prediction") != std::string::npos &&
+              UnavailableReason(cyxwiz::ModelFormat::ONNX, true, true).empty(),
+          "an unavailable ONNX request explains the build or model constraint");
+    Check(!IsAvailable(cyxwiz::ModelFormat::ONNX, true, false) &&
+              IsAvailable(cyxwiz::ModelFormat::Safetensors, true, false),
+          "weights remain available independently of ONNX eligibility");
     const std::string path = DefaultPath("D:/tmp/project", "D:/tmp/project/cyxgraph/sentiment_lstm.cyxgraph",
                                          cyxwiz::ModelFormat::CyxModel);
     Check(path == (std::filesystem::path("D:/tmp/project") / "exports" / "sentiment_lstm.cyxmodel").string(),
@@ -898,6 +907,29 @@ void CheckExportModel() {
     const auto rows = ResultRows(result);
     Check(rows.size() == 4 && rows[1].second == "2.00 MB" && rows[2].second == "519,719 in 6 layers",
           "result rows");
+
+    // Metadata-only examples. Adjacent counts beyond 2^53 must remain
+    // distinguishable even when a debugger trace is saved and reopened.
+    cyxwiz::ProbeResult probe;
+    probe.valid = true;
+    probe.format = cyxwiz::ModelFormat::CyxModel;
+    probe.num_layers = result.num_layers = 1;
+    const std::pair<uint64_t, std::string> counts[] = {
+        {0, "0"}, {2147483648ULL, "2,147,483,648"},
+        {9007199254740992ULL, "9,007,199,254,740,992"}, {9007199254740993ULL, "9,007,199,254,740,993"},
+        {(std::numeric_limits<uint64_t>::max)(), "18,446,744,073,709,551,615"}};
+    for (const auto& [count, text] : counts) {
+        result.num_parameters = probe.num_parameters = count;
+        const auto exported = ResultRows(result);
+        const auto opened = model_open::BuildView(probe);
+        const auto trace = nlohmann::json::parse(nlohmann::json{{"observed_parameter_count", count}}.dump());
+        Check(exported.at(2).second == text + " in 1 layer" && opened.rows.at(1).second == exported.at(2).second &&
+                  ArtifactParameterCount(trace, "observed_parameter_count") == text,
+              "export, open and debugger preserve " + text + " parameters");
+    }
+    const nlohmann::json invalid = {{"fraction", 1.5}, {"negative", -1}, {"string", "3"}};
+    for (const char* key : {"missing", "fraction", "negative", "string"})
+        Check(ArtifactParameterCount(invalid, key) == "unavailable", "bad trace counts stay unavailable");
 }
 
 

@@ -61,6 +61,10 @@ struct CYXWIZ_API LayerCost {
     std::string formula;   // "26·26·32 · 3·3·1 = 194,688"
 };
 
+// Distinguish an unrepresentable cost from an operation without an estimate.
+// Keep the existing LayerCost layout and the zero placeholder for both.
+inline constexpr const char* kMultiplyAddsOutOfRange = "multiply-add count out of range";
+
 CYXWIZ_API LayerCost CountMultiplyAdds(const LayerCostInput& layer);
 
 class Module;

@@ -43,6 +43,7 @@
 #include "../core/pipeline_data_steps.h"
 #include "../core/word_embeddings_presentation.h"
 #include "../core/preparation_recipe.h"
+#include "../core/named_inputs.h"
 #include "../core/sql_step_contract.h"
 #include "subgraph_document.h"
 #include "../core/pipeline_runtime_capabilities.h"
@@ -689,6 +690,8 @@ void NodeEditor::Render() {
             const auto it = pin_lookup_.find(hovered_pin_id);
             if (it != pin_lookup_.end())
                 RenderCanvasTooltip(*it->second.first, it->second.second, active_node);
+            else if (cyxwiz::NodeOfFreeInputPin(hovered_pin_id) >= 0)
+                ImGui::SetTooltip("%s", cyxwiz::kFreeInputPinHint);
         } else if (allow_hover && is_node_hovered) {
             if (const auto* node = FindNodeById(hovered_node_id))
                 RenderCanvasTooltip(*node, nullptr, active_node);
@@ -1998,15 +2001,17 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             // Using BeginGroup to keep everything on one line
             ImGui::BeginGroup();
 
-            // Input pins (left side)
-            if (!node.inputs.empty()) {
+            // Input pins (left side), then the free pin that adds one more.
+            const bool free_pin = ShowsFreeInputPin(node);
+            if (!node.inputs.empty() || free_pin) {
                 ImGui::BeginGroup();
                 // One row a pin, as high as the zoom makes it and no higher than
                 // the box has room for: the pins follow the zoom and a node with
                 // many pins keeps them all beside its box. No item spacing
                 // between the rows (it does not follow the zoom).
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
-                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size(), body_height, kInputPinPitch * zoom_);
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size() + (free_pin ? 1u : 0u), body_height,
+                                                                      kInputPinPitch * zoom_);
                 if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.inputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
@@ -2061,6 +2066,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+                if (free_pin) RenderFreeInputPin(node.id, pin_rows.pitch);
                 ImGui::PopStyleVar();
                 ImGui::EndGroup();
                 ImGui::SameLine(0, 0);  // Exactly at icon edge
@@ -2683,9 +2689,11 @@ void NodeEditor::HandleInteractions() {
     if (ImNodes::IsLinkCreated(&from_node, &from_pin, &to_node, &to_pin)) {
         // Validate the link before creating it
         std::string error_message;
-        const bool crosses_boundary = detail::CrossesExpandedSubgraphBoundary(from_node, to_node, subgraphs_);
-        if (crosses_boundary) error_message = "Collapse the subgraph before changing external connections.";
-        if (!crosses_boundary && ValidateLink(from_pin, to_pin, error_message)) {
+        const bool free_pin = cyxwiz::NodeOfFreeInputPin(to_pin) >= 0;
+        if (free_pin) error_message = LinkToNewNamedInput(from_node, from_pin, to_node);
+        if (free_pin && error_message.empty()) {
+            // The new input and its link are in the graph.
+        } else if (!free_pin && ValidateLink(from_pin, to_pin, error_message)) {
             SaveUndoState();  // Save state before creating link
 
             NodeLink link;
@@ -2701,7 +2709,7 @@ void NodeEditor::HandleInteractions() {
         } else {
             spdlog::warn("Link validation failed: {}", error_message);
             // Link creation blocked - dialog may have been triggered if shape mismatch
-            if (!crosses_boundary && !StateLinkRefusalFor(from_pin, to_pin).empty()) {
+            if (free_pin || error_message == StateLinkRefusalFor(from_pin, to_pin)) {
                 link_refusal_text_ = error_message;
                 link_refusal_until_ = ImGui::GetTime() + 8.0;
             }
