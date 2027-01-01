@@ -28,7 +28,7 @@ loader how training reads them. The buttons every dialog shares are in
 | **Train**, **Validation**, **Test** | The three shares and their sum; Apply scales them to 1.00 |
 | **Shuffle** | On (default): the rows are shuffled before they are cut into the three parts. Off: they are cut in file order (Train first, then Validation, then Test); a time series is always cut in time order. The Data Loader's Shuffle only orders each epoch's batches and never moves a row from one part to another |
 | **Seed** | The shuffled order the parts are cut from: the same seed gives the same parts |
-| **Stratified: keep each class's share in every part** | Keeps each class's share in every part. With a regression loss (MSE, L1, Smooth L1, Huber) it keeps the share of each quantile bin of the target instead: the training rows' targets are sorted and cut into 10 bins of equal rows (one bin per 10 rows under 100 rows; over 1,000,000 rows the bin edges come from every n-th row, at most 1,000,000), and each bin is split on its own |
+| **Stratified: keep each class's share in every part** | Keeps each class's share in every part. With a regression loss (MSE, L1, Smooth L1, Huber) it keeps the share of each quantile bin of the target instead: the training rows' targets are sorted and cut into 10 bins of equal rows (one bin per 10 rows under 100 rows; over 1,000,000 rows the bin edges come from every n-th row, at most 1,000,000), and each bin is split on its own. A graph that learns no label of a table without a Label column has no shares to keep: Compile says so, and the rows are divided by the seed alone |
 | *From the graph* | The dataset and its samples, with **Refresh from graph** |
 | **Details** | The resolved manifest: origins, schemas, policy, source ids, leakage checks |
 
@@ -291,8 +291,8 @@ node where the fix is, when:
 | It is the answer of a loss that learns something else: classes from numbers, or numbers from classes | Change the pin's type, or the loss |
 | It gives recordings or their durations, and **cut after** has a number | Set it to *never*: recordings are read whole |
 | A loss compares two pins step by step, and a row has more steps in one than in the other | Correct the data |
-| It is the answer, and the model is given the same pin | Take one of the wires off |
-| It is the answer, and another pin gives the model the same column, which is not one of pictures | Take the column out of that pin |
+| It is the answer, the model is given the same pin, and its rows have a length of their own or it is the label | Take one of the wires off. Numbers, pictures and lists of one length may be [their own answer](../user-guide/training/learn-the-input-itself.md) |
+| It is the answer, and another pin gives the model one of its columns, which is not one of pictures | Take the column out of that pin. Two Numbers pins that name exactly the same columns are fine |
 | It is the answer of a Cross Entropy Loss whose **class_weight** is *balanced*, and not the label | Set the weight to *none* or *manual*, or make its column the label: the weights count the label's classes |
 
 A graph with more pins than Data and Labels reads its table in memory, and takes
