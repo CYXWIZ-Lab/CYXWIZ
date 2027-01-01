@@ -18,6 +18,7 @@
 namespace cyxwiz {
 
 class TrainingPlotPanel;
+struct TrainedRun;
 struct TrainingRecipe;
 struct StudioRestart;
 struct ReplayDifference;
@@ -64,6 +65,11 @@ struct ActiveModelInfo {
     // Test refuses a graph that reads the rows otherwise.
     std::optional<RoleTransform> trained_role_transform;
 };
+
+// The run that Run Test tests the model with: its configuration and what it
+// fitted, and its classes, none when it read no class label. Nullopt for a
+// checkpoint of format 1.0, which keeps no run.
+std::optional<TrainedRun> TrainedRunOf(const ActiveModelInfo& info);
 
 // One read under the manager lock. Metadata is always present, even with no model.
 // Replacing a model or editing its decision leaves earlier readers' metadata intact.

@@ -7,6 +7,7 @@
 #include "label_policy.h"
 #include "model_builder.h"
 #include "parquet_backed_dataset.h"
+#include "part_reader.h"
 #include "path_text.h"
 #include "pins_batcher.h"
 #include "prefetch_batcher.h"
@@ -247,6 +248,13 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
             return "the ignore_index is now " + std::to_string(is) + "; the model trained with " + std::to_string(was);
         return {};
     }
+    // A Data pin that lists its columns is read as the table's Data while the
+    // table has them in the list's order, and as a part by name when it has not:
+    // the same graph, compiled another way.
+    if (const FittedStep* learned = FindFittedStep(trained.fitted_steps, kNumberColumns); learned && !trained.HasFields() && now.HasFields())
+        for (const DataPin& pin : now.loader_pins.pins)
+            if (const auto columns = learned->text.find("columns"); columns != learned->text.end() && columns->second == pin.columns)
+                return "the table no longer has the columns of the pin '" + pin.name + "' in the order the pin lists them";
     // Every loss of the graph (TOFIX251 251.15), in the losses' order; one
     // loss is named "the loss" as before.
     const std::vector<CompiledLoss> trained_losses = RunLosses(trained);

@@ -49,6 +49,7 @@
 #include "model_builder.h"
 #include "run_execution_device.h"
 #include "input_as_answer.h"
+#include "part_reader.h"
 #include "normalize_from_training.h"
 #include "normalize_statistics.h"
 #include "runtime_log_run_context.h"
@@ -1309,6 +1310,12 @@ void TrainingExecutor::Train(
         // One value on columns of very different spreads: a note, not a stop.
         if (!pre.norm_scale_note.empty()) spdlog::warn("TrainingExecutor: Normalize: {}", pre.norm_scale_note);
     }
+
+    // A table's columns by name, in the order the model learns them by: kept
+    // with it for Run Test. Pins with names keep their own (part_reader.h).
+    if (active_train_ibatcher && !batchers_.sequences && !config_.HasFields())
+        if (auto step = NumberColumnsStep(kDataPart, active_train_ibatcher->FeatureColumnNames()))
+            config_.fitted_steps.push_back(std::move(*step));
 
     // A BCE on the rows the model reads (TOFIX222): a value outside 0 to 1
     // stops the run here, not its loss on the way down past 0.

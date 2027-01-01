@@ -194,6 +194,15 @@ struct TrainingManager::ProgressTask final : AsyncTask {
     }
 };
 
+std::optional<TrainedRun> TrainedRunOf(const ActiveModelInfo& info) {
+    // A run that read no class label has no policy; its role transform says that
+    // the checkpoint keeps a run.
+    const bool kept = info.origin == ActiveModelOrigin::TrainedInSession ||
+                      (info.origin == ActiveModelOrigin::LoadedCheckpoint && (info.label_policy || info.trained_role_transform));
+    if (!kept || !info.evaluation_config) return std::nullopt;
+    return TrainedRun{*info.evaluation_config, info.label_policy};
+}
+
 TrainingManager& TrainingManager::Instance() {
     static TrainingManager instance;
     return instance;

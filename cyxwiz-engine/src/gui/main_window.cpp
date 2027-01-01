@@ -7222,7 +7222,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // tested with its run (owner Q16, Q17): its classes and class weights,
     // and only on the graph it trained with. A checkpoint of format 1.0 keeps
     // no run: its label policy is rebuilt from the training data's Train rows.
-    std::optional<cyxwiz::TrainedRun> trained_run;
+    std::optional<cyxwiz::TrainedRun> trained_run = cyxwiz::TrainedRunOf(active_model_info);
     if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         active_model_info.trained_role_transform) {
         const std::string changed = cyxwiz::RoleTransformChange(
@@ -7234,11 +7234,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             return;
         }
     }
-    const bool loaded_with_run = active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
-                                 active_model_info.label_policy != nullptr;
-    if ((active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession || loaded_with_run) &&
-        active_model_info.evaluation_config) {
-        trained_run = cyxwiz::TrainedRun{*active_model_info.evaluation_config, active_model_info.label_policy};
+    if (trained_run) {
         if (const std::string changed = cyxwiz::TrainedGraphChange(trained_run->config, config); !changed.empty()) {
             ShowOperationError("Cannot run test", "The graph changed since training (" + changed +
                                                       "). Train again, or load the matching checkpoint.");
