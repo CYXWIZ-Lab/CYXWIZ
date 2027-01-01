@@ -62,17 +62,6 @@ std::string ReadChromaNode(NodeReader read, audio::AudioFeatureSpec& spec, Audio
 
 }  // namespace
 
-bool IsAudioFeatureNode(::gui::NodeType type) {
-    switch (type) {
-        case gui::NodeType::Spectrogram:
-        case gui::NodeType::MelSpectrogram:
-        case gui::NodeType::MFCC:
-        case gui::NodeType::KaldiFilterbank:
-        case gui::NodeType::Chroma: return true;
-        default: return false;
-    }
-}
-
 std::array<bool, 5> AudioFrameValueFlags(const AudioFrameValues& values) {
     return {values.rms, values.zero_crossings, values.centroid, values.bandwidth, values.rolloff};
 }

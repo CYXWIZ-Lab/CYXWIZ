@@ -7,6 +7,7 @@
 // record and the placement plan all read the node through these.
 
 #include "graph_compiler.h"
+#include "sound_nodes.h"
 
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/tensor.h>
@@ -46,10 +47,6 @@ inline constexpr int kMinDeltaWindow = 3;
 inline constexpr int kMaxDeltaWindow = 99;
 inline constexpr int kMaxChromaClasses = 1024;  // audio::ChromaFilterbank's most
 
-// A node that turns the clips into features: Spectrogram, Mel Spectrogram,
-// MFCC, Kaldi Filterbank or Chroma.
-bool IsAudioFeatureNode(::gui::NodeType type);
-
 // The samples every clip of a set is cut or padded to: `seconds` at
 // `sample_rate`, at least one.
 int64_t AudioClipSamples(int sample_rate, float seconds);
@@ -85,12 +82,6 @@ std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingC
 // Reads an Even Out the Level node into config.level; as above. Whether it
 // comes after a Voice Activity is Compile's (after_voice_activity).
 std::string ReadEvenLevelNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
-
-// The nodes whose step is done once on every recording, whole, before anything
-// else reads it (recording_steps.h).
-inline bool IsRecordingStepNode(::gui::NodeType type) {
-    return type == ::gui::NodeType::VoiceActivity || type == ::gui::NodeType::EvenLevel;
-}
 
 // The frames voice activity is judged on, the same whatever the feature node's
 // are: 25 ms through a Hann window every 10 ms, centred. So a recording is
