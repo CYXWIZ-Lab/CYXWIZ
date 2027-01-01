@@ -14,6 +14,13 @@ inline std::mutex mutex;
 inline std::vector<std::uint32_t> ids;
 }  // namespace own_programs_detail
 
+// Held while one starts, until it is on the list, and while a limit of the node's programs
+// changes: one that starts meanwhile would keep the old limit.
+inline std::mutex& OwnProgramsChange() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 inline std::vector<std::uint32_t> OwnPrograms() {
     std::lock_guard<std::mutex> lock(own_programs_detail::mutex);
     return own_programs_detail::ids;

@@ -76,7 +76,8 @@ public:
     // Asks it to close as its window's X does (a signal elsewhere): it may
     // ask the user to save first, or refuse. False when there was no one to ask.
     bool AskToClose();
-    // Ends it now, with the programs it started when it ends with its parent.
+    // Ends it now, with the programs it started when it ends with its parent; those also
+    // when it has ended itself.
     void End();
 
 private:

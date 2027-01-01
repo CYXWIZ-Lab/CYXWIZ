@@ -576,7 +576,8 @@ if(CYXWIZ_BUILD_TESTS)
 
     # In the place of cyxwiz-node-job: one that does what no honest one does
     add_executable(misbehaving-node-job tests/misbehaving_node_job.cpp)
-    target_include_directories(misbehaving-node-job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(misbehaving-node-job PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-engine/src)
     target_link_libraries(misbehaving-node-job PRIVATE cyxwiz-protocol protobuf::libprotobuf)
     target_compile_features(misbehaving-node-job PRIVATE cxx_std_20)
     if(WIN32)

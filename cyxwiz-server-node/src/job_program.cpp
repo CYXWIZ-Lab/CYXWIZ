@@ -12,6 +12,8 @@
 #include <cctype>
 #include <cmath>
 #include <csignal>
+#include <limits>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -56,7 +58,8 @@ bool JobMayKnow(std::string_view variable) {
         "CYXWIZ_LSTM_AF_BACKWARD_EVAL_INTERVAL", "CYXWIZ_PROFILE_STAGE_SYNC"};
     constexpr std::string_view kBeginnings[] = {
         "PROCESSOR_", "LC_", "AF_", "CUDA", "OCL_", "OPENCL_", "GPU_", "HSA_", "ROCR_", "HIP_", "ONEAPI_", "SYCL_", "UR_",
-        "ZE_", "IGC_", "MKL_", "OMP_", "KMP_", "OPENBLAS_", "TBB_", "CYXWIZ_RUNTIME_", "CYXWIZ_ENABLE_", "CYXWIZ_DISABLE_"};
+        "ZE_", "ZES_", "IGC_", "RUSTICL_", "POCL_", "MESA_",
+        "MKL_", "OMP_", "GOMP_", "KMP_", "OPENBLAS_", "TBB_", "CYXWIZ_RUNTIME_", "CYXWIZ_ENABLE_", "CYXWIZ_DISABLE_"};
     return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames) ||
            std::any_of(std::begin(kBeginnings), std::end(kBeginnings),
                        [&](std::string_view beginning) { return name.starts_with(beginning); });
@@ -72,7 +75,11 @@ std::string JobWords::Wrong(const nodejob::FromJob& said, bool told_to_stop) {
     const auto training = [&] { return next(At::Training, At::Training); };
     switch (said.said_case()) {
         case Said::kReady: return next(At::Start, At::Ready);
-        case Said::kRouteActive: return next(At::Ready, At::Device);
+        case Said::kRouteActive: {
+            const auto wrong = next(At::Ready, At::Device);
+            had_device_ = had_device_ || wrong.empty();
+            return wrong;
+        }
         case Said::kMemoryNeeded:
             return std::exchange(memory_asked_, true) ? "it asked twice for memory" : next(At::Device, At::Device);
         case Said::kStarted: {
@@ -117,11 +124,16 @@ std::string JobWords::Wrong(const nodejob::FromJob& said, bool told_to_stop) {
             const double most = std::chrono::duration<double>(steady_clock::now() - since_).count() + 1.0;
             const auto a_time = [&](double seconds) { return seconds >= 0.0 && seconds <= most; };
             if (!a_time(ended.prepare_seconds()) || !a_time(ended.train_seconds()) || ended.batches_trained() < 0 ||
-                ended.samples_trained() < 0 || ended.tokens_per_sample() < 0 || ended.last_epoch() < 0 ||
+                ended.tokens_per_sample() < 0 || ended.samples_trained() < 0 ||
+                ended.samples_trained() > std::numeric_limits<std::int64_t>::max() / std::max(1, ended.tokens_per_sample()) ||
+                ended.last_epoch() < 0 ||
                 !std::isfinite(ended.last_loss()) || !std::isfinite(ended.last_accuracy())) {
                 return "its training came to something that cannot be";
             }
             if (at_ == At::Start || at_ == At::Ended) return "it ended out of its turn";
+            if (ended.how() != nodejob::Ended::FAILED && ended.failure() != static_cast<int>(TrainingFailureKind::None)) {
+                return "it gave a reason to fail, and did not fail";
+            }
             switch (ended.how()) {
                 case nodejob::Ended::FINISHED:
                     if (at_ != At::Training) return "it finished a training that had not started";
@@ -174,11 +186,14 @@ JobProgram::JobProgram(const std::filesystem::path& program, const std::string& 
     if (ec) spdlog::warn("Job {} trains without a log: {} cannot be made", job_id, PathText(log_.parent_path()));
     else start.output_file = log_;
     std::string error;
-    program_ = cyxwiz::core::ChildProgram::Start(start, error);
+    {
+        std::lock_guard<std::mutex> lock(core::OwnProgramsChange());
+        program_ = cyxwiz::core::ChildProgram::Start(start, error);
+        if (program_) counts_as_ours_.emplace(program_->Id());
+    }
     if (!program_) {
         throw JobProgramError(TrainingFailureKind::Internal, "this node could not start the program that trains jobs: " + error);
     }
-    counts_as_ours_.emplace(program_->Id());
 }
 
 JobProgram::~JobProgram() {
@@ -190,6 +205,11 @@ JobProgram::~JobProgram() {
 
 TrainingFailureKind JobProgram::Blame() const {
     return words_.HadItsDevice() ? TrainingFailureKind::Crashed : TrainingFailureKind::Internal;
+}
+
+// Before it had its device nothing of the job took memory yet
+TrainingFailureKind JobProgram::BlameForMemory() const {
+    return words_.HadItsDevice() ? TrainingFailureKind::OutOfMemory : TrainingFailureKind::Internal;
 }
 
 void JobProgram::MadeNoSense(const std::string& what) {
@@ -209,7 +229,7 @@ void JobProgram::BrokeOff() {
     no_memory = no_memory || signal == SIGKILL;  // nobody else does that: the system had no memory left
 #endif
     if (no_memory) {
-        throw JobProgramError(TrainingFailureKind::OutOfMemory, "this node had no memory left for the program that trained this job");
+        throw JobProgramError(BlameForMemory(), "this node had no memory left for the program that trained this job");
     }
     const auto how = signal != 0 ? fmt::format("signal {}", signal)
                      : code > 255 ? fmt::format("code 0x{:08X}", code)
@@ -304,7 +324,13 @@ std::optional<nodejob::FromJob> JobProgram::Hear() {
         if (Receive(said)) break;
     }
     if (const auto wrong = words_.Wrong(said, told_.stop || told_.stop_with_checkpoint); !wrong.empty()) MadeNoSense(wrong);
-    if (said.has_ended()) said.mutable_ended()->set_error(Readable(said.ended().error()));
+    if (said.has_ended()) {
+        auto& ended = *said.mutable_ended();
+        ended.set_error(Readable(ended.error()));
+        if (ended.failure() == static_cast<int>(TrainingFailureKind::OutOfMemory)) {
+            ended.set_failure(static_cast<int>(BlameForMemory()));
+        }
+    }
     if (said.has_model_written()) said.mutable_model_written()->set_problem(Readable(said.model_written().problem()));
     return said;
 }

@@ -487,10 +487,16 @@ struct ChildProgram::State {
     int talk = -1;  // only with pipes: both ways
     bool ends_with_parent = true;
     bool ended = false;
+    bool let_go = false;  // the system has forgotten it, and may give its number to another program
     int exit_code = -1;
     int signal = 0;
     ~State() {
         if (talk >= 0) close(talk);
+    }
+    void LetGo() {
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        ended = let_go = true;
     }
 };
 
@@ -621,17 +627,20 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
 ChildProgram::ChildProgram(std::unique_ptr<State> state) : state_(std::move(state)) {}
 
 ChildProgram::~ChildProgram() {
-    if (state_->ends_with_parent && Running()) End();
+    if (state_->ends_with_parent) End();
 }
 
 bool ChildProgram::Running() {
     if (state_->ended) return false;
-    int status = 0;
-    const pid_t done = waitpid(state_->pid, &status, WNOHANG);
-    if (done == 0 || (done < 0 && errno == EINTR)) return true;
+    siginfo_t how{};
+    const int asked = waitid(P_PID, static_cast<id_t>(state_->pid), &how, WEXITED | WNOHANG | WNOWAIT);
+    if (asked == 0 ? how.si_pid == 0 : errno == EINTR) return true;
     state_->ended = true;
-    state_->exit_code = done > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    state_->signal = done > 0 && WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    const bool known = asked == 0;
+    state_->exit_code = known && how.si_code == CLD_EXITED ? how.si_status : -1;
+    state_->signal = known && (how.si_code == CLD_KILLED || how.si_code == CLD_DUMPED) ? how.si_status : 0;
+    // What a helper started may still run, and ends with it: its number stays ours until then
+    if (!state_->ends_with_parent) state_->LetGo();
     return false;
 }
 
@@ -689,11 +698,9 @@ bool ChildProgram::Show() { return false; }
 bool ChildProgram::AskToClose() { return Running() && kill(state_->pid, SIGTERM) == 0; }
 
 void ChildProgram::End() {
-    if (!Running()) return;
+    if (state_->let_go) return;
     kill(state_->ends_with_parent ? -state_->pid : state_->pid, SIGKILL);
-    while (waitpid(state_->pid, nullptr, 0) < 0 && errno == EINTR) {
-    }
-    state_->ended = true;
+    state_->LetGo();
 }
 
 #endif

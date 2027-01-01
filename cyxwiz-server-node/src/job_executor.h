@@ -133,6 +133,8 @@ public:
 
     // How long a job that was told to stop may take; for the jobs started from now on
     void SetStopLimits(const JobStopLimits& limits);
+    // After that a job that was told to stop has ended, whatever its program does
+    std::chrono::milliseconds LongestStop() const;
 
 private:
     // Job execution state

@@ -214,6 +214,23 @@ void TestChildProgram(const std::filesystem::path& self, const std::filesystem::
         Check(program && !program->Running(), std::string("End ends ") + (helper ? "a helper" : "an application"));
     }
 
+#ifndef _WIN32
+    // A helper that has ended, and left a program behind: End ends that one too
+    ChildProgramStart shell;
+    shell.program = "/bin/sh";
+    shell.arguments = {"-c", "(while [ ! -e \"$1\" ]; do sleep 0.05; done; echo went > \"$2\") & exit 3", "sh",
+                       (folder / "go").string(), (folder / "went").string()};
+    program = ChildProgram::Start(shell, error);
+    Check(program && Eventually([&] { return !program->Running(); }) && program->ExitCode() == 3,
+          "the helper ends, and says how: " + error);
+    if (program) program->End();
+    Check(program && !program->Running() && program->ExitCode() == 3, "and still says it after End");
+    std::ofstream(folder / "go") << "go";
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    Check(!std::filesystem::exists(folder / "went"), "what a helper started ends with it");
+    std::filesystem::remove(folder / "go");
+#endif
+
 #ifdef _WIN32
     // An inheritable handle of ours does not reach the program: the file can
     // be deleted while the program still runs.

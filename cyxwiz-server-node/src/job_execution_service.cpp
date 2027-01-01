@@ -346,18 +346,30 @@ JobExecutionServiceImpl::JobsHere JobExecutionServiceImpl::Jobs(Moment moment, c
 }
 
 bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std::string& job_id) {
-    constexpr auto kLongest = std::chrono::minutes(1);
+    // What was told to stop may first write the checkpoint of a large model
+    const auto until = std::chrono::steady_clock::now() + (job_executor_ ? job_executor_->LongestStop() : std::chrono::minutes(1));
+    const auto wait = [&](const auto& ended_within) {
+        while (!ended_within(std::chrono::milliseconds(200))) {
+            if (std::chrono::steady_clock::now() >= until || session.should_stop || session.replaced ||
+                session.reservation_expired || !session.engine_connected) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto wait_for_run = [&](const std::string& run) {
+        return !job_executor_ || wait([&](auto limit) { return job_executor_->WaitUntilEnded(run, limit); });
+    };
     std::shared_ptr<JobSession> earlier;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         earlier = std::move(session.earlier);
     }
     while (earlier) {
-        bool ended = false;
-        {
+        const bool ended = wait([&](auto limit) {
             std::unique_lock<std::mutex> lock(earlier->end_mutex);
-            ended = earlier->end_cv.wait_for(lock, kLongest, [&] { return earlier->stream_context == nullptr; });
-        }
+            return earlier->end_cv.wait_for(lock, limit, [&] { return earlier->stream_context == nullptr; });
+        });
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         if (!ended) {
             session.earlier = std::move(earlier);  // the next try waits for it too
@@ -365,7 +377,7 @@ bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std:
         }
         earlier = std::shared_ptr<JobSession>(std::move(earlier->earlier));
     }
-    if (job_executor_ && !job_executor_->WaitUntilEnded(job_id, kLongest)) return false;
+    if (!wait_for_run(job_id)) return false;
 
     std::vector<std::string> runs;
     {
@@ -373,7 +385,7 @@ bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std:
         runs = session.earlier_runs;
     }
     for (const auto& run : runs) {
-        if (job_executor_ && !job_executor_->WaitUntilEnded(run, kLongest)) return false;
+        if (!wait_for_run(run)) return false;
         std::error_code ec;
         if (run != job_id) std::filesystem::remove_all(NodeJobDataDir(run), ec);
     }
@@ -447,8 +459,8 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
 }
 
 // What a job says it needs is its sender's word, and the jobs beside it and the owner's models
-// rely on it. So the node counts for itself once it has compiled the graph, before the model
-// takes any memory.
+// rely on it. So the job's program counts once it has compiled the graph, before the model
+// takes any memory, and the node decides.
 cyxwiz::AdmissionDecision JobExecutionServiceImpl::CountMemory(JobSession& session, const std::string& job_id,
                                                                 std::uint64_t bytes) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
@@ -1440,7 +1452,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     }
 
     if (!job_data_dir.empty()) {
-        if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, std::chrono::minutes(1));
+        if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, job_executor_->LongestStop());
         std::error_code remove_error;
         std::filesystem::remove_all(job_data_dir, remove_error);
     }

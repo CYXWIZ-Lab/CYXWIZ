@@ -38,9 +38,9 @@ machines and networks you control, for people you trust.
   reservation), and the checkpoints of an unfinished job after seven days.
 - **A job cannot send the node elsewhere.** The node reads cloud data only from
   the CyxCloud of its own server, whatever address a job names.
-- **A job's word is not enough for device memory.** The node counts for itself what
-  the graph needs before it trains it, and refuses a job that needs more than you
-  lend. The count is an estimate; the log names the layers that it knows nothing of.
+- **A job's word is not enough for device memory.** The program that trains the job
+  counts what the graph needs before it trains it, and the node refuses a job that
+  needs more than you lend. The count is an estimate; the log names the layers that it knows nothing of.
 - **Datasets do not fill the disk.** The node takes no data that would leave less than
   a tenth of its disk free, or 10 GB on a large one, and is not offered while it has
   no room.
@@ -50,8 +50,10 @@ machines and networks you control, for people you trust.
   are refused before training.
 - **A job that breaks off ends alone.** Each job trains in a program of its own.
   When that one fails or makes no sense, its job ends and its sender hears why; the
-  node and its other jobs go on. The program gets no sign-in, no server address and no
-  token of the node, and the node looks at all it says before it believes it.
+  node and its other jobs go on. The program is given no sign-in, no server address and
+  no token of the node, but it could still read them in the node's files. The node looks
+  at all it says before it believes it. Only the part that a node trains in a training
+  group still trains inside the node itself.
 - **Dataset access.** A CyxCloud dataset reaches a node only with an access
   token scoped to that one dataset and valid until the reservation ends plus
   a few minutes. Streamed files are checked whole (byte count and SHA-256)

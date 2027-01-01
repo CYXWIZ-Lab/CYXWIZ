@@ -57,6 +57,17 @@ int main() {
         Check(Near(eta.FractionComplete(), batch / 19426.0, 1e-9), "fraction from the estimator");
     }
 
+    // Very short batches, and epochs of one: the memory stays small, the rate right.
+    {
+        TrainingEtaEstimator eta;
+        for (int batch = 1; batch <= 200000; ++batch) eta.Observe(batch * 0.0002, 1, batch, 1000000, 1);
+        Check(eta.SampleCount() <= TrainingEtaEstimator::kMostSamples, "samples of short batches are limited");
+        Check(Near(eta.BatchesPerSecond(), 5000.0, 1.0), "the rate of short batches");
+        TrainingEtaEstimator epochs;
+        for (int epoch = 1; epoch <= 200000; ++epoch) epochs.Observe(epoch * 0.01, epoch, 1, 10, 1000000);
+        Check(epochs.SampleCount() <= TrainingEtaEstimator::kMostSamples, "samples of many epochs are limited");
+    }
+
     // Speed change: the estimate follows the recent rate (dynamic), not the start.
     {
         TrainingEtaEstimator eta;

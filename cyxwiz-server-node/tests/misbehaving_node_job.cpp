@@ -1,5 +1,6 @@
 // What a program in the place of cyxwiz-node-job can do wrong; the job's graph names it.
 // The tests of the node use it: each of these ends that job, and nothing else.
+#include "core/training_failure.h"
 #include "job_pipe.h"
 #include "node_job.pb.h"
 
@@ -89,6 +90,11 @@ int main(int argc, char** argv) {
     const auto job = Hear().job();
     const std::string does = job.graph_json();
     if (does == "ends before it has its device") std::_Exit(9);
+    if (does == "no memory before it has its device") std::_Exit(kJobExitNoMemory);
+    if (does == "says no memory before it has its device") {
+        SayEnd(nodejob::Ended::FAILED, static_cast<int>(cyxwiz::TrainingFailureKind::OutOfMemory), "no room");
+        StayForever();
+    }
 
     message.mutable_route_active();
     Say(message);
@@ -138,6 +144,23 @@ int main(int argc, char** argv) {
         Say(message);
     }
     if (does == "stopped by nobody") SayEnd(nodejob::Ended::STOPPED);
+    if (does == "a reason without a failure") {
+        SayEnd(nodejob::Ended::FINISHED, static_cast<int>(cyxwiz::TrainingFailureKind::DeviceError));
+    }
+    if (does == "more tokens than there are numbers") {
+        message.mutable_ended()->set_how(nodejob::Ended::FINISHED);
+        message.mutable_ended()->set_samples_trained(std::numeric_limits<std::int64_t>::max() / 2);
+        message.mutable_ended()->set_tokens_per_sample(3);
+        Say(message);
+    }
+    if (does == "stops, and breaks off with its model") {
+        while (!Hear().orders().stop()) {
+        }
+        SayEnd(nodejob::Ended::STOPPED);
+        while (!Hear().has_save_model()) {
+        }
+        std::_Exit(9);
+    }
     if (does == "an unknown failure") SayEnd(nodejob::Ended::FAILED, 4711);
     if (does == "says no more") std::fclose(stdout);
     if (does.rfind("model", 0) != 0) StayForever();

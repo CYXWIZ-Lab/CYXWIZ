@@ -2886,6 +2886,8 @@ TEST_CASE("A job whose program breaks off or makes no sense ends, and nothing el
 #endif
     const auto c = GENERATE_REF(values<Case>({
         {"ends before it has its device", Kind::Internal, "before it had begun (code 9)"},
+        {"no memory before it has its device", Kind::Internal, "no memory left"},
+        {"says no memory before it has its device", Kind::Internal, "no room"},
         {"crash", Kind::Crashed, kFault},
         {"no memory", Kind::OutOfMemory, "no memory left"},
         {"a batch before the start", Kind::Crashed, "out of its turn"},
@@ -2902,6 +2904,8 @@ TEST_CASE("A job whose program breaks off or makes no sense ends, and nothing el
         {"a model nobody asked for", Kind::Crashed, "nobody asked it"},
         {"stopped by nobody", Kind::Crashed, "without being told"},
         {"an unknown failure", Kind::Crashed, "no reason the node knows"},
+        {"a reason without a failure", Kind::Crashed, "did not fail"},
+        {"more tokens than there are numbers", Kind::Crashed, "something that cannot be"},
         {"says no more", Kind::Crashed, "stopped talking"},
     }));
     INFO(c.does);
@@ -2949,6 +2953,34 @@ TEST_CASE("A program that does not stop is ended in its time", "[job_program]") 
     CHECK(took < std::chrono::seconds(20));
     REQUIRE(id != 0);
     CHECK(Gone(id));
+}
+
+TEST_CASE("A stopped job stays a stopped one, whatever its model comes to", "[job_program]") {
+    const auto config = Misbehaving("stops, and breaks off with its model");
+    std::string problem;
+    JobOutcome outcome;
+    RunLocalJob(config, outcome, CYXWIZ_MISBEHAVING_NODE_JOB, [&](auto& executor, auto& callbacks) {
+        callbacks.progress = [&](const std::string& job, double, const auto&) {
+            executor.CancelJob(job, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
+        };
+        callbacks.save = [&](const std::string& job, bool finished, std::string& why) {
+            CHECK_FALSE(finished);
+            CHECK_FALSE(executor.SaveModel(job, cyxwiz::servernode::NodeJobModelDir(job) / "model.weights", why));
+            problem = why;
+        };
+    });
+    CHECK(problem.find("broke off (code 9)") != std::string::npos);
+    CHECK_FALSE(outcome.success);
+    CHECK(outcome.error == "Job cancelled by user");
+    CHECK(outcome.failure == cyxwiz::TrainingFailureKind::None);
+    CHECK(ListedState(config.job_id()) == "stopped: the test stopped it");
+}
+
+TEST_CASE("A stop is waited for as long as it may take", "[job_program]") {
+    cyxwiz::servernode::JobExecutor executor("test_node", CYXWIZ_MISBEHAVING_NODE_JOB);
+    CHECK(executor.LongestStop() > cyxwiz::servernode::JobStopLimits{}.save);
+    executor.SetStopLimits({std::chrono::minutes(20), std::chrono::minutes(30)});
+    CHECK(executor.LongestStop() > std::chrono::hours(1));
 }
 
 TEST_CASE("A model is a file of the job's own", "[job_program]") {
@@ -3016,7 +3048,8 @@ TEST_CASE("A model is not taken through a folder that leads elsewhere", "[job_pr
 
 TEST_CASE("The program of a job knows nothing of the node's", "[job_program]") {
     using cyxwiz::servernode::JobMayKnow;
-    for (const char* name : {"PATH", "Path", "SystemRoot", "CUDA_PATH", "AF_OPENCL_DEFAULT_DEVICE", "CYXWIZ_RUNTIME_SET_ID"}) {
+    for (const char* name : {"PATH", "Path", "SystemRoot", "CUDA_PATH", "AF_OPENCL_DEFAULT_DEVICE", "CYXWIZ_RUNTIME_SET_ID",
+                             "RUSTICL_ENABLE", "ZES_ENABLE_SYSMAN", "GOMP_CPU_AFFINITY"}) {
         CHECK(JobMayKnow(name));
     }
     for (const char* name : {"CYXWIZ_NODE_DATA_DIR", "USERNAME", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "AF_TOKEN", "=C:", ""}) {

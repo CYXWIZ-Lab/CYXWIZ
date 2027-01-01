@@ -101,7 +101,7 @@ flowchart TB
 | `cyxwiz-training-core` | Static library shared by the Engine and the node: compiler, executors, batchers, checkpoints | `cmake/CyxWizTrainingCore.cmake` |
 | `pycyxwiz` | pybind11 module over the backend, used by scripts and Python nodes | `cyxwiz-backend/python/` |
 | `cyxwiz-server-daemon` | The worker process: takes and watches jobs, deployment, inference, HTTP API, IPC | `cyxwiz-server-node/` |
-| `cyxwiz-node-job` | Trains one job for the daemon, which starts it for that job. It opens no port and knows nothing of the node's sign-in | `cyxwiz-server-node/` |
+| `cyxwiz-node-job` | Trains one job for the daemon, which starts it for that job. It opens no port and is given nothing of the node's sign-in | `cyxwiz-server-node/` |
 | `cyxwiz-server-gui` | The operator's front end, a GUI or a terminal UI, talking to the daemon over IPC | `cyxwiz-server-node/` |
 | `cyxwiz-node` | The same for a terminal and for scripts: one command each time | `cyxwiz-server-node/` |
 | `cyxwiz-installer` | Installs the Engine and manages GPU packs | `cmake/CyxWizInstallerTargets.cmake` |

@@ -158,6 +158,7 @@ int ProcessorCores() {
 bool CanLimitThreads() { return GetActiveProcessorGroupCount() == 1; }  // more than 64 threads: several groups
 
 std::string UseThreads(int threads) {
+    std::lock_guard<std::mutex> lock(OwnProgramsChange());
     if (threads <= 0 && !g_limited) return {};
     if (!CanLimitThreads()) return threads > 0 ? "this processor has more than 64 threads" : "";
     const DWORD_PTR all = Allowed();
@@ -199,6 +200,7 @@ std::string UseThreads(int threads) { return threads > 0 ? "macOS does not limit
 bool CanLimitThreads() { return true; }
 
 std::string UseThreads(int threads) {
+    std::lock_guard<std::mutex> lock(OwnProgramsChange());
     if (threads <= 0 && !g_limited) return {};
     cpu_set_t chosen = Allowed();
     const bool fewer = threads > 0 && threads < CPU_COUNT(&chosen);

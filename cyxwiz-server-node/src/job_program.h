@@ -51,11 +51,12 @@ public:
     // False: it was asked for its model before
     bool AskForModel() { return !std::exchange(model_asked_, true); }
     // Its device runs: from here on it works on the graph and the data of the job
-    bool HadItsDevice() const { return at_ >= At::Device; }
+    bool HadItsDevice() const { return had_device_; }
 
 private:
     enum class At { Start, Ready, Device, Training, Ended };
     At at_ = At::Start;
+    bool had_device_ = false;
     bool memory_asked_ = false;
     bool model_asked_ = false;
     int epochs_ = 0;
@@ -96,6 +97,7 @@ private:
     [[noreturn]] void BrokeOff();
     [[noreturn]] void MadeNoSense(const std::string& what);
     TrainingFailureKind Blame() const;
+    TrainingFailureKind BlameForMemory() const;
 
     std::filesystem::path log_;
     std::filesystem::path records_;  // of its run

@@ -257,6 +257,12 @@ void JobExecutor::SetStopLimits(const JobStopLimits& limits) {
     stop_limits_ = limits;
 }
 
+std::chrono::milliseconds JobExecutor::LongestStop() const {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    // The last of its model is told to stop after it was told to stop training
+    return std::max(stop_limits_.stop, stop_limits_.save) + stop_limits_.save + std::chrono::minutes(1);
+}
+
 void JobExecutor::SetFailure(JobState& state, cyxwiz::TrainingFailureKind kind) {
     std::lock_guard<std::mutex> lock(state.end_mutex);
     state.failure = kind;
@@ -287,6 +293,7 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
             std::string problem;
             Call(&JobCallbacks::save, job_id, finished, problem);
             if (finished) error_msg = problem;
+            else SetFailure(*state, cyxwiz::TrainingFailureKind::None);  // it was stopped, whatever its model came to
         }
         success = finished && error_msg.empty();
     } catch (const JobProgramError& e) {
