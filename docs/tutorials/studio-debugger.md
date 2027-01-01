@@ -478,6 +478,36 @@ inspector reports a fresh evaluation or a recorded result.
 If **Only input memory estimates differ** appears, you can still
 follow the [saved result to its inputs](studio-debugger-sample-detail.md#trace-a-result-to-its-inputs).
 
+### Explain one prediction
+
+Stay on the same training recording. Under **Model > Layers**, choose the
+first layer, then **Where it looks**. Confirm the epoch and item. The
+digit enters as 64 numeric features. Each bar represents one input
+coordinate. A model that receives an image tensor shows a patch map.
+
+1. Select the predicted class in the output list. Choose **Occlusion**
+   and check how many training rows supplied the replacement mean.
+   Select **Compute**. Pick a feature that lowered the probability.
+2. In **Inspector**, compare its input value with the training mean.
+   Subtract **Original** from **Replaced**. A fall from 50.53% to
+   46.59%, for example, is a change of −3.94 percentage points (pp).
+   Your digit and scores will differ.
+3. Keep that feature selected. Choose **Saliency**, then **Compute**.
+   **Gradient size** measures local sensitivity. Switch to
+   **Gradient × input** to see the signed product from the same pass.
+   The Inspector gives the selected value with more precision.
+4. Pick another output and compute again. Check which features now
+   matter most. A large gradient and a large response to replacement
+   answer different questions and can occur at different positions.
+
+If the recording has no verified training mean, choose **Use saliency**
+to work from the captured input. For a longer calculation, choose
+**Stop** and wait for the current device pass to finish. **Retry** starts
+over on the same selection. A stopped calculation leaves no partial map.
+
+For token IDs, padding rules and the limits of each method, see
+[See where the model looks](../user-guide/training/where-the-model-looks.md).
+
 ### Check a saved run against the open graph
 
 Open the recording, then choose **Overview > Runs**. Select a node on

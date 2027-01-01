@@ -4948,6 +4948,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         auto& registry = cyxwiz::DataRegistry::Instance();
         auto& tm = cyxwiz::TrainingManager::Instance();
 
+        bool capture_reference = false;
         // Layer snapshots every N epochs on the debugger's picked sample (not
         // for a cross-validation).
         {
@@ -4956,6 +4957,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             const auto capture = other_runner ? std::nullopt : LayerCaptureFor(studio_debugger, true);
             std::optional<cyxwiz::TrainingExecutor::LayerSnapshotSchedule> snapshots;
             if (capture) {
+                capture_reference = capture->activations;
                 snapshots.emplace();
                 snapshots->options = *capture;
                 auto& selection = snapshots->options.selection;
@@ -4998,6 +5000,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                         plan.live = studio_debugger_panel_->PrepareLiveDebug(frozen);
                         if (plan.live) {
                             cyxwiz::DebugSampleRequest selection;
+                            selection.capture_reference = capture_reference;
                             selection.nodes = &nodes;
                             selection.links = &links;
                             selection.index = static_cast<size_t>(std::max(0, studio_debugger_panel_->SelectedSampleIndex()));
@@ -6102,6 +6105,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
             selection.revision = session.graph_hash;
         }
         cyxwiz::DebugSampleRequest sample_request;
+        sample_request.capture_reference = capture && capture->activations;
         sample_request.index = selected_sample_index;
         if (capture) sample_request.count = cyxwiz::layer_capture::CaptureSamples(studio_debugger);
         sample_request.nodes = &nodes;

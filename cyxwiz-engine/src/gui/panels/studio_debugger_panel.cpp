@@ -2898,7 +2898,7 @@ void StudioDebuggerPanel::RenderTensorLifecycle() {
         ImGui::TextDisabled(
             "No tensor lifecycle evidence is stored for this run.");
         ImGui::TextDisabled(
-            "Run Local Debug or Full Workflow with the rebuilt engine.");
+            "Run Local Debug on a supported graph or use Full Workflow to record available checks.");
         ImGui::EndChild();
         return;
     }
@@ -3096,7 +3096,7 @@ void StudioDebuggerPanel::RenderGradientHealth() {
         ImGui::TextDisabled(
             "No per-layer gradient-health summary is stored for this run.");
         ImGui::TextDisabled(
-            "Run Local Debug or Full Workflow with the rebuilt engine.");
+            "Run Local Debug on a supported graph or use Full Workflow to record available checks.");
         ImGui::EndChild();
         return;
     }
@@ -3289,7 +3289,7 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
         ImGui::TextDisabled(
             "No loss/metric explanation is stored for this run.");
         ImGui::TextDisabled(
-            "Run Local Debug or Full Workflow with the rebuilt engine.");
+            "Run Local Debug on a supported graph or use Full Workflow to record available checks.");
         ImGui::EndChild();
         return;
     }
@@ -3915,7 +3915,7 @@ void StudioDebuggerPanel::RenderBackendDecisionAudit() {
         ImGui::TextDisabled(
             "No aggregate backend-decision audit is stored for this run.");
         ImGui::TextDisabled(
-            "Run Preflight, Local Debug, or Full Workflow with the rebuilt engine.");
+            "Run Preflight for a new backend audit. The original recording stays unchanged.");
         ImGui::EndChild();
         return;
     }

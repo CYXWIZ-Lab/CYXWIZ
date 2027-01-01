@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,7 +45,16 @@ struct Row {
     std::vector<double> values; // prepared values, before Normalize
     std::vector<bool> missing; // null in the original feature
 };
+// Model-space fill, captured once from the actual training reader. It contains
+// no file path or row identifiers and is independent of the row preview window.
+struct TrainingReference {
+    static constexpr size_t kRows = 512, kWidth = 8192;
+    size_t used = 0, available = 0;
+    std::vector<float> means;
+    bool Valid() const;
+};
 struct History {
+    TrainingReference reference;
     std::string origin, reason, strategy;
     int source = -1, split = -1, fill = -1, loader = -1, normalize = -1;
     size_t first = 0, selected = 0, total = 0, width = 0;
@@ -61,6 +71,8 @@ struct History {
 };
 const char* Part(int part);
 void BindTraining(StudioLiveDebug& live, const DebugSampleRequest& graph, const std::string& input, uint64_t revision);
+void CaptureReference(History& history, const TrainingConfiguration& config, IBatcher* train,
+                      IBatcher* validation, const std::function<bool()>& stop = {});
 void ObserveSteps(History& h, const PreparedStepResult& step, const DebugSampleRequest& request);
 void CaptureTable(History& h, const DebugSampleRequest& request, const TrainingConfiguration& config,
                   const std::shared_ptr<arrow::Table>& raw, const std::shared_ptr<arrow::Table>& prepared,

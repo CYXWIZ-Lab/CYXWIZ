@@ -1,4 +1,5 @@
 #include "where_it_looks_presentation.h"
+#include "studio_recording.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,73 @@ std::string Fixed(double value, int digits) {
 }
 
 }  // namespace
+
+void Calculation::Start(const std::string& key) {
+    cancel.store(false);
+    computing = true;
+    stopped = false;
+    selection = key;
+    result_key.clear();
+    error.clear();
+}
+
+bool Calculation::Finish(bool cancelled, const std::string& failure) {
+    computing = false;
+    stopped = cancelled || cancel.load();
+    if (!stopped) error = failure;
+    if (stopped || !error.empty()) return false;
+    result_key = selection;
+    return true;
+}
+
+InputRoute ResolveInput(const std::vector<size_t>& shape, const RecordedNode* first,
+                        const TrainingConfiguration& config) {
+    if (!first || first->id < 0 || first->type < 0)
+        return {{}, {}, "Input identity unavailable. Open the graph that created this recording."};
+    const bool tokens = first->type == static_cast<int>(gui::NodeType::Embedding);
+    const auto layer = std::find_if(config.layers.begin(), config.layers.end(),
+        [&](const auto& l) { return l.node_id == first->id; });
+    if (layer != config.layers.end() && (layer->type == gui::NodeType::Embedding) != tokens)
+        return {{}, {}, "The compiled input differs from the recorded layer. Reopen the matching graph."};
+    auto kind = occlusion::KindOf(shape, tokens);
+    if (!kind || (tokens && *kind != occlusion::InputKind::Tokens))
+        return {{}, {}, "This input shape is not supported. Select an image, a vector or token IDs."};
+    if (!tokens) return {kind, {}, {}};
+    if (!config.token_padding || config.token_padding->pad_id < 0 || config.token_padding->pad_id > 16777216)
+        return {{}, {}, "Padding rule unavailable. Reopen the matching graph with its tokenizer and pad ID."};
+    return {kind, static_cast<float>(config.token_padding->pad_id), {}};
+}
+
+std::string ScoreText(double value, layer_view::OutputRule rule, bool change) {
+    if (!std::isfinite(value)) return "Unavailable";
+    const bool percent = rule != layer_view::OutputRule::Value && rule != layer_view::OutputRule::Unknown;
+    // Near a saturated probability, two decimals can make the largest
+    // measured change look like negative zero. Preserve small differences.
+    const double shown = value == 0.0 ? 0.0 : value * (percent ? 100.0 : 1.0);
+    const int digits = percent ? 2 : 4;
+    const bool tiny = shown != 0.0 && std::abs(shown) < (percent ? 0.005 : 0.00005);
+    const bool saturated = percent && !change && shown > 99.995 && shown < 100.0;
+    std::string number;
+    if (tiny) {
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%.3g", shown);
+        number = buffer;
+    } else {
+        number = Fixed(shown, saturated ? 6 : digits);
+    }
+    return std::string(change && value > 0 ? "+" : "") + number +
+           (percent ? (change ? " pp" : "%") : "");
+}
+
+std::vector<float> PositionScale(const std::vector<double>& values, const std::vector<float>& inputs,
+                                 std::optional<float> pad, bool magnitude) {
+    if (values.size() != inputs.size()) return {};
+    if (!pad) return magnitude ? ScaledSize(values) : Scaled(values);
+    auto visible = values;
+    for (size_t i = 0; i < inputs.size(); ++i)
+        if (inputs[i] == *pad) visible[i] = 0;
+    return magnitude ? ScaledSize(visible) : Scaled(visible);
+}
 
 std::vector<std::string> OutputNames(layer_view::OutputRule rule, size_t outputs,
                                      const std::vector<std::string>& class_names) {
@@ -62,7 +130,7 @@ std::string CoverText(const occlusion::Plan& plan, const std::string& fill_sourc
 }
 
 std::string PassesText(const occlusion::Plan& plan, size_t pieces, size_t chunk) {
-    std::string text = std::to_string(pieces) + " forward pass" + (pieces == 1 ? "" : "es");
+    std::string text = std::to_string(pieces) + " replacement" + (pieces == 1 ? "" : "s");
     if (plan.kind == occlusion::InputKind::Image) {
         const auto [rows, columns] = occlusion::PatchGrid(plan);
         text += " (" + std::to_string(rows) + kTimes + std::to_string(columns) + " patch positions)";
@@ -97,18 +165,15 @@ std::string PieceText(const occlusion::Plan& plan, const occlusion::Piece& piece
 
 std::string Headline(const occlusion::Plan& plan, const std::vector<occlusion::Piece>& pieces,
                      const occlusion::Result& result, const std::string& target_name,
-                     const std::vector<std::string>& piece_names) {
-    if (result.change.empty() || pieces.empty()) return "Nothing was covered.";
-    size_t lowest = 0;
-    for (size_t i = 1; i < result.change.size() && i < pieces.size(); ++i)
-        if (result.change[i] < result.change[lowest]) lowest = i;
+                     const std::vector<std::string>& piece_names, layer_view::OutputRule rule) {
+    if (result.change.empty() || pieces.size() != result.change.size()) return "No complete result.";
+    const auto lowest = std::min_element(result.change.begin(), result.change.end());
+    if (*lowest >= 0.0) return "No single replacement lowered the chosen score.";
+    const auto& piece = pieces[lowest - result.change.begin()];
     const std::string verb = plan.kind == occlusion::InputKind::Image ? "Covering " : "Replacing ";
-    const std::string score = "the " + target_name + " score";
-    if (!(result.change[lowest] < 0.0))
-        return "No covered piece lowers " + score + " (" + Fixed(result.baseline, 3) + "): the model does not rely on "
-               "any one of them.";
-    return verb + PieceText(plan, pieces[lowest], piece_names) + " lowers " + score + " most: " +
-           Fixed(result.baseline, 3) + " to " + Fixed(result.baseline + result.change[lowest], 3) + ".";
+    return verb + PieceText(plan, piece, piece_names) + " lowers the " + target_name + " score most. " +
+           ScoreText(result.baseline, rule, false) + " to " + ScoreText(result.baseline + *lowest, rule, false) +
+           " (" + ScoreText(*lowest, rule, true) + ").";
 }
 
 const std::string& InspectorHint() {
@@ -206,11 +271,6 @@ const std::string& SaliencyInspectorHint() {
         "different question (what happens when a whole piece is removed); the two often agree but need not. A "
         "Local Debug run's model has its starting weights; capture a training run to see a trained model.";
     return hint;
-}
-
-std::string ChangeText(double change) {
-    if (std::fabs(change) < 0.0005) return "0.000";
-    return (change > 0 ? "+" : "") + Fixed(change, 3);
 }
 
 }  // namespace cyxwiz::where_it_looks

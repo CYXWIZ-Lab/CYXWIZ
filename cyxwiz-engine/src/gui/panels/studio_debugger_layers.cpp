@@ -20,7 +20,6 @@
 #include "../../core/layer_view_presentation.h"
 #include "../../core/texture_manager.h"
 #include "../../core/training_snapshots_presentation.h"
-#include "../../core/where_it_looks_presentation.h"
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 #include "../ui_tokens.h"
@@ -1374,6 +1373,10 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
     ReadLayerSample();
 
     ImGui::BeginChild("StudioDebuggerLayerInspector", ImVec2(0.0f, 0.0f), false);
+    if (!cache.views.tabs.empty() &&
+        cache.views.tabs[static_cast<size_t>(std::clamp(selected_layer_tab_, 0,
+            static_cast<int>(cache.views.tabs.size()) - 1))].view == lv::View::WhereItLooks)
+        RenderWhereInspector();
     RenderTopImagesPick();
     RenderEmbeddingPick();
     RenderUnitWeightsPick();
@@ -1443,10 +1446,6 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
                                           .view;
     const bool feature_maps = !views.tabs.empty() && shown_view == lv::View::FeatureMaps;
     const std::string& hint = shown_view == lv::View::Filters        ? lv::FiltersHint()
-                              : shown_view == lv::View::WhereItLooks
-                                  ? (CaptureSettings().where_it_looks_method == core::WhereItLooksMethod::Saliency
-                                         ? where_it_looks::SaliencyInspectorHint()
-                                         : where_it_looks::InspectorHint())
                               : shown_view == lv::View::TopImages ? lv::TopImagesHint()
                               : shown_view == lv::View::Embedding ? lv::EmbeddingHint()
                               : shown_view == lv::View::UnitWeights ? unit_weights::Hint()
@@ -1468,7 +1467,7 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
             ImGui::PopTextWrapPos();
         }
         EndCard();
-    } else if (!hint.empty()) {
+    } else if (shown_view != lv::View::WhereItLooks && !hint.empty()) {
         if (BeginCard("StudioDebuggerLayerHint")) {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(DebuggerText(), "%s", hint.c_str());

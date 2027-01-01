@@ -103,35 +103,6 @@ void PrepareTable(TrainingConfiguration& config, const std::vector<gui::MLNode>&
     config.prefetch_factor = 0;  // Do not read ahead past the requested batches.
 }
 
-TrainingBatcherSet TableBatchers(TrainingConfiguration& config, int batch_size) {
-    auto& data = DataRegistry::Instance();
-    const auto& name = config.dataset_name;
-    auto& roles = config.dataset_roles;
-    if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
-        LaunchBlock block;
-        if (!ValidateSuppliedRolePreflight(roles, config, block))
-            throw std::runtime_error(block.error_message.empty() ? block.detail : block.error_message);
-        ResolvedTabularDatasets sets;
-        const auto fill = [&](const auto& role, auto& table, auto& disk, auto& sparse) {
-            if (role.dataset_name.empty() || role.joined_to_training) return;
-            table = data.GetArrowDataset(role.dataset_name);
-            if (!table) disk = data.GetParquetBackedDataset(role.dataset_name);
-            if (!table && !disk) sparse = data.GetSparseFeatureDataset(role.dataset_name);
-        };
-        fill(roles.train, sets.train_arrow, sets.train_parquet, sets.train_sparse);
-        fill(roles.dev, sets.dev_arrow, sets.dev_parquet, sets.dev_sparse);
-        fill(roles.test, sets.test_arrow, sets.test_parquet, sets.test_sparse);
-        auto built = BuildResolvedTabularTrainingBatchers(config, sets, batch_size);
-        if (!built.ok()) throw std::runtime_error(built.error_message);
-        return std::move(built.batchers);
-    }
-    if (auto table = data.GetArrowDataset(name))
-        return BuildArrowTrainingBatchers(config, table, roles.train.label_column, batch_size);
-    if (auto disk = data.GetParquetBackedDataset(name))
-        return BuildParquetTrainingBatchers(config, disk, roles.train.label_column, batch_size);
-    throw std::runtime_error("Load the training dataset " + name + " before running Smoke.");
-}
-
 DebugTraceRecord MakeSmokeRecord(const std::string& run_id,
                                  const std::string& phase,
                                  DebugTraceRole role,
@@ -330,7 +301,7 @@ SmokeRunResult SmokeRunExecutor::Run(
         } else {
             PrepareTable(config, nodes, links, options);
             if (config.is_time_series) windows = smoke::ForecastTable(config);
-            auto set = TableBatchers(config, batch_size);
+            auto set = BuildDebugTableBatchers(config, batch_size);
             if (set.arrow_train && config.preprocessing_domain == PreprocessingDomain::Text) {
                 config.input_size = set.arrow_train->FeatureCount();
                 config.input_shape = {config.input_size};

@@ -14,6 +14,8 @@
 #include "../src/core/debug_sample_source.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/debug_preparation.h"
+#include "../src/core/training_batcher_setup.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/debug_run_store.h"
 #include "../src/core/debug_runtime_backend_classifier.h"
@@ -4704,7 +4706,119 @@ void TestErrorCodeTimelineCarriedForwardIssueOnce() {
     Check(matches == 1, "carried-forward issue appears once in the error-code timeline");
 }
 
+void TestTrainingReference() {
+    using namespace cyxwiz;
+    arrow::DoubleBuilder x1, x2;
+    arrow::Int64Builder label;
+    for (int i = 0; i < 40; ++i) {
+        (void)x1.Append(i);
+        (void)x2.Append(100.0 + 3.0 * i);
+        (void)label.Append(i % 2);
+    }
+    std::shared_ptr<arrow::Array> a, b, c;
+    (void)x1.Finish(&a);
+    (void)x2.Finish(&b);
+    (void)label.Finish(&c);
+    auto schema = arrow::schema({arrow::field("x1", arrow::float64()), arrow::field("x2", arrow::float64()),
+                                 arrow::field("label", arrow::int64())});
+    auto rows = std::make_shared<ArrowDataset>(arrow::Table::Make(schema, {a, b, c}), "reference_rows");
+    TrainingConfiguration config;
+    config.train_ratio = 0.6f;
+    config.val_ratio = 0.2f;
+    config.test_ratio = 0.2f;
+    config.has_data_split = true;
+    config.shuffle = false;
+    config.output_size = 2;  // the two classes of `label`
+    auto set = BuildArrowTrainingBatchers(config, rows, "label", 8);
+    Check(set.train && set.val && set.test, "a Train, a Validation and a Test batcher");
+
+    // The Train part's rows, and their values as Normalize sees them.
+    const auto items = set.train->TrainSourceItems();
+    Check(items && !items->empty() && items->size() < 40, "the Train part's rows, not every row");
+    Check(!set.val->TrainSourceItems() && !set.test->TrainSourceItems(), "the other parts have no Train items");
+    // Where it looks must use the training membership with the transform
+    // seen at evaluation, even when the verification reader can see all rows.
+    auto recorded = config;
+    recorded.layers.emplace_back().type = gui::NodeType::Dense;
+    debug_prep::History history;
+    debug_prep::CaptureReference(history, recorded, set.train, set.val);
+    double center = 0;
+    for (auto row : *items) center += static_cast<double>(row) / items->size();
+    const auto& ref = history.reference;
+    Check(ref.Valid() && ref.used == items->size() && ref.available == items->size() &&
+          ref.means.size() == 2 && std::abs(ref.means[0] - center) < 1e-4 &&
+          std::abs(ref.means[1] - (100.0 + 3.0 * center)) < 1e-4, "training-only reference");
+    history.origin = "table";
+    const ScopedDebugRunRootOverrideForTesting root(
+        std::filesystem::temp_directory_path() / "cyxwiz_training_reference" / "runs");
+    Check(debug_prep::Save(history, "feature-reference", 123), "save the reference with its run");
+    const auto loaded = debug_prep::Load("feature-reference", 123);
+    Check(loaded && loaded->reference.means == ref.means && loaded->reference.available == items->size() &&
+          !debug_prep::Load("feature-reference", 124), "reopen only with the recorded graph revision");
+
+    // Local Debug and the gallery read the same source with different membership.
+    auto& registry = DataRegistry::Instance();
+    const std::string name = "feature_reference_table";
+    Check(registry.RegisterArrowTable(rows->GetArrowTable(), name) != nullptr, "register the reference table");
+    recorded.dataset_name = recorded.dataset_roles.train.dataset_name = name;
+    recorded.dataset_roles.train.label_column = "label";
+    recorded.input_size = 2;
+    recorded.input_shape = {2};
+    recorded.dataset_roles.policy.shuffle = false;
+    recorded.stratified = false;
+    DebugSampleRequest request;
+    debug_prep::History local;
+    request.preparation = &local;
+    request.capture_reference = true;
+    const auto one = MakeDebugSample(recorded, request);
+    Check(one.ok() && local.reference.Valid() && local.reference.used < 40,
+          "Local Debug captures only training membership " + one.unavailable);
+    request.spread = true;
+    request.count = 512;
+    request.preparation = nullptr;
+    request.capture_reference = false;
+    const auto gallery = MakeDebugSample(recorded, request);
+    Check(gallery.ok() && gallery.item_indices.size() == 40 && gallery.item_indices.back() == 39,
+          "Top images and Embedding still sample across all rows");
+    // Use two distinct held-out sources. Duplicate training rows would
+    // correctly fail supplied-file leakage preflight before any reference.
+    const auto holdout = [&](const std::string& key, double offset) {
+        arrow::DoubleBuilder column;
+        for (int i = 0; i < 5; ++i) Check(column.Append(offset + i).ok(), "build supplied role");
+        const auto table = arrow::Table::Make(schema, {column.Finish().ValueOrDie(), b->Slice(0, 5), c->Slice(0, 5)});
+        Check(registry.RegisterArrowTable(table, key) != nullptr, "register supplied role");
+    };
+    const std::string dev = "reference_dev", test = "reference_test";
+    holdout(dev, 1000);
+    holdout(test, 2000);
+    recorded.dataset_roles.train.source_node_id = 1;
+    recorded.dataset_roles.dev = {dev, "label", 2, true};
+    recorded.dataset_roles.test = {test, "label", 3, true};
+    recorded.dataset_roles.policy.train_ratio = 1;
+    recorded.dataset_roles.policy.dev_ratio = recorded.dataset_roles.policy.test_ratio = 0;
+    recorded.train_ratio = 1;
+    recorded.val_ratio = recorded.test_ratio = 0;
+    request = {};
+    debug_prep::History supplied;
+    request.preparation = &supplied;
+    request.capture_reference = true;
+    auto resolved = recorded;
+    auto batchers = BuildDebugTableBatchers(resolved, 1);
+    Check(batchers.train && batchers.train->GetNumSamples() == 40, "all supplied training items");
+    const auto separate = MakeDebugSample(recorded, request);
+    Check(separate.ok() && supplied.reference.Valid() && supplied.reference.available == 40 &&
+          std::abs(supplied.reference.means[0] - 19.5) < 1e-5, "exclude separate supplied roles " + separate.unavailable);
+    registry.UnregisterTabularDataset(name);
+    registry.UnregisterTabularDataset(dev);
+    registry.UnregisterTabularDataset(test);
+    debug_prep::CaptureReference(history, recorded, set.val, set.test);
+    Check(!ref.Valid(), "no training membership discards any old reference");
+    debug_prep::CaptureReference(history, recorded, set.train, set.val, [] { return true; });
+    Check(!ref.Valid(), "cancellation cannot publish a reference");
+}
+
 int main() {
+    TestTrainingReference();
     TestDebugSessionSnapshotContract();
     TestPersistedTrainingTraceWarningSanitization();
     TestTrainingGraphDiffContract();

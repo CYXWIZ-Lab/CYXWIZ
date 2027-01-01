@@ -76,6 +76,7 @@ struct DebugSample {
 inline constexpr size_t kDebugComparisonRows = 32;
 
 struct DebugSampleRequest {
+    bool capture_reference = false;  // layer capture only, never gallery sampling
     size_t index = 0;
     // Items index .. index + count - 1 as one batch (a layer capture's
     // "batch of 8", TOFIX178 6.1c); the picked item alone when the data ends
@@ -95,6 +96,9 @@ struct DebugSampleRequest {
     std::function<bool()> stop;
     debug_prep::History* preparation = nullptr;  // optional, owned by the debugger run
 };
+
+struct TrainingBatcherSet;
+TrainingBatcherSet BuildDebugTableBatchers(TrainingConfiguration& config, int batch_size);
 
 // Resolve the graph's prepared input and target for both Smoke and Local.
 // Returns the reason if preparation failed. The caller owns a debug-only config.

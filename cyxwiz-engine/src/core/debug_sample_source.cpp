@@ -1,6 +1,8 @@
 #include "debug_sample_source.h"
 #include "arrow_dataset.h"
 #include "debug_preparation.h"
+#include "debug_host_read.h"
+#include "sample_trace_sources.h"
 #include "normalize_from_training.h"
 #include "studio_live_debug.h"
 #include "training_trace_collector.h"
@@ -24,6 +26,72 @@
 #include <utility>
 
 namespace cyxwiz {
+
+TrainingBatcherSet BuildDebugTableBatchers(TrainingConfiguration& config, int batch_size) {
+    auto& data = DataRegistry::Instance();
+    const auto& name = config.dataset_name;
+    auto& roles = config.dataset_roles;
+    if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
+        LaunchBlock block;
+        if (!ValidateSuppliedRolePreflight(roles, config, block))
+            throw std::runtime_error(block.error_message.empty() ? block.detail : block.error_message);
+        ResolvedTabularDatasets sets;
+        const auto fill = [&](const auto& role, auto& table, auto& disk, auto& sparse) {
+            if (role.dataset_name.empty() || role.joined_to_training) return;
+            table = data.GetArrowDataset(role.dataset_name);
+            if (!table) disk = data.GetParquetBackedDataset(role.dataset_name);
+            if (!table && !disk) sparse = data.GetSparseFeatureDataset(role.dataset_name);
+        };
+        fill(roles.train, sets.train_arrow, sets.train_parquet, sets.train_sparse);
+        fill(roles.dev, sets.dev_arrow, sets.dev_parquet, sets.dev_sparse);
+        fill(roles.test, sets.test_arrow, sets.test_parquet, sets.test_sparse);
+        auto built = BuildResolvedTabularTrainingBatchers(config, sets, batch_size);
+        if (!built.ok()) throw std::runtime_error(built.error_message);
+        return std::move(built.batchers);
+    }
+    if (auto table = data.GetArrowDataset(name))
+        return BuildArrowTrainingBatchers(config, table, roles.train.label_column, batch_size);
+    if (auto disk = data.GetParquetBackedDataset(name))
+        return BuildParquetTrainingBatchers(config, disk, roles.train.label_column, batch_size);
+    throw std::runtime_error("Load the training dataset " + name + " before preparing a sample.");
+}
+
+// Once per recording, before prefetch or balancing can advance the reader.
+// Never use a gallery, a split ratio or a supplied validation file for this fill.
+void debug_prep::CaptureReference(History& history, const TrainingConfiguration& config, IBatcher* train,
+                                  IBatcher* validation, const std::function<bool()>& stop) {
+    history.reference = {};
+    if (!train || config.HasFields() || config.layers.empty() || config.is_time_series ||
+        config.layers.front().type == gui::NodeType::Embedding || (stop && stop())) return;
+    const auto* owner = sample_trace::Prepared(train);
+    if (!dynamic_cast<const ArrowDatasetBatcher*>(owner) && !dynamic_cast<const ParquetArrowBatcher*>(owner)) return;
+    try {
+        const size_t width = train->FeatureColumnNames().size();
+        if (!width || width > TrainingReference::kWidth) return;
+        const auto members = train->TrainSourceItems();
+        if (!members || members->empty() || (stop && stop())) return;
+        TrainingReference ref;
+        ref.available = members->size();
+        ref.used = std::min({ref.available, TrainingReference::kRows, (size_t{1} << 20) / width});
+        std::vector<size_t> selected;
+        selected.reserve(ref.used);
+        for (size_t i = 0; i < ref.used; ++i)
+            selected.push_back((*members)[i * ref.available / ref.used]);
+        // A supplied validation file can have the same row numbers as Train.
+        // Only a reader of the very same table can apply its evaluation transform.
+        auto* reader = sample_trace::Shares(owner, sample_trace::Prepared(validation)) ? validation : train;
+        const auto rows = reader->GetSourceSamples(selected);
+        if (!rows || rows->size != ref.used || rows->HasFields() || (stop && stop()) ||
+            rows->data.Shape() != std::vector<size_t>{ref.used, width}) return;
+        const auto by_row = af::moddims(rows->data.GetRowMajorFlatArray().as(f32),
+                                         static_cast<dim_t>(width), static_cast<dim_t>(ref.used));
+        ref.means.resize(width);
+        ReadDebugValues(af::mean(by_row, 1), ref.means.data(), "CaptureReference", "training feature means");
+        if (ref.Valid()) history.reference = std::move(ref);
+    } catch (const std::exception& e) {
+        spdlog::debug("Training reference unavailable: {}", e.what());
+    }
+}
 
 namespace {
 
@@ -253,6 +321,27 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                       request, "row", dataset);
     else
         sample.unavailable = "the table's batchers could not be built";
+    if (sample.ok() && request.preparation && request.capture_reference && !request.spread) {
+        auto& history = *request.preparation;
+        const auto& roles = config.dataset_roles;
+        if (roles.dev.IsSupplied() || roles.test.IsSupplied()) {
+            // Local inspection reads the chosen source row. Resolve separate roles
+            // independently, just as Smoke/Train do, for the reference membership.
+            try {
+                auto reference_config = config;
+                reference_config.prefetch_factor = 0;
+                auto resolved = BuildDebugTableBatchers(reference_config, 1);
+                const auto& pre = config.preprocessing;
+                if (resolved.train && pre.has_normalization && pre.norm_measured)
+                    ApplyNormalization(pre, *resolved.train);
+                debug_prep::CaptureReference(history, reference_config, resolved.train, nullptr, request.stop);
+            } catch (const std::exception& e) {
+                spdlog::debug("Supplied training reference unavailable: {}", e.what());
+            }
+        } else {
+            debug_prep::CaptureReference(history, config, set.train, set.val, request.stop);
+        }
+    }
     sample.label_policy = set.label_policy;
     return sample;
 }
@@ -377,7 +466,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
 void debug_prep::BindTraining(StudioLiveDebug& live, const DebugSampleRequest& graph,
                               const std::string& input, uint64_t revision) {
     if (!graph.nodes || !graph.links) return;
-    live.on_prepared = [nodes = *graph.nodes, links = *graph.links, row = graph.index, input, revision](
+    live.on_prepared = [nodes = *graph.nodes, links = *graph.links, row = graph.index, input, revision,
+                        capture_reference = graph.capture_reference](
         const std::string& run, const TrainingConfiguration& config,
         IBatcher* train, IBatcher* validation, IBatcher* test) {
         auto h = std::make_shared<History>();
@@ -402,6 +492,7 @@ void debug_prep::BindTraining(StudioLiveDebug& live, const DebugSampleRequest& g
                          source ? source->GetArrowTable() : nullptr, result ? result->GetArrowTable() : nullptr,
                          *train, *validation, *test);
         } else h->reason = "This training source has no shared row history.";
+        if (capture_reference) CaptureReference(*h, config, train, validation);
         if (!h->vocabulary.Available()) CaptureVocabulary(*h, DataRegistry::Instance(), config.dataset_name);
         if (!Save(*h, run, revision, true)) spdlog::warn("Studio Debugger: could not save preparation for {}", run);
         return h;

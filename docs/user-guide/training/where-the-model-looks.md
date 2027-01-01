@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-01
 related:
   - inspect-layers.md
   - layer-capture.md
@@ -35,48 +35,66 @@ saved.
 
 ## Find where the model looks
 
-1. In **Model > Layers**, pick the layer the model's input enters and open
-   **Where it looks**.
-2. Pick the **Method**: **Occlusion** (the default) or **Saliency**.
-3. Pick the output in **Explain**: the predicted class, the true class, or
-   any other class from the list.
-4. Select **Compute** (occlusion). **Stop** ends it. Saliency is instant.
-5. Read the map. The headline names the piece that moves the score most,
-   with the score before and after (occlusion) or its value (saliency);
-   hover the map or a chip for its value.
+Keep **Activations** as well as **Parameters** in Layer capture. Open
+the recorded project and its matching graph. The debugger checks the
+recorded first layer against the compiled graph. If the input identity
+or required padding rule is missing, follow the message in the view
+before interpreting any scores.
 
-**Occlusion** covers each piece of the input in turn and runs the model
-again; the view shows how the picked output's score moved. Blue means
-covering that piece lowers the score, so the model relies on it; red means
-it raises it. The forward passes run on the device, 64 at a time, off the
-UI thread.
+1. In **Model > Layers**, select the layer that receives the input.
+   Choose **Where it looks**, then check the snapshot and item.
+2. Choose the predicted class, true class or another available output
+   from the list. Choose **Occlusion** or **Saliency** and select
+   **Compute**. The model runs in evaluation mode.
+3. Hover an image map or choose a feature or token row. On a narrow
+   dock, open **Inspector** to read the selected position and result.
+4. Choose **Compute again** to repeat the calculation. While a job runs,
+   **Stop** discards the result after the current device pass.
+   **Retry** repeats the same selection after a stop or failure.
+   Small inputs can finish before the button appears.
 
-| Input | A piece is |
+### Read a replacement score
+
+**Occlusion** replaces one part at a time. Blue means the chosen
+score fell and red means it rose. **Inspector** shows the original
+score, the replacement score and their difference. Probabilities
+use percentage points (pp) for the change. Other outputs keep their
+model units. The engine evaluates up to 64 replacements per batch.
+
+| Recorded input | What changes |
 | --- | --- |
-| Image | A 12 × 12 px patch every 4 px (196 positions on 64 × 64), filled with the image's mean per channel; the change is drawn over the picture. |
-| Tokens (a text graph) | Each token replaced by the pad id, padding left out; one chip per token, by its id in the vocabulary. |
-| Table features | Each feature replaced by its mean over up to 512 of the graph's prepared rows; a bar per feature. |
+| Image | A 12 × 12 patch moves in steps of 4 pixels. The fill is the image mean for each channel. |
+| IDs entering an Embedding | The matching tokenizer supplies the pad ID. Each real token is replaced in turn at the original sequence length. Padding is excluded from scores and scaling. |
+| Numeric vector, including vectorized text | Each feature is replaced by its mean from the recorded training partition when available. |
 
-**Saliency** is the gradient of the picked score with respect to the input:
-how much the score moves for a tiny change of each pixel, token or feature.
-It takes one forward and one backward pass. **Of** says what is
-differentiated: the class's logit (the score before the softmax, which does
-not saturate near 100 %); for one sigmoid output, the logit, or minus it
-for the other class. **Show** picks what is drawn:
+For supported Arrow and Parquet tables, the recording keeps the
+mean of up to 512 training rows in model input units. The reference
+has a limit of 8,192 features and 1,048,576 sampled values. Validation
+and test rows stay out of the mean, even when supplied separately.
+Opening a saved snapshot uses this reference. Browsing another dataset
+does not recompute it.
 
-- **Gradient size** (the default): where a small change moves the score
-  most, in the Heat scale. An image: per pixel, the largest of its
-  channels' gradients. Tokens: the length of the gradient at each token's
-  embedding (token ids have no gradient, so it is taken at the Embedding's
-  output); padding is left out. Table features: the gradient's size.
-- **Gradient × input**: signed, in occlusion's blue and red: does this
-  element push the score up or pull it down, given its value? An image:
-  summed over the channels. Tokens: the gradient · the embedding.
-  Features: the gradient × the value.
+Older recordings, unsupported sources and missing or incompatible
+references can prevent feature occlusion. Choose **Use saliency** to
+inspect the captured input, or capture a new run with a supported
+training partition. The explanation itself is temporary.
 
-Occlusion and saliency answer different questions (removing a whole piece
-against a tiny change), so they often agree but need not. Saliency is
-checked against PyTorch by the Engine's tests.
+### Read a gradient
+
+**Saliency** takes one forward and one backward pass. The text above
+**Compute** identifies the differentiated output. For softmax this is
+the chosen logit. For a single sigmoid, the opposite class uses the
+negative logit.
+
+- **Gradient size** measures sensitivity to a small change at the
+  captured input. Images show the largest magnitude across channels.
+  Tokens show the length of the gradient at the embedding output.
+- **Gradient × input** gives a signed value. Image channels are summed.
+  For a token the value is the dot product with its embedding vector.
+  A feature uses its input value times its derivative.
+
+A gradient is local to one input. Occlusion measures a finite replacement.
+Neither method establishes what caused an outcome in the real world.
 
 ## Find the items a channel responds to
 

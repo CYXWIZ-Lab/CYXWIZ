@@ -172,6 +172,11 @@ std::vector<size_t> History::Filter(int part) const {
     return indices;
 }
 
+bool TrainingReference::Valid() const {
+    return used > 0 && used <= kRows && used <= available && !means.empty() && means.size() <= kWidth &&
+           std::all_of(means.begin(), means.end(), [](float v) { return std::isfinite(v); });
+}
+
 bool History::Valid() const {
     if (!vocabulary.Valid() || columns.size() > kColumns || rows.size() > kRows || stages.size() > kEvents ||
         rows.size() * columns.size() > kCells || first > total || rows.size() > total - first ||
@@ -331,6 +336,11 @@ bool Save(const History& h, const std::string& run, uint64_t graph, bool trainin
         if (h.column_measured) doc["history"]["column_measured"] = true;
         if (h.vocabulary.Available())
             doc["history"]["vocabulary_fit_v1"] = sample_trace::EncodeVocabularyAudit(h.vocabulary);
+        if (h.reference.Valid()) {
+            doc["history"]["training_reference_v1"] = {
+                {"used", h.reference.used}, {"available", h.reference.available}, {"means", h.reference.means}};
+            if (doc.dump(2).size() + 2 > kFileLimit) doc["history"].erase("training_reference_v1");
+        }
         if (doc.dump(2).size() + 2 > kFileLimit) return false;
         std::filesystem::create_directories(file.parent_path());
         return WriteJsonFileAtomically(file, doc);
@@ -353,6 +363,18 @@ std::shared_ptr<History> Load(const std::string& run, uint64_t graph, bool train
             h->column_measured = recorded.at("column_measured").get<bool>();
         if (const auto fit = recorded.find("vocabulary_fit_v1"); fit != recorded.end() && fit->is_string())
             h->vocabulary = sample_trace::DecodeVocabularyAudit(fit->get_ref<const std::string&>());
+        // A missing or damaged optional reference must not invalidate other evidence.
+        if (const auto r = recorded.find("training_reference_v1"); r != recorded.end() && r->is_object()) {
+            try {
+                const auto& means = r->at("means");
+                if (means.is_array() && means.size() <= TrainingReference::kWidth &&
+                    r->at("used").is_number_unsigned() && r->at("available").is_number_unsigned()) {
+                    TrainingReference ref{r->at("used").get<size_t>(), r->at("available").get<size_t>(),
+                                          means.get<std::vector<float>>()};
+                    if (ref.Valid()) h->reference = std::move(ref);
+                }
+            } catch (const Json::exception&) {}
+        }
         return h->Valid() ? h : nullptr;
     } catch (const std::exception&) {
         return {};

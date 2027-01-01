@@ -18,6 +18,7 @@
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/training_snapshots_presentation.h"
 #include "../src/core/where_it_looks_presentation.h"
+#include "../src/core/studio_recording.h"
 #include "../src/core/debug_numerics.h"
 #include "../src/core/debug_loss_metric_explainer.h"
 #include "../src/core/model_builder.h"
@@ -4148,10 +4149,28 @@ void TestOcclusion() {
     }
     ExpectTrue(worst < 1e-5, "ResNet: batched patches equal one at a time, worst " + std::to_string(worst));
     ExpectTrue(moved > 0.0, "ResNet: covering patches moves the score");
-    size_t forwards = 0;
-    const auto stopped = oc::Run(*r_session, img, picture, some, OutputRule::Sigmoid, 0, 4, {},
-                                 [&] { return ++forwards > 2; });
+    where_it_looks::Calculation job;
+    const std::string selection = "epoch/1/image/0";
+    job.Start(selection);
+    const auto stopped = oc::Run(*r_session, img, picture, some, OutputRule::Sigmoid, 0, 4,
+        [&](size_t done, size_t) { if (done == 8) job.cancel.store(true); }, [&] { return job.cancel.load(); });
     ExpectTrue(stopped.cancelled && stopped.change.size() == 8, "a cancel stops between forwards");
+    ExpectTrue(!job.Finish(stopped.cancelled, {}) && job.result_key.empty() && job.Retry(selection) &&
+               !job.Retry("another sample"), "Stop discards partial work and offers Retry only on this selection");
+    job.Start(selection);
+    const auto retry = oc::Run(*r_session, img, picture, some, OutputRule::Sigmoid, 0, 16, {},
+                               [&] { return job.cancel.load(); });
+    ExpectTrue(job.Finish(retry.cancelled, {}) && job.result_key == selection &&
+               retry.change == r_batched.change, "Retry completes all pieces on the same sample");
+    job.Start(selection);
+    job.cancel.store(true);
+    ExpectTrue(!job.Finish(false, {}) && job.result_key.empty() && job.Retry(selection),
+               "a late single-pass saliency completion cannot replace Stop");
+    job.Start(selection);
+    ExpectTrue(!job.Finish(false, "worker error") && job.Retry(selection) && !job.stopped,
+               "worker errors keep Retry and remain distinct from Stop");
+    job.Start(selection);
+    ExpectTrue(job.Finish(false, {}) && !job.Retry(selection), "successful retry clears the failure");
     spdlog::info("  OK: occlusion, ResNet batched vs alone worst {}, largest change {}", worst, moved);
 }
 
@@ -4161,6 +4180,28 @@ void TestWhereItLooksPresentation() {
     namespace wl = cyxwiz::where_it_looks;
     namespace oc = cyxwiz::occlusion;
     using layer_view::OutputRule;
+    auto cfg = MakeTabularConfig();
+    RecordedNode recorded;
+    recorded.id = cfg.layers.front().node_id;
+    recorded.type = static_cast<int>(gui::NodeType::Dense);
+    ExpectTrue(wl::ResolveInput({1, 10}, &recorded, cfg).kind == oc::InputKind::Features,
+               "a recorded dense layer consumes features even after a text run");
+    ExpectTrue(!wl::ResolveInput({1, 10}, nullptr, cfg).kind, "no recording means no guessed input");
+    recorded.type = static_cast<int>(gui::NodeType::Embedding);
+    ExpectTrue(!wl::ResolveInput({1, 10}, &recorded, cfg).kind, "a different compiled input blocks explanation");
+    cfg.layers.front().type = gui::NodeType::Embedding;
+    ExpectTrue(!wl::ResolveInput({1, 10}, &recorded, cfg).kind, "no implicit zero padding");
+    cfg.token_padding.emplace().pad_id = 7;
+    const auto route = wl::ResolveInput({1, 10}, &recorded, cfg);
+    ExpectTrue(route.kind == oc::InputKind::Tokens && route.pad == 7.f, "matching embedding with nonzero pad");
+    const auto scale = wl::PositionScale({-2., 900., 1.}, {11, 7, 43}, route.pad, false);
+    ExpectTrue(scale == std::vector<float>({-1, 0, .5f}), "padding cannot set the gradient scale");
+    ExpectTrue(wl::ScoreText(-.0126, OutputRule::Softmax, true) == "-1.26 pp" &&
+               wl::ScoreText(.25, OutputRule::Sigmoid, false) == "25.00%" &&
+               wl::ScoreText(.25, OutputRule::Value, true) == "+0.2500", "score units follow the output rule");
+    ExpectTrue(wl::ScoreText(-.0000025, OutputRule::Sigmoid, true) == "-0.00025 pp" &&
+               wl::ScoreText(.9999975, OutputRule::Sigmoid, false) == "99.999750%" &&
+               wl::ScoreText(-0., OutputRule::Sigmoid, true) == "0.00 pp", "small changes survive saturation");
     // One logit through a sigmoid: two classes.
     const auto two = wl::OutputNames(OutputRule::Sigmoid, 1, {"cat", "dog"});
     ExpectTrue(two == std::vector<std::string>({"cat", "dog"}), "one logit explains two classes");
@@ -4178,7 +4219,7 @@ void TestWhereItLooksPresentation() {
                    "Patch 12 \xC3\x97 12 px, every 4 px, filled with the image's mean per channel",
                "cover text: " + wl::CoverText(image, "the image's mean per channel"));
     ExpectTrue(wl::PassesText(image, 196, 64) ==
-                   "196 forward passes (14 \xC3\x97 14 patch positions), 64 at a time on the device, and one on the "
+                   "196 replacements (14 \xC3\x97 14 patch positions), 64 at a time on the device, and one on the "
                    "unchanged input.",
                "passes text: " + wl::PassesText(image, 196, 64));
     const auto pieces = oc::PiecesOf(image);
@@ -4187,23 +4228,22 @@ void TestWhereItLooksPresentation() {
     result.change.assign(pieces.size(), 0.0);
     result.change[45] = -0.409;
     result.change[3] = 0.12;
-    const std::string headline = wl::Headline(image, pieces, result, "cat", {});
-    ExpectTrue(headline == "Covering rows 12-23, columns 12-23 lowers the cat score most: 0.940 to 0.531.",
+    const std::string headline = wl::Headline(image, pieces, result, "cat", {}, OutputRule::Softmax);
+    ExpectTrue(headline == "Covering rows 12-23, columns 12-23 lowers the cat score most. 94.00% to 53.10% (-40.90 pp).",
                "headline: " + headline);
     const auto scaled = wl::Scaled(result.change);
     ExpectNear(scaled[45], -1.0f, 1e-6f, "the largest change scales to -1");
     ExpectNear(scaled[3], static_cast<float>(0.12 / 0.409), 1e-6f, "others in proportion");
     oc::Result flat;
     flat.baseline = 0.5;
-    flat.change = {0.0, 0.01};
-    ExpectTrue(wl::Headline(image, pieces, flat, "cat", {}).rfind("No covered piece lowers", 0) == 0,
+    flat.change.assign(pieces.size(), 0.01);
+    ExpectTrue(wl::Headline(image, pieces, flat, "cat", {}, OutputRule::Softmax).rfind("No single replacement lowered", 0) == 0,
                "nothing lowers the score: said so");
     oc::Plan features;
     features.kind = oc::InputKind::Features;
     features.sample_shape = {1, 3};
     ExpectTrue(wl::PieceText(features, oc::PiecesOf(features)[1], {"preg", "plas", "pres"}) == "plas",
                "a feature by its name");
-    ExpectTrue(wl::ChangeText(-0.4091) == "-0.409" && wl::ChangeText(0.0001) == "0.000", "change text");
     ExpectTrue(!wl::InspectorHint().empty(), "the view has its Inspector note");
 
     // Saliency (6.3c).

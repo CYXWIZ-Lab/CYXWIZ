@@ -15,6 +15,11 @@
 #include "studio_debugger_widgets.h"
 
 #include "../../core/async_task_manager.h"
+#include "../../core/debug_preparation.h"
+#include "../../core/project_manager.h"
+#include "../../core/studio_recording.h"
+#include "../../core/training_snapshots_presentation.h"
+#include <cstdio>
 #include "../../core/debug_model_session.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/layer_view_presentation.h"
@@ -42,7 +47,6 @@ namespace {
 
 constexpr size_t kOcclusionChunk = 64;          // covered inputs a forward
 constexpr size_t kChunkElements = size_t{8} << 20;  // ... and at most this many values
-constexpr size_t kFeatureMeanRows = 512;            // a table's fill: the mean over this many rows
 
 std::vector<float> HostRowMajor(const Tensor& t) {
     const af::array flat = t.GetRowMajorFlatArray();
@@ -86,7 +90,8 @@ void DrawDivergingLegend(const std::string& low, const std::string& high) {
     ImGui::TextColored(DebuggerMuted(), "%s", low.c_str());
     ImGui::SameLine();
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float width = 160.0f, height = 10.0f;
+    const float width = std::clamp(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(high.c_str()).x -
+                                   ImGui::GetStyle().ItemSpacing.x, 12.0f, 160.0f), height = 10.0f;
     const float y = at.y + (ImGui::GetTextLineHeight() - height) * 0.5f;
     ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
     constexpr int kSteps = 48;
@@ -105,7 +110,8 @@ void DrawHeatLegend(const std::string& low, const std::string& high) {
     ImGui::TextColored(DebuggerMuted(), "%s", low.c_str());
     ImGui::SameLine();
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const float width = 160.0f, height = 10.0f;
+    const float width = std::clamp(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(high.c_str()).x -
+                                   ImGui::GetStyle().ItemSpacing.x, 12.0f, 160.0f), height = 10.0f;
     const float y = at.y + (ImGui::GetTextLineHeight() - height) * 0.5f;
     ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
     constexpr int kSteps = 48;
@@ -116,6 +122,80 @@ void DrawHeatLegend(const std::string& low, const std::string& high) {
     }
     ImGui::SameLine();
     ImGui::TextColored(DebuggerMuted(), "%s", high.c_str());
+}
+
+std::string Number(double value) {
+    char buffer[48];
+    std::snprintf(buffer, sizeof(buffer), "%.6g", value);
+    return buffer;
+}
+
+std::string SelectionKey(uint64_t capture, size_t item, int target, bool gradient) {
+    return std::to_string(capture) + "/" + std::to_string(item) + "/" + std::to_string(target)
+           + (gradient ? "/gradient" : "/cover");
+}
+
+std::string PositionName(size_t i, float value, bool token) {
+    return token ? "Position " + std::to_string(i) + "   #" + Number(value)
+                 : "x" + std::to_string(i) + "   " + Number(value);
+}
+
+// Draw only visible positions. Scores use model units or percentage points.
+// Gradients are derivatives, never probability changes.
+bool DrawPositions(const std::vector<float>& input, std::optional<float> pad, const std::vector<double>& values,
+                   lv::OutputRule rule, bool gradient, bool product, size_t& selected) {
+    const auto scale = wl::PositionScale(values, input, pad, gradient && !product);
+    if (scale.empty()) return false;
+    const bool magnitude = gradient && !product;
+    const auto& theme = ui::CurrentTokens();
+    bool picked = false;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const bool stack = width < 315.0f;
+    const float line = ImGui::GetTextLineHeight();
+    const float height = line * (stack ? 2 : 1) + 13.0f;
+    WrappedFaint(pad ? "Select a token to inspect its position. Padding is excluded."
+                     : "Select a feature to inspect its value.");
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(values.size()), height + ImGui::GetStyle().ItemSpacing.y);
+    while (clip.Step()) {
+        for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
+            const size_t i = static_cast<size_t>(row);
+            const bool excluded = pad && input[i] == *pad;
+            const std::string label = PositionName(i, input[i], pad.has_value());
+            const std::string number = excluded ? "PAD   excluded" :
+                gradient ? wl::SaliencyValueText(values[i], product) : wl::ScoreText(values[i], rule, true);
+            ImGui::PushID(row);
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::BeginDisabled(excluded);
+            if (ImGui::Selectable("##position", selected == i && !excluded, 0, ImVec2(width, height))) {
+                selected = i;
+                picked = true;
+            }
+            if (!excluded)
+                ImGui::SetItemTooltip("%s\n%s\nOpen in Inspector", label.c_str(), number.c_str());
+            ImGui::EndDisabled();
+            auto* draw = ImGui::GetWindowDrawList();
+            const auto ink = DebuggerU32(excluded ? DebuggerFaint() : DebuggerText());
+            const float right = at.x + width - 4;
+            draw->AddText(ImVec2(at.x + 4, at.y + 2), ink, label.c_str());
+            draw->AddText(ImVec2(std::max(at.x, right - ImGui::CalcTextSize(number.c_str()).x),
+                                 at.y + 2 + (stack ? line : 0)), ink, number.c_str());
+            if (!excluded) {
+                const float y = at.y + height - 7;
+                const float start = at.x + 4;
+                const float zero = magnitude ? start : (start + right) * 0.5f;
+                const float end = zero + (right - zero) * scale[i];
+                draw->AddRectFilled(ImVec2(start, y), ImVec2(right, y + 4), DebuggerU32(DebuggerFaint(), 0.2f), 2);
+                const auto color = magnitude ? ui::HeatAt(theme, 0.55f + 0.45f * scale[i])
+                                             : ui::DivergingAt(theme, scale[i] < 0 ? -1.0f : 1.0f);
+                draw->AddRectFilled(ImVec2(std::min(zero, end), y), ImVec2(std::max(zero, end), y + 4),
+                                    ui::ToU32(color), 2);
+                if (!magnitude) draw->AddLine(ImVec2(zero, y - 2), ImVec2(zero, y + 6), DebuggerU32(DebuggerMuted()));
+            }
+            ImGui::PopID();
+        }
+    }
+    return picked;
 }
 
 }  // namespace
@@ -139,22 +219,24 @@ struct StudioDebuggerPanel::WhereItLooksState {
 
     // The occlusion of one item and target.
     int target = -1;  // output index; -1 = the predicted class
-    bool computing = false;
+    wl::Calculation job;
     std::shared_ptr<std::atomic<size_t>> done = std::make_shared<std::atomic<size_t>>(0);
     std::shared_ptr<std::atomic<size_t>> total = std::make_shared<std::atomic<size_t>>(0);
-    std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-    std::string result_key;  // capture / item / target the result is for
     occlusion::Plan plan;
     std::vector<occlusion::Piece> pieces;
     occlusion::Result result;
     std::vector<float> item_values;  // tokens: ids; features: values
-    std::string error;
 
     // The saliency of one item and target (6.3c).
-    std::string saliency_key;  // capture / item / target the result is for
+    std::string context, reference, target_name;
+    std::optional<float> pad;
+    bool verified = false;
+    size_t position = 0;
+    uint64_t checked_capture = 0, checked_revision = 0;
+    std::string checked_project, graph_issue;
     saliency::Result saliency;
 
-    bool Busy() const { return building || evaluating || computing; }
+    bool Busy() const { return building || evaluating || job.computing; }
 };
 
 void StudioDebuggerPanel::ModelInputsLoaded(const std::string& failed) {
@@ -183,7 +265,11 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
             return "the canvas's graph is still compiling; the model is rebuilt from it when it finishes";
         return "the canvas's graph does not compile cleanly now; the run's model is rebuilt from it";
     };
-    if (s.Busy()) return;
+    if (s.Busy()) {
+        if (s.job.computing && (s.capture_id != layer_capture_id_ || s.eval_item != selected_layer_sample_))
+            s.job.cancel.store(true);
+        return;
+    }
     const auto matches = [this]() {
         const int node = layer_capture_->Layers().front().node_id;
         return current_graph && MatchStudioGraph(Recording(), current_graph(), node).allowed;
@@ -199,7 +285,11 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
         s.recheck_graph = false;
         s.eval_item = std::numeric_limits<size_t>::max();
         s.eval_output.clear();
-        s.result_key.clear();
+        s.job.result_key.clear();
+        s.job.selection.clear();
+        s.item_values.clear();
+        s.job.stopped = false;
+        s.job.error.clear();
         s.target = -1;
         // A reopened file can say "loaded" even though its schema is missing
         // from this process. Never take a source path from the recording.
@@ -264,20 +354,27 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
     s.unavailable.clear();
     s.evaluating = true;
     s.eval_item = selected_layer_sample_;
+    s.target = -1;
+    s.position = 0;
+    s.item_values.clear();
+    s.job.selection.clear();
+    s.job.result_key.clear();
     s.eval_output.clear();  // the item before's prediction is not this one's
     auto output = std::make_shared<std::vector<float>>();
     auto failed = std::make_shared<std::string>();
+    auto values = std::make_shared<std::vector<float>>();
     auto state = where_it_looks_;
     const Tensor input_tensor = input->tensor;
     const size_t item = selected_layer_sample_;
     const bool spatial = input_tensor.Shape().size() == 4;
     AsyncTaskManager::Instance().RunAsync(
         "Studio Debugger: evaluation pass",
-        [state, output, failed, input_tensor, item, spatial](LambdaTask&) {
+        [state, output, failed, values, input_tensor, item, spatial](LambdaTask&) {
             try {
                 state->session->BindWorker();
                 const Tensor one = ItemInput(input_tensor, item,
                                              spatial ? occlusion::InputKind::Image : occlusion::InputKind::Features);
+                if (!spatial) *values = HostRowMajor(one);
                 *output = HostRowMajor(state->session->Forward(one));
             } catch (const std::exception& e) {
                 spdlog::warn("Studio Debugger: evaluation pass failed: {}", e.what());
@@ -285,9 +382,10 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
             }
         },
         nullptr,
-        [state, output, failed, item](bool, const std::string&) {
+        [state, output, failed, values, item](bool, const std::string&) {
             state->evaluating = false;
             if (state->eval_item != item) return;
+            state->item_values = std::move(*values);
             state->eval_output = std::move(*output);
             if (!failed->empty()) state->unavailable = "Prediction failed.\n" + *failed;
         });
@@ -310,6 +408,26 @@ std::string StudioDebuggerPanel::EvalModelUnavailable() const {
     return where_it_looks_->unavailable;
 }
 
+std::string StudioDebuggerPanel::WhereGraphIssue() {
+    if (!where_it_looks_ || !layer_capture_ || layer_capture_->Layers().empty() ||
+        layer_capture_run_id_ != (shown_training_run_.empty() ? session_.run_id : shown_training_run_) ||
+        (!shown_training_run_.empty() && !shown_training_read_))
+        return "Loading the selected recording...";
+    if (!live_compile_ || !live_compile_->CleanConfig() || !current_graph)
+        return "Open the recorded graph and wait for a clean compile.";
+    auto& s = *where_it_looks_;
+    const auto revision = live_compile_->GraphRevision();
+    const auto& project = ProjectManager::Instance().GetProjectRoot();
+    if (s.checked_capture != layer_capture_id_ || s.checked_revision != revision || s.checked_project != project) {
+        s.checked_capture = layer_capture_id_;
+        s.checked_project = project;
+        s.checked_revision = revision;
+        const auto match = MatchStudioGraph(Recording(), current_graph(), layer_capture_->Layers().front().node_id);
+        s.graph_issue = match.allowed ? "" : match.reason + ". Open the graph that created this recording.";
+    }
+    return s.graph_issue;
+}
+
 void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample_width, int sample_height) {
     UpdateLayerModelSession();
     WhereItLooksState& s = *where_it_looks_;
@@ -318,6 +436,15 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
     const StudioDebuggerSampleFacts& facts = ShownSampleFacts();
     const lv::OutputRule rule = lv::OutputRuleFromKey(facts.output_rule);
 
+    if (const auto issue = WhereGraphIssue(); !issue.empty()) {
+        if (s.job.computing) s.job.cancel.store(true);
+        WrappedMuted(issue);
+        return;
+    }
+    if (s.capture_id != layer_capture_id_) {
+        WrappedMuted("Switching recordings...");
+        return;
+    }
     if (!s.unavailable.empty()) {
         RenderEvaluationNotice("WhereItLooks", s.unavailable);
         return;
@@ -331,22 +458,15 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
         return;
     }
 
-    // What the input is.
-    std::vector<size_t> item_shape = lv::SampleOf(input->tensor, 0).Shape();
-    // Token ids enter an Embedding: the first layer keeps an embedding table
-    // and the graph is a text graph.
-    const bool embeds = session_.graph_domain == "Text";
-    if (item_shape.size() == 3)
-        item_shape.push_back(1);
-    else
-        item_shape.insert(item_shape.begin(), 1);
-    const auto kind = occlusion::KindOf(item_shape, embeds);
-    if (!kind) {
-        WrappedMuted("Where it looks covers an image, tokens or table features; this model's input (" +
-                     lv::ShapeText(item_shape) + ") is none of them yet.");
+    auto item_shape = input->tensor.Shape();
+    if (item_shape.size() == 4) item_shape.back() = 1;
+    else if (!item_shape.empty()) item_shape.front() = 1;
+    const auto route = wl::ResolveInput(item_shape, Recording().Find(first.node_id), *live_compile_->CleanConfig());
+    if (!route.kind) {
+        WrappedMuted(route.problem);
         return;
     }
-
+    const auto kind = route.kind;
     // Explain: the outputs, predicted and true first.
     const std::vector<float>* eval = EvalModelOutput();
     if (!eval) {
@@ -364,225 +484,219 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
     }
     if (s.target < 0 || static_cast<size_t>(s.target) >= names.size()) s.target = targets.front().index;
 
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(DebuggerMuted(), "Explain");
-    ImGui::SameLine(110.0f);
-    {
-        // Predicted and true as a switch; any other output from a list.
-        const size_t lead = std::min<size_t>(targets.size(), truth >= 0 && truth != predicted ? 2 : 1);
-        std::vector<const char*> labels;
-        int picked = -1;
-        for (size_t i = 0; i < lead; ++i) {
-            labels.push_back(targets[i].label.c_str());
-            if (targets[i].index == s.target) picked = static_cast<int>(i);
-        }
-        int choice = picked;
-        if (ui::SegmentedControl("WhereItLooksTarget", labels.data(), static_cast<int>(labels.size()), &choice) &&
-            choice >= 0 && !s.computing)
-            s.target = targets[static_cast<size_t>(choice)].index;
-        if (targets.size() > lead) {
-            ImGui::SameLine(0.0f, 12.0f);
-            const std::string preview = picked < 0 ? names[static_cast<size_t>(s.target)] : "Another class";
-            ImGui::SetNextItemWidth(ImGui::CalcTextSize(preview.c_str()).x + ImGui::GetFrameHeight() * 2.0f);
-            if (ImGui::BeginCombo("##WhereItLooksOther", preview.c_str())) {
-                for (size_t i = lead; i < targets.size(); ++i)
-                    if (ImGui::Selectable(targets[i].label.c_str(), targets[i].index == s.target) && !s.computing)
-                        s.target = targets[i].index;
-                ImGui::EndCombo();
-            }
-        }
-    }
-    ImGui::Indent(110.0f);
-    WrappedFaint("Later: a box or a mask region, and the next token, once the model has those heads.");
-    ImGui::Unindent(110.0f);
-
-    // Method and, for saliency, what it shows: this session's choice, from
-    // the user's defaults (Preferences > Studio Debugger).
-    const core::StudioDebuggerConfig settings = CaptureSettings();
-    const bool use_saliency = settings.where_it_looks_method == core::WhereItLooksMethod::Saliency;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(DebuggerMuted(), "Method");
-    ImGui::SameLine(110.0f);
-    {
-        static const char* const kMethods[] = {"Occlusion", "Saliency"};
-        int method = use_saliency ? 1 : 0;
-        if (ui::SegmentedControl("WhereItLooksMethod", kMethods, 2, &method) && !s.computing)
-            ChangeSessionSettings([&](core::StudioDebuggerConfig& c) {
-                c.where_it_looks_method = method == 1 ? core::WhereItLooksMethod::Saliency : core::WhereItLooksMethod::Occlusion;
-            });
-        ImGui::SameLine(0.0f, 12.0f);
-        WrappedMuted(use_saliency ? (*kind == occlusion::InputKind::Tokens
-                                         ? "Token ids have no gradient: it is taken at the Embedding's output, one "
-                                           "vector per token."
-                                         : "One forward and one backward pass, on the device.")
-                                  : "Forward passes only: works for any model on the device.");
-    }
-    if (use_saliency) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(DebuggerMuted(), "Show");
-        ImGui::SameLine(110.0f);
-        static const char* const kShows[] = {"Gradient size", "Gradient \xC3\x97 input"};
-        int show = settings.saliency_show == core::SaliencyShow::TimesInput ? 1 : 0;
-        if (ui::SegmentedControl("WhereItLooksShow", kShows, 2, &show))
-            ChangeSessionSettings([&](core::StudioDebuggerConfig& c) {
-                c.saliency_show = show == 1 ? core::SaliencyShow::TimesInput : core::SaliencyShow::Size;
-            });
-        ImGui::SameLine(0.0f, 12.0f);
-        RenderSaveViewDefaults("WhereItLooks", "Saliency and this Show are your defaults",
-                               [](const core::StudioDebuggerConfig& session, core::StudioDebuggerConfig& defaults) {
-                                   defaults.where_it_looks_method = session.where_it_looks_method;
-                                   defaults.saliency_show = session.saliency_show;
-                               });
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(DebuggerMuted(), "Of");
-        ImGui::SameLine(110.0f);
-        WrappedText(wl::SaliencyOfText(rule, eval->size(), s.target, names[static_cast<size_t>(s.target)]));
-    }
-
-    // The plan for this item.
     occlusion::Plan plan;
     plan.kind = *kind;
     plan.sample_shape = item_shape;
-    std::string fill_source;
-    std::vector<float> item_values;
-    if (*kind == occlusion::InputKind::Image) {
-        fill_source = "the image's mean per channel";
-    } else {
-        item_values = HostRowMajor(lv::SampleOf(input->tensor, selected_layer_sample_));
-        if (*kind == occlusion::InputKind::Tokens) {
-            const TrainingConfiguration* clean = live_compile_ ? live_compile_->CleanConfig() : nullptr;
-            const float pad =
-                clean && clean->token_padding ? static_cast<float>(clean->token_padding->pad_id) : 0.0f;
-            plan.fill = {pad};
-            fill_source = "the pad id (" + std::to_string(static_cast<long long>(pad)) + ")";
-        } else {
-            fill_source = "its mean over up to 512 of the graph's prepared rows, spread over the data";
-        }
-    }
-    const float pad_id = plan.fill.empty() ? 0.0f : plan.fill[0];
-    if (use_saliency) {
-        RenderSaliency(*kind, item_values, pad_id, names[static_cast<size_t>(s.target)], sample_texture, sample_width,
-                       sample_height);
+    const bool tokens = *kind == occlusion::InputKind::Tokens;
+    const bool features = *kind == occlusion::InputKind::Features;
+    const auto& item_values = s.item_values;
+    const float pad_id = route.pad.value_or(0.0f);
+    s.pad = route.pad;
+    if ((tokens || features) && (item_values.empty() || item_values.size() != item_shape.back() ||
+        !std::all_of(item_values.begin(), item_values.end(), [tokens](float v) {
+            return std::isfinite(v) && (!tokens || (v >= 0 && v <= 16777216 && std::floor(v) == v));
+        }))) {
+        WrappedMuted("The recorded input has invalid values or a different width. Capture this sample again.");
         return;
     }
-    const auto pieces = occlusion::PiecesOf(plan, item_values, pad_id);
+    const size_t pads = tokens ? std::count(item_values.begin(), item_values.end(), pad_id) : 0;
+    if (tokens && pads == item_values.size()) {
+        WrappedMuted("This sample contains only padding. Select another item.");
+        return;
+    }
+    s.context = training_snapshots::SnapshotName(layer_capture_label_) + "   Item " +
+                std::to_string(selected_layer_sample_ + 1) + "   " +
+                (tokens ? "Token IDs" : features ? "Features" : "Image") + "  " + lv::ShapeText(item_shape);
+    WrappedMuted(s.context);
+    ImGui::BeginDisabled(s.job.computing);
+    ImGui::SetNextItemWidth(std::min(420.0f, ImGui::GetContentRegionAvail().x));
+    const auto picked = std::find_if(targets.begin(), targets.end(), [&](const auto& t) { return t.index == s.target; });
+    if (ImGui::BeginCombo("##ExplainOutput", picked == targets.end() ? "Choose output" : picked->label.c_str())) {
+        for (const auto& t : targets) {
+            ImGui::PushID(t.index);
+            if (ImGui::Selectable(t.label.c_str(), t.index == s.target)) s.target = t.index;
+            if (!t.why.empty()) ImGui::SetItemTooltip("%s", t.why.c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    s.target_name = names[static_cast<size_t>(s.target)];
+    WrappedText(s.target_name + "   " + wl::ScoreText(occlusion::TargetScore(*eval, rule, s.target), rule, false));
+    const auto settings = CaptureSettings();
+    const bool was_saliency = settings.where_it_looks_method == core::WhereItLooksMethod::Saliency;
+    int method = was_saliency ? 1 : 0;
+    static const char* const methods[] = {"Occlusion", "Saliency"};
+    SubViewSelector("WhereItLooksMethod", methods, 2, &method);
+    const bool use_saliency = method == 1;
+    if (use_saliency != was_saliency)
+        ChangeSessionSettings([&](core::StudioDebuggerConfig& c) {
+            c.where_it_looks_method = use_saliency ? core::WhereItLooksMethod::Saliency : core::WhereItLooksMethod::Occlusion;
+        });
+    if (use_saliency) {
+        static const char* const modes[] = {"Gradient size", "Gradient \xC3\x97 input"};
+        const int initial = settings.saliency_show == core::SaliencyShow::TimesInput ? 1 : 0;
+        int show = initial;
+        SubViewSelector("WhereItLooksShow", modes, 2, &show);
+        if (show != initial)
+            ChangeSessionSettings([&](core::StudioDebuggerConfig& c) {
+                c.saliency_show = show ? core::SaliencyShow::TimesInput : core::SaliencyShow::Size;
+            });
+        WrappedMuted(std::string(tokens ? "At the embedding output. " : "At the captured input. ") +
+                     "Derivative of " + wl::SaliencyOfText(rule, eval->size(), s.target, s.target_name) + ".");
+    }
+    RenderSaveViewDefaults("WhereItLooks", "Saved as your default explanation",
+                           [](const core::StudioDebuggerConfig& session, core::StudioDebuggerConfig& defaults) {
+                               defaults.where_it_looks_method = session.where_it_looks_method;
+                               defaults.saliency_show = session.saliency_show;
+                           });
+    ImGui::EndDisabled();
+
+    const auto* history = shown_training_run_.empty() ? session_.preparation.get() : training_preparation_.get();
+    bool ready = true;
+    if (features) {
+        ready = history && history->reference.Valid() && history->reference.means.size() == item_values.size();
+        if (!ready) {
+            s.reference = !history ? "Preparation history is missing." :
+                history->mapped && !history->train ? "The recorded training partition is empty." :
+                history->reference.Valid() ? "The training reference has a different width." :
+                "This recording has no verified training mean.";
+            s.reference += " Capture a new run with a supported training split for occlusion.";
+        } else {
+            const auto& ref = history->reference;
+            s.reference = "Mean over " + std::to_string(ref.used);
+            if (ref.used != ref.available) s.reference += " of " + std::to_string(ref.available);
+            s.reference += " recorded training rows.";
+            if (history->train == ref.available)
+                s.reference += " Excluded " + std::to_string(history->validation) + " validation and " +
+                               std::to_string(history->test) + " test rows.";
+            else s.reference += " Validation and test rows excluded.";
+        }
+    } else if (tokens) {
+        s.reference = std::to_string(item_values.size() - pads) + " of " + std::to_string(item_values.size()) +
+                      " positions included. PAD #" + Number(pad_id) + " excluded.";
+    } else {
+        s.reference = wl::CoverText(plan, "the image's mean per channel");
+    }
+    s.verified = ready;
+    if (!use_saliency || !ready || tokens) WrappedMuted(s.reference);
+    if (!ready && !use_saliency) {
+        if (ui::SecondaryButton("Use saliency"))
+            ChangeSessionSettings([](core::StudioDebuggerConfig& c) { c.where_it_looks_method = core::WhereItLooksMethod::Saliency; });
+        return;
+    }
+
+    const auto key = SelectionKey(layer_capture_id_, selected_layer_sample_, s.target, use_saliency);
+    if (s.job.computing) {
+        if (s.job.cancel.load()) WrappedMuted("Stopping after the current pass...");
+        else {
+            if (ui::DangerButton("Stop")) s.job.cancel.store(true);
+            ImGui::SetItemTooltip("Discard this calculation after the current device pass.");
+            if (use_saliency) WrappedMuted("Computing the gradient...");
+            else WrappedMuted(std::to_string(s.done->load()) + " of " + std::to_string(s.total->load()) + " covered");
+        }
+        return;
+    }
     size_t elements = 1;
     for (size_t d : item_shape) elements *= d;
     const size_t chunk = std::clamp<size_t>(kChunkElements / std::max<size_t>(1, elements), 1, kOcclusionChunk);
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(DebuggerMuted(), *kind == occlusion::InputKind::Features ? "Replace with" : "Cover with");
-    ImGui::SameLine(110.0f);
-    WrappedText(wl::CoverText(plan, fill_source));
-
-    const std::string key = std::to_string(layer_capture_id_) + "/" +
-                            std::to_string(selected_layer_sample_) + "/" + std::to_string(s.target);
-    ImGui::Spacing();
-    if (s.computing) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(DebuggerAccentText(), "Computing");
-        ImGui::SameLine();
-        ImGui::Text("%zu of %zu forward passes", s.done->load(), s.total->load());
-        ImGui::SameLine(0.0f, 16.0f);
-        if (ui::DangerButton("Stop")) s.cancel->store(true);
-    } else {
-        const bool have = s.result_key == key;
-        if (ui::PrimaryButton(have ? "Compute again" : "Compute", !pieces.empty(), "Nothing in this input to cover")) {
-            s.computing = true;
-            s.error.clear();
-            s.done->store(0);
-            s.total->store(pieces.size());
-            s.cancel->store(false);
-            auto state = where_it_looks_;
-            auto result = std::make_shared<occlusion::Result>();
-            auto worker_plan = std::make_shared<occlusion::Plan>(plan);
-            auto error = std::make_shared<std::string>();
-            DataItemsJob items_job;
-            if (*kind == occlusion::InputKind::Features) {
-                const DataItemsStart start = data_items_callback_ ? data_items_callback_() : DataItemsStart{};
-                items_job = start.job;
-                if (!items_job) {
-                    s.computing = false;
-                    s.error = DataItemsNotStarted(start, "the feature means");
-                }
-            }
-            if (s.computing) {
-                const Tensor input_tensor = input->tensor;
-                const size_t item = selected_layer_sample_;
-                const int target = s.target;
-                AsyncTaskManager::Instance().RunAsync(
-                    "Studio Debugger: where it looks",
-                    [state, result, worker_plan, error, input_tensor, item, target, rule, pieces, chunk,
-                     items_job](LambdaTask&) {
-                        try {
-                            state->session->BindWorker();
-                            const Tensor one = ItemInput(input_tensor, item, worker_plan->kind);
-                            if (worker_plan->kind == occlusion::InputKind::Image) {
-                                // The fill: the image's mean per channel ([H, W, C] row-major).
-                                const auto v = HostRowMajor(one);
-                                const size_t c = worker_plan->sample_shape[2];
-                                std::vector<double> sum(c, 0.0);
-                                for (size_t i = 0; i < v.size(); ++i) sum[i % c] += v[i];
-                                worker_plan->fill.assign(c, 0.0f);
-                                for (size_t k = 0; k < c; ++k)
-                                    worker_plan->fill[k] = static_cast<float>(sum[k] / static_cast<double>(v.size() / c));
-                            } else if (worker_plan->kind == occlusion::InputKind::Features) {
-                                // Each feature's mean over up to 512 rows spread over the data.
-                                const DataItems rows = items_job(kFeatureMeanRows, [&] { return state->cancel->load(); });
-                                const auto& shape = rows.features.Shape();
-                                if (!rows.why.empty() || shape.size() != 2 || shape[1] != worker_plan->sample_shape[1])
-                                    throw std::runtime_error(rows.why.empty() ? "the feature means could not be read"
-                                                                              : rows.why);
-                                // Rows [N, F] row-major: ArrayFire (F, N); the mean over N.
-                                const af::array by_row =
-                                    af::moddims(rows.features.GetRowMajorFlatArray().as(f32),
-                                                static_cast<dim_t>(shape[1]), static_cast<dim_t>(shape[0]));
-                                worker_plan->fill = HostRowMajor(Tensor::FromRowMajorFlatArray(
-                                    af::flat(af::mean(by_row, 1)), {shape[1]}));
-                            }
-                            // Tokens set to the pad id stay inside the sentence:
-                            // every occluded copy reads the item's own length.
-                            const auto lengths = state->session->HoldSequenceLengths(one);
-                            *result = occlusion::Run(
-                                *state->session, one, *worker_plan, pieces, rule, target, chunk,
-                                [state](size_t done, size_t) { state->done->store(done); },
-                                [state] { return state->cancel->load(); });
-                        } catch (const std::exception& e) {
-                            *error = e.what();
-                        }
-                    },
-                    nullptr,
-                    [state, result, worker_plan, error, key, pieces, item_values](bool, const std::string&) {
-                        state->computing = false;
-                        if (!error->empty()) {
-                            state->error = *error;
-                            return;
-                        }
-                        if (result->cancelled) return;
-                        state->result_key = key;
-                        state->plan = *worker_plan;
-                        state->pieces = pieces;
-                        state->result = *result;
-                        state->item_values = item_values;
-                    });
-            }
+    size_t count = 0;
+    if (!use_saliency) {
+        if (tokens || features) count = item_values.size() - pads;
+        else {
+            const auto grid = occlusion::PatchGrid(plan);
+            count = grid.first * grid.second;
         }
-        WrappedMuted(wl::PassesText(plan, pieces.size(), chunk));
     }
-    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
-    if (s.result_key != key) return;
+    const bool retry = s.job.Retry(key);
+    if (retry) {
+        if (s.job.stopped) WrappedMuted("Stopped. No partial result was kept.");
+        else RenderEvaluationNotice("Explanation", s.job.error);
+    }
+    if (ui::PrimaryButton(retry ? "Retry" : s.job.result_key == key ? "Compute again" : "Compute",
+                          use_saliency || count > 0, "Nothing in this input to cover")) {
+        if (!use_saliency && features) plan.fill = history->reference.means;
+        if (tokens) plan.fill = {pad_id};
+        s.job.Start(key);
+        s.done->store(0);
+        s.total->store(count);
+        struct Work {
+            occlusion::Plan plan;
+            std::vector<occlusion::Piece> pieces;
+            occlusion::Result cover;
+            saliency::Result gradient;
+            std::string error;
+        };
+        auto work = std::make_shared<Work>();
+        work->plan = std::move(plan);
+        if (!use_saliency) work->pieces = occlusion::PiecesOf(work->plan, item_values, pad_id);
+        AsyncTaskManager::Instance().RunAsync(
+            "Studio Debugger: where it looks",
+            [state = where_it_looks_, work, use_saliency, input_tensor = input->tensor, item = selected_layer_sample_,
+             target = s.target, rule, chunk, embedding = first.module_index](LambdaTask&) {
+                try {
+                    if (state->job.cancel.load()) return;
+                    state->session->BindWorker();
+                    auto& p = work->plan;
+                    const Tensor one = ItemInput(input_tensor, item, p.kind);
+                    if (use_saliency) {
+                        work->gradient = saliency::Run(*state->session, one, p.kind, rule, target, embedding);
+                        return;
+                    }
+                    if (p.kind == occlusion::InputKind::Image) {
+                        const auto v = HostRowMajor(one);
+                        const size_t channels = p.sample_shape[2];
+                        std::vector<double> sum(channels, 0.0);
+                        for (size_t i = 0; i < v.size(); ++i) sum[i % channels] += v[i];
+                        for (double channel : sum) p.fill.push_back(static_cast<float>(channel / (v.size() / channels)));
+                    }
+                    const auto lengths = state->session->HoldSequenceLengths(one);
+                    work->cover = occlusion::Run(*state->session, one, p, work->pieces, rule, target, chunk,
+                        [state](size_t done, size_t) { state->done->store(done); },
+                        [state] { return state->job.cancel.load(); });
+                } catch (const std::exception& e) {
+                    work->error = e.what();
+                }
+            }, nullptr,
+            [state = where_it_looks_, work](bool ok, const std::string& failure) {
+                const auto reason = ok ? work->error : (failure.empty() ? "Calculation failed." : failure);
+                if (!state->job.Finish(work->cover.cancelled, reason)) return;
+                state->plan = std::move(work->plan);
+                state->pieces = std::move(work->pieces);
+                state->result = std::move(work->cover);
+                state->saliency = std::move(work->gradient);
+                if (state->pad && state->position < state->item_values.size() &&
+                    state->item_values[state->position] == *state->pad) {
+                    const auto& ids = state->item_values;
+                    state->position = std::find_if(ids.begin(), ids.end(),
+                        [&](float id) { return id != *state->pad; }) - ids.begin();
+                }
+            });
+        return;
+    }
+
+    WrappedFaint(use_saliency ? wl::SaliencyPassesText() : wl::PassesText(plan, count, chunk));
+    if (s.job.result_key != key) return;
+    if (use_saliency) {
+        RenderSaliency(*kind, item_values, pad_id, s.target_name, sample_texture, sample_width, sample_height);
+        return;
+    }
 
     // The result.
     const std::string target_name = names[static_cast<size_t>(s.target)];
     std::vector<std::string> piece_names;
     if (s.plan.kind == occlusion::InputKind::Tokens) {
-        for (float id : s.item_values) piece_names.push_back("#" + std::to_string(static_cast<long long>(id)));
+        for (size_t i = 0; i < item_values.size(); ++i)
+            piece_names.push_back("#" + Number(item_values[i]) + " at position " + std::to_string(i));
     } else if (s.plan.kind == occlusion::InputKind::Features) {
         for (size_t i = 0; i < s.item_values.size(); ++i) piece_names.push_back("feature " + std::to_string(i));
     }
     ImGui::Spacing();
-    WrappedText(wl::Headline(s.plan, s.pieces, s.result, target_name, piece_names));
-    const auto scaled = wl::Scaled(s.result.change);
+    if (s.result.change.empty() || s.result.change.size() != s.pieces.size()) {
+        WrappedMuted("No complete result. Compute this sample again.");
+        return;
+    }
+    WrappedText(wl::Headline(s.plan, s.pieces, s.result, target_name, piece_names, rule));
+    const auto scaled = *kind == occlusion::InputKind::Image ? wl::Scaled(s.result.change) : std::vector<float>{};
     const ui::Tokens& t = ui::CurrentTokens();
     const auto colour = [&](float v, float alpha) {
         ImVec4 c = ui::DivergingAt(t, v >= 0.0f ? 1.0f : -1.0f);
@@ -617,120 +731,23 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
             const size_t row = std::min(grid_rows - 1, static_cast<size_t>(std::max(0.0f, (m.y - at.y) / ch)));
             const size_t i = std::min(s.pieces.size() - 1, row * grid_columns + col);
             ImGui::SetTooltip("Covering %s: %s", wl::PieceText(s.plan, s.pieces[i], {}).c_str(),
-                              wl::ChangeText(s.result.change[i]).c_str());
+                              wl::ScoreText(s.result.change[i], rule, true).c_str());
         }
-    } else if (s.plan.kind == occlusion::InputKind::Tokens) {
-        // Every token as a chip in order; covered ones coloured by their change.
-        std::vector<int> piece_of(s.item_values.size(), -1);
-        for (size_t i = 0; i < s.pieces.size(); ++i) piece_of[s.pieces[i].position] = static_cast<int>(i);
-        const float pad_x = 8.0f, pad_y = 4.0f;
-        for (size_t p = 0; p < s.item_values.size(); ++p) {
-            if (piece_of[p] < 0) continue;  // padding
-            const std::string text = piece_names[p];
-            const ImVec2 size(ImGui::CalcTextSize(text.c_str()).x + pad_x * 2, ImGui::GetTextLineHeight() + pad_y * 2);
-            SameLineIfFits(size.x, 6.0f);
-            ImGui::PushID(static_cast<int>(p));
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton("##token", size);
-            const size_t i = static_cast<size_t>(piece_of[p]);
-            dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), DebuggerU32(DebuggerFaint(), 0.25f), 4.0f);
-            dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), colour(scaled[i], 0.9f), 4.0f);
-            dl->AddText(ImVec2(at.x + pad_x, at.y + pad_y), DebuggerU32(DebuggerBright()), text.c_str());
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Token %zu (id %s): %s when replaced", p, text.c_str() + 1,
-                                  wl::ChangeText(s.result.change[i]).c_str());
-            ImGui::PopID();
-        }
-        ImGui::NewLine();
-        WrappedMuted("Tokens are shown by their id in the vocabulary; padding is left out.");
     } else {
-        if (ImGui::BeginTable("##WhereItLooksFeatures", 4, ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("Feature");
-            ImGui::TableSetupColumn("Value");
-            ImGui::TableSetupColumn("Score change when replaced", ImGuiTableColumnFlags_WidthFixed, 420.0f);
-            ImGui::TableSetupColumn("Change");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < s.pieces.size(); ++i) {
-                const size_t p = s.pieces[i].position;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(piece_names[p].c_str());
-                ImGui::TableNextColumn();
-                ImGui::Text("%.4g", s.item_values[p]);
-                ImGui::TableNextColumn();
-                const ImVec2 at = ImGui::GetCursorScreenPos();
-                const float width = 420.0f, mid = at.x + width * 0.5f, hh = ImGui::GetTextLineHeight();
-                ImGui::Dummy(ImVec2(width, hh));
-                dl->AddRectFilled(at, ImVec2(at.x + width, at.y + hh), DebuggerU32(DebuggerFaint(), 0.2f), 3.0f);
-                const float len = width * 0.5f * std::fabs(scaled[i]);
-                const float x0 = scaled[i] < 0.0f ? mid - len : mid, x1 = scaled[i] < 0.0f ? mid : mid + len;
-                dl->AddRectFilled(ImVec2(x0, at.y), ImVec2(x1, at.y + hh), colour(scaled[i] < 0 ? -1.0f : 1.0f, 1.0f), 3.0f);
-                dl->AddLine(ImVec2(mid, at.y - 2), ImVec2(mid, at.y + hh + 2), DebuggerU32(DebuggerMuted(), 0.8f));
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(wl::ChangeText(s.result.change[i]).c_str());
-            }
-            ImGui::EndTable();
-        }
+        std::vector<double> values(item_values.size(), 0.0);
+        for (size_t i = 0; i < s.pieces.size(); ++i) values[s.pieces[i].position] = s.result.change.at(i);
+        if (DrawPositions(item_values, route.pad, values, rule, false, false, s.position))
+            show_inspector_ = inspector_pending_ = true;
     }
-    ImGui::Spacing();
-    DrawDivergingLegend("lowers " + target_name, "raises");
-    WrappedMuted("Blue: covering it lowers the score, so the model relies on it. Red: covering it raises the score. "
-                 "Scores come from the evaluation pass (dropout off, BatchNorm on its running statistics).");
+    DrawDivergingLegend("Lower", "Higher");
+    WrappedMuted("Blue lowers the chosen score when covered. Red raises it. Probability changes are in percentage points (pp).");
 }
 
 void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::vector<float>& item_values,
                                          float pad_id, const std::string& target_name, uint32_t sample_texture,
                                          int sample_width, int sample_height) {
     WhereItLooksState& s = *where_it_looks_;
-    const CapturedLayer& first = layer_capture_->Layers().front();
-    const CapturedTensor* input = first.Find(CapturedTensorRole::Input);
-    const lv::OutputRule rule = lv::OutputRuleFromKey(ShownSampleFacts().output_rule);
     const bool times_input = CaptureSettings().saliency_show == core::SaliencyShow::TimesInput;
-    const std::string key = std::to_string(layer_capture_id_) + "/" +
-                            std::to_string(selected_layer_sample_) + "/" + std::to_string(s.target);
-
-    ImGui::Spacing();
-    if (s.computing) {
-        ImGui::TextColored(DebuggerAccentText(), "Computing");
-    } else {
-        if (ui::PrimaryButton(s.saliency_key == key ? "Compute again" : "Compute")) {
-            s.computing = true;
-            s.error.clear();
-            auto state = where_it_looks_;
-            auto result = std::make_shared<saliency::Result>();
-            auto error = std::make_shared<std::string>();
-            const Tensor input_tensor = input->tensor;
-            const size_t item = selected_layer_sample_;
-            const int target = s.target;
-            const size_t embedding_layer = first.module_index;
-            AsyncTaskManager::Instance().RunAsync(
-                "Studio Debugger: saliency",
-                [state, result, error, input_tensor, item, target, rule, kind, embedding_layer](LambdaTask&) {
-                    try {
-                        state->session->BindWorker();
-                        *result = saliency::Run(*state->session, ItemInput(input_tensor, item, kind), kind, rule,
-                                                target, embedding_layer);
-                    } catch (const std::exception& e) {
-                        *error = e.what();
-                    }
-                },
-                nullptr,
-                [state, result, error, key](bool, const std::string&) {
-                    state->computing = false;
-                    if (!error->empty()) {
-                        state->error = *error;
-                        return;
-                    }
-                    state->saliency_key = key;
-                    state->saliency = std::move(*result);
-                });
-        }
-        ImGui::SameLine(0.0f, 12.0f);
-        WrappedMuted(wl::SaliencyPassesText());
-    }
-    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
-    if (s.saliency_key != key) return;
-
     // The result: one value per pixel, token or feature.
     const saliency::Result& r = s.saliency;
     const auto& values = times_input ? r.times_input : r.size;
@@ -738,7 +755,7 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
     std::vector<size_t> considered;
     if (kind == occlusion::InputKind::Tokens) {
         for (size_t p = 0; p < item_values.size(); ++p) {
-            piece_names.push_back("#" + std::to_string(static_cast<long long>(item_values[p])));
+            piece_names.push_back("#" + Number(item_values[p]) + " at position " + std::to_string(p));
             if (item_values[p] != pad_id) considered.push_back(p);
         }
     } else if (kind == occlusion::InputKind::Features) {
@@ -746,7 +763,8 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
     }
     ImGui::Spacing();
     WrappedText(wl::SaliencyHeadline(kind, r, times_input, considered, target_name, piece_names));
-    const auto scaled = times_input ? wl::Scaled(values) : wl::ScaledSize(values);
+    const auto scaled = kind != occlusion::InputKind::Image ? std::vector<float>{}
+                        : times_input ? wl::Scaled(values) : wl::ScaledSize(values);
     const ui::Tokens& t = ui::CurrentTokens();
     const auto colour = [&](float v, float alpha) {
         ImVec4 c = times_input ? ui::DivergingAt(t, v >= 0.0f ? 1.0f : -1.0f) : ui::HeatAt(t, v);
@@ -781,63 +799,12 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
         }
         WrappedMuted(times_input ? "Gradient \xC3\x97 input per pixel, summed over the channels."
                                  : "Gradient size per pixel: the largest over its channels.");
-    } else if (kind == occlusion::InputKind::Tokens && values.size() == item_values.size()) {
-        const float pad_x = 8.0f, pad_y = 4.0f;
-        for (size_t p : considered) {
-            const std::string& text = piece_names[p];
-            const ImVec2 size(ImGui::CalcTextSize(text.c_str()).x + pad_x * 2, ImGui::GetTextLineHeight() + pad_y * 2);
-            SameLineIfFits(size.x, 6.0f);
-            ImGui::PushID(static_cast<int>(p));
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton("##token", size);
-            dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), DebuggerU32(DebuggerFaint(), 0.25f), 4.0f);
-            dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), colour(scaled[p], 0.9f), 4.0f);
-            dl->AddText(ImVec2(at.x + pad_x, at.y + pad_y), DebuggerU32(DebuggerBright()), text.c_str());
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Token %zu (id %s): %s", p, text.c_str() + 1,
-                                  wl::SaliencyValueText(values[p], times_input).c_str());
-            ImGui::PopID();
-        }
-        ImGui::NewLine();
-        WrappedMuted(times_input ? "Each chip: the gradient \xC2\xB7 the token's embedding. Tokens by their id; padding left out."
-                                 : "Each chip: the length of the gradient at the token's embedding. Tokens by their id; "
-                                   "padding left out.");
-    } else if (kind == occlusion::InputKind::Features && values.size() == item_values.size()) {
-        if (ImGui::BeginTable("##SaliencyFeatures", 4, ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("Feature");
-            ImGui::TableSetupColumn("Value");
-            ImGui::TableSetupColumn(times_input ? "Gradient \xC3\x97 value" : "Gradient size",
-                                    ImGuiTableColumnFlags_WidthFixed, 420.0f);
-            ImGui::TableSetupColumn("");
-            ImGui::TableHeadersRow();
-            for (size_t i = 0; i < values.size(); ++i) {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(piece_names[i].c_str());
-                ImGui::TableNextColumn();
-                ImGui::Text("%.4g", item_values[i]);
-                ImGui::TableNextColumn();
-                const ImVec2 at = ImGui::GetCursorScreenPos();
-                const float width = 420.0f, hh = ImGui::GetTextLineHeight();
-                ImGui::Dummy(ImVec2(width, hh));
-                dl->AddRectFilled(at, ImVec2(at.x + width, at.y + hh), DebuggerU32(DebuggerFaint(), 0.2f), 3.0f);
-                if (times_input) {
-                    const float mid = at.x + width * 0.5f, len = width * 0.5f * std::fabs(scaled[i]);
-                    const float x0 = scaled[i] < 0.0f ? mid - len : mid, x1 = scaled[i] < 0.0f ? mid : mid + len;
-                    dl->AddRectFilled(ImVec2(x0, at.y), ImVec2(x1, at.y + hh), colour(scaled[i] < 0 ? -1.0f : 1.0f, 1.0f), 3.0f);
-                    dl->AddLine(ImVec2(mid, at.y - 2), ImVec2(mid, at.y + hh + 2), DebuggerU32(DebuggerMuted(), 0.8f));
-                } else {
-                    dl->AddRectFilled(at, ImVec2(at.x + width * scaled[i], at.y + hh), colour(scaled[i], 1.0f), 3.0f);
-                }
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(wl::SaliencyValueText(values[i], times_input).c_str());
-            }
-            ImGui::EndTable();
-        }
+    } else if (DrawPositions(item_values, s.pad, values, lv::OutputRule::Unknown, true, times_input, s.position)) {
+        show_inspector_ = inspector_pending_ = true;
     }
     ImGui::Spacing();
     if (times_input) {
-        DrawDivergingLegend("lowers " + target_name, "raises");
+        DrawDivergingLegend("Negative", "Positive");
         WrappedMuted("Blue: this element pulls the score down. Red: it pushes the score up. From the evaluation pass "
                      "(dropout off, BatchNorm on its running statistics).");
     } else {
@@ -845,6 +812,61 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
         WrappedMuted("Bright: a small change here moves the score most. The size says nothing about the direction; "
                      "Gradient \xC3\x97 input does.");
     }
+}
+
+void StudioDebuggerPanel::RenderWhereInspector() {
+    ImGui::SeparatorText("Where it looks");
+    if (const auto issue = WhereGraphIssue(); !issue.empty()) {
+        WrappedMuted(issue);
+        return;
+    }
+    const auto& s = *where_it_looks_;
+    const auto settings = CaptureSettings();
+    const bool gradient = settings.where_it_looks_method == core::WhereItLooksMethod::Saliency;
+    if (s.capture_id != layer_capture_id_ || !EvalModelOutput() || s.target < 0 || !s.unavailable.empty()) {
+        WrappedMuted("Select a captured sample and output in Workspace.");
+        return;
+    }
+    const auto key = SelectionKey(layer_capture_id_, selected_layer_sample_, s.target, gradient);
+    WrappedMuted(s.context);
+    WrappedText(s.target_name + (gradient ? "   Saliency" : "   Occlusion"));
+    if (s.job.result_key != key) {
+        if (s.job.computing) WrappedMuted(s.job.cancel.load() ? "Stopping..." : "Computing...");
+        else if (s.job.selection == key && s.job.stopped) WrappedMuted("Stopped. Retry this selection in Workspace.");
+        else if (s.job.selection == key && !s.job.error.empty()) WrappedMuted("Calculation failed. Review the error in Workspace.");
+        else if (!s.verified && !gradient) WrappedMuted(s.reference);
+        else WrappedMuted("Choose Compute to explain this output.");
+        return;
+    }
+    const auto i = s.position;
+    if (s.plan.kind == occlusion::InputKind::Image) {
+        WrappedMuted(gradient ? wl::SaliencyInspectorHint() : wl::InspectorHint());
+        return;
+    }
+    if (i >= s.item_values.size() || (s.pad && s.item_values[i] == *s.pad)) return;
+    ImGui::Separator();
+    WrappedText(PositionName(i, s.item_values[i], s.pad.has_value()));
+    if (gradient) {
+        const bool product = settings.saliency_show == core::SaliencyShow::TimesInput;
+        const auto& values = product ? s.saliency.times_input : s.saliency.size;
+        if (i >= values.size()) return;
+        WrappedMuted(product ? (s.pad ? "Gradient dot embedding" : "Gradient \xC3\x97 input") : "Gradient size");
+        WrappedText(Number(values[i]));
+        WrappedMuted(s.pad ? "Measured at the embedding output. Token IDs are discrete."
+                            : "Measured at the captured input. No replacement was made.");
+    } else {
+        const auto found = std::find_if(s.pieces.begin(), s.pieces.end(), [i](const auto& p) { return p.position == i; });
+        if (found == s.pieces.end()) return;
+        const auto rule = lv::OutputRuleFromKey(ShownSampleFacts().output_rule);
+        const double change = s.result.change.at(found - s.pieces.begin());
+        WrappedMuted(s.pad ? "Replaced with PAD #" + Number(*s.pad) : "Training mean   " + Number(s.plan.fill.at(i)));
+        WrappedText("Original   " + wl::ScoreText(s.result.baseline, rule, false));
+        WrappedText("Replaced   " + wl::ScoreText(s.result.baseline + change, rule, false));
+        WrappedText("Change   " + wl::ScoreText(change, rule, true));
+    }
+    ImGui::Separator();
+    if (!gradient || s.pad || !s.verified) WrappedMuted(s.reference);
+    if (layer_capture_label_ == kLocalDebugCaptureLabel) WrappedMuted("Local Debug uses starting weights.");
 }
 
 }  // namespace cyxwiz

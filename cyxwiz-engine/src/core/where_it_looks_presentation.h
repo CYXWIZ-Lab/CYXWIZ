@@ -9,10 +9,38 @@
 #include "occlusion.h"
 #include "saliency.h"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
+namespace cyxwiz { struct RecordedNode; }
 namespace cyxwiz::where_it_looks {
+
+// Only the cancellation flag crosses threads. The UI starts one calculation
+// at a time and decides whether its completion is still publishable.
+struct Calculation {
+    std::atomic<bool> cancel{false};
+    bool computing = false, stopped = false;
+    std::string selection, result_key, error;
+    void Start(const std::string& key);
+    bool Finish(bool cancelled, const std::string& failure);
+    bool Retry(const std::string& key) const {
+        return selection == key && (stopped || !error.empty());
+    }
+};
+
+// A matching first module is required. The recording owns the input kind.
+// Only the matching tokenizer can authorize exclusion by pad ID.
+struct InputRoute {
+    std::optional<occlusion::InputKind> kind;
+    std::optional<float> pad;
+    std::string problem;
+};
+InputRoute ResolveInput(const std::vector<size_t>& shape, const RecordedNode* first,
+                        const TrainingConfiguration& config);
+std::string ScoreText(double value, layer_view::OutputRule rule, bool change);
+std::vector<float> PositionScale(const std::vector<double>& values, const std::vector<float>& inputs,
+                                 std::optional<float> pad, bool magnitude);
 
 // One choice under "Explain": the predicted class, the true class, or
 // another output.
@@ -42,13 +70,10 @@ std::vector<float> Scaled(const std::vector<double>& change);
 std::string PieceText(const occlusion::Plan& plan, const occlusion::Piece& piece,
                       const std::vector<std::string>& piece_names);
 
-// "Covering rows 16-27, columns 24-35 lowers P(cat) most: 0.940 to 0.531."
+// Label the strongest decrease using the output rule's own units.
 std::string Headline(const occlusion::Plan& plan, const std::vector<occlusion::Piece>& pieces,
                      const occlusion::Result& result, const std::string& target_name,
-                     const std::vector<std::string>& piece_names);
-
-// "-0.409": a change for the hover and the feature rows.
-std::string ChangeText(double change);
+                     const std::vector<std::string>& piece_names, layer_view::OutputRule rule);
 
 // The Inspector's note for the view.
 const std::string& InspectorHint();

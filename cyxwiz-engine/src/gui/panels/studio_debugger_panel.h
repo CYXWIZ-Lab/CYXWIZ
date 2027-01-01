@@ -92,8 +92,8 @@ public:
 
     void SetRunDebugCallback(RunDebugCallback callback) { run_debug_callback_ = std::move(callback); }
     // Items from the graph's data, prepared as validation sees them, in the
-    // model's input layout: `count` of them spread over the data (Where it
-    // looks' feature means, TOFIX178 6.3b; Top images, 6.3e). Called on the
+    // model's input layout, spread over the data for Top images and Embedding.
+    // Training references are saved separately at capture. Called on the
     // UI thread with the graph frozen; the job runs on a worker (`why` set
     // when the items cannot be read). An empty job: the canvas does not
     // compile cleanly, or its data is being loaded first (`loading` names it:
@@ -366,6 +366,8 @@ private:
     // prediction for the picked item, and occlusion.
     void ModelInputsLoaded(const std::string& failed);
     void UpdateLayerModelSession();
+    void RenderWhereInspector();
+    std::string WhereGraphIssue();
     void RenderWhereItLooks(uint32_t sample_texture, int sample_width, int sample_height);
     // The shown capture's rebuilt model; null while it is built or when it cannot be.
     std::shared_ptr<DebugModelSession> LayerModelSession() const;
