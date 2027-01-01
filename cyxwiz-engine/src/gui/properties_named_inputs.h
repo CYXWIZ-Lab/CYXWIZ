@@ -10,6 +10,8 @@
 #include "properties.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gui {
 
@@ -18,6 +20,17 @@ struct NamedInputsState {
     int refused_pin = -1;  // -1: "Add input"
     std::string refusal;
 };
+
+// What puts a source on a row: the node's input pins in their order, and the
+// links on them. Compare it with the last frame's and read the context again
+// when it differs: a name left out of a list typed into the settings moves the
+// inputs after it up without a link coming or going.
+struct InputWiring {
+    std::vector<int> pins;
+    std::vector<std::pair<int, int>> links;  // source node, input pin
+    bool operator==(const InputWiring&) const = default;
+};
+InputWiring InputWiringOf(const NodeEditor& editor, const MLNode& node);
 
 // The list as it is now. `context`: the node's neighbours in the executable
 // graph (NodeEditor::GetDataStepContext).

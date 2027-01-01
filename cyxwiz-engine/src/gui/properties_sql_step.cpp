@@ -151,21 +151,18 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         view.loaded_query = query;
     }
 
-    // Neighbours: refresh every 2 s, when a run ends and when a link to the
-    // step changes (a link dropped on a pin shows at once).
+    // Neighbours: refresh every 2 s, when a run ends and when the step's links
+    // or inputs change (a link dropped on a pin shows at once).
     const bool running = node_editor_ && node_editor_->IsDataPipelineRunning();
     const double now = ImGui::GetTime();
-    std::vector<std::pair<int, int>> wires;
-    if (node_editor_) {
-        for (const auto& link : node_editor_->GetLinks())
-            if (link.to_node == node.id) wires.emplace_back(link.from_node, link.to_pin);
-    }
+    InputWiring wiring;
+    if (node_editor_) wiring = InputWiringOf(*node_editor_, node);
     if (node_editor_ && (view.context_time < 0.0 || now - view.context_time > 2.0 || (view.was_running && !running) ||
-                         wires != view.wires)) {
+                         wiring != view.wiring)) {
         view.context = node_editor_->GetDataStepContext(node.id);
         view.context_time = now;
     }
-    view.wires = std::move(wires);
+    view.wiring = std::move(wiring);
     view.was_running = running;
 
     const auto* previous = FactsFor(node_editor_, node.id);

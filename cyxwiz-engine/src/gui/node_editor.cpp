@@ -2709,13 +2709,11 @@ void NodeEditor::HandleInteractions() {
     if (ImNodes::IsLinkCreated(&from_node, &from_pin, &to_node, &to_pin)) {
         // Validate the link before creating it
         std::string error_message;
-        const bool crosses_boundary = detail::CrossesExpandedSubgraphBoundary(from_node, to_node, subgraphs_);
         const bool free_pin = cyxwiz::NodeOfFreeInputPin(to_pin) >= 0;
-        if (crosses_boundary) error_message = "Collapse the subgraph before changing external connections.";
-        else if (free_pin) error_message = LinkToNewNamedInput(from_node, from_pin, to_node);
+        if (free_pin) error_message = LinkToNewNamedInput(from_node, from_pin, to_node);
         if (free_pin && error_message.empty()) {
             // The new input and its link are in the graph.
-        } else if (!free_pin && !crosses_boundary && ValidateLink(from_pin, to_pin, error_message)) {
+        } else if (!free_pin && ValidateLink(from_pin, to_pin, error_message)) {
             SaveUndoState();  // Save state before creating link
 
             NodeLink link;
@@ -2731,7 +2729,7 @@ void NodeEditor::HandleInteractions() {
         } else {
             spdlog::warn("Link validation failed: {}", error_message);
             // Link creation blocked - dialog may have been triggered if shape mismatch
-            if (free_pin || (!crosses_boundary && !StateLinkRefusalFor(from_pin, to_pin).empty())) {
+            if (free_pin || error_message == StateLinkRefusalFor(from_pin, to_pin)) {
                 link_refusal_text_ = error_message;
                 link_refusal_until_ = ImGui::GetTime() + 8.0;
             }

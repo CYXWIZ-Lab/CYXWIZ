@@ -80,29 +80,34 @@ std::string NodeEditor::RemoveNamedInput(int node_id, size_t index) {
     return {};
 }
 
-std::string NodeEditor::LinkToNewNamedInput(int from_node, int from_pin, int to_node) {
-    MLNode* node = FindNodeById(to_node);
+NodeEditor::NewNamedInput NodeEditor::NewNamedInputFor(int from_pin, int to_node) const {
+    NewNamedInput added{};
+    const MLNode* node = FindNodeById(to_node);
     const auto* inputs = node ? cyxwiz::NamedInputsOf(node->type) : nullptr;
-    if (!inputs) return kNotOnCanvas;
-    // The link can only be checked against a pin that is there, so the input
-    // is added first and taken back when the link is refused.
-    GraphSnapshot before = CaptureSnapshot();
-    const MLNode as_it_was = *node;
-    const int next_pin_id = next_pin_id_;
-    std::string why = cyxwiz::AddNamedInput(node->parameters, *inputs);
-    if (why.empty()) {
-        (void)SyncNamedInputPins(*node, next_pin_id_);
-        (void)ValidateLink(from_pin, node->inputs.back().id, why);
+    const auto [from, source] = FindPinAndNode(from_pin);
+    if (!inputs || !source) {
+        added.refusal = kNotOnCanvas;
+        return added;
     }
-    if (!why.empty()) {
-        *node = as_it_was;
-        next_pin_id_ = next_pin_id;
-        RebuildPinLookup();
-        return why;
-    }
-    PushUndoSnapshot(std::move(before));
-    CreateLink(from_pin, node->inputs.back().id, from_node, to_node);
-    spdlog::info("Added input '{}' to '{}' with link {}", node->inputs.back().name, node->name, links_.back().id);
+    // The link is checked against the pin it would get, on a copy of the node.
+    added.node = *node;
+    added.next_pin_id = next_pin_id_;
+    added.refusal = cyxwiz::AddNamedInput(added.node.parameters, *inputs);
+    if (!added.refusal.empty()) return added;
+    (void)SyncNamedInputPins(added.node, added.next_pin_id);
+    added.refusal = LinkRefusal(*from, *source, added.node, added.node.inputs.back());
+    return added;
+}
+
+std::string NodeEditor::LinkToNewNamedInput(int from_node, int from_pin, int to_node) {
+    NewNamedInput added = NewNamedInputFor(from_pin, to_node);
+    if (!added.refusal.empty()) return added.refusal;
+    SaveUndoState();
+    MLNode& node = *FindNodeById(to_node);
+    node = std::move(added.node);
+    next_pin_id_ = added.next_pin_id;
+    CreateLink(from_pin, node.inputs.back().id, from_node, to_node);
+    spdlog::info("Added input '{}' to '{}' with link {}", node.inputs.back().name, node.name, links_.back().id);
     NamedInputsChanged();
     return {};
 }

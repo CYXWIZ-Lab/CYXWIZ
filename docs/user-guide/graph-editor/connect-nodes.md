@@ -141,8 +141,11 @@ you let go, for example: "State takes the fitted values of a Standard
 Scaler, not rows. Link the State output of the Standard Scaler that fits on
 the training rows."
 
-A link that is refused on a **free pin** also says why on the canvas, for a
-few seconds after you let go. No input is added.
+A link that a **free pin** cannot take also says why, for any rule it
+breaks: while you drag over the pin ("**Cannot link**") and for a few seconds
+after you let go (a link from the step's own output only while you drag). No
+input is added. When the link can go there, the pin says "Drop a link here to
+add an input" instead.
 
 When a link breaks another rule, it snaps back. The canvas shows no
 message. The reason is written only to the log:

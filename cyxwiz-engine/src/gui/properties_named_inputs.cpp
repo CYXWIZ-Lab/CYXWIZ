@@ -34,6 +34,15 @@ const cyxwiz::PipelineNodeRunFacts* CurrentFacts(const NodeEditor& editor, int i
 }
 }  // namespace
 
+InputWiring InputWiringOf(const NodeEditor& editor, const MLNode& node) {
+    InputWiring wiring;
+    wiring.pins.reserve(node.inputs.size());
+    for (const auto& pin : node.inputs) wiring.pins.push_back(pin.id);
+    for (const auto& link : editor.GetLinks())
+        if (link.to_node == node.id) wiring.links.emplace_back(link.from_node, link.to_pin);
+    return wiring;
+}
+
 cyxwiz::named_inputs::View NamedInputsView(const NodeEditor& editor, const MLNode& node,
                                            const cyxwiz::NamedInputsDefinition& inputs,
                                            const NodeEditor::DataStepContext& context) {

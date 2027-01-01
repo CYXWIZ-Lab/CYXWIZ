@@ -12,7 +12,6 @@
 #include "table_grid.h"
 
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace gui {
@@ -27,11 +26,11 @@ struct Properties::SqlStepView {
     bool about_open = false;
 
     // Neighbours in the executable graph, refreshed every 2 s, after a run and
-    // when a link to the step comes or goes.
+    // when a link to the step or one of its inputs comes or goes.
     NodeEditor::DataStepContext context;
     double context_time = -1.0;
     bool was_running = false;
-    std::vector<std::pair<int, int>> wires;  // source node, input pin id
+    InputWiring wiring;
     NamedInputsState inputs;
 
     // First rows of the output, read from the registry once per run.

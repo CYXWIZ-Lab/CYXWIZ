@@ -80,8 +80,10 @@ You do not add the node to any of those surfaces by hand.
    the edits with their undo steps then follow from it; `kSqlNamedInputs` in
    `core/sql_step_contract.h` is the example. The **Inputs** list in
    Properties is `RenderNamedInputs` (`gui/properties_named_inputs.h`); a
-   node's own panel calls it, and the generic panel does not yet. Plugins
-   cannot declare named inputs.
+   node's own panel calls it, and the generic panel does not yet. The panel
+   keeps the node's neighbours between frames and reads them again when
+   `InputWiringOf` gives a different answer. Plugins cannot declare named
+   inputs.
 4. **Give it an import name.** Patterns and other files that name node
    types by string resolve them through one table,
    `kNodeTypeImportNames` in

@@ -10090,7 +10090,8 @@ target_compile_definitions(test_sql_step_presentation PRIVATE
 set_target_properties(test_sql_step_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME SqlStepPresentation COMMAND test_sql_step_presentation)
 
-# Inputs a user adds, names and removes: names, pins and Properties rows
+# Inputs a user adds, names and removes: names, pins, Properties rows and the
+# canvas's own edits and link drag, with headless ImGui input.
 add_executable(test_named_inputs tests/test_named_inputs.cpp)
 target_link_libraries(test_named_inputs PRIVATE cyxwiz-engine-lib)
 target_include_directories(test_named_inputs PRIVATE src)
