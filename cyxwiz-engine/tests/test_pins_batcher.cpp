@@ -9,10 +9,14 @@
 #include "oracle/oracle_test.h"
 
 #include "core/missing_values.h"
+#include "core/paired_speech_text.h"
 #include "core/pins_batcher.h"
 #include "core/table_row_facts.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <numeric>
 #include <set>
@@ -416,6 +420,293 @@ void TestTypeFromOutside() {
     TypesOfData::Instance().RemoveByProvider("test");
 }
 
+// Random tables, pins, parts and orders against the cells themselves: each row
+// of each batch is read again from the table, one cell at a time.
+struct Random {
+    uint32_t state;
+    // xorshift32, so a run that fails can be made again from its number.
+    int Below(int most) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<int>(state % static_cast<uint32_t>(std::max(1, most)));
+    }
+};
+
+struct AnyColumn {
+    std::string name;
+    Column cells;
+    std::vector<std::string> as;  // the types that read it
+    std::vector<double> numbers;  // a row's number
+    std::vector<std::string> names;  // a row's name, or its text
+    std::vector<std::vector<double>> lists;
+};
+
+AnyColumn MakeColumn(Random& random, size_t at, int rows) {
+    AnyColumn made;
+    made.name = "c" + std::to_string(at) + std::string(std::array{"", " two", ",;:()\"", "\xC3\xA9"}[static_cast<size_t>(random.Below(4))]);
+    const int kind = random.Below(8);
+    const char* const letters[] = {"a", "b", "\xC3\xA9", "Z", " ", "\xE2\x82\xAC"};
+    for (int i = 0; i < rows; ++i) {
+        const int value = random.Below(5) - 1;
+        made.numbers.push_back(kind == 0 ? value + 0.25 : kind == 4 ? value > 1 : value);
+        std::string text = "x";
+        for (int k = random.Below(6); k > 0; --k) text += letters[random.Below(6)];
+        made.names.push_back(kind == 5 || kind == 2 ? std::string(1, static_cast<char>('p' + random.Below(4))) : text);
+        std::vector<double> list(static_cast<size_t>(1 + random.Below(5)));
+        for (double& number : list) number = random.Below(9) - 4;
+        made.lists.push_back(std::move(list));
+    }
+    const auto cells = [&](const auto& values, auto like) {
+        std::vector<std::optional<decltype(like)>> out;
+        for (const auto& value : values) out.emplace_back(static_cast<decltype(like)>(value));
+        return out;
+    };
+    const auto written = [](double number) {
+        char word[32];
+        std::snprintf(word, sizeof(word), "%g", number);
+        return std::string(word);
+    };
+    std::vector<std::optional<std::string>> words;
+    switch (kind) {
+        case 0: made.cells = Reals(cells(made.numbers, 0.0)); made.as = {kNumbersType}; break;
+        case 1: made.cells = Whole(cells(made.numbers, int64_t{0})); made.as = {kNumbersType, kCategoryType}; break;
+        case 2: made.cells = Names(cells(made.names, std::string())); made.as = {kCategoryType, kTextType}; break;
+        case 3:
+            for (const double number : made.numbers) words.push_back(written(number));
+            made.cells = Texts(words);
+            made.as = {kNumbersType};
+            break;
+        case 4: made.cells = Flags(cells(made.numbers, false)); made.as = {kNumbersType}; break;
+        case 5:
+        case 6: made.cells = Texts(cells(made.names, std::string())); made.as = kind == 5 ? std::vector<std::string>{kCategoryType, kTextType} : std::vector<std::string>{kTextType}; break;
+        default:
+            if (random.Below(2)) {
+                std::vector<std::optional<std::vector<double>>> lists(made.lists.begin(), made.lists.end());
+                made.cells = Lists<arrow::DoubleBuilder, double>(lists);
+            } else {
+                for (const auto& list : made.lists) {
+                    std::string cell = "[";
+                    for (const double number : list) cell += (cell.size() > 1 ? ", " : "") + written(number);
+                    words.push_back(cell + "]");
+                }
+                made.cells = Texts(words);
+            }
+            made.as = {kNumberListType};
+    }
+    if (rows > 0 && random.Below(2)) made.cells = InChunks(made.cells, 1 + random.Below(7));
+    return made;
+}
+
+// A text as it is counted: without the blanks at its ends, in small letters.
+std::string AsCounted(const std::string& text) {
+    std::string lower = text.substr(0, text.find_last_not_of(' ') + 1);
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return lower;
+}
+
+// What is wrong with a pass over the batches of `seed`; empty: nothing.
+std::string AgainstTheCells(uint32_t seed) {
+    Random random{seed * 2654435761u + 1};
+    for (int i = 0; i < 4; ++i) random.Below(2);
+    const int sizes[] = {1, 2, 5, 17, 40};
+    const int rows = sizes[random.Below(5)];
+    std::vector<AnyColumn> columns;
+    std::vector<std::pair<std::string, Column>> cells;
+    for (int c = 2 + random.Below(6); c > 0; --c) {
+        columns.push_back(MakeColumn(random, columns.size(), rows));
+        cells.emplace_back(columns.back().name, columns.back().cells);
+    }
+    const auto table = TableOf(cells);
+    std::vector<int8_t> parts;
+    for (int i = 0; i < rows; ++i) parts.push_back(static_cast<int8_t>(i == 0 ? 0 : std::array{0, 0, 0, 1, 2, -1, 9}[static_cast<size_t>(random.Below(7))]));
+
+    std::vector<DataPin> pins;
+    std::vector<std::vector<size_t>> read;  // each pin's columns
+    for (int p = 1 + random.Below(5); p > 0; --p) {
+        DataPin pin;
+        pin.name = "pin " + std::to_string(pins.size());
+        const size_t first = static_cast<size_t>(random.Below(static_cast<int>(columns.size())));
+        pin.type = columns[first].as[static_cast<size_t>(random.Below(static_cast<int>(columns[first].as.size())))];
+        std::vector<size_t> of = {first};
+        if (pin.type == kNumbersType)
+            for (size_t c = 0; c < columns.size(); ++c)
+                if (c != first && random.Below(2) && std::count(columns[c].as.begin(), columns[c].as.end(), kNumbersType) > 0) of.insert(of.begin() + random.Below(static_cast<int>(of.size()) + 1), c);
+        if (pin.type == kTextType || pin.type == kNumberListType) {
+            if (random.Below(3) == 0) pin.cut_after = 1 + random.Below(3);
+            const auto type = TypesOfData::Instance().Find(pin.type);
+            if (random.Below(2)) pin.shorter_rows = type->shorter_rows[static_cast<size_t>(random.Below(static_cast<int>(type->shorter_rows.size())))].id;
+        }
+        const auto type = TypesOfData::Instance().Find(pin.type);
+        if (random.Below(3) == 0) pin.stored_as = type->stored_as[static_cast<size_t>(random.Below(static_cast<int>(type->stored_as.size())))];
+        for (const size_t c : of) pin.columns.push_back(columns[c].name);
+        // A category only Validation or Test hold is refused, so these tables have none.
+        if (pin.type == kCategoryType) {
+            std::set<std::string> known;
+            for (int i = 0; i < rows; ++i)
+                if (parts[static_cast<size_t>(i)] == 0) known.insert(columns[first].cells->type()->id() == arrow::Type::INT64 ? std::to_string(columns[first].numbers[static_cast<size_t>(i)]) : columns[first].names[static_cast<size_t>(i)]);
+            for (int i = 0; i < rows; ++i)
+                if (!known.count(columns[first].cells->type()->id() == arrow::Type::INT64 ? std::to_string(columns[first].numbers[static_cast<size_t>(i)]) : columns[first].names[static_cast<size_t>(i)])) parts[static_cast<size_t>(i)] = 9;
+        }
+        pins.push_back(std::move(pin));
+        read.push_back(std::move(of));
+    }
+    RowOrderSettings order = Order(1 + random.Below(9), random.Below(2) > 0, static_cast<uint32_t>(random.Below(100)));
+    order.drop_last = random.Below(4) == 0;
+    auto batcher = Batches(table, PinsText(pins), {"", parts, order});
+    const std::string list = " (table " + std::to_string(seed) + ": " + PinsText(pins) + ")";
+    const auto steps = batcher->PrepareFittedSteps({}, true);
+
+    // By pin: the class of each name, the characters by id, the longest row.
+    std::vector<std::map<std::string, int64_t>> classes(pins.size());
+    std::vector<std::vector<std::string>> characters(pins.size());
+    std::vector<size_t> longest(pins.size(), 1);
+    const auto steps_of = [&](size_t p, size_t row) {
+        const AnyColumn& column = columns[read[p][0]];
+        size_t length = pins[p].type == kTextType ? SpeechCharacterCount(AsCounted(column.names[row])) : column.lists[row].size();
+        return pins[p].cut_after > 0 ? std::min(length, static_cast<size_t>(pins[p].cut_after)) : length;
+    };
+    for (size_t p = 0; p < pins.size(); ++p) {
+        const AnyColumn& column = columns[read[p][0]];
+        if (pins[p].type == kCategoryType) {
+            std::set<double> numbers;
+            std::set<std::string> names;
+            for (int i = 0; i < rows; ++i)
+                if (parts[static_cast<size_t>(i)] == 0) numbers.insert(column.numbers[static_cast<size_t>(i)]), names.insert(column.names[static_cast<size_t>(i)]);
+            if (column.cells->type()->id() == arrow::Type::INT64) {
+                int64_t next = 0;
+                for (const double number : numbers) classes[p][std::to_string(number)] = next++;
+            } else {
+                int64_t next = 0;
+                for (const std::string& name : names) classes[p][name] = next++;
+            }
+        } else if (pins[p].type != kNumbersType) {
+            for (size_t i = 0; i < parts.size(); ++i)
+                if (parts[i] >= 0 && parts[i] <= 2) longest[p] = std::max(longest[p], steps_of(p, i));
+            if (pins[p].type == kTextType) characters[p] = CharacterVocabularyOf(*FindFittedStep(steps, kTextCharacters, pins[p].name)).tokens;
+        }
+    }
+    const auto number_at = [](const Tensor& tensor, size_t at) -> double {
+        switch (tensor.GetDataType()) {
+            case DataType::Float32: return tensor.Data<float>()[at];
+            case DataType::Float64: return tensor.Data<double>()[at];
+            case DataType::Int32: return tensor.Data<int32_t>()[at];
+            case DataType::Int64: return static_cast<double>(tensor.Data<int64_t>()[at]);
+            case DataType::UInt8: return tensor.Data<uint8_t>()[at];
+        }
+        return 0.0;
+    };
+
+    for (const auto& [phase, part] : {std::pair{BatcherPhase::Train, 0}, std::pair{BatcherPhase::Val, 1}, std::pair{BatcherPhase::Test, 2}}) {
+        batcher->SetPhase(phase);
+        batcher->BeginEpoch(seed);
+        std::map<int64_t, int> seen;
+        while (!batcher->IsEpochComplete()) {
+            const Batch batch = batcher->GetNextBatch();
+            if (batch.fields.size() != pins.size()) return "a batch has " + std::to_string(batch.fields.size()) + " parts" + list;
+            for (const int64_t row : batch.row_ids) ++seen[row];
+            for (size_t p = 0; p < pins.size(); ++p) {
+                const BatchField& field = batch.fields[p];
+                const std::string where = "pin " + std::to_string(p) + list;
+                if (field.name != pins[p].name) return "the parts are not in the pins' order: " + where;
+                if (field.values.GetDataType() != pins[p].stored_as.value_or(TypesOfData::Instance().Find(pins[p].type)->stored_as.front())) return "stored as another type: " + where;
+                const auto& shape = field.values.Shape();
+                for (size_t i = 0; i < batch.row_ids.size(); ++i) {
+                    const size_t row = static_cast<size_t>(batch.row_ids[i]);
+                    const std::string cell = "row " + std::to_string(row) + " of " + where;
+                    if (parts[row] != part) return "a row of another part: " + cell;
+                    if (pins[p].type == kNumbersType) {
+                        if (shape != std::vector<size_t>{batch.size, read[p].size()}) return "another shape: " + where;
+                        for (size_t c = 0; c < read[p].size(); ++c)
+                            if (field.values.Data<float>()[i * read[p].size() + c] != static_cast<float>(columns[read[p][c]].numbers[row])) return "another number: " + cell;
+                    } else if (pins[p].type == kCategoryType) {
+                        const AnyColumn& column = columns[read[p][0]];
+                        const std::string name = column.cells->type()->id() == arrow::Type::INT64 ? std::to_string(column.numbers[row]) : column.names[row];
+                        if (shape != std::vector<size_t>{batch.size} || number_at(field.values, i) != static_cast<double>(classes[p].at(name))) return "another class: " + cell;
+                    } else {
+                        const size_t length = steps_of(p, row);
+                        const bool of_set = pins[p].shorter_rows == "set", repeat = pins[p].shorter_rows == "last";
+                        if (shape.size() != 2 || shape[0] != batch.size || shape[1] > longest[p] || (of_set && shape[1] != longest[p])) return "another shape: " + where;
+                        if (field.lengths.Data<int32_t>()[i] != static_cast<int32_t>(length)) return "another length: " + cell;
+                        std::string said;
+                        double last = 0.0;
+                        for (size_t k = 0; k < shape[1]; ++k) {
+                            const double value = number_at(field.values, i * shape[1] + k);
+                            if (k >= length) {
+                                if (value != (repeat ? last : 0.0)) return "another filler: " + cell;
+                                continue;
+                            }
+                            last = value;
+                            if (pins[p].type == kNumberListType) {
+                                if (value != columns[read[p][0]].lists[row][k]) return "another number in the list: " + cell;
+                            } else {
+                                said += characters[p].at(static_cast<size_t>(value));
+                            }
+                        }
+                        if (pins[p].type == kTextType) {
+                            // Cut by characters, and one no Train row has is the unknown one.
+                            std::string expected;
+                            size_t taken = 0;
+                            const std::string whole = AsCounted(columns[read[p][0]].names[row]);
+                            for (size_t at = 0; at < whole.size() && taken < length; ++taken) {
+                                size_t bytes = 1;
+                                while (at + bytes < whole.size() && (static_cast<unsigned char>(whole[at + bytes]) & 0xC0) == 0x80) ++bytes;
+                                const std::string one = whole.substr(at, bytes);
+                                expected += std::find(characters[p].begin(), characters[p].end(), one) == characters[p].end() ? characters[p].at(1) : one;
+                                at += bytes;
+                            }
+                            if (said != expected) return "another text, '" + said + "' for '" + expected + "': " + cell;
+                        }
+                    }
+                }
+            }
+        }
+        size_t of_part = 0;
+        for (const int8_t one : parts) of_part += one == part;
+        const size_t left_out = phase == BatcherPhase::Train && order.drop_last ? of_part % static_cast<size_t>(order.batch_size) : 0;
+        if (seen.size() + left_out != of_part || std::any_of(seen.begin(), seen.end(), [](const auto& one) { return one.second != 1; }))
+            return "not every row once: " + std::to_string(seen.size()) + " of " + std::to_string(of_part) + list;
+    }
+
+    // Two rows are one item when a pin reads the same of them.
+    std::vector<int64_t> every;
+    for (size_t row = 0; row < parts.size(); ++row)
+        if (parts[row] >= 0 && parts[row] <= 2) every.push_back(static_cast<int64_t>(row));
+    const auto source = batcher->GetSourceSamples({every.begin(), every.end()});
+    for (size_t p = 0; p < pins.size(); ++p) {
+        std::vector<int32_t> items;
+        std::string error;
+        if (!batcher->ItemNumbersAtRows(pins[p].name, every, items, error)) return error + list;
+        const BatchField& field = source->fields[p];
+        const size_t width = field.values.NumElements() / every.size();
+        for (size_t a = 0; a < every.size(); ++a)
+            for (size_t b = 0; b < a; ++b) {
+                bool same = !field.HasLengths() || field.lengths.Data<int32_t>()[a] == field.lengths.Data<int32_t>()[b];
+                for (size_t k = 0; same && k < width; ++k) same = number_at(field.values, a * width + k) == number_at(field.values, b * width + k);
+                if (same != (items[a] == items[b])) return "rows " + std::to_string(every[a]) + " and " + std::to_string(every[b]) + " are one item or two: pin " + std::to_string(p) + list;
+            }
+    }
+    return {};
+}
+
+void TestAgainstTheCells() {
+    size_t right = 0;
+    std::string first;
+    constexpr uint32_t kTables = 400;
+    for (uint32_t seed = 1; seed <= kTables; ++seed) {
+        std::string wrong;
+        try {
+            wrong = AgainstTheCells(seed);
+        } catch (const std::exception& e) {
+            wrong = "table " + std::to_string(seed) + " stopped by: " + e.what();
+        }
+        if (wrong.empty()) ++right;
+        else if (first.empty()) first = wrong;
+    }
+    Check(right == kTables, "random tables, pins, parts and orders give what the cells hold, row by row: " + std::to_string(right) + " of " + std::to_string(kTables) + " " + first);
+}
+
 void TestSpeed() {
     constexpr size_t kRows = 100000;
     std::vector<std::optional<std::string>> words, texts;
@@ -452,6 +743,7 @@ int main() {
         TestFitted();
         TestItems();
         TestTypeFromOutside();
+        TestAgainstTheCells();
         TestSpeed();
     } catch (const std::exception& e) {
         Check(false, std::string("stopped by: ") + e.what());

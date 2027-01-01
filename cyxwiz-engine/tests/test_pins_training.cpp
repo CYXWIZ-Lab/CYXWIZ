@@ -19,6 +19,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/part_reader.h"
+#include "../src/core/prefetch_batcher.h"
 #include "../src/core/run_pins.h"
 #include "../src/core/run_resolver.h"
 #include "../src/core/test_executor.h"
@@ -520,6 +521,79 @@ void TestResume(const fs::path& work) {
     Check(!changed.error.empty(), "it does not go on with a pin that reads another column: " + changed.error);
 }
 
+// The rows of every batch under every setting of the Data Loader: the ones a
+// table's Data and Labels give, in every epoch, after a resume, and when the
+// batches are made ahead by another thread.
+void TestRowsAsTheTables() {
+    const auto graph = [](const std::string& pins, const Params& loader) {
+        Model m = On(pins, loader);
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.OnPin("Values", T::Dense, "Hidden", {{"units", "8"}}), T::Dense, "Scores", {{"units", "3"}}), "Kind");
+        return Compiled(m);
+    };
+    const auto epoch = [](cyxwiz::IBatcher& batcher, uint64_t seed, size_t skip = 0, size_t most = 1000) {
+        std::vector<std::vector<int64_t>> rows;
+        batcher.BeginEpoch(seed);
+        batcher.SkipBatches(skip);
+        while (!batcher.IsEpochComplete() && rows.size() < most) rows.push_back(batcher.GetNextBatch().row_ids);
+        return rows;
+    };
+    const std::vector<std::pair<std::string, Params>> settings = {
+        {"as they come", {{"shuffle", "false"}}},
+        {"mixed", {}},
+        {"Drop last", {{"drop_last", "true"}, {"batch_size", "7"}}},
+        {"one batch of every row", {{"batch_size", "36"}}},
+        {"oversample", {{"balance_classes", "true"}, {"balance_mode", "oversample"}}},
+        {"undersample", {{"balance_classes", "true"}, {"balance_mode", "undersample"}}},
+        {"weighted_sampler", {{"balance_classes", "true"}, {"balance_mode", "weighted_sampler"}}},
+        {"a Weight column", {{"weight_column", "often"}}},
+        {"Rows per class", {{"rows_per_class", "3"}}},
+        {"a share of the rows", {{"rows_to_use", "share"}, {"rows_share", "0.5"}}},
+        {"one batch", {{"rows_to_use", "one_batch"}}},
+        {"Batches per epoch", {{"batches_per_epoch", "2"}}},
+        {"a batch size of Validation", {{"validation_batch_size", "5"}}},
+        {"another seed", {{"seed", "99"}}},
+    };
+    for (const auto& [name, loader] : settings) {
+        const auto by_pins = graph("Values: numbers(b, a); Kind: category(*label)", loader), as_data = graph("Values: numbers(a, b); Kind: category(*label)", loader);
+        if (by_pins.HasErrors() || as_data.HasErrors() || !by_pins.HasFields() || as_data.HasFields()) {
+            Check(false, name + " compiles by pins and as Data and Labels" + Errors(by_pins) + Errors(as_data));
+            continue;
+        }
+        const int size = by_pins.batch_size;
+        std::shared_ptr<const cyxwiz::LabelPolicy> labels;
+        const auto make = [&] { return cyxwiz::MakePinsBatcher(by_pins, Set()->GetArrowTable(), "label", size, labels); };
+        const auto pins = make();
+        const auto table = cyxwiz::BuildArrowTrainingBatchers(as_data, Set(), "label", size);
+        cyxwiz::PrefetchBatcher ahead(make(), 3, "pins");
+        pins->PrepareFittedSteps({}, true);
+        ahead.PrepareFittedSteps({}, true);
+        bool same = true, held_out = true, made_ahead = true, gone_on = true;
+        for (uint64_t seed = 5; seed < 8; ++seed) {
+            const auto rows = epoch(*table.train, seed);
+            pins->SetPhase(cyxwiz::BatcherPhase::Train);
+            same = same && epoch(*pins, seed) == rows && !rows.empty();
+            // Left in the middle for Validation, then begun anew.
+            ahead.SetPhase(cyxwiz::BatcherPhase::Train);
+            epoch(ahead, seed, 0, 1);
+            for (auto& [phase, other] : {std::pair{cyxwiz::BatcherPhase::Val, table.val}, std::pair{cyxwiz::BatcherPhase::Test, table.test}}) {
+                const auto expected = epoch(*other, seed);
+                pins->SetPhase(phase);
+                ahead.SetPhase(phase);
+                held_out = held_out && epoch(*pins, seed) == expected && epoch(ahead, seed) == expected && !expected.empty();
+            }
+            ahead.SetPhase(cyxwiz::BatcherPhase::Train);
+            made_ahead = made_ahead && epoch(ahead, seed) == rows;
+            for (size_t done = 0; done <= rows.size(); ++done) {
+                const auto resumed = make();
+                resumed->PrepareFittedSteps({}, true);
+                gone_on = gone_on && epoch(*resumed, seed, done) == std::vector<std::vector<int64_t>>(rows.begin() + static_cast<std::ptrdiff_t>(done), rows.end());
+            }
+        }
+        Check(same && held_out && made_ahead && gone_on, name + ": the rows a table's Data and Labels give" + (same ? "" : ", but not in Train") + (held_out ? "" : ", but not in Validation and Test") +
+                                                             (made_ahead ? "" : ", but not made ahead") + (gone_on ? "" : ", but not after a resume"));
+    }
+}
+
 // A model that is given its answer learns to copy it, whichever pin gives it.
 void TestAnswerAsInput() {
     const auto graph = [](const std::string& pins, const Params& data, const std::string& answer, T loss = T::MSELoss) {
@@ -897,6 +971,7 @@ int main() {
         TestTrains();
         TestTokenizer();
         TestNormalize();
+        TestRowsAsTheTables();
         TestAnswerAsInput();
         TestLabelPins();
         TestBalancedWeights();

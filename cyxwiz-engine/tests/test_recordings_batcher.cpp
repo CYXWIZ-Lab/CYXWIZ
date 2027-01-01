@@ -571,6 +571,27 @@ void TestOrderAndResume(const fs::path& root) {
     Check(spoken.size() == 2 && spoken.begin()->second == 2 && spoken.rbegin()->second == 2 &&
               Kinds(steps) == std::vector<std::string>{cyxwiz::kTextCharacters},
           "Rows per class takes rows of each speaker, and nothing is kept of speakers no pin gives");
+
+    // The recordings' seconds are their lengths: a batch of similar ones goes
+    // from the shortest to the longest, or back.
+    const auto sorted_batches = [&](bool similar) {
+        cyxwiz::TrainingConfiguration by_length = cyxwiz::test::RecordingsConfig(entry, by_speaker);
+        by_length.loader.similar_lengths = similar;
+        const Batcher batcher = cyxwiz::MakeRecordingsBatcher(entry, by_length, by_speaker.batch_size, by_speaker.split);
+        (void)batcher->PrepareFittedSteps({}, true);
+        batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+        int sorted = 0;
+        for (uint64_t seed = 1; seed <= 20; ++seed) {
+            batcher->BeginEpoch(seed);
+            std::vector<double> seconds;
+            for (const int64_t row : batcher->GetNextBatch().row_ids) seconds.push_back(entry.manifest->rows[static_cast<size_t>(row)].Seconds());
+            sorted += std::is_sorted(seconds.begin(), seconds.end()) || std::is_sorted(seconds.rbegin(), seconds.rend());
+        }
+        return sorted;
+    };
+    const int alone = sorted_batches(false), together = sorted_batches(true);
+    Check(together == 20 && alone < 15, "Similar lengths together puts the recordings in the order of their seconds: " + std::to_string(together) +
+                                            " of 20 batches, without it " + std::to_string(alone));
 }
 
 void TestLeftOut(const fs::path& root) {
