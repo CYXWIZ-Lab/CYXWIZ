@@ -10,7 +10,6 @@
 #include "properties.h"
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
-#include "../core/audio_input_presentation.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/dashboard/dashboard_samples.h"
 #include "../core/explore_presentation.h"
@@ -385,8 +384,6 @@ int NodeEditor::DataInputOf(const std::string& dataset) const {
     const std::string& name = set.empty() ? dataset : set;
     for (const auto& n : nodes_) {
         if (n.type != NodeType::DataInput) continue;
-        // One that lists its files in a table is read as that table.
-        if (!set.empty() && cyxwiz::audio_input_view::IsPairedSpeech(n.parameters)) continue;
         if (name == "ds_datainput_" + std::to_string(n.id)) return n.id;
         auto it = n.parameters.find("dataset_name");
         if (it != n.parameters.end() && it->second == name) return n.id;

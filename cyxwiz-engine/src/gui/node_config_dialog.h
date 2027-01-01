@@ -14,6 +14,7 @@
 #include "../core/cloud_source_presentation.h"
 #include "../core/plain_text_source.h"
 #include "../core/audio_input_presentation.h"
+#include "../core/data_input_presentation.h"
 #include <string>
 #include <map>
 #include <functional>
@@ -411,24 +412,19 @@ private:
     void RenderSequenceColumns();
     void RenderSequenceSummary();
     void ApplySequenceSettings();
-    // Paired speech: a table file of recordings with their text, the fifth
-    // use (data_input_dialog_paired_speech.cpp, mockup M2). The audio loader
-    // reads it; the words are audio_input_presentation's.
-    void RenderPairedSpeech();
-    void RenderPairedSpeechPreview();
-    // The file's start as the pickers read it, again only when the file or
-    // its delimiter, header or quote change.
-    const cyxwiz::PairedSpeechHead& PairedHead();
-    // The loaded set's recordings (a copy, with its manifest) and, beside
-    // them, what they were read with (paired_loaded_); null: none.
-    std::shared_ptr<const cyxwiz::AudioManifest> PairedManifest();
-    // A load's result is taken (loaded, failed or stopped): the file's start,
-    // the loaded set and its words are read again on the next frame.
-    void ForgetPairedView();
-    // The loaded set's words (checks, facts, vocabulary, speakers, parts, Mel
-    // frames, rows), read with what it was read with; null: no paired set loaded.
-    struct PairedViewCache;
-    const PairedViewCache* PairedLoadedView();
+    // A node saved when recordings with their texts were one use of a file: shown
+    // as the table it is, and saved so by Apply. Nothing of it changes before.
+    void ReadOldRecordings();
+    void RenderOldRecordings();
+    std::optional<cyxwiz::audio_input_view::RecordingsAsTable> old_recordings_;
+    // The Data Loaders' pins that read such a file's columns, by the names a
+    // table gives them.
+    void FollowOldRecordings(const cyxwiz::audio_input_view::RecordingsAsTable& old);
+    // What the first line of the file says against the format options.
+    void RenderFormatHint();
+    std::string first_line_, first_line_of_;
+    cyxwiz::data_input_view::TableFormat format_hint_of_;
+    std::optional<cyxwiz::data_input_view::FormatHint> format_hint_;
     // "Preprocessing (done by nodes)": the nodes after this input that do
     // its preprocessing (text: tokenizer / vectorizers / Word Embeddings;
     // images: Resize, Normalize; audio: Spectrogram / Mel / MFCC), with Open
@@ -548,19 +544,6 @@ private:
     // The names of the data's columns; empty: not known yet.
     std::vector<std::string> available_columns_;
     bool sequence_tagging_ = false;  // "Sequence (token tagging)" category chosen
-    // Paired speech chosen (file_category_ is then Audio: the audio loader
-    // reads it), its settings, the file's start and the loaded set's rows.
-    bool paired_speech_ = false;
-    cyxwiz::audio_input_view::PairedSpeechSettings paired_;
-    cyxwiz::PairedSpeechHead paired_head_;
-    std::string paired_head_for_ = kFactsNotWorkedOut;
-    std::shared_ptr<const cyxwiz::AudioManifest> paired_manifest_;
-    std::optional<cyxwiz::audio_input_view::PairedLoadedSet> paired_loaded_;
-    std::string paired_manifest_for_ = kFactsNotWorkedOut;
-    // The loaded set's words, worked out again only when the set (held, so
-    // never mistaken for another at the same address), the split or the
-    // feature node changes (a set can hold hundreds of thousands of rows).
-    std::shared_ptr<PairedViewCache> paired_view_;
     bool sequence_loaded_ = false;   // the node carried the sequence contract
     std::string sequence_token_column_;
     std::string sequence_pos_column_;
@@ -653,11 +636,10 @@ private:
     bool apply_in_progress_ = false;
     bool apply_success_ = false;
     std::string apply_status_message_;
-    // The links the last Apply removed with the node's paired speech pins,
-    // one line each, shown under the strip.
-    std::vector<std::string> removed_links_;
-    // Apply's work on the node and its load; Apply wraps it with the pins.
+    // Apply's work on the node and its load; Apply keeps the Undo step.
     void ApplyToNode();
+    // Reads the cells of the loaded table, where its columns need it.
+    void CheckLoadedTable();
     std::chrono::steady_clock::time_point apply_started_at_{};
     float last_load_elapsed_ms_ = -1.0f;
     int64_t loaded_rows_ = 0;

@@ -13,7 +13,6 @@
 #include "../core/noise_removal.h"
 #include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
-#include "../core/paired_speech_text.h"
 #include "../core/graph_node_factory.h"
 
 #include <algorithm>
@@ -1338,8 +1337,8 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
                                              TruthOwner::Runtime, true, false, false);
         if (targets.effective_value == cyxwiz::kLossTargetsLog1p) {
             targets.message =
-                "log(1 + target), taken on the device as each batch is read: for a paired speech set's durations "
-                "only, and Compile refuses any other target. MAE and RMSE are then in log units.";
+                "log(1 + target), taken on the device as each batch is read: only for frames counted for each "
+                "character, and Compile refuses any other target. MAE and RMSE are then in log units.";
         } else if (targets.effective_value != "as_is") {
             targets.statuses.clear();
             AddStatus(targets, TruthStatus::Unsupported);
@@ -3450,97 +3449,20 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
     }
 }
 
-// A paired speech Data Input (a table file of recordings with their text): its
-// columns, durations and case, set in the Data Input dialog; no label column
-// and no classes. The durations row gives Compile's words where it refuses:
-// Align with the durations pin of a Data Loader it reaches wired (A1), a
-// column with a Monotonic Alignment in the graph (A2); otherwise what the
-// chosen way gives.
-static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
-                                          const DatasetTruthFact* fact, const NodeTruthContext& context) {
-    namespace view = cyxwiz::audio_input_view;
-    const view::PairedSpeechSettings settings = view::ReadPairedSpeechSettings(node.parameters);
-    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
-                         TruthStatus status = TruthStatus::OK) {
-        PropertyTruth truth;
-        truth.label = label;
-        truth.canonical_key = key;
-        truth.source_key = key;
-        truth.effective_value = std::move(value);
-        truth.owner = TruthOwner::Loader;
-        truth.requires_dialog = true;
-        truth.message = std::move(message);
-        AddStatus(truth, status);
-        report.properties.push_back(std::move(truth));
-    };
-    add("Category", "file_category", "Paired speech", "Recordings with their text; set in the Data Input dialog.");
-    // Not loaded: the Data row says so, and no count is known.
-    if (fact && fact->found)
-        add("Recordings", "dataset_rows", std::to_string(fact->rows), "Usable recordings with their text.");
-    const auto column = [&](const char* label, const char* key, const std::string& picked, const char* empty) {
-        add(label, key, picked.empty() ? empty : picked, {}, picked.empty() ? TruthStatus::Defaulted : TruthStatus::OK);
-    };
-    column("Audio column", "audio_filename_col", settings.audio_column, "found by its name");
-    column("Text column", "audio_text_col", settings.text_column, "found by its name");
-    column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
-    column("Group column", "audio_group_col", settings.group_column, "none");
-    // The parts leave by the Data Loaders it reaches (TOFIX251 251.13b).
-    bool durations_wired = false;
-    if (context.nodes && context.links)
-        for (const MLNode* loader : DataLoadersOf(node, *context.nodes, *context.links))
-            for (const auto& pin : loader->outputs) {
-                if (SavedPinType(*loader, pin.id) != cyxwiz::kNumberListType) continue;
-                durations_wired = durations_wired ||
-                                  std::any_of(context.links->begin(), context.links->end(),
-                                              [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
-            }
-    // The Monotonic Alignment in the graph, if any (TOFIX251 251.16a).
-    const MLNode* aligner = nullptr;
-    if (context.nodes)
-        for (const auto& candidate : *context.nodes)
-            if (!aligner && candidate.type == NodeType::MonotonicAlignment) aligner = &candidate;
-    const std::string data = "'" + node.name + "'";
-    const std::string durations_column =
-        settings.durations_column.empty() ? std::string("durations") : settings.durations_column;
-    if (settings.durations == cyxwiz::AudioDurationsMode::Align && durations_wired)
-        add("Durations", "audio_durations", "align in the Engine",
-            "In Align mode the durations come from a Monotonic Alignment node, not from " + data +
-                ": wire the Monotonic Alignment node's Durations output where the durations pin goes, or choose From "
-                "a column on " + data + ".",
-            TruthStatus::Unsupported);
-    else if (settings.durations == cyxwiz::AudioDurationsMode::Align && aligner)
-        add("Durations", "audio_durations", "align in the Engine",
-            "Align: Monotonic Alignment '" + aligner->name +
-                "' finds each character's frames while training; the Data Loader's durations pin gives nothing in "
-                "this mode.");
-    else if (settings.durations == cyxwiz::AudioDurationsMode::Align)
-        add("Durations", "audio_durations", "align in the Engine",
-            "Align: a Monotonic Alignment node in the graph finds each character's frames while training; the Data "
-            "Loader's durations pin gives nothing in this mode.");
-    else if (aligner)
-        add("Durations", "audio_durations", "from the column '" + durations_column + "'",
-            "Monotonic Alignment '" + aligner->name + "' finds the durations, and " + data +
-                " reads them from the column '" + durations_column + "': choose Align on " + data +
-                ", or remove the Monotonic Alignment node.",
-            TruthStatus::Unsupported);
-    else
-        add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
-    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
-        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
-        add("Counted in", "audio_durations_unit",
-            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
-            mel ? "The column's numbers are read as they are."
-                : "The Engine converts the column's numbers to the Mel node's frames.");
-    }
-    add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
-}
-
 NodeTruthReport ResolveNodeTruth(const MLNode& node,
                                  const NodeTruthContext& context) {
     NodeTruthReport report;
 
     if (node.type == NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters)) {
-        AddPairedSpeechDataInputTruth(report, node, FindDatasetFact(node, context), context);
+        PropertyTruth saved;
+        saved.label = "Columns";
+        saved.canonical_key = saved.source_key = "file_category";
+        saved.effective_value = "saved by an older version";
+        saved.owner = TruthOwner::Loader;
+        saved.requires_dialog = true;
+        saved.message = "Open the Data Input: it shows the columns of the file as a table, and Apply saves them. Until then the graph cannot train.";
+        AddStatus(saved, TruthStatus::Unsupported);
+        report.properties.push_back(std::move(saved));
     } else if (node.type == NodeType::DataInput &&
         cyxwiz::ReadSequenceTaggingContract(node).is_sequence) {
         const DatasetTruthFact* fact = FindDatasetFact(node, context);

@@ -3857,7 +3857,8 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     std::string names;
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
-        if (!node) continue;
+        // Compile says of the old form that the user applies it first.
+        if (!node || cyxwiz::audio_input_view::IsPairedSpeech(node->parameters)) continue;
         std::unique_ptr<DataInputDialog> dialog;
         const auto apply = [&] {
             dialog = std::make_unique<DataInputDialog>(node);
@@ -4292,7 +4293,7 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
         const std::string dataset_name = config.dataset_name;
         const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
-        // A paired speech set has no table: the runner refuses it by name.
+        // One whose Data Loader has pins of its own is refused by the runner.
         if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
@@ -6922,9 +6923,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             } else if (const auto* image = reg.GetImageDatasetEntry(dataset)) {
                 facts.backing_label = "image folder, loaded lazily";
                 facts.rows = static_cast<long long>(image->num_images);
-            } else if (const auto audio = reg.CopyAudioDatasetEntry(dataset)) {
-                facts.backing_label = audio->paired ? "paired speech file, recordings loaded lazily"
-                                                    : "audio folder, loaded lazily";
+            } else if (reg.CopyAudioDatasetEntry(dataset)) {
+                facts.backing_label = "audio folder, loaded lazily";
             } else {
                 facts.backing_label = "loaded";
             }

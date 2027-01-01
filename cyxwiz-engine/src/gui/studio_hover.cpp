@@ -1,6 +1,5 @@
 #include "node_editor.h"
 
-#include "../core/audio_input_presentation.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/live_graph_compile.h"
 #include "../core/node_metadata_registry.h"
@@ -241,13 +240,6 @@ void NodeEditor::RenderCanvasTooltip(const MLNode& node, const NodePin* pin,
         card.tone = !usable || port.state=="Over limit" || port.state=="Incomplete" ? t.warning :
                     count ? t.success : pin->is_required ? t.caution : t.accent_text;
         card.Add({}, port.description);
-        if (!pin->is_input && node.type == NodeType::DataLoader) {
-            const auto labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
-            for (size_t i=0; i<labels.size() && i<node.outputs.size(); ++i) {
-                if (node.outputs[i].id != pin->id) continue;
-                card.Add({}, labels[i].hover_note, t.text_dim);
-            }
-        }
         if (!peer.empty()) {
             if (count > 1) peer += "  +" + std::to_string(count-1);
             card.Add(pin->is_input ? "From" : "To", peer, t.text_bright);

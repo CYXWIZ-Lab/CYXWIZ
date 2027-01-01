@@ -1,8 +1,8 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
+#include "../src/core/data_parts.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/node_metadata_registry.h"
-#include "../src/core/paired_speech_text.h"
 #include "../src/core/parameter_visibility.h"
 
 #include <algorithm>
@@ -740,125 +740,36 @@ int main() {
     }
 
     {
-        // A paired speech file: its columns and durations, no label column and
-        // no classes. It trains through its pins: no row says it cannot; in
-        // Align mode the durations pin wired is refused in Compile's words
-        // (A1), and a column with an aligner in the graph too (A2).
-        auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
+        // Saved when recordings with their texts were one use of a file: one
+        // row says what to do, and none that it has such a category or no label.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Recordings");
         input.parameters["file_category"] = "paired_speech";
         input.parameters["dataset_name"] = "speech";
         input.parameters["audio_text_col"] = "transcript";
-        input.parameters["audio_durations"] = "column";
-        input.parameters["audio_durations_col"] = "frames";
-        input.parameters["label_column"] = "";
+        const auto old_form = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        const auto* saved = FindProperty(old_form, "file_category");
+        Check(saved && saved->effective_value == "saved by an older version" && HasStatus(*saved, gui::properties_truth::TruthStatus::Unsupported) &&
+                  saved->message.find("Open the Data Input") != std::string::npos && saved->message.find("Apply") != std::string::npos,
+              "a graph saved by an older version: Properties says to open the Data Input and Apply");
+        Check(!FindProperty(old_form, "label_column") && !FindProperty(old_form, "dataset_class_count") && !FindProperty(old_form, "audio_text_col"),
+              "and nothing of its columns, which Apply makes");
 
-        const auto unloaded = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
-        Check(!FindProperty(unloaded, "label_column") && !FindProperty(unloaded, "dataset_class_count"),
-              "paired speech: no label column and no classes");
-        const auto* category = FindProperty(unloaded, "file_category");
-        const auto* text = FindProperty(unloaded, "audio_text_col");
-        const auto* speaker = FindProperty(unloaded, "audio_speaker_col");
-        const auto* durations = FindProperty(unloaded, "audio_durations");
-        Check(category && category->effective_value == "Paired speech" && text && text->effective_value == "transcript" &&
-                  speaker && speaker->effective_value == "found by its name, or none" && durations &&
-                  durations->effective_value == "from the column 'frames'",
-              "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
-        const auto* counted = FindProperty(unloaded, "audio_durations_unit");
-        auto counted_input = input;
-        counted_input.parameters["audio_durations_unit"] = "frames";
-        counted_input.parameters["audio_durations_hop"] = "256";
-        counted_input.parameters["audio_durations_rate"] = "22050";
-        const auto other = gui::properties_truth::ResolveNodeTruth(counted_input, gui::properties_truth::NodeTruthContext{});
-        const auto* converted = FindProperty(other, "audio_durations_unit");
-        Check(counted && counted->effective_value == "this Mel's frames" && converted &&
-                  converted->effective_value == "256-sample frames at 22050 Hz" &&
-                  converted->message.find("converts") != std::string::npos,
-              "paired speech: what the durations are counted in, and that the Engine converts them");
-        Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
-                  !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
-                  durations->message.find("aligner") == std::string::npos,
-              "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
-        // Align mode: Unsupported only while the durations pin of a Data
-        // Loader it reaches is wired (A1); unwired, a plain value saying a
-        // Monotonic Alignment node finds them, by name when there is one.
-        auto align_input = input;
-        align_input.parameters["audio_durations"] = "align";
-        gui::NodePin dataset;
-        dataset.id = 10;
-        dataset.name = "Dataset";
-        align_input.outputs.push_back(dataset);
+        // The same file as a table: its columns are those of any table.
+        input.parameters.erase("audio_text_col");
+        input.parameters["file_category"] = "tabular";
+        input.parameters[cyxwiz::kColumnTypesParameter] = "{\"durations\":\"number_list\"}";
+        input.parameters[cyxwiz::kColumnReadingParameter] = "{\"durations\":{\"counted_in\":\"seconds\"}}";
+        const auto table = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        Check(FindProperty(table, "label_column") && !FindProperty(table, "file_category"), "a table of recordings has the rows of any table");
+        for (const char* key : {cyxwiz::kColumnTypesParameter, cyxwiz::kColumnReadingParameter}) {
+            const auto raw = std::find_if(table.raw_parameters.begin(), table.raw_parameters.end(), [&](const auto& r) { return r.key == key; });
+            Check(raw != table.raw_parameters.end() && !HasStatus(*raw, gui::properties_truth::TruthStatus::Stale), std::string(key) + " is a setting of the node, not a stale one");
+        }
+
         auto loader = MakeNode(3, gui::NodeType::DataLoader, "Loader");
-        loader.parameters[cyxwiz::kPinsParameter] = cyxwiz::PinsText(cyxwiz::RecordingPins({"file", "text", "speaker", "durations"}));
-        gui::NodePin partitions;
-        partitions.id = 30;
-        partitions.name = "Partitions";
-        partitions.is_input = true;
-        loader.inputs.push_back(partitions);
-        for (const char* name : {"text", "speaker", "audio", "durations"}) {
-            gui::NodePin pin;
-            pin.id = 11 + static_cast<int>(loader.outputs.size());
-            pin.name = name;
-            loader.outputs.push_back(pin);
-        }
-        const std::vector<gui::MLNode> canvas = {align_input, MakeNode(2, gui::NodeType::Dense, "Dense"), loader};
-        const std::vector<gui::NodeLink> text_only = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}};
-        const auto align = gui::properties_truth::ResolveNodeTruth(
-            align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
-        const auto* aligned = FindProperty(align, "audio_durations");
-        Check(!FindProperty(align, "audio_durations_unit"), "paired speech, Align: no durations column is counted in anything");
-        Check(aligned && aligned->effective_value == "align in the Engine" &&
-                  !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
-                  aligned->message == "Align: a Monotonic Alignment node in the graph finds each character's frames "
-                                      "while training; the Data Loader's durations pin gives nothing in this mode.",
-              "paired speech in Align mode, durations pin unwired: a plain value saying what gives them: " +
-                  (aligned ? aligned->message : std::string("(no row)")));
-        {
-            std::vector<gui::MLNode> with_aligner = canvas;
-            with_aligner.push_back(MakeNode(4, gui::NodeType::MonotonicAlignment, "Aligner"));
-            const auto named = gui::properties_truth::ResolveNodeTruth(
-                align_input, gui::properties_truth::NodeTruthContext{&with_aligner, &text_only});
-            const auto* by_aligner = FindProperty(named, "audio_durations");
-            Check(by_aligner && !HasStatus(*by_aligner, gui::properties_truth::TruthStatus::Unsupported) &&
-                      by_aligner->message == "Align: Monotonic Alignment 'Aligner' finds each character's frames "
-                                             "while training; the Data Loader's durations pin gives nothing in this "
-                                             "mode.",
-                  "paired speech in Align mode with an aligner: a plain row naming it: " +
-                      (by_aligner ? by_aligner->message : std::string("(no row)")));
-            const auto column_with_aligner = gui::properties_truth::ResolveNodeTruth(
-                input, gui::properties_truth::NodeTruthContext{&with_aligner, &text_only});
-            const auto* both = FindProperty(column_with_aligner, "audio_durations");
-            Check(both && HasStatus(*both, gui::properties_truth::TruthStatus::Unsupported) &&
-                      both->message == "Monotonic Alignment 'Aligner' finds the durations, and 'Speech input' reads "
-                                       "them from the column 'frames': choose Align on 'Speech input', or remove the "
-                                       "Monotonic Alignment node.",
-                  "durations from a column with an aligner in the graph: refused in Compile's words: " +
-                      (both ? both->message : std::string("(no row)")));
-        }
-        const auto no_links = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
-        Check(FindProperty(no_links, "audio_durations") &&
-                  !HasStatus(*FindProperty(no_links, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
-              "paired speech in Align mode with no links known: not Unsupported");
-        const std::vector<gui::NodeLink> durations_wired = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
-        const auto wired = gui::properties_truth::ResolveNodeTruth(
-            align_input, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
-        const auto* refused = FindProperty(wired, "audio_durations");
-        Check(refused && refused->effective_value == "align in the Engine" &&
-                  HasStatus(*refused, gui::properties_truth::TruthStatus::Unsupported) &&
-                  refused->message == "In Align mode the durations come from a Monotonic Alignment node, not from "
-                                      "'Speech input': wire the Monotonic Alignment node's Durations output where the "
-                                      "durations pin goes, or choose From a column on 'Speech input'.",
-              "paired speech in Align mode, its Data Loader's durations pin wired: Unsupported, in Compile's words "
-              "(A1)");
-        // A Data Loader it does not reach does not count.
-        const std::vector<gui::NodeLink> other_loader = {{1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
-        const auto unreached = gui::properties_truth::ResolveNodeTruth(
-            align_input, gui::properties_truth::NodeTruthContext{&canvas, &other_loader});
-        Check(FindProperty(unreached, "audio_durations") &&
-                  !HasStatus(*FindProperty(unreached, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
-              "the durations pin of a Data Loader the Data Input does not reach: not Unsupported");
+        loader.parameters[cyxwiz::kPinsParameter] = "text: text(text); audio: sound(file)";
         // The Data Loader's list of pins is current, not stale.
-        const auto loader_truth = gui::properties_truth::ResolveNodeTruth(
-            loader, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
+        const auto loader_truth = gui::properties_truth::ResolveNodeTruth(loader, gui::properties_truth::NodeTruthContext{});
         const auto parts = std::find_if(loader_truth.raw_parameters.begin(), loader_truth.raw_parameters.end(),
                                         [](const auto& raw) { return raw.key == cyxwiz::kPinsParameter; });
         Check(parts != loader_truth.raw_parameters.end() &&
@@ -883,25 +794,6 @@ int main() {
                                         [](const auto& raw) { return raw.key == "data_boundary_pin_contract"; });
         Check(stray != dense_truth.raw_parameters.end() && HasStatus(*stray, gui::properties_truth::TruthStatus::Stale),
               "the same key on a layer is stale");
-
-        gui::properties_truth::DatasetTruthFact fact;
-        fact.dataset_name = "speech";
-        fact.backing_store = "PairedSpeech";
-        fact.found = true;
-        fact.rows = 398;
-        fact.has_class_count = true;
-        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
-        const auto loaded = gui::properties_truth::ResolveNodeTruth(
-            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
-        const auto* rows = FindProperty(loaded, "dataset_rows");
-        Check(rows && rows->effective_value == "398" && !FindProperty(loaded, "dataset_class_count"),
-              "paired speech loaded: its recordings, no classes");
-
-        facts.front().found = false;
-        facts.front().rows = 0;
-        const auto reopened = gui::properties_truth::ResolveNodeTruth(
-            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
-        Check(!FindProperty(reopened, "dataset_rows"), "paired speech not loaded yet: no count of 0 recordings");
     }
 
     {

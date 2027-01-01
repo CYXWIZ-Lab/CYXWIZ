@@ -77,6 +77,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     const std::string label_col  = ctx.label_column;
     const std::string time_col   = ctx.time_column;
     const auto selected_columns  = ctx.selected_columns;
+    const auto loaded            = ctx.loaded;
     const std::string ingestion_cache_directory =
         cyxwiz::ProjectManager::Instance().GetIngestionCachePath();
 
@@ -102,7 +103,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
          decimal_point, quote_char,
          use_threads,
          missing_tokens, skip_rows, max_rows, force_disk, label_col, time_col,
-         selected_columns, ingestion_cache_directory, state]
+         selected_columns, loaded, ingestion_cache_directory, state]
         (cyxwiz::LambdaTask& task) {
             try {
                 task.ReportProgress(0.05f, "Preparing " + file_type + " source");
@@ -286,6 +287,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                     }
                     if (!state->success) reg.UnregisterTabularDataset(name);
                 }
+                if (state->success && state->audit_errors == 0 && loaded && !task.ShouldStop()) loaded();
             } catch (const std::exception& e) {
                 state->success = false;
                 state->message = std::string("Error: ") + e.what();

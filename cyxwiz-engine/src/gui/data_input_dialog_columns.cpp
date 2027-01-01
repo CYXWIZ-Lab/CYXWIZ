@@ -3,12 +3,16 @@
 
 #include "data_input_columns_page.h"
 #include "node_config_dialog.h"
+#include "node_editor.h"
+#include "ui_tokens.h"
+#include "ui_widgets.h"
 #include "data_studio/image_gallery_view.h"
 #include "data_studio/profile_view.h"
 #include "../core/column_role_store.h"
 #include "../core/count_text.h"
 #include "../core/data_input_formats.h"
 #include "../core/dataset_catalog.h"
+#include "../core/graph_node_factory.h"
 #include "../core/hdf5_input_settings.h"
 #include "../core/path_text.h"
 #include "../core/project_data_path.h"
@@ -60,15 +64,17 @@ std::vector<std::string> DataInputDialog::ColumnsOfUse() const {
 }
 
 void DataInputDialog::FollowColumns() {
-    if (auto names = columns_page_->TakeNames(); !names.empty() && !paired_speech_) available_columns_ = std::move(names);
+    if (auto names = columns_page_->TakeNames(); !names.empty()) available_columns_ = std::move(names);
     if (!node_ || !columns_page_->Due()) return;
+    // Undo puts the old form back, Redo takes it away again.
+    if (cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters) != old_recordings_.has_value()) ReadOldRecordings();
 
     using cyxwiz::SetColumn;
     DataInputColumnsPage::Source source;
     const auto reads = [&](const std::string& name, const char* type, bool label = false) {
         if (!name.empty()) source.fixed->push_back({name, type, SetColumn::Known::Chosen, true, label});
     };
-    const bool folder = data_input::UsesFolderPath(file_category_, text_layout_) && !paired_speech_;
+    const bool folder = data_input::UsesFolderPath(file_category_, text_layout_);
     if (CloudSourceChosen()) {
         source.unread = "A file in CyxCloud is read when a node trains from it.";
     } else if (folder && folder_path_[0]) {
@@ -92,7 +98,7 @@ void DataInputDialog::FollowColumns() {
     } else {
         const std::string path = cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         const std::string format = cyxwiz::data_input::ResolveFormat(data_input::FileTypeParam(detected_type_), path);
-        if (paired_speech_ || cyxwiz::HasTableHead(format)) {
+        if (cyxwiz::HasTableHead(format)) {
             source.file.path = path;
             source.file.format = format;
             source.file.has_header = has_header_;
@@ -106,32 +112,11 @@ void DataInputDialog::FollowColumns() {
         }
         const bool words = file_category_ == FileCategory::Text && !IsTextFileSource();
         // A use that reads two columns loads no others: its file has them all.
-        if (!paired_speech_ && !(words && !source.file.path.empty()) && LoadedAsSet()) source.dataset = loaded_dataset_name_;
+        if (!(words && !source.file.path.empty()) && LoadedAsSet()) source.dataset = loaded_dataset_name_;
         if (!source.dataset.empty() && profile_view_ && profile_dataset_ == source.dataset) source.profile = profile_view_->Current();
         source.unread = is_loading_async_ || hdf5_apply_.Busy() ? "The data is being loaded."
                                                                 : "This file has no columns to show before it is loaded: Apply loads it.";
-        if (paired_speech_) {
-            source.recordings = true;
-            source.file.delimiter = paired_.delimiter;
-            source.file.has_header = paired_.has_header;
-            source.file.quote_char = paired_.quote;
-            const auto& columns = PairedHead().columns;
-            const auto named = [&](cyxwiz::PairedSpeechRole role, const std::string& picked) {
-                const int at = cyxwiz::FindPairedSpeechColumn(columns, role, picked);
-                return at < 0 ? std::string() : columns[static_cast<size_t>(at)];
-            };
-            auto& of = source.recording_columns;
-            of.audio = named(cyxwiz::PairedSpeechRole::Audio, paired_.audio_column);
-            of.text = named(cyxwiz::PairedSpeechRole::Text, paired_.text_column);
-            of.speaker = named(cyxwiz::PairedSpeechRole::Speaker, paired_.speaker_column);
-            if (paired_.durations == cyxwiz::AudioDurationsMode::Column)
-                of.durations = named(cyxwiz::PairedSpeechRole::Durations, paired_.durations_column);
-            source.fixed.emplace();
-            reads(of.audio, cyxwiz::kSoundType);
-            reads(of.text, cyxwiz::kTextType);
-            reads(of.speaker, cyxwiz::kCategoryType);
-            reads(of.durations, cyxwiz::kNumberListType);
-        } else if (sequence_tagging_) {
+        if (sequence_tagging_) {
             source.fixed.emplace();
             reads(sequence_token_column_, "");
             reads(sequence_pos_column_, "");
@@ -144,9 +129,52 @@ void DataInputDialog::FollowColumns() {
         if (source.fixed) source.fixed_note = kChosenOnSource;
         if (IsHdf5Source()) source.label_note = "The label is chosen in the HDF5 hierarchy on the Source tab.";
         if (file_category_ == FileCategory::TimeSeries) source.time_column = time_column_;
-        source.can_leave = !paired_speech_ && !words && !IsHdf5Source();
+        source.can_leave = !words && !IsHdf5Source();
     }
     columns_page_->Follow(source, *node_, node_editor_);
+}
+
+void DataInputDialog::ReadOldRecordings() {
+    old_recordings_.reset();
+    if (!node_ || !cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters)) return;
+    namespace old_form = cyxwiz::audio_input_view;
+    old_recordings_ = old_form::ReadRecordingsAsTable(
+        node_->parameters, cyxwiz::PathFromText(cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot())));
+    file_category_ = FileCategory::Tabular;
+    if (IsTextFileSource()) detected_type_ = data_input::FileTypeFromParam("csv", detected_type_);  // a list in a .txt file
+    if (!old_recordings_->problem.empty()) return;
+    detected_type_ = data_input::FileTypeFromParam(old_recordings_->Format(), detected_type_);
+    custom_delimiter_[0] = old_recordings_->delimiter;
+    custom_delimiter_[1] = '\0';
+    has_header_ = old_recordings_->has_header;
+    quote_char_[0] = old_recordings_->quote;
+    quote_char_[1] = '\0';
+    columns_page_->Show(node_->parameters, old_recordings_->columns);
+}
+
+void DataInputDialog::RenderOldRecordings() {
+    if (!old_recordings_ || !file_path_[0]) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    if (!old_recordings_->problem.empty()) {
+        cyxwiz::ui::NoticeLine("The file of the recordings cannot be read: " + old_recordings_->problem + " Choose it again on the Source tab.", t.warning);
+        return;
+    }
+    cyxwiz::ui::NoticeLine("This graph was saved by an older version, with recordings and their texts as one use of a file. They are columns of a table now, "
+                           "shown here as they were read. Apply saves them so; until then the graph cannot train.", t.accent);
+    for (const std::string& note : old_recordings_->notes) cyxwiz::ui::NoticeLine(note, t.warning);
+}
+
+void DataInputDialog::FollowOldRecordings(const cyxwiz::audio_input_view::RecordingsAsTable& old) {
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    std::vector<std::pair<int, std::string>> changed;
+    for (const MLNode* loader : DataLoadersOf(*node_, nodes, links)) {
+        if (!HasSavedPins(*loader)) continue;
+        const std::string& saved = loader->parameters.at(cyxwiz::kPinsParameter);
+        if (const std::string pins = old.PinsOf(saved, WiredOutputs(*loader, links)); pins != saved) changed.emplace_back(loader->id, pins);
+    }
+    for (const auto& [id, pins] : changed)
+        if (MLNode* loader = node_editor_->GetNodeForConfiguration(id)) loader->parameters[cyxwiz::kPinsParameter] = pins;
 }
 
 void DataInputDialog::WriteColumns() {

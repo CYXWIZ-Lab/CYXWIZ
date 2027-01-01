@@ -230,14 +230,7 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 node_->parameters["file_category"],
                 file_category_);
         }
-        // Paired speech: its settings as saved (the audio loader reads it).
-        // Train loads a reopened project through this dialog unseen, so the
-        // same read restores what Apply then loads.
-        paired_speech_ = cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters);
-        if (paired_speech_) {
-            paired_ = cyxwiz::audio_input_view::ReadPairedSpeechSettings(node_->parameters);
-            file_category_ = FileCategory::Audio;
-        }
+        ReadOldRecordings();
         // A Text file (TOFIX248): its cut settings; it is always text.
         if (IsTextFileSource()) {
             cyxwiz::PlainTextOptions text_options;
@@ -403,6 +396,7 @@ void DataInputDialog::Reset() {
     if (!node_) return;
     node_->parameters = original_params_;
     columns_page_->Restore(node_->parameters);
+    ReadOldRecordings();
     roles_changed_ = false;
     RestoreOriginalHdf5Source();
     if (IsHdf5Source()) BeginHdf5LoadedSourceVerification();
@@ -437,6 +431,7 @@ void DataInputDialog::RenderContent() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Columns", nullptr, std::exchange(show_columns_, false) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            RenderOldRecordings();
             columns_page_->Render();
             ImGui::EndTabItem();
         }

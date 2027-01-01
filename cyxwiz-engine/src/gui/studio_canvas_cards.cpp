@@ -272,15 +272,13 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
         // The names stand against the right edge, each on its pin's row; the symbol has the rest
         float widest = 0;
         const float base = ImGui::GetFontSize(), gap = 4 * z;
-        for (const auto& label : names.labels) widest = std::max(widest, width(font, base, label.text));
+        for (const auto& label : names.labels) widest = std::max(widest, width(font, base, label));
         const float ns = layout::PinNameSize(names.pitch, names.offset, base, widest, w, h);
         std::vector<float> rows;
         for (size_t i = 0; ns > 0 && i < names.labels.size(); ++i) {
             const auto& label = names.labels[i];
             rows.push_back(lo.y + names.offset + names.pitch * (static_cast<float>(i) + .5f));
-            const bool off = label.tone == cyxwiz::audio_input_view::PinLabelTone::Disabled;
-            d.AddText(font, ns, ImVec2(b.x - gap - width(font, ns, label.text), rows.back() - ns * .5f),
-                      ui::ToU32(off ? t.text_dim : t.text), label.text.c_str());
+            d.AddText(font, ns, ImVec2(b.x - gap - width(font, ns, label), rows.back() - ns * .5f), ui::ToU32(t.text), label.c_str());
         }
         const float symbol = rows.empty() ? b.x : b.x - 2 * gap - widest * ns / base;
         Art(d, n, a, ImVec2(symbol, b.y), ink, ui::ToU32(t.border), icons, glyph, samples, rows);

@@ -334,15 +334,12 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
-    // Pins that follow parameters (named inputs, a Data Loader's paired speech
-    // parts) brought in line, every frame and when a dialog
-    // applies; a link on a removed pin is removed, and each one is named in
-    // the log and returned ("Removed the link ..."). `category_changed`: the
-    // Data Input whose category the Data Input dialog just changed; the Data
-    // Loaders it reaches take their parts even when wired.
-    std::vector<std::string> SyncParameterDrivenPins(int category_changed = -1);
+    // Pins that follow parameters (named inputs, a Data Loader's list of pins)
+    // brought in line, every frame and when a dialog applies; a link on a
+    // removed pin is removed, and each one is named in the log.
+    void SyncParameterDrivenPins();
     // A Data Loader's list of pins changed: each link follows its pin, one Undo
-    // step. The links of a pin that is gone, named as above.
+    // step. The links of a pin that is gone ("Removed the link ...").
     std::vector<std::string> ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change);
     // The links as node `node_id` has them: inside an expanded subgraph those on
     // the subgraph's own pins are on the pins they lead to, made in `room`.
@@ -964,8 +961,9 @@ public:
     // A node of `type` where the data of the Data Input `input_id` enters the
     // model: after the Data Loader reading it (its data output; the labels
     // keep their link), else after the input; opened once added (Resize and
-    // audio feature nodes, TOFIX129 B-9).
-    void AddModelInputStepAfter(int input_id, NodeType type);
+    // audio feature nodes, TOFIX129 B-9). `column`: after the Data Loader's pin
+    // that reads this column, when it has one.
+    void AddModelInputStepAfter(int input_id, NodeType type, const std::string& column = {});
     // Opens the node's dialog at the start of the next canvas frame. A node
     // dialog uses this to open another node's: opening it at once replaces
     // the dialog that is still drawing (Properties keeps one).

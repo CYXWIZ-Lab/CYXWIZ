@@ -112,6 +112,9 @@ struct ApplyContext {
     char delimiter = ',';
     char decimal_point = '.';
     char quote_char = '"';               // '\0' = no quoting
+    // Runs on the worker when the table is there and its audit has no error,
+    // also when the window is closed by then. Empty: nothing more to do.
+    std::function<void()> loaded;
     // Data Input already runs on an AsyncTaskManager worker. Keep nested
     // Arrow CSV parsing off for interactive loads so rendering retains CPU.
     bool use_threads = false;
@@ -157,17 +160,6 @@ struct ApplyContext {
     std::string audio_filename_col;
     std::string audio_label_col;
     std::string audio_group_col;  // empty: none (rows kept together by the split)
-    // Paired speech (TOFIX251 251.11): source_path is the CSV / TSV / pipe
-    // file of recordings with their transcripts, read with delimiter
-    // ('\0': found from its first line), has_header and quote_char;
-    // audio_filename_col is its audio column. Read whole.
-    bool audio_paired = false;
-    std::string audio_text_col;
-    std::string audio_speaker_col;
-    std::string audio_durations_col;
-    cyxwiz::AudioDurationsMode audio_durations_mode = cyxwiz::AudioDurationsMode::Align;
-    cyxwiz::AudioDurationsCount audio_durations_count;
-    bool audio_lowercase = true;
     bool audio_labeled_subdirs = true;
     bool audio_unlabeled = false;
     int audio_target_sr = 16000;
