@@ -727,6 +727,15 @@ void TestExecutor::WatchLayerFeatures(bool on) {
     });
 }
 
+bool TestingMetrics::KeepsMoreValues(size_t more, const char* note) {
+    if (!regression_note.empty()) return false;
+    if (more <= kMaxRegressionValues && regression_truth.size() <= kMaxRegressionValues - more) return true;
+    regression_truth = {};
+    regression_predictions = {};
+    regression_note = note;
+    return false;
+}
+
 void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions) {
     const Batch& batch = *step.batch;
     Tensor values;
@@ -743,8 +752,13 @@ void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor&
     const float* error = of_rows.ReadData<float>();
 
     const bool whole = width <= TestingMetrics::kMaxKeptRowValues && given.Shape().size() == 2;
-    const float* truth = whole ? step.targets->ReadData<float>() : nullptr;
-    const float* predicted = whole ? given.ReadData<float>() : nullptr;
+    bool keep = false;
+    if (whole)
+        UpdateMetrics([&](TestingMetrics& m) {
+            keep = m.KeepsMoreValues(rows * width, "The test set has too many values to keep: each row's error is kept, not its values.");
+        });
+    const float* truth = keep ? step.targets->ReadData<float>() : nullptr;
+    const float* predicted = keep ? given.ReadData<float>() : nullptr;
     std::vector<std::string> files;
     const bool known = batch.row_ids.size() == rows;
     if (row_file_ && known)
@@ -754,10 +768,8 @@ void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor&
         if (known) m.row_ids.insert(m.row_ids.end(), batch.row_ids.begin(), batch.row_ids.end());
         m.row_files.insert(m.row_files.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
         m.row_errors.insert(m.row_errors.end(), error, error + rows);
-        if (!whole) {
-            m.regression_note = "The model gives " + std::to_string(width) + " values a row: each row's error is kept, not its values.";
-            return;
-        }
+        if (!whole) m.regression_note = "The model gives " + std::to_string(width) + " values a row: each row's error is kept, not its values.";
+        if (!keep) return;
         m.regression_width = static_cast<int>(width);
         m.regression_truth.insert(m.regression_truth.end(), truth, truth + rows * width);
         m.regression_predictions.insert(m.regression_predictions.end(), predicted, predicted + rows * width);
@@ -808,20 +820,10 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
         // MAE / RMSE are the pass's device sums; the rows are read only
         // while the per-row table keeps them.
         const size_t value_count = batch.size * output_width;
-        // Kept up to kMaxRegressionValues per side (about 80 MB each); past
-        // that the per-row table is skipped.
-        constexpr size_t kMaxRegressionValues = 20'000'000;
         bool keep = false;
         UpdateMetrics([&](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            if (!m.regression_note.empty()) return;
-            if (m.regression_truth.size() + value_count > kMaxRegressionValues) {
-                m.regression_truth.clear();
-                m.regression_predictions.clear();
-                m.regression_note = "Per-row results skipped: the test set has too many values to keep";
-                return;
-            }
-            keep = true;
+            keep = m.KeepsMoreValues(value_count, "Per-row results skipped: the test set has too many values to keep");
         });
         if (!keep) return;
         const float* pred_data = predictions.Data<float>();

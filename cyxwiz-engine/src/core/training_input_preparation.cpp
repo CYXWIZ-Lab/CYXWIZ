@@ -5,6 +5,7 @@
 #include "fitted_state_link.h"
 
 #include "fitted_model_step.h"
+#include "loss_node_types.h"
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "pipeline_runtime_capabilities.h"
@@ -94,20 +95,30 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
     // each part keeps its share of events.
     bool time_to_event = false;
-    // A loss whose targets are a pin of their own says nothing of the label.
+    // A loss whose targets are a pin of their own says nothing of the label; nor
+    // does one whose targets come from such a pin through steps on it.
     const auto learns_the_label = [&](const gui::MLNode& loss) {
-        for (const auto& link : links) {
-            if (loss.inputs.size() < 2 || link.to_pin != loss.inputs[1].id) continue;
-            for (const auto& from : nodes)
-                if (from.id == link.from_node && from.type == gui::NodeType::DataLoader)
-                    for (const auto& pin : from.outputs)
-                        if (pin.id == link.from_pin) return pin.type == gui::PinType::Labels;
+        int pin = loss.inputs.size() < 2 ? -1 : loss.inputs[1].id;
+        for (size_t guard = 0; pin >= 0 && guard <= nodes.size(); ++guard) {
+            const auto link = std::find_if(links.begin(), links.end(), [pin](const auto& l) { return l.to_pin == pin; });
+            const gui::MLNode* from = link == links.end() ? nullptr : FindNode(nodes, link->from_node);
+            if (!from) return true;
+            if (from->type == gui::NodeType::DataLoader)
+                return std::none_of(from->outputs.begin(), from->outputs.end(),
+                                    [&](const auto& out) { return out.id == link->from_pin && out.type != gui::PinType::Labels; });
+            pin = from->inputs.size() == 1 ? from->inputs.front().id : -1;
         }
         return true;
     };
+    bool losses = false, labels_read = false;
     const auto downstream = CollectReachableNodeIds(split->id, links);
     for (const auto& node : nodes) {
         if (!downstream.count(node.id)) continue;
+        if (IsBuiltInLossNodeType(node.type) ||
+            std::any_of(node.outputs.begin(), node.outputs.end(), [](const auto& pin) { return pin.type == gui::PinType::Loss; })) {
+            losses = true;
+            labels_read = labels_read || learns_the_label(node);
+        }
         if ((node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
              node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss) &&
             learns_the_label(node))
@@ -166,6 +177,11 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.shares_by_model = !policy.label_column.empty();
         policy.continuous_target = model->kind == CrossValidationTarget::Numbers;
     }
+
+    // No loss reads a label and none is named: the parts have no shares to
+    // keep, as at compile.
+    if (losses && !labels_read && policy.label_column.empty() && policy.stratify_column.empty() && !policy.whole_classes)
+        policy.stratified = false;
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).

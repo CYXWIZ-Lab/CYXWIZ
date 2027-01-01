@@ -20,6 +20,8 @@
 
 namespace cyxwiz {
 
+class IBatcher;  // dataset_batcher.h
+
 inline constexpr const char* kDataPart = "Data";
 
 // Whether the targets of `loss` are rows the model reads too.
@@ -78,6 +80,10 @@ void CompileAnswers(const std::vector<gui::MLNode>& nodes, TrainingConfiguration
 // A BCE compares shares: refuses a column of `sample`, the table's, that holds
 // other values.
 void CheckAnswersAreShares(const TableColumnSample& sample, TrainingConfiguration& config);
+// The same of every row that `rows` reads from, before the run's first batch: the
+// rows the sample left out, and the columns a step made. Empty: every value is a
+// share. Throws when a column cannot be read.
+std::string AnswerOutsideShares(const IBatcher& rows, const TrainingConfiguration& config);
 // Two pins of Numbers that name the same columns hold one row twice: one for the
 // model and one for its answer is the same wish as one pin for both.
 bool SameNumbers(const std::vector<DataPin>& pins, const std::string& a, const std::string& b);

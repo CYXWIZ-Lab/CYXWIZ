@@ -3,6 +3,7 @@
 #include "batch_uploads.h"
 #include "class_label_range.h"
 #include "classification_decision.h"
+#include "column_role_exclusions.h"
 #include "dataset_partitions.h"
 #include "graph_compiler.h"
 #include "regression_target_transform.h"
@@ -192,6 +193,9 @@ Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& class
 RoleTransform SuppliedRoleTransform(TrainingConfiguration& config, const RoleTransform& train,
                                     const DatasetSourceRef& role, const std::string& role_name) {
     RoleTransform transform = train;
+    // Its own label, when no loss reads one, is no input either.
+    if (config.target.origin == TargetOrigin::Input && !role.label_column.empty())
+        KeepOutColumn(role.label_column, transform.excluded_columns);
     auto& target = config.regression_target_transform;
     if (!target.enabled || !UsesContinuousTargetMetrics(config)) return transform;
     std::string error;

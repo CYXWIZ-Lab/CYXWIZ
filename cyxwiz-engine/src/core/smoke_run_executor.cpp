@@ -21,6 +21,7 @@
 #include "debug_numerics.h"
 #include "error_codes.h"
 #include "graph_training_prep.h"
+#include "input_as_answer.h"
 #include "media_row_filter.h"
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
@@ -112,6 +113,7 @@ TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vecto
     auto& roles = config.dataset_roles;
     if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
         LaunchBlock block;
+        NameSuppliedRoleLabels(nodes, roles);
         if (!ValidateSuppliedRolePreflight(roles, config, block))
             throw std::runtime_error(block.error_message.empty() ? block.detail : block.error_message);
         ResolvedTabularDatasets sets;
@@ -376,7 +378,8 @@ SmokeRunResult SmokeRunExecutor::Run(
             if (!input.Next(first)) throw std::runtime_error("The Train sampler returned no batch. Check Drop last.");
             const Batch& batch = *first.batch;
             const auto shape = batch.data.Shape();
-            if (shape.empty() || !batch.size || shape.front() != batch.size || batch.labels.NumElements() == 0)
+            if (shape.empty() || !batch.size || shape.front() != batch.size ||
+                (batch.labels.NumElements() == 0 && !LearnsItsInput(config)))
                 throw std::runtime_error("Missing image data or labels.");
             if (config.input_size && batch.data.NumElements() / batch.size != config.input_size)
                 throw std::runtime_error("Prepared image dimensions do not match the first layer.");
@@ -438,7 +441,7 @@ SmokeRunResult SmokeRunExecutor::Run(
         // forward, loss, backward and optimizer step a training run takes on a
         // window of one batch; its loss and accuracy are read after it, the
         // Smoke Run's per-batch report.
-        TrainingPassBatches batches(*batcher);
+        TrainingPassBatches batches(*batcher, config);
         TrainingStepInput step;
         for (int batch_index = 1; batch_index <= max_batches && !batches.Complete(); ++batch_index) {
             if (stop_requested()) {

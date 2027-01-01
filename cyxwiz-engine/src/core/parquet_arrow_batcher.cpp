@@ -279,7 +279,7 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
                                                             std::string& error, bool quantile_bins,
-                                                            bool whole_classes) {
+                                                            bool whole_classes, bool missing_is_group) {
     auto split = UnassignedRowSplit(dataset);
     const int groups = dataset.GetNumRowGroups();
     const auto rows = static_cast<int64_t>(split->bucket.size());
@@ -324,33 +324,38 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
         for (const auto& chunk : cast->chunked_array()->chunks()) {
             const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
             for (int64_t i = 0; i < doubles->length(); ++i) {
-                if (doubles->IsNull(i) || std::isnan(doubles->Value(i))) {
+                const double value = doubles->IsNull(i) ? std::numeric_limits<double>::quiet_NaN() : doubles->Value(i);
+                if (std::isnan(value) && !missing_is_group) {
                     error = "stratified split requires labels that are numbers, not empty or NaN: the column '" +
                             stratify_column + "' has an empty or NaN cell";
                     return false;
                 }
-                group_values.push_back(doubles->Value(i));
+                group_values.push_back(value);
             }
         }
         return true;
     };
     std::optional<QuantileBins> bins;
-    if (quantile_bins) {
-        const size_t stride = QuantileBins::SampleStride(static_cast<size_t>(rows));
+    // The edges come from the rows that have a value, and how many these are
+    // sets the stride: a file with gaps is read once more.
+    for (auto valued = static_cast<size_t>(rows); quantile_bins && !bins;) {
+        const size_t stride = QuantileBins::SampleStride(valued);
         std::vector<double> sample;
+        size_t seen = 0;
         for (int g = 0; g < groups; ++g) {
             if (!values_of_group(g)) return nullptr;
-            const auto offset = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
-            for (size_t i = 0; i < group_values.size(); ++i)
-                if ((offset + i) % stride == 0) sample.push_back(group_values[i]);
+            for (const double value : group_values)
+                if (!std::isnan(value) && seen++ % stride == 0) sample.push_back(value);
         }
-        bins = QuantileBins::FromSample(std::move(sample), static_cast<size_t>(rows));
+        if (seen == valued) bins = QuantileBins::FromSample(std::move(sample), valued);
+        valued = seen;
     }
     const auto classes_of_group = [&](int g) -> bool {
         class_of.clear();
         if (bins) {
             if (!values_of_group(g)) return false;
-            for (const double value : group_values) class_of.push_back(bins->BinOf(value));
+            for (const double value : group_values)
+                class_of.push_back(std::isnan(value) ? static_cast<uint32_t>(bins->Count()) : bins->BinOf(value));
             // Every bin up to the highest is a class (an empty one counts 0).
             for (const uint32_t id : class_of)
                 while (ids.size() <= id) ids.emplace(std::to_string(ids.size()), static_cast<uint32_t>(ids.size()));

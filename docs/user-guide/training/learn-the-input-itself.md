@@ -69,12 +69,13 @@ pictures needs no classes for this.
 | All between 0 and 1, such as pixels or shares | the same, or **BCE Loss** after a **Sigmoid**, or **BCE with Logits** without one |
 
 A loss that learns classes is refused, and so is a BCE after a Normalize or on a
-column with values outside 0 to 1.
+column with values outside 0 to 1. Compile looks at part of a large table. The run
+looks at every row before its first batch, and stops when one holds such a value.
 
 Texts and sounds cannot be their own answer: their rows have a length of their own.
-Lists of numbers can when every list has the same length. Set **Shorter rows** of
-the pin to *filled up with 0, to the longest of the set*, so that a Dense can read
-a list as one row.
+Lists of numbers can when every list has the same length and the loss is not a BCE.
+Set **Shorter rows** of the pin to *filled up with 0, to the longest of the set*, so
+that a Dense can read a list as one row.
 
 ## When Compile says that the model can copy
 
@@ -109,7 +110,8 @@ answer, and the model would learn the noise too.
 ## Find the odd rows
 
 1. Train on rows that are all normal: put those first in the table and turn
-   **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own.
+   **Shuffle** and **Stratified** of the Data Split off, or wire a table of their own
+   to **Test** of the Data Split. It has the same columns, and needs no label.
 2. Run **Test**. In **Results > Test > Predictions** select **Largest errors first**:
    the rows with the largest **Row error** come to the top.
 3. To work on them, use the table `test_predictions`: `row_id` is the row in the
@@ -118,7 +120,8 @@ answer, and the model would learn the noise too.
 
 A row's error is the root of its mean squared difference over its values, whichever
 loss the model learns with. Rows of up to 128 numbers keep their true and predicted
-values beside it; pictures and longer rows keep the error alone.
+values beside it, up to 20 million values for the whole test. Pictures, longer rows
+and larger tests keep the error alone.
 
 There is no threshold that fits every set. Look at the errors of rows you know, and
 check how often the top of the list is right before you rely on it.

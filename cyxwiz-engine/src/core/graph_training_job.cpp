@@ -241,9 +241,8 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
             if (!is_input(supplied->dataset_name)) {
                 return Fail(TrainingFailureKind::DataError, "the supplied dataset '" + supplied->dataset_name + "' is not a loaded input");
             }
-            supplied->label_column =
-                FindGraphLabelColumn(graph.nodes, supplied->dataset_name, supplied->source_node_id);
         }
+        NameSuppliedRoleLabels(graph.nodes, roles);
         LaunchBlock block;
         if (!ValidateSuppliedRolePreflight(roles, config, block)) {
             return Fail(TrainingFailureKind::DataError, block.error_message.empty() ? block.title + ": " + block.detail : block.error_message);

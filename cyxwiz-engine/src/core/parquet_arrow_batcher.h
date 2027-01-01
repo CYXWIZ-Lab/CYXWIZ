@@ -36,14 +36,16 @@ struct ParquetRowSplit {
 // `quantile_bins`: a continuous target, stratified by its quantile bins
 // (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
 // in memory. `whole_classes`: each class of `stratify_column` whole in one
-// split (AssignGroupParts), as in memory. Null with `error` set when the
-// column cannot be read, or the classes are fewer than the splits asked for.
+// split (AssignGroupParts), as in memory. `missing_is_group`: rows with no
+// value, or NaN, are a bin of their own (SplitPartitionOptions). Null with
+// `error` set when the column cannot be read, or the classes are fewer than the
+// splits asked for.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
                                                             std::string& error, bool quantile_bins = false,
-                                                            bool whole_classes = false);
+                                                            bool whole_classes = false, bool missing_is_group = false);
 
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the

@@ -48,6 +48,7 @@
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
+#include "input_as_answer.h"
 #include "normalize_from_training.h"
 #include "normalize_statistics.h"
 #include "runtime_log_run_context.h"
@@ -1307,6 +1308,23 @@ void TrainingExecutor::Train(
                      pre.norm_measured_unit, pre.norm_measured_total, values);
         // One value on columns of very different spreads: a note, not a stop.
         if (!pre.norm_scale_note.empty()) spdlog::warn("TrainingExecutor: Normalize: {}", pre.norm_scale_note);
+    }
+
+    // A BCE on the rows the model reads (TOFIX222): a value outside 0 to 1
+    // stops the run here, not its loss on the way down past 0.
+    if (active_train_ibatcher && !batchers_.sequences) {
+        std::string problem;
+        try {
+            for (const IBatcher* rows : {active_train_ibatcher, active_val_ibatcher, active_test_ibatcher})
+                if (rows && problem.empty()) problem = AnswerOutsideShares(*rows, config_);
+        } catch (const std::exception& e) {
+            problem = e.what();
+        }
+        if (!problem.empty()) {
+            spdlog::error("TrainingExecutor: {}", problem);
+            fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", problem));
+            return;
+        }
     }
 
     // A time-to-event target (TOFIX269 269.1): every row of each part, read

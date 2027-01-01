@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -68,9 +69,15 @@ std::shared_ptr<arrow::Table> MakeTable(const TestPredictionsSource& source, con
         put(kTestPredictionsClassNamesKey, std::move(joined));
         if (multiline) put(kTestPredictionsClassNamesJsonKey, nlohmann::json(class_names).dump());
     }
-    if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, std::to_string(*source.loss));
+    // Every digit of a Float32: a small loss is no 0.
+    const auto exact = [](double value) {
+        char digits[32];
+        std::snprintf(digits, sizeof(digits), "%.9g", value);
+        return std::string(digits);
+    };
+    if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, exact(*source.loss));
     if (source.seconds > 0.0) put(kTestPredictionsSecondsKey, std::to_string(source.seconds));
-    if (source.mae && std::isfinite(*source.mae)) put(kTestPredictionsMaeKey, std::to_string(*source.mae));
+    if (source.mae && std::isfinite(*source.mae)) put(kTestPredictionsMaeKey, exact(*source.mae));
     if (source.partial) put(kTestPredictionsPartialKey, "true");
     if (source.model_serial != 0) put(kTestPredictionsModelSerialKey, std::to_string(source.model_serial));
     std::shared_ptr<arrow::KeyValueMetadata> metadata;
