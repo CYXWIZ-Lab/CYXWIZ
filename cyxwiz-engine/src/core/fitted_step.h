@@ -12,7 +12,8 @@
 // mean and std of the speakers' pitch (kAudioPitchStatistics,
 // pitch_statistics.h, TOFIX251 251.20b); a Text pin's characters
 // (kTextCharacters, paired_speech_text.h, TOFIX251 251.11); a Category pin's
-// values (kCategoryValues, part_reader.h).
+// values (kCategoryValues, part_reader.h); the columns a pin of every number
+// column read (kNumberColumns, part_reader.h).
 
 #include <nlohmann/json_fwd.hpp>
 

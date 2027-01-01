@@ -40,9 +40,11 @@ PinReach ReachOfPin(int pin, const std::vector<gui::MLNode>& nodes, const std::v
                     const GraphKinds& kinds);
 
 // Each loss's target part, from what the parts reach. A loss whose prediction
-// is made from its own target would learn to copy it: refused.
-void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<gui::MLNode>& nodes,
-                     const std::vector<gui::NodeLink>& links, TrainingConfiguration& config);
+// is made from its own target would learn to copy it: refused, also when
+// another part gives the model the same of its `columns` (by part, the ones it
+// reads by name).
+void BindTargetParts(const std::vector<std::pair<std::string, PinReach>>& parts, const std::vector<std::vector<std::string>>& columns,
+                     const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, TrainingConfiguration& config);
 // A target whose rows are filled up trains only a loss that reads each row's
 // length, and only as numbers.
 void CheckPaddedTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,

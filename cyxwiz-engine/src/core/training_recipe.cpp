@@ -252,6 +252,8 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
                        ? "the loss '" + is.label + "' is now a different loss; the model trained with '" + was.label +
                              "'"
                        : "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
+        if (was.TargetPart() != is.TargetPart())
+            return loss + " targets are now the pin '" + is.TargetPart() + "'; the model learned the pin '" + was.TargetPart() + "'";
         if (was.params == is.params) continue;
         for (const auto& [key, value] : was.params) {
             const auto it = is.params.find(key);

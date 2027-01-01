@@ -9,6 +9,7 @@
 #include <cyxwiz/tokenizer.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -17,16 +18,41 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz {
 
-std::string NormalizeSpeechText(std::string_view cell, bool lowercase) {
+namespace {
+
+std::string_view Trimmed(std::string_view cell) {
     const auto first = cell.find_first_not_of(" \t\r\n");
-    if (first == std::string_view::npos) return {};
-    std::string text(cell.substr(first, cell.find_last_not_of(" \t\r\n") - first + 1));
+    return first == std::string_view::npos ? std::string_view() : cell.substr(first, cell.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+// The characters of `text` one after another as the Character tokenizer tells
+// them apart (a byte that starts no UTF-8 sequence is one of its own), each by
+// its bytes, which are at most 4: one number.
+template <typename Function>
+void ForEachCharacter(std::string_view text, Function&& f) {
+    for (size_t i = 0; i < text.size();) {
+        uint32_t character = static_cast<unsigned char>(text[i]);
+        size_t length = character < 0xC0 || character >= 0xF8 ? 1 : character < 0xE0 ? 2 : character < 0xF0 ? 3 : 4;
+        if (i + length > text.size()) length = 1;
+        for (size_t k = 1; k < length; ++k)
+            if ((text[i + k] & 0xC0) != 0x80) length = 1;
+        for (size_t k = 1; k < length; ++k) character = character << 8 | static_cast<unsigned char>(text[i + k]);
+        f(character, text.substr(i, length));
+        i += length;
+    }
+}
+
+}  // namespace
+
+std::string NormalizeSpeechText(std::string_view cell, bool lowercase) {
+    const std::string text(Trimmed(cell));
     return lowercase ? TextProcessing::ToLowercase(text) : text;
 }
 
@@ -114,23 +140,38 @@ Tokenizer CharacterTokenizer(const CharacterVocabulary& vocabulary) {
 
 FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
                                   const std::string& node) {
-    std::vector<std::string> texts;
-    texts.reserve(train_rows.size());
-    for (const size_t row : train_rows) texts.push_back(manifest.rows.at(row).text);
-    return FitCharacterVocabulary(texts, lowercase, node);
+    CharacterCounts characters;
+    for (const size_t row : train_rows) characters.Add(manifest.rows.at(row).text);
+    return characters.Fit(lowercase, node);
 }
 
-FittedStep FitCharacterVocabulary(const std::vector<std::string>& train_texts, bool lowercase, const std::string& node) {
-    std::vector<std::string> texts;
-    texts.reserve(train_texts.size());
-    for (const std::string& text : train_texts) texts.push_back(NormalizeSpeechText(text, false));
+void CharacterCounts::Add(std::string_view text) {
+    ++texts_;
+    ForEachCharacter(Trimmed(text), [this](uint32_t character, std::string_view bytes) {
+        if (character < ascii_.size()) {
+            ++ascii_[character];
+            return;
+        }
+        const auto [found, first] = others_.try_emplace(character);
+        if (first) found->second.bytes = bytes;
+        ++found->second.count;
+    });
+}
+
+FittedStep CharacterCounts::Fit(bool lowercase, const std::string& node) const {
+    std::unordered_map<std::string, int64_t> tokens;
+    const auto add = [&](const std::string& character, int64_t count) {
+        tokens[lowercase ? TextProcessing::ToLowercase(character) : character] += count;
+    };
+    for (size_t c = 0; c < ascii_.size(); ++c)
+        if (ascii_[c] > 0) add(std::string(1, static_cast<char>(c)), ascii_[c]);
+    for (const auto& [character, counted] : others_) add(counted.bytes, counted.count);
     Tokenizer tokenizer(TokenizerType::Character);
-    tokenizer.SetLowercase(lowercase);  // the case lowered as NormalizeSpeechText lowers it
-    tokenizer.Train(texts, 1, -1);
+    tokenizer.TrainFromCounts(tokens, 1, -1);
     FittedStep step;
     step.kind = kTextCharacters;
     step.node = node;
-    step.fitted_on = train_texts.size();
+    step.fitted_on = texts_;
     step.state = {{"version", {kStepVersion}}, {"lowercase", {lowercase ? 1.0 : 0.0}}};
     step.text = {{"tokens", tokenizer.GetVocabulary().GetWords()}};
     return step;
@@ -164,12 +205,23 @@ std::function<void(std::string_view, std::vector<int32_t>&)> CharacterEncoder(co
                                                                               SpeechUnknownCharacters* unknown) {
     auto tokenizer = std::make_shared<const Tokenizer>(CharacterTokenizer(vocabulary));
     const int unknown_id = tokenizer->GetVocabulary().UnkIndex();
-    return [tokenizer = std::move(tokenizer), unknown_id, unknown](std::string_view text, std::vector<int32_t>& ids) {
-        const TokenizedText tokens = tokenizer->Tokenize(NormalizeSpeechText(text, false));
-        for (size_t i = 0; i < tokens.token_ids.size(); ++i) {
-            ids.push_back(static_cast<int32_t>(tokens.token_ids[i]));
-            if (unknown && tokens.token_ids[i] == unknown_id) ++(*unknown)[tokens.tokens[i]];
-        }
+    // The tokenizer is asked once for each character: a set has few, and they come again.
+    std::array<int32_t, 128> ascii;
+    for (size_t c = 0; c < ascii.size(); ++c) ascii[c] = tokenizer->Encode(std::string(1, static_cast<char>(c))).at(0);
+    return [tokenizer = std::move(tokenizer), lowercase = vocabulary.lowercase, unknown_id, unknown, ascii, others = std::unordered_map<uint32_t, int32_t>()](
+               std::string_view text, std::vector<int32_t>& ids) mutable {
+        ForEachCharacter(Trimmed(text), [&](uint32_t character, std::string_view bytes) {
+            int32_t id;
+            if (character < ascii.size()) {
+                id = ascii[character];
+            } else {
+                const auto [found, first] = others.try_emplace(character);
+                if (first) found->second = tokenizer->Encode(std::string(bytes)).at(0);
+                id = found->second;
+            }
+            ids.push_back(id);
+            if (unknown && id == unknown_id) ++(*unknown)[lowercase ? TextProcessing::ToLowercase(std::string(bytes)) : std::string(bytes)];
+        });
     };
 }
 

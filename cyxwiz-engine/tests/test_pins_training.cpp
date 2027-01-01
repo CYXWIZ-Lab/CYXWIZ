@@ -19,6 +19,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/part_reader.h"
+#include "../src/core/prefetch_batcher.h"
 #include "../src/core/run_pins.h"
 #include "../src/core/run_resolver.h"
 #include "../src/core/test_executor.h"
@@ -28,11 +29,15 @@
 #include "../src/core/training_recipe.h"
 #include "../src/gui/loaders/data_loader.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <sstream>
+#include <tuple>
 
 namespace {
 
@@ -523,15 +528,174 @@ void TestResume(const fs::path& work) {
     Check(!changed.error.empty(), "it does not go on with a pin that reads another column: " + changed.error);
 }
 
+// The rows of every batch under every setting of the Data Loader: the ones a
+// table's Data and Labels give, in every epoch, after a resume, and when the
+// batches are made ahead by another thread.
+void TestRowsAsTheTables() {
+    const auto graph = [](const std::string& pins, const Params& loader) {
+        Model m = On(pins, loader);
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.OnPin("Values", T::Dense, "Hidden", {{"units", "8"}}), T::Dense, "Scores", {{"units", "3"}}), "Kind");
+        return Compiled(m);
+    };
+    const auto epoch = [](cyxwiz::IBatcher& batcher, uint64_t seed, size_t skip = 0, size_t most = 1000) {
+        std::vector<std::vector<int64_t>> rows;
+        batcher.BeginEpoch(seed);
+        batcher.SkipBatches(skip);
+        while (!batcher.IsEpochComplete() && rows.size() < most) rows.push_back(batcher.GetNextBatch().row_ids);
+        return rows;
+    };
+    const std::vector<std::pair<std::string, Params>> settings = {
+        {"as they come", {{"shuffle", "false"}}},
+        {"mixed", {}},
+        {"Drop last", {{"drop_last", "true"}, {"batch_size", "7"}}},
+        {"one batch of every row", {{"batch_size", "36"}}},
+        {"oversample", {{"balance_classes", "true"}, {"balance_mode", "oversample"}}},
+        {"undersample", {{"balance_classes", "true"}, {"balance_mode", "undersample"}}},
+        {"weighted_sampler", {{"balance_classes", "true"}, {"balance_mode", "weighted_sampler"}}},
+        {"a Weight column", {{"weight_column", "often"}}},
+        {"Rows per class", {{"rows_per_class", "3"}}},
+        {"a share of the rows", {{"rows_to_use", "share"}, {"rows_share", "0.5"}}},
+        {"one batch", {{"rows_to_use", "one_batch"}}},
+        {"Batches per epoch", {{"batches_per_epoch", "2"}}},
+        {"a batch size of Validation", {{"validation_batch_size", "5"}}},
+        {"another seed", {{"seed", "99"}}},
+    };
+    for (const auto& [name, loader] : settings) {
+        const auto by_pins = graph("Values: numbers(b, a); Kind: category(*label)", loader), as_data = graph("Values: numbers(a, b); Kind: category(*label)", loader);
+        if (by_pins.HasErrors() || as_data.HasErrors() || !by_pins.HasFields() || as_data.HasFields()) {
+            Check(false, name + " compiles by pins and as Data and Labels" + Errors(by_pins) + Errors(as_data));
+            continue;
+        }
+        const int size = by_pins.batch_size;
+        std::shared_ptr<const cyxwiz::LabelPolicy> labels;
+        const auto make = [&] { return cyxwiz::MakePinsBatcher(by_pins, Set()->GetArrowTable(), "label", size, labels); };
+        const auto pins = make();
+        const auto table = cyxwiz::BuildArrowTrainingBatchers(as_data, Set(), "label", size);
+        cyxwiz::PrefetchBatcher ahead(make(), 3, "pins");
+        pins->PrepareFittedSteps({}, true);
+        ahead.PrepareFittedSteps({}, true);
+        bool same = true, held_out = true, made_ahead = true, gone_on = true;
+        for (uint64_t seed = 5; seed < 8; ++seed) {
+            const auto rows = epoch(*table.train, seed);
+            pins->SetPhase(cyxwiz::BatcherPhase::Train);
+            same = same && epoch(*pins, seed) == rows && !rows.empty();
+            // Left in the middle for Validation, then begun anew.
+            ahead.SetPhase(cyxwiz::BatcherPhase::Train);
+            epoch(ahead, seed, 0, 1);
+            for (auto& [phase, other] : {std::pair{cyxwiz::BatcherPhase::Val, table.val}, std::pair{cyxwiz::BatcherPhase::Test, table.test}}) {
+                const auto expected = epoch(*other, seed);
+                pins->SetPhase(phase);
+                ahead.SetPhase(phase);
+                held_out = held_out && epoch(*pins, seed) == expected && epoch(ahead, seed) == expected && !expected.empty();
+            }
+            ahead.SetPhase(cyxwiz::BatcherPhase::Train);
+            made_ahead = made_ahead && epoch(ahead, seed) == rows;
+            for (size_t done = 0; done <= rows.size(); ++done) {
+                const auto resumed = make();
+                resumed->PrepareFittedSteps({}, true);
+                gone_on = gone_on && epoch(*resumed, seed, done) == std::vector<std::vector<int64_t>>(rows.begin() + static_cast<std::ptrdiff_t>(done), rows.end());
+            }
+        }
+        Check(same && held_out && made_ahead && gone_on, name + ": the rows a table's Data and Labels give" + (same ? "" : ", but not in Train") + (held_out ? "" : ", but not in Validation and Test") +
+                                                             (made_ahead ? "" : ", but not made ahead") + (gone_on ? "" : ", but not after a resume"));
+    }
+}
+
+// A model that is given its answer learns to copy it, whichever pin gives it.
+void TestAnswerAsInput() {
+    const auto graph = [](const std::string& pins, const Params& data, const std::string& answer, T loss = T::MSELoss) {
+        Model m = On(pins, {}, data);
+        m.Loss(loss, "Error", m.After(m.OnPin("in", T::Dense, "Hidden", {{"units", "4"}}), T::Dense, "Out", {{"units", "1"}}), answer);
+        return m;
+    };
+    const Params by_y = {{"label_column", "y"}};
+    Refused(graph("in: numbers(a, y); answer: numbers(y)", {}, "answer"), "Error", "learns to copy it", "a column that one pin gives the model and another the loss");
+    Refused(graph("text: text(t); in: numbers(a, y); answer: numbers(*label)", by_y, "answer"), "Error", "'y'", "the label's column among the model's inputs");
+    Refused(graph("in: numbers(a, y); answer: numbers(*label)", by_y, "answer"), "Error", "'y'", "and where the two pins are Data and Labels by other names");
+    Check(!Compiled(graph("in: numbers(a, b); answer: numbers(y)", {}, "answer")).HasErrors(), "other columns are not");
+
+    const Params event = {{"label_column", "y"}, {"event_column", "often"}};
+    const auto fits = Compiled(graph("text: text(t); in: numbers(a, b); answer: numbers(*label)", event, "answer", T::CoxLoss));
+    Check(!fits.HasErrors(), "a time and its event are learned by pins" + Errors(fits));
+    Refused(graph("text: text(t); in: numbers(a, often); answer: numbers(*label)", event, "answer", T::CoxLoss), "Error", "'often'", "the event's column among the inputs");
+
+    // What one loss learns may be given to the prediction of another.
+    Model two = On("a: numbers(a, b); kind: category(label); Labels: category(*label); y: numbers(y)");
+    two.Loss(T::CrossEntropyLoss, "Kind", two.OnPin("a", T::Dense, "Kinds", {{"units", "3"}}), "Labels");
+    two.Loss(T::MSELoss, "Error", two.After(two.OnPin("kind", T::Embedding, "Known", {{"num_embeddings", "3"}, {"embedding_dim", "4"}}), T::Dense, "Out", {{"units", "1"}}), "y");
+    Check(!Compiled(two).HasErrors(), "an answer may be given to the prediction of another loss:" + Errors(Compiled(two)));
+}
+
+// The label's column, by whichever pin and for whatever its wire says.
+void TestLabelPins() {
+    const auto kinds = [](const std::string& pins) {
+        Model m = On(pins);
+        const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(read, T::Dense, "Scores", {{"units", "3"}}), "Labels");
+        return Train(Compiled(m), 2);
+    };
+    const Run one = kinds("text: text(t); Labels: category(*label)"), spare = kinds("spare: category(*label); text: text(t); Labels: category(*label)");
+    Check(one.error.empty() && spare.error.empty() && !one.weights.empty() && one.weights == spare.weights && one.metrics.val_accuracy == spare.metrics.val_accuracy,
+          "a second pin of the label that nothing is wired to changes nothing" + one.error + spare.error);
+
+    // The label's pin is a loss's alone; the model may read its column by a pin of the column's name.
+    const auto from_label = [](const std::string& in) {
+        Model m = On("in: " + in + "; colour: category(colour)");
+        m.Loss(T::CrossEntropyLoss, "Colour", m.After(m.OnPin("in", T::Embedding, "Known", {{"num_embeddings", "3"}, {"embedding_dim", "4"}}), T::Dense, "Out", {{"units", "2"}}), "colour");
+        return m;
+    };
+    Refused(from_label("category(*label)"), "Known", "Wire Labels only to a loss", "the label's pin is a loss's alone");
+    Check(!Compiled(from_label("category(label)")).HasErrors(), "its column may be read by its name" + Errors(Compiled(from_label("category(label)"))));
+
+    // A label of numbers is learned as its loss reads it, whatever spare pin comes before its own.
+    // Stored as whole numbers: the split keeps the shares of their ranges for such a
+    // loss, and of every single one for a loss of classes.
+    std::vector<std::optional<int64_t>> grades;
+    for (int i = 0; i < kRows; ++i) grades.push_back(10 + 7 * i % 20);
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        Set()->GetArrowTable()->AddColumn(0, arrow::field("grade", arrow::int64()), Whole(grades)).ValueOrDie(), "graded rows");
+    const auto graded = [](const std::string& pins) {
+        Model m = On(pins, {}, {{"label_column", "grade"}, {"dataset_name", "graded rows"}});
+        const int hidden = m.Join({m.OnPin("a", T::Dense, "Of a", {{"units", "4"}}), m.OnPin("b", T::Dense, "Of b", {{"units", "4"}})});
+        m.Loss(T::MSELoss, "Error", m.After(hidden, T::Dense, "Out", {{"units", "1"}}), "grade");
+        return Train(Compiled(m), 2);
+    };
+    const Run alone = graded("a: numbers(a); b: numbers(b); grade: numbers(*label)"), beside = graded("spare: category(*label); a: numbers(a); b: numbers(b); grade: numbers(*label)");
+    Check(alone.error.empty() && beside.error.empty() && !alone.weights.empty() && alone.weights == beside.weights && alone.validation == beside.validation,
+          "a spare pin of the label as categories changes nothing for a loss of its numbers" + alone.error + beside.error);
+}
+
+// class_weight=balanced counts the classes of the label.
+void TestBalancedWeights() {
+    const auto graph = [](const std::string& kinds, const std::string& cities) {
+        Model m = On("a: numbers(a, b); city: category(city); Labels: category(*label)");
+        const int hidden = m.OnPin("a", T::Dense, "Hidden", {{"units", "6"}});
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(hidden, T::Dense, "Kinds", {{"units", "3"}}), "Labels", {{"class_weight", kinds}});
+        m.Loss(T::CrossEntropyLoss, "City", m.After(hidden, T::Dense, "Cities", {{"units", "3"}}), "city", {{"class_weight", cities}});
+        return m;
+    };
+    const Run label = Train(Compiled(graph("balanced", "none")), 2);
+    Check(label.error.empty(), "the label's classes are weighed by how often each comes" + label.error);
+    Refused(graph("balanced", "balanced"), "City", "class weight", "the classes of another pin, which would get the label's weights");
+    Refused(graph("none", "balanced"), "City", "class weight", "and where nothing counts them at all");
+
+    Model two = On("a: numbers(a, b); text: text(t); Labels: category(*label)");
+    const int hidden = two.OnPin("a", T::Dense, "Hidden", {{"units", "6"}}), read = two.After(two.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    two.Loss(T::CrossEntropyLoss, "One", two.After(hidden, T::Dense, "Ones", {{"units", "3"}}), "Labels");
+    two.Loss(T::CrossEntropyLoss, "Two", two.After(read, T::Dense, "Twos", {{"units", "3"}}), "Labels", {{"class_weight", "balanced"}});
+    const Run second = Train(Compiled(two), 2);
+    Check(second.error.empty(), "a second loss of the label may ask for them alone" + second.error);
+}
+
 void TestRunTest() {
     const auto config = Compiled(TwoCategories());
     const Run run = Train(config, 12);
     if (!run.error.empty()) return Check(false, "the model to test trains" + run.error);
-    const auto test = [&](const cyxwiz::TrainingConfiguration& now) {
+    const auto tested = [](const Run& run, const cyxwiz::TrainingConfiguration& now) {
         cyxwiz::TrainedRun trained;
         trained.config = run.executor->GetConfig();
         trained.labels = run.executor->GetLabelPolicy();
-        std::string failure = cyxwiz::TrainedGraphChange(config, now);
+        std::string failure = cyxwiz::TrainedGraphChange(trained.config, now);
         if (!failure.empty()) return std::pair(failure, cyxwiz::TestingMetrics{});
         cyxwiz::TestExecutor tester(now, cyxwiz::ResolveRun(now, Data()).make_test);
         tester.SetModel(run.model);
@@ -545,6 +709,7 @@ void TestRunTest() {
         if (failure.empty() && !metrics.is_complete) failure = metrics.status_message;
         return std::pair(failure, metrics);
     };
+    const auto test = [&](const cyxwiz::TrainingConfiguration& now) { return tested(run, now); };
     const auto [failure, metrics] = test(config);
     Check(failure.empty() && std::abs(metrics.test_loss - run.metrics.test_loss) < 1e-5f, "Run Test reads the rows the run left out and finds its loss: " + std::to_string(metrics.test_loss) + ", the run " + std::to_string(run.metrics.test_loss) + " " + failure);
     Check(metrics.confusion_matrix.class_names == std::vector<std::string>{"cat", "dog", "owl"}, "with the label's names");
@@ -552,13 +717,42 @@ void TestRunTest() {
     other.g.Node(other.g.loader).parameters[cyxwiz::kPinsParameter] = "a: numbers(a, y); city: category(city); colour: category(colour); Labels: category(*label)";
     Check(!test(Compiled(other)).first.empty(), "a graph whose pins read other columns than the model learned is refused: " + test(Compiled(other)).first);
 
+    // The same pins and losses, wired the other way round.
+    const auto answers = [](const std::string& first, const std::string& second) {
+        Model m = On("a: numbers(a, b); city: category(city); kind: category(label)", {}, {{"label_column", ""}});
+        const int hidden = m.OnPin("a", T::Dense, "Hidden", {{"units", "6"}});
+        m.Loss(T::CrossEntropyLoss, "One", m.After(hidden, T::Dense, "Ones", {{"units", "3"}}), first);
+        m.Loss(T::CrossEntropyLoss, "Two", m.After(hidden, T::Dense, "Twos", {{"units", "3"}}), second);
+        return Compiled(m);
+    };
+    const auto learned = answers("city", "kind"), turned = answers("kind", "city");
+    Check(!learned.HasErrors() && cyxwiz::TrainedGraphChange(learned, learned).empty(), "a graph that did not change is tested" + Errors(learned));
+    const std::string swapped = cyxwiz::TrainedGraphChange(learned, turned);
+    Check(Has(swapped, "'One ") && Has(swapped, "learned the pin 'city'"), "one whose losses read other pins than they learned is not: " + swapped);
+    // Every number column, in a table that has them in another order.
+    const auto table = Set()->GetArrowTable();
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    std::vector<int> order;
+    for (int i = table->num_columns(); i-- > 0;) order.push_back(i);
+    registry.RegisterArrowTable(table->SelectColumns(order).ValueOrDie(), "other order");
+    registry.RegisterArrowTable(table->Slice(0, 50), "other rows");
+    const auto every = [](const std::string& set) {
+        Model m = On("all: numbers(*); text: text(t); Labels: category(*label)", {}, {{"dataset_name", set}});
+        const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({m.OnPin("all", T::Dense, "Hidden", {{"units", "6"}}), read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+        return Compiled(m);
+    };
+    const Run reader = Train(every(kSet), 2);
+    const auto fewer = tested(reader, every("other rows"));
+    Check(reader.error.empty() && fewer.first.empty() && fewer.second.test_loss > 0.0f, "another table with the same columns is tested:" + reader.error + fewer.first);
+    const std::string moved = tested(reader, every("other order")).first;
+    Check(Has(moved, "'all'") && Has(moved, "'a'") && Has(moved, "order"), "one with its columns in another order is not read as if they were the model's: " + moved);
+
     // Another table, read whole: it need not have what only the Train rows are drawn by.
     Model weighed = TwoCategories();
     weighed.g.Node(weighed.g.loader).parameters["weight_column"] = "often";
     const auto drawn = Compiled(weighed);
     const Run taught = Train(drawn, 2);
-    const auto table = Set()->GetArrowTable();
-    auto& registry = cyxwiz::DataRegistry::Instance();
     registry.RegisterArrowTable(table->RemoveColumn(table->schema()->GetFieldIndex("often")).ValueOrDie(), "without_weights");
     cyxwiz::TrainedRun trained;
     if (taught.executor) {
@@ -609,9 +803,88 @@ void TestExport() {
     Check(error.empty() && Has(code, "def forward(self, left_ear, right_ear"), "the PyTorch script's forward takes the pins, by names Python can read " + error);
     Check(!Has(code, "left ear") || Has(code, "# "), "a space in a pin's name stays out of its code");
     Check(cyxwiz::ExportPartNames({"text", "text lengths"}) == std::vector<std::string>{"text", "pin_text_lengths"}, "nor is a pin called as another's lengths are");
+
+    // The forward gives values to names of its own, and a pin's is read again after them.
+    Model named = On("mean: text(t); count: numbers(a, b); v5: numbers(a); v6: numbers(b); Labels: category(*label)");
+    const int words = named.After(named.OnPin("mean", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    int join = words;
+    for (const char* pin : {"count", "v5", "v6"}) join = named.Join({join, named.OnPin(pin, T::Dense, std::string("On ") + pin, {{"units", "4"}})});
+    named.Loss(T::CrossEntropyLoss, "Kind", named.After(join, T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    const std::string script = cyxwiz::ExportGraphCodeChecked(named.g.nodes, named.g.links, cyxwiz::CodeFramework::PyTorch, error);
+    std::istringstream lines(script);
+    std::string line, taken;
+    std::vector<std::string> given;
+    size_t given_values = 0;
+    while (std::getline(lines, line)) {
+        if (const size_t at = line.find("def forward(self, "); at != std::string::npos && Has(line, "count")) {
+            std::istringstream parts(line.substr(at + 18, line.rfind(')') - at - 18));
+            for (std::string part; std::getline(parts, part, ',');) given.push_back(part.substr(part.find_first_not_of(' ')));
+        } else if (!given.empty() && !line.empty() && line.compare(0, 8, "        ") != 0) {
+            break;
+        } else if (const size_t is = line.find(" = "); !given.empty() && is != std::string::npos && is > 8) {
+            ++given_values;
+            if (std::find(given.begin(), given.end(), line.substr(8, is - 8)) != given.end()) taken += " " + line.substr(8, is - 8);
+        }
+    }
+    Check(error.empty() && given.size() == 4 && given_values > 4 && taken.empty(), "no line of the forward takes the name of a pin:" + taken + " " + error);
     error.clear();
     const std::string text = cyxwiz::ExportGraphCodeChecked(PictureWithText().g.nodes, PictureWithText().g.links, cyxwiz::CodeFramework::PyTorch, error);
     Check(error.empty() && Has(text, "def forward(self, picture, text"), "a picture with its text " + error);
+}
+
+// What the rows of a pin are is kept for the next Compile, and never given for
+// another question than the one it answers.
+void TestKeptFormats() {
+    Model m = On("all: numbers(*); text: text(t); Labels: category(*label)");
+    const int read = m.After(m.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+    m.Loss(T::CrossEntropyLoss, "Kind", m.After(m.Join({m.OnPin("all", T::Dense, "Hidden", {{"units", "6"}}), read}), T::Dense, "Scores", {{"units", "3"}}), "Labels");
+    const auto config = Compiled(m);
+    const auto table = Set()->GetArrowTable();
+    const auto formats = cyxwiz::PinFormatsOf(config, table, "label");
+    if (config.HasErrors() || !formats->problem.empty() || !formats->pins[0]) return Check(false, "the formats of a compiled graph are known" + Errors(config) + formats->problem);
+    using Config = cyxwiz::TrainingConfiguration;
+    const std::vector<std::pair<std::string, std::function<void(Config&)>>> changes = {
+        {"another seed of the split", [](Config& c) { ++c.split_seed; }},
+        {"other shares", [](Config& c) { c.train_ratio = 0.5f, c.val_ratio = 0.3f; }},
+        {"rows as they come", [](Config& c) { c.dataset_roles.policy.shuffle = false; }},
+        {"not by the label", [](Config& c) { c.stratified = false; }},
+        {"whole classes", [](Config& c) { c.dataset_roles.policy.whole_classes = true; }},
+        {"a column kept out", [](Config& c) { c.excluded_feature_columns.push_back("a"); }},
+        {"a column read as another type", [](Config& c) { c.loader_pins.column_types["a"] = cyxwiz::kCategoryType; }},
+        {"another event", [](Config& c) { c.target.event_column = "often"; }},
+        {"a pin cut", [](Config& c) { c.loader_pins.pins[1].cut_after = 2; }},
+        {"a pin no longer wired", [](Config& c) { c.fields[1].role = cyxwiz::FieldRole::Unwired; }},
+        {"a loss of numbers", [](Config& c) { c.losses[0].continuous = true; }},
+        {"the loss of another plugin", [](Config& c) { c.losses[0].extension_type_id = "another.loss"; }},
+        {"a loss of another pin", [](Config& c) { c.losses[0].target_part = "all"; }},
+    };
+    std::string mixed;
+    for (const auto& [name, change] : changes) {
+        Config other = config;
+        change(other);
+        if (cyxwiz::PinFormatsOf(other, table, "label") == formats) mixed += " " + name + ";";
+        if (cyxwiz::PinFormatsOf(config, table, "label") != formats) mixed += " the first again after " + name + ";";
+    }
+    if (cyxwiz::PinFormatsOf(config, table->Slice(0), "label") == formats) mixed += " another table;";
+    Config without_a = config, without_b = config;
+    without_a.excluded_feature_columns.push_back("a");
+    without_b.excluded_feature_columns.push_back("b");
+    if (cyxwiz::PinFormatsOf(without_a, table, "label") == cyxwiz::PinFormatsOf(without_b, table, "label")) mixed += " another column kept out;";
+    Config elsewhere = config;
+    elsewhere.loader_pins.folder = "elsewhere";
+    if (cyxwiz::PinFormatsOf(elsewhere, table, "label") == cyxwiz::PinFormatsOf(config, table, "label")) mixed += " another folder for its files;";
+    Check(mixed.empty(), "one graph's formats are not taken for another's:" + mixed);
+
+    // Tables that come and go at one place in memory.
+    bool own = true;
+    for (int i = 0; i < 40; ++i) {
+        auto wide = table;
+        for (int more = 0; more < 1 + i % 3; ++more)
+            wide = wide->AddColumn(0, arrow::field("more" + std::to_string(more), arrow::float64()), wide->GetColumnByName("a")).ValueOrDie();
+        const auto of = cyxwiz::PinFormatsOf(config, wide, "label");
+        own = own && of->pins[0] && of->pins[0]->row == std::vector<size_t>{formats->pins[0]->row[0] + static_cast<size_t>(1 + i % 3)};
+    }
+    Check(own, "nor are those of a table that is gone");
 }
 
 void TestRefusals() {
@@ -675,6 +948,21 @@ void TestLoaderSettings() {
     Model none = On("a: numbers(a, b); y: numbers(y); text: text(t)", {{"rows_per_class", "4"}, {"batch_size", "8"}}, {{"label_column", ""}});
     none.Loss(T::MSELoss, "Error", none.OnPin("a", T::Dense, "Out", {{"units", "1"}}), "y");
     Refused(none, "Loader", "no pin gives a class", "and is refused when there is none");
+    // Of two such pins the label's, wherever it stands.
+    Model two = On("a: numbers(a, b); colour: category(colour); kind: category(*label); y: numbers(y)", {{"rows_per_class", "4"}, {"batch_size", "8"}});
+    two.Loss(T::MSELoss, "Error", two.OnPin("a", T::Dense, "Out", {{"units", "1"}}), "y");
+    const auto by_label = Compiled(two);
+    std::shared_ptr<const cyxwiz::LabelPolicy> none_read;
+    const auto grouped = cyxwiz::MakePinsBatcher(by_label, Set()->GetArrowTable(), "label", 8, none_read);
+    grouped->PrepareFittedSteps({}, true);
+    grouped->BeginEpoch(3);
+    bool fours = !by_label.HasErrors() && grouped->GetNumBatches() > 0;
+    while (!grouped->IsEpochComplete()) {
+        std::array<int, 3> of_kind{};
+        for (const auto row : grouped->GetNextBatch().row_ids) ++of_kind[static_cast<size_t>(row % 3)];
+        fours = fours && std::all_of(of_kind.begin(), of_kind.end(), [](int rows) { return rows == 0 || rows == 4; });
+    }
+    Check(fours, "and of two category pins nothing is wired to, from the label's" + Errors(by_label));
     // The Weight column says how often a row is drawn, and is in no pin of every column.
     Model weighed = On("all: numbers(*); text: text(t)", {{"weight_column", "often"}});
     weighed.Loss(T::MSELoss, "Error", weighed.After(weighed.OnPin("text", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read", {}), "all");
@@ -710,9 +998,14 @@ int main() {
         TestTrains();
         TestTokenizer();
         TestNormalize();
+        TestRowsAsTheTables();
+        TestAnswerAsInput();
+        TestLabelPins();
+        TestBalancedWeights();
         TestResume(work);
         TestRunTest();
         TestShown();
+        TestKeptFormats();
         TestExport();
         TestRefusals();
         TestLoaderSettings();

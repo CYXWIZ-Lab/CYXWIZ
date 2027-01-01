@@ -196,6 +196,7 @@ public:
     }
 
     bool Prepare(const PartPreparation& preparation) override {
+        KeepColumns(preparation);
         for (size_t c = 0; c < columns_.size(); ++c) {
             if (!IsText(*columns_[c])) continue;
             std::vector<float>& values = parsed_[c];
@@ -209,7 +210,7 @@ public:
             });
             if (!whole) return false;
         }
-        return KeepRows(preparation);
+        return preparation.format_only || KeepRows(preparation);
     }
 
     void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch& scratch) const override {
@@ -224,6 +225,29 @@ public:
     }
 
 private:
+    // A pin of every number column reads what the table has, and the model knows
+    // them by their place: it keeps the names it learned, and reads no others.
+    void KeepColumns(const PartPreparation& preparation) const {
+        if (pin_.from != DataPin::From::Together || !preparation.fitted) return;
+        if (const FittedStep* given = FindFittedStep(*preparation.fitted, kNumberColumns, pin_.name)) {
+            const auto learned = given->text.find("columns");
+            if (learned == given->text.end() || learned->second == names_) return;
+            const std::vector<std::string>& was = learned->second;
+            const auto at = static_cast<size_t>(std::mismatch(names_.begin(), names_.end(), was.begin(), was.end()).first - names_.begin());
+            throw std::runtime_error("Pin '" + pin_.name + "' reads every number column, and the model knows them by their place: " +
+                                     (at < names_.size() && at < was.size()
+                                          ? "number " + std::to_string(at + 1) + " was '" + was[at] + "' when it learned, and is '" + names_[at] + "' here"
+                                          : "it learned " + std::to_string(was.size()) + ", and here are " + std::to_string(names_.size())) +
+                                     ". Give the table the same number columns in the same order, or train again.");
+        }
+        if (!preparation.may_fit || !std::all_of(names_.begin(), names_.end(), [](const std::string& name) { return IsUtf8(name); })) return;
+        FittedStep fitted;
+        fitted.kind = kNumberColumns;
+        fitted.node = pin_.name;
+        fitted.text["columns"] = names_;
+        preparation.fitted->push_back(std::move(fitted));
+    }
+
     void Gather(const std::vector<int64_t>& rows, float* values) const {
         const size_t width = columns_.size();
         for (size_t c = 0; c < width; ++c) {
@@ -278,6 +302,10 @@ public:
             RefuseNumbersNotToldApart(preparation);
             policy_ = Values(preparation);
             format_.ids = policy_->classes.size();
+            const bool text = IsText(Column());
+            if (text ? !policy_->number_classes.empty() : !policy_->text_classes.empty())
+                throw std::runtime_error(Here() + "the model learned its values as " + (text ? "numbers" : "texts") + ", and the column holds " +
+                                         (text ? "texts" : "numbers") + " here. Store it as it was with a step, or train again.");
         }
         return Number(preparation);
     }
@@ -331,8 +359,7 @@ private:
             if (summary.fraction)
                 throw std::runtime_error(Here() + "it holds " + fmt::format("{}", summary.first_fraction) +
                                          ", and a category is a whole number or a text. Read the column as Numbers, or round it with a step.");
-            if (!std::all_of(summary.class_names.begin(), summary.class_names.end(), [](const std::string& name) { return IsUtf8(name); }))
-                throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
+            RefuseNotUtf8(summary.class_names);
             fitted.kind = kCategoryValues;
             fitted.node = pin_.name;
             for (size_t row = 0; row < rows_; ++row) fitted.fitted_on += preparation.PartOf(row) == 0;
@@ -460,14 +487,15 @@ private:
             return vocabulary;
         }
         if (!preparation.may_fit) throw std::runtime_error("Pin '" + pin_.name + "': the trained model does not say which characters its texts have. Train it again.");
-        std::vector<std::string> texts;
+        CharacterCounts characters;
         const bool whole = ForEachText(Column(), preparation, [&](int64_t row, std::string_view cell) {
-            if (preparation.PartOf(static_cast<size_t>(row)) == 0) texts.emplace_back(cell);
+            if (preparation.PartOf(static_cast<size_t>(row)) == 0) characters.Add(cell);
         });
         if (!whole) return std::nullopt;
-        if (texts.empty()) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
-        FittedStep step = FitCharacterVocabulary(texts, lowercase_, pin_.name);
+        if (characters.Texts() == 0) throw std::runtime_error("Pin '" + pin_.name + "': its characters are learned from the Train rows, and the Train part has none.");
+        FittedStep step = characters.Fit(lowercase_, pin_.name);
         CharacterVocabulary vocabulary = CharacterVocabularyOf(step);
+        RefuseNotUtf8(vocabulary.tokens);
         if (preparation.fitted) preparation.fitted->push_back(std::move(step));
         return vocabulary;
     }
@@ -649,6 +677,11 @@ TableReader::TableReader(const PartSource& source) : PartReader(source), label_(
 void TableReader::CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const {
     for (size_t i = 0; i < columns_.size(); ++i)
         missing.push_back(CountMissingColumn(names_[i], *RowsTheRunReads(columns_[i], preparation), label_));
+}
+
+void TableReader::RefuseNotUtf8(const std::vector<std::string>& learned) const {
+    if (!std::all_of(learned.begin(), learned.end(), [](const std::string& text) { return IsUtf8(text); }))
+        throw std::runtime_error(Here() + "it holds a text that is not UTF-8, which cannot be saved with the model. Save the file as UTF-8.");
 }
 
 void TableReader::RefuseStored(size_t column, const std::string& takes) const {

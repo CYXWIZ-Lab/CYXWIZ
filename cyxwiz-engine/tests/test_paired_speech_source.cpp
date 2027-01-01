@@ -69,6 +69,7 @@
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/tokenizer.h>
 
 #include <nlohmann/json.hpp>
 
@@ -570,6 +571,47 @@ void TestVocabulary() {
           "a vocabulary that does not say its case is refused");
 }
 
+// The vocabulary and the ids are the backend's Character tokenizer's, for
+// texts of every length of character, and for bytes that are not UTF-8.
+void TestAsTheTokenizer() {
+    const std::vector<std::string> pieces = {"a", "B", "z", " ", "\t", "7", ".", std::string(1, '\0'), "\xC3\xA9", "\xC3\x89", "\xC4\xB0", "\xCE\xA9", "\xE2\x82\xAC",
+                                             "\xE2\x84\xAA", "\xE4\xBD\xA0", "\xF0\x9F\x98\x80", "\xC3", "\xA9", "\xE2\x82", "\xF0\x9F", "\xFF", "\xC0\x80", "\xF8\x80", "\xED\xA0\x80"};
+    uint32_t state = 7;
+    const auto below = [&state](size_t n) { return static_cast<size_t>((state = state * 1664525u + 1013904223u) >> 8) % n; };
+    size_t right = 0;
+    constexpr size_t kSets = 200;
+    for (size_t set = 0; set < kSets; ++set) {
+        const bool lowercase = set % 2 == 0;
+        std::vector<std::string> texts(40), trimmed;
+        for (size_t t = 0; t < texts.size(); ++t) {
+            const size_t known = t < 20 ? 3 + below(pieces.size() - 3) : pieces.size();  // the later texts have characters the first do not
+            for (size_t n = below(12); n > 0; --n) texts[t] += pieces[below(known)];
+            trimmed.push_back(cyxwiz::NormalizeSpeechText(texts[t], false));
+        }
+        cyxwiz::Tokenizer tokenizer(cyxwiz::TokenizerType::Character);
+        tokenizer.SetLowercase(lowercase);
+        tokenizer.SetPadding(false);
+        tokenizer.SetTruncation(false);
+        tokenizer.Train({trimmed.begin(), trimmed.begin() + 20}, 1, -1);
+
+        cyxwiz::CharacterCounts counts;
+        for (size_t t = 0; t < 20; ++t) counts.Add(texts[t]);
+        const auto step = counts.Fit(lowercase, "t");
+        const auto vocabulary = cyxwiz::CharacterVocabularyOf(step);
+        cyxwiz::SpeechUnknownCharacters unknown, expected_unknown;
+        const auto ids = cyxwiz::EncodeSpeechText(texts, vocabulary, &unknown);
+        bool same = vocabulary.tokens == tokenizer.GetVocabulary().GetWords() && step.fitted_on == 20;
+        for (size_t t = 0; t < texts.size(); ++t) {
+            const auto tokens = tokenizer.Tokenize(trimmed[t]);
+            same = same && std::equal(ids.ids.begin() + ids.offsets[t], ids.ids.begin() + ids.offsets[t + 1], tokens.token_ids.begin(), tokens.token_ids.end());
+            for (size_t i = 0; i < tokens.token_ids.size(); ++i)
+                if (tokens.token_ids[i] == tokenizer.GetUnkId()) ++expected_unknown[tokens.tokens[i]];
+        }
+        right += same && unknown == expected_unknown;
+    }
+    Check(right == kSets, "random texts have the vocabulary, the ids and the unknown characters of the tokenizer: " + std::to_string(right) + " of " + std::to_string(kSets));
+}
+
 void TestSpeakers() {
     std::cout << "the speakers of the Train rows\n";
     const auto manifest = Texts({{"a", "theo"}, {"b", "george"}, {"c", "lucas"}, {"d", "theo"}, {"e", "jackson"}});
@@ -1060,6 +1102,7 @@ int main() {
         TestTabCells(root);
         TestHead(root);
         TestVocabulary();
+    TestAsTheTokenizer();
         TestSpeakers();
         TestDurationsSum();
         TestDurationsCount();

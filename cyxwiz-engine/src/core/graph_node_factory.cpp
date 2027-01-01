@@ -1770,9 +1770,18 @@ cyxwiz::RecordingColumns RecordingColumnsFor(const MLNode& data_input) {
 
 // The pins a Data Loader starts with on recordings, whatever columns they read.
 bool AreRecordingPins(const std::vector<cyxwiz::DataPin>& pins) {
-    const std::vector<cyxwiz::DataPin> of = cyxwiz::RecordingPins({});
+    static const std::vector<cyxwiz::DataPin> of = cyxwiz::RecordingPins({});
     return std::equal(pins.begin(), pins.end(), of.begin(), of.end(),
                       [](const cyxwiz::DataPin& a, const cyxwiz::DataPin& b) { return a.name == b.name && a.type == b.type; });
+}
+
+// Asked every frame, of outputs that follow the saved list: their names tell
+// most lists apart without reading the list again.
+bool HasRecordingPins(const MLNode& loader) {
+    static const std::vector<cyxwiz::DataPin> of = cyxwiz::RecordingPins({});
+    return std::equal(loader.outputs.begin(), loader.outputs.end(), of.begin(), of.end(),
+                      [](const NodePin& output, const cyxwiz::DataPin& pin) { return output.name == pin.name; }) &&
+           AreRecordingPins(SavedPins(loader));
 }
 
 // The pins of `loader` that were made before the file's columns were known get
@@ -2019,7 +2028,7 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
         // The saved pins are the node's own; so are Data and Labels once they
         // took the place of a list that was removed.
         if (SyncSavedPins(node, next_pin_id, gone)) result.pins_changed = true;
-        if (!HasSavedPins(node) || AreRecordingPins(SavedPins(node))) loaders.push_back(&node);
+        if (!HasSavedPins(node) || HasRecordingPins(node)) loaders.push_back(&node);
     }
     // A Data Loader starts with the pins its data has: a pin each for the
     // columns of recordings with their texts, else Data and Labels. Every
