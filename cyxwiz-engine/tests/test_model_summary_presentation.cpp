@@ -337,7 +337,7 @@ void CheckSpeechLayerCosts() {
 }
 
 void CheckCostBounds() {
-    if (sizeof(size_t) < 8) return;
+    if constexpr (sizeof(size_t) < 8) return;
     const size_t wide = uint64_t{1} << 32;
     cyxwiz::LayerCostInput dense;
     dense.kind = cyxwiz::LayerCostKind::Dense;

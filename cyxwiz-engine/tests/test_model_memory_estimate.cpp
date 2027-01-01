@@ -288,7 +288,7 @@ void CheckFamilies() {
 
 // What the step's settings add, on two Dense layers of 1000 x 1000.
 void CheckMemoryBounds() {
-    if (sizeof(size_t) < 8) return;
+    if constexpr (sizeof(size_t) < 8) return;
     TrainingConfiguration config;
     config.is_valid = true;
     config.optimizer_type = gui::NodeType::SGD;

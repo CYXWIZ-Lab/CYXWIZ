@@ -349,7 +349,7 @@ void CheckNer() {
     Check(word.input_sample == "[96]" && word.output_sample == "[96, 100]" && word.parameters == "3,000,000",
           "word Embedding shapes and parameters");
     // Alter metadata only. A valid element count can still exceed the byte range.
-    if (sizeof(size_t) == sizeof(uint64_t)) {
+    if constexpr (sizeof(size_t) == sizeof(uint64_t)) {
         auto large = ner;
         auto& parameters = large.config.layers.at(0).parameters;
         parameters["word_num_embeddings"] = "4611686018427387904";
