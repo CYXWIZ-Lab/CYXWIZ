@@ -73,6 +73,18 @@ void ExportDialog::SetModelData(
     std::optional<ProcessDeviceSelection> model_device
 ) {
     model_ = std::move(model);
+    // Inspect module kinds once per run snapshot. Shape and parameter
+    // validation stays on the export worker.
+    has_extension_ = false;
+    if (model_) {
+        for (size_t i = 0; i < model_->LayerCount(); ++i) {
+            if (dynamic_cast<const GuardedExtensionModule*>(model_->LayerModule(i))) {
+                has_extension_ = true;
+                break;
+            }
+        }
+    }
+    onnx_writable_ = !has_extension_ && (LayerStack() || ModelExporter::IsAttentionGraph(*model_));
     model_device_ = model_device;
     optimizer_ = std::move(optimizer);
     metrics_ = std::move(metrics);
@@ -85,20 +97,6 @@ bool ExportDialog::LayerStack() const {
     return !model_ || model_->AsSequentialModel() != nullptr;
 }
 
-bool ExportDialog::HasExtensionModules() const {
-    const SequentialModel* stack = model_ ? model_->AsSequentialModel() : nullptr;
-    if (!stack) return false;
-    for (size_t i = 0; i < stack->Size(); ++i)
-        if (dynamic_cast<const GuardedExtensionModule*>(stack->GetModule(i))) return true;
-    return false;
-}
-
-// ONNX is written from a stack of built-in layers: not for a graph with
-// branches, nor when a layer is an extension node, whose computation is the
-// extension's own code (TOFIX125 P6).
-bool ExportDialog::OnnxWritable() const {
-    return LayerStack() && !HasExtensionModules();
-}
 
 void ExportDialog::Render() {
     const ui::Tokens& t = ui::CurrentTokens();
@@ -212,7 +210,7 @@ void ExportDialog::RenderOptions() {
         ImGui::TextColored(t.text_dim, "Include");
         // A graph with branches, and an extension node, are rebuilt from
         // the graph: always included.
-        const bool graph_required = !LayerStack() || HasExtensionModules();
+        const bool graph_required = !LayerStack() || has_extension_;
         if (graph_required) include_graph_ = true;
         ImGui::BeginDisabled(graph_required);
         ImGui::Checkbox("Graph", &include_graph_);
@@ -230,7 +228,9 @@ void ExportDialog::RenderOptions() {
         ImGui::TextColored(t.text_dim, "Opset version");
         ImGui::SetNextItemWidth(100);
         ImGui::InputInt("##opset", &opset_version_);
-        opset_version_ = std::clamp(opset_version_, 1, 20);
+        opset_version_ = std::clamp(opset_version_, LayerStack() ? 7 : 13, 20);
+        if (!LayerStack())
+            ImGui::TextWrapped("Cross Attention requires fixed, unpadded Float32 samples. The batch size can vary.");
     }
     ImGui::Spacing();
 }

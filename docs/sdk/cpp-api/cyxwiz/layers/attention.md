@@ -58,6 +58,26 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `bool UsesQKNorm() const`
 - `float GetQKNormEps() const`
 - `bool UsesBias() const`
+- `ProjectionViews Projections() const&`
+- `ProjectionViews Projections() const && = delete`
 - `int GetEmbedDim() const`
 - `int GetNumHeads() const`
 - `int GetHeadDim() const`
+
+## MultiHeadAttentionLayer::Projection
+
+`struct cyxwiz::MultiHeadAttentionLayer::Projection`
+
+Borrowed for read-only inspection while the layer is alive and idle. Export never needs to snapshot gradients or copy the projection tables.
+
+- `const Tensor& weight`
+- `const Tensor* bias`
+
+## MultiHeadAttentionLayer::ProjectionViews
+
+`struct cyxwiz::MultiHeadAttentionLayer::ProjectionViews`
+
+- `Projection key`
+- `Projection output`
+- `Projection query`
+- `Projection value`

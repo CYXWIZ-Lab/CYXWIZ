@@ -11,6 +11,11 @@
 #include <cyxwiz/tensor.h>
 #include <nlohmann/json.hpp>
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
+#include "cross_attention_graph_test_util.h"
+#include "../src/core/dataset_batcher.h"
+#include "../src/core/model_builder.h"
+#include <algorithm>
+#include <limits>
 #include <onnx/onnx_pb.h>
 #ifdef CYXWIZ_TEST_ONNX_RUNTIME
 #include <onnxruntime_cxx_api.h>
@@ -292,11 +297,9 @@ void CheckOnnxParity(const std::filesystem::path& root) {
         if (grid) options.trained_config.emplace().input_shape = {2, 2};
         const auto result = writer.ExportONNX(model, path.string(), options);
         Check(result.success, name + " export: " + result.error_message);
-        if (!grid) {
-            std::string error;
-            const bool valid = writer.ValidateForExport(model, ModelFormat::ONNX, error);
-            Check(valid, name + " validation: " + error);
-        }
+        std::string error;
+        const bool valid = writer.ValidateForExport(model, ModelFormat::ONNX, error, options);
+        Check(valid, name + " validation: " + error);
         std::ifstream file(path, std::ios::binary);
         onnx::ModelProto proto;
         Check(proto.ParseFromIstream(&file), name + " protobuf");
@@ -496,6 +499,277 @@ void CheckOnnxParity(const std::filesystem::path& root) {
 #endif
     std::cout << "ONNX operator, shape, weight and rejection checks passed\n";
 }
+
+// Compile the same pin-reversed split graphs as the PyTorch training test.
+// The third case replaces the two splits with three independently named feeds.
+void CheckOnnxAttention(const std::filesystem::path& root) {
+    using namespace cyxwiz;
+    using nlohmann::json;
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() /
+                        "computation_truth/fixtures/cross_attention_graph_pytorch.json");
+    Check(input.good(), "read PyTorch cross-attention fixture");
+    const auto fixture = json::parse(input);
+    ModelExporter writer;
+    const auto path = root / "attention.onnx";
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "cyxwiz-attention");
+    Ort::SessionOptions cpu;
+    cpu.SetIntraOpNumThreads(1);
+    cpu.SetInterOpNumThreads(1);
+    auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    json observations;
+#endif
+    for (const std::string name : {"kv_shared", "kv_separate", "fields"}) {
+        const bool fields = name == "fields";
+        const bool separate = name != "kv_shared";
+        const auto& c = fixture.at("cases").at(separate ? 1 : 0);
+        const size_t steps = separate ? 8 : 6;
+        const auto& x = c.at("input");
+        const auto values = x.at("values").get<std::vector<float>>();
+        const auto reference = c.at("output").at("values").get<std::vector<float>>();
+        Check(c.at("name") == (separate ? "kv_separate" : "kv_shared") &&
+              x.at("shape") == json::array({3, steps, 4}) && values.size() == 3 * steps * 4 &&
+              c.at("output").at("shape") == json::array({3, 3}) && reference.size() == 9,
+              name + " PyTorch fixture dimensions");
+        const auto graph = test::cross_attention_graph::CrossAttentionGraph(
+            {steps, 4}, c.at("splits").get<std::vector<int>>(), 4, 2, 3, separate);
+        auto config = GraphCompiler().Compile(graph.nodes, graph.links, true);
+        Check(config.is_valid, name + " compile");
+        auto& plan = config.graph_plan;
+        if (fields) {
+            config.graph_op_node_ids.clear();
+            std::erase_if(plan.nodes, [](const auto& n) { return n.type == ::gui::NodeType::Split; });
+            std::erase_if(plan.edges, [](const auto& e) { return e.to_node_id == 2 || e.to_node_id == 3; });
+            config.field_node_id = plan.field_node_id = plan.data_node_id;
+            config.fields = plan.field_pins = {
+                {"query", 121, FieldRole::Input, false, DataType::Float32, -1, {2, 4}},
+                {"key",   122, FieldRole::Input, false, DataType::Float32, -1, {3, 4}},
+                {"value", 123, FieldRole::Input, false, DataType::Float32, -1, {3, 4}}};
+            for (auto& node : plan.nodes) {
+                if (node.node_id == plan.data_node_id) node.output_pin_ids = {121, 122, 123, plan.label_pin_id};
+            }
+            plan.data_pin_id = -1;
+            for (auto& e : plan.edges) {
+                if (e.to_node_id != 5) continue;
+                e.from_node_id = plan.data_node_id;
+                e.from_pin_id = plan.field_pins.at(static_cast<size_t>(e.to_pin_id - 501)).pin_id;
+            }
+        }
+        auto built = BuildExecutableFromConfig(config);
+        Check(built.ok(), name + " build: " + built.error_message);
+        auto& model = *built.model;
+        auto params = model.GetParameters();
+        for (auto& [key, param] : params) {
+            const auto suffix = key.substr(key.find('.') + 1);
+            const auto& source = (suffix == "weight" || suffix == "bias") ? c.at("head") : c.at("attention");
+            const auto& entry = source.at(suffix);
+            const auto weights = entry.at("values").get<std::vector<float>>();
+            Check(entry.at("shape") == json(param.Shape()) && weights.size() == param.NumElements(),
+                  name + " parameter shape " + key);
+            param = Tensor(param.Shape(), weights.data(), DataType::Float32);
+        }
+        model.SetParameters(params);
+        model.SetTraining(false);
+        ExportOptions options;
+        options.format = ModelFormat::ONNX;
+        options.onnx_opset_version = fields ? 20 : separate ? 17 : 13;
+        if (separate && !fields) options.trained_config.emplace().input_shape = {8, 4};
+        Check(ModelExporter::IsAttentionGraph(model), name + " attention export selection");
+        if (!separate) {
+            // Dataset v2 keeps the wired output pin but has no dedicated Data pin.
+            auto dataset = config;
+            dataset.graph_plan.data_pin_id = -1;
+            auto rebuilt = BuildExecutableFromConfig(dataset);
+            Check(rebuilt.ok(), "Dataset v2 build: " + rebuilt.error_message);
+            std::string error;
+            const bool valid = writer.ValidateForExport(*rebuilt.model, ModelFormat::ONNX, error, options);
+            Check(valid, "Dataset v2 attention validation: " + error);
+
+            // Softmax over [B,1,E] already normalizes every flattened row.
+            // Two query steps hold two distributions and need the requested
+            // final Softmax. The attention score has its own Softmax in both.
+            for (int queries : {1, 2}) {
+                auto prob = graph;
+                for (auto& n : prob.nodes) {
+                    if (n.id == 2) n.parameters["split_size"] = std::to_string(queries);
+                    if (n.id == 5) n.parameters["use_bias"] = "false";
+                    if (n.id == 6) {
+                        n.type = ::gui::NodeType::Softmax;
+                        n.parameters = {{"dim", "-1"}};
+                    }
+                    if (n.id == 7) {
+                        n.type = ::gui::NodeType::Flatten;
+                        n.parameters.clear();
+                    }
+                }
+                const auto pc = GraphCompiler().Compile(prob.nodes, prob.links, true);
+                Check(pc.is_valid, "probability graph: " + pc.error_message);
+                auto built_prob = BuildExecutableFromConfig(pc);
+                Check(built_prob.ok(), "probability model: " + built_prob.error_message);
+                auto opts = options;
+                opts.add_softmax_output = true;
+                const auto saved_prob = writer.Export(*built_prob.model, nullptr, nullptr, "", path.string(), opts);
+                Check(saved_prob.success && saved_prob.num_parameters == 64,
+                      "four bias-free projections: " + saved_prob.error_message);
+                std::ifstream stream(path, std::ios::binary);
+                onnx::ModelProto check;
+                Check(check.ParseFromIstream(&stream), "bias-free attention protobuf");
+                const auto& nodes = check.graph().node();
+                Check(std::count_if(nodes.begin(), nodes.end(), [](const auto& n) {
+                          return n.op_type() == "Softmax";
+                      }) == queries + 1, "one probability distribution per flattened row");
+            }
+        }
+        const auto result = writer.Export(model, nullptr, nullptr, "", path.string(), options);
+        Check(result.success, name + " ONNX export: " + result.error_message);
+        std::string validation;
+        const bool accepted = writer.ValidateForExport(model, ModelFormat::ONNX, validation, options);
+        Check(accepted, name + " ONNX validation: " + validation);
+        // Four projections 4 -> 4 and a classifier 8 -> 3, all with biases.
+        Check(result.num_parameters == 107 && result.total_tensor_bytes == 107 * sizeof(float),
+              name + " learned parameters exclude generated shape and scaling constants");
+        std::ifstream saved(path, std::ios::binary);
+        onnx::ModelProto proto;
+        Check(proto.ParseFromIstream(&saved), name + " ONNX protobuf");
+        saved.close();
+        const auto& g = proto.graph();
+        Check(proto.opset_import_size() == 1 && proto.opset_import(0).version() == options.onnx_opset_version &&
+              g.input_size() == (fields ? 3 : 1) && g.output_size() == 1 && g.output(0).name() == "output",
+              name + " opset and inference endpoints");
+        const auto& out = g.output(0).type().tensor_type();
+        Check(out.elem_type() == onnx::TensorProto::FLOAT && out.shape().dim_size() == 2 &&
+              out.shape().dim(0).dim_param() == "batch_size" && out.shape().dim(1).dim_value() == 3,
+              name + " dynamic Float32 predictions");
+        // Per-row offsets and counts in the PyTorch fixture, deliberately in
+        // a different order from the compiled pins and the graph's links.
+        struct Feed { const char* name; size_t first; size_t count; };
+        std::vector<Feed> feeds{{"input", 0, steps}};
+        if (fields) feeds = {{"key", 2, 3}, {"query", 0, 2}, {"value", 5, 3}};
+        for (const auto& feed : feeds) {
+            const auto pin = std::find_if(g.input().begin(), g.input().end(),
+                                          [&](const auto& v) { return v.name() == feed.name; });
+            Check(pin != g.input().end(), name + " input " + feed.name);
+            const auto& type = pin->type().tensor_type();
+            Check(type.elem_type() == onnx::TensorProto::FLOAT && type.shape().dim_size() == 3 &&
+                  type.shape().dim(0).dim_param() == "batch_size" &&
+                  type.shape().dim(1).dim_value() == static_cast<int64_t>(feed.count) &&
+                  type.shape().dim(2).dim_value() == 4, name + " shape " + feed.name);
+        }
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+        Ort::Session session(env, path.c_str(), cpu);
+        const char* output[] = {"output"};
+        for (size_t rows : {1u, 3u}) {
+            Batch batch;
+            batch.size = rows;
+            std::vector<const char*> names;
+            std::vector<std::vector<float>> buffers;
+            std::vector<Ort::Value> inputs;
+            buffers.reserve(feeds.size());
+            for (const auto& feed : feeds) {
+                names.push_back(feed.name);
+                auto& data = buffers.emplace_back(rows * feed.count * 4);
+                for (size_t row = 0; row < rows; ++row) {
+                    std::copy_n(values.data() + (row * steps + feed.first) * 4,
+                                feed.count * 4, data.data() + row * feed.count * 4);
+                }
+                const int64_t dims[] = {static_cast<int64_t>(rows), static_cast<int64_t>(feed.count), 4};
+                inputs.push_back(Ort::Value::CreateTensor<float>(memory, data.data(), data.size(), dims, 3));
+                if (fields) batch.fields.push_back({feed.name, Tensor({rows, feed.count, 4}, data.data()), Tensor()});
+            }
+            const auto native = fields ? model.ForwardFields(batch)
+                                       : model.Forward(Tensor({rows, steps, 4}, values.data()));
+            auto evaluated = session.Run(Ort::RunOptions{nullptr}, names.data(), inputs.data(), inputs.size(), output, 1);
+            const auto info = evaluated.at(0).GetTensorTypeAndShapeInfo();
+            Check(info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+                  info.GetShape() == std::vector<int64_t>({static_cast<int64_t>(rows), 3}) &&
+                  native.Shape() == std::vector<size_t>({rows, 3}), name + " runtime shapes");
+            const float* ref = native.ReadData<float>();
+            const float* ort = evaluated[0].GetTensorData<float>();
+            for (size_t i = 0; i < rows * 3; ++i) {
+                CheckNear(ref[i], reference[i], 2e-6f, name + " native vs PyTorch");
+                CheckNear(ort[i], reference[i], 2e-6f, name + " ONNX vs PyTorch");
+                CheckNear(ort[i], ref[i], 2e-6f, name + " ONNX vs native");
+            }
+            observations["cases"].push_back({{"name", name}, {"batch", rows},
+                {"native", std::vector<float>(ref, ref + rows * 3)}, {"onnx", std::vector<float>(ort, ort + rows * 3)}});
+            if (fields && rows == 3) {
+                // A symbolic axis name alone doesn't stop MatMul from
+                // broadcasting one sample's context to the whole batch.
+                const int64_t single[] = {1, 3, 4};
+                for (size_t i : {0u, 2u}) {
+                    inputs[i] = Ort::Value::CreateTensor<float>(memory, buffers[i].data(), 12, single, 3);
+                }
+                bool refused = false;
+                try {
+                    (void)session.Run(Ort::RunOptions{nullptr}, names.data(), inputs.data(), inputs.size(), output, 1);
+                } catch (const Ort::Exception&) {
+                    refused = true;
+                }
+                Check(refused, name + " reject singleton context broadcast across different samples");
+            }
+        }
+#endif
+        // Validation and serialization must agree and leave the preceding file untouched.
+        const auto reject = [&](IExecutableModel& bad, const ExportOptions& opts, const std::string& why) {
+            std::string error;
+            const bool valid = writer.ValidateForExport(bad, ModelFormat::ONNX, error, opts);
+            Check(!valid && !error.empty(), name + " validate rejection of " + why);
+            const auto attempt = writer.Export(bad, nullptr, nullptr, "", path.string(), opts);
+            std::ifstream previous(path, std::ios::binary);
+            onnx::ModelProto after;
+            Check(!attempt.success && !attempt.error_message.empty() && after.ParseFromIstream(&previous) &&
+                  after.SerializeAsString() == proto.SerializeAsString(), name + " reject " + why);
+        };
+        const auto bad_plan = [&](const std::string& why, auto change) {
+            auto bad = config;
+            change(bad.graph_plan);
+            bad.fields = bad.graph_plan.field_pins;
+            auto other = BuildExecutableFromConfig(bad);
+            Check(other.ok(), name + " construct " + why + ": " + other.error_message);
+            reject(*other.model, options, why);
+        };
+        if (!separate) {
+            auto old = options;
+            old.onnx_opset_version = 12;
+            reject(model, old, "old opset");
+            bad_plan("missing Value and duplicated Key", [](auto& p) {
+                for (auto& e : p.edges)
+                    if (e.to_node_id == 5 && e.to_pin_id == 503) e.to_pin_id = 502;
+            });
+            bad_plan("rows interpreted as steps", [](auto& p) {
+                for (auto& e : p.edges)
+                    if (e.to_node_id == 2) e.rows_as_steps = {6, 4};
+            });
+        } else if (fields) {
+            bad_plan("unequal key and value lengths", [](auto& p) { p.field_pins[2].sample_shape[0] = 4; });
+            bad_plan("padded input", [](auto& p) { p.field_pins[1].lengths_padded = true; });
+            bad_plan("duplicate input name", [](auto& p) { p.field_pins[0].name = "key"; });
+            bad_plan("input name collides with weights", [](auto& p) { p.field_pins[0].name = "layer0.W_q"; });
+            bad_plan("integer query", [](auto& p) { p.field_pins[0].dtype = DataType::Int32; });
+            auto unknown = options;
+            unknown.dynamic_axes = {"query:1"};
+            reject(model, unknown, "dynamic sequence axis");
+            unknown.dynamic_axes = {"input:0"};
+            reject(model, unknown, "nonexistent named input");
+            bad_plan("oversized key axis", [](auto& p) {
+                p.field_pins[1].sample_shape[0] = p.field_pins[2].sample_shape[0] = (std::numeric_limits<size_t>::max)();
+            });
+            bad_plan("representable axes with overflowing product", [](auto& p) {
+                // The key width is four. No tensor of this shape should be allocated.
+                const size_t too_long = (std::numeric_limits<size_t>::max)() / 4 + 1;
+                p.field_pins[1].sample_shape[0] = p.field_pins[2].sample_shape[0] = too_long;
+            });
+        } else {
+            auto wrong = options;
+            wrong.trained_config->input_shape = {4, 8};
+            reject(model, wrong, "transposed saved shape");
+        }
+    }
+#ifdef CYXWIZ_TEST_ONNX_RUNTIME
+    std::cout << "ONNX cross-attention observations " << observations.dump() << '\n';
+#endif
+    std::cout << "ONNX cross-attention checks passed\n";
+}
 #endif
 
 void CheckLegacyDenseStack(const std::filesystem::path& root) {
@@ -562,6 +836,7 @@ int main() {
     CheckWriterTotals(root);
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
     CheckOnnxParity(root);
+    CheckOnnxAttention(root);
 #endif
 
     cyxwiz::SequentialModel source;

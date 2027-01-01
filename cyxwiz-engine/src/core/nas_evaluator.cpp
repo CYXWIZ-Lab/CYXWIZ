@@ -1,8 +1,12 @@
 #include "nas_evaluator.h"
+#include "engine_config.h"
 #include "node_metadata_registry.h"
 #include "graph_compiler.h"
+#include "graph_parameter_count.h"
 #include "model_builder.h"
+#include "model_memory_estimate.h"
 #include "model_summary_presentation.h"
+#include "sequence_length_parameter.h"
 #include <cyxwiz/portable_random.h>
 #include <cyxwiz/device.h>
 #include <spdlog/spdlog.h>
@@ -48,9 +52,10 @@ bool IsModelNode(gui::NodeType type) {
 // Parameters and FLOPs of a version as the Model window counts them (the
 // one counter, model_summary_presentation): the graph compiled from its saved
 // data contract, multiply-adds per compiled layer (two FLOPs each), learnable
-// parameters from the built model. False, with why, when it cannot be counted.
+// parameters from the same layer descriptions as the live compile.
 bool CountWithCompiler(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                        ArchitectureScore& score, std::string& why) {
+    const QuietModelBuildScope quiet;  // no Console lines per version
     const TrainingConfiguration compiled = GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
     if (!compiled.is_valid || compiled.layers.empty()) {
         why = compiled.error_message.empty() ? "The version does not compile" : compiled.error_message;
@@ -61,11 +66,9 @@ bool CountWithCompiler(const std::vector<gui::MLNode>& nodes, const std::vector<
     for (const auto& layer : compiled.layers) {
         const LayerCost cost = CountLayerMultiplyAdds(layer, compiled);
         if (!cost.counted) {
-            if (cost.formula == kMultiplyAddsOutOfRange || layer.type == gui::NodeType::CrossAttention) {
-                why = cost.formula;
-                return false;
-            }
-            continue;
+            // A partial sum cannot be compared with complete architectures.
+            why = "Cannot estimate FLOPs for '" + layer.name + "'. " + cost.formula;
+            return false;
         }
         if (cost.value < 0 || cost.value > limit / 2 - multiply_adds) {
             why = "FLOP count out of range";
@@ -74,29 +77,51 @@ bool CountWithCompiler(const std::vector<gui::MLNode>& nodes, const std::vector<
         multiply_adds += cost.value;
     }
     try {
-        const QuietModelBuildScope quiet;  // no Console lines per version
         Device::ActivateProcessDeviceOnThisThread();
-        auto built = BuildExecutableFromConfig(compiled);
-        if (!built.ok()) {
-            why = "The version could not be built";
+        // The live compile describes large known tables from their shapes
+        // and releases each other layer before building the next one.
+        ModelLayers layers;
+        if (!ReadModelLayers(compiled, layers, why)) {
+            if (why.empty()) why = "The model layers could not be read";
             return false;
         }
-        const auto state = built.model->GetStateParameterNames();
-        int64_t parameters = 0;
-        for (const auto& [name, tensor] : built.model->GetParameters()) {
-            if (state.count(name)) continue;
-            const auto count = tensor.NumElements();
-            if (count > static_cast<uint64_t>(limit - parameters)) {
+        int64_t total = 0, trainable = 0;
+        std::vector<std::pair<std::string, long long>> named;
+        named.reserve(layers.state.size());
+        for (auto& tensor : layers.state) {
+            if (tensor.role == ModelStateRole::Statistic) continue;
+            if (!tensor.shape) {
+                why = "Missing parameter shape for " + tensor.name;
+                return false;
+            }
+            const auto count = GraphParameterCount(*tensor.shape);
+            if (count > limit - total) {
                 why = "Parameter count out of range";
                 return false;
             }
-            parameters += static_cast<int64_t>(count);
+            total += count;
+            if (tensor.role == ModelStateRole::Trainable) {
+                trainable += count;  // bounded by total
+                named.emplace_back(std::move(tensor.name), count);
+            }
         }
-        score.trainable_params = parameters;
-        score.total_params = parameters;
+        // A shared table contributes once. Frozen or non-affine layers
+        // add no trainable depth or variety, even if a mutation can edit them.
+        const auto by_layer = CountParametersPerLayer(named, CompiledLayerOfModule(layers.provenance));
+        if (GraphParameterTotal(by_layer) != trainable) {
+            why = "Cannot match trainable parameters to the model layers";
+            return false;
+        }
+        for (const auto& [index, count] : by_layer) {
+            if (!count) continue;
+            ++score.trainable_layer_count;
+            ++score.layer_type_counts[compiled.layers.at(index).type];
+        }
+        score.trainable_params = trainable;
+        score.total_params = total;
         score.total_flops = 2 * multiply_adds;
     } catch (const std::exception& error) {
-        why = std::string("The version could not be built: ") + error.what();
+        why = std::string("Cannot estimate model parameters. ") + error.what();
         return false;
     }
     return true;
@@ -113,7 +138,7 @@ int NASEvaluator::GetNextNodeId(const std::vector<gui::MLNode>& nodes) {
     for (const auto& node : nodes) {
         max_id = std::max(max_id, node.id);
     }
-    return max_id + 1;
+    return max_id == (std::numeric_limits<int>::max)() ? -1 : max_id + 1;
 }
 
 int NASEvaluator::GetNextPinId(const std::vector<gui::MLNode>& nodes) {
@@ -126,7 +151,8 @@ int NASEvaluator::GetNextPinId(const std::vector<gui::MLNode>& nodes) {
             max_id = std::max(max_id, pin.id);
         }
     }
-    return max_id + 1;
+    // CreateLayerNode needs two consecutive pin IDs.
+    return max_id >= (std::numeric_limits<int>::max)() - 1 ? -1 : max_id + 1;
 }
 
 int NASEvaluator::GetNextLinkId(const std::vector<gui::NodeLink>& links) {
@@ -134,7 +160,7 @@ int NASEvaluator::GetNextLinkId(const std::vector<gui::NodeLink>& links) {
     for (const auto& link : links) {
         max_id = std::max(max_id, link.id);
     }
-    return max_id + 1;
+    return max_id == (std::numeric_limits<int>::max)() ? -1 : max_id + 1;
 }
 
 bool NASEvaluator::IsTrainableLayer(gui::NodeType type) {
@@ -226,13 +252,7 @@ ArchitectureScore NASEvaluator::ScoreArchitecture(
         return score;
     }
 
-    // Count the trainable cross projections here. They have three input
-    // pins and cannot participate in the single-input splice mutations.
     for (const auto& node : nodes) {
-        if (IsTrainableLayer(node.type) || node.type == gui::NodeType::CrossAttention) {
-            score.trainable_layer_count++;
-            score.layer_type_counts[node.type]++;
-        }
         if (IsModelNode(node.type)) score.layer_count++;
     }
 
@@ -243,7 +263,7 @@ ArchitectureScore NASEvaluator::ScoreArchitecture(
     const bool sized = CountWithCompiler(nodes, links, score, not_sized);
 
     // Calculate complexity score (prefer smaller models)
-    // Log scale: 1M params -> 0.5, 10M -> 0.25, 100K -> 0.75
+    // Log scale: 1M parameters gives 0.25, 100M gives 0.
     if (score.total_params > 0) {
         double log_params = std::log10(static_cast<double>(score.total_params));
         score.complexity_score = std::max(0.0, 1.0 - log_params / 8.0);  // 8 = log10(100M)
@@ -296,6 +316,13 @@ ArchitectureScore NASEvaluator::ScoreArchitecture(
         config.weight_depth * score.depth_score +
         config.weight_diversity * score.diversity_score +
         config.weight_connectivity * score.connectivity_score;
+
+    // Never pass NaN or infinity into ranking and its ordering comparisons.
+    if (sized && !std::isfinite(score.overall_score)) {
+        score.overall_score = 0.0;
+        score.error_message = "Architecture score must be finite. Check the scoring weights.";
+        return score;
+    }
 
     // Generate summary
     score.architecture_summary = DescribeArchitecture(nodes, links);
@@ -417,7 +444,7 @@ gui::MLNode NASEvaluator::CreateLayerNode(
 
     // Output pin
     gui::NodePin output_pin;
-    output_pin.id = pin_id++;
+    output_pin.id = pin_id;
     output_pin.type = gui::PinType::Tensor;
     output_pin.name = "out";
     output_pin.is_input = false;
@@ -549,6 +576,8 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
 
                 int new_node_id = GetNextNodeId(mutated_nodes);
                 int pin_id = GetNextPinId(mutated_nodes);
+                int64_t next_link_id = GetNextLinkId(mutated_links);
+                if (new_node_id < 0 || pin_id < 0 || next_link_id < 0) break;
 
                 gui::NodeType new_type = GetRandomLayerType(rng, mutated_nodes[target_idx].type);
                 gui::MLNode new_node = CreateLayerNode(new_type, new_node_id, pin_id, cyxwiz::portable::UniformInt<int>(rng, 32, 256));
@@ -556,11 +585,11 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
 
                 // Splice the new layer into the links that fed the target:
                 // they feed the new layer, which feeds the target's input.
-                int next_link_id = GetNextLinkId(mutated_links);
                 std::vector<gui::NodeLink> added;
                 for (auto& link : mutated_links) {
                     if (link.to_node != target_id) continue;
-                    added.push_back({next_link_id++, new_node_id, new_node.outputs[0].id, target_id, link.to_pin,
+                    if (next_link_id > (std::numeric_limits<int>::max)()) return {nodes, links};
+                    added.push_back({static_cast<int>(next_link_id++), new_node_id, new_node.outputs[0].id, target_id, link.to_pin,
                                      link.type});
                     link.to_node = new_node_id;
                     link.to_pin = new_node.inputs[0].id;
@@ -591,16 +620,15 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
                         break;
                     }
                 std::vector<gui::NodeLink> new_links;
-                int next_link_id = GetNextLinkId(mutated_links);
                 for (const auto& link : mutated_links) {
                     if (link.from_node == node_id && feeder) {
-                        new_links.push_back({next_link_id++, feeder->from_node, feeder->from_pin, link.to_node,
+                        new_links.push_back({link.id, feeder->from_node, feeder->from_pin, link.to_node,
                                              link.to_pin, link.type});
                     } else if (link.from_node != node_id && link.to_node != node_id) {
                         new_links.push_back(link);
                     }
                 }
-                mutated_links = new_links;
+                mutated_links = std::move(new_links);
             }
             break;
         }
@@ -612,18 +640,14 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
 
                 auto& node = mutated_nodes[target_idx];
 
-                // Modify units or filters
-                if (node.parameters.count("units")) {
-                    const int current = std::max(1, std::atoi(node.parameters["units"].c_str()));
-                    int new_units = static_cast<int>(current * cyxwiz::portable::Uniform(rng, 0.5, 2.0));
-                    new_units = std::max(16, std::min(1024, new_units));
-                    node.parameters["units"] = std::to_string(new_units);
-                } else if (node.parameters.count("filters")) {
-                    const int current = std::max(1, std::atoi(node.parameters["filters"].c_str()));
-                    int new_filters = static_cast<int>(current * cyxwiz::portable::Uniform(rng, 0.5, 2.0));
-                    new_filters = std::max(8, std::min(512, new_filters));
-                    node.parameters["filters"] = std::to_string(new_filters);
-                }
+                const bool units = node.parameters.count("units") != 0;
+                const auto width = node.parameters.find(units ? "units" : "filters");
+                int current = 0;
+                if (width == node.parameters.end() || !sequence_parameter::ParseInteger(width->second, current) ||
+                    current <= 0) break;
+                const double scaled = current * cyxwiz::portable::Uniform(rng, 0.5, 2.0);
+                width->second = std::to_string(static_cast<int>(std::clamp(scaled, units ? 16.0 : 8.0,
+                                                                         units ? 1024.0 : 512.0)));
             }
             break;
         }
@@ -636,7 +660,8 @@ std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>> NASEvaluator::Mu
                 const gui::NodeType new_type = GetRandomLayerType(rng, node.type, node.type);
                 int units = 64;
                 const auto units_it = node.parameters.find("units");
-                if (units_it != node.parameters.end()) units = std::max(1, std::atoi(units_it->second.c_str()));
+                if (units_it != node.parameters.end() &&
+                    (!sequence_parameter::ParseInteger(units_it->second, units) || units <= 0)) break;
                 int unused_pin = 0;
                 const gui::MLNode swapped = CreateLayerNode(new_type, node.id, unused_pin, units);
                 node.type = swapped.type;
@@ -719,6 +744,17 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
         result.error_message = "Empty initial architecture";
         return result;
     }
+    if (config.population_size <= 0 || config.population_size > core::kArchitectureSearchMaxVersions ||
+        config.generations <= 0 || config.generations > core::kArchitectureSearchMaxRounds) {
+        result.error_message = "Search population or round count is outside the engine's limits";
+        return result;
+    }
+
+    const auto probability = [](double x) { return x >= 0.0 && x <= 1.0; };
+    if (!probability(config.mutation_rate) || !probability(config.crossover_rate)) {
+        result.error_message = "Mutation and crossover rates must be between zero and one";
+        return result;
+    }
 
     spdlog::info("Starting NAS evolution: {} generations, population={}",
                  config.generations, config.population_size);
@@ -727,13 +763,14 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
 
     // Initialize population
     std::vector<std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>>> population;
-    population.push_back({initial_nodes, initial_links});
+    population.reserve(static_cast<size_t>(config.population_size));
+    population.emplace_back(initial_nodes, initial_links);
 
     // Generate rest of population through mutations
     while (population.size() < static_cast<size_t>(config.population_size)) {
         auto [mutated_nodes, mutated_links] = MutateArchitecture(
             initial_nodes, initial_links, MutationType::Random, rng());
-        population.push_back({mutated_nodes, mutated_links});
+        population.emplace_back(std::move(mutated_nodes), std::move(mutated_links));
     }
 
     // The best different architectures seen, keyed by their layers in order.
@@ -742,21 +779,41 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
                           const ArchitectureScore& score) {
         std::string key;
         for (int index : ModelChain(nodes, links)) key += LayerText(nodes[index]) + ";";
-        auto it = seen.find(key);
-        if (it == seen.end() || it->second.score.overall_score < score.overall_score)
-            seen[key] = NASCandidate{nodes, links, score};
+        const auto it = seen.find(key);
+        if (it != seen.end() && it->second.score.overall_score >= score.overall_score) return;
+        // Only the best kNASRanked graphs survive. As in the final stable
+        // sort, equal scores favour the earlier key in map order.
+        if (it == seen.end() && seen.size() == static_cast<size_t>(kNASRanked)) {
+            const auto worst = std::min_element(seen.begin(), seen.end(), [](const auto& a, const auto& b) {
+                const double left = a.second.score.overall_score, right = b.second.score.overall_score;
+                return left == right ? a.first > b.first : left < right;
+            });
+            const double cutoff = worst->second.score.overall_score;
+            if (score.overall_score < cutoff || (score.overall_score == cutoff && key > worst->first)) return;
+            seen.erase(worst);
+        }
+        seen.insert_or_assign(std::move(key), NASCandidate{nodes, links, score});
     };
 
     for (int gen = 0; gen < config.generations; gen++) {
         // Evaluate population
         std::vector<std::pair<ArchitectureScore, int>> scores;
+        std::string first_error;
 
         for (size_t i = 0; i < population.size(); i++) {
             ArchitectureScore score = ScoreArchitecture(
                 population[i].first, population[i].second, config);
-            if (score.success) keep(population[i].first, population[i].second, score);
-            scores.push_back({score, static_cast<int>(i)});
             result.total_evaluations++;
+            if (!score.success) {
+                if (first_error.empty()) first_error = score.error_message;
+                continue;
+            }
+            keep(population[i].first, population[i].second, score);
+            scores.emplace_back(std::move(score), static_cast<int>(i));
+        }
+        if (scores.empty()) {
+            if (seen.empty()) result.error_message = first_error;
+            break;
         }
 
         // Sort by overall score (descending)
@@ -771,9 +828,11 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
             result.stopped = true;
             break;
         }
+        if (gen + 1 == config.generations) break;
 
         // Create next generation
         std::vector<std::pair<std::vector<gui::MLNode>, std::vector<gui::NodeLink>>> new_population;
+        new_population.reserve(population.size());
 
         // Elitism: keep top N
         for (int i = 0; i < config.elite_count && i < static_cast<int>(scores.size()); i++) {
@@ -803,19 +862,18 @@ NASSearchResult NASEvaluator::EvolveArchitecture(
                     child_nodes, child_links, MutationType::Random, rng());
             }
 
-            new_population.push_back({child_nodes, child_links});
+            new_population.emplace_back(std::move(child_nodes), std::move(child_links));
         }
 
-        population = new_population;
+        population = std::move(new_population);
     }
 
     for (auto& [key, candidate] : seen) result.ranked.push_back(std::move(candidate));
     std::stable_sort(result.ranked.begin(), result.ranked.end(), [](const NASCandidate& a, const NASCandidate& b) {
         return a.score.overall_score > b.score.overall_score;
     });
-    if (result.ranked.size() > static_cast<size_t>(kNASRanked)) result.ranked.resize(kNASRanked);
     result.success = !result.ranked.empty();
-    if (!result.success) result.error_message = "no version of the architecture could be scored";
+    if (!result.success && result.error_message.empty()) result.error_message = "no version of the architecture could be scored";
 
     if (result.success)
         spdlog::info("NAS complete: best score = {:.4f}, params = {}", result.ranked.front().score.overall_score,
