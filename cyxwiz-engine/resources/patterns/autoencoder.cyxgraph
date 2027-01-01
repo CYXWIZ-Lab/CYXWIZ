@@ -1,17 +1,17 @@
 {
   "id": "autoencoder",
   "name": "Basic Autoencoder",
-  "kind": "graph",
-  "needs": "Training against the input itself (a reconstruction target) is not built yet.",
-  "description": "Symmetric autoencoder for unsupervised learning, dimensionality reduction, and feature learning. Compresses input to latent space and reconstructs it.",
+  "kind": "block",
+  "description": "A model that gives its own input back through a narrow layer: it learns to keep what matters of a row, without labels. Wire the Data Loader's Data to Flatten, and the same Data to the Targets of an MSE Loss whose Predictions come from Output Sigmoid. Labels stay unwired. The Sigmoid gives values between 0 and 1, as pictures have them: for other numbers, or after a Normalize, delete it. input_size is the number of values in a row (height x width x channels of a picture).",
+  "sample_shape": "[$input_size]",
   "category": "Generative",
-  "tags": ["autoencoder", "unsupervised", "compression", "reconstruction", "generative"],
+  "tags": ["autoencoder", "unsupervised", "compression", "reconstruction", "no labels"],
   "parameters": [
     {
       "name": "input_size",
       "type": "int",
       "default_value": "784",
-      "description": "Input dimension (e.g., 784 for 28x28 images)",
+      "description": "Values in a row (784 for pictures of 28 x 28 in grey)",
       "min_value": "16",
       "max_value": "65536"
     },
@@ -19,7 +19,7 @@
       "name": "latent_dim",
       "type": "int",
       "default_value": "32",
-      "description": "Latent space dimension (bottleneck size)",
+      "description": "Values the narrow layer keeps of a row",
       "min_value": "2",
       "max_value": "1024"
     },
@@ -52,8 +52,7 @@
       {"id": "dec2", "type": "Dense", "name": "Decoder Dense 2", "pos": [1800, 200], "params": {"units": "$hidden_size"}},
       {"id": "dec_act2", "type": "$activation", "name": "Decoder Act 2", "pos": [2000, 200]},
       {"id": "reconstruction", "type": "Dense", "name": "Reconstruction", "pos": [2200, 200], "params": {"units": "$input_size"}},
-      {"id": "output_act", "type": "Sigmoid", "name": "Output Sigmoid", "pos": [2400, 200]},
-      {"id": "output", "type": "Output", "name": "Output", "pos": [2600, 200]}
+      {"id": "output_act", "type": "Sigmoid", "name": "Output Sigmoid", "pos": [2400, 200]}
     ],
     "links": [
       {"from": "flatten", "to": "enc1"},
@@ -66,8 +65,7 @@
       {"from": "dec_act1", "to": "dec2"},
       {"from": "dec2", "to": "dec_act2"},
       {"from": "dec_act2", "to": "reconstruction"},
-      {"from": "reconstruction", "to": "output_act"},
-      {"from": "output_act", "to": "output"}
+      {"from": "reconstruction", "to": "output_act"}
     ]
   }
 }

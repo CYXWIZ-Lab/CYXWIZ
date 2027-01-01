@@ -7,6 +7,8 @@
 // - a block compiles inside a small graph (data -> block -> Flatten -> Dense
 //   -> loss -> optimizer) and its model builds (a block whose sample shape
 //   does not fit its layers compiled but failed at Train);
+// - the autoencoder's model trains as its description says: the Data Loader's
+//   Data wired to it and to the loss's Targets, and no label;
 // - a pattern that cannot be used yet refuses to insert and says why;
 // - a network written from torchvision (ResNet-18, the MobileNets) keeps every
 //   layer that holds weights named as torchvision names it, so the published
@@ -277,6 +279,50 @@ void TrainBriefly(const Pattern& pattern, cyxwiz::TrainingConfiguration config, 
     if (last.is_complete) std::cout << "  " << name << ": trained one epoch, loss " << last.train_loss << "\n";
 }
 
+// The wires the autoencoder's description tells the user to add, on rows of 16
+// numbers between 0 and 1 beside a label column nobody wires.
+void CheckLearnsItsInput(PatternLibrary& library, const Pattern& pattern) {
+    const std::string& id = pattern.id;
+    Inserted g = Insert(library, pattern, {{"input_size", "16"}, {"hidden_size", "32"}, {"latent_dim", "4"}});
+    Check(g.ok, id + ": inserts for rows of 16 numbers");
+    if (!g.ok) return;
+    const auto named = [&](const std::string& name) {
+        return *std::find_if(g.nodes.begin(), g.nodes.end(), [&](const gui::MLNode& n) { return n.name == name; });
+    };
+    const gui::MLNode first = named("Flatten"), last = named("Output Sigmoid");
+    const gui::MLNode data = Add(g, gui::NodeType::DataInput, "Data", {{"file_category", "tabular"}, {"shape", "[16]"}, {"label_column", "label"}});
+    const gui::MLNode split = Add(g, gui::NodeType::DataSplit, "Split");
+    const gui::MLNode loader = Add(g, gui::NodeType::DataLoader, "Loader", {{"batch_size", "8"}});
+    const gui::MLNode loss = Add(g, gui::NodeType::MSELoss, "Loss");
+    const gui::MLNode adam = Add(g, gui::NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    using gui::PinType;
+    Link(g, data, PinOf(data, false, PinType::Dataset), split, PinOf(split, true, PinType::Dataset));
+    Link(g, split, PinOf(split, false, PinType::Dataset), loader, PinOf(loader, true, PinType::Dataset));
+    Link(g, loader, PinOf(loader, false, PinType::Tensor), first, &first.inputs.front());
+    Link(g, last, &last.outputs.front(), loss, &loss.inputs.at(0));
+    Link(g, loader, PinOf(loader, false, PinType::Tensor), loss, &loss.inputs.at(1));
+    Link(g, loss, PinOf(loss, false, PinType::Loss), adam, &adam.inputs.front());
+    auto config = Compile(id + " (its own input)", g);
+    if (!config) return;
+    Check(config->target.origin == cyxwiz::TargetOrigin::Input && config->input_size == 16,
+          id + ": its answer is the 16 numbers it reads, and no label");
+    config->dataset_name = "pattern_" + id;
+    config->epochs = 30;
+    config->batch_size = 8;
+    config->save_best_checkpoint = false;
+    config->log_interval = 0;
+    SelectArrayFireCpu();
+    std::vector<float> losses;
+    cyxwiz::TrainingExecutor executor(*config, cyxwiz::RunBatchers::Table(SyntheticRows(config->dataset_name, 16, 3, 0), ""));
+    cyxwiz::TrainingMetrics done;
+    executor.Train(config->epochs, config->batch_size, nullptr,
+                   [&](int, float train_loss, float, float, float, float) { losses.push_back(train_loss); },
+                   [&](const cyxwiz::TrainingMetrics& metrics) { done = metrics; });
+    Check(done.is_complete && losses.size() == 30 && losses.back() < 0.5f * losses.front(),
+          id + ": learns to give its rows back (" + done.status_message + ", loss " +
+              (losses.empty() ? std::string("none") : std::to_string(losses.front()) + " to " + std::to_string(losses.back())) + ")");
+}
+
 // Every layer that holds weights keeps its torchvision name (the weight file
 // matches by node name); the head takes num_classes, the rest take
 // freeze_backbone, and the frozen graph compiles.
@@ -437,6 +483,8 @@ int main() {
             CheckPublishedNames(library, *pattern, it->second.first, it->second.second, shape);
     }
     std::cout << graphs << " graphs, " << blocks << " blocks, " << not_ready << " not ready\n";
+
+    if (const Pattern* model = library.GetPattern("autoencoder")) CheckLearnsItsInput(library, *model);
 
     // The Residual Block on a feature map with fewer channels than `filters`:
     // the skip Add reads the block input through its Identity, so the compiler
