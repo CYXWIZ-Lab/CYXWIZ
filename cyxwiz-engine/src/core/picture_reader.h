@@ -7,9 +7,9 @@
 // piece the image batcher reads with (prepared_image_rows.h), so a table with
 // the files of a set gives that set's batches bit for bit.
 //
-// What a picture is, its size and the steps done to it, are the run's
-// (TrainingConfiguration: the Resize and the image steps between Data Input and
-// Data Split), so Compile knows a row without reading a file.
+// What a picture is, its size and the steps done to it, are the pin's
+// (LoaderPins::pictures: the Resize and the picture steps its wires go through),
+// so Compile knows a row without reading a file.
 
 #include "part_reader.h"
 

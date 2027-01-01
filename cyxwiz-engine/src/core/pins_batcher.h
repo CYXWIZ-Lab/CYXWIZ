@@ -116,6 +116,9 @@ public:
 
     const std::vector<size_t>& Part(BatcherPhase phase) const { return order_.Part(phase); }
     const PartReader* Find(const std::string& pin) const { return readers_.Find(pin); }
+    // What its pins read besides the table (PartReader::FilesRead), once they are
+    // prepared. Empty: nothing.
+    std::string FilesRead() const;
 
 private:
     Batch Read(const BatchRows& rows);

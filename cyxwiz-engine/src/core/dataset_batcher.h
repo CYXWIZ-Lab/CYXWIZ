@@ -77,8 +77,12 @@ struct BatchField {
     Tensor values;
     // Int32 [B]: each row's real steps along axis 1. Empty: not padded.
     Tensor lengths;
+    // Int32 [B]: a number for what each row holds, equal for the same thing (a
+    // picture's file), where a loss asks only that. Empty: compare the values.
+    Tensor items;
 
     bool HasLengths() const { return !lengths.Shape().empty(); }
+    bool HasItems() const { return !items.Shape().empty(); }
 };
 
 // The steps a batch of padded rows is given: `longest_row` rounded up to a

@@ -46,6 +46,7 @@ TrainingPassBatches::TrainingPassBatches(const TrainingConfiguration& config) {
         reads_[i].part = losses[i].target_part;
         reads_[i].float_targets = losses[i].continuous;
         reads_[i].log1p_targets = losses[i].continuous && LossTargetsLog1p(losses[i].params);
+        reads_[i].items = LossComparesPairs(losses[i].type);
         reads_[i].made = losses[i].target_made_by;
     }
 }
@@ -104,6 +105,7 @@ const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& r
                 : "the batch has no '" + *read.part + "' part, which the loss's targets read (the batch has " +
                       BatchShapesText(batch) + ")");
     }
+    if (read.items && part->HasItems()) return &part->items;
     // A padded part's lengths, one object for the step's loss forward and
     // backward and its metrics (the mask made once, on the device).
     lengths = part->HasLengths() ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))

@@ -41,8 +41,14 @@ void WritePicture(const fs::path& path, int width, int height, int seed) {
     }
 }
 
+// A run that does this to the pictures of every pin in this file.
 TrainingConfiguration Run(int side, std::vector<ImageOp> ops = {}) {
     TrainingConfiguration run;
+    for (const char* pin : {"photo", "a", "b", "p"}) {
+        PictureSteps& steps = run.loader_pins.pictures[pin];
+        steps.size.target_width = steps.size.target_height = side;
+        steps.changes.ops = ops;
+    }
     run.image_preprocessing.target_width = run.image_preprocessing.target_height = side;
     run.image_augmentation.ops = std::move(ops);
     return run;

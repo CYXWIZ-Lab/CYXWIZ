@@ -28,14 +28,14 @@ public:
     explicit PictureReader(const PartSource& source) : TableReader(source), folder_(source.folder), pictures_(nullptr, kUser) {
         if (!IsText(Column())) RefuseStored(0, "Picture reads the names of picture files");
         if (!source.run) throw std::logic_error(Here() + "a picture is read for a run, which says its size");
-        const TrainingConfiguration& run = *source.run;
-        spec_ = PreparedImageSpecFrom(run.image_preprocessing);
-        if (spec_.width <= 0 || spec_.height <= 0)
-            throw std::runtime_error("Pin '" + pin_.name + "' gives pictures, and nothing says how large they are: put a Resize between Data Input and Data Split.");
-        steps_ = SplitFixedImageTransforms(run.image_augmentation, run.image_cv_steps);
-        const image::ImageShape shape = CompiledImageShape(run.image_augmentation, run.image_cv_steps, DecodedImageShape(run));
+        const PictureSteps* steps = source.run->loader_pins.PicturesOf(pin_.name);
+        if (!steps || steps->size.target_width <= 0 || steps->size.target_height <= 0)
+            throw std::runtime_error("Pin '" + pin_.name + "' gives pictures, and nothing says how large they are: put a Resize after the pin.");
+        spec_ = PreparedImageSpecFrom(steps->size);
+        steps_ = SplitFixedImageTransforms(steps->changes, steps->cv_steps);
+        const image::ImageShape shape = steps->Shape();
         format_.row = {shape.height, shape.width, shape.channels};
-        threads_ = run.num_workers;
+        threads_ = source.run->num_workers;
     }
 
     bool Prepare(const PartPreparation& preparation) override {

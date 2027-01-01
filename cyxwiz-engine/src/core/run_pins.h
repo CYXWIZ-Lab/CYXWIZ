@@ -85,6 +85,12 @@ struct PinFormats {
     };
     std::vector<std::optional<PartFormat>> pins;
     std::vector<Apart> apart;      // two pins whose rows have steps, that do not agree
+    // The things (pictures) a pin's rows hold, and how many of them are in more
+    // than one part of the split.
+    struct Shared {
+        size_t pin = 0, things = 0, in_several_parts = 0;
+    };
+    std::vector<Shared> shared;
     std::array<size_t, 3> rows{};  // in Train, Validation and Test
     std::string problem;           // why the rows cannot be read
 };

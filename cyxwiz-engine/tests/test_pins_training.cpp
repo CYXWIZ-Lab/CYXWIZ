@@ -492,7 +492,7 @@ void TestNormalize() {
     Model wrong = On("text: text(t); Labels: category(*label)");
     const int scaled = wrong.OnPin("text", T::Normalize, "Scale");
     wrong.Loss(T::CrossEntropyLoss, "Kind", wrong.After(wrong.After(scaled, T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read"), "Labels");
-    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales columns of numbers"), "and is refused after a text:" + Errors(Compiled(wrong)));
+    Check(Has(Errors(Compiled(wrong)), "[Scale] 'Scale' scales numbers and pictures"), "and is refused after a text:" + Errors(Compiled(wrong)));
 }
 
 void TestResume(const fs::path& work) {
@@ -618,7 +618,8 @@ void TestRefusals() {
     Refused(with(PictureWithText(), "picture: tile(p); text: text(a); Labels: category(*label)"), "Loader", "Text reads texts", "a text read from numbers");
     Refused(with(PictureWithText(), "picture: numbers(t); text: text(t); Labels: category(*label)"), "Loader", "holds 'a", "numbers read from words");
     Refused(with(PictureWithText(), "picture: point_cloud(p); text: text(t); Labels: category(*label)"), "Loader", "plugin", "a type whose plugin is not there");
-    Refused(with(PictureWithText(), "picture: picture(p); text: text(t); Labels: category(*label)"), "Loader", "'picture'", "a type that has no reader yet");
+    const std::string unread = Errors(Compiled(with(PictureWithText(), "picture: sound(p); text: text(t); Labels: category(*label)")));
+    Check(Has(unread, "[Loader] Pin 'picture' is Sound, which this program has no reader for"), "a type this program has no reader for:" + unread);
     Refused(with(PictureWithText(), "picture: tile(p); text: text(t) as=float32; Labels: category(*label)"), "Loader", "float32", "a type stored as what it cannot be");
 
     // Rows that cannot join: a number a character, and there are not as many.

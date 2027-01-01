@@ -660,7 +660,7 @@ std::unique_ptr<PartReader> MakePartReader(const PartSource& source) {
     if (const std::string problem = PinsProblem({source.pin}); !problem.empty()) throw std::runtime_error(problem);
     const auto type = TypesOfData::Instance().Find(source.pin.type);
     auto reader = type && type->make_reader ? type->make_reader(source) : nullptr;
-    if (!reader) throw std::runtime_error("Pin '" + source.pin.name + "' is " + (type ? type->word : source.pin.type) + ", which has no reader: no batch can be made of it.");
+    if (!reader) throw std::runtime_error("Pin '" + source.pin.name + "' is " + (type ? type->word : source.pin.type) + ", which this program has no reader for: no batch can be made of it.");
     return reader;
 }
 
@@ -687,6 +687,11 @@ BatchField ReadPart(const PartReader& reader, const BatchRows& batch, PartMemory
         field.lengths = HostBatchTensor(kLoader, (field.name + " lengths").c_str(), {n}, lengths.data(), DataType::Int32);
     }
     shape.insert(shape.end(), format.row.begin(), format.row.end());
+    if (const std::span<const uint32_t> items = reader.Items(); !items.empty()) {
+        std::vector<int32_t> of_batch(n);
+        for (size_t i = 0; i < n; ++i) of_batch[i] = static_cast<int32_t>(items[batch.rows[i]]);
+        field.items = HostBatchTensor(kLoader, (field.name + " items").c_str(), {n}, of_batch.data(), DataType::Int32);
+    }
     if (reader.WriteOnDevice(batch, lengths, steps, field.values)) {
         if (memory.normalize.active) throw std::runtime_error("Pin '" + field.name + "': its rows are made on the device, and its reader does not scale them: remove the Normalize.");
         return field;

@@ -672,18 +672,39 @@ struct CompiledLoss {
     bool operator==(const CompiledLoss&) const = default;
 };
 
+// What is done to the pictures of one pin before the model or a loss reads them,
+// by the picture steps its wires go through: the Resize that says their size,
+// then the others, as TrainingConfiguration's image_* fields say them of a set
+// of pictures.
+struct PictureSteps {
+    ImagePreprocessingConfig size;
+    image::ImageAugmentation changes;
+    std::vector<CvImageStep> cv_steps;
+    std::vector<int> node_ids;  // the steps, in the order of the wires
+
+    image::ImageShape Shape() const;  // one picture after them: [H, W, C]
+    std::vector<std::string> ChannelNames() const;
+};
+
 // How a table's named parts are read: the pins of the run's Data Loader, the
 // whole list, because what a pin reads depends on the others (ColumnsOfPin).
 // Empty: the batch is Data and Labels.
 struct LoaderPins {
     std::vector<DataPin> pins;
     std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    std::map<std::string, PictureSteps> pictures;     // of each wired pin of pictures, by its name
+    std::string folder;    // of the table's own file, where its cells' relative names lie; empty: not known
+    std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
     // The rows are a loaded set of recordings with their texts, whose sound its
     // own reader prepares (recordings_batcher.h).
     bool recordings = false;
 
     bool Empty() const { return pins.empty(); }
     bool OfTable() const { return !pins.empty() && !recordings; }
+    const PictureSteps* PicturesOf(const std::string& pin) const {
+        const auto found = pictures.find(pin);
+        return found == pictures.end() ? nullptr : &found->second;
+    }
 };
 
 /**
@@ -1301,8 +1322,12 @@ inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguratio
  * Takes the node graph from NodeEditor and produces a TrainingConfiguration
  * that can be used by TrainingExecutor to run actual training.
  */
+// A step that changes a picture: a Resize, a crop, a flip, a filter ...
+bool IsPictureStepNode(gui::NodeType type);
+
 // The [H, W, 3] image the image batcher decodes: the Resize target, or
 // 224 x 224 without one. The image transforms start from this shape.
+cyxwiz::image::ImageShape DecodedImageShape(const ImagePreprocessingConfig& size);
 cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config);
 
 // Makes the files a compiled graph names relative to its project absolute

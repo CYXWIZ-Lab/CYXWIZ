@@ -6677,6 +6677,14 @@ target_link_libraries(test_pins_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_pins_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_pins_training)
 
+# ===== Test: pictures a table names, in a graph: steps of a pin, compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_picture_pins
+    tests/test_picture_pins.cpp
+)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_picture_pins)
+
 # ===== Test: the Data Input's Columns page as data (TOFIX222) =====
 add_executable(test_data_columns_presentation
     tests/test_data_columns_presentation.cpp
@@ -11350,6 +11358,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_picture_reader
     test_pins_batcher
     test_pins_training
+    test_picture_pins
     test_data_columns_presentation
     test_table_head
     test_data_input_dialog

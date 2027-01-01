@@ -146,6 +146,7 @@ private:
         std::optional<std::string> part;
         bool float_targets = false;
         bool log1p_targets = false;
+        bool items = false;  // only which rows hold the same thing (a Matching Pairs Loss)
         Tensor cast;
         // A target made inside the model (251.16a): the node and pin it
         // leaves, and its value from the step's forward.

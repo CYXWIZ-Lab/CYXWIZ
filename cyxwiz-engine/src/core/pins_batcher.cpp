@@ -325,6 +325,13 @@ bool PinsBatcher::VisitPartColumns(const std::vector<std::string>& columns, cons
     return visit(read, {part.begin(), part.end()}, error);
 }
 
+std::string PinsBatcher::FilesRead() const {
+    std::string read;
+    for (const std::string& pin : pins_)
+        if (const std::string files = readers_.Find(pin)->FilesRead(); !files.empty()) read += (read.empty() ? "" : " ") + files;
+    return read;
+}
+
 bool PinsBatcher::ItemNumbersAtRows(const std::string& part, const std::vector<int64_t>& rows,
                                     std::vector<int32_t>& items, std::string& error) const {
     const PartReader* reader = readers_.Find(part);
