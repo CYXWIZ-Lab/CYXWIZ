@@ -813,6 +813,12 @@ void CheckQualityAnalyzer() {
     const auto ce = gui::NodeType::CrossEntropyLoss;
 
     const std::string first_key = cyxwiz::ImageQualityKey(entry, side, side);
+#ifdef _WIN32
+    auto alternate = entry;
+    alternate.folder_path = root.generic_string();
+    Check(cyxwiz::ImageQualityKey(alternate, side, side) == first_key, "Windows separator change keeps measurements");
+    cyxwiz::DataRegistry::Instance().RegisterImageDataset("quality_graph", alternate);
+#endif
     std::error_code ec;
     fs::remove(cyxwiz::ImageQualityCacheDir() / (first_key + ".json"), ec);
     CheckRefused({quality, resize16}, "Quality", "not analyzed yet", "training without an analysis", ce, "quality_graph");

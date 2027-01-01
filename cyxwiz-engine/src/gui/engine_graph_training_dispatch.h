@@ -23,7 +23,7 @@ struct StudioRestart;
 namespace gui {
 
 cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry, const cyxwiz::TrainingConfiguration& config,
-                                          bool bind_sources = false);
+                                          bool bind_sources = false, const std::string& image_manifest = {});
 
 void BindRestartReaders(cyxwiz::StudioRestart& restart, const cyxwiz::PreparedDataKey& key,
                         const cyxwiz::MaterializationCacheConfig& cache, const std::string& canvas);

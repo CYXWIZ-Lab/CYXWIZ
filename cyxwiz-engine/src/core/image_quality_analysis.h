@@ -55,7 +55,9 @@ std::shared_ptr<Dataset> OpenImageQualityDataset(const DataRegistry::ImageDatase
 // The cache key of the measurements: the files (path, size, modification
 // time), the size and the metric version. Remembered per folder while the
 // folder's directories are unchanged, so compiling on every edit stays cheap.
-std::string ImageQualityKey(const DataRegistry::ImageDatasetEntry& entry, int width, int height);
+// A saved node may still refer to a measurement made with legacy Windows separators.
+std::string ImageQualityKey(const DataRegistry::ImageDatasetEntry& entry, int width, int height,
+                            const std::string& previous = {});
 
 // Where measurements run on this thread, e.g. "CUDA - GeForce GTX 1050 Ti".
 std::string ImageQualityDeviceLabel();

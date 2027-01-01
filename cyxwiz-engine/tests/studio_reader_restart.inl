@@ -130,7 +130,7 @@ void TestReaderRestart(const std::filesystem::path& root, const std::string& kin
             c.input_shape = {800,1};
         } else {
             DataRegistry::ImageDatasetEntry entry;
-            entry.folder_path = media.string();
+            entry.folder_path = record ? media.generic_string() : media.string();
             entry.num_images = 8;
             entry.num_classes = 2;
             entry.class_names = {"high","low"};
@@ -182,6 +182,12 @@ void TestReaderRestart(const std::filesystem::path& root, const std::string& kin
         if (summary->completed_epoch == c.epochs) target = point;
     }
     Check(!from.empty() && !target.empty(), "find first and last completed epochs");
+    if (kind == "image") {
+        const auto saved = OpenCheckpoint(target, error);
+        Check(bool(saved), "read saved image identity " + error);
+        attempt.image_manifest = saved->Identity().dataset_manifest_json;
+        gui::BindRestartReaders(attempt, {}, {}, {});
+    }
     const auto start = std::chrono::steady_clock::now();
     error = CheckStudioRestart(id.run_id,from,target,attempt);
     std::cout << "restart check ms=" << milliseconds(start) << std::endl;

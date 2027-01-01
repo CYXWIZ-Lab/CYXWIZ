@@ -156,7 +156,7 @@ int main() {
 
     // Quality columns from a measured analysis (d0 and c0 measured, c1 a duplicate of c0).
     ImageQualityAnalysis analysis;
-    analysis.files = {listing.files[0], listing.files[1], listing.files[3]};
+    analysis.files = {fs::path(listing.files[0]).generic_string(), listing.files[1], listing.files[3]};
     analysis.metrics.resize(3);
     analysis.metrics[0] = {812.5f, 120.0f, 0.2f, 1};
     analysis.metrics[1] = {300.0f, 40.0f, 0.05f, 1};

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-01
 related:
   - studio-debugger.md
   - studio-debugger-sample-trace.md
@@ -275,7 +275,15 @@ cache or open the same prepared result on the canvas. The debugger reads
 the result privately. It cannot infer missing features from the raw file.
 For images and audio, keep the prepared cache with the original source.
 Replay checks the prepared bytes on the recorded device. A missing set
-keeps the checkpoint read-only. Replaying a sparse run on CUDA groups
+keeps the checkpoint read-only.
+
+On Windows, opening the same image folder with `/` or `\` separators
+preserves the Quality Analyzer measurements. Keep the original graph
+and prepared images for older runs. Choose **Check local inputs** before
+running **Analyze** again. The debugger still checks the image contents,
+file order, class labels and prepared data.
+
+Replaying a sparse run on CUDA groups
 weight gradients by feature in a repeatable order. The NVIDIA Dense
 provider also combines partial gradient sums at higher precision.
 Older recordings can differ when the order or precision of additions changes.

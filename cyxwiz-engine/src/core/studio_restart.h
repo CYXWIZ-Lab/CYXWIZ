@@ -10,6 +10,9 @@ struct StudioRestart {
     TrainingRecipe recipe;
     RunIdentity identity;
     std::string error;
+    // Only a hint for finding a legacy local cache. Verify both checkpoints
+    // against the newly bound reader as usual before starting replay.
+    std::string image_manifest;
     // A prepared artifact can be large. Open it on the debugger task, only
     // after an explicit check or rebuild, without publishing to the registry.
     std::function<void(StudioRestart&)> prepare{};

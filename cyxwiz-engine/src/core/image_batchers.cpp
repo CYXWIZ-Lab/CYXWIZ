@@ -12,7 +12,7 @@
 
 namespace cyxwiz {
 
-std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageDatasetEntry& entry,
+std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const ImageSetSource& entry,
                                                       const TrainingConfiguration& run, int batch_size,
                                                       const SampleSplitSettings& split, std::function<bool()> stop,
                                                       std::shared_ptr<const LabelPolicy>* run_labels) {

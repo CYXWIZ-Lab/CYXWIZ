@@ -16,19 +16,20 @@
 namespace gui {
 
 cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
-                                           const cyxwiz::TrainingConfiguration& config, bool bind_sources) {
+                                           const cyxwiz::TrainingConfiguration& config, bool bind_sources,
+                                           const std::string& image_manifest) {
     cyxwiz::RunDatasets data;
     data.arrow = [&registry](const std::string& name) { return registry.GetArrowDataset(name); };
     data.parquet = [&registry](const std::string& name) { return registry.GetParquetBackedDataset(name); };
     data.sparse = [&registry](const std::string& name) { return registry.GetSparseFeatureDataset(name); };
     // Images before audio before text, as the dataset catalog ranks a name
     // that has more than one kind of entry.
-    data.media = [&registry, bind_sources](const cyxwiz::TrainingConfiguration& run,
+    data.media = [&registry, bind_sources, &image_manifest](const cyxwiz::TrainingConfiguration& run,
                              const std::string& name) -> std::optional<cyxwiz::TrainingRecipe> {
         if (auto image = registry.CopyImageDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: image training: dataset={}, {} images, {} classes", name,
                          image->num_images, image->num_classes);
-            return cyxwiz::ImageTrainingRecipe(std::move(*image), bind_sources ? &run : nullptr);
+            return cyxwiz::ImageTrainingRecipe(std::move(*image), bind_sources ? &run : nullptr, image_manifest);
         }
         if (const auto audio = registry.CopyAudioDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: audio training: dataset={}, {} samples, {} classes, feature_type={}",
@@ -67,7 +68,7 @@ void BindRestartReaders(cyxwiz::StudioRestart& restart, const cyxwiz::PreparedDa
     auto& registry = cyxwiz::DataRegistry::Instance();
     auto& config = restart.config;
     if (!key.table_path || key.steps == 0 || (!key.sparse && !config.sequence_batch.enabled)) {
-        restart.recipe = GraphTrainingRecipe(registry, config, true);
+        restart.recipe = GraphTrainingRecipe(registry, config, true, restart.image_manifest);
     } else {
         const auto name = canvas.empty() ? "prepared_" + key.key.substr(0, 16) : canvas;
         cyxwiz::PreparedReaders readers;

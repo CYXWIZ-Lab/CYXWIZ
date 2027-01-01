@@ -4,6 +4,7 @@
 #include "data_registry.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "sample_split.h"
+#include "prepared_image_set.h"
 
 #include <arrow/api.h>
 
@@ -36,7 +37,8 @@ ImageSplitCounts CountImageSplit(const std::string& image_dataset, const SampleS
         return counts;
     }
 
-    const std::unordered_set<std::string> left_out(excluded_files.begin(), excluded_files.end());
+    std::unordered_set<std::string> left_out;
+    for (const auto& file : excluded_files) left_out.insert(ImagePathIdentity(file));
     const auto rows = static_cast<size_t>(table->num_rows());
     std::vector<int> labels(rows, -1);
     std::vector<size_t> usable;
@@ -48,7 +50,7 @@ ImageSplitCounts CountImageSplit(const std::string& image_dataset, const SampleS
         const auto paths = std::static_pointer_cast<arrow::StringArray>(path_column->chunk(chunk));
         for (int64_t i = 0; i < paths->length(); ++i, ++row) {
             path_of.push_back(paths->GetString(i));
-            if (left_out.count(path_of.back())) {
+            if (!left_out.empty() && left_out.count(ImagePathIdentity(path_of.back()))) {
                 ++counts.left_out;
                 labels[row] = -2;  // marked; skipped below
             }

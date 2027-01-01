@@ -32,7 +32,7 @@ struct VerifiedPoint {
     int start = -1;
     bool loading = false;
     std::shared_ptr<CheckpointPreview> page, earlier;
-    std::string page_error, graph;
+    std::string page_error, graph, image_manifest;
     bool has_digest = false;
     std::string reader;
 };
@@ -66,7 +66,10 @@ void LoadVerified(const RetainedPoint& point, VerifiedPoint& result) {
     }
     result.graph = view->Identity().graph_json;
     const auto& manifest_text = view->Identity().dataset_manifest_json;
-    if (manifest_text.find("image-v1") != std::string::npos) result.reader = "Images · Files, order and class labels";
+    if (manifest_text.find("image-v1") != std::string::npos) {
+        result.reader = "Images · Files, order and class labels";
+        result.image_manifest = manifest_text;
+    }
     else if (manifest_text.find("audio-v1") != std::string::npos) result.reader = "Audio · Clip manifest, groups and decode settings";
     else if (manifest_text.find("sparse-v1") != std::string::npos) result.reader = "Sparse · CSR values, vocabulary, labels and split";
     else if (manifest_text.find("sequence-v1") != std::string::npos)
@@ -489,6 +492,11 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Apply the open graph's Data Input settings. No training starts.");
         SameLineIfFits(170.f);
     }
+    const auto restart = [&](bool rebuild) {
+        auto input = restart_recipe(loaded->graph, rebuild);
+        input->image_manifest = loaded->image_manifest;
+        return input;
+    };
     if (ui::SecondaryButton(cold ? "Check local inputs" : "Check replay", !manager.IsTrainingActive(),
                             "Wait for training or verification to finish")) {
         state.restart.reset();
@@ -509,7 +517,7 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
             state.previous = -1;
             state.result = "Read only. The original graph or data digest was not recorded.";
         } else if (cold) {
-            const auto input = restart_recipe(loaded->graph,false);
+            const auto input = restart(false);
             const auto from = state.points[state.previous].path;
             auto message = std::make_shared<std::string>();
             state.checking = state.busy = true;
@@ -546,7 +554,7 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
         }
         if (cold && state.checked && !state.restart && restart_recipe) {
             if (ui::PrimaryButton("Rebuild recipe",same,"Return to the matching project and graph")) {
-                auto rebuilt = restart_recipe(loaded->graph,true);
+                auto rebuilt = restart(true);
                 const auto from = state.points[state.previous].path;
                 state.busy = state.rebuilding = true;
                 state.task = AsyncTaskManager::Instance().RunAsync("Studio Debugger: rebuild saved recipe",
@@ -576,7 +584,7 @@ void StudioDebuggerPanel::RenderOptimizer(const std::string& sample_scope) {
             auto diff = std::make_shared<ReplayDifference>();
             // Reload the current bindings. A new Data Input or a changed cache
             // must not inherit the successful check on the previous handles.
-            auto fresh = cold ? restart_recipe(loaded->graph,true) : nullptr;
+            auto fresh = cold ? restart(true) : nullptr;
             state.restart.reset();
             state.busy = true;
             state.task = AsyncTaskManager::Instance().RunAsync("Studio Debugger: verify optimizer replay",

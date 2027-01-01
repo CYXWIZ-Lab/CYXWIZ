@@ -277,7 +277,7 @@ std::shared_ptr<arrow::Table> AddImageQualityColumns(const std::shared_ptr<arrow
                                                      const ImageQualityVerdict& verdict) {
     if (!index) return nullptr;
     std::map<std::string, size_t> measured;
-    for (size_t i = 0; i < analysis.files.size(); ++i) measured.emplace(analysis.files[i], i);
+    for (size_t i = 0; i < analysis.files.size(); ++i) measured.emplace(ImagePathIdentity(analysis.files[i]), i);
 
     const auto combined = index->CombineChunks().ValueOrDie();
     const auto path_column = combined->GetColumnByName("path");
@@ -288,7 +288,7 @@ std::shared_ptr<arrow::Table> AddImageQualityColumns(const std::shared_ptr<arrow
     arrow::FloatBuilder blur_b, bright_b, contrast_b;
     arrow::StringBuilder verdict_b, dup_b;
     for (int64_t r = 0; paths && r < paths->length(); ++r) {
-        const auto it = measured.find(paths->GetString(r));
+        const auto it = measured.find(ImagePathIdentity(paths->GetString(r)));
         const bool has = it != measured.end() && it->second < analysis.metrics.size();
         const size_t i = has ? it->second : 0;
         AppendOrNull(blur_b, has, has ? analysis.metrics[i].blur : 0.0f);

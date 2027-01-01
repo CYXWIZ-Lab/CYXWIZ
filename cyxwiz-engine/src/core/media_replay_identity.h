@@ -10,7 +10,7 @@
 
 namespace cyxwiz::media_replay {
 
-using Images = DataRegistry::ImageDatasetEntry;
+using Images = ImageSetSource;
 using Audio = DataRegistry::AudioDatasetEntry;
 
 inline std::string Describe(const Images& entry, ReplayDigest& hash, std::string& folder) {
@@ -84,7 +84,7 @@ inline auto PreparedPath(const Audio& entry, const TrainingConfiguration& config
 // resolves its roles at the beginning of each trial.
 template<class Entry>
 struct Roles {
-    using Lookup = std::optional<Entry> (DataRegistry::*)(const std::string&) const;
+    using Lookup = std::function<std::optional<Entry>(const DataRegistry&, const std::string&)>;
     Lookup lookup;
     bool bound;
     std::map<std::string, std::optional<Entry>> entries;
@@ -118,15 +118,16 @@ struct Roles {
             if (!role->IsSupplied()) continue;
             if (role->joined_to_training) { valid = false; continue; }
             auto& entry = entries[role->dataset_name];
-            entry = (DataRegistry::Instance().*lookup)(role->dataset_name);
+            entry = lookup(DataRegistry::Instance(), role->dataset_name);
             if (entry) add(role->dataset_name, role == &roles.dev ? "validation" : "test", *entry);
             else valid = false;
         }
         if (!valid) inputs.clear();
+        lookup = {};  // the bound recipe keeps only the resolved sources
     }
 
     std::optional<Entry> Get(const std::string& name) const {
-        if (!bound) return (DataRegistry::Instance().*lookup)(name);
+        if (!bound) return lookup(DataRegistry::Instance(), name);
         const auto it = entries.find(name);
         return it == entries.end() ? std::optional<Entry>{} : it->second;
     }

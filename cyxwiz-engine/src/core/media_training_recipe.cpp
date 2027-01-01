@@ -16,6 +16,8 @@
 #include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
+#include <nlohmann/json.hpp>
+#include <set>
 
 #include <cstdint>
 #include <functional>
@@ -261,15 +263,70 @@ TrainingRecipe SpeechTrainingRecipe(DataRegistry::AudioDatasetEntry speech_entry
 
 }  // namespace
 
-TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, const TrainingConfiguration* run_config) {
-    media_replay::Roles<media_replay::Images> held(run_config, image_entry, "image", &DataRegistry::CopyImageDatasetEntry);
+// The original image-v1 proof included Windows separator spelling, even in
+// the prepared header. Recover it only from the current project's own cache.
+// Neither a recorded path nor a header's cache key determines what we open.
+static ImageSetSource ReplayImageSource(const DataRegistry::ImageDatasetEntry& entry, const std::string& name,
+                                        const TrainingConfiguration* config, const std::string& manifest) {
+    ImageSetSource local(entry);
+#ifdef _WIN32
+    if (!config || manifest.empty()) return local;
+    const auto files = nlohmann::json::parse(manifest, nullptr, false);
+    if (!files.contains(name)) return local;
+    const auto& saved = files.at(name);
+    if (!saved.is_object() || saved.value("replay_reader", "") != "image-v1") return local;
+    const auto expected = saved.value("folder_fingerprint", "");
+    if (expected.empty()) return local;
+    if (local.labels_csv.empty() && ImageSetFingerprint(local) == expected) return local;
+    std::set<std::pair<std::string, std::string>> seen;
+    std::vector<std::pair<ImageSetSource, std::filesystem::path>> candidates;
+    for (const auto& set : ListPreparedImageSets(local)) {
+        if (ImagePathIdentity(set.folder) != local.folder_path || ImagePathIdentity(set.labels_csv) != local.labels_csv ||
+            !seen.emplace(set.folder, set.labels_csv).second) continue;
+        auto source = local;
+        source.folder_path = set.folder;
+        source.labels_csv = set.labels_csv;
+        if (ImageSetFingerprint(source) != expected) continue;
+        const auto path = media_replay::PreparedPath(source, *config)();
+        if (!std::filesystem::is_regular_file(path)) continue;
+        if (local.labels_csv.empty()) return source;
+        candidates.emplace_back(std::move(source), path);
+    }
+    // Normally there is one spelling. Avoid a second read of all image bytes
+    // unless multiple CSV spellings have the same folder fingerprint.
+    if (candidates.size() == 1) return candidates.front().first;
+    for (const auto& [source, path] : candidates) {
+        ReplayDigest hash({});
+        std::string folder;
+        if (!media_replay::Describe(source, hash, folder).empty()) continue;
+        hash.Add(hash.File(path));
+        if (hash.Finish() == saved.value("replay_sha256", "")) return source;
+    }
+#else
+    (void)name;
+    (void)config;
+    (void)manifest;
+#endif
+    return local;
+}
+
+TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry original, const TrainingConfiguration* run_config,
+                                   const std::string& image_manifest) {
+    const auto image_entry = ReplayImageSource(original, run_config ? run_config->dataset_name : "", run_config, image_manifest);
+    const auto resolve = [run_config, image_manifest](const DataRegistry& registry, const std::string& name)
+        -> std::optional<ImageSetSource> {
+        const auto entry = registry.CopyImageDatasetEntry(name);
+        if (!entry) return std::nullopt;
+        return ReplayImageSource(*entry, name, run_config, image_manifest);
+    };
+    media_replay::Roles<media_replay::Images> held(run_config, image_entry, "image", resolve);
     auto inputs = std::move(held.inputs);
     auto recipe = MakeTrainingRecipe(
         "Training Model (Image)", "Training from Image Dataset",
         [image_entry, held](TrainingConfiguration config, int, std::string& error) -> std::unique_ptr<TrainingExecutor> {
             // A Validation or Test image dataset wired to the Data Split (TOFIX178
             // 1.5): read in full as that part, through the same image steps.
-            std::optional<DataRegistry::ImageDatasetEntry> dev_entry, test_entry;
+            std::optional<ImageSetSource> dev_entry, test_entry;
             for (auto [role, entry] : {std::pair{&config.dataset_roles.dev, &dev_entry},
                                        std::pair{&config.dataset_roles.test, &test_entry}}) {
                 if (!role->IsSupplied() || role->joined_to_training) continue;
@@ -295,7 +352,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, 
                 // part (the loss's balanced class weights, the class names) and
                 // read by a wired Validation / Test set.
                 std::shared_ptr<const LabelPolicy> labels;
-                const auto make_batcher = [&](const DataRegistry::ImageDatasetEntry& entry,
+                const auto make_batcher = [&](const ImageSetSource& entry,
                                               const SampleSplitSettings& split) {
                     return std::shared_ptr<ImageDatasetBatcher>(
                         MakeImageBatcher(entry, run, run_batch_size, split, stop, labels ? &labels : nullptr));
@@ -346,7 +403,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry, 
             *stop_requested = [run = executor.get()] { return run->StopRequested(); };
             return executor;
         },
-        ImageTestRole(image_entry));
+        ImageTestRole(std::move(original)));
     recipe.replay_inputs = std::move(inputs);
     return recipe;
 }

@@ -152,16 +152,18 @@ void QualityAnalyzerDialog::ResolveContext() {
         context_error_ = why;
         return;
     }
+    if (!node_) return;
+    const auto previous = node_->parameters.find("analysis_key");
     try {
-        key_ = cyxwiz::ImageQualityKey(*entry_, width_, height_);
+        key_ = cyxwiz::ImageQualityKey(*entry_, width_, height_,
+                                       previous == node_->parameters.end() ? "" : previous->second);
     } catch (const std::exception& e) {
         context_error_ = std::string("The images cannot be listed: ") + e.what();
         return;
     }
     analysis_ = cyxwiz::LoadImageQualityAnalysis(key_);
-    if (!analysis_ && node_) {
+    if (!analysis_) {
         // The last analysis, for other images or another size: shown, marked stale.
-        const auto previous = node_->parameters.find("analysis_key");
         if (previous != node_->parameters.end() && !previous->second.empty() && previous->second != key_) {
             analysis_ = cyxwiz::LoadImageQualityAnalysis(previous->second);
             stale_ = analysis_ != nullptr;

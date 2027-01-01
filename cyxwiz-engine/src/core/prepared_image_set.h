@@ -24,6 +24,15 @@
 
 namespace cyxwiz {
 
+// Normal loads use native separators on Windows. An old recording may
+// require its original separator spelling for the exact same local source.
+std::string ImagePathIdentity(std::string path);
+struct ImageSetSource {
+    ImageSetSource(const DataRegistry::ImageDatasetEntry& entry);
+    std::string folder_path, labels_csv;
+    int layout;
+};
+
 // The files of an image Data Input in dataset order, with their labels and
 // class names; no pixels are read.
 struct ImageSetListing {
@@ -31,14 +40,14 @@ struct ImageSetListing {
     std::vector<int> labels;
     std::vector<std::string> class_names;
 };
-ImageSetListing ListImageSet(const DataRegistry::ImageDatasetEntry& entry);
+ImageSetListing ListImageSet(const ImageSetSource& entry);
 
 // "path|bytes|time" of every file, sorted: changes when any file does.
 std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing);
 // SHA-256 over the images a set reads: each file's path, size, modification
 // time and class, and the class names. A resume compares it, since a folder's
 // own time does not tell that a file in it changed.
-std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry);
+std::string ImageSetFingerprint(const ImageSetSource& entry);
 
 // Cheap: the folder's and its subfolders' times (and the labels CSV's), which
 // change when files are added, removed or renamed.
@@ -61,6 +70,7 @@ inline PreparedImageSpec PreparedImageSpecFrom(const ImagePreprocessingConfig& c
 struct PreparedImageSetInfo {
     std::string key;
     std::string path;
+    std::string folder, labels_csv;  // original spellings in the cache header
     int width = 0, height = 0, channels = 0;
     std::string mode;                // "exact", "fit", "fill", "center"
     std::vector<std::string> fixed;  // the transforms done once ("Center Crop 64 x 64")
@@ -68,10 +78,10 @@ struct PreparedImageSetInfo {
 };
 // The sets in the cache made from this entry's folder and labels, largest
 // first. Sets written before their header named the folder are not listed.
-std::vector<PreparedImageSetInfo> ListPreparedImageSets(const DataRegistry::ImageDatasetEntry& entry);
+std::vector<PreparedImageSetInfo> ListPreparedImageSets(const ImageSetSource& entry);
 // The key PrepareImageSet gives the set for entry, spec and fixed steps
 // (lists every file, like PrepareImageSet).
-std::string PreparedImageSetKeyFor(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
+std::string PreparedImageSetKeyFor(const ImageSetSource& entry, const PreparedImageSpec& spec,
                                    const std::vector<FixedImageStep>& fixed);
 
 // One file decoded to uint8 RGB [height, width, 3] at `spec`, as training
@@ -129,7 +139,7 @@ private:
 
 // The key of `entry` at `spec`: its files (each one's size and time), its
 // labels CSV, the size and the mode.
-std::string PreparedImageSetKey(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec);
+std::string PreparedImageSetKey(const ImageSetSource& entry, const PreparedImageSpec& spec);
 std::filesystem::path PreparedImageSetPath(const std::string& key);
 
 // Images done of total; return false to stop.
@@ -145,7 +155,7 @@ struct PreparedImageResult {
 // The set of `entry` at `spec`: opened from cache/images when it is there,
 // otherwise decoded on `threads` workers (0: every core), written there and
 // opened. The cache folder keeps sets for 30 days and at most 10 GB.
-PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+PreparedImageResult PrepareImageSet(const ImageSetSource& entry,
                                     const PreparedImageSpec& spec,
                                     int threads = 0,
                                     const PreparedImageProgress& progress = {});
@@ -173,7 +183,7 @@ ImageTransformSplit SplitFixedImageTransforms(const image::ImageAugmentation& co
 // half a step for Grayscale and Gaussian Blur, as torchvision on uint8
 // images). Kept in cache/images beside the decoded set; `fixed` empty: the
 // decoded set.
-PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+PreparedImageResult PrepareImageSet(const ImageSetSource& entry,
                                     const PreparedImageSpec& spec,
                                     const std::vector<FixedImageStep>& fixed,
                                     int threads = 0,

@@ -33,11 +33,12 @@ constexpr const char* kUploader = "ImageDatasetBatcher";
 // compile counts), in set order. Files that fail to decode here are taken
 // out of their part after the split (Split), so the parts stay the counted ones.
 std::vector<size_t> UsableImages(const PreparedImageSet& images, const std::vector<std::string>& excluded) {
-    const std::unordered_set<std::string> left_out(excluded.begin(), excluded.end());
+    std::unordered_set<std::string> left_out;
+    for (const auto& file : excluded) left_out.insert(ImagePathIdentity(file));
     std::vector<size_t> kept;
     kept.reserve(images.Count());
     for (size_t i = 0; i < images.Count(); ++i)
-        if (!left_out.count(images.Files()[i])) kept.push_back(i);
+        if (left_out.empty() || !left_out.count(ImagePathIdentity(images.Files()[i]))) kept.push_back(i);
     return kept;
 }
 

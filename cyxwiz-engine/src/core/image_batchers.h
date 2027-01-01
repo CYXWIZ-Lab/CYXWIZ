@@ -24,7 +24,7 @@ namespace cyxwiz {
 // run's role transform (ItemRoleTransform). Throws when the images cannot be
 // prepared, the run's loss cannot read their labels (a continuous loss on
 // class names, owner Q18) or the policy cannot be made.
-std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageDatasetEntry& entry,
+std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const ImageSetSource& entry,
                                                       const TrainingConfiguration& run, int batch_size,
                                                       const SampleSplitSettings& split,
                                                       std::function<bool()> stop = {},

@@ -44,11 +44,10 @@ std::string Hex(uint64_t value) {
     return text;
 }
 
-std::string ComputeKey(const DataRegistry::ImageDatasetEntry& entry, int width, int height) {
-    const auto listing = ListImageSet(entry);
+std::string ComputeKey(const ImageSetListing& listing, const std::string& labels_csv, int width, int height) {
     uint64_t hash = 1469598103934665603ull;
     hash = Fnv(hash, "v" + std::to_string(image::kImageQualityVersion) + "|" + std::to_string(width) + "x" +
-                         std::to_string(height) + "|" + entry.labels_csv);
+                         std::to_string(height) + "|" + labels_csv);
     // The analysis stores label indices, so the class order is part of the key.
     for (const auto& name : listing.class_names) hash = Fnv(hash, "class|" + name + '\n');
     for (const auto& row : ImageFileIdentityRows(listing)) hash = Fnv(hash, row + '\n');
@@ -92,32 +91,83 @@ std::string ImageQualityDeviceLabel() {
     return platform;
 }
 
-std::shared_ptr<Dataset> OpenImageQualityDataset(const DataRegistry::ImageDatasetEntry& entry, int width, int height) {
+std::shared_ptr<Dataset> OpenImageQualityDataset(const DataRegistry::ImageDatasetEntry& input, int width, int height) {
+    const ImageSetSource entry(input);
     if (entry.layout == 1 && !entry.labels_csv.empty()) {
         return std::make_shared<ImageCSVDataset>(entry.folder_path, entry.labels_csv, width, height, 1);
     }
     return std::make_shared<ImageFolderDataset>(entry.folder_path, width, height, 1);
 }
 
-std::string ImageQualityKey(const DataRegistry::ImageDatasetEntry& entry, int width, int height) {
+std::string ImageQualityKey(const DataRegistry::ImageDatasetEntry& input, int width, int height,
+                            const std::string& previous) {
+    const ImageSetSource entry(input);
     struct Remembered {
         std::string signature;
         std::string key;
+        std::weak_ptr<const ImageQualityAnalysis> legacy;
     };
     static std::mutex mutex;
     static std::map<std::string, Remembered> remembered;
 
-    const std::string id = entry.folder_path + '|' + entry.labels_csv + '|' + std::to_string(width) + 'x' +
-                           std::to_string(height);
-    std::string signature = ImageSetSignature(entry);
+    const std::string id = entry.folder_path + '|' + entry.labels_csv + '|' + std::to_string(entry.layout) +
+                           '|' + std::to_string(width) + 'x' + std::to_string(height);
+    std::string signature = ImageSetSignature(input);
+    std::string key;
+    std::shared_ptr<const ImageQualityAnalysis> verified;
     {
         std::lock_guard<std::mutex> lock(mutex);
         const auto it = remembered.find(id);
-        if (it != remembered.end() && it->second.signature == signature) return it->second.key;
+        if (it != remembered.end() && it->second.signature == signature) {
+            key = it->second.key;
+            verified = it->second.legacy.lock();
+        }
     }
-    std::string key = ComputeKey(entry, width, height);
-    std::lock_guard<std::mutex> lock(mutex);
-    remembered[id] = {std::move(signature), key};
+    if (key.empty()) {
+        key = ComputeKey(ListImageSet(entry), entry.labels_csv, width, height);
+        std::lock_guard<std::mutex> lock(mutex);
+        remembered[id] = {signature, key, {}};
+    }
+#ifdef _WIN32
+    // Recreate the old measurement key from local files. Only accept a
+    // separator change, with the same resize, classes and ordered labels.
+    if (previous != key && !previous.empty()) {
+        auto old = LoadImageQualityAnalysis(previous);
+        if (old && old == verified) return previous;
+        if (old && old->width == width && old->height == height &&
+            ImagePathIdentity(old->folder_path) == entry.folder_path) {
+            auto source = entry;
+            source.folder_path = old->folder_path;
+            const auto files = ListImageSet(source);
+            if (files.files == old->files && files.labels == old->labels && files.class_names == old->class_names) {
+                auto csv = entry.labels_csv;
+                bool matches = ComputeKey(files, csv, width, height) == previous;
+                if (!matches && !csv.empty()) {
+                    std::replace(csv.begin(), csv.end(), '\\', '/');
+                    matches = ComputeKey(files, csv, width, height) == previous;
+                }
+                // Some old CSV pickers saved a mixed spelling. Its prepared
+                // header is a hint only. Recalculate the key from local files.
+                if (!matches && !csv.empty()) {
+                    for (const auto& set : ListPreparedImageSets(entry)) {
+                        if (set.folder == source.folder_path && ImagePathIdentity(set.labels_csv) == entry.labels_csv &&
+                            ComputeKey(files, set.labels_csv, width, height) == previous) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+                if (matches) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (remembered[id].signature == signature) remembered[id].legacy = old;
+                    return previous;
+                }
+            }
+        }
+    }
+#else
+    (void)previous;
+#endif
     return key;
 }
 
@@ -140,7 +190,7 @@ std::optional<ImageQualityAnalysis> AnalyzeImageQuality(const DataRegistry::Imag
 
     ImageQualityAnalysis analysis;
     analysis.key = ImageQualityKey(entry, width, height);
-    analysis.folder_path = entry.folder_path;
+    analysis.folder_path = ImagePathIdentity(entry.folder_path);
     analysis.width = width;
     analysis.height = height;
     analysis.class_names = dataset->GetInfo().class_names;
@@ -227,6 +277,7 @@ bool SaveImageQualityAnalysis(const ImageQualityAnalysis& analysis, std::string*
 }
 
 std::shared_ptr<const ImageQualityAnalysis> LoadImageQualityAnalysis(const std::string& key) {
+    if (key.size() != 16 || key.find_first_not_of("0123456789abcdef") != std::string::npos) return nullptr;
     static std::mutex mutex;
     static std::map<std::string, std::pair<fs::file_time_type, std::shared_ptr<const ImageQualityAnalysis>>> loaded;
 
@@ -366,10 +417,11 @@ GraphImageQualityResult ResolveImageQuality(const std::string& dataset_name, int
         return result;
     }
     try {
-        const std::string key = ImageQualityKey(*entry, width, height);
+        const auto previous = parameters.find("analysis_key");
+        const std::string key = ImageQualityKey(*entry, width, height,
+                                                previous == parameters.end() ? "" : previous->second);
         const auto analysis = LoadImageQualityAnalysis(key);
         if (!analysis) {
-            const auto previous = parameters.find("analysis_key");
             result.error = previous != parameters.end() && !previous->second.empty()
                 ? "the images or the Resize size changed since the analysis: open Quality Analyzer and click Analyze"
                 : "the images are not analyzed yet: open Quality Analyzer and click Analyze";

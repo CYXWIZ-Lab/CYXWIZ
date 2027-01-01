@@ -5,7 +5,6 @@
 #include "datasets/image_folder_dataset.h"
 #include "path_text.h"
 #include "project_cache_dir.h"
-#include "path_text.h"
 #include "sha256_digest.h"
 
 #include <nlohmann/json.hpp>
@@ -143,7 +142,19 @@ void PruneImageCache(const fs::path& dir) {
 
 }  // namespace
 
-ImageSetListing ListImageSet(const DataRegistry::ImageDatasetEntry& entry) {
+std::string ImagePathIdentity(std::string path) {
+#ifdef _WIN32
+    // Change only the separator, never case, drive, symlinks or directory names.
+    std::replace(path.begin(), path.end(), '/', '\\');
+#endif
+    return path;
+}
+
+ImageSetSource::ImageSetSource(const DataRegistry::ImageDatasetEntry& entry)
+    : folder_path(ImagePathIdentity(entry.folder_path)), labels_csv(ImagePathIdentity(entry.labels_csv)),
+      layout(entry.layout) {}
+
+ImageSetListing ListImageSet(const ImageSetSource& entry) {
     // The size does not matter for listing; the datasets read no pixels for it.
     std::shared_ptr<Dataset> dataset;
     if (entry.layout == 1 && !entry.labels_csv.empty())
@@ -174,7 +185,7 @@ std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing) {
     return rows;
 }
 
-std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
+std::string ImageSetFingerprint(const ImageSetSource& entry) {
     const ImageSetListing listing = ListImageSet(entry);
     Sha256Hasher hasher;
     std::string digest, error;
@@ -306,7 +317,7 @@ std::shared_ptr<const PreparedImageSet> PreparedImageSet::Open(const fs::path& p
 
 namespace {
 
-std::string DecodedKey(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
+std::string DecodedKey(const ImageSetSource& entry, const PreparedImageSpec& spec,
                        const ImageSetListing& listing) {
     // Every file is looked at each time (no memo on the folder signature): a
     // file edited in place changes its own time, not its folder's.
@@ -333,7 +344,7 @@ std::string DerivedKey(const std::string& decoded, const json& identity) {
 
 }  // namespace
 
-std::string PreparedImageSetKey(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec) {
+std::string PreparedImageSetKey(const ImageSetSource& entry, const PreparedImageSpec& spec) {
     return DecodedKey(entry, spec, ListImageSet(entry));
 }
 
@@ -504,7 +515,7 @@ json TransformIdentity(const std::vector<FixedImageStep>& steps) {
     return list;
 }
 
-PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
+PreparedImageResult PrepareDecodedSet(const ImageSetSource& entry, const PreparedImageSpec& spec,
                                       const ImageSetListing& listing, const fs::path& folder, const std::string& key,
                                       int threads, const PreparedImageProgress& progress) {
     PreparedImageResult result;
@@ -559,7 +570,7 @@ PreparedImageResult PrepareDecodedSet(const DataRegistry::ImageDatasetEntry& ent
 
 }  // namespace
 
-PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+PreparedImageResult PrepareImageSet(const ImageSetSource& entry,
                                     const PreparedImageSpec& spec,
                                     int threads,
                                     const PreparedImageProgress& progress) {
@@ -589,7 +600,7 @@ ImageTransformSplit SplitFixedImageTransforms(const image::ImageAugmentation& co
     return split;
 }
 
-PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+PreparedImageResult PrepareImageSet(const ImageSetSource& entry,
                                     const PreparedImageSpec& spec,
                                     const std::vector<FixedImageStep>& fixed,
                                     int threads,
@@ -731,7 +742,7 @@ PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry
     return derived;
 }
 
-std::string PreparedImageSetKeyFor(const DataRegistry::ImageDatasetEntry& entry, const PreparedImageSpec& spec,
+std::string PreparedImageSetKeyFor(const ImageSetSource& entry, const PreparedImageSpec& spec,
                                    const std::vector<FixedImageStep>& fixed) {
     const std::string decoded = PreparedImageSetKey(entry, spec);
     if (fixed.empty()) return decoded;
@@ -759,7 +770,7 @@ bool SameFile(const std::string& a, const std::string& b) {
 
 }  // namespace
 
-std::vector<PreparedImageSetInfo> ListPreparedImageSets(const DataRegistry::ImageDatasetEntry& entry) {
+std::vector<PreparedImageSetInfo> ListPreparedImageSets(const ImageSetSource& entry) {
     std::vector<PreparedImageSetInfo> sets;
     std::error_code ec;
     const fs::path dir = ProjectCacheDir("images");
@@ -779,10 +790,12 @@ std::vector<PreparedImageSetInfo> ListPreparedImageSets(const DataRegistry::Imag
             const json header = json::parse(text);
             if (header.value("format", "") != kFormat) continue;
             if (!SameFile(header.value("folder", ""), entry.folder_path) ||
-                header.value("labels_csv", "") != entry.labels_csv)
+                ImagePathIdentity(header.value("labels_csv", "")) != ImagePathIdentity(entry.labels_csv))
                 continue;
             PreparedImageSetInfo info;
             info.key = header.value("key", "");
+            info.folder = header.value("folder", "");
+            info.labels_csv = header.value("labels_csv", "");
             info.path = PathText(item.path());
             info.width = header.value("width", 0);
             info.height = header.value("height", 0);

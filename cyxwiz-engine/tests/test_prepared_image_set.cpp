@@ -11,6 +11,11 @@
 #include "../src/core/image_utils.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/prepared_image_set.h"
+#ifdef _WIN32
+#include "../src/core/media_replay_identity.h"
+#include "../src/core/media_training_recipe.h"
+#include <nlohmann/json.hpp>
+#endif
 
 #include <arrayfire.h>
 #ifdef LoadImage
@@ -119,6 +124,42 @@ void CheckModes(const fs::path& dir) {
     Check(is(4, 2, 255, 0, 0) && is(28, 29, 0, 0, 255), "exact stretches");
 }
 
+#ifdef _WIN32
+// Simulate the image-v1 cache written before paths were standardized. Keep
+// both spellings on disk. With CSV labels even the folder digests can agree.
+void CheckOldImageProof(const DataRegistry::ImageDatasetEntry& entry) {
+    TrainingConfiguration run;
+    run.dataset_name = "saved-images";
+    run.image_preprocessing.target_width = 24;
+    run.image_preprocessing.target_height = 16;
+    const auto spec = PreparedImageSpecFrom(run.image_preprocessing);
+    ImageSetSource legacy(entry);
+    auto& path = entry.layout == 1 ? legacy.labels_csv : legacy.folder_path;
+    const auto slash = path.find('\\');
+    Check(slash != std::string::npos, "test source has a directory");
+    path[slash] = '/';
+    const auto current = PrepareImageSet(entry, spec, 1);
+    const auto old = PrepareImageSet(legacy, spec, 1);
+    Check(current.set && old.set && current.set->Key() != old.set->Key(), "two historical prepared keys");
+    ReplayDigest hash({});
+    std::string folder;
+    Check(media_replay::Describe(legacy, hash, folder).empty(), "identify original ordered image files");
+    hash.Add(hash.File(old.set->Path()));
+    const auto content = hash.Finish();
+    nlohmann::json manifest;
+    manifest[run.dataset_name] = {{"replay_reader", "image-v1"}, {"folder_fingerprint", folder},
+                                  {"replay_sha256", content}, {"path", "unused"}};
+    const auto recipe = ImageTrainingRecipe(entry, &run, manifest.dump());
+    Check(recipe.replay_inputs.size() == 1, "one bound image reader");
+    const auto& prove = recipe.replay_inputs.front().media;
+    std::string local_content, local_folder;
+    Check(prove(entry.folder_path, {}, local_content, local_folder).empty() &&
+              local_content == content && local_folder == folder, "reopen the exact old cache using only local paths");
+    Check(!prove(fs::path(entry.folder_path).parent_path(), {}, local_content, local_folder).empty(),
+          "a different local folder is refused");
+}
+#endif
+
 void CheckSet(const DataRegistry::ImageDatasetEntry& entry, const std::string& name) {
     const PreparedImageSpec spec{24, 16, ResizeMode::Exact};
     const auto listing = ListImageSet(entry);
@@ -143,6 +184,20 @@ void CheckSet(const DataRegistry::ImageDatasetEntry& entry, const std::string& n
     // Opened from the cache next time; the same bytes whatever the thread count.
     auto again = PrepareImageSet(entry, spec, 1);
     Check(again.set && again.from_cache && again.set->Path() == set.Path(), name + ": opened from the cache");
+#ifdef _WIN32
+    auto alternate = entry;
+    alternate.folder_path = fs::path(entry.folder_path).generic_string();
+    alternate.labels_csv = fs::path(entry.labels_csv).generic_string();
+    Check(PreparedImageSetKey(alternate, spec) == set.Key(), name + ": separators keep the prepared key");
+    Check(ImageSetFingerprint(alternate) == ImageSetFingerprint(entry), name + ": separators keep the fingerprint");
+    Check(ListImageSet(alternate).files == listing.files, name + ": identical ordered paths after reopening");
+    Check(PrepareImageSet(alternate, spec, 1).from_cache, name + ": reopening reuses the prepared pixels");
+    alternate.folder_path.back() = '_';
+    Check(ImagePathIdentity(alternate.folder_path) != ImagePathIdentity(entry.folder_path),
+          name + ": a different folder stays distinct");
+#else
+    Check(ImagePathIdentity("a\\b.png") != ImagePathIdentity("a/b.png"), "a Unix backslash is a filename character");
+#endif
     const fs::path path = set.Path();
     std::vector<uint8_t> threaded(set.Row(0), set.Row(0) + set.Count() * set.RowBytes());
     first = {};
@@ -339,7 +394,7 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
             }
         }
         Check(seen.size() == 5, name + ": the epoch covers every readable image");
-        batcher.ExcludeFiles({set.Files()[0]});
+        batcher.ExcludeFiles({fs::path(set.Files()[0]).generic_string()});
         Check(batcher.GetNumSamples() == 4, name + ": an excluded file is left out too");
         std::cout << name << ": batches match the set (" << (batcher.ImagesOnDevice() ? "on the device" : "gathered per batch")
                   << ")\n";
@@ -778,6 +833,10 @@ int main() {
     CheckBatcher(folders);
     CheckFixedTransforms(folders);
     CheckOpenCvSteps(folders);
+#ifdef _WIN32
+    CheckOldImageProof(folders);
+    CheckOldImageProof(csv);
+#endif
     CheckChangesAndStops(folder, folders);
     CheckProjectSwitch(root, readable);
 

@@ -12,7 +12,8 @@
 namespace cyxwiz {
 
 // An image folder: decoded on the training thread at the graph's Resize size.
-TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry entry, const TrainingConfiguration* run_config = nullptr);
+TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry entry, const TrainingConfiguration* run_config = nullptr,
+                                   const std::string& image_manifest = {});
 // Audio clips: features from the graph's Spectrogram / Mel / MFCC nodes. A
 // paired speech entry (recordings with their text) trains through its Data
 // Input's named pins: the speech batcher's parts, with the vocabulary and
