@@ -7,6 +7,8 @@
 #include "../core/extension_node_registry.h"
 #include "../core/fitted_state_link.h"
 #include "../core/column_role_store.h"
+#include "../core/data_input_formats.h"
+#include "../core/data_parts.h"
 #include "../core/data_registry.h"
 #include "../core/dataset_catalog.h"
 #include "../core/graph_run_identity.h"
@@ -84,7 +86,14 @@ static nlohmann::json LoadSettings(const MLNode& node) {
     nlohmann::json entry = {{"type", static_cast<int>(node.type)}, {"parameters", node.parameters}};
     nlohmann::json graph = {{"nodes", nlohmann::json::array({std::move(entry)})}};
     nlohmann::json settings = cyxwiz::WithoutSessionState(std::move(graph))["nodes"][0]["parameters"];
-    for (const char* key : {"event_column", "column_roles", "column_types"}) settings.erase(key);
+    for (const char* key : {"event_column", "column_roles", cyxwiz::kColumnTypesParameter, cyxwiz::kColumnReadingParameter}) settings.erase(key);
+    const auto saved = [&node](const char* key) {
+        const auto it = node.parameters.find(key);
+        return it == node.parameters.end() ? std::string() : it->second;
+    };
+    // The load of a delimited file is told which columns are texts or names.
+    if (const std::string format = cyxwiz::data_input::ResolveFormat(saved("file_type"), saved("file_path")); format == "csv" || format == "tsv")
+        settings["as_written"] = cyxwiz::ColumnsAsWritten(node.parameters);
     return settings;
 }
 
