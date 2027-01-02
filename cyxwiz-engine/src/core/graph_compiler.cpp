@@ -5718,7 +5718,7 @@ TrainingConfiguration GraphCompiler::Compile(
         config.is_valid = launch.error.empty() && purpose == Purpose::Training;
         if (!config.is_valid) {
             config.error_message = launch.error.empty() ? "Use the policy decoder graph for inference." : launch.error;
-            config.issues.push_back({IssueLevel::Error, launch.node, "Language training", config.error_message});
+            config.issues.push_back({IssueLevel::Error, launch.node, "Language training", config.error_message, {}});
         } else {
             config.loss_type = launch.plan.method == language_graph::Method::PPO ? gui::NodeType::LanguagePPO :
                 launch.plan.method == language_graph::Method::GRPO ? gui::NodeType::LanguageGRPO : gui::NodeType::LanguageFitReward;
