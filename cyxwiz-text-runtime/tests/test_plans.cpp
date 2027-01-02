@@ -283,12 +283,13 @@ void TestNumbersInPlans(const ModuleFile& file) {
     cyxwiz_text_runtime_sizes sizes = {};
     const std::string large = OneWeight("2000000", "2000000");
     Said said = Sizes(file, large, Options(4), sizes);
-    CHECK_SAYING(said.status == CYXWIZ_TEXT_RUNTIME_OK, said.words);
-    CHECK(sizes.weights_bytes == 16000000000000ull);
+    CHECK_SAYING(Counted(said), said.words);
+    if (!g_target.card) CHECK(sizes.weights_bytes == 16000000000000ull);
     Model model(file);
     said = model.Create(large, Options(4));
-    CHECK(said.status == CYXWIZ_TEXT_RUNTIME_FAILED);
-    CHECK_SAYING(said.words.find("16000000000000 bytes") != std::string::npos && said.words.find("this computer has") != std::string::npos,
+    CHECK(said.status == (g_target.card ? CYXWIZ_TEXT_RUNTIME_REFUSED : CYXWIZ_TEXT_RUNTIME_FAILED));
+    CHECK_SAYING(said.words.find("16000000000000 bytes") != std::string::npos &&
+                     said.words.find(g_target.card ? "in one piece" : "this computer has") != std::string::npos,
                  said.words);
     std::printf("too large: %s\n", said.words.c_str());
     // Tables whose bytes are not counted at all
@@ -300,9 +301,9 @@ void TestNumbersInPlans(const ModuleFile& file) {
     far.replace(far.find("longest text 16"), 15, "longest text any");
     far.replace(far.find("v0 + position rows pos, 16 rows"), 31, "v0 + row 1 of pos");
     said = Sizes(file, far, Options(1u << 24, 16), sizes);
-    CHECK_SAYING(said.status == CYXWIZ_TEXT_RUNTIME_OK, said.words);
+    CHECK_SAYING(said.status == CYXWIZ_TEXT_RUNTIME_OK || (g_target.card && Counted(said)), said.words);
     // Two caches of keys and values, [4 + 4] and [8 + 8] numbers a position
-    CHECK(sizes.cache_bytes == (uint64_t{1} << 24) * (8 + 16) * 4);
+    if (said.status == CYXWIZ_TEXT_RUNTIME_OK) CHECK(sizes.cache_bytes == (uint64_t{1} << 24) * (8 + 16) * 4);
     // Heads by tokens beyond 32 bits
     const std::string many_heads =
         "text plan 1: vocabulary 1, scores v1 of 1048576, longest text any, caches 1\nv0 [1048576] = tokens t, 1 rows\n"
@@ -426,14 +427,18 @@ void TestSizesTogether(const ModuleFile& file) {
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 
     // Keys and values of 16 TB each: one attention's may be counted, two attentions' with the weights may not
-    CHECK(Sizes(file, Chain(1, 1 << 18, 1, ""), Options(1u << 24, 16), sizes).status == CYXWIZ_TEXT_RUNTIME_OK);
-    CHECK(sizes.cache_bytes == uint64_t{1} << 45);
+    CHECK(Counted(Sizes(file, Chain(1, 1 << 18, 1, ""), Options(1u << 24, 16), sizes)));
+    if (!g_target.card) CHECK(sizes.cache_bytes == uint64_t{1} << 45);
     refused(Chain(2, 1 << 18, 1, ""), Options(1u << 24, 16), {("its weights and the text it holds" + above).c_str()});
 
     // And what it works in: for each window another table of 16 TB, a number for every head, token and key
     std::string slopes = ", distance slopes";
     for (int head = 0; head < 16; ++head) slopes += " 1";
-    refused(Chain(6, 16, 16, slopes), Options(1u << 24, 1u << 14), {("its weights, the text it holds and the space to work in" + above).c_str()});
+    const std::string windows = Chain(6, 16, 16, slopes);
+    if (!g_target.card)
+        refused(windows, Options(1u << 24, 1u << 14), {("its weights, the text it holds and the space to work in" + above).c_str()});
+    else
+        CHECK(Counted(Sizes(file, windows, Options(1u << 24, 1u << 14), sizes)));
 
     // The numbers of one part's value, which the library underneath counts in 32 bits. As written, the value of
     // 4194304 numbers is read by an attention, so it is made for every token of a part
@@ -441,9 +446,10 @@ void TestSizesTogether(const ModuleFile& file) {
         "text plan 1: vocabulary 1, scores v3 of 1, longest text any, caches 1\nv0 [1] = tokens t, 1 rows\nv1 [4194304] = linear(v0) up\n"
         "v2 [1] = linear(v1) down\nv3 [1] = attention(v2) cache 0, heads 1, key heads 1, head width 1, scale 1, q t, k t, v t, out t\n"
         "weight down [1, 4194304]\nweight t [1, 1]\nweight up [4194304, 1]\n";
-    refused(wide, Options(512), {"operation 1 (line 3): its value for a part of 512 tokens would be 4194304 by 512 numbers",
+    refused(wide, Options(512, 512), {"operation 1 (line 3): its value for a part of 512 tokens would be 4194304 by 512 numbers",
                                  "more than the 2147479552 this module counts in one value; a smaller longest part may do"});
-    CHECK(Sizes(file, wide, Options(512, 511), sizes).status == CYXWIZ_TEXT_RUNTIME_OK);
+    const Said one_less = Sizes(file, wide, Options(512, 511), sizes);
+    CHECK_SAYING(one_less.status == CYXWIZ_TEXT_RUNTIME_OK || (g_target.card && Counted(one_less)), one_less.words);
     // Only the last token's: one row, however long the part
     std::string last = wide;
     last.replace(last.find("v3 of 1,"), 8, "v1 of 4194304,");
@@ -451,7 +457,7 @@ void TestSizesTogether(const ModuleFile& file) {
     // The keys of a part are written for every token, also where only the last one is asked for
     const std::string keys = Chain(1, 1 << 17, 2, "");
     refused(keys, Options(1u << 14, 1u << 14), {"operation 0 (line 2): its value for a part of 16384 tokens would be 131072 by 16384 numbers"});
-    CHECK(Sizes(file, keys, Options(1u << 14, (1u << 14) - 1), sizes).status == CYXWIZ_TEXT_RUNTIME_OK);
+    CHECK(Counted(Sizes(file, keys, Options(1u << 14, (1u << 14) - 1), sizes)));
 }
 
 void TestOptions(const ModuleFile& file) {
@@ -468,8 +474,10 @@ void TestOptions(const ModuleFile& file) {
     refused(Options(UINT64_MAX), "the model's position tables reach 16");
     refused(Options(4, 0, 513), "at most 512 can compute");
     cyxwiz_text_runtime_options options = Options(4);
-    options.device = 1;
-    refused(options, "no device 1");
+    options.device = g_target.card ? file.device_count() : 1;
+    refused(options, g_target.card ? "no graphics card " : "no device 1");
+    options.device = UINT32_MAX;
+    refused(options, g_target.card ? "no graphics card 4294967295" : "no device 4294967295");
     options = Options(4);
     options.struct_bytes = 0;
     refused(options, "struct_bytes is not set");
@@ -489,7 +497,7 @@ void TestOptions(const ModuleFile& file) {
     CHECK(model.Facts().longest_part == 16);
     // 0 threads: as many as the processor has cores
     CHECK(model.Create(kFullPlan, Options(16, 0, 0)).status == CYXWIZ_TEXT_RUNTIME_OK);
-    CHECK(model.Facts().threads >= 1);
+    CHECK(g_target.card ? model.Facts().threads == 0 : model.Facts().threads >= 1);
     std::printf("threads the module chooses: %u\n", model.Facts().threads);
     CHECK(model.Create(kFullPlan, Options(16, 1000)).status == CYXWIZ_TEXT_RUNTIME_OK);
     CHECK(model.Facts().longest_part == 16);

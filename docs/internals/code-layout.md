@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2027-01-01
+last_reviewed: 2027-01-02
 related:
   - architecture/overview.md
   - build-from-source.md
@@ -79,7 +79,7 @@ flowchart TD
 | `cyxwiz-engine/` | `src/` (below), `tests/` (Engine tests, the computation-truth and oracle harness), `python_tools/` (Python helpers the Engine runs: completion, variables, debugger, plot capture; `table_package/` holds the programs an exported table package runs), `python/` (examples and requirements), `resources/`, `external/` (vendored ImNodes and others) |
 | `cyxwiz-protocol/` | `proto/*.proto` and the CMake that generates C++ from them |
 | `cyxwiz-server-node/` | `src/` (daemon, GUI, TUI, job execution, deployment, security), `tests/`, `docs/` |
-| `cyxwiz-text-runtime/` | `include/` (the C interface), `src/` (the plan's reader, the operations, the cache), `ggml/` and `cmake/` (the pinned ggml and its build), `tests/` and `tests/fixtures/` (its own tests and fixed cases), `bench/`. Builds by itself: see its `README.md` |
+| `cyxwiz-text-runtime/` | `include/` (the C interface), `src/` (the plan's reader, the operations, the cache; `src/vulkan/` is the side for graphics cards), `ggml/` and `cmake/` (the pinned ggml and its build), `tests/` and `tests/fixtures/` (its own tests and fixed cases), `bench/`. Builds by itself: see its `README.md` |
 | `plugins/` | `template/` (the starting point for a C++ plugin), `examples/` (activation nodes, data formats, image nodes, MLflow logger), `simulation/mujoco/`, `assistant/` (experimental) |
 | `tests/` | Backend tests: `unit/` (the Catch2 `cyxwiz-tests` executable), `smoke/` (device probes), `benchmarks/` |
 | `examples/` | Example graphs (`cyxgraph/`), datasets, Python scripts and nodes, `.cyx` scripts, C API and C++ samples |

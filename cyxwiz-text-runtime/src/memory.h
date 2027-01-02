@@ -18,7 +18,8 @@ public:
 // Where vectors of the widest instructions like to start, and a cache line.
 inline constexpr size_t kAlignment = 64;
 
-inline constexpr size_t Aligned(size_t bytes) { return (bytes + (kAlignment - 1)) & ~(kAlignment - 1); }
+// `bytes` up to the next multiple of `alignment`, a power of 2.
+inline constexpr size_t Aligned(size_t bytes, size_t alignment = kAlignment) { return (bytes + (alignment - 1)) & ~(alignment - 1); }
 
 // How often memory was taken from the system.
 struct MemoryCount {

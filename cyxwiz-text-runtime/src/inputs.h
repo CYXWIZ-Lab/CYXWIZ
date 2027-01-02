@@ -14,13 +14,24 @@
 
 namespace cyxwiz::text_runtime {
 
+// Where the numbers of a bound graph's inputs are written: `numbers` holds what the graph reads at `ground`.
+struct InputWindow {
+    char* numbers = nullptr;
+    const char* ground = nullptr;
+
+    template <typename Number>
+    Number* Of(const ggml_tensor* input) const {
+        return reinterpret_cast<Number*>(numbers + (static_cast<const char*>(input->data) - ground));
+    }
+};
+
 class InputNumbers {
 public:
     InputNumbers(const Plan& plan, const Program& program);
 
     // Fills the inputs of a bound graph for the tokens at positions `at`,
     // `at + 1`, ... Takes no memory.
-    void Fill(const GraphInputs& inputs, const int64_t* tokens, uint64_t at) const;
+    void Fill(const GraphInputs& inputs, const InputWindow& window, const int64_t* tokens, uint64_t at) const;
 
     // Of the tables of angles it holds, and of those it will hold for a program.
     uint64_t Bytes() const;

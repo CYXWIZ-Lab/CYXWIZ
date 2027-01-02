@@ -2,13 +2,21 @@
 
 #include "checks.h"
 
+Target g_target;
+
 cyxwiz_text_runtime_options Options(uint64_t positions, uint64_t longest_part, uint32_t threads) {
     cyxwiz_text_runtime_options options = {};
     options.struct_bytes = sizeof(options);
     options.positions = positions;
     options.longest_part = longest_part;
     options.threads = threads;
+    options.device = g_target.device;
     return options;
+}
+
+bool Counted(const Said& said) {
+    if (!g_target.card) return said.status == CYXWIZ_TEXT_RUNTIME_OK;
+    return said.status == CYXWIZ_TEXT_RUNTIME_REFUSED && said.words.find(" takes in one piece") != std::string::npos;
 }
 
 Weights FillWeights(const cyxwiz::text_runtime::Plan& plan, uint64_t seed, const std::map<std::string, Fill>& fills, const Fill& usual) {

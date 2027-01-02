@@ -12,8 +12,8 @@ constexpr ggml_fp16_t kSeen = 0x0000;     // 0 in 16-bit floats
 constexpr ggml_fp16_t kNotSeen = 0xFC00;  // minus infinity
 
 template <typename Number>
-Number* Row(const ggml_tensor* tensor, int64_t row, int64_t head = 0) {
-    return reinterpret_cast<Number*>(static_cast<char*>(tensor->data) + static_cast<size_t>(row) * tensor->nb[1] +
+Number* Row(const InputWindow& window, const ggml_tensor* tensor, int64_t row, int64_t head = 0) {
+    return reinterpret_cast<Number*>(window.Of<char>(tensor) + static_cast<size_t>(row) * tensor->nb[1] +
                                      static_cast<size_t>(head) * tensor->nb[2]);
 }
 
@@ -48,17 +48,19 @@ uint64_t InputNumbers::Bytes() const {
     return bytes;
 }
 
-void InputNumbers::Fill(const GraphInputs& inputs, const int64_t* tokens, uint64_t at) const {
+void InputNumbers::Fill(const GraphInputs& inputs, const InputWindow& window, const int64_t* tokens, uint64_t at) const {
     const int64_t count = inputs.tokens->ne[0];
-    auto* const which = static_cast<int32_t*>(inputs.tokens->data);
+    auto* const which = window.Of<int32_t>(inputs.tokens);
     for (int64_t i = 0; i < count; ++i) which[i] = static_cast<int32_t>(tokens[i]);
+    if (inputs.last_token != nullptr) *window.Of<int32_t>(inputs.last_token) = static_cast<int32_t>(tokens[count - 1]);
     if (inputs.keep != nullptr) {
-        auto* const keep = static_cast<float*>(inputs.keep->data);
+        auto* const keep = window.Of<float>(inputs.keep);
         for (int64_t i = 0; i < count; ++i) keep[i] = tokens[i] == zero_row_ ? 0.0f : 1.0f;
     }
     if (inputs.positions != nullptr) {
-        auto* const positions = static_cast<int32_t*>(inputs.positions->data);
+        auto* const positions = window.Of<int32_t>(inputs.positions);
         for (int64_t i = 0; i < count; ++i) positions[i] = static_cast<int32_t>(at + static_cast<uint64_t>(i));
+        if (inputs.last_position != nullptr) *window.Of<int32_t>(inputs.last_position) = static_cast<int32_t>(at + static_cast<uint64_t>(count - 1));
     }
 
     for (size_t s = 0; s < sine_steps_.size(); ++s) {
@@ -66,7 +68,7 @@ void InputNumbers::Fill(const GraphInputs& inputs, const int64_t* tokens, uint64
         const auto width = static_cast<size_t>(inputs.sines[s]->ne[0]);
         for (int64_t i = 0; i < count; ++i) {
             const auto position = static_cast<double>(at + static_cast<uint64_t>(i));
-            float* const row = Row<float>(inputs.sines[s], i);
+            float* const row = Row<float>(window, inputs.sines[s], i);
             for (size_t pair = 0; pair < steps.size(); ++pair) {
                 const double angle = position * steps[pair];
                 row[2 * pair] = static_cast<float>(std::sin(angle));
@@ -81,8 +83,8 @@ void InputNumbers::Fill(const GraphInputs& inputs, const int64_t* tokens, uint64
         const auto width = static_cast<size_t>(inputs.cosines_of_turn[r]->ne[0]);
         for (int64_t i = 0; i < count; ++i) {
             const auto position = static_cast<double>(at + static_cast<uint64_t>(i));
-            float* const cosines = Row<float>(inputs.cosines_of_turn[r], 0, i);
-            float* const sines = Row<float>(inputs.sines_of_turn[r], 0, i);
+            float* const cosines = Row<float>(window, inputs.cosines_of_turn[r], 0, i);
+            float* const sines = Row<float>(window, inputs.sines_of_turn[r], 0, i);
             for (size_t n = 0; n < half; ++n) {
                 const double angle = position * steps[n];
                 const auto cosine = static_cast<float>(std::cos(angle));
@@ -109,14 +111,14 @@ void InputNumbers::Fill(const GraphInputs& inputs, const int64_t* tokens, uint64
             const uint64_t end = query + 1;
             const uint64_t start = mask.window > 0 && end > mask.window ? end - mask.window : 0;
             if (mask.slopes.empty()) {
-                auto* const row = Row<ggml_fp16_t>(tensor, i);
+                auto* const row = Row<ggml_fp16_t>(window, tensor, i);
                 std::fill(row, row + start, kNotSeen);
                 std::fill(row + start, row + end, kSeen);
                 std::fill(row + end, row + keys, kNotSeen);
                 continue;
             }
             for (size_t head = 0; head < mask.slopes.size(); ++head) {
-                float* const row = Row<float>(tensor, i, static_cast<int64_t>(head));
+                float* const row = Row<float>(window, tensor, i, static_cast<int64_t>(head));
                 const auto slope = static_cast<double>(mask.slopes[head]);
                 std::fill(row, row + start, -std::numeric_limits<float>::infinity());
                 for (uint64_t key = start; key < end; ++key) row[key] = static_cast<float>(-slope * static_cast<double>(query - key));

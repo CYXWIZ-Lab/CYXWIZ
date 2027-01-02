@@ -1,9 +1,9 @@
-# Builds ggml for one processor level, as static libraries, with ggml's own
-# build files. The module's CMakeLists.txt configures this project once for
-# each level (a nested build), because ggml's feature switches hold for a whole
-# build. It is a project of its own around ggml rather than ggml itself:
-# ggml's build expects files that the pinned archive leaves out when it is the
-# top project.
+# Builds ggml for one processor level, or for graphics cards with Vulkan, as
+# static libraries, with ggml's own build files. The module's CMakeLists.txt
+# configures this project once for each of them (a nested build), because
+# ggml's feature switches hold for a whole build. It is a project of its own
+# around ggml rather than ggml itself: ggml's build expects files that the
+# pinned archive leaves out when it is the top project.
 cmake_minimum_required(VERSION 3.21)
 project(cyxwiz_text_runtime_ggml LANGUAGES C CXX)
 
@@ -20,8 +20,9 @@ set(GGML_ALL_WARNINGS OFF)
 set(GGML_BUILD_TESTS OFF)
 set(GGML_BUILD_EXAMPLES OFF)
 
-# Only the processor part.
+# Only the processor part, or that for Vulkan.
 set(GGML_CPU ON)
+set(GGML_VULKAN ${CYXWIZ_GGML_VULKAN})
 set(GGML_BLAS OFF)
 set(GGML_METAL OFF)
 set(GGML_ACCELERATE OFF)
@@ -71,4 +72,9 @@ add_subdirectory("${CYXWIZ_GGML_SOURCE_DIR}" ggml EXCLUDE_FROM_ALL)
 # What the outer build asks for. A target of this folder: some generators do
 # not find one of a folder below by its name.
 add_custom_target(cyxwiz-ggml)
-add_dependencies(cyxwiz-ggml ggml-cpu)
+if(CYXWIZ_GGML_VULKAN)
+    # Brings ggml-base with it. Nothing of the processor part is used beside it
+    add_dependencies(cyxwiz-ggml ggml-vulkan)
+else()
+    add_dependencies(cyxwiz-ggml ggml-cpu)
+endif()

@@ -7,7 +7,7 @@
 
 #include "cyxwiz_text_runtime.h"
 
-#include "device.h"
+#include "hardware.h"
 #include "level.h"
 #include "log.h"
 #include "memory.h"
@@ -16,6 +16,7 @@
 #include "runtime.h"
 #include "words.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -51,6 +52,14 @@ void Put(Structure* structure, Field Structure::*field, const Field& value) {
     const auto* start = reinterpret_cast<const unsigned char*>(structure);
     const auto* place = reinterpret_cast<const unsigned char*>(&(structure->*field));
     if (static_cast<uint64_t>(place - start) + sizeof(Field) <= structure->struct_bytes) structure->*field = value;
+}
+
+// Every number of an array, when all of it lies inside.
+template <typename Structure, size_t kBytes>
+void PutBytes(Structure* structure, unsigned char (Structure::*field)[kBytes], const unsigned char (&value)[kBytes]) {
+    const auto* start = reinterpret_cast<const unsigned char*>(structure);
+    const auto* place = reinterpret_cast<const unsigned char*>(&(structure->*field));
+    if (static_cast<uint64_t>(place - start) + kBytes <= structure->struct_bytes) std::memcpy(structure->*field, value, kBytes);
 }
 
 template <typename Structure, size_t kBytes>
@@ -153,7 +162,7 @@ uint32_t cyxwiz_text_runtime_abi(void) { return CYXWIZ_TEXT_RUNTIME_ABI; }
 int cyxwiz_text_runtime_info_get(cyxwiz_text_runtime_info* info) {
     using Info = cyxwiz_text_runtime_info;
     if (!HasSize(info)) return CYXWIZ_TEXT_RUNTIME_REFUSED;
-    PutText(info, &Info::part, "cpu");
+    PutText(info, &Info::part, module::kPartName);
     PutText(info, &Info::level, module::kLevelName);
     Put(info, &Info::rank, module::kLevelRank);
     Put(info, &Info::usable, module::Usable() ? 1u : 0u);
@@ -164,19 +173,37 @@ int cyxwiz_text_runtime_info_get(cyxwiz_text_runtime_info* info) {
     return CYXWIZ_TEXT_RUNTIME_OK;
 }
 
-uint32_t cyxwiz_text_runtime_device_count(void) { return module::Usable() ? 1u : 0u; }
+uint32_t cyxwiz_text_runtime_device_count(void) {
+    uint32_t count = 0;
+    if (!module::Usable()) return count;
+    Guarded(nullptr, 0, [&] {
+        count = module::CountDevices();
+        return CYXWIZ_TEXT_RUNTIME_OK;
+    });
+    return count;
+}
 
 int cyxwiz_text_runtime_device_get(uint32_t index, cyxwiz_text_runtime_device* device, char* words, uint64_t words_bytes) {
     using Device = cyxwiz_text_runtime_device;
     if (!module::Usable()) return RefuseHere(words, words_bytes);
-    if (index != 0) return Refuse("There is no such device: the processor is the only one, number 0.", words, words_bytes);
-    if (!HasSize(device)) return Refuse("There is no place for the device, or its struct_bytes is not set.", words, words_bytes);
     return Guarded(words, words_bytes, [&] {
-        const std::string name = module::DeviceName();
-        const module::Memory memory = module::ComputerMemory();
-        PutText(device, &Device::name, name.c_str());
-        Put(device, &Device::memory_bytes, memory.bytes);
-        Put(device, &Device::free_bytes, memory.free_bytes);
+        const module::DeviceFacts facts = module::DescribeDevice(index);
+        if (!HasSize(device)) throw module::Refused("There is no place for the device, or its struct_bytes is not set.");
+        const module::DeviceIdentity& identity = facts.identity;
+        PutText(device, &Device::name, facts.name.c_str());
+        Put(device, &Device::memory_bytes, facts.memory.bytes);
+        // 0 says that it cannot be told
+        Put(device, &Device::free_bytes, facts.memory.tells_free ? (std::max)(facts.memory.free_bytes, uint64_t{1}) : 0);
+        Put(device, &Device::known, identity.known);
+        Put(device, &Device::kind, identity.kind);
+        Put(device, &Device::vendor_id, identity.vendor_id);
+        Put(device, &Device::device_id, identity.device_id);
+        PutBytes(device, &Device::uuid, identity.uuid);
+        PutBytes(device, &Device::luid, identity.luid);
+        Put(device, &Device::pci_domain, identity.pci_domain);
+        Put(device, &Device::pci_bus, identity.pci_bus);
+        Put(device, &Device::pci_device, identity.pci_device);
+        Put(device, &Device::pci_function, identity.pci_function);
         return CYXWIZ_TEXT_RUNTIME_OK;
     });
 }
@@ -200,6 +227,7 @@ int cyxwiz_text_runtime_sizes_get(const char* plan, uint64_t plan_bytes, const c
         Put(sizes, &Sizes::weights_bytes, blueprint->sizes.weights);
         Put(sizes, &Sizes::cache_bytes, blueprint->sizes.cache);
         Put(sizes, &Sizes::working_bytes, blueprint->sizes.working);
+        Put(sizes, &Sizes::computer_bytes, blueprint->sizes.computer);
         return CYXWIZ_TEXT_RUNTIME_OK;
     });
 }
@@ -250,7 +278,13 @@ int cyxwiz_text_runtime_next(cyxwiz_text_runtime* runtime, const int64_t* tokens
 uint64_t cyxwiz_text_runtime_held(const cyxwiz_text_runtime* runtime) { return runtime == nullptr ? 0 : runtime->runtime.Held(); }
 
 void cyxwiz_text_runtime_clear(cyxwiz_text_runtime* runtime) {
-    if (runtime != nullptr) runtime->runtime.Clear();
+    if (runtime == nullptr) return;
+    char words[512] = "";
+    const int status = Guarded(words, sizeof(words), [&] {
+        runtime->runtime.Clear();
+        return CYXWIZ_TEXT_RUNTIME_OK;
+    });
+    if (status != CYXWIZ_TEXT_RUNTIME_OK) module::Log(module::LogLevel::Error, words);
 }
 
 int cyxwiz_text_runtime_facts_get(const cyxwiz_text_runtime* runtime, cyxwiz_text_runtime_facts* facts) {
@@ -269,6 +303,7 @@ int cyxwiz_text_runtime_facts_get(const cyxwiz_text_runtime* runtime, cyxwiz_tex
     Put(facts, &Facts::longest_part, now.longest_part);
     Put(facts, &Facts::threads, now.threads);
     Put(facts, &Facts::device, now.device);
+    Put(facts, &Facts::computer_bytes, now.computer_bytes);
     return CYXWIZ_TEXT_RUNTIME_OK;
 }
 

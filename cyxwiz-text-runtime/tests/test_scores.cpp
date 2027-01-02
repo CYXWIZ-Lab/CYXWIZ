@@ -366,6 +366,27 @@ void TestActivations(const ModuleFile& file) {
     }
 }
 
+void TestLargeMeans(const ModuleFile& file) {
+    // A norm of numbers that lie close together and far from 0: worked out from the mean of their squares, it would
+    // have few digits left
+    g_worst = 0.0;
+    const std::string text_plan =
+        "text plan 1: vocabulary 6, scores v2 of 6, longest text any, caches 0\nv0 [96] = tokens t, 6 rows\n"
+        "v1 [96] = layer norm(v0) eps 9.99999975e-06\nv2 [6] = linear(v1) h\nweight h [6, 96]\nweight t [6, 96]\n";
+    const module::Plan plan = module::ReadPlan(text_plan);
+    const Text text = {0, 1, 2, 3, 4, 5};
+    for (const double mean : {0.0, 10.0, 100.0, 1000.0}) {
+        const Weights weights = FillWeights(plan, 12, {{"h", {0.0, 0.02}}, {"t", {mean, 1.0}}});
+        const auto wanted = PlainScores(plan, weights, text);
+        Model model(file);
+        if (!CHECK(model.Start(text_plan, weights, Options(6)))) return;
+        std::vector<float> scores;
+        for (size_t at = 0; at < text.size(); ++at)
+            SameScores(model.Next({text[at]}, at, scores), scores, wanted[at], kClose, "a mean of " + std::to_string(mean));
+    }
+    std::printf("norms of large numbers, the farthest score %.2g away\n", g_worst);
+}
+
 void TestRandomPlans(const ModuleFile& file) {
     g_worst = 0.0;
     double largest = 0.0;
@@ -447,7 +468,7 @@ void TestTwoAtOnce(const ModuleFile& file, const std::string& folder) {
                 const Case read = ReadCase(path);
                 const module::Plan plan = module::ReadPlan(read.plan);
                 char words[kWords] = {};
-                const auto options = Options(read.tokens.size(), 4);
+                const auto options = Options(read.tokens.size(), 4);  // on a card: both threads on the same one
                 cyxwiz_text_runtime* runtime = nullptr;
                 if (file.create(read.plan.data(), read.plan.size(), &options, &runtime, words, sizeof(words)) != 0) wrong = words;
                 for (const auto& [name, numbers] : FillWeights(plan, read.seed, read.fills)) {

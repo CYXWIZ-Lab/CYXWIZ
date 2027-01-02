@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.8
 owner: internals
-last_reviewed: 2027-01-01
+last_reviewed: 2027-01-02
 related:
   - README.md
   - ../code-layout.md
@@ -91,6 +91,17 @@ that, only the scores.
    with the session's own model. An import writes one token with the layers
    too: that check is of the weights they were given, and a second copy of them
    for one token would be waste.
+10. **A file for graphics cards, built and tested by itself.**
+   `cyxwiz-text-runtime-vulkan` computes the same plans through ggml's Vulkan
+   part, on NVIDIA, Intel and AMD graphics. It is made from the same code as
+   the processor files; the two kinds differ in one place
+   (`cyxwiz-text-runtime/src/hardware.h`): where the numbers lie and what
+   computes them. The graph of a plan is the same, with a few rules the card
+   side asks of it. A model in 32-bit floats is computed in 32-bit floats on
+   every card, so its scores are held to the same limit as on the processor.
+   The file lists its cards with their hardware identity, so that a program
+   can find the card it already uses. The Engine does not load this file:
+   for a model on a graphics card `ChooseTextRuntime` gives the layers.
 
 ## Consequences
 

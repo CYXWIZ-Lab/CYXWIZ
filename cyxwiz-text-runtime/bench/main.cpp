@@ -1,4 +1,4 @@
-// How fast a module file reads a prompt and writes tokens.
+// How fast a module file reads a prompt and writes tokens, and what memory it takes.
 //
 // The weights are made up by the rule of the fixed cases, so the text means
 // nothing; the work is that of a trained model of the same plan.
@@ -23,8 +23,9 @@
 namespace {
 
 constexpr const char* kUsage =
-    "usage: cyxwiz-text-runtime-bench --module <level or file> (--plan <file> | --make <layers> <width> <vocabulary>)\n"
-    "       [--positions <n>] [--prompt <n>] [--write <n>] [--threads <n>] [--part <n>] [--times <n>] [--save-plan <file>]\n";
+    "usage: cyxwiz-text-runtime-bench --module <level, vulkan or file> (--plan <file> | --make <layers> <width> <vocabulary>)\n"
+    "       [--device <n>] [--positions <n>] [--prompt <n>] [--write <n>] [--threads <n>] [--part <n>] [--times <n>]\n"
+    "       [--save-plan <file>]\n";
 
 struct Asked {
     std::string module = "x64";
@@ -36,6 +37,7 @@ struct Asked {
     uint64_t longest_part = 0;
     uint64_t times = 3;
     uint32_t threads = 0;
+    uint32_t device = 0;
 };
 
 uint64_t Whole(const std::string& text) {
@@ -77,6 +79,8 @@ Asked Read(int count, char** arguments) {
             asked.write = Whole(next());
         else if (what == "--threads")
             asked.threads = static_cast<uint32_t>(Whole(next()));
+        else if (what == "--device")
+            asked.device = static_cast<uint32_t>((std::min)(Whole(next()), uint64_t{UINT32_MAX}));
         else if (what == "--part")
             asked.longest_part = Whole(next());
         else if (what == "--times")
@@ -101,6 +105,8 @@ std::map<std::string, Fill> Fills(const cyxwiz::text_runtime::Plan& plan) {
     return fills;
 }
 
+double Megabytes(uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; }
+
 double Seconds(std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
 }
@@ -122,9 +128,18 @@ int Bench(const Asked& asked) {
     cyxwiz_text_runtime_info info = {};
     info.struct_bytes = sizeof(info);
     file->info_get(&info);
-    std::printf("module    %s, level %s, %s\n", info.part, info.level, info.library);
+    std::printf("module    %s%s%s, %s\n", info.part, info.level[0] != '\0' ? ", level " : "", info.level, info.library);
+    g_target.device = asked.device;
+    char words[kWords] = {};
+    cyxwiz_text_runtime_device device = {};
+    device.struct_bytes = sizeof(device);
+    Good({file->device_get(asked.device, &device, words, sizeof(words)), words});
+    std::printf("device    %u, %s, %.0f MB, %.0f free\n", asked.device, device.name, Megabytes(device.memory_bytes), Megabytes(device.free_bytes));
 
     const auto options = Options(asked.positions, asked.longest_part, asked.threads);
+    cyxwiz_text_runtime_sizes sizes = {};
+    sizes.struct_bytes = sizeof(sizes);
+    Good({file->sizes_get(asked.plan.data(), asked.plan.size(), &options, &sizes, words, sizeof(words)), words});
     Model model(*file);
     auto start = std::chrono::steady_clock::now();
     Good(model.Create(asked.plan, options));
@@ -140,8 +155,12 @@ int Bench(const Asked& asked) {
     }
     cyxwiz_text_runtime_facts facts = model.Facts();
     std::printf("made in   %.3f s, weights and ready in %.3f s\n", created, given);
-    std::printf("bytes     weights %llu, cache %llu, working space %llu\n", static_cast<unsigned long long>(facts.weights_bytes),
-                static_cast<unsigned long long>(facts.cache_bytes), static_cast<unsigned long long>(facts.working_bytes));
+    std::printf("told      weights %.2f, cache %.2f, working space %.2f MB, and %.2f MB in the computer's memory beside a card's\n",
+                Megabytes(sizes.weights_bytes), Megabytes(sizes.cache_bytes), Megabytes(sizes.working_bytes), Megabytes(sizes.computer_bytes));
+    std::printf("held      weights %.2f, cache %.2f, working space %.2f MB, and %.2f\n", Megabytes(facts.weights_bytes),
+                Megabytes(facts.cache_bytes), Megabytes(facts.working_bytes), Megabytes(facts.computer_bytes));
+    Good({file->device_get(asked.device, &device, words, sizeof(words)), words});
+    std::printf("free      %.0f MB on the device now\n", Megabytes(device.free_bytes));
     std::printf("reads     %llu positions in parts of %llu tokens, %u threads\n", static_cast<unsigned long long>(facts.positions),
                 static_cast<unsigned long long>(facts.longest_part), facts.threads);
 

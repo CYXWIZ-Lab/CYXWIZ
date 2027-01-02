@@ -15,9 +15,11 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <dlfcn.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #else
+#include <dlfcn.h>
 #include <sched.h>
 #include <unistd.h>
 
@@ -34,7 +36,7 @@ Memory ComputerMemory() {
     MEMORYSTATUSEX status = {};
     status.dwLength = sizeof(status);
     if (!GlobalMemoryStatusEx(&status)) return {};
-    return {status.ullTotalPhys, status.ullAvailPhys};
+    return {status.ullTotalPhys, true, status.ullAvailPhys};
 }
 
 uint32_t PhysicalCores() {
@@ -63,7 +65,7 @@ Memory ComputerMemory() {
     uint64_t bytes = 0;
     size_t size = sizeof(bytes);
     if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) != 0) bytes = 0;
-    return {bytes, 0};
+    return {bytes, false, 0};
 }
 
 uint32_t PhysicalCores() {
@@ -102,7 +104,10 @@ Memory ComputerMemory() {
         char line[256];
         unsigned long long kilobytes = 0;
         while (std::fgets(line, sizeof(line), file) != nullptr)
-            if (std::sscanf(line, "MemAvailable: %llu kB", &kilobytes) == 1) memory.free_bytes = kilobytes * 1024;
+            if (std::sscanf(line, "MemAvailable: %llu kB", &kilobytes) == 1) {
+                memory.tells_free = true;
+                memory.free_bytes = kilobytes * 1024;
+            }
         std::fclose(file);
     }
     return memory;
@@ -126,15 +131,17 @@ uint32_t PhysicalCores() {
 
 #endif
 
-#if defined(CYXWIZ_TEXT_RUNTIME_OPENMP)
 void StayLoaded() {
 #if defined(_WIN32)
     HMODULE itself = nullptr;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCSTR>(&StayLoaded), &itself);
+#else
+    Dl_info here = {};
+    // Opened once more and never closed
+    if (dladdr(reinterpret_cast<void*>(&StayLoaded), &here) != 0 && here.dli_fname != nullptr)
+        dlopen(here.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
 #endif
-    // Elsewhere OpenMP's own library is made to stay
 }
-#endif
 
 std::string DeviceName() {
     const char* name = ProcessorName();

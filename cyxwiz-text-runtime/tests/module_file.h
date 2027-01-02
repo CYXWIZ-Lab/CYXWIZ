@@ -11,7 +11,8 @@
 struct ModuleFile {
     ~ModuleFile();
 
-    // From the folder of this program. Null, with the reason, when it cannot be loaded.
+    // From the folder of this program: the processor file of a level, or "vulkan", the one for graphics cards. Null, with
+    // the reason, when it cannot be loaded.
     static std::unique_ptr<ModuleFile> Load(const std::string& level, std::string& why);
     static std::unique_ptr<ModuleFile> LoadPath(const std::string& path, std::string& why);
 
@@ -36,3 +37,10 @@ struct ModuleFile {
 
 // The folder of the running program, with a separator at its end.
 std::string ProgramFolder();
+
+// Library files loaded into this program now; 0 where it is not counted.
+size_t LoadedFiles();
+
+// Runs this test program with other arguments, adds what it prints to `said` and gives what it ends with; -1: it did not
+// run, or was ended from outside.
+int RunItself(const std::string& arguments, std::string& said);

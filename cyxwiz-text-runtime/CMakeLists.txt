@@ -1,11 +1,12 @@
-# The text runtime module: one library file for each processor level, loaded by
-# name at run time. Builds by itself, and as a folder of a larger project.
-# README.md says how to build and test it.
+# The text runtime module: one library file for each processor level and one for
+# graphics cards, loaded by name at run time. Builds by itself, and as a folder
+# of a larger project. README.md says how to build and test it.
 cmake_minimum_required(VERSION 3.21)
 project(cyxwiz_text_runtime VERSION 1.0.0 LANGUAGES C CXX)
 
 include(cmake/ggml_pin.cmake)
 include(cmake/ggml_source.cmake)
+include(cmake/vulkan_tools.cmake)
 include(ExternalProject)
 
 # ---- What a builder may choose ----------------------------------------------
@@ -15,6 +16,11 @@ set(CYXWIZ_GGML_SOURCE_DIR "" CACHE PATH
 set(CYXWIZ_GGML_ARCHIVE_URL "" CACHE STRING
     "Another address of the pinned archive, such as file:///... Empty: the pin's own. Its SHA-256 is checked either way")
 option(CYXWIZ_TEXT_RUNTIME_OPENMP "Compute with OpenMP's threads instead of the library's own" OFF)
+set(CYXWIZ_TEXT_RUNTIME_VULKAN AUTO CACHE STRING
+    "The file for graphics cards. AUTO: built when Vulkan's headers, loader library, glslc and SPIR-V headers are found; ON: must be; OFF")
+set_property(CACHE CYXWIZ_TEXT_RUNTIME_VULKAN PROPERTY STRINGS AUTO ON OFF)
+set(CYXWIZ_VULKAN_SDK "" CACHE PATH
+    "The folder of a Vulkan SDK, for this build only. Empty: the one VULKAN_SDK names, or what the system has")
 option(CYXWIZ_TEXT_RUNTIME_ADDRESS_CHECK "Build the module, its tests and ggml with the compiler's address checker" OFF)
 option(CYXWIZ_TEXT_RUNTIME_BUILD_TESTS "Build the module's own tests" ${PROJECT_IS_TOP_LEVEL})
 option(CYXWIZ_TEXT_RUNTIME_BUILD_BENCH "Build the module's benchmark" ${PROJECT_IS_TOP_LEVEL})
@@ -54,9 +60,10 @@ else()
     set(rank_base 1)
 endif()
 
-# ---- ggml, once for each level -----------------------------------------------
+# ---- ggml, once for each level, and once for Vulkan --------------------------
 
-cyxwiz_find_ggml_source(ggml_source)
+cyxwiz_choose_vulkan(with_vulkan)
+cyxwiz_find_ggml_source(${with_vulkan} ggml_source)
 string(SUBSTRING "${CYXWIZ_GGML_PIN_COMMIT}" 0 12 ggml_commit)
 
 find_package(Threads REQUIRED)
@@ -99,9 +106,9 @@ else()
     set(ggml_library_prefix "${CMAKE_STATIC_LIBRARY_PREFIX}")
 endif()
 
-# One after the other, and the module's own code after the last. A nested build
-# is one job of the outer one: a build with N jobs runs at most N - 1 others
-# beside the number of jobs above.
+# One after the other, the one for Vulkan last, and the module's own code after
+# that (`previous`). A nested build is one job of the outer one: a build with N
+# jobs runs at most N - 1 others beside the number of jobs above.
 set(previous "")
 foreach(level IN LISTS levels)
     set(binary "${CMAKE_CURRENT_BINARY_DIR}/ggml-${level}")
@@ -129,16 +136,57 @@ foreach(level IN LISTS levels)
     set(previous cyxwiz-text-runtime-ggml-${level})
 endforeach()
 
+if(with_vulkan)
+    # Of its two habits one is not ours: its shader generator starts up to 16
+    # compilers at once, whatever number of jobs the build was given, and the
+    # library's own files are compiled several at a time by one compiler. So the
+    # whole nested build is held to as many processors as it has jobs.
+    if(WIN32)
+        set(on_few_processors powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/cmake/on_few_processors.ps1" ${CYXWIZ_TEXT_RUNTIME_GGML_JOBS})
+    else()
+        set(on_few_processors sh "${CMAKE_CURRENT_SOURCE_DIR}/cmake/on_few_processors.sh" ${CYXWIZ_TEXT_RUNTIME_GGML_JOBS})
+    endif()
+    set(binary "${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan")
+    set(library_folder "${binary}/lib/${ggml_config}")
+    set(libraries_vulkan
+        "${library_folder}/${ggml_library_prefix}ggml-vulkan${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "${library_folder}/${ggml_library_prefix}ggml-base${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    ExternalProject_Add(cyxwiz-text-runtime-ggml-vulkan
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ggml"
+        BINARY_DIR "${binary}"
+        PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ggml-steps-vulkan"
+        DOWNLOAD_COMMAND ""
+        UPDATE_COMMAND ""
+        INSTALL_COMMAND ""
+        # The names ggml's own build files look for, so that they find what was found here
+        CMAKE_CACHE_ARGS ${ggml_cache_args} "-DCYXWIZ_GGML_FEATURES:STRING=" "-DCYXWIZ_GGML_VULKAN:BOOL=ON"
+                         "-DVulkan_INCLUDE_DIR:PATH=${cyxwiz_vulkan_include}"
+                         "-DVulkan_LIBRARY:FILEPATH=${cyxwiz_vulkan_library}"
+                         "-DVulkan_GLSLC_EXECUTABLE:FILEPATH=${cyxwiz_vulkan_glslc}"
+                         "-DSPIRV-Headers_DIR:PATH=${cyxwiz_vulkan_spirv}"
+        BUILD_COMMAND ${on_few_processors} "${CMAKE_COMMAND}" --build <BINARY_DIR> --config ${ggml_config}
+                      --parallel ${CYXWIZ_TEXT_RUNTIME_GGML_JOBS} --target cyxwiz-ggml
+        BUILD_ALWAYS ON
+        BUILD_BYPRODUCTS ${libraries_vulkan}
+        DEPENDS ${previous}
+        USES_TERMINAL_CONFIGURE ON
+        USES_TERMINAL_BUILD ON
+        EXCLUDE_FROM_ALL ON)
+    set(previous cyxwiz-text-runtime-ggml-vulkan)
+endif()
+
 # ---- The module's own code -----------------------------------------------------
 
 # How the module, its tests and its benchmark are compiled.
+set(exceptions /EHsc)
 function(cyxwiz_text_runtime_compile_like_the_module target)
     set_target_properties(${target} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8 /EHsc)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8 ${exceptions})
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
         if(CYXWIZ_TEXT_RUNTIME_ADDRESS_CHECK)
             target_compile_options(${target} PRIVATE /fsanitize=address /Zi)
@@ -162,12 +210,28 @@ endfunction()
 
 # Compiled once, without a level's processor flags: abi, info and the test of
 # the processor must run on every processor, and the rest of it is not where
-# the time goes. What tells the files apart is in level.cpp.
+# the time goes. What tells the files apart is in level.cpp, and in the one
+# source that says where the numbers lie and what computes them (hardware.h).
+function(cyxwiz_text_runtime_add_code target)
+    cyxwiz_text_runtime_compile_like_the_module(${target})
+    set_target_properties(${target} PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    target_include_directories(${target} PRIVATE
+        "${cyxwiz_text_runtime_folder}/include" "${cyxwiz_text_runtime_folder}/src")
+    target_include_directories(${target} SYSTEM PRIVATE "${ggml_source}/include")
+    target_compile_definitions(${target} PRIVATE CYXWIZ_TEXT_RUNTIME_BUILD)
+    add_dependencies(${target} ${previous})
+endfunction()
+set(cyxwiz_text_runtime_folder "${CMAKE_CURRENT_SOURCE_DIR}")
+
 add_library(cyxwiz-text-runtime-code OBJECT EXCLUDE_FROM_ALL
     include/cyxwiz_text_runtime.h
     src/device.cpp src/device.h
     src/exports.cpp
     src/graph.cpp src/graph.h
+    src/hardware.h
     src/inputs.cpp src/inputs.h
     src/level.h
     src/log.cpp src/log.h
@@ -177,20 +241,18 @@ add_library(cyxwiz-text-runtime-code OBJECT EXCLUDE_FROM_ALL
     src/program.cpp src/program.h
     src/runtime.cpp src/runtime.h
     src/words.cpp src/words.h)
-cyxwiz_text_runtime_compile_like_the_module(cyxwiz-text-runtime-code)
-set_target_properties(cyxwiz-text-runtime-code PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON)
-target_include_directories(cyxwiz-text-runtime-code PRIVATE include src)
-target_include_directories(cyxwiz-text-runtime-code SYSTEM PRIVATE "${ggml_source}/include")
+cyxwiz_text_runtime_add_code(cyxwiz-text-runtime-code)
 target_compile_definitions(cyxwiz-text-runtime-code PRIVATE
-    CYXWIZ_TEXT_RUNTIME_BUILD
     "CYXWIZ_TEXT_RUNTIME_LIBRARY=\"ggml ${CYXWIZ_GGML_PIN_VERSION} (${ggml_commit})\"")
+
+add_library(cyxwiz-text-runtime-cpu-hardware OBJECT EXCLUDE_FROM_ALL src/hardware_cpu.cpp)
+cyxwiz_text_runtime_add_code(cyxwiz-text-runtime-cpu-hardware)
 if(CYXWIZ_TEXT_RUNTIME_OPENMP)
-    target_compile_definitions(cyxwiz-text-runtime-code PRIVATE CYXWIZ_TEXT_RUNTIME_OPENMP)
+    target_compile_definitions(cyxwiz-text-runtime-cpu-hardware PRIVATE CYXWIZ_TEXT_RUNTIME_OPENMP)
 endif()
-add_dependencies(cyxwiz-text-runtime-code ${previous})
+if(with_vulkan)
+    add_subdirectory(src/vulkan)
+endif()
 
 # The files lie where the programs of the build lie, on every system, so that a
 # program finds them in its own folder.
@@ -201,9 +263,12 @@ endif()
 
 add_custom_target(cyxwiz-text-runtime ALL)
 set(module_targets "")
-foreach(level IN LISTS levels)
-    set(target cyxwiz-text-runtime-cpu-${level})
-    add_library(${target} MODULE EXCLUDE_FROM_ALL src/level.cpp $<TARGET_OBJECTS:cyxwiz-text-runtime-code>)
+
+# One module file, `target`: what is common to all, `hardware` (the target with the source that computes), and these
+# libraries.
+function(cyxwiz_text_runtime_add_module target hardware level level_name rank)
+    add_library(${target} MODULE EXCLUDE_FROM_ALL
+        src/level.cpp $<TARGET_OBJECTS:cyxwiz-text-runtime-code> $<TARGET_OBJECTS:${hardware}>)
     cyxwiz_text_runtime_compile_like_the_module(${target})
     cyxwiz_text_runtime_link_like_the_module(${target})
     set_target_properties(${target} PROPERTIES
@@ -213,10 +278,10 @@ foreach(level IN LISTS levels)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
     target_compile_definitions(${target} PRIVATE
-        CYXWIZ_TEXT_RUNTIME_LEVEL=${level_${level}}
-        "CYXWIZ_TEXT_RUNTIME_LEVEL_NAME=\"${level}\""
-        CYXWIZ_TEXT_RUNTIME_LEVEL_RANK=${rank_${level}})
-    target_link_libraries(${target} PRIVATE ${libraries_${level}} Threads::Threads)
+        CYXWIZ_TEXT_RUNTIME_LEVEL=${level}
+        "CYXWIZ_TEXT_RUNTIME_LEVEL_NAME=\"${level_name}\""
+        CYXWIZ_TEXT_RUNTIME_LEVEL_RANK=${rank})
+    target_link_libraries(${target} PRIVATE ${ARGN} Threads::Threads)
     if(CYXWIZ_TEXT_RUNTIME_OPENMP)
         target_link_libraries(${target} PRIVATE OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
     endif()
@@ -231,8 +296,18 @@ foreach(level IN LISTS levels)
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/exports.map")
     endif()
     add_dependencies(${target} ${previous})
-    list(APPEND module_targets ${target})
+    set(module_targets ${module_targets} ${target} PARENT_SCOPE)
+endfunction()
+
+foreach(level IN LISTS levels)
+    cyxwiz_text_runtime_add_module(cyxwiz-text-runtime-cpu-${level} cyxwiz-text-runtime-cpu-hardware
+        ${level_${level}} "${level}" ${rank_${level}} ${libraries_${level}})
 endforeach()
+if(with_vulkan)
+    # Runs on every processor: what computes is the card
+    cyxwiz_text_runtime_add_module(cyxwiz-text-runtime-vulkan cyxwiz-text-runtime-vulkan-hardware
+        Base "" 1 ${libraries_vulkan} "${cyxwiz_vulkan_library}")
+endif()
 add_dependencies(cyxwiz-text-runtime ${module_targets})
 set_property(GLOBAL PROPERTY CYXWIZ_TEXT_RUNTIME_MODULES ${module_targets})
 

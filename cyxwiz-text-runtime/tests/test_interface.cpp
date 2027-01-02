@@ -35,7 +35,7 @@ struct Cut {
 
 }  // namespace
 
-void TestAbiAndInfo(const ModuleFile& file, const std::string& level) {
+void TestAbiAndInfo(const ModuleFile& file, const std::string& part, const std::string& level) {
     CHECK(file.abi() == CYXWIZ_TEXT_RUNTIME_ABI);
     CHECK(file.abi() == 1);
 
@@ -51,8 +51,8 @@ void TestAbiAndInfo(const ModuleFile& file, const std::string& level) {
         CHECK(file.info_get(cut.Get()) == CYXWIZ_TEXT_RUNTIME_OK);
         CHECK_SAYING(cut.Untouched(bytes), std::to_string(bytes) + " bytes");
         CHECK(cut.Get()->struct_bytes == bytes);
-        const bool part = bytes >= offsetof(cyxwiz_text_runtime_info, level);
-        CHECK((std::strncmp(cut.Get()->part, "cpu", 4) == 0) == part);
+        const bool whole = bytes >= offsetof(cyxwiz_text_runtime_info, level);
+        CHECK((std::strncmp(cut.Get()->part, part.c_str(), part.size() + 1) == 0) == whole);
     }
     // A caller of a later version, with more fields than this file knows
     Cut<cyxwiz_text_runtime_info> later(sizeof(cyxwiz_text_runtime_info) + 32);
@@ -63,7 +63,7 @@ void TestAbiAndInfo(const ModuleFile& file, const std::string& level) {
     info.struct_bytes = sizeof(info);
     info.reserved = 77;
     CHECK(file.info_get(&info) == CYXWIZ_TEXT_RUNTIME_OK);
-    CHECK(std::string(info.part) == "cpu");
+    CHECK(std::string(info.part) == part);
     CHECK(std::string(info.level) == level);
     CHECK(info.rank >= 1);
     CHECK(info.usable <= 1);
@@ -71,7 +71,7 @@ void TestAbiAndInfo(const ModuleFile& file, const std::string& level) {
     CHECK(info.plan_version == 1);
     CHECK(info.reserved == 0);
     CHECK(Has(info.library, "ggml "));
-    std::printf("level %s: rank %u, usable %u, '%s', %s\n", info.level, info.rank, info.usable, info.why_not, info.library);
+    std::printf("%s, level '%s': rank %u, usable %u, '%s', %s\n", info.part, info.level, info.rank, info.usable, info.why_not, info.library);
 }
 
 void TestRanks() {
@@ -134,24 +134,42 @@ void TestNotUsable(const ModuleFile& file) {
 
 void TestInterface(const ModuleFile& file) {
     char words[256] = {};
-    CHECK(file.device_count() == 1);
+    const uint32_t count = file.device_count();
+    CHECK(g_target.card ? count > g_target.device : count == 1);
+    CHECK(file.device_count() == count);
     cyxwiz_text_runtime_device device = {};
     device.struct_bytes = sizeof(device);
-    CHECK(file.device_get(0, &device, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_OK);
+    CHECK(file.device_get(g_target.device, &device, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_OK);
     CHECK(words[0] == '\0');
     CHECK(device.name[0] != '\0' && std::memchr(device.name, 0, sizeof(device.name)) != nullptr);
     CHECK(device.memory_bytes > (uint64_t{1} << 28));
-    CHECK(device.free_bytes < device.memory_bytes);
+    CHECK(g_target.card ? device.free_bytes <= device.memory_bytes : device.free_bytes < device.memory_bytes);
+    if (!g_target.card) {
+        // Nothing of a graphics card's is said of the processor, and the places for it are written
+        std::memset(&device.known, 0xAB, sizeof(device) - offsetof(cyxwiz_text_runtime_device, known));
+        CHECK(file.device_get(0, &device, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_OK);
+        const std::vector<unsigned char> nothing(sizeof(device) - offsetof(cyxwiz_text_runtime_device, known), static_cast<unsigned char>(0));
+        CHECK(std::memcmp(&device.known, nothing.data(), nothing.size()) == 0);
+    }
     std::printf("device '%s', %llu bytes, %llu free\n", device.name, static_cast<unsigned long long>(device.memory_bytes),
                 static_cast<unsigned long long>(device.free_bytes));
-    CHECK(file.device_get(1, &device, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_REFUSED);
-    CHECK(Has(words, "no such device"));
-    CHECK(file.device_get(0, nullptr, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_REFUSED);
+    for (const uint32_t wrong : {count, UINT32_MAX}) {
+        CHECK(file.device_get(wrong, &device, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_REFUSED);
+        CHECK_SAYING(Has(words, g_target.card ? ("no graphics card " + std::to_string(wrong)).c_str() : "no such device"), words);
+    }
+    CHECK(file.device_get(g_target.device, nullptr, words, sizeof(words)) == CYXWIZ_TEXT_RUNTIME_REFUSED);
     for (uint64_t bytes = 8; bytes <= sizeof(device); bytes += 4) {
         Cut<cyxwiz_text_runtime_device> cut(bytes);
-        CHECK(file.device_get(0, cut.Get(), nullptr, 0) == CYXWIZ_TEXT_RUNTIME_OK);
+        CHECK(file.device_get(g_target.device, cut.Get(), nullptr, 0) == CYXWIZ_TEXT_RUNTIME_OK);
         CHECK(cut.Untouched(bytes));
+        // All the fields that fit whole are the ones a caller with the whole structure gets
+        if (bytes >= offsetof(cyxwiz_text_runtime_device, free_bytes))
+            CHECK(std::string(cut.Get()->name) == device.name && cut.Get()->memory_bytes == device.memory_bytes);
     }
+    // A caller of a later version
+    Cut<cyxwiz_text_runtime_device> later_device(sizeof(device) + 32);
+    CHECK(file.device_get(g_target.device, later_device.Get(), nullptr, 0) == CYXWIZ_TEXT_RUNTIME_OK);
+    CHECK(later_device.Untouched(sizeof(device)));
 
     // Null pointers everywhere
     const cyxwiz_text_runtime_options options = Options(8);
@@ -217,12 +235,18 @@ void TestInterface(const ModuleFile& file) {
     }
     CHECK(file.facts_get(runtime, &facts) == CYXWIZ_TEXT_RUNTIME_OK);
     CHECK(facts.positions == 8 && facts.held == 2 && facts.vocabulary == 5 && facts.score_width == 5);
-    CHECK(facts.longest_part == 8 && facts.threads == 2 && facts.device == 0 && facts.jobs == 1);
+    CHECK(facts.longest_part == 8 && facts.threads == (g_target.card ? 0u : 2u) && facts.device == g_target.device && facts.jobs == 1);
+    CHECK((facts.computer_bytes != 0) == g_target.card);
+    Cut<cyxwiz_text_runtime_facts> later_facts(sizeof(facts) + 32);
+    CHECK(file.facts_get(runtime, later_facts.Get()) == CYXWIZ_TEXT_RUNTIME_OK && later_facts.Untouched(sizeof(facts)));
     for (uint64_t cut_bytes = 8; cut_bytes <= sizeof(sizes); cut_bytes += 4) {
         Cut<cyxwiz_text_runtime_sizes> cut(cut_bytes);
         CHECK(file.sizes_get(plan, bytes, &options, cut.Get(), nullptr, 0) == CYXWIZ_TEXT_RUNTIME_OK);
         CHECK(cut.Untouched(cut_bytes));
     }
+    Cut<cyxwiz_text_runtime_sizes> later_sizes(sizeof(sizes) + 32);
+    CHECK(file.sizes_get(plan, bytes, &options, later_sizes.Get(), nullptr, 0) == CYXWIZ_TEXT_RUNTIME_OK);
+    CHECK(later_sizes.Untouched(sizeof(sizes)) && (later_sizes.Get()->computer_bytes != 0) == g_target.card);
     file.clear(nullptr);
     file.clear(runtime);
     CHECK(file.held(runtime) == 0);

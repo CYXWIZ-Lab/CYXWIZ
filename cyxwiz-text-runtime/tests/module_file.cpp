@@ -1,5 +1,7 @@
 #include "module_file.h"
 
+#include <cstdio>
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -8,8 +10,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// After it
+#include <psapi.h>
 #else
 #include <dlfcn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -72,12 +77,41 @@ std::string ProgramFolder() {
     return separator == std::string::npos ? "./" : whole.substr(0, separator + 1);
 }
 
+size_t LoadedFiles() {
+#if defined(_WIN32)
+    HMODULE first = nullptr;
+    DWORD bytes = 0;
+    return K32EnumProcessModules(GetCurrentProcess(), &first, sizeof(first), &bytes) ? bytes / sizeof(first) : 0;
+#else
+    return 0;
+#endif
+}
+
+int RunItself(const std::string& arguments, std::string& said) {
+    const std::string command = "\"" + ProgramFolder() + "cyxwiz-text-runtime-tests\" " + arguments + " 2>&1";
+#if defined(_WIN32)
+    // The command interpreter takes off the outer quotes
+    FILE* const pipe = _popen(("\"" + command + "\"").c_str(), "r");
+#else
+    FILE* const pipe = popen(command.c_str(), "r");
+#endif
+    if (pipe == nullptr) return -1;
+    char line[1024];
+    while (std::fgets(line, sizeof(line), pipe) != nullptr) said += line;
+#if defined(_WIN32)
+    return _pclose(pipe);
+#else
+    const int ended = pclose(pipe);
+    return WIFEXITED(ended) ? WEXITSTATUS(ended) : -1;
+#endif
+}
+
 ModuleFile::~ModuleFile() {
     if (handle != nullptr) Close(handle);
 }
 
 std::unique_ptr<ModuleFile> ModuleFile::Load(const std::string& level, std::string& why) {
-    return LoadPath(ProgramFolder() + "cyxwiz-text-runtime-cpu-" + level + kSuffix, why);
+    return LoadPath(ProgramFolder() + "cyxwiz-text-runtime-" + (level == "vulkan" ? "" : "cpu-") + level + kSuffix, why);
 }
 
 std::unique_ptr<ModuleFile> ModuleFile::LoadPath(const std::string& path, std::string& why) {

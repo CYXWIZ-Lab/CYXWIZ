@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <tuple>
+#include <utility>
 
 namespace cyxwiz::text_runtime {
 
@@ -17,7 +19,7 @@ constexpr size_t kMostTensors = 1u << 18;
 // More than Graph makes for one operation with everything on (the tests build one).
 constexpr size_t kTensorsOfAttention = 64;
 constexpr size_t kTensorsOfOther = 12;
-constexpr size_t kTensorsOfInputs = 4;
+constexpr size_t kTensorsOfInputs = 6;
 // One tensor of 16 TB. As many as one graph holds still add up in 63 bits; those
 // of a whole plan would not, and are added up with Together().
 constexpr uint64_t kMostBytesInOne = 1ull << 44;
@@ -50,12 +52,28 @@ void CheckValue(const std::string& where, const char* what, uint64_t width, uint
                       " this module counts in one value; a smaller longest part may do");
 }
 
+// What the work of a step depends on, but for the count of tokens.
+std::vector<uint64_t> KindOf(const Plan& plan, const Op& op) {
+    const Attention& attention = op.attention;
+    const auto width_of = [&](int value) { return value < 0 ? 0 : plan.ops[static_cast<size_t>(value)].width; };
+    const auto has = [](int weight) { return uint64_t{weight != kNoWeight}; };
+    return {static_cast<uint64_t>(op.kind), op.width, width_of(op.a), width_of(op.b), uint64_t{op.zero_row >= 0}, has(op.weight), has(op.bias),
+            uint64_t{op.centered}, static_cast<uint64_t>(op.activation), attention.heads, attention.kv_heads, attention.head_width,
+            attention.rotary_width, has(attention.q_bias), has(attention.q_gain), uint64_t{attention.soft_cap > 0.0f},
+            uint64_t{!attention.distance_slopes.empty()}};
+}
+
 }  // namespace
 
 uint64_t Together(uint64_t bytes, uint64_t more, const char* what) {
     if (bytes > kMostBytesInAll || more > kMostBytesInAll - bytes)
         throw Refused(std::string(what) + " would take more than the " + BytesText(kMostBytesInAll) + " this module counts in all");
     return bytes + more;
+}
+
+bool InOnePiece(const Attention& attention, const GraphRules& rules) {
+    const bool joined = attention.head_width < rules.joined_heads.size() && rules.joined_heads[static_cast<size_t>(attention.head_width)];
+    return attention.distance_slopes.empty() && (rules.joined_any_head || joined);
 }
 
 Program MakeProgram(const Plan& plan) {
@@ -111,6 +129,21 @@ Program MakeProgram(const Plan& plan) {
     return program;
 }
 
+size_t StepsOfEachKind(const Plan& plan, const Program& program) {
+    std::set<std::vector<uint64_t>> seen;
+    std::vector<uint64_t> before;
+    size_t steps = 1;
+    for (size_t i = 0; i < program.steps.size(); ++i) {
+        const Op& op = plan.ops[program.steps[i].op];
+        if (!program.steps[i].all && op.kind != Op::Kind::Attention) continue;
+        std::vector<uint64_t> kind = KindOf(plan, op);
+        before.insert(before.end(), kind.begin(), kind.end());
+        if (seen.insert(std::move(before)).second) steps = i + 1;
+        before = std::move(kind);
+    }
+    return steps;
+}
+
 void CheckCounts(const Plan& plan, const Program& program, const Settings& settings) {
     uint64_t held = 0;
     // All that are listed, not only those the scores need: every one is given and held
@@ -131,10 +164,10 @@ void CheckCounts(const Plan& plan, const Program& program, const Settings& setti
         const Attention& attention = op.attention;
         const uint64_t key_width = attention.kv_heads * attention.head_width;
         CheckValue(where, "its keys", key_width, part);
-        const uint64_t cache = CheckTensor(where, "its keys", key_width, settings.positions);
+        const uint64_t cache = CheckTensor(where, "its keys", key_width, settings.CacheRows());
         held = Together(held, cache, "its weights and the text it holds");  // the keys
         held = Together(held, cache, "its weights and the text it holds");  // the values
-        CheckTensor(where, "the scores of one part", settings.positions, rows, attention.distance_slopes.empty() ? 1 : attention.heads);
+        CheckTensor(where, "the scores of one part", settings.CacheRows(), rows, InOnePiece(attention, settings.rules) ? 1 : attention.heads);
     }
 }
 

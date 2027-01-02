@@ -16,15 +16,26 @@ struct Said {
     std::string words;
 };
 
+// What the tests compute on: the processor, or one of the computer's graphics cards.
+struct Target {
+    bool card = false;
+    uint32_t device = 0;
+};
+extern Target g_target;
+
 // The words a function wrote, in a buffer larger than any of them.
 inline constexpr uint64_t kWords = 4096;
 
 using Weights = std::map<std::string, std::vector<float>>;
 
+// On the device of g_target.
 cyxwiz_text_runtime_options Options(uint64_t positions, uint64_t longest_part = 0, uint32_t threads = 2);
 
 // The weights a plan names, filled by the rule. A weight without a fill of its own takes `usual`.
 Weights FillWeights(const cyxwiz::text_runtime::Plan& plan, uint64_t seed, const std::map<std::string, Fill>& fills, const Fill& usual = {});
+
+// Whether tables of many terabytes were counted: the processor file tells their bytes, and no card takes one in one piece.
+bool Counted(const Said& said);
 
 // Owns a runtime. The module file must outlive it.
 class Model {

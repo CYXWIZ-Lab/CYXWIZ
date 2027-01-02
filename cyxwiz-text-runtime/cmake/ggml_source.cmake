@@ -1,16 +1,9 @@
 # Finds the source of the pinned ggml: a folder the builder names, or the
 # pinned archive, downloaded while configuring.
 
-# One SHA-256 over the files the processor part of ggml is built from: its
-# build files, its public headers, src/ and src/ggml-cpu/. Line ends are
+# One SHA-256 over `files`, which are named from `folder` on. Line ends are
 # counted as LF, so that a checkout on Windows and the archive give the same.
-# Not counted: the folders of other device families, which are not built here.
-function(cyxwiz_ggml_source_hash folder result)
-    file(GLOB files RELATIVE "${folder}" LIST_DIRECTORIES false
-        "${folder}/CMakeLists.txt" "${folder}/cmake/*" "${folder}/include/*.h"
-        "${folder}/src/CMakeLists.txt" "${folder}/src/*.c" "${folder}/src/*.cpp" "${folder}/src/*.h")
-    file(GLOB_RECURSE cpu_files RELATIVE "${folder}" LIST_DIRECTORIES false "${folder}/src/ggml-cpu/*")
-    list(APPEND files ${cpu_files})
+function(cyxwiz_ggml_files_hash folder files result)
     list(SORT files COMPARE STRING CASE SENSITIVE)
     set(all "")
     foreach(file IN LISTS files)
@@ -23,9 +16,29 @@ function(cyxwiz_ggml_source_hash folder result)
     set(${result} "${hash}" PARENT_SCOPE)
 endfunction()
 
+# Of the files the processor part of ggml is built from: its build files, its
+# public headers, src/ and src/ggml-cpu/. Not counted: the folders of other
+# device families.
+function(cyxwiz_ggml_source_hash folder result)
+    file(GLOB files RELATIVE "${folder}" LIST_DIRECTORIES false
+        "${folder}/CMakeLists.txt" "${folder}/cmake/*" "${folder}/include/*.h"
+        "${folder}/src/CMakeLists.txt" "${folder}/src/*.c" "${folder}/src/*.cpp" "${folder}/src/*.h")
+    file(GLOB_RECURSE cpu_files RELATIVE "${folder}" LIST_DIRECTORIES false "${folder}/src/ggml-cpu/*")
+    cyxwiz_ggml_files_hash("${folder}" "${files};${cpu_files}" hash)
+    set(${result} "${hash}" PARENT_SCOPE)
+endfunction()
+
+# Of the files that come to these for the Vulkan part: all of src/ggml-vulkan/.
+function(cyxwiz_ggml_vulkan_hash folder result)
+    file(GLOB_RECURSE files RELATIVE "${folder}" LIST_DIRECTORIES false "${folder}/src/ggml-vulkan/*")
+    cyxwiz_ggml_files_hash("${folder}" "${files}" hash)
+    set(${result} "${hash}" PARENT_SCOPE)
+endfunction()
+
 # Ends the configure step unless `folder` holds the pinned ggml: the version
-# its build file states, then the hash of the files that are compiled.
-function(cyxwiz_check_ggml_source folder)
+# its build file states, then the hash of the files that are compiled, those of
+# the Vulkan part among them when `with_vulkan`.
+function(cyxwiz_check_ggml_source folder with_vulkan)
     if(NOT EXISTS "${folder}/CMakeLists.txt" OR NOT EXISTS "${folder}/src/ggml-cpu/ggml-cpu.c")
         message(FATAL_ERROR "'${folder}' does not hold ggml's source: it needs CMakeLists.txt, include/ and src/. "
             "Point CYXWIZ_GGML_SOURCE_DIR at the 'ggml' folder of the pinned release (${CYXWIZ_GGML_PIN_TAG}), "
@@ -53,13 +66,21 @@ function(cyxwiz_check_ggml_source folder)
             "${CYXWIZ_GGML_PIN_TAG}: their hash is ${hash}, the pin says ${CYXWIZ_GGML_PIN_SOURCE_SHA256}. "
             "Use an unchanged copy of the release.")
     endif()
+    if(with_vulkan)
+        cyxwiz_ggml_vulkan_hash("${folder}" hash)
+        if(NOT hash STREQUAL CYXWIZ_GGML_PIN_VULKAN_SHA256)
+            message(FATAL_ERROR "The files of the Vulkan part in '${folder}/src/ggml-vulkan' are not those of the pinned "
+                "release ${CYXWIZ_GGML_PIN_TAG}: their hash is ${hash}, the pin says ${CYXWIZ_GGML_PIN_VULKAN_SHA256}. "
+                "Use an unchanged copy of the release, or build without that part (CYXWIZ_TEXT_RUNTIME_VULKAN=OFF).")
+        endif()
+    endif()
 endfunction()
 
-# Sets `result` to the folder with the pinned ggml.
-function(cyxwiz_find_ggml_source result)
+# Sets `result` to the folder with the pinned ggml, its Vulkan part checked too when `with_vulkan`.
+function(cyxwiz_find_ggml_source with_vulkan result)
     if(CYXWIZ_GGML_SOURCE_DIR)
         get_filename_component(folder "${CYXWIZ_GGML_SOURCE_DIR}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
-        cyxwiz_check_ggml_source("${folder}")
+        cyxwiz_check_ggml_source("${folder}" "${with_vulkan}")
         set(${result} "${folder}" PARENT_SCOPE)
         return()
     endif()
@@ -104,6 +125,6 @@ function(cyxwiz_find_ggml_source result)
         file(REMOVE_RECURSE "${work}")
         file(REMOVE "${archive}")
     endif()
-    cyxwiz_check_ggml_source("${unpacked}/ggml")
+    cyxwiz_check_ggml_source("${unpacked}/ggml" "${with_vulkan}")
     set(${result} "${unpacked}/ggml" PARENT_SCOPE)
 endfunction()
