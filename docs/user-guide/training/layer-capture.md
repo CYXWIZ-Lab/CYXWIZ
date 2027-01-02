@@ -107,6 +107,12 @@ preparation, validation and backward history stay available. Reducing
 the count alone does not delete anything.
 
 Open a recorded snapshot, then choose **Layer capture > Performance**.
+**Recorded tensor payload** counts each retained tensor at each call and
+port. **Snapshot files** measures the space the snapshot uses on disk.
+When several inputs receive the same recorded output, the Engine can
+save that output once. Each input keeps its own name and pin. If the
+output was omitted, a retained input still gets its own file.
+
 Evaluation and collection measure the extra model pass during training.
 Readback and tensor files include moving the tensors from the device and
 writing their files. Device work can finish during readback. The final

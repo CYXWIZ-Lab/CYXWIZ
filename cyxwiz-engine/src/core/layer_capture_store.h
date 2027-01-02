@@ -2,8 +2,9 @@
 
 // Layer captures saved with their run (TOFIX178 6.1c): in the debug run
 // store, <store>/<run id>/layers/<label>/, beside the run's session.json.
-// capture.json lists the layers and their tensors; each tensor is one
-// tensor file (tensor_file.h). capture.json is written last, so a folder
+// capture.json lists the layers and their tensor files (tensor_file.h).
+// An input may refer to its producer's file in this same capture.
+// capture.json is written last, so a folder
 // without it is an unfinished save and is not listed.
 
 #include "layer_capture.h"
@@ -27,7 +28,7 @@ std::string EpochCaptureLabel(int epoch);
 
 std::filesystem::path LayerCaptureDir(const std::string& run_id, const std::string& label);
 
-// Copies every tensor to the host once. Replaces a capture saved before
+// Copies each distinct recorded payload to the host once. Replaces a capture saved before
 // under the same run and label.
 bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, const std::string& label,
                       std::string* error = nullptr);

@@ -2895,6 +2895,28 @@ void TestLayerCaptureTabular() {
     const LayerCapture& capture = *res.layer_capture;
     ExpectEq(capture.Layers().size(), 3, "one captured layer per module");
     ExpectTrue(!capture.Truncated(), "a small model fits the default budget");
+    const auto* source = capture.InputSource({1, 0});
+    ExpectTrue(source && *source == LayerCapture::Slot{0, 1}, "sequential consumer uses the first Dense output");
+
+    // A priority may admit the consumer while its producer was skipped.
+    auto built = BuildExecutableFromConfig(cfg);
+    ExpectTrue(built.ok(), "build priority fixture");
+    const auto batch = MakeSyntheticBatch(cfg, 2);
+    LayerCaptureOptions limited;
+    limited.samples = 2;
+    limited.byte_budget = 2 * 32 * sizeof(float);
+    limited.selection.stars = {{{1, 102, 0, -1, "input", "input"}, 32 * sizeof(float), true}};
+    LayerCapture priority(limited, built.module_provenance);
+    priority.Forward(*built.model, batch.features);
+    ExpectTrue(priority.Layers()[0].tensors.empty() && priority.Layers()[1].Find(CapturedTensorRole::Input) &&
+               !priority.InputSource({1, 0}), "retained input is independent when its source was skipped");
+
+    LayerCapture twice({}, built.module_provenance);
+    twice.Forward(*built.model, batch.features);
+    twice.Forward(*built.model, batch.features);
+    const auto* again = twice.InputSource({4, 0});
+    ExpectTrue(!twice.InputSource({3, 0}) && again && *again == LayerCapture::Slot{3, 1},
+               "the next forward references only its own producer");
     size_t bytes = 0;
     for (size_t i = 0; i < capture.Layers().size(); ++i) {
         const auto& layer = capture.Layers()[i];
@@ -2977,6 +2999,62 @@ void TestLayerCaptureTabular() {
     spdlog::info("  OK: capture {} bytes, Dense recompute worst {}", bytes, worst);
 }
 
+// A graph fan-out remains several logical input pins but needs only the
+// producer's bytes. Reload and compare to the live values independently.
+void CheckSharedCaptureFiles(const LayerCapture& capture) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "cyxwiz_shared_capture_store";
+    fs::remove_all(root);
+    const ScopedDebugRunRootOverrideForTesting isolate(root);
+    const auto label = EpochCaptureLabel(1);
+    std::string error;
+    ExpectTrue(SaveLayerCapture(capture, "branch", label, &error), "branch capture saves: " + error);
+    auto loaded = LoadLayerCapture("branch", label, &error);
+    ExpectTrue(loaded && loaded->Layers().size() == capture.Layers().size(), "branch capture reloads: " + error);
+    const auto dir = LayerCaptureDir("branch", label);
+    const auto index = dir / "capture.json";
+    nlohmann::json doc;
+    std::ifstream(index) >> doc;
+    size_t logical = 0, shared = 0, physical = 0;
+    for (size_t i = 0; i < capture.Layers().size(); ++i) {
+        const auto& before = capture.Layers()[i];
+        const auto& after = loaded->Layers()[i];
+        ExpectTrue(before.SameCall(after) && before.tensors.size() == after.tensors.size(), "call preserved");
+        for (size_t j = 0; j < before.tensors.size(); ++j) {
+            ++logical;
+            const auto& a = before.tensors[j];
+            const auto& b = after.tensors[j];
+            ExpectTrue(a.name == b.name && a.role == b.role && a.tensor.Shape() == b.tensor.Shape() &&
+                       a.tensor.GetDataType() == b.tensor.GetDataType() &&
+                       std::memcmp(a.tensor.ReadData(), b.tensor.ReadData(), a.tensor.NumBytes()) == 0,
+                       "every branch tensor replays byte for byte");
+            const auto* source = capture.InputSource({i, j});
+            if (!source) continue;
+            ++shared;
+            ExpectTrue(a.role == CapturedTensorRole::Input && source->first < i &&
+                       capture.Layers()[source->first].tensors[source->second].role == CapturedTensorRole::Output,
+                       "input refers to an earlier output");
+            ExpectTrue(doc["layers"][i]["tensors"][j]["file"] ==
+                       doc["layers"][source->first]["tensors"][source->second]["file"],
+                       "source and destination share one file");
+        }
+    }
+    for (const auto& file : fs::directory_iterator(dir))
+        if (file.path().extension() == ".bin") ++physical;
+    ExpectTrue(shared > 1 && physical + shared == logical, "one file per distinct payload");
+    ExpectEq(loaded->BytesHeld(), capture.BytesHeld(), "sharing does not change the capture budget");
+    const auto project = capture.Options().selection.project;
+    ExpectEq(ProjectCaptures(project).size(), 1, "retention recognizes a shared capture");
+    const auto& first = doc["layers"][0]["tensors"][0];
+    const auto victim = dir / first.at("file").get<std::string>();
+    loaded.reset();
+    fs::rename(victim, dir / "unowned.bin");
+    doc["layers"][0]["tensors"][0]["file"] = "unowned.bin";
+    std::ofstream(index) << doc;
+    ExpectTrue(ProjectCaptures(project).empty(), "retention refuses an unowned reference");
+    fs::remove_all(root);
+}
+
 // The graph model (branches into Add): each layer is captured with its
 // compiled name, BatchNorm keeps its running statistics as state, and the
 // ReLU after a block is fed the sum of the block's two branches.
@@ -2984,9 +3062,12 @@ void TestLayerCaptureResNetExample() {
     spdlog::info("--- TestLayerCaptureResNetExample ---");
     const auto config = CompileResNetExample();
     DebugExecutor exe(config);
-    exe.SetLayerCapture({});
+    LayerCaptureOptions options;
+    options.selection.project = "shared-test";
+    exe.SetLayerCapture(options);
     const auto res = exe.Run();
     ExpectTrue(res.success && res.layer_capture, "ResNet runs with capture: " + res.failure_summary);
+    CheckSharedCaptureFiles(*res.layer_capture);
     const LayerCapture& capture = *res.layer_capture;
     ExpectTrue(!capture.Truncated(), "the ResNet's one-image step fits the default budget");
     size_t modules = 0, merges = 0;
@@ -4341,6 +4422,7 @@ void TestLayerCaptureStore() {
         LayerCapture repeated({}, std::vector<BuiltModuleProvenance>{});
         repeated.RecordForward(3, sample, sample);
         repeated.RecordForward(3, sample, sample * 2.f);
+        ExpectTrue(!repeated.InputSource({1, 0}), "manual calls do not imply a graph connection");
         ExpectTrue(SaveLayerCapture(repeated, "run-a", kLocalDebugCaptureLabel, &error), "repeated calls save");
         const auto calls = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
         ExpectTrue(calls && calls->Layers().size() == 2 && calls->Layers()[1].invocation == 1 &&
@@ -4953,6 +5035,16 @@ int main(int argc, char** argv) {
             TestDebugNumericsMatchHostReference();
             return 0;
         }
+        if (argc == 2 && std::string(argv[1]) == "--capture-only") {
+            TestLayerCaptureTabular();
+            TestLayerCaptureResNetExample();
+            TestCaptureStepLeavesTheModel();
+            TestLayerCaptureStore();
+            TestImageMlpLayout();
+            std::cout << "Layer capture checks passed\n";
+            return 0;
+        }
+
         if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
             TestDebugModelSession();
             std::cout << "Debug model session passed\n";

@@ -15,7 +15,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -106,6 +108,14 @@ public:
     // In run order; layers that ran no forward follow, in module order.
     const std::vector<CapturedLayer>& Layers() const { return layers_; }
 
+    // Exact producer of a retained graph input, identified by layer and tensor
+    // ordinal in this capture. Indices survive vector growth and capture copies.
+    using Slot = std::pair<size_t, size_t>;
+    const Slot* InputSource(Slot input) const {
+        const auto it = input_sources_.find(input);
+        return it == input_sources_.end() ? nullptr : &it->second;
+    }
+
     // Bytes held counts every tensor in full, also where two share storage
     // (a layer's output is the next one's input), so it can overstate.
     double evaluation_ms = -1.0;
@@ -128,6 +138,7 @@ private:
     };
     std::vector<LayerName> names_;
     std::vector<CapturedLayer> layers_;
+    std::map<Slot, Slot> input_sources_;
     std::vector<layer_capture::Priority> remaining_;
     size_t bytes_held_ = 0;
     size_t skipped_tensors_ = 0;

@@ -51,6 +51,7 @@ bool WriteTensorFile(const std::filesystem::path& path, const Tensor& tensor, Ar
             return Fail(error, "the tensor is too large to write to " + path.string(), false);
         const ScopedArrayFireHostSyncAttribution attribution(category, site);
         file.write(reinterpret_cast<const char*>(tensor.ReadData()), static_cast<std::streamsize>(num_bytes));
+        file.close();  // Detect buffered write failures before publishing the capture index.
         if (!file.good()) return Fail(error, "writing " + path.string() + " failed", false);
         return true;
     } catch (const std::exception& e) {

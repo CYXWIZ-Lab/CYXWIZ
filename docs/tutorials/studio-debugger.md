@@ -313,9 +313,13 @@ Return to the digit graph before continuing.
    inspector.
 
 Open **Layer capture > Performance** for the selected recording. Compare
-the recorded payload with **Plan** and check for omissions. The two
-timers show where the snapshot spent time. Measuring the whole slowdown
-requires a matching run with capture off.
+**Recorded tensor payload** with **Plan** and check **Omitted tensors**.
+An output and the next layer’s input can share one saved file. Both pins
+still count toward the snapshot limit, so **Snapshot files** can be smaller
+than the recorded payload. Select each pin to inspect its value.
+
+The two timers show where the snapshot spent time. Measuring the whole
+slowdown requires a matching run with capture off.
 
 For a lighter recording, choose **Every N epochs** and set it to **2**.
 A three-epoch run then keeps snapshots at epochs 2 and 3. The curve

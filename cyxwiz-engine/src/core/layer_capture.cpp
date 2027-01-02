@@ -145,6 +145,9 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
             Hold(call, CapturedTensorRole::State, "effective_lengths", *value);
     };
     if (auto* graph = dynamic_cast<GraphExecutableModel*>(&model)) {
+        // The graph caches a clone of each observed output under (node, pin).
+        // Track only this forward. A later call can reuse both IDs.
+        std::map<std::pair<int, int>, Slot> retained;
         GraphExecutableModel::CaptureObserver observer =
             [&](const CompiledGraphNode& node, std::optional<size_t> module,
                 const std::vector<CompiledGraphEdge>& edges, int output_pin,
@@ -155,11 +158,24 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
                     const auto& edge = edges[i];
                     const Tensor* value = edge.from_node_id < 0 ? nullptr :
                         graph->FindCachedTensor(edge.from_node_id, edge.from_pin_id);
+                    const auto before = call.tensors.size();
                     RecordPort(call, false, edge.to_pin_id, i, value);
+                    if (call.tensors.size() != before) {
+                        const auto source = retained.find({edge.from_node_id, edge.from_pin_id});
+                        if (source != retained.end())
+                            input_sources_.emplace(Slot{layers_.size() - 1, before}, source->second);
+                    }
                 }
                 for (size_t i = 0; i < count; ++i) {
                     const int pin = output_pin < 0 && i < node.output_pin_ids.size() ? node.output_pin_ids[i] : output_pin;
+                    const auto before = call.tensors.size();
                     RecordPort(call, true, pin, i, &outputs[i]);
+                    if (node.node_id < 0 || pin < 0) continue;
+                    const auto key = std::pair{node.node_id, pin};
+                    if (call.tensors.size() != before)
+                        retained.insert_or_assign(key, Slot{layers_.size() - 1, before});
+                    else
+                        retained.erase(key);  // The new output was over budget.
                 }
                 record_lengths(call);
             };
@@ -175,9 +191,23 @@ Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function
         IExecutableModel::LayerForwardObserver prior;
         ~Restore() { model.SetLayerForwardObserver(std::move(prior)); }
     } restore{model, model.ExchangeForwardObserver(nullptr)};
+    // Only this implementation passes the exact previous output to the next
+    // module. Bare RecordForward calls and other models carry no such guarantee.
+    const bool sequential = dynamic_cast<SequentialExecutableModel*>(&model) != nullptr;
+    std::optional<Slot> previous;
     model.SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
         if (restore.prior) restore.prior(i, in, out, ms);
         RecordForward(i, in, out);
+        const auto& tensors = layers_.back().tensors;
+        if (sequential) {
+            const auto layer = layers_.size() - 1;
+            if (i && previous && layers_[previous->first].module_index == i - 1 &&
+                !tensors.empty() && tensors.front().role == CapturedTensorRole::Input)
+                input_sources_.emplace(Slot{layer, 0}, *previous);
+            previous.reset();
+            if (!tensors.empty() && tensors.back().role == CapturedTensorRole::Output)
+                previous.emplace(layer, tensors.size() - 1);
+        }
         record_lengths(layers_.back());
     });
     return forward();

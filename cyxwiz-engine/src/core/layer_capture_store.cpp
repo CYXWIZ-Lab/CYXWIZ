@@ -302,12 +302,19 @@ static bool WriteCapture(const LayerCapture& capture, const std::string& run_id,
         for (const auto& layer : capture.Layers()) {
             nlohmann::json tensors = nlohmann::json::array();
             for (const auto& t : layer.tensors) {
-                const std::string file = std::to_string(layers.size()) + "_" + std::to_string(tensors.size()) +
-                                         "_" + FileName(layer.module_index, t.role, t.name);
-                std::string written;
-                if (!WriteTensorFile(dir / file, t.tensor, ArrayFireHostSyncCategory::DebugSampleDump,
-                                     "SaveLayerCapture", &written))
-                    return Fail(error, written, false);
+                std::string file;
+                // A graph input and its observed producer have separate identities
+                // in v1 but can name the same immutable tensor in this snapshot.
+                if (const auto* source = capture.InputSource({layers.size(), tensors.size()})) {
+                    file = layers.at(source->first).at("tensors").at(source->second).at("file").get<std::string>();
+                } else {
+                    file = std::to_string(layers.size()) + "_" + std::to_string(tensors.size()) +
+                           "_" + FileName(layer.module_index, t.role, t.name);
+                    std::string written;
+                    if (!WriteTensorFile(dir / file, t.tensor, ArrayFireHostSyncCategory::DebugSampleDump,
+                                         "SaveLayerCapture", &written))
+                        return Fail(error, written, false);
+                }
                 tensors.push_back({{"role", CapturedTensorRoleName(t.role)}, {"name", t.name}, {"file", file}});
             }
             nlohmann::json ports = nlohmann::json::array();
@@ -349,10 +356,13 @@ static bool WriteCapture(const LayerCapture& capture, const std::string& run_id,
             {"skipped_bytes", capture.SkippedBytes()},
             {"layers", std::move(layers)}};
         if (bindings) index["predictions"] = *bindings;
-        std::ofstream file(dir / kIndexFile, std::ios::trunc);
+        // Publish only once all referenced files and the complete index have closed.
+        const auto pending = dir / "capture.json.next";
+        std::ofstream file(pending, std::ios::trunc);
         file << index.dump(1) << '\n';
         file.close();
-        if (!file.good()) return Fail(error, "writing " + (dir / kIndexFile).string() + " failed", false);
+        if (!file.good()) return Fail(error, "writing " + pending.string() + " failed", false);
+        fs::rename(pending, dir / kIndexFile);
         return true;
     } catch (const std::exception& e) {
         return Fail(error, std::string("saving the layer capture failed: ") + e.what(), false);
@@ -806,17 +816,24 @@ bool InspectFolder(const fs::path& dir, const std::string& project, CaptureFolde
             index.at("run") != row.run || index.at("label") != name || !index.at("layers").is_array())
             return false;
         OwnedSnapshot snap{item.path(), {}};
+        std::set<std::string> outputs;
         size_t i = 0;
         for (const auto& layer : index.at("layers")) {
             size_t j = 0;
             for (const auto& tensor : layer.at("tensors")) {
                 auto role = RoleFromName(tensor.at("role").get<std::string>());
                 if (!role) return false;
-                auto expected =
-                    std::to_string(i) + "_" + std::to_string(j++) + "_" +
+                const auto slot = j++;
+                const auto file = tensor.at("file").get<std::string>();
+                // A reference can only reuse an output already verified here.
+                // Never give an arbitrary index entry ownership of another file.
+                if (*role == CapturedTensorRole::Input && outputs.contains(file)) continue;
+                const auto expected =
+                    std::to_string(i) + "_" + std::to_string(slot) + "_" +
                     FileName(layer.at("module_index").get<size_t>(), *role, tensor.at("name").get<std::string>());
-                if (tensor.at("file") != expected || !Plain(item.path() / expected, false)) return false;
+                if (file != expected || !Plain(item.path() / expected, false)) return false;
                 snap.payload.insert(item.path() / expected);
+                if (*role == CapturedTensorRole::Output) outputs.insert(file);
             }
             ++i;
         }
