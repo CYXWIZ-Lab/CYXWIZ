@@ -464,6 +464,7 @@ void NodeClient::Keep(const MachineKey* signed_in) {
 }
 
 void NodeClient::Wish(bool takes_part) {
+    if (!takes_part) core::EndLentOpen();
     if (!memory_) return;
     memory_->Change([&](core::NodeMemory& memory) {
         memory.takes_part = takes_part;

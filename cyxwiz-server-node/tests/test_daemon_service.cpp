@@ -1,6 +1,7 @@
 // The daemon's own answers to the window, the terminal and the commands: how it is
 // doing, its jobs, a stop, a restart, its settings.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +42,7 @@
 #include "machine_account.h"
 #include "node_client.h"
 #include "node_group_state.h"
+#include "node_job_route.h"
 
 #include <daemon.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -1147,9 +1149,10 @@ struct Trials {
     explicit Trials(Daemon& daemon) : daemon(daemon) { daemon.service.SetDeviceCheck(check); }
 
     // What it tries when it is asked now
-    std::vector<std::string> Due(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {}) {
+    std::vector<std::string> Due(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {},
+                                 std::chrono::minutes later = {}) {
         tried.clear();
-        daemon.service.TryPathsWhenDue(refused);
+        daemon.service.TryPathsWhenDue(refused, std::chrono::steady_clock::now() + later);
         REQUIRE(Within(std::chrono::seconds(60), [&] { return !check.Now().running; }));
         return tried;
     }
@@ -1163,12 +1166,12 @@ struct Trials {
         daemon.service.TryPaths(all, [this](const cyxwiz::RouteQualificationRecord& path) -> std::optional<std::string> {
             tried.push_back(path.display_name);
             if (!known) return std::nullopt;
-            return path.display_name == "Card" ? card_fails : "";
+            return path.display_name == "Card" ? card_fails : processor_fails;
         });
     }
 
     Daemon& daemon;
-    std::string card_fails = "no card";
+    std::string card_fails = "no card", processor_fails;
     bool known = true;
     std::vector<std::string> tried;
     TempDir dir;
@@ -1203,7 +1206,14 @@ TEST_CASE("What jobs take is tried closed in once, while nobody has the machine"
     CHECK(trials.Due(kCardPath) == Names{"Card"});  // a job could not begin: the next one could not either
     CHECK(card().choice().is_enabled());
     daemon.reserved_until = 0;
-    CHECK(trials.Due().empty());  // not at once again
+    // Not at once again, and then less and less often
+    std::chrono::minutes at{0};
+    for (const int wait : {10, 20, 40, 80, 120, 120}) {
+        INFO(wait);
+        CHECK(trials.Due({}, at + std::chrono::minutes(wait - 1)).empty());
+        at += std::chrono::minutes(wait + 1);
+        CHECK(trials.Due({}, at) == Names{"Card"});
+    }
     CHECK(daemon.Status().node().state() != wire::NODE_STATE_CHECKING);
 
     trials.known = true;
@@ -1217,6 +1227,32 @@ TEST_CASE("What jobs take is tried closed in once, while nobody has the machine"
     CHECK(trials.Due(kCardPath).empty());
     CHECK(trials.All().empty());
     JobLimits().jobs_are_open = false;
+}
+
+TEST_CASE("Who has the machine waits only for what their next job takes", "[daemon_service][closed_in]") {
+    if (!core::kClosesJobsIn) return;
+    Checked machine(true);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    Trials trials(daemon);
+    auto lent = TheCard();
+    lent[1].set_is_enabled(true);
+    REQUIRE(daemon.Lend(lent, Token()).success());
+    daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
+    trials.card_fails.clear();
+    const auto next = NodeJobRoute();  // jobs take the processor here, as these tests do
+    REQUIRE(next);
+    REQUIRE(next->type == cyxwiz::DeviceType::CPU);
+    SECTION("it works, and the card's turn comes when nobody has the machine") {
+        CHECK(trials.Due(next) == Names{"Processor"});
+        CHECK(trials.Due({}, std::chrono::minutes(11)).empty());
+        daemon.reserved_until = 0;
+        CHECK(trials.Due({}, std::chrono::minutes(11)) == Names{"Card"});
+    }
+    SECTION("it does not, so that their next job takes the card") {
+        trials.processor_fails = "no processor";
+        CHECK(trials.Due(next) == Names{"Processor", "Card"});
+    }
 }
 
 TEST_CASE("What does not work closed in is lent by its owner's word only", "[daemon_service][closed_in]") {
@@ -1270,9 +1306,14 @@ TEST_CASE("What does not work closed in is lent by its owner's word only", "[dae
         CHECK_FALSE(core::LentOpen(cyxwiz::DeviceType::OPENCL, 0));
     }
     SECTION("it goes with the node's place") {
-        daemon.Ask(&Calls::SignOut);
+        // At once, also for who has the machine still
+        daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
+        if (GENERATE(true, false)) daemon.Ask(&Calls::SignOut);
+        else daemon.Ask(&Calls::DisconnectFromCentral);
         CHECK(memory.Get().devices[0].lent);
         CHECK_FALSE(memory.Get().devices[0].not_closed_in);
+        REQUIRE(core::GetLentPaths());
+        CHECK_FALSE(core::LentOpen(cyxwiz::DeviceType::OPENCL, 0));
     }
 }
 

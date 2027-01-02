@@ -193,16 +193,21 @@ TEST_CASE("A path that does not work closed in is used by its owner's word only"
         CHECK(open(choice) == 0);
         CHECK_FALSE(choice.only_open[0]);
     }
-    SECTION("and through the better one by its owner's word, which counts for all jobs on it") {
+    SECTION("and through the better one by its owner's word, which opens that one alone") {
         const auto choice = ResolveLentDevices({card(true), Processor(true)}, kTwoCards, cuda);
         CHECK(Paths(choice) == Named({{DeviceType::CUDA, 0}, {DeviceType::OPENCL, 0}, {DeviceType::OPENCL, 2}, {DeviceType::CPU, 0}}));
-        CHECK(open(choice) == 2);  // the processor's stay closed in
+        CHECK(open(choice) == 1);  // a job that takes OpenCL is closed in as before
         SetLentPaths(choice.paths);
         CHECK(LentOpen(DeviceType::CUDA, 0));
+        CHECK_FALSE(LentOpen(DeviceType::OPENCL, 0));
         CHECK_FALSE(LentOpen(DeviceType::CPU, 0));
         CHECK_FALSE(LentOpen(DeviceType::OPENCL, 1));  // not lent
-        SetLentPaths({});
+        EndLentOpen();
         CHECK_FALSE(LentOpen(DeviceType::CUDA, 0));
+        CHECK(GetLentPaths()->size() == 4);
+        SetLentPaths({});
+        EndLentOpen();
+        CHECK_FALSE(GetLentPaths());
     }
     SECTION("without a path that works it is not lent") {
         const auto choice = ResolveLentDevices({card(false), Processor(true)}, kTwoCards, both);

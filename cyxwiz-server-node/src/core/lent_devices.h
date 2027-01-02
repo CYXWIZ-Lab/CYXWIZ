@@ -84,8 +84,9 @@ std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered,
 
 // Which paths a choice of devices opens. A device is known by its name; of
 // several with one name the first is the first path of each backend, and so on.
-// A path that failed its trial opens only where the owner said so, and then jobs on that
-// device are not closed in; `trials` empty: this node closes no job in, or tried nothing.
+// A path that failed its trial opens only where the owner said so and no path of the device
+// works as well closed in; jobs on it are then not. `trials` empty: this node closes no job in,
+// or tried nothing.
 LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
                               const std::vector<cyxwiz::RouteQualificationRecord>& routes, const PathTrials& trials = {});
 
@@ -95,6 +96,9 @@ void SetLentPaths(std::vector<LentPath> paths);
 std::optional<std::vector<LentPath>> GetLentPaths();
 // Whether jobs on this path start without being closed in, by its owner's word
 bool LentOpen(cyxwiz::DeviceType type, int device_id);
+// That word is over, at once: others can get the machine after this, and who has it still may not
+// gain by it. A job on such a path cannot begin then.
+void EndLentOpen();
 
 // Why what the owner lent before cannot be lent now. No job gets in meanwhile:
 // it would train on a device its owner did not lend. Empty: nothing is in the

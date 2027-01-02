@@ -264,7 +264,9 @@ void UseDeviceOfNode(const nodejob::TrainingJob& job) {
     }
     const auto activation = cyxwiz::Device(type, id).ActivateExact(false);
     if (!activation.success) {
-        throw Refusal(cyxwiz::TrainingFailureKind::DeviceError,
+        // No memory left on it is told apart: the next job can find some
+        const bool full = cyxwiz::ClassifyTrainingFailure(activation.message) == cyxwiz::TrainingFailureKind::OutOfMemory;
+        throw Refusal(full ? cyxwiz::TrainingFailureKind::OutOfMemory : cyxwiz::TrainingFailureKind::DeviceError,
                       "the node's compute route could not be activated: " + activation.message);
     }
 }

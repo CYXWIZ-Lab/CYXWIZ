@@ -135,6 +135,7 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
                           : facts.jobs == 1 ? "One job is on this machine."
                                             : std::to_string(facts.jobs) + " jobs are on this machine.";
         }
+        if (facts.checking) status.text += " The node tries its device first, and no job gets in until that is done.";
         if (link.state == Link::NotAnswering || link.state == Link::NoSignInService) {
             status.text += " " + NotAnswering(facts, now) + (facts.jobs > 0 ? " The job goes on." : "");
         } else if (link.state == Link::SignInNeeded) {

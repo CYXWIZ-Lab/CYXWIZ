@@ -13,6 +13,7 @@
 #include "gui/ui_widgets.h"
 #include "ipc/job_messages.h"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -334,7 +335,13 @@ void SettingsPanel::Account() {
                                           ". Your name, your password and your devices are on the website.");
     Gap(12.0f);
     if (ui::SecondaryButton("Sign out", true, nullptr, ui::ButtonSize::Regular)) ImGui::OpenPopup(kSignOutDialog);
-    if (Agreed(kSignOutDialog, core::AskBeforeSignOut(ipc::ReadNodeStatus(status.node())), "Sign out")) node_.SignOut();
+    const auto& devices = node_.Answers().devices;
+    const bool has_open_devices = devices && std::any_of(devices->devices().begin(), devices->devices().end(), [](const auto& one) {
+        return one.choice().not_closed_in();
+    });
+    if (Agreed(kSignOutDialog, core::AskBeforeSignOut(ipc::ReadNodeStatus(status.node()), has_open_devices), "Sign out")) {
+        node_.SignOut();
+    }
     EndCard();
 }
 

@@ -450,6 +450,8 @@ TEST_CASE("A device that does not work closed in is lent by its owner's word onl
         Has(refused.err, "Jobs on Intel(R) Iris(R) Xe Graphics are closed in, through OpenCL.");
         card.set_closed_in_tried(false);
         Has(Ran(&node, {"lend", "gpu", "--not-closed-in"}).err, "Nothing is known against closing jobs in on Intel(R) Iris(R)");
+        card.clear_closed_in_path();
+        Has(Ran(&node, {"lend", "gpu", "--not-closed-in"}).err, "This node closes no jobs in, so Intel(R) Iris(R)");
         CHECK(node.lent.allocations().empty());
         CHECK(Ran(&node, {"lend", "gpu", "off", "--not-closed-in"}).code == cli::kWrongUse);
     }

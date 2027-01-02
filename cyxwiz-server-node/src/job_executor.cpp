@@ -141,15 +141,24 @@ std::optional<std::string> JobExecutor::TryPath(const ProcessDeviceSelection& pa
         return std::nullopt;
     }
     // The same without it: only when that works it is the closing in
-    start.closed_in.reset();
-    const auto open = TryOut(start, give_up, &trial);
+    auto without = start;
+    without.closed_in.reset();
+    const auto open = TryOut(without, give_up, &trial);
     if (give_up && give_up()) return std::nullopt;
     if (!open.why.empty()) {
         spdlog::warn("A small training does not run on {} now, closed in or not: {}", name, open.why);
         return std::nullopt;
     }
-    spdlog::warn("Jobs on {} cannot be closed in: {}. Its log: {}", name, closed.why, PathText(failed_check_log_));
-    return closed.why;
+    // And once more: another program may have had the card the first time
+    const auto again = TryOut(start, give_up, &trial);
+    if (give_up && give_up()) return std::nullopt;
+    if (again.why.empty() || again.says_nothing) {
+        spdlog::warn("Jobs on {} could not be closed in the first time ({}); the second time: {}", name, closed.why,
+                     again.why.empty() ? "a small training ran there" : again.why);
+        return again.why.empty() ? std::optional<std::string>(again.why) : std::nullopt;
+    }
+    spdlog::warn("Jobs on {} cannot be closed in: {}. Its log: {}", name, again.why, PathText(failed_check_log_));
+    return again.why;
 }
 
 std::optional<ProcessDeviceSelection> JobExecutor::TakeRefusedPath() {

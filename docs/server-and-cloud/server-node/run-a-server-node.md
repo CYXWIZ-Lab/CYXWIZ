@@ -312,6 +312,8 @@ devices. It remembers the answer, and tries again only with another driver, with
 of the node, or when a job could not begin there. The state is then "Checking devices", and no job gets
 in meanwhile. When another program has the card, or memory or the disk is full, the device is not
 blamed: it stays lent, and the node tries again 10 minutes later, and then less and less often.
+While somebody has the machine reserved, the node tries only after a job of theirs could not begin, and
+only what their next job would use.
 
 The **Devices** page and `cyxwiz-node devices` say what came of it:
 

@@ -3695,7 +3695,8 @@ TEST_CASE("The node finds out whether jobs train on a path when they are closed 
             std::optional<std::string> why;
         };
         const auto c = GENERATE(values<Case>({{"works", ""}, {"fails-closed-in", "the card cannot be opened"},
-                                              {"never-trains", std::nullopt}, {"has-no-memory-closed-in", std::nullopt}}));
+                                              {"never-trains", std::nullopt}, {"has-no-memory-closed-in", std::nullopt},
+                                              {"says-no-memory-closed-in", std::nullopt}, {"works-the-second-time", ""}}));
         INFO(c.name);
         const auto program = fs::path(CYXWIZ_MISBEHAVING_NODE_JOB).replace_filename(std::string(c.name) + ".exe");
         fs::remove(program);
@@ -3703,10 +3704,11 @@ TEST_CASE("The node finds out whether jobs train on a path when they are closed 
         CHECK(MakeExecutor(program)->TryPath({cyxwiz::DeviceType::CPU, 0}) == c.why);
         // What failed can be read, and only that
         const auto logs = std::distance(fs::directory_iterator(root / "logs"), fs::directory_iterator());
-        CHECK(logs == (c.why == std::optional<std::string>("") ? 0 : 1));
+        CHECK(logs == (std::string(c.name) == "works" ? 0 : 1));
         CHECK(MakeExecutor(program)->TryPath({cyxwiz::DeviceType::CPU, 0}, [] { return true; }) == std::nullopt);  // the node stops
         CHECK(fs::is_empty(root / "containers"));
         fs::remove(program);
+        fs::remove(fs::path(program).replace_filename("the-card-is-free.dll"));
     }
     SECTION("a full disk says nothing of a device") {
         const auto look = cyxwiz::servernode::LookAtDisk();

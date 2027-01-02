@@ -210,6 +210,11 @@ TEST_CASE("A node that only tries whether jobs can be closed in says that", "[no
     const auto status = StatusOf(facts, kNow);
     CHECK(status.state == NodeState::Checking);
     CHECK(Says(status.text, "can be closed in. No job gets in until it knows. Now: Card: a job closed in"));
+
+    facts.reserved_until = kNow + 600;  // a job of whoever has it could not begin
+    const auto reserved = StatusOf(facts, kNow);
+    CHECK(reserved.state == NodeState::Training);
+    CHECK(Says(reserved.text, "waits for a job. The node tries its device first, and no job gets in until that is done."));
 }
 
 TEST_CASE("A node says on which device jobs are not closed in, and which it left out", "[node_status]") {

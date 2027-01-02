@@ -752,6 +752,9 @@ private:
             throw Refused{device.closed_in_tried()
                               ? "Jobs on " + name + " are closed in, through " + device.closed_in_path() +
                                     ". No other path of it would be better."
+                          : device.closed_in_path().empty()
+                              ? "This node closes no jobs in, so " + name + " needs no --not-closed-in: on every device they have "
+                                "all the rights of its account."
                               : "Nothing is known against closing jobs in on " + name + ", so it needs no --not-closed-in."};
         }
         choice.set_not_closed_in(options_.not_closed_in);

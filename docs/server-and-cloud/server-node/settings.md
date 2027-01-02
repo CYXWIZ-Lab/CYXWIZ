@@ -30,7 +30,9 @@ click **Apply**:
 - **Which path.** A job takes the path you prefer for this machine
   (**Preferences > Devices** in the Engine) when you lend that device.
   Otherwise it takes the path the Engine would recommend on what you lend: a
-  graphics card before the processor, the fastest verified path first.
+  graphics card before the processor, the fastest verified path first. On Windows
+  a path [that does not work closed in](run-a-server-node.md#devices-that-do-not-work-closed-in)
+  is left out, unless you say that jobs may use it all the same.
 - **Only checked devices.** A device that has not passed this machine's
   device check cannot be lent; **Apply** names it. Check it with
   `cyxwiz-node check-devices`, or switch it off. The same goes for a path that
@@ -215,7 +217,8 @@ On Windows a job's program is closed in: it gets to its own folders and to littl
   and the node goes on. This is the memory of the computer, not a card's own. The processor, and a
   graphics chip without memory of its own, work in it too: a job there may take what you lend of
   that device and 1 GB, when that is more. The processor is lent with all its memory today, so
-  `jobs.memory_mb` holds only for jobs on a graphics card.
+  `jobs.memory_mb` holds only for jobs on a graphics card. The node remembers which card does not work
+  closed in, so check the devices again after you change this limit.
 - **Disk.** While a job trains, the node looks every 2 seconds at its checkpoints, its model, its
   log and what it compiled; among very many files it looks less often. A job with more than
   `jobs.disk_gb` of them ends, and they are deleted. When the disk has only left what the node keeps

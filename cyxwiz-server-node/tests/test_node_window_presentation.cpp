@@ -744,7 +744,9 @@ TEST_CASE("Nobody loses a job, a reservation or a sign-in without a question", "
     CHECK(AskBeforeLendingNothing(status()).empty());
     CHECK(AskBeforeOtherServer(status(), "cloud.example.com") ==
           "The node signs out of cloud.example.com and starts again. Then you sign in at the new server.");
-    CHECK_FALSE(Says(AskBeforeSignOut(status()), "reputation"));
+    CHECK_FALSE(Says(AskBeforeSignOut(status(), false), "reputation"));
+    CHECK(Says(AskBeforeSignOut(status(), false), "stays chosen for the next sign-in."));
+    CHECK(Says(AskBeforeSignOut(status(), true), "for the next sign-in, but for devices on which jobs are not closed in."));
     CHECK(AskBeforeStop(status(), When::ByHand, 0) == "Nobody can reserve this machine until the node is started again.");
 
     const auto lost = [&] {
@@ -752,7 +754,7 @@ TEST_CASE("Nobody loses a job, a reservation or a sign-in without a question", "
         const auto server = AskBeforeOtherServer(status(), "cloud.example.com");
         CHECK(Says(stop, "the person who sent the job is told"));
         CHECK(Says(server, "signs out of cloud.example.com"));
-        for (const auto& question : {stop, server, AskBeforeSignOut(status()), AskBeforeLendingNothing(status())}) {
+        for (const auto& question : {stop, server, AskBeforeSignOut(status(), false), AskBeforeLendingNothing(status())}) {
             INFO(question);
             CHECK(Says(question, "Somebody uses this machine now"));
             CHECK(Says(question, cost));

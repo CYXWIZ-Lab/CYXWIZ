@@ -248,6 +248,17 @@ int main(int argc, char** argv) {
             StayForever();
         }
         if (name == "has-no-memory-closed-in" && IsClosedIn()) std::_Exit(kJobExitNoMemory);
+        if (name == "says-no-memory-closed-in" && IsClosedIn()) {
+            SayEnd(nodejob::Ended::FAILED, 4, "the card is out of memory");
+            StayForever();
+        }
+        // Another program had the card until the control ran: that one leaves a sign that the next can see
+        const auto sign = fs::path(argv[0]).replace_filename("the-card-is-free.dll");
+        if (name == "works-the-second-time" && IsClosedIn() && !fs::exists(sign)) {
+            SayEnd(nodejob::Ended::FAILED, 1, "the card cannot be opened");
+            StayForever();
+        }
+        if (name == "works-the-second-time" && !IsClosedIn()) std::ofstream(sign) << "free";
         message.mutable_route_active();
         Say(message);
         message.mutable_started()->set_epochs(1);

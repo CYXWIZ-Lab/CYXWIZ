@@ -114,7 +114,8 @@ public:
     // Every few seconds: starts that on the thread of the device check, once nobody has the machine.
     // When it is not known after it, again in ten minutes, and then less and less often. `refused`: on
     // this path a closed-in job could not begin, so what was tried before says nothing any more.
-    void TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {});
+    void TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {},
+                         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     // After a start and before any port opens, so that no job gets in on another
     // device: lends what was lent before, and offers it when the node took part
@@ -227,8 +228,8 @@ private:
     // closed in goes where nothing needs it any more.
     std::string Lend(std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
                      std::string* next_step = nullptr, bool as_before = false);
-    // A path that jobs take and nobody has tried closed in
-    std::optional<cyxwiz::RouteQualificationRecord> PathToTry();
+    // A path that jobs take and nobody has tried closed in. `next_job`: only the one that the next job takes
+    std::optional<cyxwiz::RouteQualificationRecord> PathToTry(bool next_job = false);
     // Who keeps the devices from being checked now, in a sentence; empty: nobody. It counts only with
     // new jobs already kept out. `also_reserved`: a reservation without a job does not. `wait`: for a
     // job that is just coming in

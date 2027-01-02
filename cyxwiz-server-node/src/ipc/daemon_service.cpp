@@ -893,7 +893,7 @@ std::vector<core::ChosenDevice> DaemonServiceImpl::FindDevices() const {
     return found;
 }
 
-std::optional<cyxwiz::RouteQualificationRecord> DaemonServiceImpl::PathToTry() {
+std::optional<cyxwiz::RouteQualificationRecord> DaemonServiceImpl::PathToTry(bool next_job) {
     const auto lent = core::GetLentPaths();
     const auto memory = memory_.Get();
     if (!lent || !memory.takes_part || !CanTryPaths()) return std::nullopt;
@@ -902,7 +902,7 @@ std::optional<cyxwiz::RouteQualificationRecord> DaemonServiceImpl::PathToTry() {
     if (const auto route = NodeJobRoute()) taken.push_back(*route);
     std::set<std::size_t> devices;
     for (const auto& path : *lent) {
-        if (devices.insert(path.device).second) taken.push_back({path.type, path.device_id});
+        if (!next_job && devices.insert(path.device).second) taken.push_back({path.type, path.device_id});
     }
     const auto machine = Capability();
     const auto trials = core::TrialsOf(*machine, memory.trials);
@@ -938,14 +938,15 @@ void DaemonServiceImpl::TryPaths(bool all, const TryPath& try_path) {
     }
     GoOn();
     while (known) {
-        const auto path = PathToTry();
+        const auto path = PathToTry(HeldUntil(false) > static_cast<std::int64_t>(std::time(nullptr)));  // it is the renter's time
         if (!path) break;
         try_one(*path);
         GoOn();  // without it jobs take another one, perhaps
     }
 }
 
-void DaemonServiceImpl::TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused) {
+void DaemonServiceImpl::TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused,
+                                        std::chrono::steady_clock::time_point now) {
     using namespace std::chrono_literals;
     if (refused) {
         memory_.Change([&](core::NodeMemory& memory) { core::Forget(memory.trials, refused->type, refused->device_id); });
@@ -959,7 +960,6 @@ void DaemonServiceImpl::TryPathsWhenDue(const std::optional<cyxwiz::ProcessDevic
         job_was_refused_ = false;
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
     if (device_check_->Now().running) {
         next_try_ = std::max(next_try_, now + try_wait_);  // it counts from the end
     } else if (now >= next_try_ && WhoHasIt(job_was_refused_, false).empty() &&  // without keeping jobs out yet

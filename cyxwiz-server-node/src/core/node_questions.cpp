@@ -61,10 +61,10 @@ std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& serv
            "Then you sign in at the new server.";
 }
 
-std::string AskBeforeSignOut(const NodeStatus& node) {
+std::string AskBeforeSignOut(const NodeStatus& node, bool has_open_devices) {
     return (node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) + " " : "") +
            "Nobody can reserve this machine any more, and it leaves the devices of your account. What you lend stays chosen "
-           "for the next sign-in.";
+           "for the next sign-in" + (has_open_devices ? ", but for devices on which jobs are not closed in." : ".");
 }
 
 std::string AskBeforeLendingNothing(const NodeStatus& node) {

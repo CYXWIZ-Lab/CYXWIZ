@@ -194,8 +194,8 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     for (const auto& [route, device] : usable) {
         const auto& lent = offered[device];
         // Its best path decides: while that one works closed in, its owner's word changes nothing
-        const bool open = choice.best[device] ? choice.best[device]->open : fails(*route);
-        if (!open && fails(*route)) continue;
+        const bool open = fails(*route);
+        if (open && choice.best[device] && !choice.best[device]->open) continue;
         LentPath path{route->type, route->device_id, lent.gpu, 0, static_cast<std::size_t>(device), open};
         if (lent.gpu && lent.memory_total_mb > 0) {
             if (lent.memory_lent_mb == 0) {
@@ -240,6 +240,12 @@ bool LentOpen(cyxwiz::DeviceType type, int device_id) {
     return g_paths && std::any_of(g_paths->begin(), g_paths->end(), [&](const LentPath& path) {
         return path.open && path.type == type && path.device_id == device_id;
     });
+}
+
+void EndLentOpen() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_paths) return;
+    for (auto& path : *g_paths) path.open = false;
 }
 
 void SetLentProblem(std::string problem) {
