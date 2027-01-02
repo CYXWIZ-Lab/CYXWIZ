@@ -2,6 +2,7 @@
 #include "language_node_types.h"
 #include "node_metadata_registry.h"
 #include "graph_node_factory.h"
+#include "node_value_reader.h"
 #include "sha256_digest.h"
 #include <charconv>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 namespace cyxwiz::language_graph {
 namespace {
 using ::gui::CreateGraphNode;
@@ -24,9 +26,15 @@ using Nodes = std::vector<MLNode>;
 template <class T> T Number(const MLNode &n, const char *key, T lo, T hi) {
   auto &v = n.parameters.at(key);
   T x{};
-  auto parsed = std::from_chars(v.data(), v.data() + v.size(), x);
-  Require(parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size() &&
-              std::isfinite(double(x)) && x >= lo && x <= hi,
+  bool read;
+  if constexpr (std::is_floating_point_v<T>) {
+    // Apple's libc++ has no floating from_chars before macOS 26.
+    read = ReadNodeNumber(v, x);
+  } else {
+    auto parsed = std::from_chars(v.data(), v.data() + v.size(), x);
+    read = parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size();
+  }
+  Require(read && std::isfinite(double(x)) && x >= lo && x <= hi,
           std::string("Check ") + key + " (" + std::to_string(lo) + " to " +
               std::to_string(hi) + ").");
   return x;
