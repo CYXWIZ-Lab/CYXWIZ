@@ -12,7 +12,7 @@
 #include <cmath>
 #include <ctime>
 
-namespace daemon = cyxwiz::daemon;
+namespace wire = cyxwiz::daemon;
 using namespace cyxwiz::servernode::core;
 
 namespace {
@@ -26,10 +26,10 @@ std::int64_t Evening() {
 const std::int64_t kNow = Evening();
 constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
 
-daemon::NodeDevice Device(bool gpu, const char* name, bool lent, int total, int given) {
-    daemon::NodeDevice device;
+wire::NodeDevice Device(bool gpu, const char* name, bool lent, int total, int given) {
+    wire::NodeDevice device;
     auto& choice = *device.mutable_choice();
-    choice.set_device_type(gpu ? daemon::DEVICE_TYPE_GPU : daemon::DEVICE_TYPE_CPU);
+    choice.set_device_type(gpu ? wire::DEVICE_TYPE_GPU : wire::DEVICE_TYPE_CPU);
     choice.set_device_name(name);
     choice.set_is_enabled(lent);
     if (gpu) {
@@ -42,7 +42,7 @@ daemon::NodeDevice Device(bool gpu, const char* name, bool lent, int total, int 
         choice.set_cores_total(total);
         choice.set_cores_allocated(given);
     }
-    device.set_check(daemon::DEVICE_CHECK_PASSED);
+    device.set_check(wire::DEVICE_CHECK_PASSED);
     return device;
 }
 
@@ -50,12 +50,12 @@ daemon::NodeDevice Device(bool gpu, const char* name, bool lent, int total, int 
 void Set(NodeAnswers& answers, const NodeFacts& facts) {
     const auto status = StatusOf(facts, kNow);
     auto& node = *answers.status.mutable_node();
-    node.set_state(static_cast<daemon::NodeState>(static_cast<int>(status.state) + 1));
+    node.set_state(static_cast<wire::NodeState>(static_cast<int>(status.state) + 1));
     node.set_title(status.title);
     node.set_text(status.text);
     node.set_next_step(status.next_step);
     node.set_since(status.since);
-    node.set_step(static_cast<daemon::NodeStep>(status.step));
+    node.set_step(static_cast<wire::NodeStep>(status.step));
     node.set_reserved_until(status.reserved_until);
     node.set_offline(status.offline);
     node.set_notice(status.notice);
@@ -91,7 +91,7 @@ NodeAnswers Laptop(const NodeFacts& facts) {
     answers.node = NodeAnswers::Node::Answers;
     answers.answered_at = kNow;
     answers.status.set_central_server(facts.server);
-    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTED);
+    answers.status.set_central_server_status(wire::CONNECTION_STATUS_CONNECTED);
     answers.status.set_machine_known(true);
     answers.status.set_machine_name("Office laptop");
     auto& metrics = *answers.status.mutable_metrics();
@@ -664,7 +664,7 @@ TEST_CASE("Signed out", "[window]") {
     facts.signed_in = false;
     facts.link = {};
     auto answers = Laptop(facts);
-    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_DISCONNECTED);
+    answers.status.set_central_server_status(wire::CONNECTION_STATUS_DISCONNECTED);
     CHECK(ShowNode(answers, kNow).signed_out);
 
     SignInNow sign_in;
@@ -801,7 +801,7 @@ TEST_CASE("A sign-in that ended says why", "[window]") {
     facts.signed_in = false;
     facts.link = {ServerLink::State::SignInNeeded, "this machine was removed from its account", kNow};
     auto answers = Laptop(facts);
-    answers.status.set_central_server_status(daemon::CONNECTION_STATUS_AUTH_REQUIRED);
+    answers.status.set_central_server_status(wire::CONNECTION_STATUS_AUTH_REQUIRED);
     auto card = ShowSignIn(answers, {}, false, kNow);
     REQUIRE(card.notice);
     CHECK(Says(card.notice->text, "This machine was removed from its account."));
@@ -844,15 +844,15 @@ TEST_CASE("Only an address of the web is opened in the browser", "[window]") {
 }
 
 TEST_CASE("What is known of the server reads the same everywhere", "[words]") {
-    daemon::GetStatusResponse status;
+    wire::GetStatusResponse status;
     CHECK(ServerWords(status).empty());
     status.set_central_server("https://cloud.example.com:443");
     CHECK(ServerWords(status) == "cloud.example.com");
-    status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTED);
+    status.set_central_server_status(wire::CONNECTION_STATUS_CONNECTED);
     CHECK(ServerWords(status) == "cloud.example.com, answers");
-    status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTING);
+    status.set_central_server_status(wire::CONNECTION_STATUS_CONNECTING);
     CHECK(ServerWords(status) == "cloud.example.com, does not answer");
-    status.mutable_node()->set_state(daemon::NODE_STATE_CONNECTING);
+    status.mutable_node()->set_state(wire::NODE_STATE_CONNECTING);
     CHECK(ServerWords(status) == "cloud.example.com, has not answered yet");
 }
 
@@ -862,11 +862,11 @@ namespace {
 
 constexpr std::uint64_t kMegabyte = 1024ull * 1024;
 
-daemon::ServedModel& Flowers(daemon::ListModelsResponse& served) {
+wire::ServedModel& Flowers(wire::ListModelsResponse& served) {
     auto& model = *served.add_models();
     model.set_id("model-1");
     model.set_name("Flowers, image classifier");
-    model.set_state(daemon::MODEL_STATE_ANSWERS);
+    model.set_state(wire::MODEL_STATE_ANSWERS);
     model.set_format("cyxmodel");
     model.set_runs_on("Intel Iris Xe Graphics");
     model.set_memory_bytes(412 * kMegabyte);
@@ -882,8 +882,8 @@ daemon::ServedModel& Flowers(daemon::ListModelsResponse& served) {
     return model;
 }
 
-daemon::ListModelsResponse Serving() {
-    daemon::ListModelsResponse served;
+wire::ListModelsResponse Serving() {
+    wire::ListModelsResponse served;
     served.set_serving(true);
     served.set_address("http://localhost:8082/v1/predict");
     served.set_only_this_machine(true);
@@ -898,7 +898,7 @@ TEST_CASE("What the node serves, and the memory that models and jobs share", "[m
     auto& houses = *served.add_models();
     houses.set_id("model-2");
     houses.set_name("House prices");
-    houses.set_state(daemon::MODEL_STATE_FAILED);
+    houses.set_state(wire::MODEL_STATE_FAILED);
     houses.set_problem("It uses a plugin node that this node does not have. Serve it from the Engine instead.");
     auto& room = *served.add_rooms();
     room.set_device("Intel Iris Xe Graphics");
@@ -949,7 +949,7 @@ TEST_CASE("What the node serves, and the memory that models and jobs share", "[m
     flowers.set_requests(0);
     page = ShowModels(served, true, kNow);
     CHECK(page.models[0].facts.back() == std::pair<std::string, std::string>{"Requests", "none yet"});
-    flowers.set_state(daemon::MODEL_STATE_LOADING);
+    flowers.set_state(wire::MODEL_STATE_LOADING);
     served.set_only_this_machine(false);
     page = ShowModels(served, true, kNow);
     CHECK(page.models[0].state == "loads");
@@ -972,7 +972,7 @@ TEST_CASE("No model is served", "[models]") {
     CHECK(page.text == "Serving models is switched off in the settings.");
     CHECK(page.first == "Switch on \"Serve models\" in the settings first.");
 
-    daemon::ListModelsResponse kept_from_it;  // it is switched on
+    wire::ListModelsResponse kept_from_it;  // it is switched on
     kept_from_it.set_problem("A port for the models is not free: 8082, the one programs use (network.http_api_port).");
     page = ShowModels(kept_from_it, true, kNow);
     CHECK(page.text == "This node serves no models: " + kept_from_it.problem());
@@ -1018,7 +1018,7 @@ TEST_CASE("The example is a command that works as it is", "[models]") {
     CHECK(ExampleCommand(model, address, false) ==
           "curl -s http://localhost:8082/v1/completions -H 'Content-Type: application/json' -d "
           R"('{"model": "Flowers", "prompt": "Once upon a time", "max_tokens": 32}')");
-    model.set_state(daemon::MODEL_STATE_FAILED);
+    model.set_state(wire::MODEL_STATE_FAILED);
     CHECK(ExampleCommand(model, address, false).empty());
 }
 

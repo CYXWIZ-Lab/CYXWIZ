@@ -16,9 +16,9 @@
 #include <thread>
 
 using namespace std::chrono_literals;
-namespace daemon = cyxwiz::daemon;
+namespace wire = cyxwiz::daemon;
 
-struct FakeNode : daemon::DaemonService::Service {
+struct FakeNode : wire::DaemonService::Service {
     explicit FakeNode(int at = 0) {
         grpc::ServerBuilder builder;
         builder.AddListeningPort("127.0.0.1:" + std::to_string(at), grpc::InsecureServerCredentials(), &port);
@@ -39,12 +39,12 @@ struct FakeNode : daemon::DaemonService::Service {
         }
     }
 
-    grpc::Status GetStatus(grpc::ServerContext* context, const daemon::GetStatusRequest*, daemon::GetStatusResponse* response) override {
+    grpc::Status GetStatus(grpc::ServerContext* context, const wire::GetStatusRequest*, wire::GetStatusResponse* response) override {
         ++statuses;
         Wait(context, slow.load());
-        response->mutable_node()->set_state(signed_out ? daemon::NODE_STATE_SIGNED_OUT
-                                            : offline  ? daemon::NODE_STATE_OFFLINE
-                                                       : daemon::NODE_STATE_ONLINE);
+        response->mutable_node()->set_state(signed_out ? wire::NODE_STATE_SIGNED_OUT
+                                            : offline  ? wire::NODE_STATE_OFFLINE
+                                                       : wire::NODE_STATE_ONLINE);
         response->mutable_node()->set_title(offline ? "Offline, by your choice" : "Online, free");
         response->set_uptime_seconds(uptime);
         response->set_active_deployments(served);
@@ -52,13 +52,13 @@ struct FakeNode : daemon::DaemonService::Service {
         response->mutable_metrics()->set_cpu_usage(processor);
         return grpc::Status::OK;
     }
-    grpc::Status GetDevices(grpc::ServerContext*, const daemon::GetDevicesRequest*, daemon::GetDevicesResponse* response) override {
+    grpc::Status GetDevices(grpc::ServerContext*, const wire::GetDevicesRequest*, wire::GetDevicesResponse* response) override {
         ++devices;
         if (!lists_work) return Older();
         response->add_devices()->mutable_choice()->set_device_name("Fast Card");
         return grpc::Status::OK;
     }
-    grpc::Status ListJobs(grpc::ServerContext*, const daemon::ListJobsRequest* request, daemon::ListJobsResponse* response) override {
+    grpc::Status ListJobs(grpc::ServerContext*, const wire::ListJobsRequest* request, wire::ListJobsResponse* response) override {
         ++jobs;
         jobs_limit = request->limit();
         if (!lists_work) return Older();
@@ -66,11 +66,11 @@ struct FakeNode : daemon::DaemonService::Service {
             auto& job = *response->add_jobs();
             job.set_id("job-" + std::to_string(i));
             job.set_model_name("Flowers, image classifier");
-            job.set_status(daemon::JOB_STATUS_COMPLETED);
+            job.set_status(wire::JOB_STATUS_COMPLETED);
         }
         return grpc::Status::OK;
     }
-    grpc::Status ListModels(grpc::ServerContext*, const daemon::ListModelsRequest*, daemon::ListModelsResponse* response) override {
+    grpc::Status ListModels(grpc::ServerContext*, const wire::ListModelsRequest*, wire::ListModelsResponse* response) override {
         ++models;
         if (!lists_work) return Older();
         response->set_serving(true);
@@ -79,11 +79,11 @@ struct FakeNode : daemon::DaemonService::Service {
             auto& model = *response->add_models();
             model.set_id("model-" + std::to_string(i));
             model.set_name("Flowers, small");
-            model.set_state(daemon::MODEL_STATE_ANSWERS);
+            model.set_state(wire::MODEL_STATE_ANSWERS);
         }
         return grpc::Status::OK;
     }
-    grpc::Status SetOffline(grpc::ServerContext* context, const daemon::SetOfflineRequest* request, daemon::SetOfflineResponse* response) override {
+    grpc::Status SetOffline(grpc::ServerContext* context, const wire::SetOfflineRequest* request, wire::SetOfflineResponse* response) override {
         Wait(context, slow_offline.load());
         if (!refusal.empty()) {
             response->set_error_message(refusal);
@@ -93,12 +93,12 @@ struct FakeNode : daemon::DaemonService::Service {
         response->set_success(true);
         return grpc::Status::OK;
     }
-    grpc::Status GetConfig(grpc::ServerContext*, const daemon::GetConfigRequest*, daemon::GetConfigResponse* response) override {
+    grpc::Status GetConfig(grpc::ServerContext*, const wire::GetConfigRequest*, wire::GetConfigResponse* response) override {
         std::lock_guard<std::mutex> lock(mutex);
         *response = file;
         return grpc::Status::OK;
     }
-    grpc::Status SetConfig(grpc::ServerContext*, const daemon::SetConfigRequest* request, daemon::SetConfigResponse* response) override {
+    grpc::Status SetConfig(grpc::ServerContext*, const wire::SetConfigRequest* request, wire::SetConfigResponse* response) override {
         std::lock_guard<std::mutex> lock(mutex);
         ++saves;
         settings = *request;
@@ -115,7 +115,7 @@ struct FakeNode : daemon::DaemonService::Service {
         return save_answers ? grpc::Status::OK : grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, "");
     }
     // Has as many lines as `log_lines` says, numbered as the node does it
-    grpc::Status GetLogs(grpc::ServerContext*, const daemon::GetLogsRequest* request, daemon::GetLogsResponse* response) override {
+    grpc::Status GetLogs(grpc::ServerContext*, const wire::GetLogsRequest* request, wire::GetLogsResponse* response) override {
         logs_after = static_cast<int>(request->after());
         for (int number = std::max(static_cast<int>(request->after()), log_lines - request->limit()) + 1; number <= log_lines; ++number) {
             auto& line = *response->add_entries();
@@ -125,32 +125,32 @@ struct FakeNode : daemon::DaemonService::Service {
         }
         return grpc::Status::OK;
     }
-    grpc::Status Restart(grpc::ServerContext*, const daemon::RestartRequest*, daemon::RestartResponse* response) override {
+    grpc::Status Restart(grpc::ServerContext*, const wire::RestartRequest*, wire::RestartResponse* response) override {
         ++restarts;
         response->set_success(refusal.empty());
         return grpc::Status::OK;
     }
-    grpc::Status Shutdown(grpc::ServerContext*, const daemon::ShutdownRequest*, daemon::ShutdownResponse* response) override {
+    grpc::Status Shutdown(grpc::ServerContext*, const wire::ShutdownRequest*, wire::ShutdownResponse* response) override {
         ++stops;
         const auto& why = stop_refusal.empty() ? refusal : stop_refusal;
         response->set_success(why.empty());
         response->set_error_message(why);
         return grpc::Status::OK;
     }
-    grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* response) override {
+    grpc::Status SignOut(grpc::ServerContext*, const wire::SignOutRequest*, wire::SignOutResponse* response) override {
         signed_out = true;
         response->set_problem(sign_out_problem);
         return grpc::Status::OK;
     }
-    grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* request, daemon::SignInResponse* response) override {
+    grpc::Status SignIn(grpc::ServerContext*, const wire::SignInRequest* request, wire::SignInResponse* response) override {
         ++passwords;
         response->set_success(request->password() == "right");
         if (!response->success()) response->set_error_message("The email or the password is wrong.");
         return grpc::Status::OK;
     }
-    grpc::Status SignInWithCode(grpc::ServerContext* context, const daemon::SignInWithCodeRequest*,
-                                grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override {
-        daemon::SignInWithCodeUpdate update;
+    grpc::Status SignInWithCode(grpc::ServerContext* context, const wire::SignInWithCodeRequest*,
+                                grpc::ServerWriter<wire::SignInWithCodeUpdate>* writer) override {
+        wire::SignInWithCodeUpdate update;
         if (no_codes) {
             update.mutable_end()->set_no_codes(true);
             update.mutable_end()->set_error_message("This CyxWiz service has no codes to sign in with.");
@@ -172,13 +172,13 @@ struct FakeNode : daemon::DaemonService::Service {
         return grpc::Status::OK;
     }
 
-    daemon::GetConfigResponse File() {
+    wire::GetConfigResponse File() {
         std::lock_guard<std::mutex> lock(mutex);
         return file;
     }
     static grpc::Status Older() { return {grpc::StatusCode::UNIMPLEMENTED, ""}; }
-    static daemon::GetConfigResponse FirstSettings() {
-        daemon::GetConfigResponse settings;
+    static wire::GetConfigResponse FirstSettings() {
+        wire::GetConfigResponse settings;
         settings.set_node_name("Laptop");
         settings.set_max_concurrent_jobs(2);
         settings.set_log_level("debug");
@@ -201,6 +201,6 @@ struct FakeNode : daemon::DaemonService::Service {
     std::string code_page = "https://cloud.example.com/device";
     std::string problem;  // what does not work with the settings that were saved
     std::mutex mutex;     // of the next two
-    daemon::GetConfigResponse file = FirstSettings();
-    daemon::SetConfigRequest settings;  // of the last Save
+    wire::GetConfigResponse file = FirstSettings();
+    wire::SetConfigRequest settings;  // of the last Save
 };

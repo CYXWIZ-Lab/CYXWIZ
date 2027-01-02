@@ -386,7 +386,7 @@ TEST_CASE("The owner says whether others may have the machine beside their own w
 }
 
 TEST_CASE("The settings of the node and the changes of its owner meet", "[window_pages]") {
-    daemon::GetConfigResponse were;
+    wire::GetConfigResponse were;
     were.set_node_name("Laptop");
     were.set_region("Berlin");
     were.set_max_concurrent_jobs(2);
@@ -429,7 +429,7 @@ TEST_CASE("A frame that looks the same is known as such", "[window_pages]") {
 TEST_CASE("The logs ask for the new lines only", "[window_pages]") {
     SECTION("the lines") {
         const auto answer = [](std::uint64_t from, std::uint64_t to) {
-            daemon::GetLogsResponse lines;
+            wire::GetLogsResponse lines;
             for (auto number = from; number <= to; ++number) lines.add_entries()->set_number(number);
             return lines;
         };
