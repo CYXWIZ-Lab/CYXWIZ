@@ -26,7 +26,9 @@ rules that keep it so:
    say the GPU lock is held, and the C++ switch, the Python switch and the
    ctest rules (cmake/CyxWizTestDeviceSwitchRules.cmake.in, which hide the
    same stacks for every test's processes, a shipped program's included)
-   hide the same stacks the same way for each value.
+   hide the same stacks the same way for each value. One other place names
+   the first two: a server node, which hides the cards a job does not train
+   on in the environment of that job's own program, and its tests.
 
 What it cannot see: a test that selects a GPU backend itself. That is caught
 at run time: with the switch at cpu the GPU stacks are hidden, so asking for
@@ -51,6 +53,10 @@ SOURCE_FOLDERS = ['cyxwiz-engine', 'cyxwiz-backend', 'cyxwiz-server-node', 'test
 CPP_SUFFIXES = {'.cpp', '.h', '.hpp', '.cc', '.cxx', '.inl'}
 VARIABLE = 'CYXWIZ_TEST_ARRAYFIRE_BACKEND'
 SWITCH_ONLY = ['CUDA_VISIBLE_DEVICES', 'AF_OPENCL_DEVICE_TYPE', 'ONEAPI_DEVICE_SELECTOR', 'CYXWIZ_TEST_GPU_LOCK_HELD']
+# A server node sets these for a job's program, and its tests read them back.
+NODE_JOB_VARIABLES = ('CUDA_VISIBLE_DEVICES', 'AF_OPENCL_DEVICE_TYPE')
+NODE_JOB_FILES = ('cyxwiz-server-node/src/job_program.cpp', 'cyxwiz-server-node/tests/misbehaving_node_job.cpp',
+                  'cyxwiz-server-node/tests/test_job_execution_service.cpp')
 TEST_EXECUTABLE = re.compile(r'^(test|bench|benchmark|tool)_')
 CPP_READ = re.compile(r'getenv\s*\(\s*"' + VARIABLE + '"')
 # os.environ.get("X"), os.environ["X"] (not an assignment), os.getenv("X")
@@ -187,6 +193,8 @@ def main():
                     else 'pycyxwiz_test_env (test_device_switch, import_pycyxwiz)')
             problems.append(f'{rel}:{line_of(code, match.start())}: reads {VARIABLE} itself; ask {asks}')
         for variable in SWITCH_ONLY:
+            if rel in NODE_JOB_FILES and variable in NODE_JOB_VARIABLES:
+                continue
             for match in re.finditer(r'\b' + variable + r'\b', code):
                 problems.append(f'{rel}:{line_of(code, match.start())}: names {variable}, which only the test '
                                 'device switch sets (it hides the GPU stacks the switch does not name)')
