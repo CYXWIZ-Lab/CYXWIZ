@@ -542,7 +542,7 @@ void TestPictureListedTwice(const fs::path& root) {
 struct Cell {
     enum class Kind { Missing, Number, Text, Truth } kind = Kind::Missing;
     double number = 0.0;
-    std::string text;
+    std::string text{};
     bool truth = false;
 };
 struct Column {

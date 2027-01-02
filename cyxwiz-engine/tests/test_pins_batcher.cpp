@@ -35,8 +35,8 @@ struct Given {
     std::string label;
     std::vector<int8_t> parts;  // empty: every row is a Train row
     RowOrderSettings order;
-    std::string classes_pin, weights;
-    std::string classes_column;  // the classes of a pin nothing is wired to
+    std::string classes_pin{}, weights{};
+    std::string classes_column{};  // the classes of a pin nothing is wired to
 };
 
 std::shared_ptr<PinsBatcher> Batches(const std::shared_ptr<arrow::Table>& table, const std::string& list, Given given = {}) {

@@ -31,8 +31,11 @@ void* operator new(std::size_t bytes) {
     if (void* memory = std::malloc(bytes ? bytes : 1)) return memory;
     throw std::bad_alloc();
 }
+// GCC sees the free of the one and not the malloc of the other.
+CYXWIZ_GCC_IGNORE_BEGIN("-Wmismatched-new-delete")
 void operator delete(void* memory) noexcept { std::free(memory); }
 void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+CYXWIZ_GCC_IGNORE_END
 
 namespace {
 

@@ -275,7 +275,7 @@ void TestAccumulation(const fs::path& work) {
 // 60 batches at most: on OpenCL a run of more than 64 multiplies with BLAS, which
 // rounds otherwise (ScopedLinearExecution::ShortRun).
 void TestSchedule() {
-    for (const std::string& schedule : {"warmup_cosine", "one_cycle", "warmup_linear"}) {
+    for (const std::string& schedule : {std::string("warmup_cosine"), std::string("one_cycle"), std::string("warmup_linear")}) {
         auto short_run = Config();
         short_run.epochs = 1;
         short_run.lr_schedule = schedule;

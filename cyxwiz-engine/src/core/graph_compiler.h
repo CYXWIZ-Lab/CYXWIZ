@@ -660,7 +660,7 @@ struct CompiledLoss {
         int node_id = -1;  // the node that makes it
         int pin_id = -1;   // its output pin
         std::string part;  // what it holds: kSpeechDurationsField or kSpeechPitchField
-        std::string lengths_part;  // the batch part it has a value a step of (the text the aligner reads)
+        std::string lengths_part{};  // the batch part it has a value a step of (the text the aligner reads)
         explicit operator bool() const { return node_id >= 0; }
         bool operator==(const MadeTarget&) const = default;
     };

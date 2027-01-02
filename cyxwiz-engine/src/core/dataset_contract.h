@@ -56,8 +56,8 @@ struct ColumnContract {
     std::string type;                 // "int", "float", "bool", "text", "date"
     ColumnRole role = ColumnRole::Numeric;
     RoleSource source = RoleSource::Inferred;
-    std::string reason;               // why inferred ("unique per row", "3 values"), or "Data Input label"
-    std::optional<ColumnRole> user_conflict;  // a user role that contradicts the contract (warning)
+    std::string reason{};             // why inferred ("unique per row", "3 values"), or "Data Input label"
+    std::optional<ColumnRole> user_conflict{};  // a user role that contradicts the contract (warning)
 };
 
 struct DatasetContract {

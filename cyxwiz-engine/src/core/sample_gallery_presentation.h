@@ -90,13 +90,13 @@ struct Pick {
 
 struct Input {
     const Source* source = nullptr;
-    std::vector<Pick> picks;  // at most one per category; one that names nothing is dropped
-    std::string check;        // a Check's key; "": all
-    std::string search;       // in the file's name, its categories and its text
+    std::vector<Pick> picks{};  // at most one per category; one that names nothing is dropped
+    std::string check{};      // a Check's key; "": all
+    std::string search{};     // in the file's name, its categories and its text
     // "": the set's order; "file"; "category:<name>"; a Column's key;
     // "random": a shuffle by `seed`, the same for the same seed and filter on
     // every platform.
-    std::string sort;
+    std::string sort{};
     bool descending = false;
     uint32_t seed = 0;
     size_t page = 0;

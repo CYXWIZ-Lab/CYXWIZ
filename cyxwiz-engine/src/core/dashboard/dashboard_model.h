@@ -61,12 +61,12 @@ struct SamplesSpec {
     static constexpr int kMostPerPage = 100;
     std::string show;                 // the column shown; empty: each row's values
     std::vector<std::string> titles;  // the columns that name a sample; empty: the file's name
-    std::string sort;                 // empty: the order of the data
+    std::string sort{};               // empty: the order of the data
     bool descending = false;
     int per_page = 5;
     // Where the files are that `show` names without a folder of their own;
     // empty: beside the file the data was read from.
-    std::string folder;
+    std::string folder{};
     int page = 0;                     // the one shown; not saved
 };
 
@@ -146,10 +146,10 @@ struct DashboardSpec {
     static constexpr int kColumns = 12;
     std::string title;
     std::vector<WidgetSpec> widgets;
-    FilterState filters;
+    FilterState filters{};
     // Column -> type when every widget last bound (a renamed column is then
     // offered as the rebind for a field that is gone).
-    std::map<std::string, std::string> known_types;
+    std::map<std::string, std::string> known_types{};
     // The automatic layout was built (a dashboard made with a widget from
     // Data Studio still gets it on its first profile).
     bool automatic_done = false;

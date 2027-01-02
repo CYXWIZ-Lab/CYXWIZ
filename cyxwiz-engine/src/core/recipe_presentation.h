@@ -98,7 +98,7 @@ struct Filter {
     // What the last compile says it does; `read` 0: nothing yet.
     size_t read = 0, left_out = 0;
     // The files it leaves out by name; unset: another condition.
-    std::optional<std::vector<std::string>> names;
+    std::optional<std::vector<std::string>> names{};
 };
 
 // The Row Filters on the way from the Data Input `input_id` to the split, in

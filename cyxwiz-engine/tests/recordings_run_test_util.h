@@ -66,7 +66,7 @@ struct RecordingsRun {
     SampleSplitSettings split;
     bool shuffle = true;
     uint32_t seed = 7;
-    std::string normalize;  // Normalize's statistics; empty: no Normalize
+    std::string normalize{};  // Normalize's statistics; empty: no Normalize
     // The wired pins, of those the table has a column for.
     std::vector<std::string> wired = {kSpeechTextField, kSpeechSpeakerField, kSpeechAudioField, kSpeechDurationsField};
 };

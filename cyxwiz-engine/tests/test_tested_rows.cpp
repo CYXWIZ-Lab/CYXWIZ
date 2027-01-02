@@ -103,7 +103,7 @@ void TestPictures() {
         Check(t->error.empty() && t->metrics.row_errors.size() == rows && Whole(page, rows), what + ": the test's rows give their errors again" + Said(*t, page));
         Check(Whole(page, rows) && AsInTheFile(*t, page), "    and are shown as their files have them, Normalize taken back");
 
-        for (const auto& [layers, laid] : {std::pair{OneLayer, "feature maps"}, std::pair{OneRow, "a row of numbers"}}) {
+        for (const auto& [layers, laid] : {std::pair{&OneLayer, "feature maps"}, std::pair{&OneRow, "a row of numbers"}}) {
             const auto same = Test(OfPictures(by_pin, kTyped, layers), [](auto& model) { HandOn(model, 1.0f); });
             const auto shown = Page(*same);
             bool alike = Whole(shown, rows) && AsInTheFile(*same, shown);

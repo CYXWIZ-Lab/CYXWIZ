@@ -314,7 +314,7 @@ inline MatchingPairs MatchingPairsGraph(const Params& settings = {}, const Param
 struct MadeUpRow {
     std::string text, speaker;
     int64_t samples = 0;
-    std::string durations;  // "3 4 2", one a character; empty: even ones in the frames of a hop of 128
+    std::string durations{};  // "3 4 2", one a character; empty: even ones in the frames of a hop of 128
 };
 
 // The reader of the sounds of a made-up table, which are no files: a cell's name

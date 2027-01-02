@@ -6742,14 +6742,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
         config, nodes, links, training_path_ids, sorted_ids);
     // Word and POS ids packed side by side are one pin's; parts with pins of
     // their own are joined as they come.
-    const auto sequence_fusion =
-        field_node ? std::nullopt : DetectSequenceFeatureFusion(nodes, links, training_path_ids, config);
+    SequenceFeatureFusionPlan sequence_fusion;  // no nodes: nothing is joined
+    if (!field_node) sequence_fusion = DetectSequenceFeatureFusion(nodes, links, training_path_ids, config).value_or(sequence_fusion);
     CollectGraphRuntimeOpNodeIds(
         nodes,
         links,
         sorted_ids,
         training_path_ids,
-        sequence_fusion ? sequence_fusion->concat_node_id : -1,
+        sequence_fusion.concat_node_id,
         config);
     for (const int id : sorted_ids) {
         const gui::MLNode* node = FindNodeById(id, nodes);
@@ -7225,14 +7225,14 @@ TrainingConfiguration GraphCompiler::CompileRun(
             continue;
         }
 
-        if (sequence_fusion &&
-            (node->id == sequence_fusion->word_node_id ||
-             node->id == sequence_fusion->pos_node_id)) {
+        if (sequence_fusion.concat_node_id >= 0 &&
+            (node->id == sequence_fusion.word_node_id ||
+             node->id == sequence_fusion.pos_node_id)) {
             if (sequence_fusion_emitted) continue;
             sequence_fusion_emitted = true;
-            const gui::MLNode* word = FindNodeById(sequence_fusion->word_node_id, nodes);
-            const gui::MLNode* pos = FindNodeById(sequence_fusion->pos_node_id, nodes);
-            const gui::MLNode* concat = FindNodeById(sequence_fusion->concat_node_id, nodes);
+            const gui::MLNode* word = FindNodeById(sequence_fusion.word_node_id, nodes);
+            const gui::MLNode* pos = FindNodeById(sequence_fusion.pos_node_id, nodes);
+            const gui::MLNode* concat = FindNodeById(sequence_fusion.concat_node_id, nodes);
             if (!config.layers.empty()) {
                 AddIssue(config, IssueLevel::Error,
                          "Word + POS fusion must be the first model layer: the "

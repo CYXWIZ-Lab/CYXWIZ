@@ -80,7 +80,7 @@ struct BatchField {
     Tensor lengths;
     // Int32 [B]: a number for what each row holds, equal for the same thing (a
     // picture's file), where a loss asks only that. Empty: compare the values.
-    Tensor items;
+    Tensor items{};
 
     bool HasLengths() const { return !lengths.Shape().empty(); }
     bool HasItems() const { return !items.Shape().empty(); }

@@ -52,10 +52,10 @@ struct DataPin {
     std::string name;
     std::string type;  // the id of a type of data
     From from = From::Columns;
-    std::vector<std::string> columns;   // From::Columns; none: the pin waits for one
-    std::string shorter_rows;           // the id of one of the type's choices; empty: its first
-    int64_t cut_after = 0;              // the steps kept of a longer row; 0: all
-    std::optional<DataType> stored_as;  // empty: the type's first
+    std::vector<std::string> columns{};   // From::Columns; none: the pin waits for one
+    std::string shorter_rows{};           // the id of one of the type's choices; empty: its first
+    int64_t cut_after = 0;                // the steps kept of a longer row; 0: all
+    std::optional<DataType> stored_as{};  // empty: the type's first
 
     bool operator==(const DataPin&) const = default;
 };
