@@ -19,6 +19,11 @@
 //    changes nothing for one that fits;
 //  - with each stage's optimizer state in the host's memory the cut model still
 //    trains as the unsplit one, a state saved on one side going on at the other;
+//  - a batch that travels in pieces trains the same in one, two and three stages,
+//    however the pieces' forwards and backwards alternate, and as the whole batch
+//    within rounding; a state is a finished step's, and one loaded in the middle
+//    of a step takes its place; a cap too small for whole batches is enough for
+//    pieces; a batch that counts nothing stops the step as it does whole;
 //  - what a stage refuses: an activation, targets or a gradient that do not
 //    fit it, a state that does not fit, and a graph with a schedule.
 
@@ -131,41 +136,61 @@ using Stages = std::vector<std::unique_ptr<cyxwiz::PipelineStageSession>>;
 using Place = cyxwiz::OptimizerStateChoice;
 
 Stages OpenStages(const std::string& graph, const fs::path& file, const std::vector<size_t>& cuts, size_t layers,
-                  uint64_t seed, const std::string& what, Place place = Place::Auto) {
+                  uint64_t seed, const std::string& what, Place place = Place::Auto, size_t pieces = 1) {
     Stages stages;
     for (const auto& range : RangesOf(cuts, layers)) {
         SelectTestDevice();
         cyxwiz::RoundFailure failure;
-        auto stage = cyxwiz::PipelineStageSession::Open(Request(graph, file), {range, seed, 0, place}, failure);
+        auto stage = cyxwiz::PipelineStageSession::Open(Request(graph, file), {range, seed, 0, place, pieces, cuts}, failure);
         Check(stage != nullptr, what + ": stage " + std::to_string(range.first_layer) + "-" +
                                     std::to_string(range.end_layer) + " opens: " + failure.text);
         if (!stage) return {};
         Check(stage->OptimizerStateInHost() == (place == Place::Host), what + ": the optimizer's state is where it was asked for");
+        Check(stage->Pieces() == pieces && stage->OnePieceReason().empty(), what + ": the pieces asked for (" + stage->OnePieceReason() + ")");
         stages.push_back(std::move(stage));
     }
     return stages;
 }
 
+// How the stages' forwards and backwards of a step's pieces alternate
+enum class Order { BackAtOnce, OneAhead, AllForwardFirst };
+
 // One step through every stage, as the workers and the coordinator run it:
-// each tensor that crosses a cut leaves one stage as bytes and enters the next.
-bool TrainStep(Stages& stages, double& loss, const std::string& what) {
+// each tensor that crosses a cut leaves one stage as bytes and enters the next,
+// and with the last piece the last stage's divisor goes back to every other.
+bool TrainStep(Stages& stages, double& loss, const std::string& what, Order order = Order::AllForwardFirst) {
     cyxwiz::RoundFailure failure;
-    cyxwiz::StageTensorBytes activation, targets;
-    bool ok = stages.front()->ForwardNext(activation, targets, failure);
-    for (size_t k = 1; ok && k + 1 < stages.size(); ++k) {
-        cyxwiz::StageTensorBytes next;
-        ok = stages[k]->Forward(activation, next, failure);
-        activation = std::move(next);
-    }
-    cyxwiz::StageTensorBytes gradient;
     const bool alone = stages.size() == 1;
-    ok = ok && stages.back()->LossAndBackward(alone ? nullptr : &activation, alone ? nullptr : &targets, loss,
-                                              alone ? nullptr : &gradient, failure);
-    for (size_t k = stages.size() - 1; ok && k-- > 0;) {
-        cyxwiz::StageTensorBytes before;
-        ok = stages[k]->Backward(gradient, k > 0 ? &before : nullptr, failure);
-        gradient = std::move(before);
-    }
+    cyxwiz::StagePiece piece;
+    cyxwiz::StageLoss trained;
+    std::vector<cyxwiz::StageTensorBytes> gradients;  // what the last stage sent back, a piece
+    size_t back = 0;
+    const auto backward = [&] {
+        cyxwiz::StageTensorBytes gradient = std::move(gradients[back++]);
+        const cyxwiz::StagePiece of{back, piece.count};
+        for (size_t k = stages.size() - 1; k-- > 0;) {
+            cyxwiz::StageTensorBytes before;
+            if (!stages[k]->Backward(of, of.IsLast() ? trained.divisor : 0.0, gradient, k > 0 ? &before : nullptr, failure)) return false;
+            gradient = std::move(before);
+        }
+        return true;
+    };
+    bool ok = true;
+    do {
+        cyxwiz::StageTensorBytes activation, targets, gradient;
+        ok = stages.front()->ForwardNext(piece, activation, targets, failure);
+        for (size_t k = 1; ok && k + 1 < stages.size(); ++k) {
+            cyxwiz::StageTensorBytes next;
+            ok = stages[k]->Forward(piece, activation, next, failure);
+            activation = std::move(next);
+        }
+        ok = ok && stages.back()->LossAndBackward(piece, alone ? nullptr : &activation, alone ? nullptr : &targets, trained,
+                                                  alone ? nullptr : &gradient, failure);
+        gradients.push_back(std::move(gradient));
+        if (ok && (order == Order::BackAtOnce || (order == Order::OneAhead && piece.index > 1))) ok = backward();
+    } while (ok && !piece.IsLast());
+    while (ok && back < gradients.size()) ok = backward();
+    loss = trained.batch_loss;
     Check(ok, what + ": a step trains: " + failure.text);
     if (!ok) return false;
     for (auto& stage : stages) {
@@ -241,9 +266,9 @@ void Merge(Stages& stages, Run& run, const std::string& what) {
 }
 
 Run Train(const std::string& graph, const fs::path& file, const std::vector<size_t>& cuts, size_t layers, uint64_t seed,
-          const std::string& what, Place place = Place::Auto) {
+          const std::string& what, Place place = Place::Auto, size_t pieces = 1, Order order = Order::AllForwardFirst) {
     Run run;
-    Stages stages = OpenStages(graph, file, cuts, layers, seed, what, place);
+    Stages stages = OpenStages(graph, file, cuts, layers, seed, what, place, pieces);
     if (stages.empty()) return run;
     // The rows in two leases, the second given halfway
     cyxwiz::RoundFailure failure;
@@ -256,24 +281,29 @@ Run Train(const std::string& graph, const fs::path& file, const std::vector<size
             Check(stages.front()->StepsReady() == kSteps / 2, what + ": the second lease makes its batches");
         }
         double loss = 0.0;
-        if (!TrainStep(stages, loss, what)) return run;
+        if (!TrainStep(stages, loss, what, order)) return run;
         run.losses.push_back(loss);
     }
     Merge(stages, run, what);
     return run;
 }
 
+// The larger one; what is not a number is infinitely far (std::max passes it over)
+double Further(double worst, double difference) {
+    return std::isnan(difference) ? std::numeric_limits<double>::infinity() : std::max(worst, difference);
+}
+
 double Worst(const std::vector<double>& a, const std::vector<double>& b) {
     if (a.size() != b.size()) return std::numeric_limits<double>::infinity();
     double worst = 0.0;
-    for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(a[i] - b[i]));
+    for (size_t i = 0; i < a.size(); ++i) worst = Further(worst, std::abs(a[i] - b[i]));
     return worst;
 }
 
 double Worst(const std::vector<float>& a, const std::vector<float>& b) {
     if (a.size() != b.size()) return std::numeric_limits<double>::infinity();
     double worst = 0.0;
-    for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(static_cast<double>(a[i]) - b[i]));
+    for (size_t i = 0; i < a.size(); ++i) worst = Further(worst, std::abs(static_cast<double>(a[i]) - b[i]));
     return worst;
 }
 
@@ -373,7 +403,8 @@ StoredState Store(cyxwiz::PipelineStageSession& stage, const std::string& what) 
 // the run that was not stopped. The stages saved keep their optimizer's state at
 // `place`, those built anew at `place_anew`.
 void CheckResume(const std::string& graph, const fs::path& file, const std::vector<size_t>& cuts, size_t layers,
-                 uint64_t seed, const Run& uninterrupted, Place place = Place::Auto, Place place_anew = Place::Auto) {
+                 uint64_t seed, const Run& uninterrupted, Place place = Place::Auto, Place place_anew = Place::Auto,
+                 size_t pieces = 1) {
     using cyxwiz::StageLoad;
     cyxwiz::RoundFailure failure;
     std::vector<StoredState> stored;
@@ -397,7 +428,7 @@ void CheckResume(const std::string& graph, const fs::path& file, const std::vect
         CompareSplit(uninterrupted, run, what, false);
     };
 
-    Stages first = OpenStages(graph, file, cuts, layers, seed, "stopped at step 10", place);
+    Stages first = OpenStages(graph, file, cuts, layers, seed, "stopped at step 10", place, pieces);
     if (first.empty()) return;
     for (const auto& stage : first) Check(stage->AsBuilt(), "a stage that did nothing is as it was built");
     Check(first.front()->AddRows(Rows(file, 0, kSteps), failure), "rows: " + failure.text);
@@ -412,11 +443,29 @@ void CheckResume(const std::string& graph, const fs::path& file, const std::vect
         double loss = 0.0;
         if (!TrainStep(first, loss, "past step 10")) return;
     }
+    cyxwiz::StagePiece piece;
     cyxwiz::StageTensorBytes activation, targets;
-    Check(first.front()->ForwardNext(activation, targets, failure), "half a step: " + failure.text);
+    Check(first.front()->ForwardNext(piece, activation, targets, failure), "half a step: " + failure.text);
+    if (pieces > 1) {
+        // One piece's gradients are in the last stage's sums as well.
+        cyxwiz::StageLoss loss;
+        cyxwiz::StageTensorBytes gradient;
+        for (size_t k = 1; k + 1 < first.size(); ++k) {
+            cyxwiz::StageTensorBytes next;
+            Check(first[k]->Forward(piece, activation, next, failure), "a piece goes on: " + failure.text);
+            activation = std::move(next);
+        }
+        Check(first.back()->LossAndBackward(piece, &activation, &targets, loss, &gradient, failure), "a piece: " + failure.text);
+        for (auto& stage : first) {
+            std::vector<float> values;
+            std::string optimizer, error;
+            Check(!SaveState(*stage, values, optimizer, error) && error.find("in the middle of a step") != std::string::npos,
+                  "a state is not read in the middle of a step (" + error + ")");
+        }
+    }
     go_on(first, "taken back to step 10");
 
-    Stages anew = OpenStages(graph, file, cuts, layers, seed + 1, "built anew", place_anew);
+    Stages anew = OpenStages(graph, file, cuts, layers, seed + 1, "built anew", place_anew, pieces);
     if (anew.empty()) return;
     go_on(anew, "built anew and resumed at step 10");
 }
@@ -433,10 +482,11 @@ void CheckBrokenLoads(const std::string& graph, const fs::path& file, size_t lay
     if (!TrainStep(stages, loss, "broken loads")) return;
     const StoredState good = Store(stage, "broken loads");
     const auto unusable = [&](const std::string& what) {
+        cyxwiz::StagePiece piece;
         cyxwiz::StageTensorBytes output, targets;
         std::vector<float> values;
         std::string optimizer, error;
-        Check(!stage.AddRows(Rows(file, 0, 2), failure) && !stage.ForwardNext(output, targets, failure) && !stage.Step(failure) &&
+        Check(!stage.AddRows(Rows(file, 0, 2), failure) && !stage.ForwardNext(piece, output, targets, failure) && !stage.Step(failure) &&
                   failure.text.find("part of a state") != std::string::npos,
               what + ": the stage does not train (" + failure.text + ")");
         cyxwiz::StageStateSink sink;
@@ -654,8 +704,9 @@ void CheckMemoryCap(const std::string& graph, const fs::path& file, size_t layer
     if (auto stage = open({0, layers}, kEnough, failure)) {
         Check(stage->AddRows(Rows(file, 0, 1), failure), "rows: " + failure.text);
         const cyxwiz::Tensor other = TakeMemory(kEnough);
+        cyxwiz::StagePiece piece;
         cyxwiz::StageTensorBytes output, targets;
-        Check(!stage->ForwardNext(output, targets, failure) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
+        Check(!stage->ForwardNext(piece, output, targets, failure) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
               "a stage over its cap while training stops");
         Check(failure.text.find("holds") != std::string::npos && failure.text.find("this node allows 64 MB") != std::string::npos,
               "with what it holds and what is allowed (" + failure.text + ")");
@@ -678,6 +729,201 @@ void CheckMemoryCap(const std::string& graph, const fs::path& file, size_t layer
           "a layer over the cap by itself is refused (" + failure.text + ")");
 }
 
+// A batch in pieces: every way to cut the model and to order the pieces trains
+// as the whole model does on the same pieces.
+void CheckPieces(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed, const Run& whole_batch) {
+    for (const size_t pieces : {size_t{2}, size_t{4}}) {
+        const std::string in = " in " + std::to_string(pieces) + " pieces";
+        const Run whole = Train(graph, file, {}, layers, seed, "the whole model" + in, Place::Auto, pieces);
+        if (whole.losses.size() != kSteps) return;
+        const double loss = Worst(whole.losses, whole_batch.losses), value = Worst(whole.values, whole_batch.values);
+        std::printf("  the whole model%s: worst loss %.3g, worst value %.3g from the batch whole\n", in.c_str(), loss, value);
+        // Sums of other roundings in float32; Adam divides a gradient by its own size, its rounding with it
+        Check(loss <= 1e-4 && value <= 1e-4, "the whole model" + in + " trains as on whole batches, within rounding");
+        for (const Order order : {Order::BackAtOnce, Order::OneAhead, Order::AllForwardFirst})
+            for (const auto& cuts : std::vector<std::vector<size_t>>{{2}, {1, 3}}) {
+                const std::string what = std::to_string(cuts.size() + 1) + " stages" + in + ", order " + std::to_string(static_cast<int>(order));
+                CompareSplit(whole, Train(graph, file, cuts, layers, seed, what, Place::Auto, pieces, order), what, false);
+            }
+        CheckResume(graph, file, {2}, layers, seed, whole, Place::Auto, Place::Auto, pieces);
+        CheckResume(graph, file, {1, 3}, layers, seed, whole, Place::Auto, Place::Auto, pieces);
+    }
+    // 8 rows in three pieces: 3, 3 and 2
+    const Run whole = Train(graph, file, {}, layers, seed, "the whole model in 3 pieces", Place::Auto, 3);
+    CompareSplit(whole, Train(graph, file, {1, 3}, layers, seed, "3 stages in 3 pieces", Place::Auto, 3), "3 stages in 3 pieces", false);
+}
+
+// What a stage in pieces refuses, and what it says of a batch that counts nothing.
+void CheckPieceRefusals(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
+    using cyxwiz::DataType;
+    using cyxwiz::StagePiece;
+    cyxwiz::RoundFailure failure;
+    SelectTestDevice();
+    Check(!cyxwiz::PipelineStageSession::Open(Request(graph, file), {{0, 2}, seed, 0, Place::Auto, 4, {3}}, failure) &&
+              failure.text.find("not a part that the job's cuts make") != std::string::npos,
+          "a stage that the cuts do not make is refused (" + failure.text + ")");
+    // Dropout in the stage before the last: one piece, with the reason
+    auto with_dropout = nlohmann::json::parse(graph);
+    for (auto& node : with_dropout["nodes"])
+        if (node["name"] == "ReLU A") node["type"] = static_cast<int>(gui::NodeType::Dropout);
+    SelectTestDevice();
+    const auto whole_batch = cyxwiz::PipelineStageSession::Open(Request(with_dropout.dump(), file), {{2, layers}, seed, 0, Place::Auto, 4, {2}}, failure);
+    Check(whole_batch && whole_batch->Pieces() == 1 && whole_batch->RowsPerPiece() == kBatch &&
+              whole_batch->OnePieceReason().find("draws random numbers") != std::string::npos,
+          "a stage says why its batches travel whole (" + (whole_batch ? whole_batch->OnePieceReason() : failure.text) + ")");
+
+    // 8 rows cut by 7 are 4 pieces of 2, and a stage tells the number it was given
+    SelectTestDevice();
+    const auto few_rows = cyxwiz::PipelineStageSession::Open(Request(graph, file), {{2, layers}, seed, 0, Place::Auto, 7, {2}}, failure);
+    Check(few_rows && few_rows->Pieces() == 7 && few_rows->OnePieceReason().empty() && few_rows->RowsPerPiece() == 2 &&
+              few_rows->InputProblem({1, 4}, DataType::Float32, {2, 32}).empty() &&
+              few_rows->InputProblem({1, 5}, DataType::Float32, {2, 32}).find("have at most 4") != std::string::npos,
+          "a batch cut by 7 (" + (few_rows ? std::to_string(few_rows->Pieces()) : failure.text) + ")");
+
+    Stages stages = OpenStages(graph, file, {2}, layers, seed, "refusals in pieces", Place::Auto, 4);
+    if (stages.size() != 2) return;
+    auto &first = *stages[0], &last = *stages[1];
+    Check(first.RowsPerPiece() == 2, "a piece has 2 rows");
+    const auto refused = [](const std::string& problem, const std::string& words) {
+        Check(problem.find(words) != std::string::npos, "refused with '" + words + "' (got '" + problem + "')");
+    };
+    const std::vector<size_t> input{2, 32};
+    Check(last.InputProblem({1, 4}, DataType::Float32, input).empty() && last.InputProblem({1, 1}, DataType::Float32, {1, 32}).empty(),
+          "a piece of a full batch, and a batch of one row");
+    refused(last.InputProblem({1, 4}, DataType::Float32, {1, 32}), "takes float32 [2 rows, 32]");
+    refused(last.InputProblem({1, 1}, DataType::Float32, {3, 32}), "takes float32 [1 to 2 rows, 32]");
+    refused(last.InputProblem({1, 5}, DataType::Float32, input), "have at most 4");
+    refused(last.InputProblem({2, 4}, DataType::Float32, input), "piece 1 is next");
+    refused(first.OutputGradientProblem({1, 4}, DataType::Float32, input), "before its forward");
+
+    Check(first.AddRows(Rows(file, 0, 2), failure), "rows: " + failure.text);
+    StagePiece piece;
+    std::vector<cyxwiz::StageTensorBytes> activations(4), targets(4);
+    for (size_t p = 0; p < 4; ++p)
+        Check(first.ForwardNext(piece, activations[p], targets[p], failure) && piece.index == p + 1 && piece.count == 4 &&
+                  activations[p].shape == input && targets[p].shape == std::vector<size_t>{2},
+              "piece " + std::to_string(p + 1) + " of the batch: " + failure.text);
+    Check(first.StepsReady() == 1, "the pieces are of one batch");
+    Check(!first.ForwardNext(piece, activations[0], targets[0], failure) && failure.text.find("have all run forward") != std::string::npos,
+          "the next batch waits for this one's backwards (" + failure.text + ")");
+    refused(first.OutputGradientProblem({2, 4}, DataType::Float32, input), "piece 1 is next");
+    refused(first.OutputGradientProblem({1, 4}, DataType::Float32, {2, 33}), "the stage's output was float32 [2, 32]");
+    Check(!first.Step(failure) && failure.text.find("after the backwards of 0 of the step's 4 pieces") != std::string::npos,
+          "no step before the backwards (" + failure.text + ")");
+
+    // The last stage's own rows, every label ignored: the last piece says so, and
+    // whole and cut end with the same words.
+    std::string said[2];
+    for (const size_t pieces : {size_t{1}, size_t{4}}) {
+        SelectTestDevice();
+        auto alone = cyxwiz::PipelineStageSession::Open(Request(graph, file), {{2, layers}, seed, 0, Place::Auto, pieces, {2}}, failure);
+        Check(alone != nullptr, "the last stage opens: " + failure.text);
+        if (!alone) return;
+        for (size_t p = 1; p <= pieces; ++p) {
+            const size_t rows = kBatch / pieces;
+            const std::vector<float> values(rows * 32, 0.5f);
+            const std::vector<int32_t> ignored(rows, -100);
+            const cyxwiz::StageTensorBytes activation{DataType::Float32, {rows, 32}, std::string(reinterpret_cast<const char*>(values.data()), values.size() * 4)};
+            const cyxwiz::StageTensorBytes labels{DataType::Int32, {rows}, std::string(reinterpret_cast<const char*>(ignored.data()), ignored.size() * 4)};
+            cyxwiz::StageLoss loss;
+            cyxwiz::StageTensorBytes gradient;
+            const bool trained = alone->LossAndBackward({p, pieces}, &activation, &labels, loss, &gradient, failure);
+            Check(trained == (p < pieces), "only the whole batch's loss is refused: " + failure.text);
+            if (trained) Check(loss.counted == 0.0 && loss.sum == 0.0 && gradient.bytes == std::string(gradient.bytes.size(), '\0'),
+                               "a piece that counts nothing adds zeros");
+        }
+        said[pieces > 1] = failure.text;
+    }
+    Check(said[0] == "the loss is not a finite number" && said[1] == said[0], "a batch that counts nothing is refused with '" + said[0] + "' whole and '" + said[1] + "' in pieces");
+    std::printf("pieces: refusals checked\n");
+}
+
+// Steps of one stage alone, what the others would send made up, every piece's
+// forward before the first backward: the most it has to keep.
+bool TrainAlone(cyxwiz::PipelineStageSession& stage, size_t rows, size_t steps, cyxwiz::RoundFailure& failure) {
+    using cyxwiz::DataType;
+    const auto made_up = [](DataType type, size_t count, std::vector<size_t> sample) {
+        sample.insert(sample.begin(), count);
+        cyxwiz::StageTensorBytes tensor{type, sample, {}};
+        size_t values = 1;
+        for (const size_t dimension : sample) values *= dimension;
+        tensor.bytes.assign(values * 4, '\0');
+        return tensor;
+    };
+    const size_t count = stage.Pieces(), rows_a_piece = rows / count;
+    for (size_t step = 0; step < steps; ++step) {
+        for (size_t p = 1; p <= count; ++p) {
+            cyxwiz::StagePiece piece{p, count};
+            cyxwiz::StageTensorBytes output, targets;
+            cyxwiz::StageLoss loss;
+            if (stage.IsFirst() && !stage.ForwardNext(piece, output, targets, failure)) return false;
+            const auto input = made_up(DataType::Float32, rows_a_piece, stage.InputShape());
+            const auto labels = made_up(DataType::Int32, rows_a_piece, {});
+            if (stage.IsLast() ? !stage.LossAndBackward(piece, &input, &labels, loss, &output, failure)
+                               : !stage.IsFirst() && !stage.Forward(piece, input, output, failure))
+                return false;
+        }
+        for (size_t p = 1; p <= count && !stage.IsLast(); ++p) {
+            cyxwiz::StageTensorBytes before;
+            if (!stage.Backward({p, count}, 1.0, made_up(DataType::Float32, rows_a_piece, stage.OutputShape()), &before, failure)) return false;
+        }
+        if (!stage.Step(failure)) return false;
+    }
+    return true;
+}
+
+// Batches whose activations are most of what a stage holds: pieces train under a
+// cap that whole batches do not fit.
+void CheckPiecesUnderCap(const fs::path& work, size_t layers, uint64_t seed) {
+    constexpr size_t kManyRows = 8192, kCapSteps = 3;
+    const fs::path file = work / "many_rows.parquet";
+    Check(cyxwiz::test::WritePipelineRows(file, kManyRows * kCapSteps), "the rows are written");
+    const std::string graph = PipelineGraph(kManyRows, kGraphSeed, false, 512);
+    const std::vector<size_t> cuts{1, 3};
+    auto ranges = RangesOf(cuts, layers);
+    ranges.push_back({0, layers});
+    for (const auto& range : ranges) {
+        const bool whole_model = range.first_layer == 0 && range.end_layer == layers;
+        const std::string what = "layers " + std::to_string(range.first_layer) + " to " + std::to_string(range.end_layer);
+        cyxwiz::RoundFailure failure;
+        const auto open = [&](size_t pieces, uint64_t cap) {
+            SelectTestDevice();
+            return cyxwiz::PipelineStageSession::Open(
+                Request(graph, file), {range, seed, cap, Place::Device, pieces, whole_model ? std::vector<size_t>{} : cuts}, failure);
+        };
+        const auto train = [&](cyxwiz::PipelineStageSession& stage) {
+            cyxwiz::RoundData rows;
+            rows.leases.push_back({file, 0, kManyRows * kCapSteps});
+            return (!stage.IsFirst() || stage.AddRows(rows, failure)) && TrainAlone(stage, kManyRows, kCapSteps, failure);
+        };
+        uint64_t needs[2], held[2];  // whole batches, and pieces
+        for (const size_t pieces : {size_t{1}, size_t{4}}) {
+            const auto stage = open(pieces, 4ull << 30);
+            Check(stage != nullptr, what + " opens: " + failure.text);
+            if (!stage) return;
+            const bool trained = train(*stage);
+            Check(trained, what + " trains: " + failure.text);
+            needs[pieces > 1] = stage->EstimatedMemoryBytes();
+            held[pieces > 1] = stage->PeakMemoryBytes();
+        }
+        const auto [whole_needs, pieces_need] = needs;
+        std::printf("  %s, batches of %zu rows: whole, estimated %.1f MiB and held at most %.1f; in 4 pieces, %.1f and %.1f\n", what.c_str(),
+                    kManyRows, whole_needs / 1048576.0, held[0] / 1048576.0, pieces_need / 1048576.0, held[1] / 1048576.0);
+        Check(pieces_need < whole_needs, what + ": four pieces need less");
+        Check(!open(4, pieces_need - 1) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory &&
+                  failure.text.find("in pieces of 2048 rows") != std::string::npos,
+              what + ": a cap below what the pieces need (" + failure.text + ")");
+        const uint64_t cap = whole_needs - 1;
+        Check(!open(1, cap) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
+              what + ": whole batches do not fit under the cap (" + failure.text + ")");
+        const auto stage = open(4, cap);
+        Check(stage != nullptr, what + ": pieces do: " + failure.text);
+        if (!stage) return;
+        const bool trained = train(*stage);
+        Check(trained, what + ": pieces train under it: " + failure.text);
+    }
+}
+
 void CheckRefusals(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
     std::printf("refusals\n");
     Stages stages = OpenStages(graph, file, {2}, layers, seed, "refusals");
@@ -685,40 +931,41 @@ void CheckRefusals(const std::string& graph, const fs::path& file, size_t layers
     auto& first = *stages[0];
     auto& last = *stages[1];
     using cyxwiz::DataType;
+    cyxwiz::StagePiece piece;  // the whole batch
     const std::vector<size_t> input = {kBatch, last.InputShape().at(0)};
-    Check(last.InputProblem(DataType::Float32, input).empty(), "the last stage takes the first's output");
+    Check(last.InputProblem(piece, DataType::Float32, input).empty(), "the last stage takes the first's output");
     const auto refused = [](const std::string& problem, const std::string& what) {
         Check(!problem.empty(), what + " is refused");
         std::printf("  refused, %s: %s\n", what.c_str(), problem.c_str());
     };
-    refused(last.InputProblem(DataType::Float32, {kBatch, input[1] + 1}), "an activation of another width");
-    refused(last.InputProblem(DataType::Float32, {kBatch + 1, input[1]}), "an activation of more rows than a batch");
-    refused(last.InputProblem(DataType::Int32, input), "an activation that is not float32");
-    refused(last.InputProblem(DataType::Float32, {input[1]}), "an activation without its batch dimension");
-    refused(first.InputProblem(DataType::Float32, input), "an activation for the first stage");
+    refused(last.InputProblem(piece, DataType::Float32, {kBatch, input[1] + 1}), "an activation of another width");
+    refused(last.InputProblem(piece, DataType::Float32, {kBatch + 1, input[1]}), "an activation of more rows than a batch");
+    refused(last.InputProblem(piece, DataType::Int32, input), "an activation that is not float32");
+    refused(last.InputProblem(piece, DataType::Float32, {input[1]}), "an activation without its batch dimension");
+    refused(first.InputProblem(piece, DataType::Float32, input), "an activation for the first stage");
     refused(last.TargetsProblem(DataType::Int32, {kBatch - 1}, kBatch), "targets for fewer rows than the batch");
     refused(last.TargetsProblem(DataType::Int32, {kBatch, 1000}, kBatch), "more target values a row than the model gives");
     refused(last.TargetsProblem(DataType::Float64, {kBatch}, kBatch), "targets that are float64");
     Check(last.TargetsProblem(DataType::Int32, {kBatch}, kBatch).empty(), "class numbers for each row are taken");
-    refused(first.OutputGradientProblem(DataType::Float32, {kBatch, 32}), "a gradient before the forward");
-    refused(last.OutputGradientProblem(DataType::Float32, {kBatch, 4}), "an output gradient for the last stage");
+    refused(first.OutputGradientProblem(piece, DataType::Float32, {kBatch, 32}), "a gradient before the forward");
+    refused(last.OutputGradientProblem(piece, DataType::Float32, {kBatch, 4}), "an output gradient for the last stage");
 
     cyxwiz::RoundFailure failure;
     Check(first.AddRows(Rows(file, 0, 1), failure), "rows: " + failure.text);
     cyxwiz::StageTensorBytes activation, targets;
-    Check(first.ForwardNext(activation, targets, failure), "a forward: " + failure.text);
+    Check(first.ForwardNext(piece, activation, targets, failure) && piece.index == 1 && piece.count == 1, "a forward: " + failure.text);
     Check(activation.shape == input && activation.type == DataType::Float32 &&
               activation.bytes.size() == kBatch * input[1] * sizeof(float),
           "the activation is float32 [batch, width] with its bytes");
     Check(targets.type == DataType::Int32 && targets.shape == std::vector<size_t>{kBatch} &&
               targets.bytes.size() == kBatch * sizeof(int32_t),
           "the targets are the batch's class numbers, int32");
-    refused(first.OutputGradientProblem(DataType::Float32, {kBatch, input[1] + 1}), "a gradient of another shape");
+    refused(first.OutputGradientProblem(piece, DataType::Float32, {kBatch, input[1] + 1}), "a gradient of another shape");
     cyxwiz::StageTensorBytes wrong = activation;
     wrong.shape = {kBatch, input[1] + 1};
-    double loss = 0.0;
-    Check(!last.LossAndBackward(&wrong, &targets, loss, nullptr, failure), "the last stage refuses a misfit activation");
-    Check(!first.ForwardNext(activation, targets, failure) && failure.text.find("no rows") != std::string::npos,
+    cyxwiz::StageLoss loss;
+    Check(!last.LossAndBackward(piece, &wrong, &targets, loss, nullptr, failure), "the last stage refuses a misfit activation");
+    Check(!first.ForwardNext(piece, activation, targets, failure) && failure.text.find("no rows") != std::string::npos,
           "a step without rows is refused (" + failure.text + ")");
 
     SelectTestDevice();
@@ -778,7 +1025,10 @@ int main() {
         CompareSplit(whole, Train(graph, file, {1, 3}, layers, seed, "cut at {1, 3}"), "cut at {1, 3}", false);
         CompareWithRoundTrainer(graph, file, whole, seed);
         CheckResume(graph, file, {2}, layers, seed, whole);
+        CheckPieces(graph, file, layers, seed, whole);
     }
+    CheckPieceRefusals(graph, file, layers, seed);
+    CheckPiecesUnderCap(work, layers, seed);
     CheckStoppedState(graph, file, layers, seed);
     CheckBrokenLoads(graph, file, layers, seed);
     CheckStateInHost(file, layers, seed);

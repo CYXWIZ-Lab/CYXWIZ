@@ -13,7 +13,14 @@
 // have the whole model's layout and hash, and written into a whole model
 // they are the unsplit run's. A small image graph (Conv2D, ReLU, Flatten,
 // Dense) is cut inside its spatial head the same way, and a loss node of
-// weight 0.5 trains the stages with that weight. Then each refusal:
+// weight 0.5 trains the stages with that weight.
+//
+// A batch in pieces (StagePiece): PyTorch's own gradient accumulation gives the
+// same losses and parameters, with class weights, ignored labels (a piece of
+// nothing else too) and a batch whose last piece is shorter; the model in parts
+// trains bit for bit as in one part, however forwards and backwards alternate;
+// in pieces it trains as whole, within rounding; a batch that counts nothing
+// ends as it does whole; and a piece out of turn is refused. Then each refusal:
 // a branched graph, a cut between a tied output projection and its
 // Embedding, layers that read padded rows' lengths, cuts outside the
 // layers, global-norm clipping, gradient accumulation and weight decay
@@ -34,12 +41,15 @@
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
+#include <arrayfire.h>
+#include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -239,13 +249,18 @@ std::map<std::string, cyxwiz::Tensor> Snapshot(cyxwiz::IExecutableModel& model) 
     return copy;
 }
 
+// The larger one; what is not a number is infinitely far (std::max passes it over)
+double Further(double worst, double difference) {
+    return std::isnan(difference) ? std::numeric_limits<double>::infinity() : std::max(worst, difference);
+}
+
 // The largest difference between two tensors (infinity when shapes differ)
 double Worst(const cyxwiz::Tensor& a, const cyxwiz::Tensor& b) {
     if (a.Shape() != b.Shape()) return std::numeric_limits<double>::infinity();
     const std::vector<float> x = Values(a);
     const std::vector<float> y = Values(b);
     double worst = 0.0;
-    for (size_t i = 0; i < x.size(); ++i) worst = std::max(worst, std::abs(static_cast<double>(x[i]) - y[i]));
+    for (size_t i = 0; i < x.size(); ++i) worst = Further(worst, std::abs(static_cast<double>(x[i]) - y[i]));
     return worst;
 }
 
@@ -352,7 +367,7 @@ SplitRun TrainSplit(const cyxwiz::TrainingConfiguration& config, const Rows& row
         cyxwiz::Tensor activation = stages.front()->ForwardBatch(batch);
         for (size_t k = 1; k < stages.size(); ++k) activation = stages[k]->Forward(activation);
         const auto last = stages.back()->LossAndBackward(activation, step);
-        run.result.losses.push_back(Scalar(last.loss));
+        run.result.losses.push_back(static_cast<float>(last.loss.batch_loss));
         cyxwiz::Tensor gradient = last.input_gradient;
         for (size_t k = stages.size() - 1; k-- > 0;) gradient = stages[k]->Backward(gradient);
         for (auto& stage : stages) stage->Step();
@@ -378,7 +393,7 @@ void Compare(const cyxwiz::TrainingConfiguration& config, const RunResult& whole
     Check(split.losses.size() == whole.losses.size(), what + ": as many steps");
     for (size_t s = 0; s < std::min(split.losses.size(), whole.losses.size()); ++s) {
         const double diff = std::abs(static_cast<double>(split.losses[s]) - whole.losses[s]);
-        worst_loss = std::max(worst_loss, diff);
+        worst_loss = Further(worst_loss, diff);
         if (print_steps)
             std::printf("    step %2zu  unsplit %.9f  split %.9f  diff %.3g\n", s + 1, whole.losses[s],
                         split.losses[s], diff);
@@ -540,6 +555,289 @@ void CheckTiedStages() {
     std::printf("a tied projection in one stage with its Embedding: checked\n");
 }
 
+// ------------------------------------------------------------------ pieces
+
+using Stages = std::vector<std::unique_ptr<cyxwiz::ModelStage>>;
+
+// How the forwards and backwards of a step's pieces alternate
+enum class Order { BackAtOnce, OneAhead, AllForwardFirst };
+
+// The model's parts at `cuts`, for batches in `pieces` pieces; with the whole
+// model's weights in `start` (empty: as built).
+Stages BuildStages(const cyxwiz::TrainingConfiguration& config, const std::vector<size_t>& cuts, size_t pieces,
+                   const std::map<std::string, cyxwiz::Tensor>& start = {}) {
+    Stages stages;
+    for (const cyxwiz::ModelStageRange& range : RangesOf(cuts, config.layers.size())) {
+        cyxwiz::SeedCurrentArrayFireRandomEngine(kSeed);
+        std::string error;
+        auto stage = cyxwiz::ModelStage::Build(config, range, error, nullptr, pieces);
+        if (!stage) throw std::runtime_error("a stage does not build: " + error);
+        if (!start.empty()) stage->Model().SetParameters(start);
+        stage->Model().SetTraining(true);
+        stages.push_back(std::move(stage));
+    }
+    return stages;
+}
+
+// One batch through the stages, a piece at a time, and the optimizer step
+cyxwiz::StageLoss StepInPieces(Stages& stages, const cyxwiz::Batch& batch, Order order) {
+    const size_t count = stages.front()->PiecesOf(batch.size);
+    const size_t last = stages.size() - 1;
+    std::vector<cyxwiz::Tensor> gradients;  // what the last stage gave back, a piece
+    cyxwiz::StageLoss loss;
+    size_t back = 0;
+    const auto backward = [&] {
+        const cyxwiz::StagePiece piece{back + 1, count};
+        cyxwiz::Tensor gradient = gradients[back++];
+        for (size_t k = last; k-- > 0;) gradient = stages[k]->Backward(gradient, piece, piece.IsLast() ? loss.divisor : std::nan(""));
+    };
+    for (size_t p = 1; p <= count; ++p) {
+        const cyxwiz::StagePiece piece{p, count};
+        cyxwiz::Tensor activation = stages.front()->ForwardBatch(batch, piece);
+        for (size_t k = 1; k <= last; ++k) activation = stages[k]->Forward(activation, piece);
+        const cyxwiz::Tensor targets = count == 1 ? batch.labels : stages.front()->RowsOf(batch.labels, piece);
+        cyxwiz::TrainingStepInput step;
+        step.targets = &targets;
+        step.size = targets.Shape()[0];
+        const auto trained = stages.back()->LossAndBackward(activation, step, piece);
+        loss = trained.loss;
+        gradients.push_back(trained.input_gradient);
+        if (order == Order::BackAtOnce || (order == Order::OneAhead && p > 1)) backward();
+    }
+    while (back < count) backward();
+    for (auto& stage : stages) stage->Step();
+    return loss;
+}
+
+std::map<std::string, std::vector<float>> ParametersOf(Stages& stages) {
+    std::map<std::string, std::vector<float>> all;
+    for (auto& stage : stages)
+        for (const auto& [name, tensor] : stage->Model().GetParameters()) all[name] = Values(tensor);
+    return all;
+}
+
+double Worst(const std::map<std::string, std::vector<float>>& a, const std::map<std::string, std::vector<float>>& b) {
+    double worst = a.size() == b.size() && !a.empty() ? 0.0 : std::numeric_limits<double>::infinity();
+    for (const auto& [name, values] : a) {
+        const auto other = b.find(name);
+        if (other == b.end() || other->second.size() != values.size()) return std::numeric_limits<double>::infinity();
+        for (size_t i = 0; i < values.size(); ++i)
+            worst = Further(worst, std::abs(static_cast<double>(values[i]) - other->second[i]));
+    }
+    return worst;
+}
+
+struct PiecesRun {
+    std::vector<double> losses;
+    std::map<std::string, std::vector<float>> parameters;
+};
+
+PiecesRun TrainInPieces(const cyxwiz::TrainingConfiguration& config, const Rows& rows, const std::vector<size_t>& cuts,
+                        size_t pieces, Order order) {
+    Stages stages = BuildStages(config, cuts, pieces);
+    PiecesRun run;
+    for (const cyxwiz::Batch& batch : rows.batches) run.losses.push_back(StepInPieces(stages, batch, order).batch_loss);
+    run.parameters = ParametersOf(stages);
+    return run;
+}
+
+double Worst(const std::vector<double>& a, const std::vector<double>& b) {
+    double worst = a.size() == b.size() && !a.empty() ? 0.0 : std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) worst = Further(worst, std::abs(a[i] - b[i]));
+    return worst;
+}
+
+// Parts against one part, the same pieces; and the pieces against the batch
+// whole, within `rounding`.
+void CheckPieces(cyxwiz::TrainingConfiguration config, const std::string& graph, const std::vector<std::vector<size_t>>& cut_sets,
+                 double rounding) {
+    if (!config.is_valid) return;
+    config.batch_size = static_cast<int>(kRows);
+    const Rows rows = MakeRows(config.input_size, 10);
+    const PiecesRun whole_batch = TrainInPieces(config, rows, {}, 1, Order::BackAtOnce);
+    // The CPU gives the same values every time; a graphics card's may differ in the last bit.
+    const double exact = af::getActiveBackend() == AF_BACKEND_CPU ? 0.0 : kTolerance;
+    for (const size_t pieces : {size_t{2}, size_t{4}}) {
+        const std::string what = graph + " in " + std::to_string(pieces) + " pieces";
+        const PiecesRun one_part = TrainInPieces(config, rows, {}, pieces, Order::BackAtOnce);
+        const double loss = Worst(one_part.losses, whole_batch.losses), value = Worst(one_part.parameters, whole_batch.parameters);
+        std::printf("  %s: after %zu steps the worst loss is %.3g and the worst value %.3g from the whole batch's\n", what.c_str(),
+                    one_part.losses.size(), loss, value);
+        Check(loss <= rounding && value <= rounding, what + ": trains as the whole batch does, within rounding");
+        Check(value > 0.0, what + ": the batch was cut (its sums are rounded in another order)");
+        for (const auto& cuts : cut_sets)
+            for (const Order order : {Order::BackAtOnce, Order::OneAhead, Order::AllForwardFirst}) {
+                const PiecesRun parts = TrainInPieces(config, rows, cuts, pieces, order);
+                Check(Worst(parts.losses, one_part.losses) <= exact && Worst(parts.parameters, one_part.parameters) <= exact,
+                      what + ", cut at " + CutsText(cuts) + ", order " + std::to_string(static_cast<int>(order)) +
+                          ": trains as one part does (worst value " + std::to_string(Worst(parts.parameters, one_part.parameters)) + ")");
+            }
+    }
+}
+
+// Dense 6 -> 5, ReLU, Dense 5 -> 3 with the loss of a case of the PyTorch fixture
+cyxwiz::TrainingConfiguration TorchConfig(const nlohmann::json& example) {
+    using gui::NodeType;
+    const bool adam = example.at("optimizer") == "Adam";
+    auto config = Compile(Stack("[6]",
+                                {Node(2, NodeType::Dense, "Dense A", 1, 1, {{"units", "5"}}), Node(3, NodeType::ReLU, "ReLU", 1, 1),
+                                 Node(4, NodeType::Dense, "Classes", 1, 1, {{"units", "3"}})},
+                                NodeType::CrossEntropyLoss, adam ? NodeType::Adam : NodeType::SGD),
+                          "the PyTorch graph");
+    config.loss_params = {{"ignore_index", "-100"}, {"reduction", example.at("reduction").get<std::string>()}};
+    if (!example.at("class_weights").is_null()) config.loss_params["class_weights"] = example.at("class_weights").dump();
+    config.batch_size = 8;
+    config.learning_rate = adam ? 0.01f : 0.1f;
+    config.weight_decay = adam ? 0.0f : 0.01f;
+    config.momentum = 0.0f;
+    return config;
+}
+
+void CheckAgainstTorch() {
+    std::ifstream file(CYXWIZ_BATCH_PIECES_FIXTURE);
+    const auto fixture = nlohmann::json::parse(file);
+    const auto features = fixture.at("features").get<std::vector<std::vector<float>>>();
+    const auto sizes = fixture.at("batch_sizes").get<std::vector<size_t>>();
+    std::map<std::string, cyxwiz::Tensor> start;
+    for (const auto& [name, values] : fixture.at("start").items()) {
+        const auto numbers = values.get<std::vector<float>>();
+        const size_t out = name.rfind("layer0", 0) == 0 ? 5 : 3;
+        const bool bias = name.find("bias") != std::string::npos;
+        start.emplace(name, cyxwiz::Tensor(bias ? std::vector<size_t>{out} : std::vector<size_t>{out, numbers.size() / out}, numbers.data()));
+    }
+    std::printf("against PyTorch %s, 4 pieces\n", fixture.at("torch").get<std::string>().c_str());
+    for (const auto& example : fixture.at("cases")) {
+        const auto name = example.at("name").get<std::string>();
+        const auto config = TorchConfig(example);
+        if (!config.is_valid) return;
+        const auto labels = example.at("labels").get<std::vector<int32_t>>();
+        double worst_loss = 0.0, worst_value = 0.0;
+        for (const auto& cuts : std::vector<std::vector<size_t>>{{}, {1}, {2}, {1, 2}}) {
+            Stages stages = BuildStages(config, cuts, 4, start);
+            size_t row = 0;
+            for (size_t s = 0; s < sizes.size(); ++s) {
+                std::vector<float> flat;
+                for (size_t r = 0; r < sizes[s]; ++r) flat.insert(flat.end(), features[row + r].begin(), features[row + r].end());
+                cyxwiz::Batch batch;
+                batch.data = cyxwiz::Tensor({sizes[s], 6}, flat.data());
+                batch.labels = cyxwiz::Tensor({sizes[s]}, labels.data() + row, cyxwiz::DataType::Int32);
+                batch.size = sizes[s];
+                row += sizes[s];
+                const auto loss = StepInPieces(stages, batch, cuts.size() == 2 ? Order::AllForwardFirst : Order::OneAhead);
+                const auto& truth = example.at("steps").at(s);
+                worst_loss = Further(worst_loss, std::abs(loss.batch_loss - truth.at("loss").get<double>()));
+                Check(loss.divisor == (example.at("reduction") == "sum" ? 1.0 : truth.at("counted").get<double>()),
+                      name + ": the divisor is what the batch counts (" + std::to_string(loss.divisor) + ")");
+                std::map<std::string, std::vector<float>> expected;
+                for (const auto& [parameter, values] : truth.at("parameters").items()) expected[parameter] = values.get<std::vector<float>>();
+                worst_value = std::max(worst_value, Worst(ParametersOf(stages), expected));
+            }
+        }
+        std::printf("  %s: worst loss %.3g, worst parameter %.3g\n", name.c_str(), worst_loss, worst_value);
+        // Values of up to about 5 in float32, three steps
+        Check(worst_loss <= 2e-6 && worst_value <= 1e-6, name + ": the steps are PyTorch's");
+    }
+}
+
+// Every label ignored, in every piece: the step ends as the same batch's whole.
+void CheckNothingCounts() {
+    auto config = MlpConfig(gui::NodeType::SGD);
+    if (!config.is_valid) return;
+    config.batch_size = static_cast<int>(kRows);
+    config.loss_params["ignore_index"] = "-100";
+    config.weight_decay = 0.01f;  // so that the step is seen
+    Rows rows = MakeRows(config.input_size, 10);
+    cyxwiz::Batch& batch = rows.batches.front();
+    const std::vector<int32_t> ignored(kRows, -100);
+    batch.labels = cyxwiz::Tensor({kRows}, ignored.data(), cyxwiz::DataType::Int32);
+    const auto train = [&](size_t pieces, const std::vector<size_t>& cuts, cyxwiz::StageLoss& loss) {
+        Stages stages = BuildStages(config, cuts, pieces);
+        const auto before = ParametersOf(stages);
+        loss = StepInPieces(stages, batch, Order::AllForwardFirst);
+        const auto after = ParametersOf(stages);
+        Check(Worst(before, after) > 0.0, "the optimizer stepped");
+        return after;
+    };
+    cyxwiz::StageLoss whole, cut;
+    const auto expected = train(1, {2}, whole);
+    Check(std::isnan(whole.batch_loss) && whole.divisor == 1.0, "a whole batch that counts nothing has no loss");
+    for (const auto& cuts : std::vector<std::vector<size_t>>{{}, {2}, {1, 3}}) {
+        const auto values = train(4, cuts, cut);
+        Check(Worst(values, expected) == 0.0, "a batch that counts nothing steps in pieces as it does whole (worst " +
+                                                  std::to_string(Worst(values, expected)) + ")");
+        Check(std::isnan(cut.batch_loss) && cut.divisor == 1.0 && cut.counted == 0.0 && cut.sum == 0.0,
+              "and says so: no loss, nothing counted, a divisor of 1");
+    }
+    std::printf("a batch that counts nothing: as whole, in parts and pieces\n");
+}
+
+// A call out of turn throws its reason and leaves the step as it was.
+void CheckPieceOrder() {
+    auto config = MlpConfig();
+    if (!config.is_valid) return;
+    config.batch_size = static_cast<int>(kRows);
+    const Rows rows = MakeRows(config.input_size, 10);
+    const cyxwiz::Batch& batch = rows.batches.front();
+    const auto refused = [](const auto& call, const std::string& words, const std::string& what) {
+        std::string said;
+        try {
+            call();
+        } catch (const std::exception& e) {
+            said = e.what();
+        }
+        Check(said.find(words) != std::string::npos, what + ": refused with '" + words + "' (got: '" + said + "')");
+    };
+    Stages stages = BuildStages(config, {2}, 4);
+    cyxwiz::ModelStage &first = *stages[0], &last = *stages[1];
+    Check(first.RowsPerPiece() == 4 && first.PiecesOf(16) == 4 && first.PiecesOf(13) == 4 && first.PiecesOf(9) == 3 && first.PiecesOf(1) == 1,
+          "a shorter batch has fewer pieces of the same size");
+    Check(first.InFlight().pieces == 0, "no step is in flight");
+    const cyxwiz::Tensor gradient = cyxwiz::Tensor::Ones({4, 64});
+    refused([&] { first.Backward(gradient, {1, 4}); }, "before its forward", "a backward without a forward");
+    refused([&] { first.ForwardBatch(batch, {2, 4}); }, "piece 1 is next", "a step that starts at piece 2");
+    refused([&] { first.ForwardBatch(batch, {5, 4}); }, "is not a piece", "a piece past the last");
+    std::vector<cyxwiz::Tensor> outputs{first.ForwardBatch(batch, {1, 4})};
+    refused([&] { first.ForwardBatch(batch, {3, 4}); }, "piece 2 is next", "a forward that skips a piece");
+    refused([&] { first.ForwardBatch(batch, {2, 3}); }, "during a step of 4 pieces", "a piece of a step of 3");
+    refused([&] { first.ForwardBatch(rows.batches[1], {2, 4}); }, "another batch", "a piece of the next batch");
+    refused([&] { first.ForwardBatch(batch); }, "during a step of 4 pieces", "a whole batch in between");
+    refused([&] { first.Backward(gradient, {2, 4}); }, "gradients are added in order, and piece 1 is next", "a backward that skips a piece");
+    refused([&] { first.Step(); }, "after the backwards of 0 of the step's 4 pieces", "a step before the backwards");
+    for (size_t p = 2; p <= 4; ++p) outputs.push_back(first.ForwardBatch(batch, {p, 4}));
+    refused([&] { first.ForwardBatch(batch, {1, 4}); }, "have all run forward", "the next step's piece before this step is over");
+    const auto train = [&](size_t p) {
+        const cyxwiz::Tensor targets = first.RowsOf(batch.labels, {p, 4});
+        cyxwiz::TrainingStepInput step;
+        step.targets = &targets;
+        step.size = 4;
+        return last.LossAndBackward(last.Forward(outputs[p - 1], {p, 4}), step, {p, 4});
+    };
+    const auto trained = train(1);
+    refused([&] { last.Forward(outputs[2], {3, 4}); }, "piece 2 is next", "the last stage, a piece early");
+    last.Forward(outputs[1], {2, 4});
+    refused([&] { last.Forward(outputs[2], {3, 4}); }, "before the loss and backward of piece 2", "the last stage, the next piece too soon");
+    first.Backward(trained.input_gradient, {1, 4});
+    refused([&] { first.Backward(trained.input_gradient, {1, 4}); }, "piece 2 is next", "a piece's gradient a second time");
+    refused([&] { first.Step(); }, "after the backwards of 1 of the step's 4 pieces", "a step halfway");
+    Check(first.InFlight().pieces == 4 && first.InFlight().forwards == 4 && first.InFlight().backwards == 1, "the step is where it was");
+    first.Backward(gradient, {2, 4});
+    first.Backward(gradient, {3, 4});
+    for (const double divisor : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+        refused([&] { first.Backward(gradient, {4, 4}, divisor); }, "is not a number above 0", "a divisor of " + std::to_string(divisor));
+    // Dropped, the stage trains on as one that had no such step.
+    first.DropStepInFlight();
+    last.DropStepInFlight();
+    StepInPieces(stages, batch, Order::AllForwardFirst);
+    Stages untouched = BuildStages(config, {2}, 4);
+    StepInPieces(untouched, batch, Order::AllForwardFirst);
+    Check(Worst(ParametersOf(stages), ParametersOf(untouched)) <= (af::getActiveBackend() == AF_BACKEND_CPU ? 0.0 : kTolerance),
+          "a dropped step leaves nothing behind");
+    first.ForwardBatch(batch);
+    refused([&] { first.Backward(cyxwiz::Tensor::Ones({kRows, 64}), {}, 2.0); }, "its divisor is 1", "a divisor for one piece");
+    Check(first.InFlight().pieces == 0, "a batch in one piece is never a step in flight");
+    std::printf("pieces out of turn: refused\n");
+}
+
 // ------------------------------------------------------------------ refusals
 
 void CheckRefused(const cyxwiz::TrainingConfiguration& config, const cyxwiz::ModelStageRange& range,
@@ -655,6 +953,17 @@ int main() {
         const cyxwiz::TrainingConfiguration weighted = MlpConfig(gui::NodeType::SGD, "0.5");
         Check(cyxwiz::RunLosses(weighted).front().weight == 0.5f, "the loss node's weight is compiled");
         CheckSplitEqualsUnsplit(weighted, "a loss of weight 0.5", {{2}});
+        // SGD again: Adam divides a gradient by its own size, rounding included
+        auto penalised = MlpConfig(gui::NodeType::SGD);  // the penalties once a batch, not once a piece
+        penalised.regularization_l1 = 0.001f;
+        penalised.regularization_l2 = 0.01f;
+        CheckPieces(penalised, "Dense stack, SGD", {{2}, {1, 3}}, 1e-6);
+        CheckPieces(mlp, "Dense stack", {{2}, {1, 3}}, 1e-4);
+        CheckPieces(ImageConfig(), "image graph", {{1}, {1, 3}}, 1e-4);
+        CheckPieces(weighted, "a loss of weight 0.5", {{2}}, 1e-6);
+        CheckAgainstTorch();
+        CheckNothingCounts();
+        CheckPieceOrder();
         CheckTiedStages();
         if (mlp.is_valid) CheckRefusals(mlp);
     } catch (const std::exception& e) {

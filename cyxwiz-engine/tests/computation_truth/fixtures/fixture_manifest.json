@@ -76,6 +76,11 @@
    "generator": "reference/generate_audio_synthesis_fixtures.py",
    "generator_sha256": "66c3931b590e4c64f22666b2707662b833f71055d36503c4c7294a1d8a7efd7b"
   },
+  "batch_pieces_pytorch.json": {
+   "fixture_sha256": "e8f734ccb74b9890c311d79684616bc9200e32eeaee1738c0cd3b11e21b118b2",
+   "generator": "reference/generate_batch_pieces_fixtures.py",
+   "generator_sha256": "dae25ee6ca46b77d276e2880e5a1ad30ff3faea30349d7722daee3ceb9bad343"
+  },
   "batchnorm1d_pytorch.json": {
    "fixture_sha256": "44068eb704bbab597e49ac0b31e8d7b72490bd45e86aafe1619586df3371f5f7",
    "generator": "reference/generate_batchnorm1d_fixtures.py",

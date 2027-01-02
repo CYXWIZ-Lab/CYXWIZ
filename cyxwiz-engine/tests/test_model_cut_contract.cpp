@@ -3,7 +3,8 @@
 // (a stack, a residual block, padded sequences, statistics, random layers, a
 // tied table, several losses, whole-batch losses, several inputs, frozen
 // layers, preference training); that its state tables are the built model's;
-// its two questions; and its JSON, fingerprint and version rules.
+// its two questions; how many pieces a batch may be cut into, and every reason
+// for one; and its JSON, fingerprint and version rules.
 #include "cross_attention_graph_test_util.h"
 #include "example_graph_test_util.h"
 #include "layer_family_graph_test_util.h"
@@ -597,6 +598,76 @@ void CheckFingerprint() {
           "a setting that changes no shape counts");
 }
 
+void CheckPieces() {
+    const auto stack = [](const std::vector<std::pair<T, std::map<std::string, std::string>>>& layers, int batch = 8) {
+        auto config = Chain("[8]", layers);
+        config.batch_size = batch;
+        return config;
+    };
+    const std::pair<T, std::map<std::string, std::string>> dense{T::Dense, {{"units", "4"}}}, relu{T::ReLU, {}},
+        dropout{T::Dropout, {{"rate", "0.5"}}}, norm{T::BatchNorm, {}};
+    const auto pieces = [](const TrainingConfiguration& config, const std::vector<size_t>& cuts, size_t asked, size_t expected) {
+        const BatchPieces answer = PiecesOfBatch(config, cuts, asked);
+        Check(answer.pieces == expected && answer.one_piece_reason.empty(),
+              std::to_string(asked) + " pieces asked for of " + std::to_string(config.batch_size) + " rows: " +
+                  std::to_string(answer.pieces) + ", expected " + std::to_string(expected) + " " + answer.one_piece_reason);
+    };
+    const auto one = [](const TrainingConfiguration& config, const std::vector<size_t>& cuts, const std::string& words) {
+        const BatchPieces answer = PiecesOfBatch(config, cuts, 4);
+        Check(answer.pieces == 1 && answer.one_piece_reason.find(words) != std::string::npos,
+              "one piece because '" + words + "' (got " + std::to_string(answer.pieces) + ": '" + answer.one_piece_reason + "')");
+    };
+
+    // Dense, ReLU, Dropout, Dense: the last part may draw, a part before it may not
+    const auto plain = stack({dense, relu, dropout, dense});
+    for (const size_t asked : {size_t{0}, size_t{1}}) pieces(plain, {2}, asked, 1);
+    for (const size_t asked : {size_t{2}, size_t{3}, size_t{7}, size_t{8}, size_t{100}}) pieces(plain, {2}, asked, asked);
+    Check(RowsPerPiece(8, 3) == 3 && RowsPerPiece(9, 4) == 3 && RowsPerPiece(8, 1) == 8 && RowsPerPiece(2, 5) == 1, "rows a piece");
+    for (size_t batch = 2; batch < 40; ++batch)
+        for (size_t asked = 2; asked < 45; ++asked) {
+            const size_t rows = RowsPerPiece(batch, asked), made = (batch + rows - 1) / rows;
+            if (rows == 0 || made < 2 || made > std::min(asked, batch))
+                Check(false, std::to_string(batch) + " rows cut by " + std::to_string(asked) + " make " + std::to_string(made) + " pieces");
+        }
+    pieces(plain, {}, 4, 4);
+    pieces(plain, {1, 2}, 4, 4);
+    one(plain, {3}, "draws random numbers");
+    one(plain, {1, 3}, "draws random numbers");
+    one(stack({dense, relu, dense}, 1), {1}, "the batch has one row");
+
+    // Running statistics, wherever they are
+    for (const auto& cuts : std::vector<std::vector<size_t>>{{}, {1}, {3}}) one(stack({dense, norm, relu, dense}), cuts, "statistics from the whole batch");
+    const auto frozen = stack({dense, {T::BatchNorm, {{"frozen", "true"}}}, relu, dense});
+    pieces(frozen, {3}, 4, 4);
+
+    // A loss that compares rows, and one that does not say
+    const Example cox = Load("time_to_event/time_to_event.cyxgraph");
+    one(Compile(cox.nodes, cox.links), {1}, "compares the batch's rows");
+    auto custom = plain;
+    custom.losses.at(0).type = T::PluginCustom;
+    one(custom, {1}, "does not say whether it needs the whole batch");
+    one(test::PreferenceModelConfig(), {}, "runs several forward passes a step");
+
+    // A layer that does not say, in any part
+    for (const size_t layer : {size_t{0}, size_t{3}}) {
+        auto extension = plain;
+        extension.layers[layer].type = T::PluginCustom;
+        one(extension, {1}, "does not say whether it draws random numbers");
+    }
+
+    // Lengths, kept for the last part's own forward only
+    const Example lstm = Load("text/test_03_sentiment_lstm_mini.cyxgraph");
+    const auto text = Compile(lstm.nodes, lstm.links);
+    size_t reader = 0;
+    while (reader < text.layers.size() && text.layers[reader].type != T::LSTM) ++reader;
+    Check(reader > 0 && reader + 1 < text.layers.size(), "the text graph has layers around its LSTM");
+    one(text, {reader + 1}, "reads each row's length");
+
+    for (const auto& cuts : std::vector<std::vector<size_t>>{{0}, {4}, {9}, {2, 2}, {3, 1}}) one(plain, cuts, "not places between the model's 4 layers");
+    const Example rl = Load("rl/ppo_cartpole.cyxgraph");
+    one(Compile(rl.nodes, rl.links), {}, "");
+}
+
 void CheckRefusals() {
     ModelCutContract contract;
     std::string error;
@@ -674,6 +745,7 @@ int main() {
     run("language models", CheckLanguageModels);
     run("cross attention", CheckCrossAttention);
     run("fingerprint", CheckFingerprint);
+    run("pieces", CheckPieces);
     run("refusals", CheckRefusals);
     run("versions", CheckVersions);
     // Last: they tell the compiler of a speech set, and of recordings, under every name.

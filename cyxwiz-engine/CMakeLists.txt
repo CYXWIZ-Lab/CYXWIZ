@@ -4470,6 +4470,9 @@ target_include_directories(test_model_stage_split PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src
 )
+target_compile_definitions(test_model_stage_split PRIVATE
+    CYXWIZ_BATCH_PIECES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/batch_pieces_pytorch.json"
+)
 set_target_properties(test_model_stage_split PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
@@ -10782,6 +10785,19 @@ if(MSVC)
 endif()
 set_target_properties(test_model_cut_contract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME model_cut_contract COMMAND test_model_cut_contract)
+
+# ===== Test: every built-in module gives the same gradients after it released them, and hands them over =====
+add_executable(test_release_gradients
+    tests/test_release_gradients.cpp
+    src/gui/node_type_import_registry.cpp
+)
+target_link_libraries(test_release_gradients PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_release_gradients PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_release_gradients PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME release_gradients COMMAND test_release_gradients)
 
 # ===== Test: the step stores each layer before the next: the same values, less memory =====
 add_executable(test_lean_optimizer_step tests/test_lean_optimizer_step.cpp)

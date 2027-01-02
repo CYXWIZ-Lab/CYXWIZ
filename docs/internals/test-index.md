@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 588 | 446 |
+| Engine tests | 589 | 447 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -399,6 +399,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_optimizer_state_place` | Where a run keeps its optimizer's state (ChooseOptimizerStatePlace). | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
+| `test_release_gradients` | Module::ReleaseGradients and SequentialModel::BackwardGivingGradients, for every built-in module with parameters. | yes |
 | `test_round_training_session` | One group-training round of the Engine against the PyTorch reference (tests/computation_truth/reference/round_training_reference.py). | yes |
 | `test_run_test_trained_labels` | Run Test reads the trained run's labels. | yes |
 | `test_scheduler_node_training` | Scheduler nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; SGD -&gt; scheduler node. | yes |
