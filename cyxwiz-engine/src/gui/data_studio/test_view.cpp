@@ -192,17 +192,18 @@ bool TestView::ExportReport() {
     return true;
 }
 
-const TestingMetrics* TestView::Shown() const {
-    switch (source_) {
-        case Source::Latest: return results_.get();
-        case Source::Kept: return kept_answer_ ? &kept_answer_->metrics : nullptr;
-        case Source::Table: return table_answer_ ? &table_answer_->metrics : nullptr;
-    }
-    return nullptr;
+std::shared_ptr<const TestingMetrics> TestView::Shown() const {
+    if (source_ == Source::Latest) return results_;
+    const auto& answer = source_ == Source::Kept ? kept_answer_ : table_answer_;
+    if (!answer) return {};
+    // The job owns the table answer. Share its metrics with the ranking worker
+    // without copying the rows or leaving a pointer into an invalidated job.
+    return std::shared_ptr<const TestingMetrics>(answer, &answer->metrics);
 }
 
 void TestView::Rebuild() {
-    const TestingMetrics* m = Shown();
+    const auto m = Shown();
+    ResetRegressionOrder();
     dirty_ = false;
     ++shown_version_;
     // These caches belong to the old view. A later classification run
@@ -223,7 +224,7 @@ void TestView::Rebuild() {
         view_ = test_report::View{};
         return;
     }
-    view_ = test_report::BuildView(*m, nullptr);
+    view_ = test_report::BuildUnrankedView(*m, nullptr);
     const int classes = static_cast<int>(m->per_class_metrics.size());
     if (positive_ >= classes) positive_ = -1;
 }
@@ -240,25 +241,26 @@ void TestView::Render() {
     }
     RenderSource();
     if (source_ == Source::Kept) {
-        const auto* answer = kept_job_.Answer(kept_path_);
-        if (answer != kept_answer_) {
-            kept_answer_ = answer;
+        if (auto answer = kept_job_.TakeAnswer(kept_path_)) {
+            kept_answer_ = std::move(answer);
             dirty_ = true;
         }
     } else if (!kept_path_.empty()) {
-        kept_answer_ = nullptr;
+        kept_answer_.reset();
         kept_job_.Reset();
         kept_path_.clear();
     }
     if (source_ == Source::Table) {
-        const TableAnswer* answer = table_job_.Answer("table");
-        if (answer != table_answer_) {
-            table_answer_ = answer;
+        if (auto answer = table_job_.TakeAnswer("table")) {
+            table_answer_ = std::move(answer);
             dirty_ = true;
         }
+    } else if (table_selection_.ForgetRead()) {
+        table_job_.Reset();
+        table_answer_.reset();
     }
     if (dirty_) Rebuild();
-    const TestingMetrics* m = Shown();
+    const auto m = Shown();
     if (!m) {
         if (source_ == Source::Latest && failure_.empty())
             ui::EmptyState(ICON_FA_GAUGE, "No test results yet",
@@ -466,7 +468,7 @@ void TestView::RenderTableChoices() {
         ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Reading the table...");
     } else if (!table_job_.Error().empty()) {
         Wrapped(t.error, table_job_.Error());
-    } else if (const TableAnswer* a = table_job_.Answer("table")) {
+    } else if (const auto& a = table_answer_) {
         const auto& m = a->metrics;
         // One score for two classes: whose score it is.
         if (columns.scores.size() == 1 && m.per_class_metrics.size() == 2) {
@@ -1121,6 +1123,42 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
     ImGui::EndTable();
 }
 
+void TestView::ResetRegressionOrder() {
+    regression_order_.Reset();
+    ranking_requested_ = false;
+    std::vector<int>().swap(view_.largest_errors);
+}
+
+// Called only from the Predictions tab in ranked mode. The job ticket is
+// invalidated on every rebuild and when the user returns to original order.
+bool TestView::PrepareRegressionOrder(size_t samples) {
+    if (view_.largest_errors.size() == samples) return true;
+    if (!ranking_requested_) {
+        ranking_requested_ = true;
+        regression_order_.Ask("Ranking regression errors", "rank", [input = Shown()](LambdaTask& task) {
+            RankedRows result;
+            const auto rows = test_report::KeptRegressionRows(*input);
+            test_report::RankRegressionRows(*input, rows, rows.count, result.order, [&task] { return task.ShouldStop(); });
+            if (task.ShouldStop()) result.error = "Cancelled.";
+            else if (result.order.size() != rows.count) result.error = "Incomplete regression row order.";
+            return result;
+        });
+    }
+    if (auto ready = regression_order_.TakeAnswer("rank"); ready && ready->order.size() == samples) {
+        view_.largest_errors = std::move(ready->order);
+        return true;
+    }
+    const auto& t = ui::CurrentTokens();
+    if (regression_order_.Running()) {
+        Wrapped(t.text_dim, "Ranking regression errors...");
+    } else {
+        const auto& error = regression_order_.Error();
+        Wrapped(t.warning, error.empty() ? "Ranking stopped before it finished." : error);
+        if (ui::SecondaryButton("Try again##rank")) ResetRegressionOrder();
+    }
+    return false;
+}
+
 void TestView::RenderRegressionRows(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const auto rows = test_report::KeptRegressionRows(m);
@@ -1135,7 +1173,10 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
     }
     const std::string all = "All " + FormatCompiledCount(static_cast<long long>(samples));
     const char* modes[] = {all.c_str(), "Largest errors first"};
-    ui::SegmentedControl("##regression_rows_mode", modes, 2, &regression_rows_mode_);
+    if (ui::SegmentedControl("##regression_rows_mode", modes, 2, &regression_rows_mode_) && regression_rows_mode_ == 0)
+        ResetRegressionOrder();
+    const bool largest = regression_rows_mode_ == 1;
+    if (largest && !PrepareRegressionOrder(samples)) return;
     if (width > 1)
         Wrapped(t.text_dim, std::to_string(width) + " targets: the first is shown; the order uses each row's mean |error| over all of them.");
     const bool by_dataset = m.row_ids.size() == samples;
@@ -1148,7 +1189,6 @@ void TestView::RenderRegressionRows(const TestingMetrics& m) {
     ImGui::TableSetupColumn("Predicted", 0, 1.0f);
     ImGui::TableSetupColumn("Error", 0, 1.0f);
     ImGui::TableHeadersRow();
-    const bool largest = regression_rows_mode_ == 1 && view_.largest_errors.size() == samples;
     ImGuiListClipper clipper;
     const int count = static_cast<int>(samples);
     clipper.Begin(count);
@@ -1326,7 +1366,7 @@ void TestView::RenderFooter(const TestingMetrics& m) {
 }
 
 void TestView::Export(bool json) {
-    const TestingMetrics* m = Shown();
+    const auto m = Shown();
     if (!m) return;
     const std::string folder = ExportsFolder();
     const auto path = json ? FileDialogs::SaveFile("Export Test Results", {{"JSON Files", "json"}, {"All Files", "*"}},
