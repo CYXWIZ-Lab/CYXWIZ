@@ -820,7 +820,10 @@ void TestSpeakRefusals(const fs::path& root) {
     paired::Graph voices = Frames();
     AddSpeaker(voices, NodeNamed(voices, "Text embedding"));
     voices.Node(NodeNamed(voices, "Regulator")).parameters["duration_scale"] = "2";
-    const auto three = SpeakModel::Load(Made(voices).Save(root));
+    Made named(voices);
+    std::map<std::string, cyxwiz::Tensor> weights;
+    named.weights = [&](std::map<std::string, cyxwiz::Tensor>& all) { weights = all; };
+    const auto three = SpeakModel::Load(named.Save(root));
     refused("no speaker chosen", *three, "cat", "", {}, {"Choose a speaker", "'ann', 'bob', 'cid'"});
     refused("an unknown speaker", *three, "cat", "dan", {}, {"not trained on a speaker 'dan'", "'ann', 'bob', 'cid'"});
     options = {};
@@ -832,6 +835,7 @@ void TestSpeakRefusals(const fs::path& root) {
     Made numbered(voices);  // a column of whole numbers keeps them as numbers
     for (auto& step : numbered.state.preparation.fitted_steps)
         if (step.kind == cyxwiz::kCategoryValues) step.text.clear(), step.state["values"] = {225, 226, 227};
+    numbered.weights = [&](std::map<std::string, cyxwiz::Tensor>& all) { all = weights; };
     const auto by_number = SpeakModel::Load(numbered.Save(root));
     Check(by_number->Speak("cat", "226").mel == three->Speak("cat", "bob").mel, "a speaker that is a number is asked for by it");
     const auto alone = SpeakModel::Load(alone_made.Save(root));

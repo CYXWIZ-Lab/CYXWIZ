@@ -225,11 +225,7 @@ bool PinsBatcher::LeaveOutRowsNotRead() {
     const size_t left = TakeOutRowsNotRead(readers_, parts_, first, &train);
     if (left == 0) return false;
     spdlog::warn("{}: {} of {} rows are left out of their part. {}", kName, left, parts_.size(), first);
-    const size_t before[] = {Part(BatcherPhase::Train).size(), Part(BatcherPhase::Val).size(), Part(BatcherPhase::Test).size()};
     order_.SetParts(PartsOf(parts_));
-    for (const BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test})
-        if (before[static_cast<size_t>(phase)] > 0 && Part(phase).empty())
-            throw std::runtime_error(std::string("No row of the ") + BatcherPhaseName(phase) + " part can be read. " + first);
     if (const PartReader* of = labels_ && !labels_->train_counts.empty() && !train.empty() ? readers_.Find(label_pin_) : nullptr) {
         try {
             LeaveOutTrainRows(*labels_, ClassesOfRows(*of, train));

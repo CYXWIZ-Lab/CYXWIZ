@@ -18,6 +18,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cmath>
@@ -900,7 +901,18 @@ bool PartReaders::Prepare(PartPreparation preparation) {
             staying.assign(preparation.parts.begin(), preparation.parts.end());
             staying.resize(rows_, 0);
         }
+        std::array<bool, 3> had{}, has{};
+        const auto parts_in = [](std::array<bool, 3>& found, const std::vector<int8_t>& parts) {
+            for (const int8_t part : parts)
+                if (part >= 0 && part <= 2) found[static_cast<size_t>(part)] = true;
+        };
+        parts_in(had, staying);
         for (const uint32_t row : lost) staying[row] = -1;
+        parts_in(has, staying);
+        // Said before the others learn from rows that are none.
+        for (const BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test})
+            if (had[static_cast<size_t>(phase)] && !has[static_cast<size_t>(phase)])
+                throw std::runtime_error(std::string("No row of the ") + BatcherPhaseName(phase) + " part can be read. " + why);
         preparation.parts = staying;
     }
     // A model's record lists what its pins learned in their order.
