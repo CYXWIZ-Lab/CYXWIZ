@@ -1,3 +1,4 @@
+#include "preference_presentation.h"
 #include "test_results_presentation.h"
 
 #include "compiled_node_presentation.h"
@@ -339,10 +340,9 @@ static View BuildTestView(const TestingMetrics& m, const TestingMetrics* previou
             v.chips.front().text = "pair loss " + Fixed(m.test_loss, 4);
             v.chips.push_back({Count(static_cast<long long>(m.preference_pairs)) + " pairs", Tone::Neutral});
             v.tiles = {{Fixed(m.test_margin, 4), "Margin",
-                        "How much more the model prefers the chosen answer than the reference does, summed over "
-                        "the answer's tokens (the mean over the pairs)."},
+                        preference::kMarginHelp},
                        {Percent(m.test_reward_accuracy), "Reward accuracy",
-                        "Share of pairs where the model prefers the chosen answer."}};
+                        preference::kGainHelp}};
         }
     } else if (MeasuredInsteadOfAccuracy(m.measure)) {
         // The model's own measure is what it is judged by (a time-to-event

@@ -199,6 +199,15 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         return card;
     }
 
+    if (gui::IsLanguageTrainingNode(node->type)) {
+        for (const auto& issue : config->issues)
+            if (issue.node_id == node_id && issue.level != IssueLevel::Info)
+                card.issues.push_back({issue.level == IssueLevel::Error, issue.message});
+        card.role = "Language Training";
+        card.no_shapes_text = "The decoder graph defines the model layers. Train checks the files before running.";
+        return card;
+    }
+
     // An RL graph (TOFIX195 S4.3): no data and no shapes until Train builds the networks
     if (std::any_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) { return IsRLGraphNode(n.type); })) {
         for (const auto& issue : config->issues)

@@ -8,6 +8,7 @@
 #include "../core/image_quality_analysis.h"
 #include "../core/prepared_image_set.h"
 #include "separate_windows.h"
+#include "language_graph_panel.h"
 // Windows header order fix - must come first to prevent winsock conflicts
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1366,8 +1367,8 @@ MainWindow::MainWindow()
         if (TrainPressRefused()) return;
         pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);
-        // Show Training Dashboard when training starts (an RL run has its own)
-        if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
+        // Dedicated training dashboards own their progress.
+        if (training_plot_panel_ && !compile_result_rl_ && !cyxwiz::language_graph::Present(nodes)) {  // an RL graph has its own dashboard, started or refused
             training_plot_panel_->SetVisible(true);
         }
     });
@@ -1461,6 +1462,7 @@ MainWindow::MainWindow()
     // Pause Training
     // (these act on the canvas's RL run when it is the training in progress)
     toolbar_->SetPauseTrainingCallback([this]() {
+        if (cyxwiz::language_graph::panel::Active()) { cyxwiz::language_graph::panel::Pause(true); return; }
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) {
             tm.PauseTraining();
@@ -1524,6 +1526,7 @@ MainWindow::MainWindow()
 
     // Resume Training
     toolbar_->SetResumeTrainingCallback([this]() {
+        if (cyxwiz::language_graph::panel::Active()) { cyxwiz::language_graph::panel::Pause(false); return; }
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive() && tm.IsPaused()) {
             tm.ResumeTraining();
@@ -1535,6 +1538,7 @@ MainWindow::MainWindow()
 
     // Stop Training
     toolbar_->SetStopTrainingCallback([this]() {
+        if (cyxwiz::language_graph::panel::Active()) { cyxwiz::language_graph::panel::Stop(false); return; }
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) {
             tm.StopTraining();
@@ -1547,6 +1551,7 @@ MainWindow::MainWindow()
     // Stop and keep a checkpoint, Resume a run... (TOFIX242 2.6h)
     // (an RL run's Stop saves its checkpoint by itself)
     toolbar_->SetStopTrainingWithCheckpointCallback([this]() {
+        if (cyxwiz::language_graph::panel::Active()) { cyxwiz::language_graph::panel::Stop(true); return; }
         auto& tm = cyxwiz::TrainingManager::Instance();
         if (tm.IsTrainingActive()) tm.StopTrainingWithCheckpoint();
         else if (node_editor_) node_editor_->StopRLTraining();
@@ -2282,6 +2287,7 @@ MainWindow::MainWindow()
     toolbar_->SetOpenLanguageModelGenerationCallback([this]() {
         if (language_model_generation_panel_) {
             language_model_generation_panel_->SetVisible(true);
+            ::gui::BringToFront(cyxwiz::LanguageModelGenerationPanel::kWindowId);
             spdlog::info("Opened Language Model Generation panel");
         }
     });
@@ -2381,6 +2387,10 @@ MainWindow::MainWindow()
                      : !tm.WaitingForGpu().empty() ? cyxwiz::menu::TrainingState::WaitingForGpu
                                                     : cyxwiz::menu::TrainingState::Running;
         s.run_keeps_checkpoints = tm.RunKeepsCheckpoints();
+        if (cyxwiz::language_graph::panel::Active()) {
+            s.training = cyxwiz::language_graph::panel::Paused() ? cyxwiz::menu::TrainingState::Paused : cyxwiz::menu::TrainingState::Running;
+            s.run_keeps_checkpoints = cyxwiz::language_graph::panel::CanSave();
+        }
         if (node_editor_) {
             s.rl_busy = node_editor_->RLTrainingBusyReason();
             // The canvas's RL run is the training in progress when the
@@ -2718,6 +2728,7 @@ void MainWindow::OpenScriptFile(const std::string& file_path) {
 }
 
 MainWindow::~MainWindow() {
+    cyxwiz::language_graph::panel::Shutdown();
     spdlog::info("MainWindow destructor: starting cleanup");
     cyxwiz::ProjectManager::Instance().SetCloseGuard(nullptr);
     cyxwiz::python_ui::SetProvider(nullptr);
@@ -3245,6 +3256,14 @@ void MainWindow::Render() {
 
     // Text: Language Model Generation
     TimedRender("language model generation", language_model_generation_panel_);
+    if (auto result = cyxwiz::language_graph::panel::Render()) {
+        using cyxwiz::studio_toolbar::DebugOutcome;
+        local_debug_.outcome = result->failure.empty() ? DebugOutcome::Passed : DebugOutcome::Failed;
+        local_debug_.failure = result->failure;
+        local_debug_.at = "language preflight";
+        local_debug_graph_hash_ = result->hash;
+        local_debug_checked_at_ = 0;
+    }
     TimedRender("speak", speak_panel_);
     TimedRender("clean_recording", clean_panel_);
     TimedRender("compare_voices", compare_panel_);
@@ -3669,9 +3688,11 @@ void MainWindow::BuildInitialDockLayout() {
     ImGui::DockBuilderDockWindow("Graph outline", dock_id_left);
     ImGui::DockBuilderDockWindow("Asset Browser", dock_id_left);
     ImGui::DockBuilderDockWindow(gui::NodeEditor::kWindowId, dock_id_center_left);
+    ImGui::DockBuilderDockWindow(cyxwiz::LanguageModelGenerationPanel::kWindowId, dock_id_center_left);
     ImGui::DockBuilderDockWindow("Script Editor", dock_id_center_left); // Tabbed with CyxWiz Studio
     ImGui::DockBuilderDockWindow("Data Studio", dock_id_center_right);
     ImGui::DockBuilderDockWindow("Properties", dock_id_right);
+    ImGui::DockBuilderDockWindow("Language training###LanguageTraining", dock_id_bottom_left);
     ImGui::DockBuilderDockWindow("Console", dock_id_bottom_left);
     ImGui::DockBuilderDockWindow("Training Dashboard", dock_id_bottom_right);
     // A tab beside the Console (a split below it left the terminals too
@@ -4724,7 +4745,7 @@ void MainWindow::TrainCanvasGraph() {
     if (!node_editor_ || TrainPressRefused()) return;
     pending_resume_from_.clear();  // Train starts a new run
     StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
-    if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
+    if (training_plot_panel_ && !compile_result_rl_ && !cyxwiz::language_graph::Present(node_editor_->GetNodes())) {  // an RL graph has its own dashboard, started or refused
         training_plot_panel_->SetVisible(true);
     }
 }
@@ -4776,6 +4797,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     if (test_preparation_task_ || cyxwiz::TestManager::Instance().IsTestingActive()) {
         spdlog::warn("Train: wait for Run Test preparation/evaluation or cancel it first");
         refused("a test is running");
+        return;
+    }
+    if (cyxwiz::language_graph::panel::Active()) {
+        cyxwiz::language_graph::panel::Show();
+        refused("language training is active");
         return;
     }
     // One training at a time, whatever its kind: an RL run holds the device
@@ -4932,6 +4958,16 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             spdlog::warn("StartTrainingFromGraph: {}", msg);
         }
 
+        if (cyxwiz::language_graph::Present(nodes)) {
+            if (marked) {
+                blocked("Use Train on the complete language workflow.");
+                return;
+            }
+            std::string reason;
+            if (!cyxwiz::language_graph::panel::Start(nodes, links, cyxwiz::ProjectManager::Instance().GetProjectRoot(),
+                    reason, pending_resume_from_.string())) blocked(reason);
+            return;
+        }
         // Kept with the trained model: a later edit shows it out of date. The
         // graph with its recipes lowered, as the Plot node compares it; an
         // architecture search's graph is not the canvas's (none of its recipes).
@@ -5300,6 +5336,15 @@ void MainWindow::LocalDebugGraphAndReport() {
 
     // An RL graph has no batch to debug: Train runs its PPO (TOFIX195 S4.3)
     const auto& graph = node_editor_->GetNodes();
+    if (cyxwiz::language_graph::Present(graph)) {
+        const auto& links = node_editor_->GetLinks();
+        BuildCompileResult(graph, links);
+        std::string reason;
+        if (!compile_result_success_ || !cyxwiz::language_graph::panel::Start(graph, links,
+                cyxwiz::ProjectManager::Instance().GetProjectRoot(), reason, {}, true, cyxwiz::ModelGraphHash(graph, links)))
+            ShowCompileReport(cyxwiz::compile_report::Mode::DebugBlocked, reason);
+        return;
+    }
     if (std::any_of(graph.begin(), graph.end(), [](const MLNode& n) { return cyxwiz::IsRLGraphNode(n.type); })) {
         compile_result_success_ = false;
         compile_result_has_config_ = false;
@@ -6716,6 +6761,15 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         compile_result_backend_placements_ = config.backend_placements;
         compile_result_success_ = config.is_valid;
         compile_result_rl_ = config.rl;
+        if (config.is_valid && cyxwiz::language_graph::Present(nodes)) {
+            // The nested decoder is checked on the selected device by Local Debug.
+            // A data loader, split and supervised batch size do not describe this run.
+            const auto* trainer = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(config.loss_type);
+            compile_result_issues_.push_back({cyxwiz::IssueLevel::Info, -1, trainer ? trainer->name : "Language Training",
+                "Connections and settings verified. Use Local Debug to check the files and selected device."});
+            if (accepted) *accepted = std::move(config);
+            return;
+        }
         // Launch readiness (data columns, device qualification, row limits):
         // reported by Compile, and therefore also before Train starts.
         // An RL graph on a GPU route: how its networks will compute and why
@@ -6756,7 +6810,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
                 compile_result_issues_.push_back(std::move(issue));
             }
         }
-        if (config.is_valid && !config.rl) {
+        if (config.is_valid && !config.rl && !cyxwiz::language_graph::Present(nodes)) {
             const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
             for (auto& issue : gui::CheckGraphLaunchReadiness(
                      nodes, config, cyxwiz::DataRegistry::Instance(), &route, &refused_device)) {
@@ -7570,6 +7624,15 @@ std::string MainWindow::TrainingBusyReason() const {
 
 // Train > Resume a run...: the graph's runs that kept a resume checkpoint.
 void MainWindow::OpenResumeRunDialog() {
+    if (node_editor_ && cyxwiz::language_graph::Present(node_editor_->GetNodes())) {
+        if (cyxwiz::language_graph::panel::Active()) { cyxwiz::language_graph::panel::Show(); return; }
+        if (TrainPressRefused()) return;
+        if (auto path = cyxwiz::FileDialogs::SelectFolder("Choose the language restart checkpoint folder")) {
+            pending_resume_from_ = *path;
+            StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+        }
+        return;
+    }
     if (!node_editor_ || !resume_run_dialog_) return;
     if (const std::string busy = TrainingBusyReason(); !busy.empty()) {
         ShowOperationError("Cannot resume a run", busy);

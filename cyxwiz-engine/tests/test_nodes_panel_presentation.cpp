@@ -32,6 +32,15 @@ int main() {
     registry.Initialize();
     registry.SetUserNodes({}, {});
 
+    const auto language = registry.GetByCategory(gui::NodeCategory::LanguageTraining);
+    Check(language.size() == 11, "All native language training nodes are listed");
+    for (const auto* meta : language) {
+        Check(np::Matches(*meta, np::Filter::TrainsModel), meta->name + " participates in training");
+        Check(!np::Matches(*meta, np::Filter::ViewsAndPanels), meta->name + " is not a panel");
+        const auto tip = np::BuildTooltip(*meta);
+        Check(tip.family == "Language Training" && tip.runs == "Runs in training", meta->name + " native tooltip");
+    }
+
     // Filters: six, in plain words, no code words.
     Check(np::Filters().size() == 6, "six filters");
     for (const auto& f : np::Filters()) {

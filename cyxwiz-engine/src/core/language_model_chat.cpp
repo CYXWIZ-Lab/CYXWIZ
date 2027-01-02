@@ -136,6 +136,8 @@ std::string GenerationTokenizer::TokenText(int64_t id) const {
     return Decode({id});
 }
 
+int64_t GenerationTokenizer::BosId() const { return package_->tokenizer->GetBosId(); }
+int64_t GenerationTokenizer::UnkId() const { return package_->tokenizer->GetUnkId(); }
 int64_t GenerationTokenizer::EosId() const { return package_->tokenizer->GetVocabulary().EosIndex(); }
 int64_t GenerationTokenizer::PadId() const { return package_->tokenizer->GetPadId(); }
 size_t GenerationTokenizer::VocabularySize() const { return package_->tokenizer->GetVocabulary().Size(); }

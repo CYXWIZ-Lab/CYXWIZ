@@ -1,3 +1,4 @@
+#include "../core/preference_presentation.h"
 #include "node_config_dialog.h"
 #include "quality_analyzer_dialog.h"
 #include "word_embeddings_dialog.h"
@@ -284,7 +285,7 @@ void TokenizerDialog::LoadFromNode() {
     token_output_mode_ = 0;
     std::copy_n("document_id", sizeof("document_id"), document_id_col_);
     std::copy_n("split", sizeof("split"), split_col_);
-    target_text_col_[0] = '\0';
+    target_text_col_[0] = rejected_text_col_[0] = '\0';
     std::copy_n("token_ids", sizeof("token_ids"), token_ids_col_);
     max_length_ = IsPaddingNode() ? 512 : 256;
     max_vocab_size_ = IsVocabularyNode() ? -1 : 10000;
@@ -331,6 +332,7 @@ void TokenizerDialog::LoadFromNode() {
     CopyParam(node_, "document_id_col", document_id_col_, sizeof(document_id_col_));
     CopyParam(node_, "split_col", split_col_, sizeof(split_col_));
     CopyParam(node_, "target_text_col", target_text_col_, sizeof(target_text_col_));
+    CopyParam(node_, "rejected_text_col", rejected_text_col_, sizeof(rejected_text_col_));
     CopyParam(node_, "token_ids_col", token_ids_col_, sizeof(token_ids_col_));
     ReadIntParam(node_, "tokenizer_type", tokenizer_type_);
     if (const auto policy = node_->parameters.find("bpe_piece_policy"); policy != node_->parameters.end())
@@ -354,8 +356,15 @@ void TokenizerDialog::LoadFromNode() {
     if (min_word_freq_ < 1) min_word_freq_ = 1;
 }
 
+const char* TokenizerDialog::ApplyBlockedReason() const {
+    if (const char* reason = NodeConfigDialog::ApplyBlockedReason()) return reason;
+    if (!IsTokenizerNode() || token_output_mode_ != 1) return nullptr;
+    return cyxwiz::preference::ColumnError(true, {text_col_, document_id_col_, split_col_, label_col_,
+                                                  target_text_col_, rejected_text_col_});
+}
+
 void TokenizerDialog::Apply() {
-    if (!node_) return;
+    if (!node_ || ApplyBlockedReason()) return;
 
     if (IsTokenizerNode()) {
         const char* output_mode = "wide";
@@ -377,6 +386,10 @@ void TokenizerDialog::Apply() {
             node_->parameters["target_text_col"] = target_text_col_;
         else
             node_->parameters.erase("target_text_col");
+        if (token_output_mode_ == 1 && rejected_text_col_[0])
+            node_->parameters["rejected_text_col"] = rejected_text_col_;
+        else
+            node_->parameters.erase("rejected_text_col");
         node_->parameters["token_ids_col"] = token_ids_col_;
         node_->parameters["text_col"] = text_col_;
         node_->parameters["label_col"] = label_col_;
@@ -582,7 +595,10 @@ void TokLabel(const char* label, const char* help) {
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
-    ImGui::SameLine(kTokLabel);
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float start = (std::max)({kTokLabel, ImGui::CalcTextSize("Document id column").x + gap,
+                                    ImGui::CalcTextSize(label).x + gap});
+    if (ImGui::GetContentRegionAvail().x >= start + 220.0f) ImGui::SameLine(start);
 }
 
 // Lines of a vocabulary file and how many are not valid UTF-8 (byte tokens
@@ -856,27 +872,43 @@ void TokenizerDialog::RenderLengthTab() {
     TokLabel("Output", "What the node emits.");
     const char* outputs[] = {"Padded token columns", "Causal document windows", "Decode token IDs",
                              "Round-trip check"};
-    ImGui::SetNextItemWidth(260.0f);
+    const float output_width = (std::max)(260.0f, ImGui::CalcTextSize(outputs[1]).x + 2 * ImGui::GetFrameHeight());
+    ImGui::SetNextItemWidth((std::min)(ImGui::GetContentRegionAvail().x, output_width));
     if (ImGui::Combo("##output", &token_output_mode_, outputs, 4)) has_changes_ = true;
+    if (token_output_mode_ != 1 && (target_text_col_[0] || rejected_text_col_[0]))
+        ImGui::TextWrapped("Applying this output mode will remove the response and rejected column mappings.");
 
     ImGui::PushTextWrapPos(0.0f);
     if (token_output_mode_ == 1) {
         TokLabel("Document id column", nullptr);
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth((std::min)(220.0f, ImGui::GetContentRegionAvail().x));
         if (ImGui::InputText("##doc_id", document_id_col_, sizeof(document_id_col_))) has_changes_ = true;
         TokLabel("Split column", nullptr);
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth((std::min)(220.0f, ImGui::GetContentRegionAvail().x));
         if (ImGui::InputText("##split_col", split_col_, sizeof(split_col_))) has_changes_ = true;
-        TokLabel("Response column", "Optional (supervised fine-tuning).");
-        ImGui::SetNextItemWidth(220.0f);
+        TokLabel("Response column", "The supervised answer, or the chosen answer for a preference pair.");
+        ImGui::SetNextItemWidth((std::min)(220.0f, ImGui::GetContentRegionAvail().x));
         if (ImGui::InputText("##response_col", target_text_col_, sizeof(target_text_col_))) has_changes_ = true;
-        ImGui::TextDisabled("Response column: each row becomes one window, the prompt then the answer + EOS, and the "
-                            "loss counts only the answer's tokens. Needs an existing vocabulary file; empty = "
-                            "ordinary windows where every token is a target. Max length is the model context; each "
-                            "window carries up to context + 1 ids. Leave Label column empty.");
+        TokLabel("Rejected column", "Optional. Set both response columns for preference tuning.");
+        ImGui::SetNextItemWidth((std::min)(220.0f, ImGui::GetContentRegionAvail().x));
+        if (ImGui::InputText("##rejected_col", rejected_text_col_, sizeof(rejected_text_col_))) has_changes_ = true;
+        if (const char* problem = ApplyBlockedReason())
+            ImGui::TextColored(cyxwiz::ui::CurrentTokens().error, "%s", problem);
+        else if (rejected_text_col_[0])
+            ImGui::TextWrapped("Preference pairs   %s  /  %s   |   Shared prompt   %s", target_text_col_,
+                               rejected_text_col_, text_col_);
+        else
+            ImGui::TextDisabled("%s", target_text_col_[0] ? "Supervised fine-tuning" : "Causal language modeling");
+        if (target_text_col_[0])
+            ImGui::TextDisabled("Each answer follows the same prompt in its own window. Only answer tokens and EOS "
+                                "count toward the loss. Choose an existing vocabulary file.");
+        else
+            ImGui::TextDisabled("Leave both response fields empty to train on all next tokens.");
+        ImGui::TextDisabled("Maximum length sets the context. Each window holds up to one more token for the "
+                            "next-token target. Leave the label column empty.");
     } else if (token_output_mode_ == 2) {
         TokLabel("Token ids column", nullptr);
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth((std::min)(220.0f, ImGui::GetContentRegionAvail().x));
         if (ImGui::InputText("##token_ids_col", token_ids_col_, sizeof(token_ids_col_))) has_changes_ = true;
         ImGui::TextDisabled("Decodes a token id column back to text with the vocabulary file (or wide tok_0..tok_n "
                             "columns up to the maximum length). Leave Label column empty.");
@@ -894,8 +926,11 @@ void TokenizerDialog::RenderLengthTab() {
         has_changes_ = true;
         ClearTryIt();
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("tokens per row");
+    const char* unit = token_output_mode_ == 1 ? "context tokens" : "tokens per row";
+    const float remaining = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - ImGui::GetItemRectMax().x;
+    if (remaining >= ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(unit).x)
+        ImGui::SameLine();
+    ImGui::TextDisabled("%s", unit);
     if (token_output_mode_ == 1 || token_output_mode_ == 2) return;
 
     TokLabel("Pad value", "Token id filling short rows after their tokens: 0 when the vocabulary starts with "

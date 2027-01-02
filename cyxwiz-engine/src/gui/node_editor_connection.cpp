@@ -6,6 +6,7 @@
 // new connections, and manage connection limits.
 
 #include "node_editor.h"
+#include "../core/language_graph.h"
 #include "subgraph_presentation.h"
 #include "icons.h"
 #include "separate_windows.h"
@@ -142,6 +143,9 @@ std::string NodeEditor::LinkRefusal(const MLNode& from, const NodePin& source, c
     // Source must be output, target must be input
     if (source.is_input) return "Source must be an output pin";
     if (!target.is_input) return "Target must be an input pin";
+
+    if (!cyxwiz::language_graph::LinkAllowed(from, source, to, target))
+        return "Connect matching language training ports.";
 
     // Fitted values reach only the State input of the same kind of node.
     if (std::string words = cyxwiz::StateLinkRefusal({from.type, source.type}, {to.type, target.type}); !words.empty())

@@ -73,6 +73,17 @@ namespace {
 // a related glyph within the same font, so private codepoints never cross packs.
 constexpr NodeType IconFamily(NodeType type) {
     switch (type) {
+        case NodeType::LanguagePrompts: return NodeType::TextTokenizer;
+        case NodeType::LanguagePolicy: return NodeType::PolicyHead;
+        case NodeType::LanguageReference: return NodeType::Embedding;
+        case NodeType::LanguageScorer: return NodeType::ValueHead;
+        case NodeType::LanguageRollouts: return NodeType::DataLoader;
+        case NodeType::LanguageAdam: return NodeType::Adam;
+        case NodeType::LanguagePPO: return NodeType::PPO;
+        case NodeType::LanguageGRPO: return NodeType::Concatenate;
+        case NodeType::LanguagePairs: return NodeType::DataInput;
+        case NodeType::LanguageFitReward: return NodeType::CrossEntropyLoss;
+        case NodeType::LanguageOutput: return NodeType::DataOutput;
         case NodeType::Adadelta:
         case NodeType::LAMB:
         case NodeType::Lion:
