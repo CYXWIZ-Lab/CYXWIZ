@@ -556,7 +556,7 @@ Rounding RoundingOf(const TextPlan& plan, const Weights& weights, const Tokens& 
 }
 
 // A text read as 0 .. p for every p and one token at a time, against the scores it must give at each position. With
-// `rounding`, the two ways are held to its limit, and how far each is from the reference is told.
+// `rounding`, the two ways are held to its limit, and each to the reference in double precision and to the layers' best token.
 void CheckText(Runtime& runtime, const std::string& place, const Tokens& tokens, const std::vector<float>& wanted, size_t width, Tally& tally,
                const Rounding* rounding = nullptr) {
     const std::string what = runtime.File() + ", " + place;
@@ -575,8 +575,18 @@ void CheckText(Runtime& runtime, const std::string& place, const Tokens& tokens,
         itself.Add(scores.data(), read_whole[p].data(), width);
         if (rounding) single_from_exact.Add(scores.data(), &rounding->scores[p * width], width);
     }
-    Check(whole.Within(), what + ", read whole: " + whole.Words());
-    Check(single.Within(), what + ", one token at a time: " + single.Words());
+    if (rounding) {
+        // Two right programs in single precision can be further from each other than the limit with nothing wrong (the
+        // layers on a graphics card are from a module file): the numbers are held to the reference in double precision,
+        // and the best token to the layers' too
+        Check(whole_from_exact.Within() && whole.other_best == 0,
+              what + ", read whole, from double precision: " + whole_from_exact.Words() + "; from the layers: " + whole.Words());
+        Check(single_from_exact.Within() && single.other_best == 0,
+              what + ", one token at a time, from double precision: " + single_from_exact.Words() + "; from the layers: " + single.Words());
+    } else {
+        Check(whole.Within(), what + ", read whole: " + whole.Words());
+        Check(single.Within(), what + ", one token at a time: " + single.Words());
+    }
     Check(itself.Within(), what + ", one token at a time against whole: " + itself.Words());
     Check(runtime.Facts().jobs - jobs == tokens.size(), what + ", one token at a time: one job for each token, not " +
                                                             std::to_string(runtime.Facts().jobs - jobs) + " for " + std::to_string(tokens.size()));
