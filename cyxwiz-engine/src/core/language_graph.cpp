@@ -1,5 +1,6 @@
 #include "language_graph.h"
 #include "language_node_types.h"
+#include "node_value_reader.h"
 #include "node_metadata_registry.h"
 #include "graph_node_factory.h"
 #include "sha256_digest.h"
@@ -9,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 namespace cyxwiz::language_graph {
 namespace {
 using ::gui::CreateGraphNode;
@@ -24,9 +26,19 @@ using Nodes = std::vector<MLNode>;
 template <class T> T Number(const MLNode &n, const char *key, T lo, T hi) {
   auto &v = n.parameters.at(key);
   T x{};
-  auto parsed = std::from_chars(v.data(), v.data() + v.size(), x);
-  Require(parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size() &&
-              std::isfinite(double(x)) && x >= lo && x <= hi,
+  bool valid;
+  if constexpr (std::is_integral_v<T>) {
+    const auto parsed = std::from_chars(v.data(), v.data() + v.size(), x);
+    valid = parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size();
+  } else {
+    // Floating from_chars requires macOS 26. Keep the saved decimal syntax
+    // independent of locale and reject nonzero values that underflow to zero.
+    valid = !v.empty() && v.front() != '+' &&
+            v.find_first_not_of("0123456789eE.+-") == std::string::npos &&
+            ReadNodeNumber(v, x) && std::isfinite(x) &&
+            (x != 0 || v.find_first_of("123456789") >= v.find_first_of("eE"));
+  }
+  Require(valid && x >= lo && x <= hi,
           std::string("Check ") + key + " (" + std::to_string(lo) + " to " +
               std::to_string(hi) + ").");
   return x;
