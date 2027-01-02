@@ -1984,6 +1984,9 @@ TEST_CASE("A job counts with what the node finds it needs, not with what it says
         command.set_stop(true);
         REQUIRE(engine.stream->Write(command));
         REQUIRE(engine.Until(files, Ended));
+        // It counts until its program is gone, which its Engine does not wait for
+        for (int i = 0; i < 1000 && counted() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(counted() == 0);
     }
 
     // There is room for what the next one says, and not for what it needs
