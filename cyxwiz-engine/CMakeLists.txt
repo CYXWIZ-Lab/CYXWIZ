@@ -3796,6 +3796,7 @@ add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
 add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp
     src/core/graph_topology_utils.cpp)
 target_include_directories(test_graph_fingerprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_graph_fingerprint PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
     target_compile_definitions(test_graph_fingerprint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
