@@ -179,6 +179,7 @@ JobProgram::JobProgram(const JobProgramStart& how, std::function<JobOrders()> wa
     records_ = NodeJobDataDir(how.job_id) / "run";
     start.environment = {{"CYXWIZ_DEBUG_RUN_ROOT", PathText(std::filesystem::absolute(records_))}};
     if (how.hides_cuda) start.environment.emplace_back("CUDA_VISIBLE_DEVICES", "-1");
+    if (how.only_cards) start.environment.emplace_back("AF_OPENCL_DEVICE_TYPE", "GPU");
 
     log_ = NewJobLogFile(how.job_id);
     checkpoints_ = NodeJobCheckpointDir(how.job_id);

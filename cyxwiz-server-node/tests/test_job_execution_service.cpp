@@ -3362,9 +3362,15 @@ TEST_CASE("A job's program is told where to keep what is its own", "[job_program
     const Variable of_the_node("CUDA_VISIBLE_DEVICES", "-1,0");  // no card either
     const auto on_processor = values_on(DeviceType::CPU);
     CAPTURE(on_processor);
-    CHECK(on_processor.find("CUDA_VISIBLE_DEVICES=-1\n") == 0);
+    CHECK(on_processor.find("CUDA_VISIBLE_DEVICES=-1\nAF_OPENCL_DEVICE_TYPE=GPU\n") == 0);
     CHECK(values_on(DeviceType::CUDA).find("CUDA_VISIBLE_DEVICES=-1,0\n") == 0);
-    CHECK(values_on(DeviceType::OPENCL).find("CUDA_VISIBLE_DEVICES=-1,0\n") == 0);  // its devices keep their numbers
+    // Its devices keep their numbers, for the cards come first
+    const bool card = cyxwiz::Device(DeviceType::OPENCL, 0).GetInfo().kind == cyxwiz::DeviceKind::GPU;
+    const char* nodes_own = std::getenv("AF_OPENCL_DEVICE_TYPE");
+    const std::string only = card ? "GPU" : nodes_own ? nodes_own : "(not set)";
+    const auto on_opencl = values_on(DeviceType::OPENCL);
+    CAPTURE(on_opencl);
+    CHECK(on_opencl.find("CUDA_VISIBLE_DEVICES=-1,0\nAF_OPENCL_DEVICE_TYPE=" + only + "\n") == 0);
 #ifdef _WIN32
     const auto run = cyxwiz::PathText(
         cyxwiz::servernode::NodeJobDataDir(Misbehaving("says what it was told").job_id()) / "run");

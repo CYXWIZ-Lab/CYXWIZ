@@ -37,7 +37,7 @@ std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
     JobProgramStart start;
     start.program = job_program_;
     start.job_id = fmt::format("start-check-{:08x}", std::random_device{}());  // another node may use this folder too
-    start.hides_cuda = true;
+    start.hides_cuda = start.only_cards = true;
     start.closed_in = closed_in_;
     start.limits.stop = {};  // once its time is over
     std::error_code ec;
@@ -571,6 +571,9 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
     // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
     // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
     start.hides_cuda = route && route->type != cyxwiz::DeviceType::CUDA && route->type != cyxwiz::DeviceType::OPENCL;
+    // ArrayFire opens all that OpenCL has when a job needs one of them, and Intel's driver for processors
+    // cannot be opened closed in where oneAPI is installed. Cards come first: they keep their numbers.
+    start.only_cards = route && (route->type != cyxwiz::DeviceType::OPENCL || device.kind == cyxwiz::DeviceKind::GPU);
     if (start.closed_in && route && (device.shares_host_memory || !device.shares_host_memory_known)) {
         // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
         start.closed_in->memory =

@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
         StayForever();
     }
     if (does == "says what it was told") {
-        SayEnd(nodejob::Ended::FAILED, 1, ValuesOf({"CUDA_VISIBLE_DEVICES", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP",
+        SayEnd(nodejob::Ended::FAILED, 1, ValuesOf({"CUDA_VISIBLE_DEVICES", "AF_OPENCL_DEVICE_TYPE", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP",
                                                     "AF_JIT_KERNEL_CACHE_DIRECTORY"}));
         StayForever();
     }

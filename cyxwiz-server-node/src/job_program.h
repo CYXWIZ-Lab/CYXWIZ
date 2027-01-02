@@ -52,6 +52,7 @@ struct JobProgramStart {
     std::string job_id;
     std::string reservation;   // its jobs go on with the kernels that earlier ones compiled; empty: none
     bool hides_cuda = false;   // its libraries open no card of NVIDIA
+    bool only_cards = false;   // nor a processor through OpenCL
     std::optional<core::JobBounds> closed_in;  // empty: it has all rights of the node
     JobStopLimits limits;
 };
