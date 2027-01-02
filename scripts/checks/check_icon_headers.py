@@ -98,7 +98,8 @@ def main():
     # a typed byte string is checked by nothing (the Nodes panel's example
     # categories drew five wrong icons that way).
     headers = {str((root / h).resolve()) for h, _, _ in HEADERS}
-    raw_icon = re.compile(r'"(?:\\x(?:e[e-f]|ef)\\x[0-9a-fA-F]{2}\\x[0-9a-fA-F]{2})+"')
+    # U+E000-U+F8FF only: the bytes of U+FFFD, say, are no icon.
+    raw_icon = re.compile(r'"(?:\\x(?:ee\\x[89ab][0-9a-f]|ef\\x(?:[89][0-9a-f]|a[0-3]))\\x[89ab][0-9a-f])+"', re.IGNORECASE)
     for folder in RAW_ICON_FOLDERS:
         for path in sorted((root / folder).rglob('*')):
             if path.suffix not in ('.cpp', '.h', '.hpp') or str(path.resolve()) in headers:
