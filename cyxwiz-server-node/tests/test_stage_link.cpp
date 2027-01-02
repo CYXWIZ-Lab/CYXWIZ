@@ -7,6 +7,8 @@
 
 #include "stage_link.h"
 
+#include "core/half_values.h"
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -338,6 +340,75 @@ TEST_CASE("The link takes in a step's pieces while the stage computes and its se
     }
 }
 
+TEST_CASE("Outputs and gradients travel as 16-bit values when the job says so", "[stage-link]") {
+    StageTraffic traffic = Traffic(false, false);
+    traffic.encoding = wire::STAGE_ENCODING_FLOAT16;
+    Fixture at(traffic);
+    const std::vector<float> activation{1.0f, -2.5f, 3e-6f, 0.0f, 0.1f, 7.0f}, output{1e-9f, -2e-9f, 3e-9f, 0.1e-9f, 5e-9f, 0.0f, 1.5e-9f, 1e-9f, 9e-9f, -7e-9f};
+    const auto bytes_of = [](const std::vector<float>& values) {
+        return std::string(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(float));
+    };
+    const std::string targets = Bytes(1, 1, kRows * 4);
+
+    // In: 2 bytes a value with the tensor's exponent; the targets as they are
+    const cyxwiz::HalfValues halves = cyxwiz::PackHalf(bytes_of(activation));
+    wire::StageMessage message = ForwardHeader(1, {1, 1}, kIn);
+    message.mutable_forward()->mutable_output()->set_encoding(wire::STAGE_ENCODING_FLOAT16);
+    message.mutable_forward()->mutable_output()->set_exponent(halves.exponent);
+    message.mutable_forward()->set_bytes(kRows * kIn * 2 + kRows * 4);
+    at.stream.Give(message);
+    at.stream.Give(Data(halves.bytes.substr(0, 5)));  // in the middle of a value
+    at.stream.Give(Data(halves.bytes.substr(5) + targets));
+    REQUIRE(at.Next() == Turn::Forward);
+    CHECK((at.piece.tensor.type == cyxwiz::DataType::Float32 && at.piece.tensor.shape == std::vector<size_t>{kRows, kIn}));
+    CHECK(at.piece.tensor.bytes == cyxwiz::UnpackHalf(halves.bytes, halves.exponent));
+    CHECK(at.piece.tensor.bytes.size() == kRows * kIn * 4);
+    CHECK(at.piece.targets.bytes == targets);
+
+    // Out: the stage gives float32 and a header for it
+    const auto check_sent = [&](const wire::StageTensor& tensor, uint64_t bytes, size_t others, const std::string& sent, const std::vector<float>& values) {
+        const cyxwiz::HalfValues expected = cyxwiz::PackHalf(bytes_of(values));
+        CHECK((tensor.type() == wire::DATA_TYPE_FLOAT32 && tensor.encoding() == wire::STAGE_ENCODING_FLOAT16));
+        CHECK(tensor.exponent() == expected.exponent);
+        CHECK(bytes == expected.bytes.size() + others);
+        CHECK(sent.substr(0, expected.bytes.size()) == expected.bytes);
+        CHECK(sent.size() == bytes);
+    };
+    REQUIRE(at.link->Send(ForwardHeader(1, {1, 1}, kOut), bytes_of(output), targets));
+    auto header = at.stream.Take();
+    REQUIRE((header && header->has_forward()));
+    std::string sent;
+    while (sent.size() < header->forward().bytes()) {
+        const auto data = at.stream.Take();
+        REQUIRE((data && data->has_data()));
+        sent += data->data();
+    }
+    check_sent(header->forward().output(), header->forward().bytes(), targets.size(), sent, output);
+    CHECK(sent.substr(sent.size() - targets.size()) == targets);
+    CHECK((header->forward().targets().encoding() == wire::STAGE_ENCODING_PLAIN && header->forward().targets().exponent() == 0));
+
+    // A gradient both ways
+    const cyxwiz::HalfValues back = cyxwiz::PackHalf(bytes_of(output));
+    message = BackwardHeader(1, {1, 1}, kOut);
+    message.mutable_backward()->mutable_gradient()->set_encoding(wire::STAGE_ENCODING_FLOAT16);
+    message.mutable_backward()->mutable_gradient()->set_exponent(back.exponent);
+    message.mutable_backward()->set_bytes(kRows * kOut * 2);
+    at.stream.Give(message);
+    at.stream.Give(Data(back.bytes, true));
+    REQUIRE(at.Next() == Turn::Backward);
+    CHECK(at.piece.tensor.bytes == cyxwiz::UnpackHalf(back.bytes, back.exponent));
+    REQUIRE(at.link->Send(BackwardHeader(1, {1, 1}, kIn), bytes_of(activation)));
+    header = at.stream.Take();
+    REQUIRE((header && header->has_backward()));
+    sent.clear();
+    while (sent.size() < header->backward().bytes()) {
+        const auto data = at.stream.Take();
+        REQUIRE((data && data->has_gradient_data()));
+        sent += data->gradient_data();
+    }
+    check_sent(header->backward().gradient(), header->backward().bytes(), 0, sent, activation);
+}
+
 TEST_CASE("No more than two pieces wait to be sent, and a stage begins none before", "[stage-link]") {
     Fixture at(Traffic(true, false));
     REQUIRE(at.Next(true) == Turn::OwnForward);
@@ -550,6 +621,47 @@ TEST_CASE("What does not belong on a stage's link is refused before its bytes ar
             at.stream.Give(ForwardHeader(1, {1, 1}, kIn));
             at.stream.Give(Data(std::string(GENERATE(size_t{0}, size_t{33}), 'x')));
             at.Refuses("bytes of data came, where 32 were due");
+        }
+    }
+    SECTION("values sent in another way than the job's") {
+        StageTraffic traffic = Traffic(false, true);
+        wire::StageMessage message = ForwardHeader(1, {1, 1}, kIn);
+        auto& output = *message.mutable_forward()->mutable_output();
+        SECTION("16-bit ones in a job without them") {
+            Fixture at(traffic);
+            output.set_encoding(wire::STAGE_ENCODING_FLOAT16);
+            at.stream.Give(message);
+            at.Refuses("a tensor sent as 16-bit values, where it is due as its type says");
+        }
+        SECTION("in a job with 16-bit ones") {
+            traffic.encoding = wire::STAGE_ENCODING_FLOAT16;
+            Fixture at(traffic);
+            SECTION("float32 ones") {
+                at.stream.Give(message);
+                at.Refuses("a tensor sent as its type says, where it is due as 16-bit values");
+            }
+            SECTION("ones nobody knows") {
+                output.set_encoding(static_cast<wire::StageEncoding>(7));
+                at.stream.Give(message);
+                at.Refuses("a tensor sent in a way this node does not know");
+            }
+            SECTION("targets that are not as their type says") {
+                output.set_encoding(wire::STAGE_ENCODING_FLOAT16);
+                message.mutable_forward()->mutable_targets()->set_encoding(wire::STAGE_ENCODING_FLOAT16);
+                at.stream.Give(message);
+                at.Refuses("a tensor sent as 16-bit values, where it is due as its type says");
+            }
+            SECTION("with the bytes of float32") {
+                output.set_encoding(wire::STAGE_ENCODING_FLOAT16);
+                at.stream.Give(message);
+                at.Refuses("it announces 32 bytes, its tensors take 20");
+            }
+            SECTION("with an exponent no float32 value has") {
+                output.set_encoding(wire::STAGE_ENCODING_FLOAT16);
+                output.set_exponent(GENERATE(-164, 114, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+                at.stream.Give(message);
+                at.Refuses("it is -163 to 113");
+            }
         }
     }
     SECTION("bytes, rows or a gradient that the last stage has no use for") {

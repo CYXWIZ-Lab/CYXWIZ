@@ -68,6 +68,7 @@ struct Job {
     uint32_t pieces = 4;
     uint64_t checkpoint_steps = 2;
     double rejoin_seconds = 60.0;
+    wire::StageEncoding encoding = wire::STAGE_ENCODING_PLAIN;
 
     size_t Stages() const { return cuts.size() + 1; }
     uint64_t Steps() const { return (rows + batch - 1) / batch; }
@@ -86,6 +87,7 @@ struct Job {
         pipeline->set_rejoin_seconds(rejoin_seconds);
         for (const uint32_t cut : cuts) pipeline->add_cut_layers(cut);
         pipeline->set_pieces(pieces);
+        pipeline->set_value_encoding(encoding);
     }
 };
 
@@ -253,7 +255,7 @@ public:
         response->mutable_settings()->set_piece_bytes(64 * 1024);
         job_.Describe(stage, *response->mutable_job());
         std::lock_guard<std::mutex> lock(mutex);
-        if (request->protocol_version() != 4) Problem("protocol " + std::to_string(request->protocol_version()));
+        if (request->protocol_version() != 5) Problem("protocol " + std::to_string(request->protocol_version()));
         return grpc::Status::OK;
     }
 
@@ -554,6 +556,8 @@ private:
         changed_.notify_all();
     }
 
+    uint64_t ValueBytes() const { return job_.encoding == wire::STAGE_ENCODING_FLOAT16 ? 2 : 4; }
+
     static std::vector<uint64_t> Shape(const wire::StageTensor& tensor) { return {tensor.shape().begin(), tensor.shape().end()}; }
 
     std::string CheckForward(const Run& run, size_t stage, uint64_t step, const Passed& outputs, const wire::StageForward& forward) {
@@ -578,7 +582,8 @@ private:
         }
         uint64_t count = 1;
         for (const uint64_t dimension : shape) count *= dimension;
-        if (forward.bytes() != count * 4 + shape[0] * 4) return "an output's bytes";
+        if (forward.output().encoding() != job_.encoding || forward.targets().encoding() != wire::STAGE_ENCODING_PLAIN) return "an output's encoding";
+        if (forward.bytes() != count * ValueBytes() + shape[0] * 4) return "an output's bytes";
         // The first piece tells what the step before took beside its forwards: its
         // backwards and the optimizer step. This start's first step has none before.
         const bool tells = forward.piece() == 1 && step > run.from + 1;
@@ -602,6 +607,9 @@ private:
             shape[0] != record.rows[backward.piece() - 1]) {
             return "a gradient's shape";
         }
+        uint64_t count = 1;
+        for (const uint64_t dimension : shape) count *= dimension;
+        if (backward.gradient().encoding() != job_.encoding || backward.bytes() != count * ValueBytes()) return "a gradient's bytes";
         if (!(backward.compute_seconds() > 0.0)) return "a gradient's time";
         record.backward_seconds[stage] += backward.compute_seconds();
         const bool ends = backward.piece() == backward.pieces();
@@ -867,6 +875,34 @@ TEST_CASE("A model in stages, a worker each, trains as in one part, batches in p
     CheckAgainstOnePart(job, split, job.pieces);
 }
 
+TEST_CASE("With 16-bit values at the cuts a model in stages trains the same each time, and nearly as in one part", "[group][worker][pieces]") {
+    const Folder folder;
+    Job job;
+    job.graph = cyxwiz::test::PipelineGraph(job.batch, static_cast<int>(kSeed));
+    job.part = folder.Rows(job.rows);
+    job.pieces = GENERATE(1u, 4u);
+    job.cuts = GENERATE(std::vector<uint32_t>{2, 4}, std::vector<uint32_t>{2}, std::vector<uint32_t>{});
+    job.encoding = wire::STAGE_ENCODING_FLOAT16;
+    INFO(job.pieces << " pieces, " << job.Stages() << " stages");
+    const Outcome split = RunJob(job);
+    if (job.cuts.empty()) {  // nothing crosses a cut
+        CheckAgainstOnePart(job, split, job.pieces);
+        return;
+    }
+    const Outcome again = RunJob(job);
+    CHECK(split.Losses() == again.Losses());
+    CHECK(split.states == again.states);
+    CHECK(split.optimizers == again.optimizers);
+    const Trained whole = TrainInOnePart(job, job.pieces);
+    REQUIRE(split.Losses().size() == whole.losses.size());
+    for (size_t step = 0; step < whole.losses.size(); ++step) {
+        INFO("step " << step + 1 << ": " << split.Losses()[step] << " and " << whole.losses[step]);
+        CHECK(std::abs(split.Losses()[step] - whole.losses[step]) <= 1e-3);
+    }
+    CHECK(split.Values().size() == whole.values.size());
+    CHECK(split.Values() != whole.values);  // the values were rounded
+}
+
 TEST_CASE("A batch shorter than the others has fewer pieces", "[group][worker][pieces]") {
     const Folder folder;
     Job job;
@@ -925,6 +961,7 @@ TEST_CASE("After a break in the middle of a step the stages go on from the check
     SECTION("before the first checkpoint") { manner.break_step = 2; }
     SECTION("after it") { manner.break_step = 4; }
     INFO("stage " << manner.breaks_at << ", step " << manner.break_step << ", piece " << manner.break_piece);
+    if (manner.breaks_at == 1) job.encoding = wire::STAGE_ENCODING_FLOAT16;  // the second stage sends both ways
     const Outcome broken = RunJob(job, manner);
     CHECK(broken.restores == (manner.break_step == 2 ? std::vector<uint64_t>{0, 0} : std::vector<uint64_t>{0, 2}));
     const Outcome whole = RunJob(job);
@@ -970,6 +1007,15 @@ TEST_CASE("What goes wrong in a step ends the worker with the reason", "[group][
     };
     const auto training = wire::LeaveRequest::REASON_TRAINING_ERROR;
 
+    SECTION("values that travel in a way the worker does not know") {
+        job.encoding = static_cast<wire::StageEncoding>(7);
+        Script script(job, 1, {});
+        const GroupWorkerStatus status = RunScript(script);
+        CHECK(status.state == GroupWorkerState::Failed);
+        CHECK(status.text.find("in a way this node does not know (7)") != std::string::npos);
+        CHECK(script.links == 0);
+        CHECK(script.leaves.size() == 1);
+    }
     SECTION("a piece out of turn") {
         fails(1, [](grpc::ServerContext& context, Stream& stream) {
             GiveForward(stream, 1, {1, 4}, 2, 32, 0.5f);

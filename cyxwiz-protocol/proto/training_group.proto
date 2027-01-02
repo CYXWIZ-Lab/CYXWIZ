@@ -91,8 +91,9 @@ message JoinRequest {
   string node_version = 2;
   // 1: rounds only; 2: pipeline jobs too, without a way back after a drop;
   // 3: a pipeline job's stages are restored and go on (StageRestore); 4: a
-  // pipeline job's batches may travel in pieces. A job in rounds takes any of
-  // them, a pipeline job 4 only.
+  // pipeline job's batches may travel in pieces; 5: their values may travel as
+  // 16-bit ones (StageEncoding). A job in rounds takes any of them, a pipeline
+  // job 5 only.
   uint32 protocol_version = 3;
 }
 
@@ -148,6 +149,8 @@ message PipelineStage {
   repeated uint32 cut_layers = 7;
   // The pieces a batch is cut into when the model allows it; 1: whole batches.
   uint32 pieces = 8;
+  // How the outputs and the gradients that cross the cuts travel.
+  StageEncoding value_encoding = 9;
 }
 
 message JoinResponse {
@@ -436,11 +439,24 @@ message LeaveResponse {}
 // again. A worker that leaves for a reason that would come again (its memory
 // cap, a state that does not fit) ends the job.
 
+// How a tensor's values travel between the stages.
+enum StageEncoding {
+  STAGE_ENCODING_PLAIN = 0;    // as its type says
+  // Float32 values as 16-bit ones (IEEE binary16), 2 bytes each: a value is its
+  // 16-bit number times 2^exponent, rounded to the nearest (a tie to even). Only
+  // the sender rounds, so the coordinator passes the bytes on as they are.
+  STAGE_ENCODING_FLOAT16 = 1;
+}
+
 // A tensor's type and shape; its bytes are little-endian and row-major, the
 // batch first. Float32 and Int32 only.
 message StageTensor {
   DataType type = 1;
   repeated uint64 shape = 2;
+  // A stage's output and a gradient: as PipelineStage.value_encoding says.
+  // Targets are always plain.
+  StageEncoding encoding = 3;
+  sint32 exponent = 4;           // FLOAT16: -163 to 113, one for the whole tensor
 }
 
 message StageStart {

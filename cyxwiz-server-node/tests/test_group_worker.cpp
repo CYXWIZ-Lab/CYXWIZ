@@ -675,7 +675,7 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(status.latency_ms == 1.5);
 
         std::lock_guard<std::mutex> lock(coordinator.mutex);
-        CHECK(coordinator.protocol_version == 4);
+        CHECK(coordinator.protocol_version == 5);
         CHECK(coordinator.probes == 1);
         REQUIRE(coordinator.descriptions.size() == 1);
         const wire::ModelDescription& description = coordinator.descriptions[0];
@@ -900,7 +900,7 @@ TEST_CASE("A pipeline stage worker trains its stage over the stage link", "[grou
         CHECK(coordinator.problem.empty());
         REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
         CHECK(status.text == "completed: the script is over");
-        CHECK(coordinator.protocol_version == 4);
+        CHECK(coordinator.protocol_version == 5);
         CHECK((status.stage == 0 && status.stages == 2 && status.stage_steps == ScriptedStageCoordinator::kSteps));
         CHECK(status.last_loss == 1.5 - 0.25 * 3);
         CHECK(coordinator.checkpoints == std::vector<uint64_t>{2, 3});

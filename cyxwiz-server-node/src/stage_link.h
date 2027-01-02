@@ -60,6 +60,9 @@ struct StageTraffic {
     size_t rows_per_piece = 1;         // of every piece but a batch's last
     uint64_t next_step = 1;
     size_t data_bytes = 64 * 1024;     // a data message this side sends
+    // How outputs and gradients travel. The stage has them as float32 either way:
+    // the writing and the reading thread turn them into 16-bit values and back.
+    protocol::StageEncoding encoding = protocol::STAGE_ENCODING_PLAIN;
 };
 
 // A step's piece from the coordinator, whole: the activation of the stage
@@ -118,6 +121,7 @@ public:
     // Hands over a message, and the bytes that follow it as gradient_data after a
     // backward and as data after any other. Returns when there is room for it, as
     // there is for what Next asked for. False: the link takes nothing more (WaitOver).
+    // The header says what `bytes` are; on the wire they have the link's encoding.
     bool Send(protocol::StageMessage message, std::string bytes = {}, std::string more_bytes = {});
 
     // Whether the link is still of use, for work that takes longer than a piece.
@@ -137,6 +141,7 @@ private:
         StagePieceIn in;
         size_t tensor_bytes = 0;
         size_t target_bytes = 0;
+        int exponent = 0;  // the tensor's, when it travels as 16-bit values
         bool under_way = false;
 
         size_t Left() const { return tensor_bytes - in.tensor.bytes.size() + target_bytes - in.targets.bytes.size(); }
@@ -157,10 +162,12 @@ private:
     void ReadAll();
     void WriteAll();
     bool WriteOut(Outgoing& out);
+    void Encode(Outgoing& out) const;
     // Each says what is wrong with the message, or takes it in.
     std::string TakeIn(protocol::StageMessage& message);
     std::string BeginForward(const protocol::StageForward& forward);
     std::string BeginBackward(const protocol::StageBackward& backward);
+    std::string ValuesFrom(const protocol::StageTensor& wire, Coming& coming) const;
     std::string AddBytes(Coming& coming, const std::string& data, std::deque<StagePieceIn>& whole);
     std::string ActivationProblem(const StageTensorBytes& tensor, const StagePiece& piece) const;
     std::string TargetsProblem(const StageTensorBytes& targets, size_t rows) const;

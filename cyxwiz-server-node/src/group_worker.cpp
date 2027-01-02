@@ -40,9 +40,9 @@ namespace {
 namespace pb = cyxwiz::protocol;
 using Clock = std::chrono::steady_clock;
 
-// 4: rounds, and pipeline jobs whose stages can be restored and whose batches
-// may travel in pieces.
-constexpr uint32_t kProtocolVersion = 4;
+// 5: rounds, and pipeline jobs whose stages can be restored, whose batches may
+// travel in pieces and their values as 16-bit ones.
+constexpr uint32_t kProtocolVersion = 5;
 constexpr int kCallSeconds = 30;          // a short call (join, describe, report, leave)
 constexpr int kTransferSeconds = 15 * 60; // a state or an update on a slow link
 
@@ -452,6 +452,10 @@ public:
         request.dataset_files[dataset_name_] = sample_path;
         request.batch_size_override = static_cast<int>(job_.batch_size());
         const pb::PipelineStage& plan = job_.pipeline();
+        if (plan.value_encoding() != pb::STAGE_ENCODING_PLAIN && plan.value_encoding() != pb::STAGE_ENCODING_FLOAT16) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the job sends values between its stages in a way this node does not know (" +
+                                                                     std::to_string(plan.value_encoding()) + "); update CyxWiz");
+        }
         PipelineStageOptions options;
         options.range = {plan.first_layer(), plan.end_layer()};
         options.model_seed = plan.model_seed();
@@ -469,8 +473,9 @@ public:
             status.stage_memory_estimate = stage_->EstimatedMemoryBytes();
             status.stage_memory_peak = stage_->PeakMemoryBytes();
         });
-        spdlog::info("Group worker: stage {} of {} built (layers {} to {}, {} values, layout {})", plan.stage() + 1,
-                     plan.stages(), plan.first_layer(), plan.end_layer(), stage_->Layout().total_count, stage_->Layout().hash);
+        spdlog::info("Group worker: stage {} of {} built (layers {} to {}, {} values, layout {}){}", plan.stage() + 1,
+                     plan.stages(), plan.first_layer(), plan.end_layer(), stage_->Layout().total_count, stage_->Layout().hash,
+                     plan.stages() > 1 && plan.value_encoding() == pb::STAGE_ENCODING_FLOAT16 ? "; outputs and gradients travel as 16-bit values" : "");
         return Step::Ok;
     }
 
@@ -750,7 +755,7 @@ private:
         const bool same = job.model_definition() == job_.model_definition() && job.batch_size() == job_.batch_size() &&
                           now.stage() == before.stage() && now.first_layer() == before.first_layer() &&
                           now.end_layer() == before.end_layer() && now.model_seed() == before.model_seed() &&
-                          now.pieces() == before.pieces() &&
+                          now.pieces() == before.pieces() && now.value_encoding() == before.value_encoding() &&
                           std::equal(now.cut_layers().begin(), now.cut_layers().end(), before.cut_layers().begin(), before.cut_layers().end());
         job_.mutable_pipeline()->set_rejoin_seconds(now.rejoin_seconds());
         return same;
@@ -808,6 +813,7 @@ private:
         traffic.rows_per_piece = stage_->RowsPerPiece();
         traffic.next_step = run.steps + 1;
         traffic.data_bytes = PieceBytes();
+        traffic.encoding = job_.pipeline().value_encoding();
         return traffic;
     }
 

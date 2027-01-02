@@ -4,6 +4,8 @@
 
 #include "stage_link.h"
 
+#include "core/half_values.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -32,9 +34,17 @@ bool DataTypeOf(int wire, DataType& type) {
     }
 }
 
+const char* EncodingText(pb::StageEncoding encoding) {
+    switch (encoding) {
+        case pb::STAGE_ENCODING_PLAIN: return "as its type says";
+        case pb::STAGE_ENCODING_FLOAT16: return "as 16-bit values";
+        default: return "in a way this node does not know";
+    }
+}
+
 // A tensor header from the network: its type, its shape when every dimension is
 // above 0 and the whole is not too large, and its bytes; else why not.
-std::string TensorFrom(const pb::StageTensor& wire, StageTensorBytes& tensor, size_t& bytes) {
+std::string TensorFrom(const pb::StageTensor& wire, pb::StageEncoding encoding, StageTensorBytes& tensor, size_t& bytes) {
     if (!DataTypeOf(wire.type(), tensor.type)) return "a tensor that is neither float32 nor int32";
     if (wire.shape_size() == 0 || wire.shape_size() > 8) return "a tensor with no shape, or more than 8 dimensions";
     uint64_t count = 1;
@@ -44,7 +54,8 @@ std::string TensorFrom(const pb::StageTensor& wire, StageTensorBytes& tensor, si
         count *= dimension;
         tensor.shape.push_back(static_cast<size_t>(dimension));
     }
-    bytes = static_cast<size_t>(count * 4);
+    if (wire.encoding() != encoding) return std::string("a tensor sent ") + EncodingText(wire.encoding()) + ", where it is due " + EncodingText(encoding);
+    bytes = static_cast<size_t>(count * (encoding == pb::STAGE_ENCODING_FLOAT16 ? 2 : 4));
     return {};
 }
 
@@ -246,7 +257,23 @@ void StageLink::WriteAll() {
     }
 }
 
+void StageLink::Encode(Outgoing& out) const {
+    if (traffic_.encoding != pb::STAGE_ENCODING_FLOAT16 || out.bytes.empty()) return;
+    pb::StageTensor* tensor = nullptr;
+    if (out.message.has_forward()) tensor = out.message.mutable_forward()->mutable_output();
+    else if (out.message.has_backward()) tensor = out.message.mutable_backward()->mutable_gradient();
+    else return;
+    HalfValues values = PackHalf(out.bytes);
+    tensor->set_encoding(pb::STAGE_ENCODING_FLOAT16);
+    tensor->set_exponent(values.exponent);
+    out.bytes = std::move(values.bytes);
+    const uint64_t bytes = out.bytes.size() + out.more_bytes.size();
+    if (out.message.has_forward()) out.message.mutable_forward()->set_bytes(bytes);
+    else out.message.mutable_backward()->set_bytes(bytes);
+}
+
 bool StageLink::WriteOut(Outgoing& out) {
+    Encode(out);
     if (!stream_.Write(out.message)) return false;
     const bool gradient = out.message.has_backward();
     pb::StageMessage data;
@@ -300,9 +327,9 @@ std::string StageLink::BeginForward(const pb::StageForward& forward) {
     const size_t most = (traffic_.batch_size + traffic_.rows_per_piece - 1) / traffic_.rows_per_piece;
     if (in.piece.count == 0 || in.piece.count > most) return sent + "; this job's batches have 1 to " + std::to_string(most) + " pieces";
 
-    std::string problem = TensorFrom(forward.output(), in.tensor, coming.tensor_bytes);
+    std::string problem = ValuesFrom(forward.output(), coming);
     if (problem.empty()) problem = ActivationProblem(in.tensor, in.piece);
-    if (problem.empty()) problem = TensorFrom(forward.targets(), in.targets, coming.target_bytes);
+    if (problem.empty()) problem = TensorFrom(forward.targets(), pb::STAGE_ENCODING_PLAIN, in.targets, coming.target_bytes);
     if (problem.empty()) problem = TargetsProblem(in.targets, in.tensor.shape[0]);
     if (problem.empty() && forward.bytes() != coming.tensor_bytes + coming.target_bytes) {
         problem = "it announces " + std::to_string(forward.bytes()) + " bytes, its tensors take " +
@@ -363,7 +390,7 @@ std::string StageLink::BeginBackward(const pb::StageBackward& backward) {
     if (in.step != awaited.step || in.piece.index != awaited.piece.index || in.piece.count != awaited.piece.count) {
         return sent + "; this stage waits for that of " + PieceWords(awaited.step, awaited.piece);
     }
-    std::string problem = TensorFrom(backward.gradient(), in.tensor, coming.tensor_bytes);
+    std::string problem = ValuesFrom(backward.gradient(), coming);
     if (problem.empty() && (in.tensor.type != DataType::Float32 || in.tensor.shape != awaited.shape)) {
         problem = std::string("the gradient is ") + TypeText(in.tensor.type) + " [" + ShapeText(in.tensor.shape) +
                   "]; the stage's output was float32 [" + ShapeText(awaited.shape) + "]";
@@ -388,6 +415,16 @@ std::string StageLink::BeginBackward(const pb::StageBackward& backward) {
     return {};
 }
 
+// The header of an activation or a gradient.
+std::string StageLink::ValuesFrom(const pb::StageTensor& wire, Coming& coming) const {
+    coming.exponent = wire.exponent();
+    const std::string problem = TensorFrom(wire, traffic_.encoding, coming.in.tensor, coming.tensor_bytes);
+    if (!problem.empty() || traffic_.encoding != pb::STAGE_ENCODING_FLOAT16) return problem;
+    if (coming.exponent >= kLeastHalfExponent && coming.exponent <= kMostHalfExponent) return {};
+    return "16-bit values with the exponent " + std::to_string(coming.exponent) + "; it is " + std::to_string(kLeastHalfExponent) + " to " +
+           std::to_string(kMostHalfExponent);
+}
+
 std::string StageLink::AddBytes(Coming& coming, const std::string& data, std::deque<StagePieceIn>& whole) {
     const char* kind = &coming == &forward_ ? "data" : "gradient data";
     if (!coming.under_way) return std::string("the coordinator sent ") + kind + " out of turn: no header announced it";
@@ -400,6 +437,7 @@ std::string StageLink::AddBytes(Coming& coming, const std::string& data, std::de
     in.tensor.bytes.append(data, 0, of_tensor);
     in.targets.bytes.append(data, of_tensor, std::string::npos);
     if (coming.Left() > 0) return {};
+    if (traffic_.encoding == pb::STAGE_ENCODING_FLOAT16) in.tensor.bytes = UnpackHalf(in.tensor.bytes, coming.exponent);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         whole.push_back(std::move(in));
